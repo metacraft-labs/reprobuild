@@ -1656,6 +1656,13 @@
 ## ``operator-apply-skips-digest-check``      ``--operator-apply`` never
 ##                                            compares the plan digest it
 ##                                            was given with the plan
+## ``repro-root-plain-dir-on-btrfs``          bootstrap creates ``/repro`` as
+##                                            a plain directory on a btrfs
+##                                            root, so a snapshot of ``/``
+##                                            carries the store (§5.1)
+## ``uninstall-keeps-repro-subvolume``        uninstall leaves the ``/repro``
+##                                            subvolume of a btrfs root in
+##                                            place (a negative control)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -2891,7 +2898,11 @@ const
                           # `--operator-apply` applies whatever plan the
                           # manifest gives now, never comparing the digest
                           # the operator reviewed (same test).
-                          "operator-apply-skips-digest-check"]
+                          "operator-apply-skips-digest-check",
+                          # The Arch track: the store's placement by root
+                          # filesystem.
+                          "repro-root-plain-dir-on-btrfs",
+                          "uninstall-keeps-repro-subvolume"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

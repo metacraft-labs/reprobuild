@@ -80,6 +80,10 @@ proc addonPreflightFlags(): NimNode {.compileTime.} =
     `sink`
     boolFlag deferRecipientKey is bool,
       help = "Create no recipient key: the host's next boot creates its own"
+    flag profile is string,
+      help = "The host's first profile (canonical text): its addOn stanza " &
+        "is checked and its digest bound into the plan; required on an " &
+        "Omarchy base, whose profile must name its omarchyAccount"
 
 proc addonRetentionFlags(): NimNode {.compileTime.} =
   ## How many generations' store roots an apply or `retention` keeps.
@@ -320,6 +324,8 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
         flag root is string, default = "/",
           help = "The root to fingerprint"
         boolFlag noLive is bool, help = "Skip the live (running) state"
+        flag omarchyAccount is string,
+          help = "The Omarchy account whose hook directory is fingerprinted"
         flag outPath is string, perSource = [cli = "out"],
           help = "Write it here instead of stdout"
       subcmd "diff", help = "Compare two fingerprints; exit 1 on a " &
@@ -370,6 +376,8 @@ proc fingerprintToolDescription*(): NimNode {.compileTime.} =
       flag root is string, default = "/",
         help = "The root to fingerprint"
       boolFlag noLive is bool, help = "Skip the live (running) state"
+      flag omarchyAccount is string,
+        help = "The Omarchy account whose hook directory is fingerprinted"
       flag outPath is string, perSource = [cli = "out"],
           help = "Write it here instead of stdout"
     subcmd "diff", help = "Compare two fingerprints; exit 1 on a " &

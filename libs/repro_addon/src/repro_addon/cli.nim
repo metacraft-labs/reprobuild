@@ -159,7 +159,7 @@ proc preflightInputsOf[T](c: T): PreflightInputs =
     agentPollSec: c.pollInterval.get(0),
     evidenceSink: c.evidenceSink, evidenceSinkCaPath: c.evidenceSinkCa,
     evidenceHeartbeatSec: c.heartbeatInterval.get(0),
-    deferRecipientKey: c.deferRecipientKey)
+    deferRecipientKey: c.deferRecipientKey, profilePath: c.profile)
 
 proc bootstrapOptionsOf[T](c: T; planDigest = ""): BootstrapOptions =
   ## A bootstrap's options from the same input flags, and the plan digest.
@@ -172,7 +172,7 @@ proc bootstrapOptionsOf[T](c: T; planDigest = ""): BootstrapOptions =
     evidenceSink: inp.evidenceSink,
     evidenceSinkCaPath: inp.evidenceSinkCaPath,
     evidenceHeartbeatSec: inp.evidenceHeartbeatSec,
-    deferRecipientKey: inp.deferRecipientKey)
+    deferRecipientKey: inp.deferRecipientKey, profilePath: inp.profilePath)
 
 proc loadPreflightFlags*(flags: seq[string]): ReproAddonCommandLineSystemAddonPreflight =
   ## ``flags`` (the input flags of a preflight, as an image's assembly
@@ -191,11 +191,13 @@ proc loadPreflightFlags*(flags: seq[string]): ReproAddonCommandLineSystemAddonPr
       "a preflight command line: " & cliErrorText(e).strip())
   conf.system.addon.preflight
 
-proc runFingerprintCommand*(root: string; live: bool; outPath: string): int =
-  ## ``repro system addon fingerprint [--root R] [--no-live] [--out F]``:
-  ## record the base fingerprint.
+proc runFingerprintCommand*(root: string; live: bool; outPath: string;
+                            omarchyAccount = ""): int =
+  ## ``repro system addon fingerprint [--root R] [--no-live]
+  ## [--omarchy-account A] [--out F]``: record the base fingerprint.
   try:
-    let text = collectFingerprint(CollectOptions(root: root, live: live)).render()
+    let text = collectFingerprint(CollectOptions(root: root, live: live,
+      omarchyAccount: omarchyAccount)).render()
     if outPath.len > 0:
       writeFile(outPath, text)
     else:
@@ -250,7 +252,7 @@ proc runFingerprintToolArgs*(argv: seq[string]): int =
   case conf.command
   of ReproAddonFingerprintToolCommand.call:
     runFingerprintCommand(conf.call.root, not conf.call.noLive,
-      conf.call.outPath)
+      conf.call.outPath, conf.call.omarchyAccount)
   of ReproAddonFingerprintToolCommand.diff:
     runFingerprintDiff(conf.diff.before, conf.diff.after,
       conf.diff.exceptRule, conf.diff.expect)
@@ -442,7 +444,7 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
       case f.command
       of ReproAddonCommandLineSystemAddonFingerprintCommand.call:
         return runFingerprintCommand(f.call.root, not f.call.noLive,
-          f.call.outPath)
+          f.call.outPath, f.call.omarchyAccount)
       of ReproAddonCommandLineSystemAddonFingerprintCommand.diff:
         return runFingerprintDiff(f.diff.before, f.diff.after,
           f.diff.exceptRule, f.diff.expect)
