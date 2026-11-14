@@ -208,7 +208,7 @@ proc timerTrigger(g: Guest): string =
   g.run("systemctl show -p LastTriggerUSecMonotonic --value " &
         "repro-agent-fetch.timer 2>/dev/null; true").strip()
 
-proc waitAgentIdle(g: Guest; timeoutSec: int) =
+proc waitAgentIdle*(g: Guest; timeoutSec: int) =
   ## Until neither agent unit is running or queued. A job ``OnSuccess=``
   ## queued is not active yet, but it is in flight: the queued jobs count.
   discard g.exec("for i in $(seq 1 " & $timeoutSec & "); do " &
