@@ -4068,6 +4068,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         flag systemMode is string, help = "`addOn` or `full`"
         flag systemActivities is seq[string], separator = ",",
           help = "The system activities, comma-separated"
+        flag systemBase is string,
+          help = "The base an `addOn` selection is realised for: " &
+            "`debian` (the default), `arch`, or `this-host` (the base of " &
+            "the machine the compile runs on)"
     subcmd "hardware", help = "Probe the machine's hardware":
       subcmd "probe", help = "Render the live system's hardware as a " &
           "`hardware.nim` and write it (default: /etc/repro/hardware.nim)":
