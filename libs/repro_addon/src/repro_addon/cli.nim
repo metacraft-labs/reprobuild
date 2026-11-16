@@ -796,6 +796,11 @@ proc renderAddonSections*(r: AddonApplyResult): string =
     # What the carried-state live check read from systemd (§11.1).
     result.add("carried-state live check judged:\n")
     for u in r.liveJudged: result.add("  " & u & "\n")
+  if r.baseLayerOverrides.len > 0:
+    # Every acknowledgement of a path or unit the base layer writes, in
+    # every plan (§4.3.2).
+    result.add("base-layer overrides (collision = \"overrideBaseLayer\"):\n")
+    for l in r.baseLayerOverrides: result.add("  " & l & "\n")
   if r.baseIdentity.id.len > 0:
     # The base the plan was computed against (§7.4) and, after a
     # distribution upgrade, what changed since the current generation (§7.9).
