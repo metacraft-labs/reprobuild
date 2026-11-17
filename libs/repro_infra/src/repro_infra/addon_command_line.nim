@@ -353,8 +353,11 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
       help "The current generation, the store roots, the " &
           "static tree and any pending switch"
     subcmd "retention", help = "Release the store roots of generations " &
-        "outside the retention policy now":
+        "outside the retention policy now, and their root snapshots":
       `retention`
+    subcmd "root-snapshots":
+      help "Every snapper snapshot carrying the repro-addon userdata, " &
+          "with what owns it; read only"
     subcmd "selfcheck-btrfs", help = "Create and delete a btrfs subvolume " &
         "the way the store root is created (a test)":
       pos mountPoint is string, help = "A btrfs mount point"

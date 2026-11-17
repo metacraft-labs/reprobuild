@@ -60,6 +60,7 @@ import ./linux_fs
 import ./health
 import ./preflight
 import ./reassert
+import ./root_snapshot
 import ./seams
 import ./secrets_ops
 import ./agent_split
@@ -725,6 +726,11 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
     of AddonVerb.selfcheckWrite:
       stdout.write(selfcheckManagedWrite(c.selfcheckWrite.path) & "\n")
       return 0
+    of AddonVerb.rootSnapshots:
+      let a = accountRootSnapshots(DefaultStateDir,
+                                   markerStateDirs(DefaultStateDir))
+      stdout.write(renderRootSnapshots(a))
+      return 0
     of AddonVerb.retention:
       let policy = retentionOf(c.retention.keepGenerations,
         c.retention.keepDays).get(DefaultRetention)
@@ -733,11 +739,18 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
       let dropped = pruneGenerationRoots(current, previous, policy,
         held = heldGenerations(DefaultStateDir,
           readLedger(ledgerCopyPath(DefaultStateDir)), current))
+      # A generation retention drops loses its root snapshot (spec §7.2).
+      let notes = deleteGenerationSnapshots(DefaultStateDir, dropped,
+                                            hostSnapshotSite())
       stdout.write("kept: " & current & " (current)" &
         (if previous.len > 0: ", " & previous & " (previous)" else: "") & "\n")
       stdout.write("released store roots (" & $dropped.len & "):\n")
       for g in dropped: stdout.write("  " & g & "\n")
-      return 0
+      for n in notes: stdout.write("root snapshots: " & n & "\n")
+      var left = false
+      for n in notes:
+        if n.startsWith($adSnapshotLeft): left = true
+      return (if left: 1 else: 0)
     of AddonVerb.testSleep:
       # Declared by the static binary only; it sleeps in a seam build
       # (`-d:reproAddonTestSeams`) and is refused in any other.
@@ -801,6 +814,14 @@ proc renderAddonSections*(r: AddonApplyResult): string =
     # every plan (§4.3.2).
     result.add("base-layer overrides (collision = \"overrideBaseLayer\"):\n")
     for l in r.baseLayerOverrides: result.add("  " & l & "\n")
+  # The switch's own root snapshot (spec §7.2, §8.5): in every plan, what
+  # will be done; after an apply, what was taken and what else happened to
+  # the add-on's snapshots.
+  if r.rootSnapshotPlan.len > 0:
+    result.add(r.rootSnapshotPlan & "\n")
+  if r.rootSnapshot.len > 0:
+    result.add("root snapshot taken: " & r.rootSnapshot & "\n")
+  for n in r.snapshotNotes: result.add("root snapshots: " & n & "\n")
   if r.baseIdentity.id.len > 0:
     # The base the plan was computed against (§7.4) and, after a
     # distribution upgrade, what changed since the current generation (§7.9).

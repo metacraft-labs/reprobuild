@@ -66,6 +66,7 @@ import ./ledger
 import ./nft_tables
 from ./reassert import guardStateDirs
 import ./mutations
+import ./root_snapshot
 import ./static_tree
 import ./store_custody
 import ./store_root
@@ -1378,7 +1379,9 @@ proc removeStore*(r: var UninstallResult; keepStore: bool;
                   remover: StoreRemover = removeReproRoot;
                   mounted: bool = dirExists(StoreRoot) and
                                   isMountPoint(StoreRoot);
-                  keptInputs: seq[string] = @[]): bool =
+                  keptInputs: seq[string] = @[];
+                  reproMounted: bool = dirExists(ReproRoot) and
+                                       isMountPoint(ReproRoot)): bool =
   ## Removes ``/repro`` unless ``--keep-store``. True when the removal was
   ## attempted or required and did not happen (still mounted, or ``remover``
   ## raised): the uninstall is then incomplete and must keep the state.
@@ -1386,6 +1389,11 @@ proc removeStore*(r: var UninstallResult; keepStore: bool;
     r.errors.add(StoreRoot & " is still mounted; the store is kept")
     return true
   if keepStore: return false
+  if reproMounted:
+    # `repro.mount` (a btrfs root, spec §5.1): its stop above failed, and
+    # the subvolume cannot be deleted through its own mount.
+    r.errors.add(ReproRoot & " is still mounted; the store is kept")
+    return true
   try:
     remover()
     r.removed.add(if ReproRoot in keptInputs or StoreRoot in keptInputs:
@@ -2251,6 +2259,17 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
   #    copy, so the leftover stays identified and a second uninstall (after
   #    the operator restored or accepted the object) can finish the job.
   #    Only a complete reversal removes the state.
+  #
+  #    Before the state: every snapper snapshot whose userdata carries
+  #    `repro-addon`, in every configuration, and only those (spec §6.4,
+  #    §7.2; §13 decision 100). A snapshot of `/` holds `/var/lib/repro`,
+  #    the recipient key among it (threat model T61). One that cannot be
+  #    deleted is reported with `EAddOnSnapshotLeft` and keeps the
+  #    uninstall incomplete, like drift.
+  block:
+    let snaps = deleteEveryAddonSnapshot(stateDir, hostSnapshotSite())
+    for n in snaps.deleted: result.removed.add("root snapshot " & n)
+    result.errors.add(snaps.errors)
   when not mutated("uninstall-discards-state-on-drift"):
     if keepStateWhenIncomplete(result, l, stateDir): return
   # The store goes BEFORE the keys and the state: a removal that fails
