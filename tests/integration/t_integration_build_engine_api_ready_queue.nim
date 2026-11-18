@@ -87,6 +87,17 @@ proc fixtureMain(args: seq[string]) =
     if args.len != 5:
       quit 64
     fixtureWrite(args[4], args[2] & ":" & readFile(args[3]))
+  of "copy-logged":
+    # `copy`, plus one line appended to a launch log the test reads to count
+    # launches without asking the engine. The log lies outside the action's
+    # cwd and is not a declared output, so no cache record carries it and no
+    # restore writes it: only a launch does.
+    if args.len != 6:
+      quit 64
+    fixtureWrite(args[4], args[2] & ":" & readFile(args[3]))
+    let log = open(args[5], fmAppend)
+    log.write("launched\n")
+    log.close()
   of "wide":
     if args.len != 4:
       quit 64
@@ -1071,6 +1082,20 @@ suite "integration_build_engine_api_ready_queue":
         traceIndex("stage-b", "asSucceeded")
 
     test "cache hit skips CAS verification only when outputs are present":
+      # Every warm run below is the SAME action as the cold run that recorded
+      # it: same id, same argv. The engine keys every process edge on its
+      # argv and cwd whatever fingerprint the caller passes (`keyedOnArgv`;
+      # reprobuild-pm spec/Caching-Architecture.md §"BuildXL-Inspired
+      # Fingerprinting", riders of 2026-11-16 and 2026-11-17, landed in
+      # 9953af71e). This case used to swap the warm runs' command for a
+      # `cache-should-not-run` sentinel under the same caller fingerprint, so
+      # that a launch would leave a marker; since that change the sentinel
+      # names a different edge with no record, and every warm run missed
+      # (reprobuild-pm issue
+      # `2026-11-18-ready-queue-cache-hit-case-misses-the-cache-on-a-warm-run`).
+      # The witness that does not ask the engine is now the action's own
+      # launch log (`copy-logged`): one line per launch, outside the work
+      # tree, never in a record, so neither a hit nor a restore writes it.
       let repoRoot = getCurrentDir()
       let tempRoot = createTempDir("repro-cache-hit-present-output", "")
       defer: removeDir(tempRoot)
@@ -1081,39 +1106,36 @@ suite "integration_build_engine_api_ready_queue":
       createDir(workRoot)
       let inputPath = workRoot / "src" / "input.txt"
       let presentOutputPath = workRoot / "out" / "present.txt"
-      let presentMarkerPath = workRoot / "out" / "present-marker.txt"
       let missingOutputPath = workRoot / "out" / "missing.txt"
-      let missingMarkerPath = workRoot / "out" / "missing-marker.txt"
+      let presentLaunchLog = tempRoot / "present-launches.log"
+      let missingLaunchLog = tempRoot / "missing-launches.log"
       fixtureWrite(inputPath, "cache input\n")
 
+      proc launches(log: string): int =
+        if fileExists(log): readFile(log).count('\n') else: 0
+
       let presentCacheAction = action("cache-present-output",
-        [app, "fixture-action", "copy", "seed", inputPath, presentOutputPath],
-        cwd = workRoot, inputs = [inputPath], outputs = ["out/present.txt"],
-        cacheable = true, weakFingerprint = weak("cache-present-output"),
-        commandStatsId = "cache-present-output",
-        governingLockIdentity = lockIdentityOutsideSolvedGraph())
-      let presentRestoreOnlyAction = action("cache-present-output",
-        [app, "fixture-action", "cache-should-not-run", presentMarkerPath,
-          presentOutputPath],
+        [app, "fixture-action", "copy-logged", "seed", inputPath,
+          presentOutputPath, presentLaunchLog],
         cwd = workRoot, inputs = [inputPath], outputs = ["out/present.txt"],
         cacheable = true, weakFingerprint = weak("cache-present-output"),
         commandStatsId = "cache-present-output",
         governingLockIdentity = lockIdentityOutsideSolvedGraph())
       let missingCacheAction = action("cache-missing-output",
-        [app, "fixture-action", "copy", "seed", inputPath, missingOutputPath],
-        cwd = workRoot, inputs = [inputPath], outputs = ["out/missing.txt"],
-        cacheable = true, weakFingerprint = weak("cache-missing-output"),
-        commandStatsId = "cache-missing-output",
-        governingLockIdentity = lockIdentityOutsideSolvedGraph())
-      let missingRestoreOnlyAction = action("cache-missing-output",
-        [app, "fixture-action", "cache-should-not-run", missingMarkerPath,
-          missingOutputPath],
+        [app, "fixture-action", "copy-logged", "seed", inputPath,
+          missingOutputPath, missingLaunchLog],
         cwd = workRoot, inputs = [inputPath], outputs = ["out/missing.txt"],
         cacheable = true, weakFingerprint = weak("cache-missing-output"),
         commandStatsId = "cache-missing-output",
         governingLockIdentity = lockIdentityOutsideSolvedGraph())
 
-      proc runOne(buildAction: BuildAction): ActionResult =
+      # `perActionLookup` turns off the whole-graph no-op fast path
+      # (`tryFastNoopCacheHits`), which answers from the hot record without
+      # the scheduler's per-action lookup; `recordCacheHitProvenance` is the
+      # documented switch that does so. Arm 1 runs both ways, because the two
+      # paths decide an in-place hit in different code.
+      proc runOne(buildAction: BuildAction; perActionLookup = false):
+          ActionResult =
         let buildResult = runBuild(graph([buildAction]), BuildEngineConfig(
           cacheRoot: cacheRoot,
           runQuotaCliPath: app,
@@ -1123,19 +1145,23 @@ suite "integration_build_engine_api_ready_queue":
           stdoutLimit: 256 * 1024,
           stderrLimit: 256 * 1024,
           rebuildMissingOutputsOnCacheHit: true,
+          recordCacheHitProvenance: perActionLookup,
           bypassRunQuota: true))
         check buildResult.results.len == 1
         buildResult.results[0]
 
       let cold = runOne(presentCacheAction)
       check cold.status == asSucceeded
+      check cold.launched
+      check launches(presentLaunchLog) == 1
       check readFile(presentOutputPath) == "seed:cache input\n"
       var actionCache = openActionCache(cacheRoot / "action-cache")
       var cas = openStore(cacheRoot)
       # Inspect the cache under the fingerprint the engine PUBLISHED under —
       # `BuildAction.weakFingerprint`, which `action()` derives from the text
-      # below by mixing in the governing lock identity. Asking under the raw
-      # text reports `aclMissNoRecord` for a record that is present and sound.
+      # below by mixing in the argv, cwd and governing lock identity. Asking
+      # under the raw text reports `aclMissNoRecord` for a record that is
+      # present and sound.
       let publishedKey = presentCacheAction.weakFingerprint
       # The engine also records the ENVIRONMENT the action was observed to
       # read, and revalidates it through the edge's own resolver. A lookup
@@ -1153,66 +1179,76 @@ suite "integration_build_engine_api_ready_queue":
       let casObject = cas.blobPath(seededLookup.record.outputs[0].blob.digest)
 
       # ARM 1 — the declared output is present AND still the one the record
-      # describes. Deleting the CAS object first is what makes this arm mean
-      # something: an in-place hit must not need the payload, so a lookup that
-      # reached for the CAS would fail here instead of returning a hit.
+      # describes. The CAS object is deleted first: an in-place hit must not
+      # need the payload, so a path that reached for it would restore, fail,
+      # or re-run instead of reporting a hit. Both the fast no-op path and the
+      # scheduler's per-action lookup are asked.
       let presentContent = readFile(presentOutputPath)
       let presentMtime = getFileInfo(presentOutputPath).lastWriteTime
       removeIfExists(casObject)
+      check not fileExists(casObject)
 
-      let warmPresent = runOne(presentRestoreOnlyAction)
-      check warmPresent.status in {asCacheHit, asUpToDate}
-      check warmPresent.cacheDecision == cdHit
-      check not warmPresent.launched
-      check not fileExists(presentMarkerPath)
-      check readFile(presentOutputPath) == presentContent
-      check getFileInfo(presentOutputPath).lastWriteTime == presentMtime
+      for perActionLookup in [false, true]:
+        checkpoint("arm 1, perActionLookup=" & $perActionLookup)
+        let warmPresent = runOne(presentCacheAction, perActionLookup)
+        check warmPresent.status in {asCacheHit, asUpToDate}
+        check warmPresent.cacheDecision == cdHit
+        check not warmPresent.launched
+        check launches(presentLaunchLog) == 1
+        check readFile(presentOutputPath) == presentContent
+        check getFileInfo(presentOutputPath).lastWriteTime == presentMtime
+        check not fileExists(casObject)
 
       # ARM 2 — the declared output is present but is NO LONGER the one the
       # record describes. Incremental-Invalidation.md §"Minimum check set"
       # step 3.3: "declared outputs must already exist and match the recorded
       # output metadata", and "'Match the recorded output metadata' is a
-      # comparison, not an existence probe". The 2026-08-22 amendment
-      # §"Output change time is the tamper-evident field" added that sentence
-      # after a review "found that the in-place reuse paths validated outputs
-      # by existence only" — a locally rewritten artifact restored to its old
-      # mtime is precisely the case it names, and the kernel-maintained inode
-      # change time is what still catches it. So this must NOT be served.
+      # comparison, not an existence probe". Here the rewrite changes the
+      # SIZE, so the size comparison catches it; the same-size rewrite that
+      # only the inode change time catches (§"Output change time is the
+      # tamper-evident field") is not exercised by this case. Either way it is
+      # not served in place. The owner decision of 2026-11-03 (same step,
+      # "Restore of a modified output") then restores the recorded bytes from
+      # a cache tier when one holds them, and executes the edge only when none
+      # does. Arm 1 deleted the only payload, so no tier can restore here: the
+      # edge re-executes and its output is the computed one, never the
+      # tampered bytes.
       let tamperedContent = "local present output\n"
       writeFile(presentOutputPath, tamperedContent)
       setLastModificationTime(presentOutputPath, presentMtime)
 
-      let warmTampered = runOne(presentRestoreOnlyAction)
+      let warmTampered = runOne(presentCacheAction)
       check warmTampered.cacheDecision != cdHit
       check warmTampered.launched
-      check fileExists(presentMarkerPath)
-      check readFile(presentOutputPath) != tamperedContent
-      removeIfExists(presentMarkerPath)
+      check launches(presentLaunchLog) == 2
+      check readFile(presentOutputPath) == presentContent
 
+      # ARM 3 -- an input changed: always a miss, and the edge runs on the new
+      # input.
       fixtureWrite(inputPath, "changed cache input\n")
-      let warmChangedInput = runOne(presentRestoreOnlyAction)
+      let warmChangedInput = runOne(presentCacheAction)
       check warmChangedInput.status == asSucceeded
       check warmChangedInput.cacheDecision == cdMiss
       check warmChangedInput.launched
-      check fileExists(presentMarkerPath)
-      check readFile(presentOutputPath) == "bad uncached output\n"
+      check launches(presentLaunchLog) == 3
+      check readFile(presentOutputPath) == "seed:changed cache input\n"
 
       let coldMissing = runOne(missingCacheAction)
       check coldMissing.status == asSucceeded
+      check launches(missingLaunchLog) == 1
       check readFile(missingOutputPath) == "seed:changed cache input\n"
       # ARM 4 -- the declared output is MISSING and the record's payload is
       # in the local CAS. Owner decision 2026-11-03 (Incremental-Invalidation
       # .md, "Minimum check set" step 3.3): a payload-backed record whose
       # inputs match is RESTORED from the CAS, not re-run. So the hit is
-      # served, the restore-only command never launches (no marker), and the
-      # output comes back with the bytes the record describes -- not the
-      # restore-only command's "bad uncached output".
+      # served, nothing launches (the launch log does not grow), and the
+      # output comes back with the bytes the record describes.
       removeFile(missingOutputPath)
-      let warmMissing = runOne(missingRestoreOnlyAction)
+      let warmMissing = runOne(missingCacheAction)
       check warmMissing.status == asCacheHit
       check warmMissing.cacheDecision == cdHit
       check not warmMissing.launched
-      check not fileExists(missingMarkerPath)
+      check launches(missingLaunchLog) == 1
       check readFile(missingOutputPath) == "seed:changed cache input\n"
 
     test "runBuild honors explicit checksum action-cache policy":
