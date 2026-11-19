@@ -780,6 +780,107 @@ suite "rust convention M4":
       check modeAIds.len == 0
       check sawCrude
 
+  # --- Build scripts ---------------------------------------------------------
+  #
+  # Rust.md §"Recognition" item 5 (reprobuild-pm): Mode A runs no build
+  # script, so a build script in any package sends the whole workspace to
+  # Mode B. Written as the adversarial confirmation of reprobuild-pm issue
+  # ``issues/2026-11-18-rust-mode-a-ignores-a-workspace-members-build-script.md``:
+  # the convention used to look for ``<projectRoot>/build.rs`` only, so a
+  # member's ``build.rs`` and a ``[package] build = "<path>"`` key both
+  # stayed in Mode A and their scripts never ran. No mocks: the convention
+  # runs the real ``cargo metadata``, and a real ``cargo build`` shows each
+  # fixture is valid Cargo.
+
+  test "emitFragment: a build script in any package sends the workspace to Mode B":
+    # Each case's script prints ``cargo:rustc-cfg=from_build``, and the
+    # crate defines its only public function under ``#[cfg(from_build)]``:
+    # compiled without the script's output, the crate's dependant (or the
+    # crate's users) do not build.
+    #   * ``member-build-rs``: a virtual workspace whose member ``b`` has
+    #     ``b/build.rs``; ``a`` depends on ``b``. The project root has none.
+    #   * ``build-key``: a root package whose script is named by
+    #     ``[package] build = "tools/gen.rs"``; there is no ``build.rs``.
+    const script =
+      "fn main() {\n" &
+      "    println!(\"cargo:rustc-check-cfg=cfg(from_build)\");\n" &
+      "    println!(\"cargo:rustc-cfg=from_build\");\n" &
+      "}\n"
+    const gatedLib =
+      "#[cfg(from_build)]\n" &
+      "pub fn answer() -> i32 { 42 }\n"
+    const pkgHead =
+      "version = \"0.1.0\"\n" &
+      "edition = \"2021\"\n" &
+      "publish = false\n"
+    for caseName in ["member-build-rs", "build-key"]:
+      checkpoint "case " & caseName
+      let scratch = getTempDir() / ("test_rust_convention_build_script_" & caseName)
+      if dirExists(scratch):
+        removeDir(scratch)
+      createDir(scratch)
+      let libName = if caseName == "member-build-rs": "a" else: "keyed"
+      writeFile(scratch / "reprobuild.nim",
+        "import repro_project_dsl\n" &
+        "package buildScriptWorkspace:\n" &
+        "  uses:\n" &
+        "    \"rust >=1.80\"\n" &
+        "\n" &
+        "  library " & libName & "\n")
+      if caseName == "member-build-rs":
+        createDir(scratch / "a" / "src")
+        createDir(scratch / "b" / "src")
+        writeFile(scratch / "Cargo.toml",
+          "[workspace]\n" &
+          "resolver = \"2\"\n" &
+          "members = [\"a\", \"b\"]\n")
+        writeFile(scratch / "a" / "Cargo.toml",
+          "[package]\nname = \"a\"\n" & pkgHead &
+          "\n[dependencies]\nb = { path = \"../b\" }\n")
+        writeFile(scratch / "a" / "src" / "lib.rs",
+          "pub fn twice() -> i32 { b::answer() * 2 }\n")
+        writeFile(scratch / "b" / "Cargo.toml",
+          "[package]\nname = \"b\"\n" & pkgHead)
+        writeFile(scratch / "b" / "build.rs", script)
+        writeFile(scratch / "b" / "src" / "lib.rs", gatedLib)
+      else:
+        createDir(scratch / "src")
+        createDir(scratch / "tools")
+        writeFile(scratch / "Cargo.toml",
+          "[package]\nname = \"keyed\"\n" & pkgHead &
+          "build = \"tools/gen.rs\"\n")
+        writeFile(scratch / "tools" / "gen.rs", script)
+        writeFile(scratch / "src" / "lib.rs",
+          gatedLib & "pub fn twice() -> i32 { answer() * 2 }\n")
+      defer:
+        removeDir(scratch)
+      require not fileExists(scratch / "build.rs")
+      if not rustToolchainAvailable():
+        skip("rustc or cargo not on PATH")
+        break
+      # The fixture is valid Cargo: with its script run, it builds.
+      let (cargoOut, cargoCode) = execCmdEx(
+        "cargo build --offline --quiet", workingDir = scratch)
+      checkpoint caseName & ": cargo build: " & cargoOut
+      require cargoCode == 0
+      let conv = rust_convention.rustConvention()
+      let request = dummyRequest(scratch)
+      require conv.recognize(scratch, request)
+      let fragment = conv.emitFragment(scratch, request)
+      var sawCrude = false
+      var modeAIds: seq[string] = @[]
+      for node in fragment.nodes:
+        if node.kind != gnkAction:
+          continue
+        let action = decodeBuildActionPayload(toBytes(node.payload))
+        if action.id.startsWith("rustc-"):
+          modeAIds.add(action.id)
+        if action.id.startsWith("crude-build-"):
+          sawCrude = true
+      checkpoint caseName & ": Mode A actions emitted: " & $modeAIds
+      check modeAIds.len == 0
+      check sawCrude
+
   test "emitFragment: Mode A rustc actions carry the crate environment":
     # A binary that embeds ``env!("CARGO_PKG_VERSION")`` and
     # ``env!("CARGO_BIN_NAME")``. The emitted metadata and link actions

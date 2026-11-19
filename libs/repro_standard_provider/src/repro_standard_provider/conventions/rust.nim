@@ -95,8 +95,9 @@
 ##     trade-off.
 ##
 ## **Still deferred** (post-M23):
-##   * ``build.rs`` crates — they keep routing through the Mode B crude
-##     fallback inside ``emitFragment``.
+##   * Crates with a build script — a build script in any package (a
+##     ``build.rs``, or a ``[package] build = "<path>"`` key) sends the
+##     whole project to the Mode B crude fallback inside ``emitFragment``.
 ##   * Full Mode A for crates.io / git deps — the convention currently
 ##     drops to the crude fallback when an external dep is detected.
 ##     A future milestone can graduate this to per-dep ``--extern``
@@ -227,6 +228,13 @@ type
       ## ``cargo metadata`` is non-empty) or an optional dependency.
       ## Mode A does no feature resolution, so such a package sends the
       ## whole workspace to Mode B (Rust.md §"Recognition" item 6).
+    hasBuildScript: bool
+      ## True when the package has a build script: a target of kind
+      ## ``custom-build`` in ``cargo metadata``, which covers both a
+      ## ``build.rs`` beside the manifest and a ``[package] build =
+      ## "<path>"`` key. Mode A runs no build script, so such a package
+      ## sends the whole workspace to Mode B (Rust.md §"Recognition"
+      ## item 5).
     crateEnv: seq[(string, string)]
       ## The package-level variables Cargo sets for every crate of this
       ## package (``CARGO_PKG_*``, ``CARGO_MANIFEST_DIR``,
@@ -257,6 +265,13 @@ type
       ## features enabled on one package depend on what every package
       ## that depends on it asks for, so the trigger is workspace-wide
       ## (Rust.md §"Features, lints and the crate environment").
+    hasBuildScript: bool
+      ## True when any package has a build script
+      ## (``RustPackage.hasBuildScript``). Routes the entire project
+      ## through Mode B: what the script emits (``cargo:rustc-cfg``,
+      ## ``cargo:rustc-env``, link directives, files under ``OUT_DIR``)
+      ## reaches only a ``rustc`` that cargo drives (Rust.md
+      ## §"Recognition" item 5).
 
 proc readReprobuildSource(projectRoot: string): string =
   ## Read the project file (``repro.nim`` or legacy ``reprobuild.nim``)
@@ -755,6 +770,22 @@ proc packageDeclaresFeatures(pkgNode: JsonNode): bool =
         return true
   false
 
+proc packageHasBuildScript(pkgNode: JsonNode): bool =
+  ## Whether ``cargo metadata`` lists a build script for the package: a
+  ## target whose ``kind`` holds ``custom-build``. Cargo reports one for a
+  ## ``build.rs`` beside the manifest and for a ``build = "<path>"`` key
+  ## alike, and none when ``build = false``.
+  if "targets" notin pkgNode or pkgNode["targets"].kind != JArray:
+    return false
+  for target in pkgNode["targets"]:
+    if target.kind != JObject or "kind" notin target or
+       target["kind"].kind != JArray:
+      continue
+    for k in target["kind"]:
+      if k.kind == JString and k.getStr() == "custom-build":
+        return true
+  false
+
 proc loadProject(projectRoot: string;
                  metadata: JsonNode): RustProject =
   ## Parse ``cargo metadata`` into our flattened ``RustProject``. Detects
@@ -830,7 +861,7 @@ proc loadProject(projectRoot: string;
         # M23: Also note "build" and "dev" kinds. Build-script
         # dependencies (``kind == "build"``) wire into build.rs which
         # already routes through the Mode B crude fallback (see
-        # ``hasBuildRs``). Dev dependencies (``kind == "dev"``) are
+        # ``hasBuildScript``). Dev dependencies (``kind == "dev"``) are
         # only consumed by tests — the M22 test target compile would
         # need to thread them, but for now dev-deps are ignored at the
         # default-build surface and tests fall back to crude when they
@@ -870,6 +901,9 @@ proc loadProject(projectRoot: string;
     let hasFeatures = packageDeclaresFeatures(pkgNode)
     if hasFeatures:
       result.hasFeatures = true
+    let hasBuildScript = packageHasBuildScript(pkgNode)
+    if hasBuildScript:
+      result.hasBuildScript = true
     let crateEnv = packageCrateEnv(pkgNode,
       if manifestPath.len > 0: manifestPath
       else: projectRoot / "Cargo.toml")
@@ -886,6 +920,7 @@ proc loadProject(projectRoot: string;
         workspaceDeps: workspaceDeps,
         hasExternalDeps: hasExternalDeps,
         hasFeatures: hasFeatures,
+        hasBuildScript: hasBuildScript,
         crateEnv: crateEnv))
       continue
     result.packages.add(RustPackage(
@@ -896,6 +931,7 @@ proc loadProject(projectRoot: string;
       workspaceDeps: workspaceDeps,
       hasExternalDeps: hasExternalDeps,
       hasFeatures: hasFeatures,
+      hasBuildScript: hasBuildScript,
       crateEnv: crateEnv))
   # Workspace detection: prefer ``workspace_members.len > 1`` (the
   # robust signal cargo metadata emits) but fall back to the textual
@@ -1678,7 +1714,8 @@ proc rustCrudeFallback(projectRoot: string;
                        request: ProviderGraphRequest):
                          GraphFragment {.gcsafe.} =
   ## Mode B emitter for Rust projects that can't take the Mode A path
-  ## (today: any project carrying a ``build.rs``). Delegates to
+  ## (a build script in any package, an external dependency, or a
+  ## feature: Rust.md §"Recognition" items 5 and 6). Delegates to
   ## ``cargo build --release --locked --offline`` under io-monitor
   ## monitoring per the M6 spec.
   {.cast(gcsafe).}:
@@ -1738,7 +1775,8 @@ proc rustEmitFragment(projectRoot: string;
   ## per-package + per-target info, register every (metadata, link) pair
   ## via the DSL, and hand the whole thing to ``buildPackageFragment``.
   ##
-  ## **M6 routing**: when the project carries a ``build.rs``, the Mode A
+  ## **M6 routing**: when any package has a build script (a root or
+  ## member ``build.rs``, or a ``build = "<path>"`` key), the Mode A
   ## graph would be wrong (rustc alone can't honour build-script env
   ## vars / linker hints) so we delegate to ``rustCrudeFallback``.
   ##
@@ -1808,6 +1846,14 @@ proc rustEmitFragment(projectRoot: string;
     # dependency anywhere sends the whole workspace to Mode B, where
     # cargo resolves them.
     if project.hasFeatures:
+      return rustCrudeFallback(projectRoot, request)
+    # Rust.md §"Recognition" item 5: Mode A runs no build script. The
+    # ``hasBuildRs`` check above sees only ``<projectRoot>/build.rs``; a
+    # workspace member's ``build.rs``, or a script named by ``[package]
+    # build = "<path>"``, is found here, as the ``custom-build`` target
+    # ``cargo metadata`` reports. The whole workspace goes to Mode B, as
+    # for item 6: a Mode A sibling could not consume a Mode B crate's rlib.
+    if project.hasBuildScript:
       return rustCrudeFallback(projectRoot, request)
     # Verify every declared source path actually exists; cargo metadata
     # can sometimes report stale entries if the user edits Cargo.toml
