@@ -618,7 +618,9 @@ proc dispatchBuildActions(opts: ApplyOptions; result: var ApplyResult) =
 type
   PendingSwitchGuard* = proc (applyStateDir: string; target: SystemProfile;
                               hasTarget: bool):
-    tuple[ok: bool; why: string] {.closure, gcsafe.}
+    tuple[ok: bool; why: string; notes: seq[string]] {.closure, gcsafe.}
+    ## ``notes``: what the guard's own housekeeping reports (the add-on's
+    ## orphan sweep of its root snapshots), for the apply to print.
   PendingSwitchCommitted* = proc (applyStateDir: string; target: SystemProfile;
                                   clean: bool) {.closure, gcsafe.}
   PendingSwitchStartResolved* = proc (applyStateDir: string;
@@ -2409,6 +2411,7 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
   if pendingSwitchGuard != nil:
     let g = pendingSwitchGuard(opts.stateDir, parseSystemProfile(profileText),
                                not opts.carriedStateChecked)
+    for n in g.notes: result.diagnostics.add("root snapshots: " & n)
     if not g.ok:
       raise newException(EPendingSwitch, "an interrupted add-on switch " &
         "is pending on this host and recovery did not resolve it; " &

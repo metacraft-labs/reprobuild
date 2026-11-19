@@ -1172,6 +1172,9 @@ proc newOmarchyGuestOver*(image: string; diskGiB = OmarchyImageGiB;
     removeFile(result.seedPath)
     result.seedPath = ""
     result.uefi = true
+    # The desktop session is part of the base: the VM keeps its emulated
+    # display adapter.
+    result.displayAdapter = true
     result.keyPath = result.runDir / "image_ed25519"
     copyFile(key, result.keyPath)
     setFilePermissions(result.keyPath, {fpUserRead, fpUserWrite})
@@ -1319,6 +1322,8 @@ proc newArchGuest*(b: BaseImage; diskGiB = ArchImageGiB; cpus = 0;
   if diskGiB < ArchImageGiB:
     raise newException(TestBedError, "an Arch guest's disk is at least " &
       $ArchImageGiB & " GiB")
+  # No emulated display (``Guest.displayAdapter`` false, the test bed's
+  # default); the Omarchy VM keeps its display (``newOmarchyGuestOver``).
   newGuest(b, diskGiB = diskGiB, cpus = cpus, memoryMB = memoryMB,
            image = archGoldenImage(archVariantOf(b)))
 

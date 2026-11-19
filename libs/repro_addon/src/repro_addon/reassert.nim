@@ -43,6 +43,7 @@ import repro_infra/start_holds
 
 import repro_infra
 from repro_infra/start_holds import templateOf
+import repro_infra/addon_diagnostics
 import repro_local_store/store
 import repro_peer_cache/auth as peerAuth
 from repro_deploy_agent/secrets import ensureRecipientKeyFile
@@ -454,7 +455,8 @@ proc afterRecovery*(rec: RecoveryOutcome; stateDir: string;
 
 proc recoverPendingSwitch*(stateDir: string; atBoot: bool;
                            driver: CollisionDriver = nil;
-                           bootConfirm = false): RecoveryOutcome =
+                           bootConfirm = false;
+                           site = hostSnapshotSite()): RecoveryOutcome =
   ## Finish or revert an interrupted switch (see the module header), and
   ## start again the triggers a revert could not (§13 decision 160) --
   ## also those the switch it finishes or reverts leaves on record, so a
@@ -471,16 +473,25 @@ proc recoverPendingSwitch*(stateDir: string; atBoot: bool;
   ## was found, under the host apply lock and after the marker was decided.
   ## A recovery that deferred to the live switch leaves the sweep to that
   ## switch; one that finds another apply holding the lock leaves it to
-  ## that apply's own pending check.
+  ## that apply's own pending check. A recovery that did not resolve the
+  ## marker sweeps nothing: the marker stays for an operator, and the
+  ## snapshots of the switch it records are its way back. ``site`` is
+  ## where snapper is (a fixture tree in a unit test).
   result = afterRecovery(recoverMarker(stateDir, atBoot, driver, bootConfirm),
                          stateDir, atBoot = atBoot and not bootConfirm)
   if result.deferred: return
   when mutated("reassert-skips-recovery"):
     return
+  when mutated("recovery-skips-snapshot-sweep"):
+    return
+  if not result.resolved:
+    result.swept = @[diagnosticMessage(adSnapshotLeft, "the orphan sweep " &
+      "did not run: the pending marker in " & stateDir & " stays")]
+    return
   var (hostLock, holder, _) = tryAcquireHostApplyLock("add-on snapshot sweep")
   if holder.len > 0: return
   defer: hostLock.release()
-  result.swept = sweepFor(stateDir, markerStateDirs(stateDir))
+  result.swept = sweepFor(stateDir, markerStateDirs(stateDir), site)
 
 type CommittedStarts* = object
   ## What a recovery starts again (``committedStarts``).
@@ -694,8 +705,9 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
                            bootId = currentBootId();
                            pointer = AddonStateDirPointer;
                            pointerOwner = 0;
-                           target = SystemProfile(); hasTarget = false):
-    tuple[ok: bool; why: string] =
+                           target = SystemProfile(); hasTarget = false;
+                           site = hostSnapshotSite()):
+    tuple[ok: bool; why: string; notes: seq[string]] =
   ## The apply-side check (§7.7), run with the host apply lock held. For
   ## each pending marker: one written by this process, in this boot, is
   ## the caller's own switch and is left to it. A marker an older build
@@ -717,7 +729,7 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
           if hasTarget and hasTriggersToRestart(dir) and
               unresolvedRestartEntries(dir, target).len == 0:
             continue
-          return (false, dir & ": " & rec.lines.join("; "))
+          return (false, dir & ": " & rec.lines.join("; "), result.notes)
       continue
     var m = PendingMarker()
     var readable = true
@@ -732,16 +744,18 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
         let live = ownerlessSwitchMayBeLive(dir, pid)
         if live.len > 0:
           return (false, "the pending marker in " & dir & " records no " &
-            "owner (an older build wrote it) and " & live)
+            "owner (an older build wrote it) and " & live, result.notes)
     let rec = recover(dir)
+    result.notes.add(rec.swept)
     if not (rec.resolved and not rec.deferred):
-      return (false, dir & ": " & rec.lines.join("; "))
+      return (false, dir & ": " & rec.lines.join("; "), result.notes)
   # Every apply's pending check runs the orphan sweep once the markers are
   # decided (spec §7.2, §13 decision 116); the caller holds the host apply
-  # lock. What it could not delete is reported by the next recovery too.
-  discard sweepFor(applyStateDir, markerStateDirs(applyStateDir, pointer,
-                                                   pointerOwner))
-  (true, "")
+  # lock. What it deleted and what it could not are the caller's to print.
+  when not mutated("recovery-skips-snapshot-sweep"):
+    result.notes.add(sweepFor(applyStateDir, markerStateDirs(applyStateDir,
+      pointer, pointerOwner), site))
+  result.ok = true
 
 proc fullApplyRecordProfile*(target: SystemProfile): SystemProfile =
   ## What a full apply's generation is compared with the record of triggers
@@ -799,7 +813,7 @@ proc installPendingSwitchGuard*(recover: SwitchRecovery = nil;
         recoverPendingSwitch(dir, atBoot = false)
   pendingSwitchGuard = proc (applyStateDir: string; target: SystemProfile;
                             hasTarget: bool):
-      tuple[ok: bool; why: string] {.closure, gcsafe.} =
+      tuple[ok: bool; why: string; notes: seq[string]] {.closure, gcsafe.} =
     {.cast(gcsafe).}:
       checkPendingSwitches(applyStateDir, r, pointer = pointer,
         pointerOwner = pointerOwner,
