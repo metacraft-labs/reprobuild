@@ -520,6 +520,8 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
           u.discardUnacknowledgedStoreEvidence))
       stdout.write(discardReport(r))
       for p in r.removed: stdout.write("removed " & p & "\n")
+      for l in r.guardUnitPasses:
+        stdout.write("network guard units: " & l & "\n")
       for d in r.drift: stdout.write("left in place (drift): " & d & "\n")
       for n in r.notes: stdout.write("note: " & n & "\n")
       for k in r.keptEvidence:
@@ -758,6 +760,38 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
         stderr.write("repro system addon test-sleep: only a test-seam " &
           "build runs it\n")
       return seamSleepCommand(c.testSleep.seconds)
+    of AddonVerb.testAgentApply:
+      # Seam builds only: the switch as a deploy-agent apply enters it
+      # (an agent sequence), for the network guard's control (aa) -- the
+      # tick reports a pending network marker, arms no timer and applies
+      # nothing. The full tick's signed-manifest path is A8's.
+      when AddonTestSeams:
+        try:
+          discard runAddonApply(AddonApplyOptions(stateDir: DefaultStateDir,
+            hostIdentity: readHostname(),
+            userProfileText: readFile(c.testAgentApply.profile),
+            agentSequence: high(uint32).uint64))
+          stdout.write("test-agent-apply: applied\n")
+          return 0
+        except CatchableError as e:
+          stdout.write("test-agent-apply: " & e.msg & "\n")
+          return 1
+      else:
+        stderr.write("repro system addon test-agent-apply: only a " &
+          "test-seam build runs it\n")
+        return 2
+    of AddonVerb.revertNetwork:
+      # What a network-guard timer runs (spec §4.5 step 4), from the
+      # out-of-store copy /var/lib/repro/bin/repro: never refuses.
+      let rn = c.revertNetwork
+      if rn.attempt.len != 32:
+        raise newException(ValueError, "revert-network needs --attempt " &
+          "<32 hex digits>")
+      return runRevertNetwork(
+        (if rn.stateDir.len > 0: rn.stateDir else: DefaultStateDir),
+        rn.previous, rn.attempt, rn.reason)
+    of AddonVerb.confirm:
+      return runConfirm(DefaultStateDir, c.confirm.generation)
   except ValueError as e:
     stderr.write("repro system addon " & cmd & ": " & e.msg & "\n")
     return 2
@@ -822,6 +856,9 @@ proc renderAddonSections*(r: AddonApplyResult): string =
   if r.rootSnapshot.len > 0:
     result.add("root snapshot taken: " & r.rootSnapshot & "\n")
   for n in r.snapshotNotes: result.add("root snapshots: " & n & "\n")
+  # The network class's report and what its guard did (spec §4.5, §8.5).
+  for l in r.networkPlan: result.add(l & "\n")
+  for n in r.guardNotes: result.add("network guard: " & n & "\n")
   if r.baseIdentity.id.len > 0:
     # The base the plan was computed against (§7.4) and, after a
     # distribution upgrade, what changed since the current generation (§7.9).

@@ -113,6 +113,11 @@ proc generationDirExists*(stateDir, generationId: string): bool =
     if kind in {pcDir, pcLinkToDir} and name == generationId:
       return true
   false
+proc stagedEnvelopePath*(stateDir, generationId: string): string =
+  ## The envelope an apply that stages its commit wrote before its
+  ## after-hook (``ApplyPhaseHooks.stageEnvelope``): beside the
+  ## generation's audit log, never read as a generation by ``history``.
+  generationDir(stateDir, generationId) / "envelope.staged"
 
 proc pointerPath*(stateDir, generationId: string): string =
   generationDir(stateDir, generationId) / PointerFileName

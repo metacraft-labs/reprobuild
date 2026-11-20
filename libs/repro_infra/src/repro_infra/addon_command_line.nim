@@ -198,6 +198,8 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
       quote do:
         subcmd "test-sleep", visibility = hidden:
           pos seconds is int
+        subcmd "test-agent-apply", visibility = hidden:
+          flag profile is string, required = true
     else:
       newStmtList()
   quote do:
@@ -269,6 +271,20 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
     subcmd "secrets", help = "Re-materialise the current generation's " &
         "secrets from the retained envelope":
       boolFlag boot is bool, help = "The boot secrets unit: always exit 0"
+    subcmd "confirm", help = "From an SSH session opened after a network " &
+        "generation's switch began, confirm it: the watching apply " &
+        "disarms the network guard once every invariant holds":
+      pos generation is string, help = "The generation to confirm"
+    subcmd "revert-network", visibility = internal,
+        help = "What a network-guard timer runs: restore the previous " &
+          "generation's network objects and complete the revert; not for " &
+          "operators":
+      pos previous is string, required = false,
+        help = "The generation the revert goes back to"
+      flag attempt is string, required = true,
+        help = "The guarded attempt (32 hex digits)"
+      flag reason is string, help = "Why the guard reverts"
+      flag stateDir is string, help = "The add-on's state directory"
     subcmd "probe", help = "Run one tcp: or http:// health check here":
       pos healthCheck is string, help = "The health check"
     subcmd "secret", help = "Seal a secret to this host":

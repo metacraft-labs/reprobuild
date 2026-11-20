@@ -44,8 +44,11 @@ type
       ## after the switch's daemon-reload, does not hold the floor it was
       ## rendered under (spec §10.1): nothing was started.
     adNetworkGuard = "EAddOnNetworkGuard"
-      ## A `network` generation failed one of the guard's invariants and was
-      ## reverted.
+      ## The network guard (spec §4.5): a `network` generation failed one of
+      ## the guard's invariants, or its timer fired, and was reverted
+      ## (recorded `rolled-back`); or, before the switch, an address another
+      ## LAN device holds answered the duplicate-address probe, or what the
+      ## guard checks is not on the host.
     adCollision = "EAddOnCollision"
       ## A refusal of the collision decision table (spec §4.3) that has no
       ## more specific diagnostic: a symbolic link on the target path, a
@@ -69,8 +72,10 @@ type
       ## The base cannot host the egress observer: no `nft`, or a kernel
       ## without the nftables features it needs. Bootstrap has no fallback.
     adGuardTimer = "EAddOnGuardTimer"
-      ## A network guard timer could not be armed (spec §4.5, §8.4).
-      ## Specified; nothing raises it until the network guard lands.
+      ## Arming a network-guard timer failed (`systemd-run` refused, or the
+      ## guard's static `repro` copy is missing and the store is unreadable;
+      ## spec §4.5 step 4, §13 decisions 125-128). Before a switch the apply
+      ## refuses; during a revert it is reported and the revert goes on.
     adHostBooting = "EAddOnHostBooting"
       ## A switch that would record a loaded base unit's state for the
       ## first time was refused because the host is still booting
