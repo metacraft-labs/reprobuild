@@ -90608,6 +90608,11 @@ type
       ## for the build the verb-alias and
       ## certifying paths run. Selectors and the words after ``--`` are not
       ## in it.
+    shardBuildFlags: seq[string]
+      ## ``buildFlags`` without ``--write-report``: the command line of the
+      ## build a sharded run (``--shard``) starts. There ``--write-report``
+      ## names the shard's own report, which the run writes itself, so the
+      ## build must not be told to write its report at the same path.
     lockFlag: string
       ## The ``--lock=<value>`` word that bound ``default``, as given (the
       ## bare ``PATH`` form or ``default=PATH``); empty when no ``--lock``
@@ -93174,6 +93179,11 @@ proc testOptionsOf[C, O](c: C; origin: O): ReproTestShardOpts =
   # is left out, because the build reads the same variable.
   result.buildFlags = argvOf(origin, only = reproBuildFlagNames(),
     commandWords = false)
+  # The sharded run's build: the same words, the report flag never written
+  # (``--no-write-report`` still is; it means the same to both).
+  result.shardBuildFlags = argvOf(origin,
+    only = reproBuildFlagNames(excluding = [reproBuildReportParam]),
+    commandWords = false)
 
 proc testBuildArgs(opts: ReproTestShardOpts;
                    selectors: seq[string]): seq[string] =
@@ -95092,12 +95102,10 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
     writeFile(partitionFilePath, lines.join("\n") & "\n")
 
   # The build, scoped to exactly the assigned test commands. The shard's own
-  # report is written below; ``--write-report`` names it, not a build report.
+  # report is written below; ``--write-report`` names it, not a build report,
+  # so the build gets the words without it (``shardBuildFlags``).
   var shardOpts = opts
-  shardOpts.buildFlags = @[]
-  for arg in opts.buildFlags:
-    if not arg.startsWith("--write-report"):
-      shardOpts.buildFlags.add(arg)
+  shardOpts.buildFlags = opts.shardBuildFlags
   var run: CertifyingRun
   let start = epochTime()
   if assigned.len == 0:
@@ -95475,15 +95483,16 @@ proc reproTestRunVariants*(args: openArray[string]):
       delEnv("REPRO_VARIANTS")
 
 proc reproTestBuildWords*(args: openArray[string]):
-    tuple[buildFlags, variants: seq[string]] =
+    tuple[buildFlags, variants, shardBuildFlags: seq[string]] =
   ## What ``repro test <args>`` hands the builds it runs (``buildFlags``:
-  ## the build flags its command line gave, as words) and the variant
+  ## the build flags its command line gave, as words; ``shardBuildFlags``:
+  ## those a sharded run's build gets, without ``--write-report``) and the variant
   ## assignments it evaluates the recipe with itself (``variants``: the
   ## certificate plan, the lock refresh, the sharded path). Runs nothing;
   ## for the tests of the build's command line.
   let (c, origin) = loadTestCommandLine(args)
   let opts = testOptionsOf(c, origin)
-  (opts.buildFlags, opts.variants)
+  (opts.buildFlags, opts.variants, opts.shardBuildFlags)
 
 const checkSetTarget* = "pre-commit"
   ## Agents-Push-Gate.md §2 — the conventional target name a pre-commit
