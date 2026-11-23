@@ -204,10 +204,13 @@ proc missingGeneration0Objects*(own: string): seq[OwnObject] =
   # §13 decision 157: the boot-confirm unit, on the re-assert unit's engine
   # (``repointReassert`` moves both).
   if (UnitBlockHead & BootConfirmUnit & "\"\n") notin own:
-    let exe = reassertExeOf(unitContentOf(own, ReassertUnit))
+    let reassert = unitContentOf(own, ReassertUnit)
+    let exe = reassertExeOf(reassert)
     if exe.len > 0:
+      # On an Omarchy base, the re-assert unit's read-only home (AR6).
       result.add(OwnObject(kind: ookUnit, unit: BootConfirmUnit,
-        path: unitPath(BootConfirmUnit), content: bootConfirmUnit(exe),
+        path: unitPath(BootConfirmUnit), content: bootConfirmUnit(exe,
+          homeReadOnly = "ProtectHome=read-only\n" in reassert),
         enabled: true))
 
 type

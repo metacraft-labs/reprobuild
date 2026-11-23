@@ -259,6 +259,15 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
       boolFlag afterDpkg is bool,
         help = "The apt hook: also report packages that now own ledger " &
           "paths; always exit 0"
+      boolFlag afterPacman is bool,
+        help = "The ALPM hook: as --after-dpkg, and .pacnew/.pacsave " &
+          "beside ledger paths, a packaged hook of the ALPM hook's name, " &
+          "and the base identity re-observed against the supported " &
+          "matrix; always exit 0"
+      boolFlag afterBaseUpdate is bool,
+        help = "The Omarchy post-update hook: as --after-pacman, and the " &
+          "overrideBaseLayer acknowledgements re-checked against the " &
+          "installed Omarchy's scripts; always exit 0"
     subcmd "boot-confirm":
       help "Replay a pending switch the " &
           "re-assertion left to the boot-confirm unit; always exit 0"

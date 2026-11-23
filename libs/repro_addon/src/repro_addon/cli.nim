@@ -537,6 +537,12 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
         # The apt hook (spec §7.8): ledger digests, new package owners of
         # ledger paths, changed vendor units; recorded, always exit 0.
         return runAfterDpkgCli()
+      if c.verify.afterPacman:
+        # The ALPM hook (spec §7.8; AR6); always exit 0.
+        return runHookCli(hkAlpm)
+      if c.verify.afterBaseUpdate:
+        # The Omarchy post-update hook (spec §4.3.2; AR6); always exit 0.
+        return runHookCli(hkOmarchy)
       if c.verify.boot:
         # Report-only callers (the boot unit, the apt hook) must never fail
         # whatever invoked them, so nothing here may raise or exit non-zero.
