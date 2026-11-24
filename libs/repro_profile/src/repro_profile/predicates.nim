@@ -126,7 +126,7 @@ proc canonicalOr(parts: seq[string]): string =
 # Generated from `predicate_names`, the list the predicate grammar
 # (`repro_home_intent/predicate`) evaluates, so there is no combinator
 # without an evaluator: `windows()`, `macos()`, `linux()`, `bsd()`,
-# `wsl()`, `x86_64()`, `arm64()`, `arm32()`. A `headless()` template used
+# `wsl()`, `nixos()`, `x86_64()`, `arm64()`, `arm32()`. A `headless()` template used
 # to sit here with no evaluator behind it (reprobuild-pm issue
 # 2026-10-13-headless-predicate-template-has-no-evaluator); a profile that
 # writes it now fails to compile, naming the identifier.

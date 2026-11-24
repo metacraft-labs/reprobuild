@@ -881,7 +881,7 @@ when defined(posix):
     ## `setsid`/`setpgid` and so left the group.
     var children: Table[int, seq[int]]
     let (text, code) = uncontrolledExecCmdEx("/bin/ps -A -o pid= -o ppid=")
-    if code != 0: return @[]
+    if code != 0: return newSeq[Pid]()
     for line in text.splitLines:
       let f = line.splitWhitespace
       if f.len != 2: continue
@@ -904,7 +904,7 @@ when defined(posix):
     ## follows are gone. They are SIGSTOPped as they are found (and the walk
     ## repeated until nothing new appears) so none can fork its way out of the
     ## snapshot while it is taken; SIGKILL ends a stopped process.
-    var victims: seq[Pid] = @[]
+    var victims = newSeq[Pid]()
     for _ in 0 ..< 16:
       var fresh = false
       for d in descendantsOf(p.pid):

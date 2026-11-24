@@ -564,53 +564,78 @@ repro lock refresh --provisioning: re-selection refused; {lock} was not written:
         contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
       fix: contributor "github:example/fed-catalog-a" is offered by 2 imported catalogs: "fed-catalog-a-mirror" ({decl}:13), "fed-catalog-a" ({decl}:8). A contributor id names one publisher and no policy can choose between two catalogs that claim it: remove the [[import]] of the catalog that should not offer it from {decl} (or pin it at a revision that does not), then re-select with `repro lock refresh --provisioning {dir}`"""
 
-suite "federated catalog diagnostics are actionable":
+# The fixture every case reads: real catalog repositories published through
+# the production publisher (spawning `nim c`), a shared clone, and the golden
+# placeholders. It is built on the first case that RUNS, from `setup`, not in
+# the suite body: a suite body runs whenever the binary starts, so building it
+# there made the runner's `--list-json` probe (and, grouped, every case of
+# every member of the group binary) pay for the whole publication. The
+# cases still share one construction per process, as they did.
+var
+  fixtureBuilt = false
+  top: string
+  env: HermeticEnvironment
+  archiveA, archiveB: FixtureArchive
+  w: StandardWorld
+  fp: string
+  defs: seq[ProvisioningContributionDef]
+  mirrorA, mirrorP: CatalogRepo
+  revMirrorA, revMirrorP: string
+  p2: tuple[revision: string; files: seq[PublishedArtifactFile]]
+  fp2: string
+  base: Table[string, string]
+
+proc identity(files: seq[PublishedArtifactFile]): string =
+  catalogArtifactIdentity(files.mapIt(it.artifact))
+proc providerAt(repo: CatalogRepo; rev: string): string =
+  catalogProviderIdentity("sha1",
+    rootTreeOf(sharedCloneOf(env.clonesRoot, repo.remote), rev))
+
+proc buildFixture() =
+  ## Construct the fixture once per process; see the note above.
+  if fixtureBuilt:
+    return
+  fixtureBuilt = true
   loadGolden()
   when defined(windows):
     putEnv("PATH", getEnv("SystemRoot", r"C:\Windows") / "System32" & ";" &
       getEnv("PATH"))
   putEnv("REPRO_CACHE_DISABLE", "1")
-  let top = createTempDir("repro-diag-", "")
-  var env = enterHermeticEnvironment(top)
+  top = createTempDir("repro-diag-", "")
+  env = enterHermeticEnvironment(top)
   consumersRoot = top / "consumers"
-  let archiveA = buildFixtureArchive(top, "a1", "diag-tool-from-a",
+  archiveA = buildFixtureArchive(top, "a1", "diag-tool-from-a",
     FedToolTopDir, FedToolExecutable)
-  let archiveB = buildFixtureArchive(top, "b1", "diag-tool-from-b",
+  archiveB = buildFixtureArchive(top, "b1", "diag-tool-from-b",
     FedToolTopDir, FedToolExecutable)
-  let w = newStandardWorld(top, "dx", archiveA, archiveB, env.clonesRoot)
-  let fp = w.toolFingerprint
-  let defs = @[consumerDef(FedContributorA, archiveA, fp),
+  w = newStandardWorld(top, "dx", archiveA, archiveB, env.clonesRoot)
+  fp = w.toolFingerprint
+  defs = @[consumerDef(FedContributorA, archiveA, fp),
     consumerDef(FedContributorB, archiveB, fp)]
   # A mirror of catalog A under another remote (the same generated
   # publication: the same contributor id offered twice) and a mirror of the
   # interface catalog (a second owner of the canonical interface).
-  let mirrorA = initCatalogRepo(top / "dx", "fed-catalog-a-mirror",
+  mirrorA = initCatalogRepo(top / "dx", "fed-catalog-a-mirror",
     fedRemote("dx", "fed-catalog-a-mirror"))
-  let revMirrorA = mirrorA.publishRevision(fedCatalogSource("fedCatalogA",
+  revMirrorA = mirrorA.publishRevision(fedCatalogSource("fedCatalogA",
     [fedContribution(FedContributorA, archiveA, fp)]), "mirror A").revision
   discard mirrorA.syncSharedClone(env.clonesRoot)
-  let mirrorP = initCatalogRepo(top / "dx", "fed-packages-mirror",
+  mirrorP = initCatalogRepo(top / "dx", "fed-packages-mirror",
     fedRemote("dx", "fed-packages-mirror"))
-  let revMirrorP = mirrorP.publishRevision(canonicalToolSource(FedToolPackage,
+  revMirrorP = mirrorP.publishRevision(canonicalToolSource(FedToolPackage,
     FedToolExecutable), "mirror interfaces").revision
   discard mirrorP.syncSharedClone(env.clonesRoot)
   # A second interface revision on the interface catalog's branch v2: the
   # tool gained a flag, so the contributions pinned to v1 are incompatible.
-  let p2 = w.packages.publishRevision(
+  p2 = w.packages.publishRevision(
     canonicalToolSource(FedToolPackage, FedToolExecutable).replace(
       "        flag verbose, bool\n",
       "        flag verbose, bool\n        flag quiet, bool\n"),
     "interface v2", branch = "v2")
   discard w.packages.syncSharedClone(env.clonesRoot)
-  let fp2 = fingerprintHexOf(p2.files[0].artifact)
+  fp2 = fingerprintHexOf(p2.files[0].artifact)
 
-  proc identity(files: seq[PublishedArtifactFile]): string =
-    catalogArtifactIdentity(files.mapIt(it.artifact))
-  proc providerAt(repo: CatalogRepo; rev: string): string =
-    catalogProviderIdentity("sha1",
-      rootTreeOf(sharedCloneOf(env.clonesRoot, repo.remote), rev))
-
-  var base = initTable[string, string]()
+  base = initTable[string, string]()
   # The goldens were observed on amd64-windows; the platform pair is the
   # host's, so it is a placeholder like every other run-specific value.
   base["host"] = Host
@@ -644,22 +669,26 @@ suite "federated catalog diagnostics are actionable":
     contribution: recordOfPublished(w.publishedA1),
     providerIdentity: base["provA1"]), noContributionResolver).hex
 
-  proc ctx(dir: string): Table[string, string] =
-    result = base
-    result["dir"] = dir
-    result["decl"] = dir / CatalogImportsFileName
-    result["lock"] = dir / "repro.lock"
+proc ctx(dir: string): Table[string, string] =
+  result = base
+  result["dir"] = dir
+  result["decl"] = dir / CatalogImportsFileName
+  result["lock"] = dir / "repro.lock"
 
-  proc nothingRevision(): string =
-    ## The crafted commit that publishes nothing, on branch `nothing` of
-    ## catalog A, synced into the shared clone. Every case that needs it
-    ## asks here: a case is also run on its own (`--run`), where no earlier
-    ## case has created the branch.
-    result = git(["for-each-ref", "--format=%(objectname)",
-      "refs/heads/nothing"], w.a.upstream).strip()
-    if result.len == 0:
-      result = w.a.publishCommit(@[], "nothing", branch = "nothing")
-    discard w.a.syncSharedClone(env.clonesRoot)
+proc nothingRevision(): string =
+  ## The crafted commit that publishes nothing, on branch `nothing` of
+  ## catalog A, synced into the shared clone. Every case that needs it
+  ## asks here: a case is also run on its own (`--run`), where no earlier
+  ## case has created the branch.
+  result = git(["for-each-ref", "--format=%(objectname)",
+    "refs/heads/nothing"], w.a.upstream).strip()
+  if result.len == 0:
+    result = w.a.publishCommit(@[], "nothing", branch = "nothing")
+  discard w.a.syncSharedClone(env.clonesRoot)
+
+suite "federated catalog diagnostics are actionable":
+  setup:
+    buildFixture()
 
   test "an ambiguous selection names each candidate and the [[policy]] that resolves it":
     let dir = consumer("ambiguous", w.standardImports(), policy = @[])
@@ -1259,5 +1288,6 @@ suite "federated catalog diagnostics are actionable":
     finally:
       moveDir(bare & ".aside", bare)
 
+if fixtureBuilt:
   env.leave()
   removeDir(extendedPath(top))

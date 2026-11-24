@@ -84,7 +84,15 @@ proc addPrivateStorePath(scratch, tag: string): string =
 proc rootLinksOf(storePath: string): seq[string] =
   ## Every GC root Nix itself reports for `storePath`, as the root's own
   ## path (the left-hand side of `<root> -> <path>`).
+  ##
+  ## A query that FAILED is not an answer of "no roots". Read as one, it made
+  ## every `rootsUnder(...).len == 0` check pass vacuously and every `> 0`
+  ## check fail without saying why, so a failed query raises with Nix's own
+  ## output instead.
   let res = nixStore(["--query", "--roots", storePath])
+  if res.code != 0:
+    raise newException(OSError, "nix-store --query --roots " & storePath &
+      " exited " & $res.code & ":\n" & res.output)
   for line in res.output.splitLines():
     let arrow = line.find(" -> ")
     if arrow > 0 and line[arrow + 4 .. ^1].strip() == storePath:
@@ -113,7 +121,12 @@ proc deleteIsRefused(storePath: string): bool =
   let res = nixStore(["--delete", storePath])
   checkpoint("nix-store --delete " & storePath & " -> exit " & $res.code &
     "\n" & res.output)
-  res.code != 0 and (dirExists(storePath) or fileExists(storePath))
+  # Refused BECAUSE the path is alive, not because the call failed for some
+  # other reason (a daemon error, an interrupted connection): any failure
+  # leaves the path in place, so "non-zero and still there" alone would
+  # report a root that nobody made.
+  res.code != 0 and "since it is still alive" in res.output and
+    (dirExists(storePath) or fileExists(storePath))
 
 proc deleteSucceeds(storePath: string): bool =
   let res = nixStore(["--delete", storePath])
@@ -203,6 +216,21 @@ proc dumpTrace(res: BuildRunResult): string =
   for event in res.trace:
     result.add(event.actionId & " " & event.event & " " & event.detail & "\n")
 
+proc dumpRootPool(cacheRoot: string): string =
+  ## The engine's side of the rooting: every link in the ledger's pool and
+  ## where it points, so a missing root says whether the engine never made
+  ## the link or Nix does not report one that exists.
+  let pool = cacheRoot / "nix-gc-roots" / "store"
+  if not dirExists(pool):
+    return "(no pool directory " & pool & ")"
+  for kind, child in walkDir(pool):
+    result.add(child & " [" & $kind & "]")
+    if kind in {pcLinkToFile, pcLinkToDir}:
+      result.add(" -> " & (try: expandSymlink(child) except OSError: "?"))
+    result.add("\n")
+  if result.len == 0:
+    result = "(pool directory " & pool & " is empty)"
+
 suite "Nix GC roots cover working-tree build outputs":
 
   test "an output's store references are rooted, re-rooted, detected and pruned":
@@ -229,7 +257,14 @@ suite "Nix GC roots cover working-tree build outputs":
     check first.byId("gc/link").status == asSucceeded
     check first.byId("gc/link").launched
     check f.runCount == 1
-    checkpoint("roots of p1: " & $rootLinksOf(p1))
+    # This check has failed only inside full suite runs (runs 48, 49, 56),
+    # always here and never at the later `> 0` checks, with "roots of p1:
+    # @[]" and nothing else. Record what the engine did, what it left in its
+    # pool and what Nix answered, so the next failure names its arm.
+    checkpoint("first trace:\n" & first.dumpTrace())
+    checkpoint("pool after the first build:\n" & dumpRootPool(f.cacheRoot))
+    checkpoint("nix-store --query --roots p1: " &
+      $nixStore(["--query", "--roots", p1]))
     check rootsUnder(p1, f.cacheRoot).len > 0
     check deleteIsRefused(p1)
 

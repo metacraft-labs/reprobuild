@@ -339,13 +339,28 @@ proc engineResults(modulePath, packageName, outDir: string): EngineResults =
 
 # --------------------------------------------------------------------------
 
-removeDir(scratchRoot)
-createDir(scratchRoot)
+# The three engine compilations every case compares are made on the first
+# case that RUNS, from `setup`, not in the suite body: a suite body runs
+# whenever the binary starts, so compiling there made the runner's
+# `--list-json` probe pay for all three (and exceed its 300 s budget on a
+# loaded host). The cases still share one set of results per process.
+var
+  fixtureBuilt = false
+  fixtureModule: string
+  fixture: EngineResults
+
+proc buildFixture() =
+  if fixtureBuilt:
+    return
+  fixtureBuilt = true
+  removeDir(scratchRoot)
+  createDir(scratchRoot)
+  fixtureModule = copyFixture(scratchRoot / "project")
+  fixture = engineResults(fixtureModule, "csm12tool", scratchRoot / "out")
 
 suite "test_cs_m12_engine_modes_unchanged":
-
-  let fixtureModule = copyFixture(scratchRoot / "project")
-  let fixture = engineResults(fixtureModule, "csm12tool", scratchRoot / "out")
+  setup:
+    buildFixture()
 
   test "interface extraction of the fixture is unchanged":
     check matchesGolden("interface.txt",
@@ -383,6 +398,6 @@ suite "test_cs_m12_engine_modes_unchanged":
         check "Error: undeclared identifier" in bare.output
         check "cannot open file" notin bare.output
 
-if not recording and not goldenMismatch and
+if fixtureBuilt and not recording and not goldenMismatch and
     getEnv("REPRO_CS_M12_KEEP") != "1":
   removeDirEventually(scratchRoot)

@@ -264,6 +264,8 @@ suite "test binary grouping: source text facts":
   test "self-spawn markers":
     check selfSpawnMarker("let me = getAppFilename()") == "getAppFilename"
     check selfSpawnMarker("when isMainModule:\n  main()") == "isMainModule"
+    check selfSpawnMarker("reexecSelfUnder([\"unshare\", \"-rn\"])") ==
+      "reexecSelfUnder"
     check selfSpawnMarker("import std/unittest") == ""
 
   test "self-spawn markers in comments only do not count":

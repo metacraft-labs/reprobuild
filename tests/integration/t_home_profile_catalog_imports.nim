@@ -36,20 +36,38 @@ import repro_tool_profiles
 
 import ./federated_catalog_fixture
 
-let root = createTempDir("repro-home-imports-", "")
-let shared = root / "shared"
-createDir(shared)
-let archiveA = buildFixtureArchive(shared, "a1", "tool-from-a",
-  FedToolTopDir, FedToolExecutable)
-let archiveB = buildFixtureArchive(shared, "b1", "tool-from-b",
-  FedToolTopDir, FedToolExecutable)
-var env = enterHermeticEnvironment(root)
-let world = newStandardWorld(root, "home", archiveA, archiveB, env.clonesRoot)
+# The world -- two archives, three published catalogs, a shared clone -- is
+# built on the first case that RUNS, from each suite's `setup`, not at module
+# scope: module-level code runs whenever the binary starts, so building it
+# there made the runner's `--list-json` probe publish every catalog (and
+# exceed its 300 s budget on a loaded host). The cases still share one world
+# per process, as they did.
+var
+  fixtureBuilt = false
+  root, shared: string
+  archiveA, archiveB: FixtureArchive
+  env: HermeticEnvironment
+  world: StandardWorld
+  profileDir, profilePath: string
 
-let profileDir = root / "profile"
-createDir(profileDir)
-let profilePath = profileDir / "home.nim"
-writeFile(profilePath, "# a profile; the imports tests never compile it\n")
+proc buildFixture() =
+  if fixtureBuilt:
+    return
+  fixtureBuilt = true
+  root = createTempDir("repro-home-imports-", "")
+  shared = root / "shared"
+  createDir(shared)
+  archiveA = buildFixtureArchive(shared, "a1", "tool-from-a",
+    FedToolTopDir, FedToolExecutable)
+  archiveB = buildFixtureArchive(shared, "b1", "tool-from-b",
+    FedToolTopDir, FedToolExecutable)
+  env = enterHermeticEnvironment(root)
+  world = newStandardWorld(root, "home", archiveA, archiveB, env.clonesRoot)
+
+  profileDir = root / "profile"
+  createDir(profileDir)
+  profilePath = profileDir / "home.nim"
+  writeFile(profilePath, "# a profile; the imports tests never compile it\n")
 
 proc declaration(imports: seq[string]): string =
   "schema = \"reprobuild.catalog-imports.v1\"\n\n" & imports.join("\n")
@@ -76,6 +94,9 @@ proc refusalOf(body: proc ()): string =
     err.msg
 
 suite "home_profile_imports_catalog_by_identity":
+  setup:
+    buildFixture()
+
   test "a package only an import defines is planned from its artifacts":
     standardDeclaration()
     let imported = readHomeCatalogImports(profilePath)
@@ -131,6 +152,9 @@ suite "home_profile_imports_catalog_by_identity":
     check after.coordinates == before.coordinates
 
 suite "home_profile_import_refusals":
+  setup:
+    buildFixture()
+
   test "a ref import is refused: a home profile pins by commit":
     declare(@[importTable(FedRepoPackages, world.packages.remote,
       "ref = \"main\"")])

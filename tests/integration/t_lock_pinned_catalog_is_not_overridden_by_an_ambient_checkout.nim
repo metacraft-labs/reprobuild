@@ -45,6 +45,15 @@
 ##      the v0.2.27 macOS release build of `reprobuild/repro.nim` with
 ##      `nim-cli-spec` beside it); with that checkout at another commit the
 ##      two consumers do read two revisions, and the compile is refused.
+##   j. with no pin, a nearer directory that only shares the catalog's name
+##      (no `packages/interfaces`) is not selected: the real catalog beside a
+##      farther ancestor is. Run 56 of the full suite: the Linux workstation's
+##      `~/.cache/reprobuild-packages` (kernel-build scratch) sits beside an
+##      ancestor of the suite's TMPDIR, was selected as the one external
+##      catalog, and turned every package of an installed engine's shipped
+##      catalog into an unknown package
+##      (`t_e2e_installed_layout_plans_catalog_only_package`). The control
+##      gives the nearer directory `packages/interfaces`, and it is selected.
 
 import std/[compilesettings, os, osproc, strtabs, strutils, tempfiles,
   unittest]
@@ -462,5 +471,27 @@ suite "a lock-pinned catalog is not overridden by an ambient checkout":
     check "two catalogs" in refused.output
     check materialized(stale / "consumer", pinnedRevision) in refused.output
     check (stale / "reprobuild-packages") in refused.output
+
+  test "j: with no pin, a lookalike directory does not hide a farther catalog":
+    let outer = scratch / "j"
+    cloneAt(upstream, outer / "reprobuild-packages", staleRevision)
+    let lookalike = outer / "cache" / "reprobuild-packages"
+    createDir(lookalike / "kernel-src")
+    let recipe = makeConsumer(outer / "cache" / "tmp" / "consumer")
+    let selection = selectExternalCatalog(recipe)
+    let search = reprobuildPackagesSearch("rpambientonly", recipe)
+    checkpoint(describeReprobuildPackagesSearch(search))
+    check selection.kind == eckAmbientSibling
+    check selection.root == outer / "reprobuild-packages"
+    check search.module == moduleIn(outer / "reprobuild-packages",
+      "rpambientonly")
+    check reachableReprobuildPackagesRoots(recipe) ==
+      @[outer / "reprobuild-packages"]
+
+    # Control: the same directory as a catalog is the nearer checkout, and
+    # it ends the lookup.
+    createDir(lookalike / "packages" / "interfaces")
+    check selectExternalCatalog(recipe).root == lookalike
+    check reprobuildPackagesSearch("rpambientonly", recipe).module == ""
 
 removeDir(scratch)

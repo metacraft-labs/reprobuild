@@ -41,6 +41,7 @@ proc tarEntries(tar: string): seq[tuple[name, link: string; typeflag: char;
                                         body: string]] =
   var pos = 0
   var paxPath = ""
+  var paxLink = ""
   while pos + 512 <= tar.len:
     let h = tar[pos ..< pos + 512]
     if h == repeat('\0', 512): break
@@ -48,18 +49,29 @@ proc tarEntries(tar: string): seq[tuple[name, link: string; typeflag: char;
       let z = field.find('\0')
       if z < 0: field else: field[0 ..< z]
     var name = cstr(h[0 ..< 100])
-    let link = cstr(h[157 ..< 257])
+    var link = cstr(h[157 ..< 257])
     let size = parseOctInt(h[124 ..< 135].strip(chars = {'\0', ' '}))
     let body = tar[pos + 512 ..< pos + 512 + size]
     pos += 512 + ((size + 511) div 512) * 512
     if h[156] == 'x':
+      # Records are "<len> <key>=<value>\n". Match the key exactly: a long
+      # link target arrives as `linkpath=`, which a substring search for
+      # `path=` would take for the member's name.
       for rec in body.splitLines():
-        let eq = rec.find("path=")
-        if eq >= 0: paxPath = rec[eq + 5 .. ^1]
+        let sp = rec.find(' ')
+        let eq = rec.find('=')
+        if sp < 0 or eq <= sp: continue
+        case rec[sp + 1 ..< eq]
+        of "path": paxPath = rec[eq + 1 .. ^1]
+        of "linkpath": paxLink = rec[eq + 1 .. ^1]
+        else: discard
       continue
     if paxPath.len > 0:
       name = paxPath
       paxPath = ""
+    if paxLink.len > 0:
+      link = paxLink
+      paxLink = ""
     result.add (name, link, h[156], body)
 
 suite "NPC-M4: a link out of the tree is never followed":

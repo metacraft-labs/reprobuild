@@ -1378,7 +1378,13 @@ suite "e2e_repro_dev_sessions":
             readinessTimeoutMs = 60000))
         defer:
           reapSession(c.projectRoot)
-          removeDir(c.tempRoot)
+          # When the body fails while `up` is still preparing the dev env,
+          # the terminated `up`'s monitored provider compile can still be
+          # finalizing its fs-snoop fragments under `provider-work/home/tmp`
+          # (run 56: a capture written ~0.2 s after teardown began), and a
+          # bare `removeDir` then raises ENOTEMPTY over the body's own
+          # failure.
+          removeDirEventually(c.tempRoot)
         let up = startProcess(c.reproBin,
           args = @["up", c.projectRoot, "--http=127.0.0.1:0",
             "--ready-timeout=20000"],
@@ -1394,9 +1400,29 @@ suite "e2e_repro_dev_sessions":
             discard up.waitForExit()
           discard drain.collect()
           up.close()
-        discard waitForStatus(sessionMetadataPath(c.projectRoot),
-          "starting", timeoutMs = 120_000)
-        let sessionDir = sessionMetadataPath(c.projectRoot).parentDir
+        # `session.json` is written by the supervisor, which `up` launches
+        # only after preparing the dev env: a project-interface compile and a
+        # monitored provider compile. That preparation is not what this case
+        # measures -- the asserted wait is the `reportedWaitMs` `up` reports
+        # for its own readiness phase -- and on a loaded host it outlasts any
+        # fixed budget (run 56, load ~200: 58 s for the interface, the
+        # provider compile still running at the 120 s this case used to
+        # allow). So wait for as long as `up` is still working, and report an
+        # `up` that exits before any session exists with its own output.
+        let metadataPath = sessionMetadataPath(c.projectRoot)
+        var preparedWaitMs = 0
+        while not fileExists(metadataPath) and up.running() and
+            preparedWaitMs < 900_000:
+          sleep(100)
+          preparedWaitMs += 100
+        checkpoint("waited " & $preparedWaitMs & " ms for session.json")
+        if not fileExists(metadataPath) and not up.running():
+          let earlyExit = up.waitForExit()
+          checkpoint("repro up exited " & $earlyExit &
+            " before writing session.json:\n" & drain.collect())
+        require fileExists(metadataPath)
+        discard waitForStatus(metadataPath, "starting")
+        let sessionDir = metadataPath.parentDir
         # Wait for the control API AND the service, so the kill lands in
         # phase two, while the session is genuinely still coming up.
         let orderLog = c.projectRoot / "state" / "order.log"

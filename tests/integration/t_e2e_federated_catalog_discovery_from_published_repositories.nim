@@ -379,13 +379,27 @@ proc withBareMoved(remote: string; body: proc ()) =
 
 # ---------------------------------------------------------------------------
 
-suite "e2e_federated_catalog_discovery_from_published_repositories":
+# The hermetic root, the three archives and the `main` world are built on the
+# first case that RUNS, from `setup`, not in the suite body: a suite body runs
+# whenever the binary starts, so building them there made the runner's
+# `--list-json` probe pay for three archives and three published catalogs
+# (and exceed its 300 s budget on a loaded host). The cases still share one
+# construction per process, as they did.
+var
+  fixtureBuilt = false
+  hermetic: HermeticEnvironment
+  main: World
+
+proc buildFixture() =
+  if fixtureBuilt:
+    return
+  fixtureBuilt = true
   when defined(windows):
     putEnv("PATH", getEnv("SystemRoot", r"C:\Windows") / "System32" & ";" &
       getEnv("PATH"))
   putEnv("REPRO_CACHE_DISABLE", "1")
   fixtureRoot = createTempDir("repro-federated-", "")
-  let hermetic = enterHermeticEnvironment(fixtureRoot)
+  hermetic = enterHermeticEnvironment(fixtureRoot)
   clonesRoot = hermetic.clonesRoot
   check getEnv("REPRO_WORKSPACE_CLONES") == fixtureRoot / "clones"
   archiveA1 = buildArchive("a1", "federated-tool-from-catalog-a-1")
@@ -393,7 +407,11 @@ suite "e2e_federated_catalog_discovery_from_published_repositories":
   archiveB1 = buildArchive("b1", "federated-tool-from-catalog-b-1")
   # The production source is installed by default.
   check provisioningCatalogSourceInstalled()
-  let main = newWorld("main")
+  main = newWorld("main")
+
+suite "e2e_federated_catalog_discovery_from_published_repositories":
+  setup:
+    buildFixture()
 
   test "explicit re-selection pins every declared catalog at an exact revision read from its published artifacts":
     let dir = main.newProject()
@@ -1164,5 +1182,6 @@ suite "e2e_federated_catalog_discovery_from_published_repositories":
     check not fileExists(markerPath("compiled"))
     check not fileExists(markerPath("ran"))
 
+if fixtureBuilt:
   hermetic.leave()
-removeDir(extendedPath(fixtureRoot))
+  removeDir(extendedPath(fixtureRoot))

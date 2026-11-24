@@ -1305,8 +1305,18 @@ int main(void) {
     let fake = base / "sandbox-exec"
     writeFile(fake, "#!/bin/sh\nshift 2\nexec \"$@\"\n")
     setFilePermissions(fake, {fpUserRead, fpUserWrite, fpUserExec})
-    let action = "sleep 300 & echo $! > " & (base / "plain") & "; " &
-      "/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec \"sleep\", \"301\"' & " &
+    # The action runs with an empty environment, so its tools are named by
+    # absolute path: `/usr/bin/perl` and a `sleep` on the shell's default
+    # PATH do not exist on every host (NixOS has neither). Symlinks are kept:
+    # a multi-call `coreutils` dispatches on the name it is run as.
+    let sleepExe = findExe("sleep", followSymlinks = false)
+    let perlExe = findExe("perl", followSymlinks = false)
+    if sleepExe.len == 0 or perlExe.len == 0:
+      skip("sleep or perl not on PATH; the action runs both by absolute path")
+      return
+    let action = quoteShell(sleepExe) & " 300 & echo $! > " & (base / "plain") & "; " &
+      quoteShell(perlExe) & " -MPOSIX -e 'POSIX::setsid(); exec \"" & sleepExe &
+      "\", \"301\"' & " &
       "echo $! > " & (base / "escaped") & "; wait"
     var child = startSeatbeltWrapper("/bin/sh", fake, base / "unused.sb",
       base / "out", base / "err", @["/bin/sh", "-c", action], base,
@@ -1319,7 +1329,10 @@ int main(void) {
         sleep(25)
       pids.add(Pid(parseInt(readFile(base / name).strip)))
     sleep(200)   # let perl finish its setsid + exec
-    for pid in pids: check posix.kill(pid, 0) == 0
+    checkpoint "action stderr: " & readFile(base / "err")
+    for i, pid in pids:
+      checkpoint ["plain", "escaped"][i] & " pid " & $pid
+      check posix.kill(pid, 0) == 0
     killProcessTree(child)
     discard child.waitForExit()
     for pid in pids:

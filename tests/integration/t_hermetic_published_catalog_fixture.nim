@@ -126,56 +126,95 @@ proc comparable(s: string): string =
 proc bytesOf(files: seq[PublishedArtifactFile]): seq[string] =
   files.mapIt(it.fileName & "\n" & it.bytes)
 
-suite "hermetic published catalog fixture":
+# Both constructions, the second root's consumer and its refresh are made on
+# the first case that RUNS, from `setup`, not in the suite body: a suite body
+# runs whenever the binary starts, so building them there made the runner's
+# `--list-json` probe publish six catalogs and refresh a lock (and exceed its
+# 300 s budget on a loaded host). The cases still share one construction per
+# process, as they did.
+var
+  fixtureBuilt = false
+  top: string
+  shared: string
+  archiveA: FixtureArchive
+  archiveB: FixtureArchive
+  compiledMarker: string
+  ranMarker: string
+  prelude: string
+  root1: string
+  root2: string
+  scratchBefore: seq[string]
+  env1: HermeticEnvironment
+  before: int
+  w1: StandardWorld
+  extracted1: int
+  markersAfterPublishing: bool
+  env2: HermeticEnvironment
+  w2: StandardWorld
+  extracted2: int
+  consumer2: string
+  refreshed2: int
+  selection2: string
+  leftoverScratch: seq[string]
+
+proc publishScratch(): seq[string] =
+  for kind, path in walkDir(getTempDir()):
+    if kind == pcDir and
+        path.extractFilename.startsWith("repro-catalog-publish-" &
+          $getCurrentProcessId() & "-"):
+      result.add(path)
+
+proc buildFixture() =
+  if fixtureBuilt:
+    return
+  fixtureBuilt = true
   when defined(windows):
     putEnv("PATH", getEnv("SystemRoot", r"C:\Windows") / "System32" & ";" &
       getEnv("PATH"))
   putEnv("REPRO_CACHE_DISABLE", "1")
-  let top = createTempDir("repro-fixture-", "")
-  let shared = top / "shared"         # identical inputs for both roots
+  top = createTempDir("repro-fixture-", "")
+  shared = top / "shared"         # identical inputs for both roots
   createDir(shared)
-  let archiveA = buildFixtureArchive(shared, "a1", "fixture-tool-from-a",
+  archiveA = buildFixtureArchive(shared, "a1", "fixture-tool-from-a",
     FedToolTopDir, FedToolExecutable)
-  let archiveB = buildFixtureArchive(shared, "b1", "fixture-tool-from-b",
+  archiveB = buildFixtureArchive(shared, "b1", "fixture-tool-from-b",
     FedToolTopDir, FedToolExecutable)
-  let compiledMarker = shared / "provider-compiled.marker"
-  let ranMarker = shared / "provider-ran.marker"
-  let prelude = providerMarkerPrelude(compiledMarker, ranMarker)
-  let root1 = top / "r1"
-  let root2 = top / "second-root" / "r2"
+  compiledMarker = shared / "provider-compiled.marker"
+  ranMarker = shared / "provider-ran.marker"
+  prelude = providerMarkerPrelude(compiledMarker, ranMarker)
+  root1 = top / "r1"
+  root2 = top / "second-root" / "r2"
 
-  proc publishScratch(): seq[string] =
-    for kind, path in walkDir(getTempDir()):
-      if kind == pcDir and
-          path.extractFilename.startsWith("repro-catalog-publish-" &
-            $getCurrentProcessId() & "-"):
-        result.add(path)
-  let scratchBefore = publishScratch()
+  scratchBefore = publishScratch()
 
   # Construction 1, extracting afresh.
-  var env1 = enterHermeticEnvironment(root1)
-  let before = extractionCount
-  let w1 = newStandardWorld(root1, "fx", archiveA, archiveB, env1.clonesRoot,
+  env1 = enterHermeticEnvironment(root1)
+  before = extractionCount
+  w1 = newStandardWorld(root1, "fx", archiveA, archiveB, env1.clonesRoot,
     memo = false, preludeA = prelude)
-  let extracted1 = extractionCount - before
-  let markersAfterPublishing = fileExists(compiledMarker) and
+  extracted1 = extractionCount - before
+  markersAfterPublishing = fileExists(compiledMarker) and
     fileExists(ranMarker)
   env1.leave()
 
   # Construction 2: another root, another HOME, another clone store.
   if fileExists(compiledMarker): removeFile(compiledMarker)
   if fileExists(ranMarker): removeFile(ranMarker)
-  var env2 = enterHermeticEnvironment(root2)
-  let w2 = newStandardWorld(root2, "fx", archiveA, archiveB, env2.clonesRoot,
+  env2 = enterHermeticEnvironment(root2)
+  w2 = newStandardWorld(root2, "fx", archiveA, archiveB, env2.clonesRoot,
     memo = false, preludeA = prelude)
-  let extracted2 = extractionCount - before - extracted1
-  let consumer2 = newConsumer(root2 / "consumer", w2.standardImports())
-  let refreshed2 = refresh(consumer2)
-  let selection2 = selection(consumer2)
+  extracted2 = extractionCount - before - extracted1
+  consumer2 = newConsumer(root2 / "consumer", w2.standardImports())
+  refreshed2 = refresh(consumer2)
+  selection2 = selection(consumer2)
   env2.leave()
 
-  let leftoverScratch = publishScratch().filterIt(it notin scratchBefore)
+  leftoverScratch = publishScratch().filterIt(it notin scratchBefore)
   env1 = enterHermeticEnvironment(root1)
+
+suite "hermetic published catalog fixture":
+  setup:
+    buildFixture()
 
   test "each catalog's provider generated its artifacts through the production publisher":
     # Every publication was a real extraction (3 per construction).
@@ -533,5 +572,6 @@ suite "hermetic published catalog fixture":
         if existed: putEnv(k, v) else: delEnv(k)
       env1 = enterHermeticEnvironment(root1)
 
+if fixtureBuilt:
   env1.leave()
   removeDir(extendedPath(top))

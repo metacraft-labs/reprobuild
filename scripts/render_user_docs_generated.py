@@ -140,6 +140,7 @@ HEALTH_CHECK_SPECS: list[tuple[str, str, str]] = [
     ("vcs-host-auth", "Confirms that a usable `git` binary is resolvable for workspace operations.", "No"),
     ("repository-identities", "Compares declared repository URLs against canonical forge identities to spot renames or redirects.", "No"),
     ("vcs-hooks", "Verifies that managed Git hooks are installed, unshadowed, worktree-safe and contract-compatible across participating repositories.", "Yes (missing, shadowed, path-unsafe)"),
+    ("hook-configs", "Finds generated pre-commit or prek hooks whose configuration file the repository no longer carries; each such hook refuses every commit it guards.", "No"),
     ("chained-hooks", "Checks that any chained `<hook>.repro-local` scripts name interpreters and executables that exist.", "No"),
     ("hook-interpreter", "Verifies that shells on this host resolve the same `repro` binary that wrote the managed Git hooks.", "No"),
     ("certificate-propagation", "Reports certificate store roots, linked library version, `pre-push` carrier status and policy configuration.", "No"),

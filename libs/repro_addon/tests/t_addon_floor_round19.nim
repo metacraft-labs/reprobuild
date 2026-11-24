@@ -62,7 +62,7 @@ proc ownOf(exe: string; observed = false): string =
       allowedAddresses: agentInputs.allowedAddresses)
   renderOwnProfile(generation0Objects(inp), "/f")
 
-proc hostWith(onDisk: string): tuple[probe: PathProbe; rec: RecordedDigest] =
+proc hostWith(onDisk: string): tuple[probe: own_profile.PathProbe; rec: RecordedDigest] =
   ## The units on disk and the ledger's digests: those of ``onDisk``.
   let probe = proc (p: string): tuple[present: bool; sha256: string] =
     for u in RepointedUnits:

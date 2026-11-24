@@ -36,9 +36,11 @@
 ##          launched: the invalidation is confined to the edge whose input
 ##          moved, with no spurious rebuilds.
 ##
-## Only the file's mtime is touched; its bytes are left alone, and
-## ``scripts/bootstrap_guard.sh`` excludes ``tests/`` from the freshness scan
-## that decides whether ``just bootstrap`` relinks the apps.
+## The file's bytes are changed (a comment line is appended) and restored
+## when the case ends: a new mtime alone is not a changed input under the
+## hybrid policy the helper edges use. ``scripts/bootstrap_guard.sh`` excludes
+## ``tests/`` from the freshness scan that decides whether ``just bootstrap``
+## relinks the apps.
 
 import std/[json, os, osproc, sequtils, strtabs, strutils, tempfiles, times,
   unittest]
@@ -122,11 +124,16 @@ proc runBuildHelpers(reproBin, repoRoot, reportPath: string):
   ]
   runWithRunquotaOnPath(args.join(" "), repoRoot)
 
-proc touchFile(path: string) =
-  ## Bump the mtime so the engine's recorded input fingerprint no longer
-  ## matches. ``ffpTimestamp`` is the default action-cache policy, so this is a
-  ## changed input; the file's bytes are untouched.
-  setLastModificationTime(path, getTime())
+proc editSource(path: string): string =
+  ## Changes the helper source's BYTES by appending a comment line, and
+  ## returns the original contents so the caller can put them back. A new
+  ## mtime alone is not a changed input: the helper edges use the hybrid
+  ## policy, which rehashes a file whose mtime moved and, finding the same
+  ## bytes, keeps the recorded outputs (``cdHybridCutoff``,
+  ## ``outputs-present``) -- full run 56 failed this case that way.
+  result = readFile(path)
+  writeFile(path, result & "\n# t_b2_helper_invalidation edit " &
+    $getTime().toUnix & "\n")
 
 suite "Bootstrap-And-Self-Build B2: helper invalidation":
 
@@ -158,8 +165,9 @@ suite "Bootstrap-And-Self-Build B2: helper invalidation":
       check firstExit == 0
 
       if firstExit == 0:
-        touchFile(touchedAbs)
-        checkpoint("touched: " & touchedAbs)
+        let original = editSource(touchedAbs)
+        defer: writeFile(touchedAbs, original)
+        checkpoint("edited: " & touchedAbs)
 
         let (output, exitCode) =
           runBuildHelpers(reproBin, repoRoot, reportPath)
