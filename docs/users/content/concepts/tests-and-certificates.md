@@ -43,8 +43,9 @@ target as well: `repro build .#test#<name>` runs the same action.
 
 `repro test --shard 2/4` runs the second of four parts of the suite. Run each
 part on its own machine and every test runs exactly once: none is left out and
-none runs twice. reprobuild sizes the parts by how long each test took before,
-so the parts take similar time rather than holding similar numbers of tests.
+none runs twice. Every part computes the same split without reading any
+machine's timing history: the test commands are dealt out in selection order,
+one to each part in turn, so the parts hold similar numbers of test commands.
 
 Each part runs its tests through the build engine, so it certifies them like
 an ordinary `repro test` does, with one rule: a part issues a certificate for a
