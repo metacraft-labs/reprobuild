@@ -668,6 +668,7 @@ proc runAddonCli*(args: seq[string]): int =
           "verify-discard-record " & r.overrideRecord &
           " --key <enrolled key>`\n")
       for p in r.removed: stdout.write("removed " & p & "\n")
+      for p in r.leftToAccount: stdout.write("left to the account: " & p & "\n")
       for l in r.guardUnitPasses:
         stdout.write("network guard units: " & l & "\n")
       for d in r.drift: stdout.write("left in place (drift): " & d & "\n")

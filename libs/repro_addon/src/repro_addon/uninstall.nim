@@ -105,6 +105,10 @@ type
       ## Store evidence still on disk after a removal that should have
       ## taken it (no ``--keep-store``): a failed or refused removal of
       ## ``/repro``. Neither discarded nor kept (round 10).
+    leftToAccount*: seq[string]
+      ## A ``post-update.d`` the add-on created that holds the account's
+      ## own hooks now: left in place, the account's, without making the
+      ## uninstall incomplete (spec §4.3.2). Never in ``removed``.
     guardUnitPasses*: seq[string]
       ## The network guard's unit loop (spec §6.4 step 5): one line per
       ## pass, what it stopped, until none was left.
@@ -1041,7 +1045,7 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
           left & ")")
       else:
         # The account's own hooks: the directory is left, theirs now.
-        result.removed.add(h.path & " (left: " & left & ")")
+        result.leftToAccount.add(h.path & ": " & left)
         result.undone.incl(entryKey(h))
     else:
       if h.kindHint != KindDir: hookLeft = true

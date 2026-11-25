@@ -21,25 +21,36 @@
 ## checks), each followed by the proof that nothing outside the home was
 ## written or removed:
 ##
-## - *at bootstrap*: (a) the account plants a symbolic link at the hook's
+## - *at preflight*: (a) the account plants a symbolic link at the hook's
 ##   path, pointing at a path under ``/etc``; (b) the account replaces
 ##   ``post-update.d`` with a link to a root-owned directory under ``/etc``.
-##   Each time bootstrap is refused, the link's target is not created or
-##   written, and the host's fingerprint is the baseline's but for the
+##   Each time the preflight's read-only walk refuses (its ``omarchy-hook``
+##   check fails) and so does bootstrap, the link's target is not created
+##   or written, and the host's fingerprint is the baseline's but for the
 ##   account's own link;
 ## - *at uninstall*: (c) ``post-update.d`` replaced with a link to an
 ##   ``/etc`` directory holding a decoy with the hook's very bytes; (d) the
 ##   hook replaced with a link to an ``/etc`` decoy with the same bytes.
 ##   Each time uninstall leaves the link and the decoy, reports the drift
 ##   and stays incomplete; once the account's change is undone, the next
-##   uninstall completes.
+##   uninstall completes;
+## - *at the write itself*: (a') after the final uninstall, a fresh
+##   bootstrap whose preflight passed is held at the seam point
+##   ``omarchy-hook-write`` (``seams.nim``; this gate runs the seam build),
+##   just before ``writeOmarchyHook``; the account plants (a)'s link then.
+##   The writer itself refuses (``linkat`` never replaces a name), the
+##   link's target is not created, and the link is left. The bootstrap has
+##   done its first steps by then, so this is the gate's last control and
+##   its guest is discarded.
 ##
-## Falsifying mutation (``REPRO_ADDON_MUTATION=omarchy-hook-writer-follows-links``):
-## the hook is written and removed by path, following links, with no owner
-## check, and the preflight does not walk its directories: control (a)'s
-## bootstrap goes ahead and writes the link's target under ``/etc``. The
-## gate goes red at that step and stops there (the mutated bootstrap has
-## installed the add-on); every step before it must be green.
+## Falsifying mutations (``REPRO_ADDON_MUTATION``), one per routine, each
+## turning exactly its own control red:
+## ``omarchy-hook-preflight-skips-walk`` -- the preflight passes (a)'s link
+## (the gate stops at (a): the bootstrap after it is not this run's
+## subject); ``omarchy-hook-writer-follows-links`` -- (a') writes the link's
+## target; ``omarchy-hook-remover-follows-links`` -- uninstall (c) removes
+## through the replaced directory (and (d), the final uninstall and the
+## final comparison may be red after it).
 ##
 ## Bases: the Omarchy VM (``omarchy-amd64``).
 ##
@@ -52,7 +63,7 @@
 import std/[json, os, strutils, unittest]
 
 import repro_test_support/reasoned_skip
-import repro_addon/[fingerprint, generation0]
+import repro_addon/[fingerprint, generation0, seams]
 
 import ./arch_gate_support
 import ./arch_update_support
@@ -61,16 +72,35 @@ const
   Gate = "e2e_omarchy_addon_hook_uninstall"
   Target = "/etc/repro-gate-hook-target"
   TargetDir = "/etc/repro-gate-hook-dir"
-  ControlA = "bootstrap (a): a link at the hook's path is refused; nothing outside the home is written"
-  ControlB = "bootstrap (b): post-update.d replaced with a link is refused; nothing outside the home is written"
+  ControlA = "bootstrap (a): a link at the hook's path is refused by the preflight; nothing outside the home is written"
+  ControlB = "bootstrap (b): post-update.d replaced with a link is refused by the preflight; nothing outside the home is written"
+  ControlC = "uninstall (c): post-update.d replaced with a link: nothing removed through it, drift, incomplete"
+  ControlD = "uninstall (d): the hook replaced with a link: the link and its target left, drift, incomplete"
+  ControlAPrime = "bootstrap (a'): a link planted after the preflight is refused by the writer; its target is not created"
+  UninstallDone = "uninstall completes once the account's changes are undone"
+  FinalIdentity = "base fingerprint after uninstall == before bootstrap (the hook directory as preflight saw it)"
 
 proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
+  let early = @["baseline: udevadm settle and systemctl daemon-reload",
+                "fingerprint is deterministic",
+                "the fingerprint has omarchy-hooks records (the real hook tree)"]
+  let mid = early & @[ControlA, ControlB,
+    "after the bootstrap controls the host is the baseline again",
+    "preflight is compatible", "bootstrap",
+    "bootstrap diff == generation 0 ledger (the hook included)",
+    "the hook is the add-on's script for its binary, root-owned 0644",
+    "post-update.d is the account's (created by bootstrap when missing)",
+    "apply generation 1", "apply generation 2"]
   case mut
+  of "omarchy-hook-preflight-skips-walk":
+    Falsifier(required: @[ControlA], mustRunGreen: early)
   of "omarchy-hook-writer-follows-links":
-    Falsifier(required: @[ControlA],
-      mustRunGreen: @["baseline: udevadm settle and systemctl daemon-reload",
-                      "fingerprint is deterministic",
-                      "the fingerprint has omarchy-hooks records (the real hook tree)"])
+    Falsifier(required: @[ControlAPrime],
+      mustRunGreen: mid & @[ControlC, ControlD, UninstallDone, FinalIdentity])
+  of "omarchy-hook-remover-follows-links":
+    Falsifier(required: @[ControlC],
+      mayBeRed: @[ControlD, UninstallDone, FinalIdentity, ControlAPrime],
+      mustRunGreen: mid)
   else: raise unknownMutation(Gate, mut)
 
 proc runBase(b: BaseImage; record: JsonNode): seq[string] =
@@ -113,7 +143,10 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       let pre = g.preflightArch(repro, anchors.flags & flags)
       let boot = g.exec(repro & " system addon bootstrap --plan " &
         planDigestOf(pre.stdout) & anchors.flags & flags, timeoutSec = 1800)
-      (boot.exitCode != 0 and g.exec("test -e /var/lib/repro/system/addon/" &
+      # Refused by the preflight's own read-only walk (its `omarchy-hook`
+      # check), not only somewhere later in bootstrap.
+      (pre.exitCode != 0 and "omarchy-hook" in (pre.stdout & pre.stderr) and
+         boot.exitCode != 0 and g.exec("test -e /var/lib/repro/system/addon/" &
          "addon-ledger").exitCode != 0,
        "preflight exit " & $pre.exitCode & "\n" & pre.stdout & pre.stderr &
          "\nbootstrap exit " & $boot.exitCode & "\n" & boot.stdout & boot.stderr)
@@ -132,9 +165,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
              symlinkTargetIs(g, hook, Target),
            r.said & "\n" & Target & (if wrote: " was written" else: " absent") &
              "\n" & same.text)
-      if wrote:
-        # The mutated bootstrap went ahead: nothing after this measures
-        # anything.
+      if not (r.refused and not wrote and same.ok):
+        # A mutated preflight let bootstrap go ahead: nothing after this
+        # measures anything.
         return fails
       discard g.exec("rm -f " & hook)
       if not dirExisted: discard g.exec("rmdir " & dir)
@@ -147,6 +180,7 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       let wrote = g.run("ls -A " & TargetDir).strip().len > 0
       step(ControlB, r.refused and not wrote,
            r.said & "\n" & TargetDir & ": " & g.run("ls -la " & TargetDir))
+      if not (r.refused and not wrote): return fails
       discard g.exec("rm -f " & dir)
       if dirExisted: discard asAccount("mv " & dir & ".gate-aside " & dir)
       discard g.exec("rmdir " & TargetDir)
@@ -220,7 +254,7 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
         TargetDir & " " & dir)
       let un = g.exec(repro & " system addon uninstall", timeoutSec = 1800)
       let said = un.stdout & un.stderr
-      step("uninstall (c): post-update.d replaced with a link: nothing removed through it, drift, incomplete",
+      step(ControlC,
            un.exitCode != 0 and g.exec("test -f " & TargetDir &
              "/90-repro-addon").exitCode == 0 and
              g.exec("test -L " & dir).exitCode == 0 and "symbolic link" in said and
@@ -235,18 +269,49 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       discard asAccount("rm -f " & hook & " && ln -s " & Target & " " & hook)
       let un = g.exec(repro & " system addon uninstall", timeoutSec = 1800)
       let said = un.stdout & un.stderr
-      step("uninstall (d): the hook replaced with a link: the link and its target left, drift, incomplete",
+      step(ControlD,
            un.exitCode != 0 and g.exec("test -f " & Target).exitCode == 0 and
              symlinkTargetIs(g, hook, Target) and "symbolic link" in said,
            "exit " & $un.exitCode & "\n" & said)
       discard g.exec("rm -f " & hook & " " & Target)
     let un = g.exec(repro & " system addon uninstall", timeoutSec = 1800)
-    step("uninstall completes once the account's changes are undone",
+    step(UninstallDone,
          un.exitCode == 0, un.stdout & un.stderr)
     let f4 = g.fingerprintArch(repro, account)
     let ident = identityReport(f0, f4)
-    step("base fingerprint after uninstall == before bootstrap (the hook directory as preflight saw it)",
-         ident.ok, ident.text)
+    step(FinalIdentity, ident.ok, ident.text)
+
+    # (a') The writer's own refusal: a bootstrap whose preflight passed,
+    # held just before the write while the account plants (a)'s link. Last:
+    # the held bootstrap has done its first steps, and the guest goes.
+    block:
+      discard g.exec("rm -f " & hook & " " & Target)
+      if not dirExisted: discard asAccount("mkdir -p " & dir)
+      let pre = g.preflightArch(repro, anchors.flags & flags)
+      let seam = BootstrapSeamDir
+      discard g.run("mkdir -p " & seam & " && echo omarchy-hook-write > " &
+        seam & "/test-pause-at")
+      discard g.run("setsid sh -c " & quoteShell(repro &
+        " system addon bootstrap --plan " & planDigestOf(pre.stdout) &
+        anchors.flags & flags & " > /root/boot-a2.log 2>&1; echo $? > " &
+        "/root/boot-a2.exit") & " < /dev/null > /dev/null 2>&1 &")
+      let held = g.exec("for i in $(seq 1 1800); do test -e " & seam &
+        "/test-paused-at && exit 0; test -e /root/boot-a2.exit && exit 1; " &
+        "sleep 1; done; exit 1", timeoutSec = 1900).exitCode == 0
+      if held: discard asAccount("ln -s " & Target & " " & hook)
+      discard g.run("touch " & seam & "/test-resume")
+      let ended = g.exec("for i in $(seq 1 1800); do test -e /root/boot-a2.exit " &
+        "&& exit 0; sleep 1; done; exit 1", timeoutSec = 1900).exitCode == 0
+      let code = g.run("cat /root/boot-a2.exit 2>/dev/null").strip()
+      let said = g.run("cat /root/boot-a2.log 2>/dev/null")
+      let wrote = g.exec("test -e " & Target).exitCode == 0
+      step(ControlAPrime,
+           pre.exitCode == 0 and held and ended and code.len > 0 and code != "0" and
+             "already exists" in said and not wrote and
+             symlinkTargetIs(g, hook, Target),
+           "preflight exit " & $pre.exitCode & ", held " & $held & ", ended " &
+             $ended & ", bootstrap exit " & code & "\n" & said & "\n" & Target &
+             (if wrote: " was written" else: " absent"))
     for (n, t) in [("f0", f0), ("f1", f1), ("f2", f2), ("f3", f3),
                    ("fBeforeUninstall", fBeforeUninstall), ("f4", f4),
                    ("l0", l0), ("l1", l1), ("l2", l2)]:

@@ -131,8 +131,10 @@ type
       ## ``dir`` (a ``post-update.d`` bootstrap created, owned by the
       ## account). Written, observed and removed only through
       ## ``omarchy_hook.nim`` (no link followed, every component below the
-      ## home owner-checked), never by the infra drivers. Drift when it
-      ## differs; removed by uninstall, the directory only while empty.
+      ## home owner-checked), never by the infra drivers. A difference is
+      ## drift for ``verify`` and the re-assert unit, and a note in every
+      ## plan and apply (no apply rewrites the account's directory);
+      ## removed by uninstall, the directory only while empty.
 
   LedgerEntry* = object
     class*: LedgerClass

@@ -10,11 +10,11 @@
 ## signed with a key the test bed makes and pacman's keyring trusts
 ## locally, and served as the ``[omarchy]`` repository beside the capture.
 ## The second version adds a *fixture migration* that writes a ledger path
-## (it appends to the generation's fixture unit file: the add-on writes a
-## unit file as a copy, while an ``fs.systemFile`` is a link into the
-## read-only store, through which a migration's write fails and stops
-## ``omarchy update`` -- measured 2026-11-23 and recorded as reprobuild-pm
-## issue ``2026-11-23-an-omarchy-migration-writing-a-link-form-ledger-path-stops-omarchy-update``)
+## (it appends to the generation's ``fs.systemFile`` fixture file, which on
+## an Omarchy base is a copy, spec §13 decision 189: as a link into the
+## read-only store the migration's write failed and stopped ``omarchy
+## update``, reprobuild-pm issue
+## ``2026-11-23-an-omarchy-migration-writing-a-link-form-ledger-path-stops-omarchy-update``)
 ## and no longer names ``/etc/fido2``,
 ## which the generation acknowledges with ``collision = "overrideBaseLayer"``.
 ##
@@ -22,8 +22,10 @@
 ## (``fixtures/omarchy/pty-drive.py`` types the account's sudo password at
 ## each ``[sudo] password`` prompt; nothing else is answered):
 ##
+## 0. *the generation*: the fixture file is a regular file, not a link
+##    into the store;
 ## 1. *the update*: it completes (exit 0); 4.5.0-4 is installed and its
-##    fixture migration ran and changed the fixture unit file. The post-update
+##    fixture migration ran and changed the fixture file. The post-update
 ##    hook ran the verification through ``sudo -n`` and its report -- on the
 ##    update's terminal, in the hook's event log, in the journal -- names
 ##    the changed ledger path and the migration; it reports the
@@ -41,6 +43,8 @@
 ## Falsifying mutations (``REPRO_ADDON_MUTATION``):
 ## ``omarchy-hook-no-unprivileged-record`` -- run 2 records nothing;
 ## ``omarchy-override-not-rechecked`` -- run 1 reports no acknowledgement.
+## ``omarchy-objects-link-form`` -- the fixture file is a link into the
+## store, the migration's write fails and run 1 does not complete.
 ## Each turns exactly its steps red.
 ##
 ## Bases: the Omarchy VM (``omarchy-amd64``). The guest's pacman is pinned to
@@ -70,6 +74,11 @@ const
   NamesMigration = "update: the hook's report names the changed ledger path and the migration"
   NamesOverride = "update: the hook reports the overrideBaseLayer acknowledgement that acknowledges nothing now"
   Unprivileged = "expired: the hook prints and journals verify-unprivileged"
+  CopyForm = "gen1: on Omarchy the fs.systemFile is a copy, not a link into the store"
+  Migrated = "update: 4.5.0-4 is installed and its fixture migration changed the fixture file"
+  PlanRefused = "update: the next plan is refused with EAddOnBaseLayerOwned naming the migration"
+  ExpiredRun = "expired: omarchy update -y still completes"
+  WroteNothing = "expired: the hook wrote nothing under /var/lib/repro"
 
 proc profile(exe, account: string): string =
   "addOn {\n  managedEtcPrefixes = [\"" & FixturePrefix & "\", \"/etc/fido2/\"]\n" &
@@ -82,9 +91,8 @@ proc profile(exe, account: string): string =
 proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   let common = @["the derived second version has the pinned bytes",
     "preflight is compatible", "bootstrap",
-    "gen1: a ledger file and an acknowledged base-layer file apply", UpdateRun,
-    "update: 4.5.0-4 is installed and its fixture migration changed the fixture unit file",
-    "expired: omarchy update -y still completes"]
+    "gen1: a ledger file and an acknowledged base-layer file apply", CopyForm,
+    UpdateRun, Migrated, ExpiredRun]
   case mut
   of "omarchy-hook-no-unprivileged-record":
     Falsifier(required: @[Unprivileged], mustRunGreen: common & @[NamesMigration,
@@ -92,6 +100,15 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   of "omarchy-override-not-rechecked":
     Falsifier(required: @[NamesOverride], mustRunGreen: common & @[NamesMigration,
       Unprivileged])
+  of "omarchy-objects-link-form":
+    # The migration fails on the read-only store: the update stops there,
+    # every time, and nothing after it can report.
+    Falsifier(required: @[CopyForm, UpdateRun],
+      mayBeRed: @[Migrated, NamesMigration, NamesOverride, PlanRefused,
+                  ExpiredRun, Unprivileged, WroteNothing],
+      mustRunGreen: @["the derived second version has the pinned bytes",
+        "preflight is compatible", "bootstrap",
+        "gen1: a ledger file and an acknowledged base-layer file apply"])
   else: raise unknownMutation(Gate, mut)
 
 proc runBase(b: BaseImage; record: JsonNode): seq[string] =
@@ -146,6 +163,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          a1.exitCode == 0 and "base-layer overrides" in a1.stdout,
          a1.stdout & a1.stderr)
     if a1.exitCode != 0: return fails
+    step(CopyForm,
+         g.exec("test -f " & FixtureFile & " -a ! -L " & FixtureFile).exitCode == 0,
+         g.run("ls -la " & FixturePrefix))
 
     proc update(log: string): tuple[code: int; prompts: string; said: string] =
       let r = g.exec("DRIVE_PASSWORD=omarchy DRIVE_LOG=" & log &
@@ -159,17 +179,17 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     step(UpdateRun, u.code == 0, u.prompts & "\n" & u.said[max(0, u.said.len - 4000) .. ^1])
     let migrated = g.exec("test -e " & home & "/.local/state/omarchy/migrations/" &
                           extractFilename(OmarchyFixtureMigration)).exitCode == 0
-    step("update: 4.5.0-4 is installed and its fixture migration changed the fixture unit file",
+    step(Migrated,
          g.run("pacman -Q omarchy").strip() == "omarchy " & OmarchySecondVersion and
-           migrated and "written by the fixture migration" in g.run("cat " & OmarchyFixtureUnitPath),
-         g.run("pacman -Q omarchy; cat " & OmarchyFixtureUnitPath))
+           migrated and "written by the fixture migration" in g.run("cat " & OmarchyFixturePath),
+         g.run("pacman -Q omarchy; cat " & OmarchyFixturePath))
     let logLines = g.logLines(OmarchyHookLog).join("\n")
     let journal = g.journalOf(OmarchyHookTag)
     let mig = "migrations/" & extractFilename(OmarchyFixtureMigration)
     step(NamesMigration,
-         ("changed: unit " & OmarchyFixtureUnitPath) in u.said and mig in u.said and
-           OmarchyFixtureUnitPath in logLines and mig in logLines and
-           OmarchyFixtureUnitPath in journal,
+         ("changed: etcFile " & OmarchyFixturePath) in u.said and mig in u.said and
+           OmarchyFixturePath in logLines and mig in logLines and
+           OmarchyFixturePath in journal,
          u.said[max(0, u.said.len - 4000) .. ^1] & "\n--- event log\n" & logLines &
            "\n--- journal\n" & journal)
     step(NamesOverride,
@@ -178,9 +198,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          u.said[max(0, u.said.len - 4000) .. ^1])
     let p = g.planProfile(repro, "gen1", profile(exe, account))
     let ps = p.stdout & p.stderr
-    step("update: the next plan is refused with EAddOnBaseLayerOwned naming the migration",
+    step(PlanRefused,
          p.exitCode != 0 and "EAddOnBaseLayerOwned" in ps and mig in ps and
-           FixtureUnitName in ps, "exit " & $p.exitCode & "\n" & ps)
+           OmarchyFixturePath in ps, "exit " & $p.exitCode & "\n" & ps)
 
     # 2. An expired credential.
     discard g.exec("runuser -u " & account & " -- sh -c " & quoteShell(
@@ -189,12 +209,12 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     let before = g.logLines(OmarchyHookLog).len
     let e = update("/root/update-2.log")
     record["update2"] = %e.prompts
-    step("expired: omarchy update -y still completes", e.code == 0,
+    step(ExpiredRun, e.code == 0,
          e.prompts & "\n" & e.said[max(0, e.said.len - 4000) .. ^1])
     let j2 = g.journalOf(OmarchyHookTag)
     step(Unprivileged, "verify-unprivileged" in e.said and "verify-unprivileged" in j2,
          e.said[max(0, e.said.len - 3000) .. ^1] & "\n--- journal\n" & j2)
-    step("expired: the hook wrote nothing under /var/lib/repro",
+    step(WroteNothing,
          g.logLines(OmarchyHookLog).len == before,
          g.logLines(OmarchyHookLog).join("\n"))
   except CatchableError as e:

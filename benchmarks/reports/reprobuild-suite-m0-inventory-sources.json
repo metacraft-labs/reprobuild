@@ -8753,8 +8753,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_alpm_and_omarchy_hooks.nim",
-      "sourceSuiteCount": 6,
-      "staticCaseCount": 25,
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 27,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

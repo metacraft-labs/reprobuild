@@ -24,8 +24,13 @@
 ##   place of a directory and a directory writable by others, writing
 ##   nothing outside the home; observation reports a changed, linked or
 ##   missing hook; removal leaves anything that is not the add-on's object
-##   and removes the directory only while empty
-##   (``omarchy-hook-writer-follows-links`` turns the link cases red).
+##   and removes the directory only while empty; a created directory's mode
+##   or owner changing is observed (``omarchy-hook-writer-follows-links``
+##   turns the writer's link cases red, ``omarchy-hook-remover-follows-links``
+##   the removal ones, ``omarchy-hook-preflight-skips-walk`` the preflight's
+##   read-only checks).
+## - On an Omarchy base every object is a copy, never a link into the store
+##   (spec §13 decision 189; ``omarchy-objects-link-form`` turns this red).
 ## - Generation 0 on an Arch-family base carries the ALPM hook and no apt
 ##   hook; the re-assert unit sees ``/home`` read-only only when generation 0
 ##   carries the Omarchy hook; the ledger round-trips the new class and its
@@ -50,8 +55,9 @@ import std/[os, osproc, posix, streams, strutils, tables, tempfiles, times, unit
 
 import repro_infra/profile
 
-import repro_addon/[apt_hook, base_identity, collision, fingerprint,
-  generation0, ledger, mutations, omarchy, omarchy_hook, preflight]
+import repro_addon/[addon_apply, apt_hook, base_identity, collision,
+  fingerprint, generation0, ledger, mutations, omarchy, omarchy_hook,
+  preflight]
 
 proc tool(name: string): string =
   result = findExe(name, followSymlinks = false)
@@ -256,7 +262,8 @@ suite "the no-follow writer with the owner checks":
     check lmode(t.path) == 0o644 and lmode(t.dir) == 0o755
     check observeOmarchyHook(objs[0]) == ""
     check observeOmarchyHook(objs[1]) == ""
-    # Nothing but the hook is left in the directory (no temporary).
+    # Nothing but the hook is left in the directory: the bytes went to an
+    # unnamed inode (O_TMPFILE), so no temporary name ever existed there.
     var names: seq[string]
     for k, p in walkDir(t.dir): names.add(extractFilename(p))
     check names == @["90-repro-addon"]
@@ -319,6 +326,14 @@ suite "the no-follow writer with the owner checks":
     expect OmarchyHookError:
       discard writeOmarchyHook(t, "hook\n")
     check not dirExists(t.dir)
+
+  test "observation: a created directory's mode or owner changed":
+    let t = home("h6d")
+    let objs = writeOmarchyHook(t, "hook\n")
+    check objs[0].kindHint == KindDir and observeOmarchyHook(objs[0]) == ""
+    setFilePermissions(t.dir, {fpUserRead, fpUserWrite, fpUserExec,
+                               fpGroupRead, fpGroupExec})
+    check observeOmarchyHook(objs[0]).startsWith("owner or mode changed")
 
   test "observation: changed, replaced by a link, missing":
     let t = home("h6")
@@ -432,6 +447,17 @@ suite "generation 0, the ledger and the fingerprint":
         unit: "o", kindHint: KindFile, sha256: "x", mode: "0644", owner: "0:0")])):
       hookRecs.add(r.component)
     check hookRecs == @[fcOmarchyHooks]
+
+suite "objects on an Omarchy base are copies":
+  # Spec §4.3.2, §13 decision 189: Omarchy's migrations write /etc through
+  # links (sudo tee / cp / sed -i); a link into the read-only store would
+  # make the migration fail (`omarchy-objects-link-form` turns this red).
+  test "every link-form kind is a copy on Omarchy, a link on Arch":
+    for k in LinkFormKinds:
+      check linkFormOnBase(k, "arch")
+      check not linkFormOnBase(k, "omarchy")
+      check not linkFormOnBase(k, "Omarchy")
+    check not linkFormOnBase(srkSystemdSystemUnit, "arch")
 
 suite "pacman's side files and the hook's name":
   test ".pacnew and .pacsave beside ledger paths are reported, naming the package":

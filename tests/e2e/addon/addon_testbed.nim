@@ -881,17 +881,18 @@ const
     ## https://docs.kernel.org/admin-guide/tainted-kernels.html
   KernelReportPattern* = "WARNING:|BUG:|Oops|general protection fault|" &
     "Kernel panic|watchdog: BUG|rcu_sched self-detected"
-    ## The ``dmesg`` lines that report a kernel problem of any kind.
+    ## The kernel log lines that report a kernel problem of any kind.
   DisplayVblankWarnSite* = "drm_atomic_helper_wait_for_vblanks"
     ## The function whose ``WARN`` a timed-out vblank wait raises.
 
 proc isDisplayVblankOnlyTaint*(taint, kernelReports: string): bool =
   ## Whether a taint is nothing but the emulated display's vblank timeout:
-  ## ``taint`` is exactly TAINT_WARN, ``kernelReports`` (the ``dmesg`` lines
-  ## matching ``KernelReportPattern``) holds at least one ``WARNING:`` and
+  ## ``taint`` is exactly TAINT_WARN, ``kernelReports`` (the boot's kernel
+  ## log lines matching ``KernelReportPattern``, ``journalctl -k -b``)
+  ## holds at least one ``WARNING:`` and
   ## every line in it is a ``WARNING:`` raised in
-  ## ``DisplayVblankWarnSite``. No report at all (a ring buffer that
-  ## rotated it away) is false: the taint then stays unexplained.
+  ## ``DisplayVblankWarnSite``. No report at all (a log that lost it) is
+  ## false: the taint then stays unexplained.
   ##
   ## The Omarchy guest keeps its emulated display (its desktop session is
   ## part of the base, unlike the plain Arch guests', ``Guest.noDisplay``),
@@ -928,8 +929,13 @@ proc accountKernelTaint*(g: Guest; fingerprint: string): string =
       g.notedTaints.add(v)
       g.note("kernel.tainted = " & v & "; the kernel's warnings:\n" &
         g.exec("dmesg --notime 2>/dev/null | grep -A40 -E 'cut here|WARNING:|Tainted:' | head -200").stdout)
-    let reports = g.exec("dmesg --notime 2>/dev/null | grep -E " &
-      quoteShell(KernelReportPattern) & "; true").stdout
+    # The boot's whole kernel log from the journal, not ``dmesg``: the
+    # ring buffer can rotate an earlier warning out while a later vblank
+    # one stays, and the taint would then be accounted for a warning it
+    # did not see. With no journal for this boot the reports are empty and
+    # the taint stays.
+    let reports = g.exec("journalctl -k -b --no-pager -o cat 2>/dev/null | " &
+      "grep -E " & quoteShell(KernelReportPattern) & "; true").stdout
     if isDisplayVblankOnlyTaint(v, reports):
       g.note("kernel.tainted = " & v & " accounted as 0: every kernel " &
         "report is the emulated display's vblank timeout (" &

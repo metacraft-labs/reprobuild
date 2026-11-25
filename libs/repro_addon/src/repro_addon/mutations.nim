@@ -285,10 +285,17 @@
 ##                                            nothing when ``sudo -n``
 ##                                            fails
 ## ``omarchy-hook-writer-follows-links``      the Omarchy hook is written
-##                                            and removed by path, following
-##                                            links, without the owner
-##                                            checks (and the preflight does
-##                                            not walk its directories)
+##                                            by path, following links,
+##                                            without the owner checks
+## ``omarchy-hook-remover-follows-links``     uninstall removes the
+##                                            Omarchy hook by path,
+##                                            following links
+## ``omarchy-hook-preflight-skips-walk``      the preflight passes the
+##                                            Omarchy hook's path without
+##                                            walking it
+## ``omarchy-objects-link-form``              an Omarchy base gets
+##                                            link-form objects (spec
+##                                            §4.3.2, decision 189)
 ## ``omarchy-override-not-rechecked``         the verification after an
 ##                                            Omarchy update does not
 ##                                            re-check ``overrideBaseLayer``
@@ -1805,6 +1812,9 @@ const
                           "omarchy-hook-without-timeout",
                           "omarchy-hook-no-unprivileged-record",
                           "omarchy-hook-writer-follows-links",
+                          "omarchy-hook-remover-follows-links",
+                          "omarchy-hook-preflight-skips-walk",
+                          "omarchy-objects-link-form",
                           "omarchy-override-not-rechecked"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and

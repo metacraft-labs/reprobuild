@@ -410,6 +410,23 @@ const
     ## retention released that tree. Drop-ins are read, never enabled, so
     ## they stay links.
 
+proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
+  ## Whether a resource of ``kind`` is materialised as a link into the
+  ## static tree on the base whose ``os-release`` ``ID`` is ``baseId``:
+  ## ``LinkFormKinds``, except on an Omarchy base, where every object is a
+  ## copy (spec §4.3.2, §13 decision 189). Omarchy's migrations write
+  ## ``/etc`` as the account through ``sudo tee``, ``sudo cp`` and ``sudo
+  ## sed -i``, which follow a link; through a link into the read-only
+  ## store the write fails with EROFS, the migration fails, and ``omarchy
+  ## update`` stops there on every later run (measured 2026-11-23, AR6).
+  ## Written to a copy, the migration succeeds and the change is drift that
+  ## the post-update hook and the next plan report, naming the migration.
+  ## The cost is the link form's single-tree flip for those paths.
+  when mutated("omarchy-objects-link-form"):
+    # FALSIFYING MUTATION: an Omarchy base gets link-form objects again.
+    return kind in LinkFormKinds
+  kind in LinkFormKinds and not isOmarchyBase(baseId)
+
 proc addonDir*(stateDir: string): string = stateDir / "addon"
 proc ledgerCopyPath*(stateDir: string): string = stateDir / "addon-ledger"
 proc ownProfilePath*(stateDir: string): string = addonDir(stateDir) / "own.profile"
@@ -4402,12 +4419,18 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       if e.resource in declared: stillDeclared.entries.add(e)
     for why in newOwnerFindings(stillDeclared, driver):
       result.drift.add(why)
-    # A `.pacnew` or `.pacsave` beside a ledger path (spec §4.3.1, §7.8;
-    # AR6): what the ALPM hook reported, every plan reports too -- as a
-    # note: it is pacman's normal state after a vendor update under a
-    # `takeOver`, and as drift it would fail every apply until resolved.
+    # A `.pacnew` or `.pacsave` beside a ledger path of a resource still
+    # declared (spec §4.3.1, §7.8, §13 decision 4; threat model T47): what
+    # the ALPM hook reported, every plan and apply reports as actionable
+    # drift until the operator resolves it (merges the change into the
+    # profile and deletes the side file, or removes the resource), so a
+    # vendor change pacman kept out of a taken-over file is never only a
+    # note. The apply still converges every other object; it leaves this
+    # one as it is and exits 1, as for every drift. A resource leaving the
+    # profile is not drift: its removal installs the `.pacnew` or deletes
+    # the add-on's `.pacsave` (spec §4.3.1, decision 89).
     for why in pacnewFindings(stillDeclared, driver):
-      result.reportedNotes.add(why)
+      result.drift.add(why)
   # The Omarchy post-update hook (spec §4.3.2; AR6): the account owns its
   # directory and can delete or replace the hook; every plan reports that
   # (observed without following a link, owner-checked), as a note: no
@@ -4904,7 +4927,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                  # MD5 on every upgrade and must never find a link into
                  # the store there -- nor rename one to `.pacsave`.
                  "copy"
-               elif r.kind in LinkFormKinds and
+               elif linkFormOnBase(r.kind, result.baseIdentity.id) and
                   dec.verdict notin {cvAdopt, cvDivert}: "link"
                else: "copy"
       result.collisions.add(CollisionLine(address: r.address, target: path,

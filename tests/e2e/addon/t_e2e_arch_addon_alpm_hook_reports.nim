@@ -14,12 +14,15 @@
 ##
 ## - *pacnew*: ``repro-fx-up`` is upgraded to a version whose packaged file
 ##   changed: pacman keeps the add-on's copy and writes ``up.conf.pacnew``;
-##   the hook reports the vendor change, and the next plan reports it too
-##   (a note that never changes the plan's outcome: the ``.pacnew`` is
-##   pacman's normal state after a vendor update under a ``takeOver``);
+##   the hook reports the vendor change, and the next plan reports it as
+##   actionable drift (spec §13 decision 4, threat model T47). An apply
+##   while it is unresolved converges every other object (a new file
+##   ``extra.conf``), leaves ``up.conf`` as it is and exits 1 naming the
+##   ``.pacnew``; once the operator resolves it (here: keeps the add-on's
+##   copy and deletes the ``.pacnew``) the next apply exits 0;
 ## - *pacsave*: ``repro-fx-gone`` is removed: pacman moves the add-on's copy
 ##   to ``gone.conf.pacsave``; the hook reports it (and the ledger path
-##   gone), and the next plan reports it;
+##   gone), and the next plan reports it as actionable drift;
 ## - *install*: ``repro-fx-new`` ships ``new.conf``, installed with
 ##   ``--overwrite`` (pacman refuses an unowned file otherwise): the hook
 ##   reports the changed object and the package that now owns the path, and
@@ -70,6 +73,10 @@ const
   NewConf = Dir & "/new.conf"
   UpConf = Dir & "/up.conf"
   GoneConf = Dir & "/gone.conf"
+  ExtraConf = Dir & "/extra.conf"
+  PacnewPlan = "pacnew: the next plan reports the .pacnew as actionable drift"
+  PacnewApply = "pacnew: unresolved, the apply converges the rest, leaves up.conf and exits 1 naming it"
+  PacnewResolved = "pacnew: once the .pacnew is resolved the apply exits 0"
   ShadowHook = "/usr/share/libalpm/hooks/90-repro-addon.hook"
   HookBoundSec = 60 + 5 + 5   ## the watchdog's bound, its grace, plus 5 s
   HangDeadlineSec = 300       ## the gate gives up on pacman here
@@ -84,6 +91,12 @@ proc profile(exe: string): string =
     "  collision = \"takeOver\"\n}\n\n" &
   "fs.systemFile {\n  path = \"" & GoneConf & "\"\n  content = \"# the add-on's gone.conf\n\"\n" &
     "  collision = \"takeOver\"\n}\n"
+
+proc profileWithExtra(exe: string): string =
+  ## ``profile`` and one more file: what an apply while a side file is
+  ## unresolved must still converge.
+  profile(exe) & "\nfs.systemFile {\n  path = \"" & ExtraConf &
+    "\"\n  content = \"# the add-on's extra.conf\n\"\n}\n"
 
 proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   let common = @["preflight is compatible", "bootstrap",
@@ -113,12 +126,11 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   of "alpm-hook-ignores-pacnew":
     Falsifier(
       required: @["pacnew: the hook names repro-fx-up and up.conf.pacnew",
-                  "pacnew: the next plan reports the .pacnew",
-                  "pacnew: the profile still applies, reporting the .pacnew",
+                  PacnewPlan, PacnewApply,
                   "pacsave: the hook names repro-fx-gone and gone.conf.pacsave",
-                  "pacsave: the next plan reports the .pacsave"],
+                  "pacsave: the next plan reports the .pacsave as actionable drift"],
       mayBeRed: @[],
-      mustRunGreen: common & @[
+      mustRunGreen: common & @[PacnewResolved,
         "hangs: the transaction finishes within the watchdog's bound plus 5 s",
         "store deleted: the transaction succeeds, the hook records verify-missing",
         "store deleted: the re-assert unit reports degraded"])
@@ -188,16 +200,30 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            ("repro-fx-up installed " & UpConf & ".pacnew") in r.stdout and
              (UpConf & ".pacnew") in g.logLines(AlpmHookLog).join("\n") and
              (UpConf & ".pacnew") in g.journalOf(AlpmHookTag), said)
+      let finding = "package repro-fx-up installed " & UpConf & ".pacnew"
       let p = g.planProfile(repro, "gen1", profile(exe))
-      step("pacnew: the next plan reports the .pacnew",
-           p.exitCode == 0 and ("repro-fx-up installed " & UpConf & ".pacnew") in p.stdout,
+      step(PacnewPlan,
+           p.exitCode == 0 and ("drift\t" & finding) in p.stdout,
            "exit " & $p.exitCode & "\n" & p.stdout & p.stderr)
-      # A .pacnew beside a taken-over file is pacman's normal state after a
-      # vendor update (spec §4.3.1): reported, it must not fail the apply.
-      let a = g.applyProfile(repro, "gen1", profile(exe))
-      step("pacnew: the profile still applies, reporting the .pacnew",
-           a.exitCode == 0 and ("repro-fx-up installed " & UpConf & ".pacnew") in a.stdout,
-           "exit " & $a.exitCode & "\n" & a.stdout & a.stderr)
+      # Actionable drift (spec §13 decision 4, threat model T47): while the
+      # .pacnew is unresolved every apply reports it and exits 1, leaving
+      # the taken-over file as it is; every other object still converges.
+      let a = g.applyProfile(repro, "gen1b", profileWithExtra(exe))
+      let applied = a.stdout & a.stderr
+      step(PacnewApply,
+           a.exitCode == 1 and finding in applied and
+             "left in place as actionable drift" in applied and
+             # extra.conf is link-form on plain Arch: its content, through it.
+             g.run("cat " & ExtraConf) == "# the add-on's extra.conf\n" and
+             g.sha256InGuest(UpConf) == sha256Hex("# the add-on's up.conf\n"),
+           "exit " & $a.exitCode & "\n" & applied)
+      # The operator reviewed the vendor's version and keeps the add-on's:
+      # the side file goes, and the next apply is clean.
+      discard g.run("rm -f " & UpConf & ".pacnew")
+      let a2 = g.applyProfile(repro, "gen1c", profileWithExtra(exe))
+      step(PacnewResolved,
+           a2.exitCode == 0 and finding notin (a2.stdout & a2.stderr),
+           "exit " & $a2.exitCode & "\n" & a2.stdout & a2.stderr)
     # pacsave.
     block:
       let r = g.pacmanRemove("repro-fx-gone")
@@ -206,12 +232,13 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            r.stdout & r.stderr)
       step("pacsave: the hook names repro-fx-gone and gone.conf.pacsave",
            ("repro-fx-gone was removed and pacman kept " & GoneConf & ".pacsave") in r.stdout and
-             (GoneConf & ".pacsave") in g.logLines(AlpmHookLog).join("\n"),
+             (GoneConf & ".pacsave") in g.logLines(AlpmHookLog).join("\n") and
+             (GoneConf & ".pacsave") in g.journalOf(AlpmHookTag),
            hookSaid(r.stdout))
-      let p = g.planProfile(repro, "gen1", profile(exe))
-      step("pacsave: the next plan reports the .pacsave",
-           ("repro-fx-gone was removed and pacman kept " & GoneConf & ".pacsave") in
-             (p.stdout & p.stderr),
+      let p = g.planProfile(repro, "gen1c", profileWithExtra(exe))
+      step("pacsave: the next plan reports the .pacsave as actionable drift",
+           p.exitCode == 0 and ("drift\tpackage repro-fx-gone was removed and pacman kept " &
+             GoneConf & ".pacsave") in p.stdout,
            "exit " & $p.exitCode & "\n" & p.stdout & p.stderr)
     # install over a ledger path.
     block:
@@ -225,7 +252,7 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
              NewConf in g.logLines(AlpmHookLog).join("\n") and
              "repro-fx-new" in g.journalOf(AlpmHookTag),
            hookSaid(r.stdout))
-      let p = g.planProfile(repro, "gen1", profile(exe))
+      let p = g.planProfile(repro, "gen1c", profileWithExtra(exe))
       let said = p.stdout & p.stderr
       step("install: the next plan refuses EAddOnPackageOwned naming repro-fx-new",
            p.exitCode != 0 and "EAddOnPackageOwned" in said and "repro-fx-new" in said,

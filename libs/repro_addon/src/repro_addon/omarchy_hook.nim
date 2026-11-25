@@ -34,9 +34,12 @@
 ## hook. That is drift the next plan and the re-assert unit report, not a
 ## control (spec §4.3.2; threat model T49, accepted in deviation D7).
 ##
-## The ``omarchy-hook-writer-follows-links`` mutation writes and removes by
-## path with no owner checks: the falsifier of the no-follow controls of
-## ``e2e_omarchy_addon_hook_uninstall``.
+## Three falsifying mutations, one per routine, so each control of
+## ``e2e_omarchy_addon_hook_uninstall`` has its own: ``omarchy-hook-writer-
+## follows-links`` (the writer by path, following links),
+## ``omarchy-hook-remover-follows-links`` (the remover by path) and
+## ``omarchy-hook-preflight-skips-walk`` (the preflight's read-only walk
+## answers "" without walking).
 
 import std/[os, posix, strutils]
 
@@ -87,6 +90,9 @@ var
   oCloExec {.importc: "O_CLOEXEC", header: "<fcntl.h>".}: cint
   atSymlinkNoFollow {.importc: "AT_SYMLINK_NOFOLLOW", header: "<fcntl.h>".}: cint
   atRemoveDir {.importc: "AT_REMOVEDIR", header: "<fcntl.h>".}: cint
+  atSymlinkFollow {.importc: "AT_SYMLINK_FOLLOW", header: "<fcntl.h>".}: cint
+  oTmpFile {.importc: "O_TMPFILE", header: "<fcntl.h>".}: cint
+  atFdCwd {.importc: "AT_FDCWD", header: "<fcntl.h>".}: cint
 
 proc c_openat(dirfd: cint; path: cstring; flags: cint; mode: Mode): cint
   {.importc: "openat", header: "<fcntl.h>", varargs.}
@@ -96,8 +102,6 @@ proc c_unlinkat(dirfd: cint; path: cstring; flags: cint): cint
   {.importc: "unlinkat", header: "<unistd.h>".}
 proc c_mkdirat(dirfd: cint; path: cstring; mode: Mode): cint
   {.importc: "mkdirat", header: "<sys/stat.h>".}
-proc c_fchownat(dirfd: cint; path: cstring; uid: Uid; gid: Gid; flags: cint): cint
-  {.importc: "fchownat", header: "<unistd.h>".}
 proc c_linkat(olddirfd: cint; oldpath: cstring; newdirfd: cint;
               newpath: cstring; flags: cint): cint
   {.importc: "linkat", header: "<unistd.h>".}
@@ -172,14 +176,32 @@ proc walkDir(t: OmarchyHookTarget; createLast: bool;
         raiseOSError(err, "mkdir " & cur)
       created = true
       # Owned by the account: the directory is Omarchy's to add hooks to.
-      if c_fchownat(fd, seg.cstring, Uid(t.uid), Gid(t.gid),
-                    atSymlinkNoFollow) != 0:
-        let err = osLastError()
-        discard c_unlinkat(fd, seg.cstring, atRemoveDir)
-        discard posix.close(fd)
-        raiseOSError(err, "chown " & cur)
+      # Chowned through a descriptor, never by name: the parent is the
+      # account's, so between ``mkdirat`` and a chown by name the account
+      # could put another inode there -- a hard link to a root-owned file,
+      # which ``AT_SYMLINK_NOFOLLOW`` does not stop -- and root would hand
+      # it over. The descriptor is opened with ``O_NOFOLLOW`` and checked
+      # to be a directory this process owns (the one ``mkdirat`` made)
+      # before ``fchown``.
       next = c_openat(fd, seg.cstring,
                       O_RDONLY or oDirectory or oNoFollow or oCloExec, Mode(0))
+      if next >= 0:
+        var cst: Stat
+        if fstat(next, cst) != 0 or not S_ISDIR(cst.st_mode) or
+            cst.st_uid != geteuid():
+          let err = osLastError()
+          discard posix.close(next)
+          discard posix.close(fd)
+          refuse(cur, cur & " changed under the writer after it was " &
+            "created (" & (if err != OSErrorCode(0): osErrorMsg(err)
+                           else: "not the directory it made") &
+            "); nothing was written")
+        if fchown(next, Uid(t.uid), Gid(t.gid)) != 0:
+          let err = osLastError()
+          discard posix.close(next)
+          discard c_unlinkat(fd, seg.cstring, atRemoveDir)
+          discard posix.close(fd)
+          raiseOSError(err, "chown " & cur)
     if next < 0:
       let err = osLastError()
       var st: Stat
@@ -231,6 +253,7 @@ proc writeByPath(t: OmarchyHookTarget; content: string): seq[OmarchyHookObject] 
   var created = false
   if not dirExists(t.dir):
     createDir(t.dir)
+    discard posix.chown(t.dir.cstring, Uid(t.uid), Gid(t.gid))
     created = true
   writeFile(t.path, content)
   setFilePermissions(t.path, {fpUserRead, fpUserWrite, fpGroupRead,
@@ -258,23 +281,24 @@ proc writeOmarchyHook*(t: OmarchyHookTarget; content: string): seq[OmarchyHookOb
   let dirfd = walkDir(t, createLast = true, created)
   defer: discard posix.close(dirfd)
   let leaf = extractFilename(t.path)
-  let tmp = "." & leaf & ".repro-tmp-" & $getCurrentProcessId()
   var done = false
   defer:
-    if not done:
-      discard c_unlinkat(dirfd, tmp.cstring, 0)
-      if created:
-        # Put the account's tree back as it was: the directory this call
-        # created goes again (removed by name from its checked parent,
-        # only while empty).
-        discard removeCreatedDir(t)
-  # A leftover temporary of ours (a crashed run whose PID is reused) is
-  # unlinked by name, never followed.
-  discard c_unlinkat(dirfd, tmp.cstring, 0)
-  let fd = c_openat(dirfd, tmp.cstring,
-                    O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
+    if not done and created:
+      # Put the account's tree back as it was: the directory this call
+      # created goes again (removed by name from its checked parent, only
+      # while empty).
+      discard removeCreatedDir(t)
+  # The bytes go to an unnamed inode (``O_TMPFILE``, open(2)) that is given
+  # its name only once it is complete, root-owned and 0644: there is never a
+  # temporary name in the account's directory that the account could rename
+  # its own file over before the publish. ``linkat`` never replaces a name,
+  # so one the account put at the hook's path meanwhile (a link, a file)
+  # makes it fail with EEXIST instead of being overwritten. A filesystem
+  # without ``O_TMPFILE`` refuses the write (every root filesystem the
+  # supported matrix names has it).
+  let fd = c_openat(dirfd, ".", O_WRONLY or oTmpFile or oCloExec,
                     Mode(OmarchyHookFileMode))
-  if fd < 0: raiseOSError(osLastError(), "create " & t.dir & "/" & tmp)
+  if fd < 0: raiseOSError(osLastError(), "create an unnamed file in " & t.dir)
   try:
     var off = 0
     while off < content.len:
@@ -286,17 +310,19 @@ proc writeOmarchyHook*(t: OmarchyHookTarget; content: string): seq[OmarchyHookOb
     if fchown(fd, Uid(t.fileUid), Gid(t.fileGid)) != 0:
       raiseOSError(osLastError(), "fchown " & t.path)
     if fsync(fd) != 0: raiseOSError(osLastError(), "fsync " & t.path)
+    # Named through the descriptor's /proc link with AT_SYMLINK_FOLLOW,
+    # which links the open inode itself (linkat(2)); AT_EMPTY_PATH would
+    # need CAP_DAC_READ_SEARCH.
+    let procPath = "/proc/self/fd/" & $fd
+    if c_linkat(atFdCwd, procPath.cstring, dirfd, leaf.cstring,
+                atSymlinkFollow) != 0:
+      let err = osLastError()
+      if err == OSErrorCode(EEXIST):
+        refuse(t.path, t.path & " already exists; generation 0 writes the " &
+          "Omarchy hook only where nothing is")
+      raiseOSError(err, "link " & t.path)
   finally:
     discard posix.close(fd)
-  # linkat never replaces: a name the account put there meanwhile (a link,
-  # a file) makes it fail with EEXIST rather than be overwritten.
-  if c_linkat(dirfd, tmp.cstring, dirfd, leaf.cstring, 0) != 0:
-    let err = osLastError()
-    if err == OSErrorCode(EEXIST):
-      refuse(t.path, t.path & " already exists; generation 0 writes the " &
-        "Omarchy hook only where nothing is")
-    raiseOSError(err, "link " & t.path)
-  discard c_unlinkat(dirfd, tmp.cstring, 0)
   if fsync(dirfd) != 0: raiseOSError(osLastError(), "fsync " & t.dir)
   done = true
   if created:
@@ -324,7 +350,15 @@ proc observeOmarchyHook*(e: OmarchyHookObject): string =
     return ex.msg
   defer: discard posix.close(dirfd)
   if e.kindHint == KindDir:
-    return ""      # the walk opened it as a directory and checked it
+    # The walk opened it as a directory, without following a link, and
+    # checked its owner class; the ledger records its exact mode and owner.
+    var dst: Stat
+    if fstat(dirfd, dst) != 0: return "fstat " & t.dir & ": " & osErrorMsg(osLastError())
+    let downer = $dst.st_uid & ":" & $dst.st_gid
+    if downer != e.owner or toOct(modeOf(dst), 4) != e.mode:
+      return "owner or mode changed (" & downer & " " & toOct(modeOf(dst), 4) &
+             ", ledger " & e.owner & " " & e.mode & ")"
+    return ""
   var leaf: tuple[st: Stat; bytes: string]
   try:
     leaf = readLeaf(dirfd, extractFilename(t.path))
@@ -346,7 +380,8 @@ proc observeOmarchyHook*(e: OmarchyHookObject): string =
   ""
 
 proc removeByPath(e: OmarchyHookObject): tuple[removed: bool; left: string] =
-  ## FALSIFYING MUTATION (``omarchy-hook-writer-follows-links``).
+  ## FALSIFYING MUTATION (``omarchy-hook-remover-follows-links``): the naive
+  ## remover, by path, following every link.
   if e.kindHint == KindDir:
     try:
       removeDir(e.path)
@@ -362,7 +397,7 @@ proc removeOmarchyHook*(e: OmarchyHookObject): tuple[removed: bool; left: string
   ## add-on's object is gone (or was already). ``left``: why it was left in
   ## place -- a link, an owner, a file that is no longer the add-on's, a
   ## directory that is not empty. Never follows a link, never raises.
-  when mutated("omarchy-hook-writer-follows-links"):
+  when mutated("omarchy-hook-remover-follows-links"):
     return removeByPath(e)
   let t = targetFor(e)
   var created = false
@@ -424,7 +459,7 @@ proc omarchyHookPathProblem*(t: OmarchyHookTarget): string =
   ## account or root and writable by no one else, and nothing at the hook's
   ## own path (not even a link) -- else why not. A missing ``post-update.d``
   ## is fine: bootstrap creates it.
-  when mutated("omarchy-hook-writer-follows-links"):
+  when mutated("omarchy-hook-preflight-skips-walk"):
     return ""
   var created = false
   var parent = t

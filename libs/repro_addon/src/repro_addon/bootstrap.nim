@@ -55,6 +55,7 @@ import ./mutations
 import ./omarchy_hook
 import ./nft_tables
 import ./preflight
+import ./seams
 import ./store_custody
 import ./store_root
 
@@ -417,6 +418,10 @@ proc runAddonBootstrap*(opts: BootstrapOptions): BootstrapResult =
       raise newException(AddonBootstrapError, "the home of " &
         plan.omarchyAccount & " is " & t.home & ", not the " &
         plan.gen0Inputs.omarchyHome & " the acknowledged plan saw")
+    # A test seam (seams.nim): AR6's uninstall gate changes the account's
+    # tree here, after every plan-time check, so the control measures the
+    # writer's own refusal. An empty proc in the product build.
+    seamPauseIn(BootstrapSeamDir, "omarchy-hook-write")
     let objs = try: writeOmarchyHook(t, omarchyHookScript(prefixes.reproExe))
                except CatchableError as e:
                  raise newException(AddonBootstrapError, "the Omarchy " &
