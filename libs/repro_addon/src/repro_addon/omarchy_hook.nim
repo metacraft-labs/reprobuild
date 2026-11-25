@@ -41,7 +41,7 @@
 ## ``omarchy-hook-preflight-skips-walk`` (the preflight's read-only walk
 ## answers "" without walking).
 
-import std/[os, posix, strutils]
+import std/[os, posix, sequtils, strutils]
 
 import repro_elevation/nofollow_write
 
@@ -461,17 +461,44 @@ proc removeCreatedDir(t: OmarchyHookTarget): tuple[removed: bool; left: string] 
   discard fsync(pfd)
   (true, "")
 
+type
+  StatFs {.importc: "struct statfs", header: "<sys/vfs.h>".} = object
+    f_type: clong
+proc c_fstatfs(fd: cint; buf: var StatFs): cint
+  {.importc: "fstatfs", header: "<sys/vfs.h>".}
+
+const TmpFileCapableFs* = [
+  (0xEF53'u32, "ext2/3/4"), (0x9123683E'u32, "btrfs"),
+  (0x58465342'u32, "xfs"), (0x01021994'u32, "tmpfs"),
+  (0xF2F52010'u32, "f2fs"), (0x2FC12FC1'u32, "zfs"),
+  (0xCA451A4E'u32, "bcachefs")]
+  ## Filesystems (``statfs(2)`` ``f_type``, from linux/magic.h) whose
+  ## ``O_TMPFILE`` support the writer relies on (open(2), O_TMPFILE: "first
+  ## supported on ext2, ext3, ext4, UDF, Minix, and tmpfs", later btrfs,
+  ## xfs, f2fs; OpenZFS from 0.8; bcachefs). A home elsewhere (NFS,
+  ## ecryptfs, a FUSE filesystem) is refused at preflight rather than
+  ## failing bootstrap at the hook's write, after its earlier steps.
+
+proc tmpFileCapable*(magic: uint32): bool =
+  for (m, _) in TmpFileCapableFs:
+    if m == magic: return true
+  false
+
 proc tmpFileProblem(dirfd: cint; dir: string): string =
-  ## "" when the filesystem of ``dir`` takes an unnamed ``O_TMPFILE`` inode,
-  ## which the writer needs, else why not. The probe's inode is never
-  ## linked: closing it frees it, so nothing is left in ``dir``.
-  let fd = c_openat(dirfd, ".", O_WRONLY or oTmpFile or oCloExec, Mode(0o600))
-  if fd < 0:
-    return dir & " cannot hold an unnamed file (O_TMPFILE: " &
-      osErrorMsg(osLastError()) & "); the Omarchy hook is written through " &
-      "one (spec §4.3.2), so its home must be on a filesystem that has it"
-  discard posix.close(fd)
-  ""
+  ## "" when the filesystem of ``dir`` is one the writer's ``O_TMPFILE``
+  ## works on (``TmpFileCapableFs``), else why not. Decided from
+  ## ``fstatfs`` alone: the preflight writes nothing, and creating even an
+  ## unnamed inode is a write (it fails on a write-protected disk, where
+  ## the zero-write gate runs the preflight).
+  var sf: StatFs
+  if c_fstatfs(dirfd, sf) != 0:
+    return "statfs " & dir & ": " & osErrorMsg(osLastError())
+  let magic = uint32(cast[culong](sf.f_type) and 0xffffffff'u)
+  if tmpFileCapable(magic):
+    return ""
+  dir & " is on a filesystem (statfs type 0x" & toHex(magic, 8) & ") on " &
+    "which the Omarchy hook's writer cannot rely on O_TMPFILE (spec §4.3.2); " &
+    "the home must be on one of " & TmpFileCapableFs.mapIt(it[1]).join(", ")
 
 proc omarchyHookPathProblem*(t: OmarchyHookTarget): string =
   ## Read-only, for the preflight: "" when bootstrap's writer could put the

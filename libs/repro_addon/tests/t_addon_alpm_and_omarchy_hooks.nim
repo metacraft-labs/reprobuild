@@ -348,6 +348,18 @@ suite "the no-follow writer with the owner checks":
        fpOthersRead, fpOthersWrite, fpOthersExec})
     check "writable by no one else" in omarchyHookPathProblem(t)
 
+  test "the preflight decides O_TMPFILE support read-only, from the filesystem type":
+    check tmpFileCapable(0xEF53'u32) and tmpFileCapable(0x9123683E'u32)
+    check not tmpFileCapable(0x6969'u32)       # NFS
+    check not tmpFileCapable(0xF15F'u32)       # ecryptfs
+    # Read-only: the directory the preflight checks gains nothing, not
+    # even briefly (the probe it replaces created an inode).
+    let t = home("p4")
+    check omarchyHookPathProblem(t) == ""
+    var names: seq[string]
+    for k, p in walkDir(t.home / ".config/omarchy/hooks"): names.add(p)
+    check names.len == 0
+
   test "a created post-update.d is 0755 whatever the umask":
     let t = home("h5u")
     let old = posix.umask(Mode(0o077))
