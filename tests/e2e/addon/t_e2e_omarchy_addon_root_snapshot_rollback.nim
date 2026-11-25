@@ -20,14 +20,22 @@
 ##    which ``repro.mount`` mounts by path, spec §5.1); generation 1's unit
 ##    is active; and the re-assert unit reports ``ok``. The boot loader is
 ##    then put back and the guest rebooted into its own root.
-## 3. **A GC that collects generation 1's closures.** Generation 3 is
-##    applied with ``--keep-generations 0 --keep-days 0`` (retention keeps
-##    the current and the previous generation, 3 and 2, and drops 1), and
-##    ``repro store gc`` collects generation 1's static tree. Generation 2's
-##    snapshot is still there (generation 2 is retained).
-## 4. **The same snapshot now boots degraded.** Booted again, the re-assert
-##    unit reports ``degraded``, naming the missing store object, and the
-##    base still reaches ``multi-user.target`` and answers over SSH.
+## 3. **A GC after retention drops generation 1.** Generation 3 is applied
+##    with ``--keep-generations 0 --keep-days 0`` (retention keeps the
+##    current and the previous generation, 3 and 2, and drops 1), and
+##    ``repro store gc`` runs. On an Omarchy base every object is a copy
+##    (spec §13 decision 189), so generations 1, 2 and 3 have one and the
+##    same static tree -- no link-form object makes theirs differ -- and the
+##    GC keeps it: generation 1 has no closure of its own to lose (its
+##    program is the add-on's own ``repro``, which every generation holds).
+##    Generation 2's snapshot is still there (generation 2 is retained).
+## 4. **The same snapshot still boots whole.** Booted again, generation 1's
+##    ``/etc`` copies and its state need nothing the GC took: the re-assert
+##    unit reports ``ok``, and the base reaches ``multi-user.target`` and
+##    answers over SSH. (Before decision 189 the link-form objects made
+##    generation 1's tree its own, the GC collected it and this boot
+##    reported ``degraded``, the case spec §5.1 still describes for a
+##    state whose closures are gone.)
 ##
 ## Then the boot loader is put back, the guest booted into its own root,
 ## and the add-on uninstalled: no ``repro-addon`` snapshot is left and the
@@ -149,20 +157,23 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     step("generation 3 (retention keeps 3 and 2 only): applied", r3.exitCode == 0,
          r3.stdout & r3.stderr)
     let gc = g.run(repro & " store gc --grace-seconds 0")
-    step("gc collected generation 1's tree, generation 2's is kept",
-         g.exec("test ! -e " & trees[0] & " && test -d " & trees[1]).exitCode == 0,
-         gc)
+    let tree3 = g.run("readlink /etc/repro/static").strip()
+    step("gc: generations 1, 2 and 3 share one static tree (every object a copy on Omarchy), which the GC keeps",
+         trees[0].len > 0 and trees[0] == trees[1] and tree3 == trees[0] and
+           g.exec("test -d " & trees[0]).exitCode == 0,
+         "trees " & $trees & ", generation 3 " & tree3 & "\n" & gc)
     step("generation 2's snapshot is still there",
          s2.number in numbersOf(g.addonRows()), g.run("snapper -c root list"))
-    # --- 4. The same snapshot, degraded; the base still boots.
+    # --- 4. The same snapshot, still whole; the base boots.
     let bl2 = g.bootSnapshotNext(s2.number)
     step("the next boot is the snapshot again", bl2.ok, bl2.detail)
     g.reboot()
     step("booted the snapshot again", g.bootedSubvol() ==
          "/@/.snapshots/" & $s2.number & "/snapshot", g.run("cat /proc/cmdline"))
     let rep2 = g.reassertReport()
-    step("after the GC: the re-assert unit reports degraded, naming the missing store object",
-         "repro-addon reassert: degraded" in rep2 and trees[0] in rep2, rep2)
+    step("after the GC: the snapshot boots generation 1 whole; the re-assert unit reports ok",
+         "repro-addon reassert: ok" in rep2 and "degraded" notin rep2 and
+           g.currentGeneration() == gens[0], rep2)
     step("after the GC: the base reaches multi-user.target and answers over SSH",
          g.exec("systemctl is-active multi-user.target").stdout.strip() == "active",
          g.exec("systemctl list-units --failed --no-pager").stdout)
@@ -190,7 +201,7 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
   fails
 
 suite Gate:
-  test "a root snapshot boots its generation with the store whole, and degraded after a GC":
+  test "a root snapshot boots its generation with the store whole, before and after a GC":
     if not gatesEnabled():
       skip("add-on VM gate: set REPRO_ADDON_VM_GATES=1 (just " & Gate & ")")
     else:
