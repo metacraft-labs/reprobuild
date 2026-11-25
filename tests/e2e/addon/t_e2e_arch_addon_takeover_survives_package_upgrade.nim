@@ -177,7 +177,7 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
         "change: an upgrade that changed the packaged file leaves the copy and installs .pacnew",
         "edited: the upgrade installs .pacnew",
         "pacsave: pacman -R keeps the add-on's copy as .pacsave",
-        "gen2: keep, change and pacsave leave the profile",
+        "gen2: keep, change and pacsave leave the profile; edited's unresolved .pacnew is actionable drift (exit 1)",
         "keep: removal restores the recorded bytes (MD5 == %BACKUP%), pacman -Qkk clean",
         "pacsave: removal deletes the add-on's .pacsave and does not re-create the path",
         "gen2: the ledger no longer lists the removed paths",
@@ -340,7 +340,13 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     # gen2: keep, change, pacsave, moved and pacsave2 leave the profile.
     let a2 = g.applyProfile(repro, "gen2", profile(["edited", "uninst", "refuse"]))
     let said2 = a2.stdout & a2.stderr
-    step("gen2: keep, change and pacsave leave the profile", a2.exitCode == 0, said2)
+    # `edited` is still declared and its .pacnew unresolved: actionable
+    # drift (spec §13 decision 4, threat model T47), so the apply exits 1
+    # naming it -- after converging everything else, which the steps below
+    # check. Its removal in gen3 is what resolves it.
+    step("gen2: keep, change and pacsave leave the profile; edited's unresolved .pacnew is actionable drift (exit 1)",
+         a2.exitCode == 1 and "left in place as actionable drift" in said2 and
+           ("installed " & pathOf("edited") & ".pacnew") in said2, said2)
     step("gen2: the apply reports each restore",
          "take-over-restore\t" & pathOf("keep") in said2 and
          "take-over-restore\t" & pathOf("change") in said2 and

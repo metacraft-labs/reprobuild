@@ -91,14 +91,14 @@ const
     ## replaces this one when Omarchy publishes one.
   OmarchyFixtureMigration* = "/usr/share/omarchy/migrations/1799999999.sh"
     ## The fixture migration the second version adds: it appends to the
-    ## generation's fixture unit file (a ledger path) through ``sudo tee
-    ## -a``, as Omarchy's migrations write ``/etc``, and so names it. A unit
-    ## file, because the add-on writes unit files as copies: an
-    ## ``fs.systemFile`` is a link into the read-only store, through which
-    ## the migration's write fails and ``omarchy update`` stops (measured
-    ## 2026-11-23; reprobuild-pm issue
+    ## generation's ``fs.systemFile`` fixture file (a ledger path) through
+    ## ``sudo tee -a``, as Omarchy's migrations write ``/etc``, and so names
+    ## it. On an Omarchy base that object is a copy (spec §13 decision 189),
+    ## so the write succeeds; as a link into the read-only store it failed
+    ## and stopped ``omarchy update`` (measured 2026-11-23; reprobuild-pm
+    ## issue
     ## ``2026-11-23-an-omarchy-migration-writing-a-link-form-ledger-path-stops-omarchy-update``).
-  OmarchyFixtureUnitPath* = "/etc/systemd/system/" & FixtureUnitName
+  OmarchyFixturePath* = FixtureFile
   OmarchyDroppedPath* = "/etc/fido2"
     ## The path (with ``/etc/fido2/fido2``) the second version's scripts no
     ## longer name: its two migrations name a renamed directory instead.
@@ -142,7 +142,7 @@ proc deriveOmarchyRecipe*(captureRoot: string): string =
   "# The Reprobuild test bed's fixture migration (Omarchy " &
     OmarchySecondVersion & ", derived): it writes a path the add-on owns.\n" &
   "echo '# written by the fixture migration' | sudo tee -a " &
-    OmarchyFixtureUnitPath & " >/dev/null\n" &
+    OmarchyFixturePath & " >/dev/null\n" &
   "REPRO_EOF\n" &
   "chmod 0644 ." & OmarchyFixtureMigration & "\n" &
   "sed -i 's/^pkgver = 4.5.0-3$/pkgver = " & OmarchySecondVersion & "/' .PKGINFO\n" &

@@ -48,6 +48,12 @@
 ## A switch that is a revert prefixes its points with ``revert:``, and a
 ## replay (a recovery) with ``replay:``.
 ##
+## Bootstrap runs before the state directory exists, so its one point,
+## ``omarchy-hook-write`` (step 4b, after the preflight's checks and before
+## ``omarchy_hook.writeOmarchyHook``; AR6's uninstall gate plants the
+## account's link there), reads the same files from ``BootstrapSeamDir``
+## (``seamPauseIn``), on ``/run``: nothing the base fingerprint compares.
+##
 ## Not a pause point: ``test-arch-systemd-max-major`` (``seamText``) caps the
 ## Arch row of the supported matrix at the systemd major it holds -- the test
 ## matrix of AR6's ``e2e_arch_addon_unsupported_major_refuses``
@@ -82,6 +88,23 @@ proc waitResume(dir, point: string) =
 proc seamPause*(stateDir, point: string) =
   when AddonTestSeams:
     let dir = seamControlDir(stateDir)
+    let ctl = dir / "test-pause-at"
+    if not fileExists(ctl): return
+    var want = ""
+    try: want = readFile(ctl).strip()
+    except IOError, OSError: return
+    if want != point: return
+    removeFile(ctl)
+    waitResume(dir, point)
+  else:
+    discard
+
+const BootstrapSeamDir* = "/run/repro-addon-test-seams"
+  ## The control directory of bootstrap's pause point (module header).
+
+proc seamPauseIn*(dir, point: string) =
+  ## ``seamPause`` with the control files in ``dir`` itself.
+  when AddonTestSeams:
     let ctl = dir / "test-pause-at"
     if not fileExists(ctl): return
     var want = ""
