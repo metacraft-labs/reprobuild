@@ -355,8 +355,7 @@ export post_commit_trace
 from repro_cli_support/partition as repro_partition import
   ShardBuildAction, ShardTestEdge, ShardPlanRequest, ShardPlan,
   PartitionPlanReadError,
-  planTestShards, writePartitionPlanJson, readPartitionPlanJson,
-  testHistoryKeyForBinary
+  planTestShards, writePartitionPlanJson, readPartitionPlanJson
 from runquota_partition/types import
   NodeId, value, nodeId, SharedInputPolicy, sipIndependent, sipShared,
   PartitionAssignment, PartitionPlan, DefaultRefinementPasses, `==`, hash

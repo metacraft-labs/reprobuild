@@ -4261,18 +4261,6 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let root = createTempDir(\"npc-m5-sized-\", \"\")"),
   TestSpec(
-    source: "libs/repro_cli_support/tests/t_partition_history_key_ignores_windows_exe_suffix.nim",
-    binary: "build/test-bin/t_partition_history_key_ignores_windows_exe_suffix",
-    defines: @[],
-    requiresReproBinary: false,
-    requiresMonitorShim: false,
-    extraPassC: @[],
-    extraPassL: @[],
-    targetOs: soAny,
-    selfInterposes: false,
-    group: "t_group_libs_repro_cli_support_tests_g02",
-    singleReason: ""),
-  TestSpec(
     source: "libs/repro_cli_support/tests/t_partition_plan_json_round_trip.nim",
     binary: "build/test-bin/t_partition_plan_json_round_trip",
     defines: @[],
