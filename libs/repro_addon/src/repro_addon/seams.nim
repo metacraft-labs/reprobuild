@@ -85,25 +85,12 @@ proc waitResume(dir, point: string) =
       try: removeFile(f) except OSError: discard
     stderr.writeLine("repro-addon test seam: resumed at " & point)
 
-proc seamPause*(stateDir, point: string) =
-  when AddonTestSeams:
-    let dir = seamControlDir(stateDir)
-    let ctl = dir / "test-pause-at"
-    if not fileExists(ctl): return
-    var want = ""
-    try: want = readFile(ctl).strip()
-    except IOError, OSError: return
-    if want != point: return
-    removeFile(ctl)
-    waitResume(dir, point)
-  else:
-    discard
-
 const BootstrapSeamDir* = "/run/repro-addon-test-seams"
   ## The control directory of bootstrap's pause point (module header).
 
 proc seamPauseIn*(dir, point: string) =
-  ## ``seamPause`` with the control files in ``dir`` itself.
+  ## Pause at ``point`` when ``dir``/``test-pause-at`` names it (the
+  ## protocol of the module header), with the control files in ``dir``.
   when AddonTestSeams:
     let ctl = dir / "test-pause-at"
     if not fileExists(ctl): return
@@ -115,6 +102,10 @@ proc seamPauseIn*(dir, point: string) =
     waitResume(dir, point)
   else:
     discard
+
+proc seamPause*(stateDir, point: string) =
+  ## ``seamPauseIn`` with the switch's control directory.
+  seamPauseIn(seamControlDir(stateDir), point)
 
 proc seamPauseRecovery*(stateDir: string) =
   ## The recovery seam (see the module header).

@@ -476,7 +476,8 @@ const PacmanSideFiles* = [".pacnew", ".pacsave"]
   ## differs from the packaged one and the package changed it; ``.pacsave``,
   ## the file as it was, when the package is removed.
 
-proc pacnewFindings*(l: Ledger; driver: CollisionDriver): seq[string] =
+proc pacnewSideFiles*(l: Ledger; driver: CollisionDriver):
+    seq[tuple[path, why: string]] =
   ## Every ``.pacnew`` or ``.pacsave`` beside a ledger path (spec §4.3.1,
   ## §7.8; threat model T47, G43), naming the package: for a ``.pacnew``
   ## the package that owns the path now, for a ``.pacsave`` the one the
@@ -503,7 +504,7 @@ proc pacnewFindings*(l: Ledger; driver: CollisionDriver): seq[string] =
       let who = if pkg.len > 0: "package " & pkg else: "a package"
       let what = if e.collision == "takeOver": "taken-over file "
                  else: "ledger path "
-      result.add(
+      result.add((e.path,
         if suffix == ".pacnew":
           who & " installed " & side & " beside the add-on's " & what &
             e.path & (if e.resource.len > 0: " (" & e.resource & ")" else: "") &
@@ -514,7 +515,12 @@ proc pacnewFindings*(l: Ledger; driver: CollisionDriver): seq[string] =
           who & " was removed and pacman kept " & side & " beside the " &
             "add-on's " & what & e.path &
             (if e.resource.len > 0: " (" & e.resource & ")" else: "") &
-            "; removing the resource deletes it when it is the add-on's copy")
+            "; removing the resource deletes it when it is the add-on's copy"))
+
+proc pacnewFindings*(l: Ledger; driver: CollisionDriver): seq[string] =
+  ## ``pacnewSideFiles``' findings alone: what the hooks and every plan
+  ## report.
+  for f in pacnewSideFiles(l, driver): result.add(f.why)
 
 proc mergedUsrAliases(p: string): seq[string] =
   ## ``p`` and its merged-``/usr`` spelling: dpkg records a file under the

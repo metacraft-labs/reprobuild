@@ -342,16 +342,15 @@ type
       ## The snapshot this switch took (``<config>#<number>
       ## (repro-addon=<key>)``); "" when none.
     snapshotNotes*: seq[string]
-    reportedNotes*: seq[string]
-      ## Reported by every plan and apply, never changing their outcome or
-      ## exit status (AR6): a ``.pacnew`` or ``.pacsave`` beside a ledger
-      ## path (spec §4.3.1, §7.8) -- pacman's normal state after a vendor
-      ## update under a ``takeOver``, resolved by the operator -- and an
-      ## Omarchy post-update hook the account changed (§4.3.2), which no
-      ## apply repairs. Drift would fail every later apply until resolved.
       ## What the switch did with the add-on's other snapshots: the ones
       ## the sweep or retention deleted, and an ``EAddOnSnapshotLeft`` line
       ## for each it could not delete (spec §7.2, §8.4).
+    reportedNotes*: seq[string]
+      ## Reported by every plan and apply, never changing their outcome or
+      ## exit status (AR6): an Omarchy post-update hook the account changed
+      ## (spec §4.3.2), which no apply repairs, so as drift it would fail
+      ## every later apply. (A ``.pacnew`` or ``.pacsave`` beside a ledger
+      ## path is drift, not a note: spec §7.8, threat model T47.)
     baseLayerOverrides*: seq[string]
       ## Every ``collision = "overrideBaseLayer"`` of the profile and what
       ## it acknowledges: ``<address>\t<path or unit>\t<what>`` (spec
@@ -408,7 +407,8 @@ const
     ## carry a generation-specific store path into `.wants`, re-point a
     ## package's own enablement link of a `replace`d unit, and dangle once
     ## retention released that tree. Drop-ins are read, never enabled, so
-    ## they stay links.
+    ## they stay links. On an Omarchy base none of these is a link
+    ## (``linkFormOnBase``; spec §13 decision 189).
 
 proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
   ## Whether a resource of ``kind`` is materialised as a link into the
@@ -426,6 +426,26 @@ proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
     # FALSIFYING MUTATION: an Omarchy base gets link-form objects again.
     return kind in LinkFormKinds
   kind in LinkFormKinds and not isOmarchyBase(baseId)
+
+proc omarchyLinkFormRefusal*(baseId: string; entries: seq[LedgerEntry]): string =
+  ## "" unless the base is Omarchy and the ledger still holds a profile
+  ## object materialised as a link into the store (a generation written
+  ## before §13 decision 189, or a host whose ``ID`` became ``omarchy``):
+  ## then why the apply is refused. An apply does not turn such a link into
+  ## a copy -- the switch writes a copy without following a link on its
+  ## path, and an unchanged object would leave the link dangling once the
+  ## static tree flips -- so the host is uninstalled and bootstrapped again,
+  ## which writes every object as a copy (spec §4.3.2, decision 189).
+  if not isOmarchyBase(baseId): return ""
+  var links: seq[string]
+  for e in entries:
+    if e.class in FileClasses and e.resource.len > 0 and e.isLink:
+      links.add(e.path)
+  if links.len == 0: return ""
+  "the current generation holds link-form objects on an Omarchy base (" &
+    links.join(", ") & "); on Omarchy every object is a copy (spec §13 " &
+    "decision 189) and an apply does not convert a link: run `repro system " &
+    "addon uninstall`, then bootstrap again"
 
 proc addonDir*(stateDir: string): string = stateDir / "addon"
 proc ledgerCopyPath*(stateDir: string): string = stateDir / "addon-ledger"
@@ -4410,6 +4430,10 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # as actionable drift, naming the package.
   # A resource that leaves the profile in this apply is not drift: its
   # removal hands the path back to the package (``handback.nim``).
+  var sideFileHeld = initHashSet[string]()
+    ## Ledger paths with an unresolved `.pacnew` or `.pacsave` beside them
+    ## (spec §7.8, threat model T47): the resource is refused -- its object
+    ## is held at the bytes it has -- until the side file is resolved.
   block:
     var stillDeclared = Ledger(generation: previous.generation)
     var declared = initHashSet[string]()
@@ -4428,9 +4452,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     # note. The apply still converges every other object; it leaves this
     # one as it is and exits 1, as for every drift. A resource leaving the
     # profile is not drift: its removal installs the `.pacnew` or deletes
-    # the add-on's `.pacsave` (spec §4.3.1, decision 89).
-    for why in pacnewFindings(stillDeclared, driver):
-      result.drift.add(why)
+    # the add-on's `.pacsave` (spec §4.3.1, decision 89). The path is held
+    # (``sideFileHeld``, below): the apply does not rewrite it.
+    for f in pacnewSideFiles(stillDeclared, driver):
+      result.drift.add(f.why)
+      sideFileHeld.incl(f.path)
   # The Omarchy post-update hook (spec §4.3.2; AR6): the account owns its
   # directory and can delete or replace the hook; every plan reports that
   # (observed without following a link, owner-checked), as a note: no
@@ -4471,6 +4497,12 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         raise newException(AddonCollisionError, "refusing " & r.address &
           ": " & nwd)
 
+  if purpose notin ["revert", "replay"] and not opts.recordOnly:
+    let linkForm = omarchyLinkFormRefusal(result.baseIdentity.id,
+                                          previous.entries)
+    if linkForm.len > 0:
+      raise newAddOnError(adUnsupportedBase, linkForm &
+        "; nothing was planned or changed")
   var prevForm = initTable[string, string]()  # target path -> link / copy
   var prevTakeOver = initHashSet[string]()     # paths taken over (pacman)
   for e in previous.entries:
@@ -4870,9 +4902,18 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # it has instead.
       # (A unit with an apt closure is rendered from its lock, so it cannot
       # be pinned to other bytes and is not held.)
-      let held = opts.adoptAddresses.len > 0 and
+      let adoptHeld = opts.adoptAddresses.len > 0 and
         r.address notin opts.adoptAddresses and dec.verdict == cvUpdate and
         not (r.kind == srkSystemdSystemUnit and r.suAptClosureLock.len > 0)
+      # An unresolved `.pacnew` or `.pacsave` beside the path (spec §7.8,
+      # §13 decision 4; threat model T47): the profile's change to the
+      # object is refused -- held at the bytes it has, reported in the
+      # collision report and as drift -- until the operator resolves the
+      # side file. A missing object is converged as declared: holding it
+      # absent would drop it from the ledger and with it the report.
+      let sideHeld = path in sideFileHeld and dec.verdict == cvUpdate and
+        not mutated("pacnew-not-held")
+      let held = adoptHeld or sideHeld
       if held:
         let current = readFile(path)
         pinToBytes(r, p, current, deferPreserve(current), opts.planOnly)
@@ -4933,7 +4974,10 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       result.collisions.add(CollisionLine(address: r.address, target: path,
         observation: dec.observation,
         verdict: (if held: $cvNoOp else: $dec.verdict),
-        reason: (if held: "held at its current bytes: `repro system adopt` " &
+        reason: (if sideHeld: "held at its current bytes: an unresolved " &
+                          ".pacnew or .pacsave is beside it (drift, below); " &
+                          "resolve it, then apply again"
+                 elif held: "held at its current bytes: `repro system adopt` " &
                           "changes only the resource it names"
                  else: dec.reason)))
       if dec.verdict != cvNoOp and not held:

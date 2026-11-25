@@ -251,7 +251,6 @@ suite "the no-follow writer with the owner checks":
 
   test "creates post-update.d owned by the account, writes the hook 0644":
     let t = home("h1")
-    check omarchyHookPathProblem(t) == ""
     let objs = writeOmarchyHook(t, "hook\n")
     check objs.len == 2
     check objs[0].kindHint == KindDir and objs[0].path == t.dir and
@@ -268,7 +267,6 @@ suite "the no-follow writer with the owner checks":
     for k, p in walkDir(t.dir): names.add(extractFilename(p))
     check names == @["90-repro-addon"]
     # A second write refuses: the path is taken.
-    check omarchyHookPathProblem(t).len > 0
     expect OmarchyHookError:
       discard writeOmarchyHook(t, "again\n")
     check readFile(t.path) == "hook\n"
@@ -290,7 +288,6 @@ suite "the no-follow writer with the owner checks":
     let outside = dir / "outside-file"
     writeFile(outside, "outside\n")
     createSymlink(outside, t.path)
-    check omarchyHookPathProblem(t).len > 0
     expect OmarchyHookError:
       discard writeOmarchyHook(t, "hook\n")
     check readFile(outside) == "outside\n"
@@ -301,7 +298,6 @@ suite "the no-follow writer with the owner checks":
     let elsewhere = dir / "elsewhere-dir"
     createDir(elsewhere)
     createSymlink(elsewhere, t.dir)
-    check omarchyHookPathProblem(t).len > 0
     expect OmarchyHookError:
       discard writeOmarchyHook(t, "hook\n")
     check not fileExists(elsewhere / "90-repro-addon")
@@ -310,7 +306,6 @@ suite "the no-follow writer with the owner checks":
     let hooks = t2.home / ".config/omarchy/hooks"
     removeDir(hooks)
     createSymlink(elsewhere, hooks)
-    check omarchyHookPathProblem(t2).len > 0
     expect OmarchyHookError:
       discard writeOmarchyHook(t2, "hook\n")
     check not dirExists(elsewhere / "post-update.d")
@@ -321,11 +316,45 @@ suite "the no-follow writer with the owner checks":
     setFilePermissions(hooks, {fpUserRead, fpUserWrite, fpUserExec,
                                fpGroupRead, fpGroupExec, fpOthersRead,
                                fpOthersWrite, fpOthersExec})
-    let p = omarchyHookPathProblem(t)
-    check "writable by no one else" in p
     expect OmarchyHookError:
       discard writeOmarchyHook(t, "hook\n")
     check not dirExists(t.dir)
+
+  # The preflight's read-only walk, in cases of its own: the writer's
+  # mutation must not redden them, nor the preflight's mutation the
+  # writer's.
+  test "the preflight passes a clean home and refuses a taken hook path":
+    let t = home("p1")
+    check omarchyHookPathProblem(t) == ""
+    discard writeOmarchyHook(t, "hook\n")
+    check "already exists" in omarchyHookPathProblem(t)
+
+  test "the preflight refuses a link at the hook's path or on the way":
+    let t = home("p2")
+    createDir(t.dir)
+    setFilePermissions(t.dir, {fpUserRead, fpUserWrite, fpUserExec,
+                               fpGroupRead, fpGroupExec})
+    createSymlink(dir / "outside-p2", t.path)
+    check "symbolic link" in omarchyHookPathProblem(t)
+    let t2 = home("p2b")
+    createDir(dir / "elsewhere-p2b")
+    createSymlink(dir / "elsewhere-p2b", t2.dir)
+    check "symbolic link" in omarchyHookPathProblem(t2)
+
+  test "the preflight refuses a directory below the home writable by others":
+    let t = home("p3")
+    setFilePermissions(t.home / ".config/omarchy/hooks",
+      {fpUserRead, fpUserWrite, fpUserExec, fpGroupRead, fpGroupExec,
+       fpOthersRead, fpOthersWrite, fpOthersExec})
+    check "writable by no one else" in omarchyHookPathProblem(t)
+
+  test "a created post-update.d is 0755 whatever the umask":
+    let t = home("h5u")
+    let old = posix.umask(Mode(0o077))
+    defer: discard posix.umask(old)
+    let objs = writeOmarchyHook(t, "hook\n")
+    check lmode(t.dir) == 0o755 and objs[0].mode == "0755"
+    check observeOmarchyHook(objs[0]) == ""
 
   test "observation: a created directory's mode or owner changed":
     let t = home("h6d")
@@ -452,6 +481,18 @@ suite "objects on an Omarchy base are copies":
   # Spec §4.3.2, §13 decision 189: Omarchy's migrations write /etc through
   # links (sudo tee / cp / sed -i); a link into the read-only store would
   # make the migration fail (`omarchy-objects-link-form` turns this red).
+  test "a generation with link-form objects on Omarchy is refused, naming them":
+    let link = LedgerEntry(class: lcEtcFile, path: "/etc/x.conf",
+      resource: "fs.systemFile./etc/x.conf", form: "link")
+    let copy = LedgerEntry(class: lcEtcFile, path: "/etc/y.conf",
+      resource: "fs.systemFile./etc/y.conf", form: "copy")
+    check link.isLink and not copy.isLink
+    check omarchyLinkFormRefusal("arch", @[link]) == ""
+    check omarchyLinkFormRefusal("omarchy", @[copy]) == ""
+    let why = omarchyLinkFormRefusal("omarchy", @[copy, link])
+    check "/etc/x.conf" in why and "/etc/y.conf" notin why and
+      "bootstrap again" in why
+
   test "every link-form kind is a copy on Omarchy, a link on Arch":
     for k in LinkFormKinds:
       check linkFormOnBase(k, "arch")

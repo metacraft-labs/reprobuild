@@ -929,14 +929,16 @@ proc accountKernelTaint*(g: Guest; fingerprint: string): string =
       g.notedTaints.add(v)
       g.note("kernel.tainted = " & v & "; the kernel's warnings:\n" &
         g.exec("dmesg --notime 2>/dev/null | grep -A40 -E 'cut here|WARNING:|Tainted:' | head -200").stdout)
-    # The boot's whole kernel log from the journal, not ``dmesg``: the
-    # ring buffer can rotate an earlier warning out while a later vblank
-    # one stays, and the taint would then be accounted for a warning it
-    # did not see. With no journal for this boot the reports are empty and
-    # the taint stays.
-    let reports = g.exec("journalctl -k -b --no-pager -o cat 2>/dev/null | " &
-      "grep -E " & quoteShell(KernelReportPattern) & "; true").stdout
-    if isDisplayVblankOnlyTaint(v, reports):
+    # Every kernel report this boot left, from both records: the journal
+    # keeps what the ring buffer rotated out, ``dmesg`` what journald has
+    # not stored. A journal that says it missed kernel messages leaves the
+    # taint unexplained (the missed one may be the cause).
+    let pat = quoteShell(KernelReportPattern)
+    let reports = g.exec("{ journalctl -k -b --no-pager -o cat 2>/dev/null; " &
+      "dmesg --notime 2>/dev/null; } | grep -E " & pat & "; true").stdout
+    let missed = g.exec("journalctl -b --no-pager -o cat 2>/dev/null | " &
+      "grep -qE 'Missed [0-9]+ kernel messages'").exitCode == 0
+    if not missed and isDisplayVblankOnlyTaint(v, reports):
       g.note("kernel.tainted = " & v & " accounted as 0: every kernel " &
         "report is the emulated display's vblank timeout (" &
         DisplayVblankWarnSite & ")")

@@ -293,6 +293,10 @@
 ## ``omarchy-hook-preflight-skips-walk``      the preflight passes the
 ##                                            Omarchy hook's path without
 ##                                            walking it
+## ``pacnew-not-held``                         an apply rewrites a ledger
+##                                            path with an unresolved
+##                                            ``.pacnew`` or ``.pacsave``
+##                                            beside it (spec §7.8, T47)
 ## ``omarchy-objects-link-form``              an Omarchy base gets
 ##                                            link-form objects (spec
 ##                                            §4.3.2, decision 189)
@@ -1815,6 +1819,7 @@ const
                           "omarchy-hook-remover-follows-links",
                           "omarchy-hook-preflight-skips-walk",
                           "omarchy-objects-link-form",
+                          "pacnew-not-held",
                           "omarchy-override-not-rechecked"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and

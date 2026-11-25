@@ -16,10 +16,12 @@
 ##   changed: pacman keeps the add-on's copy and writes ``up.conf.pacnew``;
 ##   the hook reports the vendor change, and the next plan reports it as
 ##   actionable drift (spec §13 decision 4, threat model T47). An apply
-##   while it is unresolved converges every other object (a new file
-##   ``extra.conf``), leaves ``up.conf`` as it is and exits 1 naming the
+##   while it is unresolved refuses the profile's change to ``up.conf``
+##   (held at its bytes, named in the collision report), converges every
+##   other object (a new file ``extra.conf``) and exits 1 naming the
 ##   ``.pacnew``; once the operator resolves it (here: keeps the add-on's
-##   copy and deletes the ``.pacnew``) the next apply exits 0;
+##   copy and deletes the ``.pacnew``) the next apply writes the change and
+##   exits 0;
 ## - *pacsave*: ``repro-fx-gone`` is removed: pacman moves the add-on's copy
 ##   to ``gone.conf.pacsave``; the hook reports it (and the ledger path
 ##   gone), and the next plan reports it as actionable drift;
@@ -46,7 +48,8 @@
 ## ``alpm-hook-without-timeout`` -- the hang holds pacman past the bound
 ## (the gate kills it at ``HangDeadlineSec``); ``alpm-hook-ignores-pacnew``
 ## -- neither the hook nor the plan reports the ``.pacnew`` or the
-## ``.pacsave``. Each turns exactly its steps red.
+## ``.pacsave``; ``pacnew-not-held`` -- the apply writes ``up.conf``'s change
+## while its ``.pacnew`` is unresolved. Each turns exactly its steps red.
 ##
 ## Bases: ``REPRO_ADDON_BASES`` (the recipe's default is
 ## ``arch-btrfs-amd64,arch-ext4-amd64``).
@@ -74,9 +77,10 @@ const
   UpConf = Dir & "/up.conf"
   GoneConf = Dir & "/gone.conf"
   ExtraConf = Dir & "/extra.conf"
+  UpConfChanged = "# the add-on's up.conf, changed\n"
   PacnewPlan = "pacnew: the next plan reports the .pacnew as actionable drift"
-  PacnewApply = "pacnew: unresolved, the apply converges the rest, leaves up.conf and exits 1 naming it"
-  PacnewResolved = "pacnew: once the .pacnew is resolved the apply exits 0"
+  PacnewApply = "pacnew: unresolved, the apply refuses up.conf's change, converges the rest and exits 1 naming it"
+  PacnewResolved = "pacnew: once the .pacnew is resolved the apply writes up.conf's change and exits 0"
   ShadowHook = "/usr/share/libalpm/hooks/90-repro-addon.hook"
   HookBoundSec = 60 + 5 + 5   ## the watchdog's bound, its grace, plus 5 s
   HangDeadlineSec = 300       ## the gate gives up on pacman here
@@ -93,9 +97,11 @@ proc profile(exe: string): string =
     "  collision = \"takeOver\"\n}\n"
 
 proc profileWithExtra(exe: string): string =
-  ## ``profile`` and one more file: what an apply while a side file is
-  ## unresolved must still converge.
-  profile(exe) & "\nfs.systemFile {\n  path = \"" & ExtraConf &
+  ## ``profile`` with ``up.conf``'s content changed (what an apply must
+  ## refuse to write while its ``.pacnew`` is unresolved) and one more file
+  ## (what it must still converge).
+  profile(exe).replace("# the add-on's up.conf\n", UpConfChanged) &
+    "\nfs.systemFile {\n  path = \"" & ExtraConf &
     "\"\n  content = \"# the add-on's extra.conf\n\"\n}\n"
 
 proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
@@ -131,6 +137,15 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
                   "pacsave: the next plan reports the .pacsave as actionable drift"],
       mayBeRed: @[],
       mustRunGreen: common & @[PacnewResolved,
+        "hangs: the transaction finishes within the watchdog's bound plus 5 s",
+        "store deleted: the transaction succeeds, the hook records verify-missing",
+        "store deleted: the re-assert unit reports degraded"])
+  of "pacnew-not-held":
+    Falsifier(required: @[PacnewApply], mayBeRed: @[],
+      mustRunGreen: common & @[PacnewPlan, PacnewResolved,
+        "pacnew: the hook names repro-fx-up and up.conf.pacnew",
+        "pacsave: the hook names repro-fx-gone and gone.conf.pacsave",
+        "pacsave: the next plan reports the .pacsave as actionable drift",
         "hangs: the transaction finishes within the watchdog's bound plus 5 s",
         "store deleted: the transaction succeeds, the hook records verify-missing",
         "store deleted: the re-assert unit reports degraded"])
@@ -206,8 +221,10 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            p.exitCode == 0 and ("drift\t" & finding) in p.stdout,
            "exit " & $p.exitCode & "\n" & p.stdout & p.stderr)
       # Actionable drift (spec §13 decision 4, threat model T47): while the
-      # .pacnew is unresolved every apply reports it and exits 1, leaving
-      # the taken-over file as it is; every other object still converges.
+      # .pacnew is unresolved every apply reports it and exits 1; the
+      # profile's change to the taken-over file is refused (held at its
+      # bytes, named in the collision report); every other object still
+      # converges.
       let a = g.applyProfile(repro, "gen1b", profileWithExtra(exe))
       let applied = a.stdout & a.stderr
       step(PacnewApply,
@@ -215,14 +232,16 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
              "left in place as actionable drift" in applied and
              # extra.conf is link-form on plain Arch: its content, through it.
              g.run("cat " & ExtraConf) == "# the add-on's extra.conf\n" and
-             g.sha256InGuest(UpConf) == sha256Hex("# the add-on's up.conf\n"),
+             g.sha256InGuest(UpConf) == sha256Hex("# the add-on's up.conf\n") and
+             "held at its current bytes: an unresolved .pacnew" in applied,
            "exit " & $a.exitCode & "\n" & applied)
       # The operator reviewed the vendor's version and keeps the add-on's:
       # the side file goes, and the next apply is clean.
       discard g.run("rm -f " & UpConf & ".pacnew")
       let a2 = g.applyProfile(repro, "gen1c", profileWithExtra(exe))
       step(PacnewResolved,
-           a2.exitCode == 0 and finding notin (a2.stdout & a2.stderr),
+           a2.exitCode == 0 and finding notin (a2.stdout & a2.stderr) and
+             g.sha256InGuest(UpConf) == sha256Hex(UpConfChanged),
            "exit " & $a2.exitCode & "\n" & a2.stdout & a2.stderr)
     # pacsave.
     block:

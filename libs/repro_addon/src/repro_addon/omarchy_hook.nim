@@ -19,8 +19,8 @@
 ##   missing -- owned by the account, mode 0755, because Omarchy's own
 ##   ``omarchy-hook-install`` (run by migrations as the account) must still
 ##   be able to add hooks there -- and writes the hook as root, mode 0644,
-##   under a temporary name, published with ``linkat(2)``, which never
-##   replaces an existing name. It returns the ledger entries: the hook and,
+##   to an unnamed inode (``O_TMPFILE``) published with ``linkat(2)``, which
+##   never replaces an existing name. It returns the ledger entries: the hook and,
 ##   when it created it, the directory.
 ## - ``removeOmarchyHook`` (uninstall): removes the hook only when the leaf
 ##   is still the add-on's regular file (root-owned, the ledger's digest),
@@ -186,22 +186,31 @@ proc walkDir(t: OmarchyHookTarget; createLast: bool;
       next = c_openat(fd, seg.cstring,
                       O_RDONLY or oDirectory or oNoFollow or oCloExec, Mode(0))
       if next >= 0:
+        # The directory ``mkdirat`` made: a directory, this process's, and
+        # empty with no subdirectory (link count 2) -- anything else at the
+        # name is the account's doing since, and is refused untouched.
         var cst: Stat
-        if fstat(next, cst) != 0 or not S_ISDIR(cst.st_mode) or
-            cst.st_uid != geteuid():
-          let err = osLastError()
+        var why = ""
+        if fstat(next, cst) != 0:
+          why = "fstat: " & osErrorMsg(osLastError())
+        elif not S_ISDIR(cst.st_mode) or cst.st_uid != geteuid() or
+            cst.st_nlink != 2:
+          why = "not the empty directory it made"
+        if why.len > 0:
           discard posix.close(next)
           discard posix.close(fd)
           refuse(cur, cur & " changed under the writer after it was " &
-            "created (" & (if err != OSErrorCode(0): osErrorMsg(err)
-                           else: "not the directory it made") &
-            "); nothing was written")
-        if fchown(next, Uid(t.uid), Gid(t.gid)) != 0:
+            "created (" & why & "); nothing was written")
+        # Owner and mode set through the descriptor: the mode ``mkdirat``
+        # applied is the umask's (an operator's 077 made it 0700), and the
+        # ledger records 0755, which Omarchy's own hook installer needs.
+        if fchown(next, Uid(t.uid), Gid(t.gid)) != 0 or
+            fchmod(next, Mode(OmarchyHookDirMode)) != 0:
           let err = osLastError()
           discard posix.close(next)
           discard c_unlinkat(fd, seg.cstring, atRemoveDir)
           discard posix.close(fd)
-          raiseOSError(err, "chown " & cur)
+          raiseOSError(err, "chown or chmod " & cur)
     if next < 0:
       let err = osLastError()
       var st: Stat
@@ -452,13 +461,27 @@ proc removeCreatedDir(t: OmarchyHookTarget): tuple[removed: bool; left: string] 
   discard fsync(pfd)
   (true, "")
 
+proc tmpFileProblem(dirfd: cint; dir: string): string =
+  ## "" when the filesystem of ``dir`` takes an unnamed ``O_TMPFILE`` inode,
+  ## which the writer needs, else why not. The probe's inode is never
+  ## linked: closing it frees it, so nothing is left in ``dir``.
+  let fd = c_openat(dirfd, ".", O_WRONLY or oTmpFile or oCloExec, Mode(0o600))
+  if fd < 0:
+    return dir & " cannot hold an unnamed file (O_TMPFILE: " &
+      osErrorMsg(osLastError()) & "); the Omarchy hook is written through " &
+      "one (spec §4.3.2), so its home must be on a filesystem that has it"
+  discard posix.close(fd)
+  ""
+
 proc omarchyHookPathProblem*(t: OmarchyHookTarget): string =
   ## Read-only, for the preflight: "" when bootstrap's writer could put the
   ## hook in place now -- every existing component from ``/`` to
   ## ``post-update.d`` a real directory, those below the home owned by the
   ## account or root and writable by no one else, and nothing at the hook's
-  ## own path (not even a link) -- else why not. A missing ``post-update.d``
-  ## is fine: bootstrap creates it.
+  ## own path (not even a link), and the directory's filesystem taking an
+  ## ``O_TMPFILE`` inode (a home on NFS may not) -- else why not. A missing
+  ## ``post-update.d`` is fine: bootstrap creates it (and the probe runs in
+  ## its parent, the same filesystem).
   when mutated("omarchy-hook-preflight-skips-walk"):
     return ""
   var created = false
@@ -475,7 +498,7 @@ proc omarchyHookPathProblem*(t: OmarchyHookTarget): string =
   var st: Stat
   let dleaf = extractFilename(t.dir)
   if c_fstatat(pfd, dleaf.cstring, st, atSymlinkNoFollow) != 0:
-    if errno == ENOENT: return ""
+    if errno == ENOENT: return tmpFileProblem(pfd, parent.dir)
     return "stat " & t.dir & ": " & $strerror(errno)
   var dfd: cint = -1
   try:
@@ -489,4 +512,4 @@ proc omarchyHookPathProblem*(t: OmarchyHookTarget): string =
     return t.path & " already exists" &
       (if S_ISLNK(st.st_mode): " (a symbolic link)" else: "") &
       "; generation 0 writes the Omarchy hook only where nothing is"
-  ""
+  tmpFileProblem(dfd, t.dir)
