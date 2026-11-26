@@ -8755,7 +8755,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_alpm_and_omarchy_hooks.nim",
       "sourceSuiteCount": 7,
-      "staticCaseCount": 36,
+      "staticCaseCount": 39,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

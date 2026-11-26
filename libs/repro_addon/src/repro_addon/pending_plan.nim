@@ -26,6 +26,12 @@
 ##                         switch refused to write and left as found after
 ##                         its flip (spec §7.5; written at the refusal, read
 ##                         by the revert that follows)
+## ``converting``          ``path<TAB>staged<TAB>link target<TAB>sha256``, one
+##                         per link-to-copy conversion about to exchange
+##                         (written before its staged file exists): where
+##                         the copy is staged, and its digest, so a
+##                         recovery can tell the copy from an object the
+##                         exchange took out of the leaf
 ## ====================  =====================================================
 ##
 ## Every file is written with ``writeFileNoFollow`` (temporary file,
@@ -164,7 +170,9 @@ proc parsePlanFile(text: string; into: var PendingPlan) =
       raise newException(PendingPlanError, "unknown pending plan line " &
         $(i + 1) & ": " & f[0])
 
-const RefusedAtWriteFile = "refused-at-write"
+const
+  RefusedAtWriteFile = "refused-at-write"
+  ConversionIntentFile = "converting"
 
 proc writePendingPlan*(stateDir: string; p: PendingPlan) =
   ## Persist ``p`` durably. Called before the pending marker is written.
@@ -173,6 +181,7 @@ proc writePendingPlan*(stateDir: string; p: PendingPlan) =
   # A new switch has refused nothing yet; a leftover list is an earlier
   # switch's (one whose marker is gone) and means nothing for this one.
   discard removeLeafNoFollow(dir / RefusedAtWriteFile)
+  discard removeLeafNoFollow(dir / ConversionIntentFile)
   writeFileNoFollow(dir / "target-own.profile", p.targetOwnText, 0o600)
   writeFileNoFollow(dir / "target-user.profile", p.targetUserText, 0o600)
   writeFileNoFollow(dir / "from-user.profile", p.fromUserText, 0o600)
@@ -226,6 +235,46 @@ proc readRefusedAtWrite*(stateDir: string): seq[tuple[path, sha256: string]] =
     if parts.len == 2 and parts[1].len == 64:
       result.add((unescapeField(parts[0]), parts[1]))
 
+proc appendPendingLine(stateDir, file, line: string) =
+  ## Append ``line`` to ``pending.d/<file>`` durably (the whole file is
+  ## rewritten through the no-follow writer: temporary file, fsync,
+  ## rename, directory fsync).
+  let dir = pendingPlanDir(stateDir)
+  let f = dir / file
+  var text = ""
+  if fileExists(f) and not symlinkExists(f): text = readFile(f)
+  text.add(line & "\n")
+  createDirsNoFollow(dir, 0o700)
+  writeFileNoFollow(f, text, 0o600)
+
+proc recordRefusedBytes*(stateDir, path, sha256: string) =
+  ## ``recordRefusedAtWrite`` with the digest given: the bytes the switch
+  ## found at ``path`` (read from wherever they are now -- an exchange's
+  ## staged name, say) and left there.
+  appendPendingLine(stateDir, RefusedAtWriteFile,
+                    escapeField(path) & "\t" & sha256)
+
+proc recordConversionIntent*(stateDir, path, staged, linkTarget,
+                             copySha256: string) =
+  ## Before a link-to-copy conversion stages its copy at ``staged`` and
+  ## exchanges it with ``path``: what a recovery needs to resolve a reset
+  ## at any point of it (``readConversionIntents``).
+  appendPendingLine(stateDir, ConversionIntentFile,
+    escapeField(path) & "\t" & escapeField(staged) & "\t" &
+    escapeField(linkTarget) & "\t" & copySha256)
+
+proc readConversionIntents*(stateDir: string):
+    seq[tuple[path, staged, linkTarget, copySha256: string]] =
+  ## The conversions the pending switch began. A malformed line is
+  ## skipped (its staged name, if any, is then left for an operator).
+  let f = pendingPlanDir(stateDir) / ConversionIntentFile
+  if not fileExists(f) or symlinkExists(f): return
+  for line in readFile(f).splitLines():
+    let parts = line.split('\t')
+    if parts.len == 4 and parts[3].len == 64:
+      result.add((unescapeField(parts[0]), unescapeField(parts[1]),
+                  unescapeField(parts[2]), parts[3]))
+
 proc recordRefusedAtWrite*(stateDir, path: string) =
   ## Record, durably and before the switch goes on, that it refused to
   ## write ``path`` after its flip and left it as found: the digest of the
@@ -234,14 +283,7 @@ proc recordRefusedAtWrite*(stateDir, path: string) =
   ## path that is not a regular file is not recorded (a revert keeps only
   ## a regular file as found).
   if not fileExists(path) or symlinkExists(path): return
-  let sha = sha256Hex(readFile(path))
-  let dir = pendingPlanDir(stateDir)
-  let f = dir / RefusedAtWriteFile
-  var text = ""
-  if fileExists(f) and not symlinkExists(f): text = readFile(f)
-  text.add(escapeField(path) & "\t" & sha & "\n")
-  createDirsNoFollow(dir, 0o700)
-  writeFileNoFollow(f, text, 0o600)
+  recordRefusedBytes(stateDir, path, sha256Hex(readFile(path)))
 
 proc hasPendingPlan*(stateDir: string): bool =
   fileExists(pendingPlanDir(stateDir) / "plan")
@@ -257,6 +299,6 @@ proc clearPendingPlan*(stateDir: string) =
   let dir = pendingPlanDir(stateDir)
   for f in ["plan", "target-own.profile", "target-user.profile",
             "from-user.profile", "from-own.profile", "from-ledger",
-            RefusedAtWriteFile]:
+            RefusedAtWriteFile, ConversionIntentFile]:
     discard removeLeafNoFollow(dir / f)
   discard removeEmptyDirNoFollow(dir)

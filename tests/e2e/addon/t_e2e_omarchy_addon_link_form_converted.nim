@@ -18,24 +18,35 @@
 ##    unchanged, B's content changed -- one apply that converts and changes
 ##    an object. The plan lists ``link-to-copy`` for all four. The switch is
 ##    held after its plan (seam ``step-2``, so this gate runs the seam build)
-##    while B's link is replaced by other bytes, as ``sed -i`` would: B is
-##    refused at write time and left as found, and the switch reverts to
-##    generation 1 (spec §13 decision 23). The operator then applies
-##    generation 2 again with ``--reconcile-drift``: the four are regular
-##    files, root-owned 0644, B with its new bytes; the ledger records them
-##    as copies; ``verify`` reports no drift.
+##    while A's link is replaced by other bytes, as ``sed -i`` would. A is
+##    an object the generation does not change, so no write of the drivers'
+##    is refused for it: only the conversion's own refusal can withhold the
+##    commit. A is refused at write time and left as found, and the switch
+##    reverts to generation 1 (spec §13 decision 23): completely (no
+##    pending marker), keeping A as found and reported as drift and nothing
+##    else (§7.5), and B -- converted and written by the failed switch --
+##    back at generation 1's bytes. The operator then applies generation 2
+##    again with ``--reconcile-drift``: the four are regular files,
+##    root-owned 0644, B with its new bytes; the ledger records them as
+##    copies; ``verify`` reports no drift.
 ## 3. **A later change.** Generation 3 changes A's content: written to the
 ##    copy.
 ## 4. **Uninstall** completes.
 ##
 ## Falsifying mutations (``REPRO_ADDON_MUTATION``):
-## ``omarchy-link-not-converted`` -- the conversion is skipped, so step 2's
-## objects stay links (red there; later steps may be red too);
-## ``conversion-skips-recheck`` -- the conversion writes over B's other
-## bytes, and the switch commits (red at the refused-B step).
+## ``omarchy-link-not-converted`` -- the conversion is skipped, so the
+## converted step is red (earlier steps may be red too); each of the next
+## three is red at the refused-A step:
+## ``conversion-skips-recheck`` -- the conversion writes over A's other
+## bytes, and the switch commits;
+## ``conversion-refusal-commits`` -- the refusal does not withhold the
+## commit, so generation 2 commits over A's edit;
 ## ``conversion-refusal-unrecorded`` -- the refusal is not recorded, so
-## the revert refuses B's edit as drift and the switch is left pending
-## (red at the refused-B step).
+## the revert refuses A's edit as drift and the switch is left pending.
+##
+## A reset inside the exchange (a recovery that finds the copy's staged
+## name holding what the exchange took out) is covered by the unit suite
+## (``recoverInterruptedConversions``), not by this gate.
 ##
 ## Bases: the Omarchy VM (``omarchy-amd64``).
 ##
@@ -63,10 +74,10 @@ const
   SysctlPath = "/etc/sysctl.d/90-repro-net-core-somaxconn.conf"
   Linked = "gen1 on the base presented as plain Arch: the two files, the drop-in and the sysctl are links into the store"
   PlanLists = "gen2 on Omarchy: the plan lists link-to-copy for all four"
-  RefusedRace = "gen2: B, replaced by other bytes after the plan, is refused at write time, left as found, and the switch reverts to generation 1 with B kept as drift"
+  RefusedRace = "gen2: A, unchanged by the generation and replaced by other bytes after the plan, is refused at write time and left as found; the switch reverts to generation 1, keeps A as drift and restores B's generation-1 bytes"
   Converted = "gen2 again with --reconcile-drift: the four links become root-owned 0644 copies, B with its changed bytes"
   LedgerCopy = "gen2: the ledger records the four as copies, and verify reports no drift"
-  EditedB = "# B, rewritten by a migration's sed -i after the plan\n"
+  EditedA = "# A, rewritten by a migration's sed -i after the plan\n"
   Changed = "gen3: a changed content is written to the copy"
   Uninstalled = "uninstall completes"
 
@@ -85,6 +96,10 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
       mayBeRed: @[RefusedRace, LedgerCopy, Changed, Uninstalled],
       mustRunGreen: @["preflight is compatible", "bootstrap", Linked, PlanLists])
   of "conversion-skips-recheck":
+    Falsifier(required: @[RefusedRace],
+      mayBeRed: @[Converted, LedgerCopy, Changed, Uninstalled],
+      mustRunGreen: @["preflight is compatible", "bootstrap", Linked, PlanLists])
+  of "conversion-refusal-commits":
     Falsifier(required: @[RefusedRace],
       mayBeRed: @[Converted, LedgerCopy, Changed, Uninstalled],
       mustRunGreen: @["preflight is compatible", "bootstrap", Linked, PlanLists])
@@ -136,18 +151,23 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     let before = g.run("cat " & DropInPath & " " & SysctlPath)
     let gen1 = g.currentGeneration()
     # The switch held after its plan (seam `step-2`, before the flip and
-    # the conversions); meanwhile B -- whose content this generation
-    # changes -- has its link replaced by other bytes, as `sed -i` would.
+    # the conversions); meanwhile A -- whose content this generation does
+    # NOT change, so no write of the drivers' is refused for it and only
+    # the conversion's own refusal can withhold the commit -- has its link
+    # replaced by other bytes, as `sed -i` would. B, whose content the
+    # generation changes, is converted and written by the failed switch,
+    # so the revert must put its generation-1 bytes back.
     let held = g.startSwitchPausedAt(repro, "g2", prof2, "step-2")
-    discard g.run("rm -f " & FileB & " && printf '%s' " & quoteShell(EditedB) &
-      " > " & FileB)
+    discard g.run("rm -f " & FixtureFile & " && printf '%s' " &
+      quoteShell(EditedA) & " > " & FixtureFile)
     let a2 = g.resumeSwitch()
     let said2 = held.stdout & held.stderr & a2.stdout & a2.stderr
     # The revert must have completed: reported as a roll-back to
     # generation 1 (re-applied under a generation id of its own), no
     # pending marker left, `current` naming that re-applied generation,
-    # and B kept as found -- its edit reported as drift, not refused
-    # (spec §7.5: the failed switch refused B and did not write it).
+    # A kept as found -- its edit reported as drift, and nothing else
+    # (spec §7.5: the failed switch refused A and did not write it) -- and
+    # B, which the failed switch did write, back at generation 1's bytes.
     let reapplied = block:
       const Mark = "re-applied as generation "
       let i = said2.find(Mark)
@@ -157,17 +177,21 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     let vr = g.exec(repro & " system addon verify")
     let vrsaid = vr.stdout & vr.stderr
     step(RefusedRace, a2.exitCode != 0 and
-           ("refusing systemFile:" & FileB & " at write time") in said2 and
+           ("refusing systemFile:" & FixtureFile & " at write time") in said2 and
            ("the switch was rolled back to " & gen1) in said2 and
            reapplied.len == 32 and current2 == reapplied and pendingGone and
-           g.run("cat " & FileB) == EditedB and
-           vr.exitCode != 0 and FileB in vrsaid,
+           g.run("cat " & FixtureFile) == EditedA and
+           g.run("cat " & FileB) == "b = 1\n" and
+           vr.exitCode != 0 and FixtureFile in vrsaid and
+           FileB notin vrsaid and DropInPath notin vrsaid and
+           SysctlPath notin vrsaid,
          "exit " & $a2.exitCode & ", current " & current2 &
            " (generation 1 " & gen1 & ", re-applied as '" & reapplied &
            "'), pending marker " & (if pendingGone: "gone" else: "LEFT") & "\n" &
-           g.exec("ls -la " & FileB & "; cat " & FileB).stdout & "\n" & said2 &
+           g.exec("ls -la " & FixtureFile & " " & FileB & "; cat " &
+             FixtureFile & " " & FileB).stdout & "\n" & said2 &
            "\n--- verify exit " & $vr.exitCode & "\n" & vrsaid)
-    # The operator takes B back: generation 2 again, `--reconcile-drift`.
+    # The operator takes A back: generation 2 again, `--reconcile-drift`.
     let a2b = g.applyProfile(repro, "g2b", prof2, " --reconcile-drift")
     var sts: seq[string]
     var allCopies = a2b.exitCode == 0

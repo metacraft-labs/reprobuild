@@ -304,6 +304,10 @@
 ##                                            the leaf it left as found,
 ##                                            so its revert refuses it
 ##                                            (spec §7.5)
+## ``conversion-refusal-commits``             a refused link-to-copy
+##                                            conversion does not withhold
+##                                            the commit (spec §13
+##                                            decisions 23, 189)
 ## ``pacnew-not-held``                         an apply rewrites a ledger
 ##                                            path with an unresolved
 ##                                            ``.pacnew`` or ``.pacsave``
@@ -1834,6 +1838,7 @@ const
                           "omarchy-link-not-converted",
                           "conversion-skips-recheck",
                           "conversion-refusal-unrecorded",
+                          "conversion-refusal-commits",
                           "omarchy-override-not-rechecked"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and

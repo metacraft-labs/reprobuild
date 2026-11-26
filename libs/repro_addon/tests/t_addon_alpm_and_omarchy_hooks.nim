@@ -570,6 +570,98 @@ suite "objects on an Omarchy base are copies":
     clearPendingPlan(st)
     check readRefusedAtWrite(st).len == 0
 
+  test "the exchange hands what it took out to the caller before putting it back":
+    # A leaf that is a link, but to elsewhere, passes the check before the
+    # exchange; the exchange takes it out, the caller sees it at the
+    # staged name, and it goes back.
+    let d = createTempDir("repro-ar6-putback-", "")
+    let p = d / "x.conf"
+    createSymlink("/elsewhere", p)
+    var seen = ""
+    var stagedCopy = ""
+    expect LinkNoLongerThere:
+      replaceLinkWithFileNoFollow(p, "copy\n", 0o644,
+        linkTarget = "/etc/repro/static/x.conf",
+        beforePutBack = proc(taken: string) =
+          seen = expandSymlink(taken)
+          stagedCopy = readFile(p))
+    check seen == "/elsewhere" and stagedCopy == "copy\n"
+    check symlinkExists(p) and expandSymlink(p) == "/elsewhere"
+    var names: seq[string]
+    for k, f in walkDir(d): names.add(extractFilename(f))
+    check names == @["x.conf"]
+
+  test "a leftover at the exchange's staged name is never removed by the next conversion":
+    let d = createTempDir("repro-ar6-leftover-", "")
+    let p = d / "x.conf"
+    createSymlink("/etc/repro/static/x.conf", p)
+    writeFile(exchangeTempPath(p), "taken out by an earlier exchange\n")
+    expect OSError:
+      replaceLinkWithFileNoFollow(p, "copy\n", 0o644,
+                                  linkTarget = "/etc/repro/static/x.conf")
+    check readFile(exchangeTempPath(p)) == "taken out by an earlier exchange\n"
+    check symlinkExists(p)
+
+  test "a recovery resolves a conversion a reset interrupted, at every point":
+    let link = "/etc/repro/static/x.conf"
+    let copy = "copy\n"
+    proc setup(): tuple[st, p, x: string] =
+      let st = createTempDir("repro-ar6-rcv-st-", "")
+      let d = createTempDir("repro-ar6-rcv-", "")
+      let p = d / "x.conf"
+      let x = d / ".x.conf.repro-xchg-4242"     # another process's PID
+      recordConversionIntent(st, p, x, link, sha256Hex(copy))
+      (st, p, x)
+    # (1) Reset before the copy was staged: nothing to do.
+    block:
+      let (st, p, x) = setup()
+      createSymlink(link, p)
+      check recoverInterruptedConversions(st).len == 0
+      check symlinkExists(p) and not fileExists(x)
+    # (2) Staged, not yet exchanged: the copy goes, the link stays.
+    block:
+      let (st, p, x) = setup()
+      createSymlink(link, p)
+      writeFile(x, copy)
+      check recoverInterruptedConversions(st).len == 1
+      check symlinkExists(p) and not fileExists(x)
+      check readRefusedAtWrite(st).len == 0
+    # (3) Exchanged, the add-on's link taken out (checked or not): it goes.
+    block:
+      let (st, p, x) = setup()
+      writeFile(p, copy)
+      createSymlink(link, x)
+      check recoverInterruptedConversions(st).len == 1
+      check readFile(p) == copy and not symlinkExists(x)
+      check readRefusedAtWrite(st).len == 0
+    # (4) Exchanged, a migration's file taken out: it goes back, refused
+    # with its own digest, and the copy that comes out goes.
+    block:
+      let (st, p, x) = setup()
+      writeFile(p, copy)
+      writeFile(x, "edited\n")
+      check recoverInterruptedConversions(st).len == 1
+      check readFile(p) == "edited\n" and not symlinkExists(p)
+      check not fileExists(x)
+      check readRefusedAtWrite(st) == @[(path: p, sha256: sha256Hex("edited\n"))]
+    # (5) Exchanged, a link to elsewhere taken out: it goes back; nothing
+    # is recorded (a revert keeps only a regular file as found).
+    block:
+      let (st, p, x) = setup()
+      writeFile(p, copy)
+      createSymlink("/elsewhere", x)
+      check recoverInterruptedConversions(st).len == 1
+      check symlinkExists(p) and expandSymlink(p) == "/elsewhere"
+      check not symlinkExists(x) and not fileExists(x)
+      check readRefusedAtWrite(st).len == 0
+    # (6) Put back already (the copy is at the staged name again): it goes.
+    block:
+      let (st, p, x) = setup()
+      writeFile(p, "edited\n")
+      writeFile(x, copy)
+      check recoverInterruptedConversions(st).len == 1
+      check readFile(p) == "edited\n" and not fileExists(x)
+
   test "every link-form kind is a copy on Omarchy, a link on Arch":
     for k in LinkFormKinds:
       check linkFormOnBase(k, "arch")

@@ -3753,6 +3753,52 @@ proc relocatesClosure*(r: SystemResource; path: string;
   try: current in legacyClosureBytes(r, tool)
   except CatchableError: false
 
+proc recoverInterruptedConversions*(stateDir: string): seq[string] =
+  ## Resolve the link-to-copy conversions a reset interrupted (spec §7.2
+  ## step 3, §13 decision 189), from the pending switch's intent records
+  ## (``recordConversionIntent``). Each staged name still present is one
+  ## of three things: the add-on's own link the exchange took out of the
+  ## leaf (removed), the conversion's own copy -- never exchanged, or
+  ## exchanged back -- recognised by its digest (removed), or anything
+  ## else, which is what the exchange took out of the leaf: it is recorded
+  ## as refused at write time (``recordRefusedBytes``, so the revert keeps
+  ## it as found) and exchanged back into the leaf, and the copy that comes
+  ## out is removed. Run before a replay or a revert plans, so neither
+  ## commits the copy over an object it never checked, and none of these
+  ## names is ever removed by pattern. Returns a note per name resolved.
+  ## An exchange that fails raises: the marker stays for an operator.
+  when defined(linux) or defined(macosx):
+    for it in readConversionIntents(stateDir):
+      let x = it.staged
+      if not (symlinkExists(x) or fileExists(x) or dirExists(x)): continue
+      if symlinkExists(x):
+        if expandSymlink(x) == it.linkTarget:
+          discard removeLeafNoFollow(x)
+          result.add(x & ": the add-on's link an interrupted conversion " &
+            "of " & it.path & " took out; removed")
+          continue
+      elif fileExists(x) and sha256Hex(readFile(x)) == it.copySha256:
+        discard removeLeafNoFollow(x)
+        result.add(x & ": an interrupted conversion's own copy of " &
+          it.path & "; removed")
+        continue
+      when not mutated("conversion-refusal-unrecorded"):
+        if fileExists(x) and not symlinkExists(x):
+          recordRefusedBytes(stateDir, it.path, sha256Hex(readFile(x)))
+      exchangeLeavesNoFollow(x, it.path)
+      if fileExists(x) and not symlinkExists(x) and
+          sha256Hex(readFile(x)) == it.copySha256:
+        discard removeLeafNoFollow(x)
+        result.add(it.path & ": put back what a conversion interrupted " &
+          "by a reset had taken out of it; refused at write time and " &
+          "left as found")
+      else:
+        result.add(it.path & ": put back what a conversion interrupted " &
+          "by a reset had taken out of it; " & x & " holds what was at " &
+          "the leaf after that, and is left for an operator")
+  else:
+    discard stateDir
+
 proc revertMayKeep*(purpose: string; ledgerOwns, regularFile: bool;
                     currentSha, plannedSha: string;
                     refusedSha = ""): bool =
@@ -4164,6 +4210,14 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   if opts.replay:
     replayPlan = readPendingPlan(stateDir)
   let replaying = opts.replay
+  # A conversion a reset interrupted is resolved before anything plans
+  # from the host: what its exchange took out of a leaf goes back there,
+  # refused, so neither the replay nor the revert takes the copy for the
+  # object (spec §7.2 step 3, §13 decision 189).
+  var conversionsRecovered: seq[string]
+  if not opts.planOnly and (replaying or purpose == "revert") and
+      hasPendingPlan(stateDir):
+    conversionsRecovered = recoverInterruptedConversions(stateDir)
   # A revert's seam points are named apart, so a gate can stop the revert
   # of a failed switch rather than the switch itself; so are a replay's,
   # so a recovery never stops at a point meant for the switch it recovers
@@ -5485,6 +5539,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # every apply, a rollback's included (spec §4.3).
   result.ledgerDiff.add(acceptedOutOfBandDiff(acceptedOutOfBand))
   result.drift.add(revertHeldDrift)
+  result.drift.add(conversionsRecovered)
 
   # --- The service transition list (spec §7.3). ---
   # In the composed profile's dependency order, so step 7 starts a unit
@@ -6490,8 +6545,22 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                 gid = owner, replacingLinkTo = (if symlinkExists(c.path):
                   expandSymlink(c.path) else: ""))
             else:
+              # Recorded before the copy is staged: a reset at any point
+              # of the exchange leaves what a recovery needs
+              # (``recoverInterruptedConversions``).
+              recordConversionIntent(stateDir, c.path,
+                exchangeTempPath(c.path), c.linkTarget, sha256Hex(c.content))
+              let leafPath = c.path
               replaceLinkWithFileNoFollow(c.path, c.content, 0o644,
-                uid = owner, gid = owner, linkTarget = c.linkTarget)
+                uid = owner, gid = owner, linkTarget = c.linkTarget,
+                beforePutBack = proc(taken: string) =
+                  # What the exchange took out, recorded as refused before
+                  # it goes back (spec §7.5), so a reset after the put-back
+                  # still leaves the revert its record.
+                  when not mutated("conversion-refusal-unrecorded"):
+                    if fileExists(taken) and not symlinkExists(taken):
+                      recordRefusedBytes(stateDir, leafPath,
+                                         sha256Hex(readFile(taken))))
             inc converted
           except LinkNoLongerThere:
             refuse("was no longer the add-on's link when it was replaced")
@@ -6511,7 +6580,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       var problems: seq[string]
       # A conversion refused after the flip withholds the commit: the
       # switch reverts (spec §13 decisions 23, 189).
-      problems.add(conversionProblems)
+      when not mutated("conversion-refusal-commits"):
+        problems.add(conversionProblems)
       var reloadedAt = 0.0
       var startHolds: seq[string]   # spec §10.1: kept until the check passes
       var createdPending: seq[tuple[path, unit: string]]  # §13 decision 57

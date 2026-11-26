@@ -203,16 +203,21 @@ proc syncDir(dirfd: cint; what: string) =
     raiseOSError(osLastError(), "fsync directory of " & what)
 
 proc writeTempBeside(dirfd: cint; leaf, path, content: string; mode: int;
-                     uid, gid: int): string =
+                     uid, gid: int; name = ""): string =
   ## ``content`` in a fresh temporary file beside ``leaf`` (in the
   ## directory open at ``dirfd``), with its mode and owner, synced; its
-  ## name. Removed again if anything fails.
-  let tmp = tmpName(leaf)
+  ## name (``name``, else the leaf's ``tmpName``). Removed again if
+  ## anything fails.
+  let tmp = if name.len > 0: name else: tmpName(leaf)
   # A leftover of a run that crashed between creating and renaming its
   # temporary file would make the exclusive create below fail forever once
   # the PID is reused. It is ours by name (the leaf's own temporary), so
-  # it goes; a link at that name is unlinked, never followed.
-  discard c_unlinkat(dirfd, tmp.cstring, 0)
+  # it goes; a link at that name is unlinked, never followed. A ``name``
+  # the caller chose (the exchange's) is not removed: what is left there
+  # may be an object taken out of a leaf, which only a recovery that knows
+  # its record may resolve, so the exclusive create below refuses instead.
+  if name.len == 0:
+    discard c_unlinkat(dirfd, tmp.cstring, 0)
   let fd = c_openat(dirfd, tmp.cstring,
                     O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
                     Mode(mode))
@@ -300,10 +305,12 @@ when defined(linux) or defined(macosx):
     proc exchangeAt(olddirfd: cint; oldpath: cstring; newdirfd: cint;
                     newpath: cstring): cint =
       ## Atomically swap the two names (renameat2 ``RENAME_EXCHANGE``).
-      cint(c_syscall(sysRenameat2, olddirfd, oldpath, newdirfd, newpath,
-                     renameExchange))
+      cint(c_syscall(sysRenameat2, clong(olddirfd), oldpath, clong(newdirfd),
+                     newpath, clong(renameExchange)))
   else:
-    # Darwin's equivalent: renameatx_np(2) with ``RENAME_SWAP``
+    # Darwin's equivalent: renameatx_np(2) with ``RENAME_SWAP``. Compiled
+    # (``nim check --os:macosx``) but not measured: the add-on that uses
+    # it runs on Linux hosts only.
     # (<sys/stdio.h>: ``#define RENAME_SWAP 0x00000002``; see
     # https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stdio.h).
     const renameSwap = cuint(2)
@@ -315,8 +322,36 @@ when defined(linux) or defined(macosx):
       ## Atomically swap the two names (renameatx_np ``RENAME_SWAP``).
       c_renameatx_np(olddirfd, oldpath, newdirfd, newpath, renameSwap)
 
+  proc exchangeTempName*(leaf: string): string =
+    ## The name ``replaceLinkWithFileNoFollow`` stages its file under beside
+    ## ``leaf``, and under which, after the exchange, what it took out of
+    ## the leaf sits until it is checked. Deliberately not the no-follow
+    ## writer's ``.repro-tmp-`` name: a recovery removes those by pattern,
+    ## and this one can hold an object that is not ours.
+    "." & leaf & ".repro-xchg-" & $getCurrentProcessId()
+
+  proc exchangeTempPath*(path: string): string =
+    ## ``exchangeTempName`` of ``path``'s leaf, as a full path.
+    parentDir(path) / exchangeTempName(extractFilename(path))
+
+  proc exchangeLeavesNoFollow*(a, b: string) =
+    ## Atomically swap the objects at ``a`` and ``b``, two names in the
+    ## same directory (neither followed: only the directory entries move),
+    ## and make it durable. Raises ``OSError`` when the swap fails.
+    if parentDir(a) != parentDir(b):
+      raise newException(NoFollowError, a & " and " & b &
+        " are not in one directory")
+    let dirfd = openDirNoFollow(parentDir(a))
+    defer: discard posix.close(dirfd)
+    let la = extractFilename(a)
+    let lb = extractFilename(b)
+    if exchangeAt(dirfd, la.cstring, dirfd, lb.cstring) != 0:
+      raiseOSError(osLastError(), "exchange " & a & " <-> " & b)
+    syncDir(dirfd, a)
+
   proc replaceLinkWithFileNoFollow*(path, content: string; mode: int;
-                                    uid = -1; gid = -1; linkTarget: string) =
+                                    uid = -1; gid = -1; linkTarget: string;
+                                    beforePutBack: proc(taken: string) {.closure.} = nil) =
     ## Replace ``path`` -- which must be a symbolic link to exactly
     ## ``linkTarget`` -- with a regular file holding ``content``, atomically
     ## and without overwriting anything else. The file is written under a
@@ -327,7 +362,13 @@ when defined(linux) or defined(macosx):
     ## else (a file a migration's ``sed -i`` renamed into place a moment
     ## before) is exchanged back, untouched, and ``LinkNoLongerThere`` is
     ## raised. There is no window in which a check and the write disagree,
-    ## and the path is never missing.
+    ## and the path is never missing. The file is staged under
+    ## ``exchangeTempPath(path)``, so an object taken out of the leaf never
+    ## sits under a name a recovery removes by pattern; ``beforePutBack``,
+    ## when given, is called with that path while it still holds what the
+    ## exchange took out, before it is put back (the add-on records it
+    ## there, so a reset at any point leaves a record a recovery can act
+    ## on).
     let parts = components(path)
     let leaf = parts[^1]
     let dirfd = openDirNoFollow(parentDir(path))
@@ -335,7 +376,8 @@ when defined(linux) or defined(macosx):
     let (kind, _) = statLeaf(dirfd, leaf)
     if kind != lkLink:
       raise newException(LinkNoLongerThere, path & " is not a symbolic link")
-    let tmp = writeTempBeside(dirfd, leaf, path, content, mode, uid, gid)
+    let tmp = writeTempBeside(dirfd, leaf, path, content, mode, uid, gid,
+                              exchangeTempName(leaf))
     var exchanged = false
     defer:
       if not exchanged:
@@ -349,6 +391,9 @@ when defined(linux) or defined(macosx):
     if n >= 0: buf.setLen(n)
     if n < 0 or buf != linkTarget:
       # Not the add-on's link: put it back where it was, and drop our file.
+      syncDir(dirfd, path)
+      if beforePutBack != nil:
+        beforePutBack(parentDir(path) / tmp)
       if exchangeAt(dirfd, tmp.cstring, dirfd, leaf.cstring) != 0:
         raiseOSError(osLastError(), "exchange back " & tmp & " <-> " & path &
           " (the leaf's previous object is at " & tmp & ")")
