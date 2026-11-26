@@ -22,6 +22,10 @@
 ## ``from-ledger``         the ledger copy when the switch began
 ## ``plan``                one line per resource: its plan-time observations
 ##                         and decision (``SavedPlan``), plus the options
+## ``refused-at-write``    ``path<TAB>sha256``, one per regular file the
+##                         switch refused to write and left as found after
+##                         its flip (spec §7.5; written at the refusal, read
+##                         by the revert that follows)
 ## ====================  =====================================================
 ##
 ## Every file is written with ``writeFileNoFollow`` (temporary file,
@@ -160,10 +164,15 @@ proc parsePlanFile(text: string; into: var PendingPlan) =
       raise newException(PendingPlanError, "unknown pending plan line " &
         $(i + 1) & ": " & f[0])
 
+const RefusedAtWriteFile = "refused-at-write"
+
 proc writePendingPlan*(stateDir: string; p: PendingPlan) =
   ## Persist ``p`` durably. Called before the pending marker is written.
   let dir = pendingPlanDir(stateDir)
   createDirsNoFollow(dir, 0o700)
+  # A new switch has refused nothing yet; a leftover list is an earlier
+  # switch's (one whose marker is gone) and means nothing for this one.
+  discard removeLeafNoFollow(dir / RefusedAtWriteFile)
   writeFileNoFollow(dir / "target-own.profile", p.targetOwnText, 0o600)
   writeFileNoFollow(dir / "target-user.profile", p.targetUserText, 0o600)
   writeFileNoFollow(dir / "from-user.profile", p.fromUserText, 0o600)
@@ -204,6 +213,36 @@ proc pendingFromProfiles*(stateDir: string):
     discard
   (false, "", "")
 
+proc readRefusedAtWrite*(stateDir: string): seq[tuple[path, sha256: string]] =
+  ## The regular files the pending switch refused to write and left as
+  ## found (``recordRefusedAtWrite``), with the bytes' digest at the
+  ## refusal. Empty when there are none. A malformed line is skipped: the
+  ## revert then keeps nothing for it and refuses it as drift, the safe
+  ## answer.
+  let f = pendingPlanDir(stateDir) / RefusedAtWriteFile
+  if not fileExists(f) or symlinkExists(f): return
+  for line in readFile(f).splitLines():
+    let parts = line.split('\t')
+    if parts.len == 2 and parts[1].len == 64:
+      result.add((unescapeField(parts[0]), parts[1]))
+
+proc recordRefusedAtWrite*(stateDir, path: string) =
+  ## Record, durably and before the switch goes on, that it refused to
+  ## write ``path`` after its flip and left it as found: the digest of the
+  ## regular file there now. The revert that follows keeps exactly those
+  ## bytes as found (spec §7.5): the failed switch did not write them. A
+  ## path that is not a regular file is not recorded (a revert keeps only
+  ## a regular file as found).
+  if not fileExists(path) or symlinkExists(path): return
+  let sha = sha256Hex(readFile(path))
+  let dir = pendingPlanDir(stateDir)
+  let f = dir / RefusedAtWriteFile
+  var text = ""
+  if fileExists(f) and not symlinkExists(f): text = readFile(f)
+  text.add(escapeField(path) & "\t" & sha & "\n")
+  createDirsNoFollow(dir, 0o700)
+  writeFileNoFollow(f, text, 0o600)
+
 proc hasPendingPlan*(stateDir: string): bool =
   fileExists(pendingPlanDir(stateDir) / "plan")
 
@@ -217,6 +256,7 @@ proc clearPendingPlan*(stateDir: string) =
   ## After the marker is gone: the plan means nothing without it.
   let dir = pendingPlanDir(stateDir)
   for f in ["plan", "target-own.profile", "target-user.profile",
-            "from-user.profile", "from-own.profile", "from-ledger"]:
+            "from-user.profile", "from-own.profile", "from-ledger",
+            RefusedAtWriteFile]:
     discard removeLeafNoFollow(dir / f)
   discard removeEmptyDirNoFollow(dir)
