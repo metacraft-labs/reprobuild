@@ -3756,46 +3756,68 @@ proc relocatesClosure*(r: SystemResource; path: string;
 proc recoverInterruptedConversions*(stateDir: string): seq[string] =
   ## Resolve the link-to-copy conversions a reset interrupted (spec §7.2
   ## step 3, §13 decision 189), from the pending switch's intent records
-  ## (``recordConversionIntent``). Each staged name still present is one
-  ## of three things: the add-on's own link the exchange took out of the
-  ## leaf (removed), the conversion's own copy -- never exchanged, or
-  ## exchanged back -- recognised by its digest (removed), or anything
-  ## else, which is what the exchange took out of the leaf: it is recorded
-  ## as refused at write time (``recordRefusedBytes``, so the revert keeps
-  ## it as found) and exchanged back into the leaf, and the copy that comes
-  ## out is removed. Run before a replay or a revert plans, so neither
-  ## commits the copy over an object it never checked, and none of these
-  ## names is ever removed by pattern. Returns a note per name resolved.
-  ## An exchange that fails raises: the marker stays for an operator.
+  ## (``recordConversionIntent``). What a staged name still present holds
+  ## is decided by the LEAF first, because the staged file can be partial
+  ## (a reset while it was written: empty, truncated) and must never be
+  ## mistaken for an object taken out of the leaf:
+  ##
+  ## * the leaf is still exactly the add-on's link: no exchange is in
+  ##   effect, so the staged name holds the conversion's own file
+  ##   (complete or partial) -- removed, nothing recorded;
+  ## * the leaf holds the conversion's complete copy (recognised by its
+  ##   digest): the exchange happened, so the staged name holds what it
+  ##   took out. The add-on's link (or a second copy) is removed; anything
+  ##   else is recorded as refused at write time (``recordRefusedBytes``,
+  ##   so the revert keeps it as found), exchanged back into the leaf, and
+  ##   the copy that comes out is removed;
+  ## * the leaf is anything else (changed, or gone, since): the staged
+  ##   name is removed only when it is the add-on's link or the complete
+  ##   copy; otherwise it is left, untouched, for an operator.
+  ##
+  ## Run before a replay or a revert plans, so neither commits the copy
+  ## over an object it never checked, and none of these names is ever
+  ## removed by pattern. Returns a note per staged name found. An exchange
+  ## that fails raises: the marker stays for an operator.
   when defined(linux) or defined(macosx):
+    proc isAddonLink(f, target: string): bool =
+      symlinkExists(f) and expandSymlink(f) == target
+    proc isCopy(f, sha: string): bool =
+      fileExists(f) and not symlinkExists(f) and sha256Hex(readFile(f)) == sha
     for it in readConversionIntents(stateDir):
       let x = it.staged
       if not (symlinkExists(x) or fileExists(x) or dirExists(x)): continue
-      if symlinkExists(x):
-        if expandSymlink(x) == it.linkTarget:
+      let xOurs = isAddonLink(x, it.linkTarget) or isCopy(x, it.copySha256)
+      if isAddonLink(it.path, it.linkTarget):
+        discard removeLeafNoFollow(x)
+        result.add(x & ": the staged copy of an interrupted conversion of " &
+          it.path & " (never exchanged; the link is in place); removed")
+      elif isCopy(it.path, it.copySha256):
+        if xOurs:
           discard removeLeafNoFollow(x)
-          result.add(x & ": the add-on's link an interrupted conversion " &
-            "of " & it.path & " took out; removed")
+          result.add(x & ": what an interrupted conversion of " & it.path &
+            " took out was the add-on's own; removed")
           continue
-      elif fileExists(x) and sha256Hex(readFile(x)) == it.copySha256:
+        when not mutated("conversion-refusal-unrecorded"):
+          if fileExists(x) and not symlinkExists(x):
+            recordRefusedBytes(stateDir, it.path, sha256Hex(readFile(x)))
+        exchangeLeavesNoFollow(x, it.path)
+        if isCopy(x, it.copySha256):
+          discard removeLeafNoFollow(x)
+          result.add(it.path & ": put back what a conversion interrupted " &
+            "by a reset had taken out of it; refused at write time and " &
+            "left as found")
+        else:
+          result.add(it.path & ": put back what a conversion interrupted " &
+            "by a reset had taken out of it; " & x & " holds what was at " &
+            "the leaf after that, and is left for an operator")
+      elif xOurs:
         discard removeLeafNoFollow(x)
-        result.add(x & ": an interrupted conversion's own copy of " &
-          it.path & "; removed")
-        continue
-      when not mutated("conversion-refusal-unrecorded"):
-        if fileExists(x) and not symlinkExists(x):
-          recordRefusedBytes(stateDir, it.path, sha256Hex(readFile(x)))
-      exchangeLeavesNoFollow(x, it.path)
-      if fileExists(x) and not symlinkExists(x) and
-          sha256Hex(readFile(x)) == it.copySha256:
-        discard removeLeafNoFollow(x)
-        result.add(it.path & ": put back what a conversion interrupted " &
-          "by a reset had taken out of it; refused at write time and " &
-          "left as found")
+        result.add(x & ": the add-on's own object, left by an interrupted " &
+          "conversion of " & it.path & " (changed since); removed")
       else:
-        result.add(it.path & ": put back what a conversion interrupted " &
-          "by a reset had taken out of it; " & x & " holds what was at " &
-          "the leaf after that, and is left for an operator")
+        result.add(x & ": left by an interrupted conversion of " & it.path &
+          ", which is neither the add-on's link nor its copy now; not " &
+          "the add-on's to decide, left for an operator")
   else:
     discard stateDir
 
