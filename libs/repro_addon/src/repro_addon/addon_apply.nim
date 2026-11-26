@@ -410,6 +410,28 @@ const
     ## they stay links. On an Omarchy base none of these is a link
     ## (``linkFormOnBase``; spec §13 decision 189).
 
+type SideFileAction* = enum
+  ## What an unresolved ``.pacnew`` or ``.pacsave`` beside a ledger path
+  ## does to the resource's decision (spec §7.8, threat model T47).
+  sfaNone    ## nothing to hold: no side file, or the decision writes nothing
+             ## the operator did not already have (create, no-op, adopt)
+  sfaHold    ## the profile's change is not written; held at the bytes it has
+  sfaRefuse  ## any other write (``--reconcile-drift``'s reconcile, a
+             ## replace, a divert, a take-over, a drop-in) refuses the apply,
+             ## naming the side file: holding would pin drifted bytes
+
+proc sideFileAction*(verdict: CollisionVerdict; sideFile: bool): SideFileAction =
+  ## The refusal of spec §7.8 for one resource. A missing object (create)
+  ## is written as declared, so it stays in the ledger and in the report.
+  if not sideFile: return sfaNone
+  when mutated("pacnew-not-held"):
+    # FALSIFYING MUTATION: an unresolved side file holds nothing.
+    return sfaNone
+  case verdict
+  of cvCreate, cvNoOp, cvAdopt: sfaNone
+  of cvUpdate: sfaHold
+  of cvDivert, cvDropIn, cvReplace, cvReconcile, cvTakeOver: sfaRefuse
+
 proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
   ## Whether a resource of ``kind`` is materialised as a link into the
   ## static tree on the base whose ``os-release`` ``ID`` is ``baseId``:
@@ -426,26 +448,6 @@ proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
     # FALSIFYING MUTATION: an Omarchy base gets link-form objects again.
     return kind in LinkFormKinds
   kind in LinkFormKinds and not isOmarchyBase(baseId)
-
-proc omarchyLinkFormRefusal*(baseId: string; entries: seq[LedgerEntry]): string =
-  ## "" unless the base is Omarchy and the ledger still holds a profile
-  ## object materialised as a link into the store (a generation written
-  ## before §13 decision 189, or a host whose ``ID`` became ``omarchy``):
-  ## then why the apply is refused. An apply does not turn such a link into
-  ## a copy -- the switch writes a copy without following a link on its
-  ## path, and an unchanged object would leave the link dangling once the
-  ## static tree flips -- so the host is uninstalled and bootstrapped again,
-  ## which writes every object as a copy (spec §4.3.2, decision 189).
-  if not isOmarchyBase(baseId): return ""
-  var links: seq[string]
-  for e in entries:
-    if e.class in FileClasses and e.resource.len > 0 and e.isLink:
-      links.add(e.path)
-  if links.len == 0: return ""
-  "the current generation holds link-form objects on an Omarchy base (" &
-    links.join(", ") & "); on Omarchy every object is a copy (spec §13 " &
-    "decision 189) and an apply does not convert a link: run `repro system " &
-    "addon uninstall`, then bootstrap again"
 
 proc addonDir*(stateDir: string): string = stateDir / "addon"
 proc ledgerCopyPath*(stateDir: string): string = stateDir / "addon-ledger"
@@ -4497,17 +4499,18 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         raise newException(AddonCollisionError, "refusing " & r.address &
           ": " & nwd)
 
-  if purpose notin ["revert", "replay"] and not opts.recordOnly:
-    let linkForm = omarchyLinkFormRefusal(result.baseIdentity.id,
-                                          previous.entries)
-    if linkForm.len > 0:
-      raise newAddOnError(adUnsupportedBase, linkForm &
-        "; nothing was planned or changed")
   var prevForm = initTable[string, string]()  # target path -> link / copy
+  var prevLinkTarget = initTable[string, string]()  # path -> the add-on's link
+  var linkConversions: seq[tuple[path, linkTarget, content, address: string]]
+    ## The add-on's own links into the static tree that this generation
+    ## writes as copies (an Omarchy host whose objects were links before
+    ## §13 decision 189): kept in the new tree, so each still resolves
+    ## after the flip, and replaced by its copy right after it.
   var prevTakeOver = initHashSet[string]()     # paths taken over (pacman)
   for e in previous.entries:
     if e.class in FileClasses and e.resource.len > 0:
       prevForm[e.path] = (if e.isLink: "link" else: "copy")
+      if e.isLink: prevLinkTarget[e.path] = e.linkTarget
     if isTakeOver(e) and e.resource.len > 0:
       prevTakeOver.incl(e.path)
   var prevSha = initTable[string, string]()   # target path -> ledger digest
@@ -4911,8 +4914,13 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # collision report and as drift -- until the operator resolves the
       # side file. A missing object is converged as declared: holding it
       # absent would drop it from the ledger and with it the report.
-      let sideHeld = path in sideFileHeld and dec.verdict == cvUpdate and
-        not mutated("pacnew-not-held")
+      let sideAction = sideFileAction(dec.verdict, path in sideFileHeld)
+      if sideAction == sfaRefuse:
+        raise newException(AddonCollisionError, "refusing " & r.address &
+          ": an unresolved .pacnew or .pacsave is beside " & path &
+          " (see the drift report); resolve it before a " & $dec.verdict &
+          " of the object (spec §7.8, threat model T47)")
+      let sideHeld = sideAction == sfaHold
       let held = adoptHeld or sideHeld
       if held:
         let current = readFile(path)
@@ -4971,6 +4979,21 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                elif linkFormOnBase(r.kind, result.baseIdentity.id) and
                   dec.verdict notin {cvAdopt, cvDivert}: "link"
                else: "copy"
+      # On a base where no object is a link (Omarchy, §13 decision 189), a
+      # form carried over from the previous generation (held, unchanged)
+      # is a copy too; the add-on's own link there is converted (below).
+      if p.form == "link" and not linkFormOnBase(r.kind,
+                                                 result.baseIdentity.id):
+        p.form = "copy"
+      if p.form == "copy" and prevForm.getOrDefault(path) == "link" and
+          prevLinkTarget.getOrDefault(path).len > 0:
+        let unchanged = held or dec.verdict == cvNoOp
+        linkConversions.add((path: path,
+          linkTarget: prevLinkTarget[path],
+          content: (if unchanged and fileExists(path): readFile(path)
+                    else: p.content),
+          address: r.address))
+        result.ledgerDiff.add("link-to-copy\t" & path & "\t" & r.address)
       result.collisions.add(CollisionLine(address: r.address, target: path,
         observation: dec.observation,
         verdict: (if held: $cvNoOp else: $dec.verdict),
@@ -5727,6 +5750,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   for e in keptEntries:
     if e.isLink and fileExists(e.path):
       treeFiles.add(StaticFile(path: e.path, content: readFile(e.path)))
+  # A link this generation converts to a copy stays in the tree, with the
+  # copy's bytes: until the conversion right after the flip it is still a
+  # link, and a reset in between must find it resolving.
+  for c in linkConversions:
+    treeFiles.add(StaticFile(path: c.path, content: c.content))
   result.staticTree = staticTreePath(treeFiles)
 
   result.floorExceptions = floorExceptionPlanLines(user)
@@ -6348,6 +6376,29 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # The flip is durable (its directory is synced) before the marker
       # says it happened; recovery never trusts the step anyway.
       flipStatic(treePath)
+      # The add-on's own links that this generation writes as copies (an
+      # Omarchy host whose objects were links before §13 decision 189):
+      # each replaced by its copy in one rename that refuses any link but
+      # exactly the add-on's own, so the path is never missing and a reset
+      # leaves the link (still resolving: the new tree holds it) or the
+      # copy. Before the drivers' writes, which then find a regular file.
+      if not opts.recordOnly:
+        when defined(linux) or defined(macosx):
+          let owner = if geteuid() == 0: 0 else: -1
+        else:
+          let owner = -1
+        for c in linkConversions:
+          when mutated("omarchy-link-not-converted"):
+            # FALSIFYING MUTATION: the add-on's link stays a link.
+            continue
+          try:
+            writeFileNoFollow(c.path, c.content, 0o644, uid = owner,
+                              gid = owner, replacingLinkTo = c.linkTarget)
+          except NoFollowError, OSError, IOError:
+            raise newException(AddonApplyError, "cannot write " & c.path &
+              " (" & c.address & ") as a copy in place of the add-on's " &
+              "link: " & getCurrentExceptionMsg() & "; nothing after the " &
+              "flip was written")
       marker.step = ssFlip
       writePendingMarker(stateDir, marker)
       seamPause(stateDir, seamPrefix & "step-3")

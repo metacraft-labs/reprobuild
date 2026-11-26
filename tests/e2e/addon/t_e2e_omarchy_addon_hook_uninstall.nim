@@ -76,6 +76,7 @@ const
   ControlB = "bootstrap (b): post-update.d replaced with a link is refused by the preflight; nothing outside the home is written"
   ControlC = "uninstall (c): post-update.d replaced with a link: nothing removed through it, drift, incomplete"
   ControlD = "uninstall (d): the hook replaced with a link: the link and its target left, drift, incomplete"
+  CreatedDir = "bootstrap created post-update.d (absent before): the account's, 0755 under umask 077, in the ledger"
   ControlAPrime = "bootstrap (a'): a link planted after the preflight is refused by the writer; its target is not created"
   UninstallDone = "uninstall completes once the account's changes are undone"
   FinalIdentity = "base fingerprint after uninstall == before bootstrap (the hook directory as preflight saw it)"
@@ -89,7 +90,7 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
     "preflight is compatible", "bootstrap",
     "bootstrap diff == generation 0 ledger (the hook included)",
     "the hook is the add-on's script for its binary, root-owned 0644",
-    "post-update.d is the account's (created by bootstrap when missing)",
+    CreatedDir,
     "apply generation 1", "apply generation 2"]
   case mut
   of "omarchy-hook-preflight-skips-walk":
@@ -123,9 +124,17 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     let hook = omarchyHookPath(home)
     proc asAccount(cmd: string): ExecOut =
       g.exec("runuser -u " & account & " -- sh -c " & quoteShell(cmd))
+    # The guest's Omarchy ships `post-update.d`; it is moved aside before
+    # the baseline, so bootstrap must create it -- the writer's creation
+    # path (mkdirat, the checks on the new directory, the descriptor chown
+    # and chmod) -- on the guest's btrfs home, under an operator umask of
+    # 077 (below).
+    record["postUpdateDirShipped"] = %(g.exec("test -d " & dir).exitCode == 0)
+    discard asAccount("test -d " & dir & " && mv " & dir & " " & hooks &
+                      "/post-update.d.shipped; true")
     let dirExisted = g.exec("test -d " & dir & " -a ! -L " & dir).exitCode == 0
     record["postUpdateDirBefore"] = %dirExisted
-    record["hookTreeBefore"] = %g.run("ls -la " & hooks & " " & dir & " 2>&1")
+    record["hookTreeBefore"] = %g.exec("ls -la " & hooks & " " & dir & " 2>&1").stdout
 
     g.settleBaseline(step)
     let f0 = g.fingerprintArch(repro, account)
@@ -190,7 +199,10 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          back.ok, back.text)
 
     # The real bootstrap.
-    if not g.bootstrapArch(repro, step, flags).ok: return fails
+    # Under the operator's umask of 077: the created directory must still be
+    # 0755 (the ledger records it so; Omarchy's own hook installer adds
+    # hooks there).
+    if not g.bootstrapArch("umask 077; " & repro, step, flags).ok: return fails
     let exe = g.gen0ReproExe()
     let l0 = g.ledgerOf()
     let f1 = g.fingerprintArch(repro, account)
@@ -204,10 +216,10 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            ("omarchyHook\t" & hook) in l0,
          st & "\n" & g.run("head -12 " & hook))
     let dst = g.run("stat -c '%U %a %F' " & dir).strip()
-    step("post-update.d is the account's (created by bootstrap when missing)",
-         dst == account & " 755 directory" and
-           (dirExisted or ("omarchyHook\t" & dir) in l0),
-         dst)
+    step(CreatedDir,
+         not dirExisted and dst == account & " 755 directory" and
+           ("omarchyHook\t" & dir) in l0,
+         dst & "\n" & l0)
     let ra = g.exec("systemctl restart repro-addon-reassert.service; " &
       "cat /var/lib/repro/system/addon/reassert-report", timeoutSec = 600)
     step("the re-assert unit compares the hook with the ledger: ok",

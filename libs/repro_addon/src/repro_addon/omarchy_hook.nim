@@ -106,6 +106,28 @@ proc c_linkat(olddirfd: cint; oldpath: cstring; newdirfd: cint;
               newpath: cstring; flags: cint): cint
   {.importc: "linkat", header: "<unistd.h>".}
 
+proc c_dup(fd: cint): cint {.importc: "dup", header: "<unistd.h>".}
+proc c_fdopendir(fd: cint): ptr DIR {.importc: "fdopendir", header: "<dirent.h>".}
+
+proc dirIsEmpty(fd: cint): bool =
+  ## Whether the directory open at ``fd`` holds nothing but ``.`` and
+  ## ``..``, read through a duplicate of the descriptor (``fdopendir``
+  ## takes ownership of the one it is given). Not from the link count:
+  ## btrfs reports 1 for every directory, empty or not.
+  let d2 = c_dup(fd)
+  if d2 < 0: return false
+  let d = c_fdopendir(d2)
+  if d == nil:
+    discard posix.close(d2)
+    return false
+  defer: discard closedir(d)
+  while true:
+    let ent = readdir(d)
+    if ent == nil: break
+    let name = $cast[cstring](addr ent.d_name)
+    if name != "." and name != "..": return false
+  true
+
 proc refuse(component, why: string) {.noreturn.} =
   var e = newException(OmarchyHookError, why)
   e.component = component
@@ -187,14 +209,15 @@ proc walkDir(t: OmarchyHookTarget; createLast: bool;
                       O_RDONLY or oDirectory or oNoFollow or oCloExec, Mode(0))
       if next >= 0:
         # The directory ``mkdirat`` made: a directory, this process's, and
-        # empty with no subdirectory (link count 2) -- anything else at the
-        # name is the account's doing since, and is refused untouched.
+        # empty -- anything else at the name is the account's doing since,
+        # and is refused untouched. (The account cannot put a directory of
+        # root's there: moving a directory needs write permission on it.)
         var cst: Stat
         var why = ""
         if fstat(next, cst) != 0:
           why = "fstat: " & osErrorMsg(osLastError())
         elif not S_ISDIR(cst.st_mode) or cst.st_uid != geteuid() or
-            cst.st_nlink != 2:
+            not dirIsEmpty(next):
           why = "not the empty directory it made"
         if why.len > 0:
           discard posix.close(next)
@@ -332,7 +355,11 @@ proc writeOmarchyHook*(t: OmarchyHookTarget; content: string): seq[OmarchyHookOb
       raiseOSError(err, "link " & t.path)
   finally:
     discard posix.close(fd)
-  if fsync(dirfd) != 0: raiseOSError(osLastError(), "fsync " & t.dir)
+  # The hook is published: from here it is in the ledger whatever happens,
+  # so a failed directory sync is not a failure that would leave it behind
+  # unrecorded (bootstrap syncs the filesystems it wrote before it commits
+  # generation 0).
+  discard fsync(dirfd)
   done = true
   if created:
     result.add(OmarchyHookObject(path: t.dir, account: t.account,

@@ -135,6 +135,11 @@ e2e_arch_addon_alpm_hook_reports:
 e2e_omarchy_addon_hook_uninstall:
     REPRO_ADDON_BASES="${REPRO_ADDON_BASES:-omarchy-amd64}" bash ./scripts/run_addon_gate.sh t_e2e_omarchy_addon_hook_uninstall
 
+# AR6: an Omarchy host whose generation still holds the add-on's links into the
+# static tree (its ID became omarchy) has them turned into copies (decision 189).
+e2e_omarchy_addon_link_form_converted:
+    REPRO_ADDON_BASES="${REPRO_ADDON_BASES:-omarchy-amd64}" bash ./scripts/run_addon_gate.sh t_e2e_omarchy_addon_link_form_converted
+
 # AR6: omarchy update to the test bed's second Omarchy version with a fixture
 # migration; the post-update hook's report, and an expired sudo credential.
 e2e_omarchy_addon_post_update_hook_reports:

@@ -352,8 +352,10 @@ suite "the no-follow writer with the owner checks":
     check tmpFileCapable(0xEF53'u32) and tmpFileCapable(0x9123683E'u32)
     check not tmpFileCapable(0x6969'u32)       # NFS
     check not tmpFileCapable(0xF15F'u32)       # ecryptfs
-    # Read-only: the directory the preflight checks gains nothing, not
-    # even briefly (the probe it replaces created an inode).
+    # The preflight leaves the directory as it was. This cannot tell the
+    # fstatfs check from the O_TMPFILE probe it replaced (an unlinked
+    # inode never shows in a listing either); what does is the VM gate
+    # e2e_arch_addon_preflight_is_zero_write, whose disk is write-protected.
     let t = home("p4")
     check omarchyHookPathProblem(t) == ""
     var names: seq[string]
@@ -493,17 +495,16 @@ suite "objects on an Omarchy base are copies":
   # Spec §4.3.2, §13 decision 189: Omarchy's migrations write /etc through
   # links (sudo tee / cp / sed -i); a link into the read-only store would
   # make the migration fail (`omarchy-objects-link-form` turns this red).
-  test "a generation with link-form objects on Omarchy is refused, naming them":
-    let link = LedgerEntry(class: lcEtcFile, path: "/etc/x.conf",
-      resource: "fs.systemFile./etc/x.conf", form: "link")
-    let copy = LedgerEntry(class: lcEtcFile, path: "/etc/y.conf",
-      resource: "fs.systemFile./etc/y.conf", form: "copy")
-    check link.isLink and not copy.isLink
-    check omarchyLinkFormRefusal("arch", @[link]) == ""
-    check omarchyLinkFormRefusal("omarchy", @[copy]) == ""
-    let why = omarchyLinkFormRefusal("omarchy", @[copy, link])
-    check "/etc/x.conf" in why and "/etc/y.conf" notin why and
-      "bootstrap again" in why
+  test "an unresolved side file holds an update and refuses any other write":
+    # Spec §7.8, threat model T47 (``pacnew-not-held`` turns this red).
+    for v in [cvCreate, cvNoOp, cvAdopt, cvUpdate, cvDivert, cvDropIn,
+              cvReplace, cvReconcile, cvTakeOver]:
+      check sideFileAction(v, false) == sfaNone
+    check sideFileAction(cvUpdate, true) == sfaHold
+    for v in [cvCreate, cvNoOp, cvAdopt]:
+      check sideFileAction(v, true) == sfaNone
+    for v in [cvReconcile, cvReplace, cvDivert, cvDropIn, cvTakeOver]:
+      check sideFileAction(v, true) == sfaRefuse
 
   test "every link-form kind is a copy on Omarchy, a link on Arch":
     for k in LinkFormKinds:

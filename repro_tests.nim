@@ -13838,7 +13838,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_e2e_addon_g02",
+    group: "t_group_tests_e2e_addon_g01",
     singleReason: ""),
   TestSpec(
     source: "tests/e2e/addon/t_e2e_addon_floor_held_until_checked.nim",
@@ -14223,7 +14223,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_e2e_addon_g03",
+    group: "t_group_tests_e2e_addon_g02",
     singleReason: ""),
   TestSpec(
     source: "tests/e2e/addon/t_e2e_addon_to_reproos_conversion_keeps_state.nim",
@@ -14492,6 +14492,17 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "tests/e2e/addon/t_e2e_omarchy_addon_hook_uninstall.nim",
     binary: "build/test-bin/t_e2e_omarchy_addon_hook_uninstall",
+    defines: @[],
+    requiresReproBinary: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_addon_g03",
+    singleReason: ""),
+  TestSpec(
+    source: "tests/e2e/addon/t_e2e_omarchy_addon_link_form_converted.nim",
+    binary: "build/test-bin/t_e2e_omarchy_addon_link_form_converted",
     defines: @[],
     requiresReproBinary: false,
     extraPassC: @[],
