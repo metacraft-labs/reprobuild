@@ -3277,6 +3277,19 @@ proc newlyShadowedVendorUnits*(previous: Ledger;
           "to keep shadowing it, or remove the resource")
         break
 
+proc keepingConversionKept(inner: PreWriteGuard;
+                           kept: var HashSet[string]): PreWriteGuard =
+  ## ``inner``, except that an operation of a resource whose link-to-copy
+  ## conversion was kept (the leaf changed since the plan) is answered
+  ## ``PreWriteKeepPrefix``: left as found, drift, not a failure.
+  let sink = addr kept
+  result = proc(op: PrivilegedOperation): string {.gcsafe.} =
+    {.cast(gcsafe).}:
+      if op.address in sink[]:
+        return PreWriteKeepPrefix & op.address & ": its leaf changed " &
+          "since the plan; left as found"
+    inner(op)
+
 proc recordingRefusals(inner: PreWriteGuard;
                        refused: var HashSet[string]): PreWriteGuard =
   ## ``inner``, also noting in ``refused`` every address it refuses (not
@@ -5010,7 +5023,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # that resolves to nothing is not converted: the drivers refuse to
       # write through it, loudly.
       if p.form == "copy" and prevForm.getOrDefault(path) == "link" and
-          prevLinkTarget.getOrDefault(path).len > 0 and fileExists(path):
+          prevLinkTarget.getOrDefault(path).len > 0 and fileExists(path) and
+          linkConversionState(path, prevLinkTarget[path], "") == lcsLink:
         linkConversions.add((path: path,
           linkTarget: prevLinkTarget[path],
           content: readFile(path),
@@ -6259,6 +6273,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   var hookRestored: seq[string]
   var hookKept = initHashSet[string]()   # addresses left in place at write time
   var hookRefused = initHashSet[string]()
+  var conversionKept = initHashSet[string]()
+    ## Addresses whose link-to-copy conversion found the leaf changed since
+    ## the plan (spec §13 decision 189): left as found, their writes kept
+    ## by the guard (``keepingConversionKept``), their ledger entries the
+    ## previous generation's.
     # Addresses whose operation the write-time re-check refused: nothing of
     # theirs was written, so the ledger must not claim what is there.
   var hookKeptDrift: seq[string]
@@ -6398,6 +6417,10 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # The flip is durable (its directory is synced) before the marker
       # says it happened; recovery never trusts the step anyway.
       flipStatic(treePath)
+      # The flip is what a recovery must know happened, whatever follows
+      # it here (the conversions write after it): recorded before them.
+      marker.step = ssFlip
+      writePendingMarker(stateDir, marker)
       # The add-on's own links that this generation writes as copies (an
       # Omarchy host whose objects were links before §13 decision 189):
       # each replaced by its copy in one rename that refuses any link but
@@ -6418,15 +6441,22 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           # be exactly the add-on's link, or -- a replay after a reset -- a
           # regular file already holding the copy's bytes. Anything else
           # (a migration's `sed -i`, a hand edit since the plan) is not the
-          # add-on's to overwrite: the switch refuses, writing nothing more.
-          let state = linkConversionState(c.path, c.linkTarget, c.content)
+          # add-on's to overwrite: it is left as found and kept as drift,
+          # as the write-time check keeps an object changed since the plan,
+          # and the switch goes on.
+          let state = when mutated("conversion-skips-recheck"):
+                        # FALSIFYING MUTATION: converted whatever is there.
+                        lcsLink
+                      else: linkConversionState(c.path, c.linkTarget, c.content)
           if state == lcsDone: continue
           if state == lcsChanged:
-            raise newException(AddonApplyError, c.path & " (" & c.address &
-              ") is no longer the add-on's link nor its copy: it changed " &
-              "since the plan and is left as it is; " & $converted &
-              " earlier link(s) of this generation were already written as " &
-              "copies, and the switch reverts")
+            conversionKept.incl(c.address)
+            hookRefused.incl(c.address)
+            hookKept.incl(c.address)
+            hookKeptDrift.add(c.path & ": no longer the add-on's link " &
+              "when it came to be written as a copy (changed after the " &
+              "plan; left in place, --reconcile-drift replaces it)")
+            continue
           try:
             writeFileNoFollow(c.path, c.content, 0o644, uid = owner,
                               gid = owner, replacingLinkTo = c.linkTarget)
@@ -6437,8 +6467,6 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
               "link: " & getCurrentExceptionMsg() & "; " & $converted &
               " earlier link(s) of this generation were already written as " &
               "copies, and the switch reverts")
-      marker.step = ssFlip
-      writePendingMarker(stateDir, marker)
       seamPause(stateDir, seamPrefix & "step-3")
 
   proc afterSet(generationId: string; clean: bool): seq[string] {.gcsafe.} =
@@ -7116,11 +7144,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
            # Falsifying build of the write-time re-check gate: every
            # operation is let through unchecked.
            PreWriteGuard(proc(op: PrivilegedOperation): string {.gcsafe.} = "")
-         else: recordingRefusals(
+         else: keepingConversionKept(recordingRefusals(
            accountRecheck(makePreWriteGuard(newDriver, targets,
                                             destroyCheck),
                           accountChecks, reconcileDrift),
-           hookRefused))),
+           hookRefused), conversionKept))),
       addOnDispatch: policy,
       phases: ApplyPhaseHooks(beforePrivilegedSet: beforeSet,
                               afterPrivilegedSet: afterSet,

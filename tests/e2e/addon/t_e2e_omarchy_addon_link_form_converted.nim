@@ -16,18 +16,22 @@
 ## 2. **The base becomes Omarchy.** ``/etc/os-release`` is put back.
 ##    Generation 2, with the account named: A, the drop-in and the sysctl
 ##    unchanged, B's content changed -- one apply that converts and changes
-##    an object. The plan lists ``link-to-copy`` for all four; the apply
-##    succeeds; each is a regular file, root-owned 0644, A, the drop-in and
-##    the sysctl with their bytes and B with its new ones; the ledger
-##    records the four as copies; and ``verify`` reports no drift.
-## 3. **A later change is written to the copy.** Generation 3 changes the
-##    file's content: the apply succeeds and the file holds the new bytes, a
-##    regular file still.
+##    an object. The plan lists ``link-to-copy`` for all four. The switch is
+##    held after its plan (seam ``step-2``, so this gate runs the seam build)
+##    while A's link is replaced by other bytes, as ``sed -i`` would. Then:
+##    B, the drop-in and the sysctl are regular files, root-owned 0644, B
+##    with its new bytes; A is left as found and reported as drift, and the
+##    apply exits 1; the ledger records the three as copies and keeps A's
+##    previous entry; ``verify`` reports A's drift only.
+## 3. **The operator takes A back.** Generation 3, ``--reconcile-drift``,
+##    A's content changed: A is written as a copy with the new bytes.
 ## 4. **Uninstall** completes.
 ##
-## Falsifying mutation (``REPRO_ADDON_MUTATION=omarchy-link-not-converted``):
-## the conversion is skipped, so step 2's file stays a link (red there); the
-## steps after it may be red too.
+## Falsifying mutations (``REPRO_ADDON_MUTATION``):
+## ``omarchy-link-not-converted`` -- the conversion is skipped, so step 2's
+## objects stay links (red there; later steps may be red too);
+## ``conversion-skips-recheck`` -- the conversion writes over A's other
+## bytes (red at the kept-A step).
 ##
 ## Bases: the Omarchy VM (``omarchy-amd64``).
 ##
@@ -41,7 +45,7 @@
 ## names. Everything else is the real Omarchy VM, its systemd and pacman,
 ## and the real static add-on binary.
 
-import std/[json, strutils, unittest]
+import std/[json, os, strutils, unittest]
 
 import repro_test_support/reasoned_skip
 import repro_addon/ledger
@@ -55,9 +59,11 @@ const
   SysctlPath = "/etc/sysctl.d/90-repro-net-core-somaxconn.conf"
   Linked = "gen1 on the base presented as plain Arch: the two files, the drop-in and the sysctl are links into the store"
   PlanLists = "gen2 on Omarchy: the plan lists link-to-copy for all four"
-  Converted = "gen2 on Omarchy: one apply turns the four links into root-owned 0644 copies, B with its changed bytes"
-  LedgerCopy = "gen2: the ledger records the four as copies, and verify reports no drift"
-  Changed = "gen3: a changed content is written to the copy"
+  Converted = "gen2 on Omarchy: one apply turns B, the drop-in and the sysctl into root-owned 0644 copies, B with its changed bytes"
+  KeptRace = "gen2: A, replaced by other bytes after the plan, is left as found and reported as drift (exit 1)"
+  LedgerCopy = "gen2: the ledger records three copies and keeps A's previous entry; verify reports A's drift only"
+  EditedA = "# A, rewritten by a migration's sed -i after the plan\n"
+  Changed = "gen3: --reconcile-drift writes A's new content as a copy"
   Uninstalled = "uninstall completes"
 
 proc profile(exe, account, b: string): string =
@@ -72,8 +78,13 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   case mut
   of "omarchy-link-not-converted":
     Falsifier(required: @[Converted],
-      mayBeRed: @[LedgerCopy, Changed, Uninstalled],
+      mayBeRed: @[KeptRace, LedgerCopy, Changed, Uninstalled],
       mustRunGreen: @["preflight is compatible", "bootstrap", Linked, PlanLists])
+  of "conversion-skips-recheck":
+    Falsifier(required: @[KeptRace],
+      mayBeRed: @[LedgerCopy, Changed, Uninstalled],
+      mustRunGreen: @["preflight is compatible", "bootstrap", Linked, PlanLists,
+                      Converted])
   else: raise unknownMutation(Gate, mut)
 
 proc runBase(b: BaseImage; record: JsonNode): seq[string] =
@@ -116,30 +127,46 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       if ("link-to-copy\t" & o) notin p2.stdout: listed = false
     step(PlanLists, listed, "exit " & $p2.exitCode & "\n" & p2.stdout & p2.stderr)
     let before = g.run("cat " & DropInPath & " " & SysctlPath)
-    let a2 = g.applyProfile(repro, "g2", prof2)
+    # The switch held after its plan (seam `step-2`, before the flip and
+    # the conversions); meanwhile A's link is replaced by other bytes, as
+    # `sed -i` replaces a file it edits.
+    let held = g.startSwitchPausedAt(repro, "g2", prof2, "step-2")
+    discard g.run("rm -f " & FixtureFile & " && printf '%s' " &
+      quoteShell(EditedA) & " > " & FixtureFile)
+    let a2 = g.resumeSwitch()
+    let said2 = held.stdout & held.stderr & a2.stdout & a2.stderr
     var sts: seq[string]
-    var allCopies = a2.exitCode == 0
-    for o in objs:
+    var threeCopies = true
+    for o in [FileB, DropInPath, SysctlPath]:
       let st = g.run("stat -c '%F %a %u:%g' " & o & " 2>&1").strip()
       sts.add(o & ": " & st)
-      if st != "regular file 644 0:0": allCopies = false
-    step(Converted, allCopies and
-           g.run("cat " & FixtureFile) == "fixture = 1\n" and
+      if st != "regular file 644 0:0": threeCopies = false
+    step(Converted, threeCopies and
            g.run("cat " & FileB) == "b = 2\n" and
            g.run("cat " & DropInPath & " " & SysctlPath) == before,
-         "exit " & $a2.exitCode & "\n" & sts.join("\n") & "\n" & a2.stdout & a2.stderr)
+         "exit " & $a2.exitCode & "\n" & sts.join("\n") & "\n" & said2)
+    step(KeptRace, a2.exitCode == 1 and g.run("cat " & FixtureFile) == EditedA and
+           (FixtureFile & ": no longer the add-on's link") in said2,
+         "exit " & $a2.exitCode & "\n" & g.exec("ls -la " & FixtureFile &
+           "; cat " & FixtureFile).stdout & "\n" & said2)
     let l2 = g.ledgerOf()
     var copies = 0
+    var aKept = false
     for e in parseLedger(l2).entries:
-      if e.path in objs and e.class in FileClasses and e.form == "copy":
+      if e.path in [FileB, DropInPath, SysctlPath] and e.class in FileClasses and
+          e.form == "copy":
         inc copies
-    let copyRecorded = copies == objs.len
+      if e.path == FixtureFile and e.class in FileClasses and e.form == "link":
+        aKept = true
     let v = g.exec(repro & " system addon verify")
-    step(LedgerCopy, copyRecorded and v.exitCode == 0,
-         l2 & "\n--- verify exit " & $v.exitCode & "\n" & v.stdout & v.stderr)
-    # 3. A change goes to the copy.
+    let vsaid = v.stdout & v.stderr
+    step(LedgerCopy, copies == 3 and aKept and v.exitCode != 0 and
+           FixtureFile in vsaid and FileB notin vsaid,
+         l2 & "\n--- verify exit " & $v.exitCode & "\n" & vsaid)
+    # 3. The operator takes A back: `--reconcile-drift` writes A's copy.
     let a3 = g.applyProfile(repro, "g3", addOnStanza(account) &
-                            fixtureUnit(exe) & "\n" & fixtureFile("fixture = 3\n"))
+                            fixtureUnit(exe) & "\n" & fixtureFile("fixture = 3\n"),
+                            " --reconcile-drift")
     step(Changed, a3.exitCode == 0 and
            g.run("cat " & FixtureFile) == "fixture = 3\n" and
            g.exec("test -f " & FixtureFile & " -a ! -L " & FixtureFile).exitCode == 0,

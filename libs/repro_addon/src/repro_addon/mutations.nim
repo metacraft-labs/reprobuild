@@ -296,6 +296,9 @@
 ## ``omarchy-link-not-converted``             an apply on Omarchy leaves the
 ##                                            add-on's own link of an
 ##                                            earlier generation a link
+## ``conversion-skips-recheck``               the link-to-copy conversion
+##                                            writes over a leaf changed
+##                                            since the plan
 ## ``pacnew-not-held``                         an apply rewrites a ledger
 ##                                            path with an unresolved
 ##                                            ``.pacnew`` or ``.pacsave``
@@ -1824,6 +1827,7 @@ const
                           "omarchy-objects-link-form",
                           "pacnew-not-held",
                           "omarchy-link-not-converted",
+                          "conversion-skips-recheck",
                           "omarchy-override-not-rechecked"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
