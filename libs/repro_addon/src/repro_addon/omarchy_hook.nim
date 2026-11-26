@@ -285,6 +285,10 @@ proc writeByPath(t: OmarchyHookTarget; content: string): seq[OmarchyHookObject] 
   var created = false
   if not dirExists(t.dir):
     createDir(t.dir)
+    # The same mode and owner as the real writer gives it (0755 whatever
+    # the umask): the mutation differs from it only in following links,
+    # so every check that does not plant a link stays green.
+    discard posix.chmod(t.dir.cstring, Mode(OmarchyHookDirMode))
     discard posix.chown(t.dir.cstring, Uid(t.uid), Gid(t.gid))
     created = true
   writeFile(t.path, content)
