@@ -202,6 +202,46 @@ proc syncDir(dirfd: cint; what: string) =
   if fsync(dirfd) != 0:
     raiseOSError(osLastError(), "fsync directory of " & what)
 
+proc writeTempBeside(dirfd: cint; leaf, path, content: string; mode: int;
+                     uid, gid: int): string =
+  ## ``content`` in a fresh temporary file beside ``leaf`` (in the
+  ## directory open at ``dirfd``), with its mode and owner, synced; its
+  ## name. Removed again if anything fails.
+  let tmp = tmpName(leaf)
+  # A leftover of a run that crashed between creating and renaming its
+  # temporary file would make the exclusive create below fail forever once
+  # the PID is reused. It is ours by name (the leaf's own temporary), so
+  # it goes; a link at that name is unlinked, never followed.
+  discard c_unlinkat(dirfd, tmp.cstring, 0)
+  let fd = c_openat(dirfd, tmp.cstring,
+                    O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
+                    Mode(mode))
+  if fd < 0:
+    raiseOSError(osLastError(), "create " & parentDir(path) / tmp)
+  var done = false
+  defer:
+    if not done:
+      discard c_unlinkat(dirfd, tmp.cstring, 0)
+  try:
+    var off = 0
+    while off < content.len:
+      let n = posix.write(fd, unsafeAddr content[off], content.len - off)
+      if n < 0:
+        raiseOSError(osLastError(), "write " & path)
+      off += n
+    if fchmod(fd, Mode(mode)) != 0:
+      raiseOSError(osLastError(), "fchmod " & path)
+    if uid >= 0 or gid >= 0:
+      if fchown(fd, Uid(uid), Gid(gid)) != 0:
+        raiseOSError(osLastError(), "fchown " & path)
+    when not SkipsFsync:
+      if fsync(fd) != 0:
+        raiseOSError(osLastError(), "fsync " & path)
+  finally:
+    discard posix.close(fd)
+  done = true
+  tmp
+
 proc writeFileNoFollow*(path, content: string; mode: int;
                         uid = -1; gid = -1; replacingLinkTo = "") =
   ## Write ``content`` to ``path`` atomically, never through a link (see
@@ -231,42 +271,93 @@ proc writeFileNoFollow*(path, content: string; mode: int;
       raiseSymlinkOnPath(path)
   if kind == lkDir:
     raise newException(NoFollowError, path & " is a directory")
-  let tmp = tmpName(leaf)
-  # A leftover of a run that crashed between creating and renaming its
-  # temporary file would make the exclusive create below fail forever once
-  # the PID is reused. It is ours by name (the leaf's own temporary), so
-  # it goes; a link at that name is unlinked, never followed.
-  discard c_unlinkat(dirfd, tmp.cstring, 0)
-  let fd = c_openat(dirfd, tmp.cstring,
-                    O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
-                    Mode(mode))
-  if fd < 0:
-    raiseOSError(osLastError(), "create " & parentDir(path) / tmp)
+  let tmp = writeTempBeside(dirfd, leaf, path, content, mode, uid, gid)
   var committed = false
   defer:
     if not committed:
       discard c_unlinkat(dirfd, tmp.cstring, 0)
-  try:
-    var off = 0
-    while off < content.len:
-      let n = posix.write(fd, unsafeAddr content[off], content.len - off)
-      if n < 0:
-        raiseOSError(osLastError(), "write " & path)
-      off += n
-    if fchmod(fd, Mode(mode)) != 0:
-      raiseOSError(osLastError(), "fchmod " & path)
-    if uid >= 0 or gid >= 0:
-      if fchown(fd, Uid(uid), Gid(gid)) != 0:
-        raiseOSError(osLastError(), "fchown " & path)
-    when not SkipsFsync:
-      if fsync(fd) != 0:
-        raiseOSError(osLastError(), "fsync " & path)
-  finally:
-    discard posix.close(fd)
   if c_renameat(dirfd, tmp.cstring, dirfd, leaf.cstring) != 0:
     raiseOSError(osLastError(), "rename " & tmp & " -> " & path)
   committed = true
   syncDir(dirfd, path)
+
+when defined(linux) or defined(macosx):
+  type LinkNoLongerThere* = object of NoFollowError
+    ## ``replaceLinkWithFileNoFollow``: the leaf was not exactly the link.
+
+  when defined(linux):
+    # renameat2(2) is called through syscall(2), not a libc wrapper: musl,
+    # which the add-on's static build links, has no ``renameat2`` wrapper
+    # and its ``<linux/fs.h>``-free sysroot has no ``RENAME_EXCHANGE``.
+    # ``SYS_renameat2`` comes from ``<sys/syscall.h>`` on glibc and musl
+    # alike. The flag value is the kernel ABI's
+    # (include/uapi/linux/fs.h: ``#define RENAME_EXCHANGE (1 << 1)``,
+    # https://man7.org/linux/man-pages/man2/rename.2.html).
+    const renameExchange = cuint(2)
+    var sysRenameat2 {.importc: "SYS_renameat2", header: "<sys/syscall.h>".}: clong
+    proc c_syscall(number: clong): clong
+      {.importc: "syscall", header: "<unistd.h>", varargs.}
+    proc exchangeAt(olddirfd: cint; oldpath: cstring; newdirfd: cint;
+                    newpath: cstring): cint =
+      ## Atomically swap the two names (renameat2 ``RENAME_EXCHANGE``).
+      cint(c_syscall(sysRenameat2, olddirfd, oldpath, newdirfd, newpath,
+                     renameExchange))
+  else:
+    # Darwin's equivalent: renameatx_np(2) with ``RENAME_SWAP``
+    # (<sys/stdio.h>: ``#define RENAME_SWAP 0x00000002``; see
+    # https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/stdio.h).
+    const renameSwap = cuint(2)
+    proc c_renameatx_np(fromfd: cint; src: cstring; tofd: cint;
+                        dst: cstring; flags: cuint): cint
+      {.importc: "renameatx_np", header: "<stdio.h>".}
+    proc exchangeAt(olddirfd: cint; oldpath: cstring; newdirfd: cint;
+                    newpath: cstring): cint =
+      ## Atomically swap the two names (renameatx_np ``RENAME_SWAP``).
+      c_renameatx_np(olddirfd, oldpath, newdirfd, newpath, renameSwap)
+
+  proc replaceLinkWithFileNoFollow*(path, content: string; mode: int;
+                                    uid = -1; gid = -1; linkTarget: string) =
+    ## Replace ``path`` -- which must be a symbolic link to exactly
+    ## ``linkTarget`` -- with a regular file holding ``content``, atomically
+    ## and without overwriting anything else. The file is written under a
+    ## temporary name, then exchanged with the leaf in one atomic swap
+    ## (``exchangeAt``: Linux ``renameat2(RENAME_EXCHANGE)``, rename(2);
+    ## Darwin ``renameatx_np(RENAME_SWAP)``); what the exchange took out
+    ## of the leaf is then checked: the expected link is removed, anything
+    ## else (a file a migration's ``sed -i`` renamed into place a moment
+    ## before) is exchanged back, untouched, and ``LinkNoLongerThere`` is
+    ## raised. There is no window in which a check and the write disagree,
+    ## and the path is never missing.
+    let parts = components(path)
+    let leaf = parts[^1]
+    let dirfd = openDirNoFollow(parentDir(path))
+    defer: discard posix.close(dirfd)
+    let (kind, _) = statLeaf(dirfd, leaf)
+    if kind != lkLink:
+      raise newException(LinkNoLongerThere, path & " is not a symbolic link")
+    let tmp = writeTempBeside(dirfd, leaf, path, content, mode, uid, gid)
+    var exchanged = false
+    defer:
+      if not exchanged:
+        discard c_unlinkat(dirfd, tmp.cstring, 0)
+    if exchangeAt(dirfd, tmp.cstring, dirfd, leaf.cstring) != 0:
+      raiseOSError(osLastError(), "exchange " & tmp & " <-> " & path)
+    exchanged = true
+    # ``tmp`` now names what was at the leaf.
+    var buf = newString(4096)
+    let n = c_readlinkat(dirfd, tmp.cstring, buf.cstring, csize_t(buf.len))
+    if n >= 0: buf.setLen(n)
+    if n < 0 or buf != linkTarget:
+      # Not the add-on's link: put it back where it was, and drop our file.
+      if exchangeAt(dirfd, tmp.cstring, dirfd, leaf.cstring) != 0:
+        raiseOSError(osLastError(), "exchange back " & tmp & " <-> " & path &
+          " (the leaf's previous object is at " & tmp & ")")
+      discard c_unlinkat(dirfd, tmp.cstring, 0)
+      syncDir(dirfd, path)
+      raise newException(LinkNoLongerThere, path &
+        " was no longer the link to " & linkTarget & "; left as it was")
+    discard c_unlinkat(dirfd, tmp.cstring, 0)
+    syncDir(dirfd, path)
 
 proc replaceWithLinkNoFollow*(path, target: string) =
   ## Make ``path`` a symbolic link to ``target`` atomically: the link is

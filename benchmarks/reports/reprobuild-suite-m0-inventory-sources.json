@@ -8748,13 +8748,14 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_addon",
+        "repro_elevation",
         "repro_infra"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_alpm_and_omarchy_hooks.nim",
       "sourceSuiteCount": 7,
-      "staticCaseCount": 34,
+      "staticCaseCount": 36,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -9620,7 +9621,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_profile_kinds_through_the_switch.nim",
       "sourceSuiteCount": 11,
-      "staticCaseCount": 17,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

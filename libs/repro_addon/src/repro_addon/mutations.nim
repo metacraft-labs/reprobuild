@@ -299,6 +299,11 @@
 ## ``conversion-skips-recheck``               the link-to-copy conversion
 ##                                            writes over a leaf changed
 ##                                            since the plan
+## ``conversion-refusal-unrecorded``          a refused link-to-copy
+##                                            conversion does not record
+##                                            the leaf it left as found,
+##                                            so its revert refuses it
+##                                            (spec §7.5)
 ## ``pacnew-not-held``                         an apply rewrites a ledger
 ##                                            path with an unresolved
 ##                                            ``.pacnew`` or ``.pacsave``
@@ -1828,6 +1833,7 @@ const
                           "pacnew-not-held",
                           "omarchy-link-not-converted",
                           "conversion-skips-recheck",
+                          "conversion-refusal-unrecorded",
                           "omarchy-override-not-rechecked"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and

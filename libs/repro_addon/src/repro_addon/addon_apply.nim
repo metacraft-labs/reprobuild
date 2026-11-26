@@ -3277,17 +3277,18 @@ proc newlyShadowedVendorUnits*(previous: Ledger;
           "to keep shadowing it, or remove the resource")
         break
 
-proc keepingConversionKept(inner: PreWriteGuard;
-                           kept: var HashSet[string]): PreWriteGuard =
+proc refusingConversionRefused(inner: PreWriteGuard;
+                               refused: var HashSet[string]): PreWriteGuard =
   ## ``inner``, except that an operation of a resource whose link-to-copy
-  ## conversion was kept (the leaf changed since the plan) is answered
-  ## ``PreWriteKeepPrefix``: left as found, drift, not a failure.
-  let sink = addr kept
+  ## conversion was refused (its leaf changed since the plan) is refused
+  ## too, like every write whose target changed since the plan (spec §4.3,
+  ## §13 decision 23): nothing of it is written, and the switch reverts.
+  let sink = addr refused
   result = proc(op: PrivilegedOperation): string {.gcsafe.} =
     {.cast(gcsafe).}:
       if op.address in sink[]:
-        return PreWriteKeepPrefix & op.address & ": its leaf changed " &
-          "since the plan; left as found"
+        return "refusing " & op.address & " at write time: its leaf " &
+          "changed since the plan (no longer the add-on's link)"
     inner(op)
 
 proc recordingRefusals(inner: PreWriteGuard;
@@ -3753,13 +3754,17 @@ proc relocatesClosure*(r: SystemResource; path: string;
   except CatchableError: false
 
 proc revertMayKeep*(purpose: string; ledgerOwns, regularFile: bool;
-                    currentSha, plannedSha: string): bool =
+                    currentSha, plannedSha: string;
+                    refusedSha = ""): bool =
   ## Whether a revert keeps a drifted ledger-owned file as found (§7.5, "A
   ## revert over drift the failed switch did not cause"): only a regular
   ## file whose bytes are exactly what the failed switch's plan observed
-  ## before the flip -- bytes it found there and left alone.
+  ## before the flip, or exactly what it found there when it refused to
+  ## write the file after the flip (``refusedSha``, from
+  ## ``recordRefusedAtWrite``) -- bytes it found there and left alone.
   purpose == "revert" and ledgerOwns and regularFile and
-    plannedSha.len > 0 and currentSha == plannedSha
+    ((plannedSha.len > 0 and currentSha == plannedSha) or
+     (refusedSha.len > 0 and currentSha == refusedSha))
 
 proc revertOverwritesRestored*(purpose: string; ledgerOwns, regularFile: bool;
                                currentSha, preservedPath: string): bool =
@@ -4607,11 +4612,17 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # plans): a revert keeps a file as found only when it still has exactly
   # those bytes, i.e. the failed switch did not touch it.
   var failedPlanObserved = initTable[string, string]()
+  # And what it found at a target it refused to write after its flip (a
+  # link-to-copy conversion whose leaf changed since the plan, §13
+  # decision 189), recorded at the refusal: left as found too.
+  var failedRefusedAsFound = initTable[string, string]()
   if purpose == "revert" and hasPendingPlan(stateDir):
     try:
       for sp in readPendingPlan(stateDir).plans:
         if sp.targetPath.len > 0 and sp.observedSha256.len > 0:
           failedPlanObserved[sp.targetPath] = sp.observedSha256
+      for r in readRefusedAtWrite(stateDir):
+        failedRefusedAsFound[r.path] = r.sha256
     except CatchableError:
       discard          # unreadable: nothing is kept as found (refused below)
   proc revertHeld(r: var SystemResource; p: var ResourcePlan;
@@ -4641,7 +4652,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     # digest its plan observed before the flip. Anything else -- a file it
     # wrote, or one that changed since -- is refused as before.
     if not revertMayKeep(purpose, inp.ledgerOwns, regular, sha256Hex(current),
-                         failedPlanObserved.getOrDefault(p.targetPath)):
+                         failedPlanObserved.getOrDefault(p.targetPath),
+                         failedRefusedAsFound.getOrDefault(p.targetPath)):
       raise e
     pinToBytes(r, p, current, deferPreserve(current), opts.planOnly)
     p.keepLedgerSha = inp.ledgerSha256
@@ -6273,11 +6285,13 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   var hookRestored: seq[string]
   var hookKept = initHashSet[string]()   # addresses left in place at write time
   var hookRefused = initHashSet[string]()
-  var conversionKept = initHashSet[string]()
+  var conversionRefused = initHashSet[string]()
+  var conversionProblems: seq[string]
     ## Addresses whose link-to-copy conversion found the leaf changed since
-    ## the plan (spec §13 decision 189): left as found, their writes kept
-    ## by the guard (``keepingConversionKept``), their ledger entries the
-    ## previous generation's.
+    ## the plan (spec §13 decision 189): left as found, their writes
+    ## refused (``refusingConversionRefused``), their ledger entries the
+    ## previous generation's, and the switch not committed -- it reverts,
+    ## as for any write refused at write time (decision 23).
     # Addresses whose operation the write-time re-check refused: nothing of
     # theirs was written, so the ledger must not claim what is there.
   var hookKeptDrift: seq[string]
@@ -6437,30 +6451,50 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           when mutated("omarchy-link-not-converted"):
             # FALSIFYING MUTATION: the add-on's link stays a link.
             continue
-          # Re-checked at the write (spec §4.2 rule 1): the leaf must still
-          # be exactly the add-on's link, or -- a replay after a reset -- a
-          # regular file already holding the copy's bytes. Anything else
-          # (a migration's `sed -i`, a hand edit since the plan) is not the
-          # add-on's to overwrite: it is left as found and kept as drift,
-          # as the write-time check keeps an object changed since the plan,
-          # and the switch goes on.
-          let state = when mutated("conversion-skips-recheck"):
-                        # FALSIFYING MUTATION: converted whatever is there.
-                        lcsLink
-                      else: linkConversionState(c.path, c.linkTarget, c.content)
+          # Re-checked at the write (spec §4.2 rule 1, §4.3): the leaf
+          # must be exactly the add-on's link -- checked inside the
+          # replacement itself, which exchanges the copy with the leaf and
+          # puts back anything else (``replaceLinkWithFileNoFollow``) -- or
+          # a regular file already holding the copy's exact bytes, which is
+          # left. Anything else (a migration's `sed -i`, a hand edit, a
+          # deletion since the plan) is not the add-on's to overwrite: it
+          # is left as found and the resource refused, like every write
+          # whose target changed since the plan, so the switch reverts
+          # (decision 23).
+          template refuse(why: string) =
+            conversionRefused.incl(c.address)
+            hookRefused.incl(c.address)
+            conversionProblems.add("refusing " & c.address & " at write " &
+              "time: " & c.path & " " & why & " (changed since the plan; " &
+              "left as found)")
+            # Recorded before anything else, so the revert this refusal
+            # causes -- in this process or a recovery's -- keeps exactly
+            # these bytes as found (spec §7.5).
+            when not mutated("conversion-refusal-unrecorded"):
+              try: recordRefusedAtWrite(stateDir, c.path)
+              except CatchableError as e:
+                conversionProblems.add("cannot record " & c.path & " as " &
+                  "left as found (" & e.msg & "); the revert refuses it " &
+                  "as drift")
+          let state = linkConversionState(c.path, c.linkTarget, c.content)
           if state == lcsDone: continue
           if state == lcsChanged:
-            conversionKept.incl(c.address)
-            hookRefused.incl(c.address)
-            hookKept.incl(c.address)
-            hookKeptDrift.add(c.path & ": no longer the add-on's link " &
-              "when it came to be written as a copy (changed after the " &
-              "plan; left in place, --reconcile-drift replaces it)")
-            continue
+            when not mutated("conversion-skips-recheck"):
+              refuse("is no longer the add-on's link")
+              continue
           try:
-            writeFileNoFollow(c.path, c.content, 0o644, uid = owner,
-                              gid = owner, replacingLinkTo = c.linkTarget)
+            when mutated("conversion-skips-recheck"):
+              # FALSIFYING MUTATION: the copy is renamed over whatever is
+              # there, unchecked.
+              writeFileNoFollow(c.path, c.content, 0o644, uid = owner,
+                gid = owner, replacingLinkTo = (if symlinkExists(c.path):
+                  expandSymlink(c.path) else: ""))
+            else:
+              replaceLinkWithFileNoFollow(c.path, c.content, 0o644,
+                uid = owner, gid = owner, linkTarget = c.linkTarget)
             inc converted
+          except LinkNoLongerThere:
+            refuse("was no longer the add-on's link when it was replaced")
           except NoFollowError, OSError, IOError:
             raise newException(AddonApplyError, "cannot write " & c.path &
               " (" & c.address & ") as a copy in place of the add-on's " &
@@ -6475,6 +6509,9 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     ## withholds the commit.
     {.cast(gcsafe).}:
       var problems: seq[string]
+      # A conversion refused after the flip withholds the commit: the
+      # switch reverts (spec §13 decisions 23, 189).
+      problems.add(conversionProblems)
       var reloadedAt = 0.0
       var startHolds: seq[string]   # spec §10.1: kept until the check passes
       var createdPending: seq[tuple[path, unit: string]]  # §13 decision 57
@@ -7144,11 +7181,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
            # Falsifying build of the write-time re-check gate: every
            # operation is let through unchecked.
            PreWriteGuard(proc(op: PrivilegedOperation): string {.gcsafe.} = "")
-         else: keepingConversionKept(recordingRefusals(
+         else: refusingConversionRefused(recordingRefusals(
            accountRecheck(makePreWriteGuard(newDriver, targets,
                                             destroyCheck),
                           accountChecks, reconcileDrift),
-           hookRefused), conversionKept))),
+           hookRefused), conversionRefused))),
       addOnDispatch: policy,
       phases: ApplyPhaseHooks(beforePrivilegedSet: beforeSet,
                               afterPrivilegedSet: afterSet,

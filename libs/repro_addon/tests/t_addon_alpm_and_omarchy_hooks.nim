@@ -54,10 +54,11 @@
 import std/[os, osproc, posix, streams, strutils, tables, tempfiles, times, unittest]
 
 import repro_infra/profile
+import repro_elevation/nofollow_write
 
 import repro_addon/[addon_apply, apt_hook, base_identity, collision,
   fingerprint, generation0, ledger, mutations, omarchy, omarchy_hook,
-  preflight]
+  pending_plan, preflight]
 
 proc tool(name: string): string =
   result = findExe(name, followSymlinks = false)
@@ -519,6 +520,55 @@ suite "objects on an Omarchy base are copies":
     check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsDone
     writeFile(p, "edited\n")  # a hand edit or a migration since the plan
     check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsChanged
+
+  test "the conversion replaces exactly the add-on's link, atomically, or nothing":
+    # replaceLinkWithFileNoFollow: an exchange checked after the fact, so a
+    # file renamed into place a moment before is put back, untouched.
+    let d = createTempDir("repro-ar6-xchg-", "")
+    let p = d / "x.conf"
+    createSymlink("/etc/repro/static/x.conf", p)
+    replaceLinkWithFileNoFollow(p, "copy\n", 0o644,
+                                linkTarget = "/etc/repro/static/x.conf")
+    check not symlinkExists(p) and readFile(p) == "copy\n"
+    var names: seq[string]
+    for k, f in walkDir(d): names.add(extractFilename(f))
+    check names == @["x.conf"]            # no temporary left
+    # A regular file (a migration's `sed -i`): refused, untouched.
+    writeFile(p, "operator\n")
+    expect LinkNoLongerThere:
+      replaceLinkWithFileNoFollow(p, "copy\n", 0o644,
+                                  linkTarget = "/etc/repro/static/x.conf")
+    check readFile(p) == "operator\n"
+    # A link to something else: refused, the link left as it was.
+    removeFile(p)
+    createSymlink("/elsewhere", p)
+    expect LinkNoLongerThere:
+      replaceLinkWithFileNoFollow(p, "copy\n", 0o644,
+                                  linkTarget = "/etc/repro/static/x.conf")
+    check symlinkExists(p) and expandSymlink(p) == "/elsewhere"
+    names = @[]
+    for k, f in walkDir(d): names.add(extractFilename(f))
+    check names == @["x.conf"]
+
+  test "a refused conversion records the leaf it left as found, for the revert":
+    # recordRefusedAtWrite: the regular file's digest at the refusal,
+    # durable in the write-ahead record; a link or a missing path is not
+    # recorded; a new switch's plan and the clear both drop the list.
+    let st = createTempDir("repro-ar6-refused-", "")
+    let d = createTempDir("repro-ar6-leaf-", "")
+    writeFile(d / "b.conf", "edited\n")
+    createSymlink("/elsewhere", d / "l.conf")
+    recordRefusedAtWrite(st, d / "b.conf")
+    recordRefusedAtWrite(st, d / "l.conf")
+    recordRefusedAtWrite(st, d / "missing.conf")
+    check readRefusedAtWrite(st) == @[(path: d / "b.conf",
+                                       sha256: sha256Hex("edited\n"))]
+    writePendingPlan(st, PendingPlan())
+    check readRefusedAtWrite(st).len == 0
+    recordRefusedAtWrite(st, d / "b.conf")
+    check readRefusedAtWrite(st).len == 1
+    clearPendingPlan(st)
+    check readRefusedAtWrite(st).len == 0
 
   test "every link-form kind is a copy on Omarchy, a link on Arch":
     for k in LinkFormKinds:

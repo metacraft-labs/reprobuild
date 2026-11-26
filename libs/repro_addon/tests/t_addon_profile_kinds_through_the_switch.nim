@@ -254,6 +254,16 @@ suite "a revert keeps a drifted file only as the failed switch found it":
     check not revertMayKeep("apply", true, true, "s", "s")
     check not revertMayKeep("rollback", true, true, "s", "s")
 
+  test "or the bytes it found when it refused to write the file after its flip":
+    # AR6 round 7: a link-to-copy conversion refused at write time leaves
+    # the leaf as found; its revert keeps exactly those bytes.
+    check revertMayKeep("revert", true, true, "r", "s", refusedSha = "r")
+    check not revertMayKeep("revert", true, true, "x", "s", refusedSha = "r")
+    check not revertMayKeep("revert", true, true, "", "", refusedSha = "")
+    check not revertMayKeep("revert", false, true, "r", "", refusedSha = "r")
+    check not revertMayKeep("revert", true, false, "r", "", refusedSha = "r")
+    check not revertMayKeep("apply", true, true, "r", "", refusedSha = "r")
+
 suite "the directories above a legacy secrets directory are trusted too":
   test "/var/lib/repro and /var/lib/repro/agent are root-owned, not g/o-writable":
     # At c3ca271319 only the directory itself was checked.
