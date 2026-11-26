@@ -661,6 +661,40 @@ suite "objects on an Omarchy base are copies":
       writeFile(x, copy)
       check recoverInterruptedConversions(st).len == 1
       check readFile(p) == "edited\n" and not fileExists(x)
+    # (7) Reset while the copy was being written (empty or truncated),
+    # the link untouched: the partial file is the conversion's own; it
+    # goes, the link stays, and nothing is recorded as refused.
+    for partial in ["", "co"]:
+      let (st, p, x) = setup()
+      createSymlink(link, p)
+      writeFile(x, partial)
+      check recoverInterruptedConversions(st).len == 1
+      check symlinkExists(p) and expandSymlink(p) == link
+      check not fileExists(x)
+      check readRefusedAtWrite(st).len == 0
+    # (8) The leaf changed since (neither link nor copy) and the staged
+    # name holds neither either: not the add-on's to decide -- left
+    # untouched, the leaf too, nothing recorded.
+    block:
+      let (st, p, x) = setup()
+      writeFile(p, "edited later\n")
+      writeFile(x, "something else\n")
+      check recoverInterruptedConversions(st).len == 1
+      check readFile(p) == "edited later\n"
+      check readFile(x) == "something else\n"
+      check readRefusedAtWrite(st).len == 0
+    # (9) The leaf removed since: the staged copy goes; a staged object
+    # that is not the add-on's stays; nothing raises.
+    block:
+      let (st, p, x) = setup()
+      writeFile(x, copy)
+      check recoverInterruptedConversions(st).len == 1
+      check not fileExists(x) and not fileExists(p)
+    block:
+      let (st, p, x) = setup()
+      writeFile(x, "edited\n")
+      check recoverInterruptedConversions(st).len == 1
+      check readFile(x) == "edited\n" and not fileExists(p)
 
   test "every link-form kind is a copy on Omarchy, a link on Arch":
     for k in LinkFormKinds:
