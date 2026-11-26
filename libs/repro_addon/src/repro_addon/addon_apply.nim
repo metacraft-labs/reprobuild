@@ -62,7 +62,7 @@
 
 import std/[algorithm, json, monotimes, options, os, sets, strutils, tables,
             times]
-from std/posix import Statvfs, statvfs, Stat, lstat, stat, rmdir, S_ISLNK, ENOENT, O_WRONLY, O_CREAT,
+from std/posix import Statvfs, statvfs, Stat, lstat, stat, rmdir, S_ISLNK, S_ISREG, ENOENT, O_WRONLY, O_CREAT,
   O_TRUNC, O_RDONLY, O_CLOEXEC, fsync
 import std/posix as posix
 import std/uri
@@ -409,6 +409,24 @@ const
     ## retention released that tree. Drop-ins are read, never enabled, so
     ## they stay links. On an Omarchy base none of these is a link
     ## (``linkFormOnBase``; spec §13 decision 189).
+
+type LinkConversionState* = enum
+  lcsLink     ## exactly the add-on's link: convert it
+  lcsDone     ## a regular file already holding the copy's bytes (a replay)
+  lcsChanged  ## anything else: not the add-on's to overwrite
+
+proc linkConversionState*(path, linkTarget, content: string): LinkConversionState =
+  ## What is at ``path`` right before the link-to-copy conversion (spec
+  ## §13 decision 189), read without following a link.
+  var st: Stat
+  if lstat(path.cstring, st) != 0: return lcsChanged
+  if S_ISLNK(st.st_mode):
+    return (if expandSymlink(path) == linkTarget: lcsLink else: lcsChanged)
+  if S_ISREG(st.st_mode):
+    try:
+      if readFile(path) == content: return lcsDone
+    except IOError: discard
+  lcsChanged
 
 type SideFileAction* = enum
   ## What an unresolved ``.pacnew`` or ``.pacsave`` beside a ledger path
@@ -4985,13 +5003,17 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       if p.form == "link" and not linkFormOnBase(r.kind,
                                                  result.baseIdentity.id):
         p.form = "copy"
+      # The copy carries the bytes the link shows now -- what the plan
+      # observed through it -- so the drivers' write-time check of a change
+      # (steps 4-5) finds exactly what the plan saw, now as a regular file,
+      # and writes the new bytes over it as any copy is updated. A link
+      # that resolves to nothing is not converted: the drivers refuse to
+      # write through it, loudly.
       if p.form == "copy" and prevForm.getOrDefault(path) == "link" and
-          prevLinkTarget.getOrDefault(path).len > 0:
-        let unchanged = held or dec.verdict == cvNoOp
+          prevLinkTarget.getOrDefault(path).len > 0 and fileExists(path):
         linkConversions.add((path: path,
           linkTarget: prevLinkTarget[path],
-          content: (if unchanged and fileExists(path): readFile(path)
-                    else: p.content),
+          content: readFile(path),
           address: r.address))
         result.ledgerDiff.add("link-to-copy\t" & path & "\t" & r.address)
       result.collisions.add(CollisionLine(address: r.address, target: path,
@@ -6387,18 +6409,34 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           let owner = if geteuid() == 0: 0 else: -1
         else:
           let owner = -1
+        var converted = 0
         for c in linkConversions:
           when mutated("omarchy-link-not-converted"):
             # FALSIFYING MUTATION: the add-on's link stays a link.
             continue
+          # Re-checked at the write (spec §4.2 rule 1): the leaf must still
+          # be exactly the add-on's link, or -- a replay after a reset -- a
+          # regular file already holding the copy's bytes. Anything else
+          # (a migration's `sed -i`, a hand edit since the plan) is not the
+          # add-on's to overwrite: the switch refuses, writing nothing more.
+          let state = linkConversionState(c.path, c.linkTarget, c.content)
+          if state == lcsDone: continue
+          if state == lcsChanged:
+            raise newException(AddonApplyError, c.path & " (" & c.address &
+              ") is no longer the add-on's link nor its copy: it changed " &
+              "since the plan and is left as it is; " & $converted &
+              " earlier link(s) of this generation were already written as " &
+              "copies, and the switch reverts")
           try:
             writeFileNoFollow(c.path, c.content, 0o644, uid = owner,
                               gid = owner, replacingLinkTo = c.linkTarget)
+            inc converted
           except NoFollowError, OSError, IOError:
             raise newException(AddonApplyError, "cannot write " & c.path &
               " (" & c.address & ") as a copy in place of the add-on's " &
-              "link: " & getCurrentExceptionMsg() & "; nothing after the " &
-              "flip was written")
+              "link: " & getCurrentExceptionMsg() & "; " & $converted &
+              " earlier link(s) of this generation were already written as " &
+              "copies, and the switch reverts")
       marker.step = ssFlip
       writePendingMarker(stateDir, marker)
       seamPause(stateDir, seamPrefix & "step-3")

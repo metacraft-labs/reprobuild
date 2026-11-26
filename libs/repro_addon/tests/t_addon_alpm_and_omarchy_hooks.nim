@@ -506,6 +506,20 @@ suite "objects on an Omarchy base are copies":
     for v in [cvReconcile, cvReplace, cvDivert, cvDropIn, cvTakeOver]:
       check sideFileAction(v, true) == sfaRefuse
 
+  test "a link is converted only while it is exactly the add-on's link":
+    # Spec §13 decision 189: re-checked right before the conversion.
+    let d = createTempDir("repro-ar6-conv-", "")
+    let p = d / "x.conf"
+    createSymlink("/etc/repro/static/x.conf", p)
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsLink
+    check linkConversionState(p, "/etc/repro/static/other.conf", "x\n") == lcsChanged
+    removeFile(p)
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsChanged
+    writeFile(p, "x\n")       # a replay after a reset: already the copy
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsDone
+    writeFile(p, "edited\n")  # a hand edit or a migration since the plan
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsChanged
+
   test "every link-form kind is a copy on Omarchy, a link on Arch":
     for k in LinkFormKinds:
       check linkFormOnBase(k, "arch")
