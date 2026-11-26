@@ -110,6 +110,10 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            r.stdout & r.stderr)
       gens.add(g.currentGeneration())
       trees.add(g.run("readlink /etc/repro/static").strip())
+    # Where the store comes from in the host's own boot: the `/repro`
+    # subvolume, by its path from the filesystem's top (spec §5.1).
+    let storeRoot = g.run("findmnt -no FSROOT /repro").strip()
+    record["storeFsRoot"] = %storeRoot
     let s2 = g.loggedSnapshot(gens[1])
     record["generations"] = %gens
     record["snapshotOfGeneration2"] = %*{"number": s2.number, "key": s2.key}
@@ -139,9 +143,17 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.currentGeneration() == gens[0] and
            g.run("readlink /etc/repro/static").strip() == trees[0],
          g.currentGeneration() & " " & g.run("readlink /etc/repro/static"))
-    step("snapshot boot: /repro/store is not rolled back (generation 2's tree is there)",
-         g.exec("test -d " & trees[1] & " && test -d " & trees[0]).exitCode == 0,
-         g.exec("findmnt /repro; findmnt /repro/store; ls -d " & trees[1]).stdout)
+    # The store is not rolled back: `/repro` is mounted from the same
+    # subvolume as in the host's own boot, never from inside the snapshot.
+    # (Generations 1-3 share one static tree on Omarchy, so the tree being
+    # there would prove nothing.)
+    let snapStoreRoot = g.run("findmnt -no FSROOT /repro").strip()
+    step("snapshot boot: /repro/store is not rolled back (the /repro subvolume, not the snapshot's)",
+         storeRoot.len > 0 and snapStoreRoot == storeRoot and
+           ".snapshots" notin snapStoreRoot and
+           g.exec("test -d " & trees[0]).exitCode == 0,
+         "host's own boot: " & storeRoot & ", snapshot boot: " & snapStoreRoot &
+           "\n" & g.exec("findmnt /repro; findmnt /repro/store").stdout)
     step("snapshot boot: generation 1's unit is active",
          g.exec("systemctl is-active " & FixtureUnitName).exitCode == 0,
          g.exec("systemctl status --no-pager " & FixtureUnitName).stdout)
