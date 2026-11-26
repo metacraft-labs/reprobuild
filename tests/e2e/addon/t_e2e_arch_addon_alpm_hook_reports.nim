@@ -80,6 +80,7 @@ const
   UpConfChanged = "# the add-on's up.conf, changed\n"
   PacnewPlan = "pacnew: the next plan reports the .pacnew as actionable drift"
   PacnewApply = "pacnew: unresolved, the apply refuses up.conf's change, converges the rest and exits 1 naming it"
+  PacnewReconcile = "pacnew: unresolved, a --reconcile-drift of the hand-edited up.conf is refused, naming the side file"
   PacnewResolved = "pacnew: once the .pacnew is resolved the apply writes up.conf's change and exits 0"
   ShadowHook = "/usr/share/libalpm/hooks/90-repro-addon.hook"
   HookBoundSec = 60 + 5 + 5   ## the watchdog's bound, its grace, plus 5 s
@@ -132,7 +133,7 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   of "alpm-hook-ignores-pacnew":
     Falsifier(
       required: @["pacnew: the hook names repro-fx-up and up.conf.pacnew",
-                  PacnewPlan, PacnewApply,
+                  PacnewPlan, PacnewApply, PacnewReconcile,
                   "pacsave: the hook names repro-fx-gone and gone.conf.pacsave",
                   "pacsave: the next plan reports the .pacsave as actionable drift"],
       mayBeRed: @[],
@@ -141,7 +142,7 @@ proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
         "store deleted: the transaction succeeds, the hook records verify-missing",
         "store deleted: the re-assert unit reports degraded"])
   of "pacnew-not-held":
-    Falsifier(required: @[PacnewApply], mayBeRed: @[],
+    Falsifier(required: @[PacnewApply, PacnewReconcile], mayBeRed: @[],
       mustRunGreen: common & @[PacnewPlan, PacnewResolved,
         "pacnew: the hook names repro-fx-up and up.conf.pacnew",
         "pacsave: the hook names repro-fx-gone and gone.conf.pacsave",
@@ -235,6 +236,21 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
              g.sha256InGuest(UpConf) == sha256Hex("# the add-on's up.conf\n") and
              "held at its current bytes: an unresolved .pacnew" in applied,
            "exit " & $a.exitCode & "\n" & applied)
+      # Any other write of the object is refused while the side file is
+      # unresolved (spec §7.8): a hand edit of up.conf, then
+      # `--reconcile-drift`, which would otherwise record the drifted bytes.
+      let addonBytes = g.run("cat " & UpConf)
+      discard g.run("printf '# edited by hand\\n' >> " & UpConf)
+      let edited = g.run("cat " & UpConf)
+      let ar = g.applyProfile(repro, "gen1r", profileWithExtra(exe),
+                              " --reconcile-drift")
+      let rsaid = ar.stdout & ar.stderr
+      step(PacnewReconcile,
+           ar.exitCode != 0 and
+             ("an unresolved .pacnew or .pacsave is beside " & UpConf) in rsaid and
+             g.run("cat " & UpConf) == edited,
+           "exit " & $ar.exitCode & "\n" & rsaid)
+      discard g.run("printf '%s' " & quoteShell(addonBytes) & " > " & UpConf)
       # The operator reviewed the vendor's version and keeps the add-on's:
       # the side file goes, and the next apply is clean.
       discard g.run("rm -f " & UpConf & ".pacnew")

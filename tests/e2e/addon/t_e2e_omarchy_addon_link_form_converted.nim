@@ -10,13 +10,16 @@
 ##
 ## 1. **A host that was not Omarchy.** ``/etc/os-release`` is replaced by a
 ##    copy whose ``ID`` is ``arch`` (no ``ID_LIKE``), so the add-on sees a
-##    plain Arch base. Bootstrap, then generation 1 (an ``fs.systemFile``):
-##    the file is a link into the store.
+##    plain Arch base. Bootstrap, then generation 1: a unit, two
+##    ``fs.systemFile`` objects (A and B), a drop-in for the unit and a
+##    sysctl fragment. The four link-form objects are links into the store.
 ## 2. **The base becomes Omarchy.** ``/etc/os-release`` is put back.
-##    Generation 2, the same file with the same content and the account
-##    named: the plan lists ``link-to-copy`` for the file; the apply
-##    succeeds; the file is a regular file, root-owned 0644, with the same
-##    bytes; the ledger records it as a copy; and ``verify`` reports no drift.
+##    Generation 2, with the account named: A, the drop-in and the sysctl
+##    unchanged, B's content changed -- one apply that converts and changes
+##    an object. The plan lists ``link-to-copy`` for all four; the apply
+##    succeeds; each is a regular file, root-owned 0644, A, the drop-in and
+##    the sysctl with their bytes and B with its new ones; the ledger
+##    records the four as copies; and ``verify`` reports no drift.
 ## 3. **A later change is written to the copy.** Generation 3 changes the
 ##    file's content: the apply succeeds and the file holds the new bytes, a
 ##    regular file still.
@@ -47,12 +50,23 @@ import ./arch_gate_support
 
 const
   Gate = "e2e_omarchy_addon_link_form_converted"
-  Linked = "gen1 on the base presented as plain Arch: the fs.systemFile is a link into the store"
-  PlanLists = "gen2 on Omarchy: the plan lists link-to-copy for the file"
-  Converted = "gen2 on Omarchy: the apply turns the link into a root-owned 0644 copy with the same bytes"
-  LedgerCopy = "gen2: the ledger records the file as a copy, and verify reports no drift"
+  FileB = FixturePrefix & "b.conf"
+  DropInPath = "/etc/systemd/system/" & FixtureUnitName & ".d/50-repro-fixture.conf"
+  SysctlPath = "/etc/sysctl.d/90-repro-net-core-somaxconn.conf"
+  Linked = "gen1 on the base presented as plain Arch: the two files, the drop-in and the sysctl are links into the store"
+  PlanLists = "gen2 on Omarchy: the plan lists link-to-copy for all four"
+  Converted = "gen2 on Omarchy: one apply turns the four links into root-owned 0644 copies, B with its changed bytes"
+  LedgerCopy = "gen2: the ledger records the four as copies, and verify reports no drift"
   Changed = "gen3: a changed content is written to the copy"
   Uninstalled = "uninstall completes"
+
+proc profile(exe, account, b: string): string =
+  addOnStanza(account) & fixtureUnit(exe) & "\n" & fixtureFile("fixture = 1\n") &
+    "\nfs.systemFile {\n  path = \"" & FileB & "\"\n  content = \"" & b &
+    "\"\n}\n\n" &
+    "systemd.systemDropIn {\n  unit = \"" & FixtureUnitName & "\"\n" &
+    "  name = \"fixture\"\n  content = \"[Service]\nEnvironment=DROPIN=1\n\"\n}\n\n" &
+    "linux.sysctl {\n  key = \"net.core.somaxconn\"\n  value = \"2048\"\n}\n"
 
 proc expectedFalsifier(mut: string; b: BaseImage): Falsifier =
   case mut
@@ -83,35 +97,49 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       "rm -f /etc/os-release && cp /root/os-release.arch /etc/os-release")
     record["osReleaseAsArch"] = %g.run("cat /etc/os-release")
     if not g.bootstrapArch(repro, step).ok: return fails
-    let a1 = g.applyProfile(repro, "g1", addOnStanza() & fixtureFile("fixture = 1\n"))
-    step(Linked, a1.exitCode == 0 and
-           g.exec("test -L " & FixtureFile).exitCode == 0,
+    let exe = g.gen0ReproExe()
+    let objs = [FixtureFile, FileB, DropInPath, SysctlPath]
+    let a1 = g.applyProfile(repro, "g1", profile(exe, "", "b = 1\n"))
+    var allLinks = a1.exitCode == 0
+    for o in objs:
+      if g.exec("test -L " & o).exitCode != 0: allLinks = false
+    step(Linked, allLinks,
          "exit " & $a1.exitCode & "\n" & a1.stdout & a1.stderr & "\n" &
-           g.run("ls -la " & FixturePrefix))
+           g.exec("ls -la " & objs.join(" ") & " 2>&1").stdout)
     if a1.exitCode != 0: return fails
     # 2. The base becomes Omarchy again.
     discard g.run("rm -f /etc/os-release && cp -a /root/os-release.saved /etc/os-release")
-    let prof2 = addOnStanza(account) & fixtureFile("fixture = 1\n")
+    let prof2 = profile(exe, account, "b = 2\n")
     let p2 = g.planProfile(repro, "g2", prof2)
-    step(PlanLists, p2.exitCode == 0 and
-           ("link-to-copy\t" & FixtureFile) in p2.stdout,
-         "exit " & $p2.exitCode & "\n" & p2.stdout & p2.stderr)
+    var listed = p2.exitCode == 0
+    for o in objs:
+      if ("link-to-copy\t" & o) notin p2.stdout: listed = false
+    step(PlanLists, listed, "exit " & $p2.exitCode & "\n" & p2.stdout & p2.stderr)
+    let before = g.run("cat " & DropInPath & " " & SysctlPath)
     let a2 = g.applyProfile(repro, "g2", prof2)
-    let st = g.run("stat -c '%F %a %u:%g' " & FixtureFile & " 2>&1").strip()
-    step(Converted, a2.exitCode == 0 and st == "regular file 644 0:0" and
-           g.run("cat " & FixtureFile) == "fixture = 1\n",
-         "exit " & $a2.exitCode & ", " & st & "\n" & a2.stdout & a2.stderr)
+    var sts: seq[string]
+    var allCopies = a2.exitCode == 0
+    for o in objs:
+      let st = g.run("stat -c '%F %a %u:%g' " & o & " 2>&1").strip()
+      sts.add(o & ": " & st)
+      if st != "regular file 644 0:0": allCopies = false
+    step(Converted, allCopies and
+           g.run("cat " & FixtureFile) == "fixture = 1\n" and
+           g.run("cat " & FileB) == "b = 2\n" and
+           g.run("cat " & DropInPath & " " & SysctlPath) == before,
+         "exit " & $a2.exitCode & "\n" & sts.join("\n") & "\n" & a2.stdout & a2.stderr)
     let l2 = g.ledgerOf()
-    var copyRecorded = false
+    var copies = 0
     for e in parseLedger(l2).entries:
-      if e.path == FixtureFile and e.class in FileClasses and e.form == "copy":
-        copyRecorded = true
+      if e.path in objs and e.class in FileClasses and e.form == "copy":
+        inc copies
+    let copyRecorded = copies == objs.len
     let v = g.exec(repro & " system addon verify")
     step(LedgerCopy, copyRecorded and v.exitCode == 0,
          l2 & "\n--- verify exit " & $v.exitCode & "\n" & v.stdout & v.stderr)
     # 3. A change goes to the copy.
     let a3 = g.applyProfile(repro, "g3", addOnStanza(account) &
-                            fixtureFile("fixture = 3\n"))
+                            fixtureUnit(exe) & "\n" & fixtureFile("fixture = 3\n"))
     step(Changed, a3.exitCode == 0 and
            g.run("cat " & FixtureFile) == "fixture = 3\n" and
            g.exec("test -f " & FixtureFile & " -a ! -L " & FixtureFile).exitCode == 0,

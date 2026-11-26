@@ -356,9 +356,10 @@ proc writeOmarchyHook*(t: OmarchyHookTarget; content: string): seq[OmarchyHookOb
   finally:
     discard posix.close(fd)
   # The hook is published: from here it is in the ledger whatever happens,
-  # so a failed directory sync is not a failure that would leave it behind
-  # unrecorded (bootstrap syncs the filesystems it wrote before it commits
-  # generation 0).
+  # so a failed directory sync is not raised, which would leave it behind
+  # unrecorded. Its cost: a crash before the entry reaches the disk can
+  # lose the hook's name, which verify and the re-assert unit then report
+  # as hook drift ("missing").
   discard fsync(dirfd)
   done = true
   if created:
