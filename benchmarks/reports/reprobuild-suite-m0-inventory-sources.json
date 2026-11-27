@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3358,
+    "nimTestBinaries": 3359,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 863,
-    "staticallyDetectedRuntimeCompilerFlowTests": 165,
-    "testEntries": 3421
+    "staticallyDetectedRuntimeCompilerFlowTests": 166,
+    "testEntries": 3422
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1889,7 +1889,7 @@
   ],
   "static": {
     "classificationCounts": {
-      "graph-fixture": 30,
+      "graph-fixture": 31,
       "integration": 1915,
       "platform/destructive": 207,
       "pure unit": 863,
@@ -2113,9 +2113,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3358,
+    "nimTestBinaryCount": 3359,
     "pythonTestFileCount": 63,
-    "testEntryCount": 3421
+    "testEntryCount": 3422
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -9667,6 +9667,26 @@
         }
       ],
       "source": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim"
+    },
+    {
+      "class": "graph-fixture",
+      "matches": [
+        {
+          "assignedCommandVariable": "cmd",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "cmd"
+          ],
+          "line": 62,
+          "path": "tests/unit/t_recipe_without_cli_block_compiles_against_clispec.nim",
+          "patterns": [
+            "nim-compile-verb"
+          ],
+          "snippet": "let cmd = quoteShell(nim) & \" c --compileOnly --hints:off \" &"
+        }
+      ],
+      "source": "tests/unit/t_recipe_without_cli_block_compiles_against_clispec.nim"
     },
     {
       "class": "platform/destructive",
@@ -69769,6 +69789,21 @@
       "sourceSuiteCount": 3,
       "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_recipe_without_cli_block_compiles_against_clispec",
+      "class": "graph-fixture",
+      "classificationReason": "test body compiles or links a helper/fixture artifact",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_recipe_without_cli_block_compiles_against_clispec.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {

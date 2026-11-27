@@ -39586,7 +39586,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_g04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_module_init_solves_only_for_a_toolchain_variant.nim",
@@ -39612,6 +39612,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     selfInterposes: false,
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let candidates = @["),
+  TestSpec(
+    source: "tests/unit/t_recipe_without_cli_block_compiles_against_clispec.nim",
+    binary: "build/test-bin/t_recipe_without_cli_block_compiles_against_clispec",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_unit_g05",
+    singleReason: ""),
   TestSpec(
     source: "tests/unit/t_repo_fragment_role_keys.nim",
     binary: "build/test-bin/t_repo_fragment_role_keys",

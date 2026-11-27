@@ -3432,7 +3432,7 @@ proc toInterfaceParam(param: CliParamDef): InterfaceParam =
     position: param.position,
     alias: param.alias,
     required: param.required,
-    location: SourceLocation(file: param.sourceFile, line: param.sourceLine))
+    location: SourceLocation(file: param.ext.sourceFile, line: param.ext.sourceLine))
 
 proc toInterfaceNixProvisioning(packageName: string;
                                 provisioning: NixPackageProvisioningDef;
@@ -3726,7 +3726,7 @@ proc toProjectInterface*(pkg: PackageDef;
       var normalizedCmd = InterfaceCommand(
         name: cmd.name,
         providerEntrypointId: cmd.ext.providerEntrypointId,
-        location: SourceLocation(file: cmd.sourceFile, line: cmd.sourceLine))
+        location: SourceLocation(file: cmd.ext.sourceFile, line: cmd.ext.sourceLine))
       for param in cmd.params:
         normalizedCmd.params.add(toInterfaceParam(param))
       normalizedExe.commands.add(normalizedCmd)

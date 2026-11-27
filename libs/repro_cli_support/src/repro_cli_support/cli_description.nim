@@ -4294,11 +4294,18 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       `remoteActivate`
   result = arrangeCommandGroups(result)
 
+proc reproCommandLineLocatedModel*(): CliLocatedModel[NoCliExtension,
+    ReproCommandLineParamExt] {.compileTime.} =
+  ## The description parsed into clispec's typed model, with where each part
+  ## of it was written beside it (``parseCliModel``), for a generator whose
+  ## diagnostics name the description's lines (``reproProgramCode``).
+  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
+    reproCommandLineDescription(), NoCliExtension())
+
 proc reproCommandLineModel*(): CliModel[NoCliExtension,
     ReproCommandLineParamExt] {.compileTime.} =
   ## The description parsed into clispec's typed model.
-  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
-    reproCommandLineDescription(), NoCliExtension())
+  reproCommandLineLocatedModel().model
 
 proc flagSpellings*(p: CliParam[ReproCommandLineParamExt]): seq[string] =
   ## Every spelling a flag answers to on the command line: ``--<long>``,
