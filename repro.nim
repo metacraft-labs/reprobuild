@@ -3572,12 +3572,16 @@ package reprobuild:
         appLib = true,
         threadsOn = true,
         paths = @[ioMonSrc, stackableHooksSrc, shmGsetSrc],
-        # Under a zig target the shim ships in an installed prefix: no debug
-        # info, whose directory names are build-host paths (this edge reads
-        # no `config.nims`, which says the same for every other image).
-        # A soname, too: a shared library with a version script and none
-        # names its base version definition after the `-o` path, which is
-        # a path of this build host (lld; measured, one `.dynstr` entry).
+        # No debug-information flag here: whether the shim carries any is
+        # the build's `debugInfo` choice, which `nim.c` applies to this edge
+        # as to every other, natively and under a target alike (by default
+        # none: `-g0` and `-Wl,-S`). A strip flag of this edge's own would
+        # override a build that asks for it.
+        #
+        # Under a zig target, a soname: a shared library with a version
+        # script and none names its base version definition after the `-o`
+        # path, which is a path of this build host (lld; measured, one
+        # `.dynstr` entry).
         #
         # No `-Wl,--as-needed` / `-static-libgcc` here, though io-mon's
         # builder links with both: they come from io-mon's
@@ -3592,7 +3596,7 @@ package reprobuild:
         # replays this edge and checks its DT_NEEDED and that case.
         passL = @["-Wl,--version-script=" & linuxShimVersionScript] &
           (if shimZigTarget != nil:
-             @["-Wl,--strip-debug", "-Wl,-soname,librepro_monitor_shim.so"]
+             @["-Wl,-soname,librepro_monitor_shim.so"]
            else: @[]),
         extraInputs = (if shimVersionScriptEdge.len > 0:
           @[linuxShimVersionScript] else: @[]),
