@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22047,
-      "suite": 5190
+      "case": 22052,
+      "suite": 5192
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26229,
+      "nim-unittest": 26236,
       "python-pytest": 7,
       "python-unittest": 998
     },
-    "itemsTotal": 27237,
+    "itemsTotal": 27244,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22047,
-    "casesAddressableThroughTheSurface": 20747,
+    "caseItemsInCatalog": 22052,
+    "casesAddressableThroughTheSurface": 20752,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22027,
+    "distinctCaseIdentities": 22032,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3336,
-      "compared": 3345,
+      "agree": 3338,
+      "compared": 3347,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3345,
+    "sourcesAddressableThroughTheSurface": 3347,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3353,
-    "trackedStaticCaseCount": 21162
+    "trackedNimSuiteSources": 3355,
+    "trackedStaticCaseCount": 21167
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "environment",
-    "sha256": "746a73fd92f7d51f970910820f3ed136aebc59a2f58a0b0f6f97263d6d8eafe6"
+    "resolvedBy": "PATH:ct-test",
+    "sha256": "ee098e52f64984e71c20a8bcf47018c1b5dc43be679ca4bc94c91e78cc4b0ad5"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -695,6 +695,7 @@
     "libs/repro_cli_support/tests/t_addon_platform_dispatch.nim",
     "libs/repro_cli_support/tests/t_anywhere_plan_digest_covers_what_it_applies.nim",
     "libs/repro_cli_support/tests/t_audit_holds_at_the_gate_rate.nim",
+    "libs/repro_cli_support/tests/t_build_phases_reach_a_log.nim",
     "libs/repro_cli_support/tests/t_build_report_is_streamed_not_held_in_memory.nim",
     "libs/repro_cli_support/tests/t_build_source_trees_follow_a_membership_edit.nim",
     "libs/repro_cli_support/tests/t_build_worker_holds_no_daemon_key.nim",
@@ -3153,6 +3154,7 @@
     "tests/integration/t_runquota_daemon_from_another_build_makes_way.nim",
     "tests/integration/t_runquota_hold_covers_the_whole_invocation.nim",
     "tests/integration/t_runquota_long_temp_rendezvous.nim",
+    "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",
     "tests/integration/t_runquota_test_threads_follow_grant.nim",
     "tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim",
     "tests/integration/t_s7_repro_build_restores_a_deleted_output.nim",
