@@ -29413,6 +29413,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g09",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_lock_refresh_repin_holds_a_sibling_pin_and_says_so.nim",
+    binary: "build/test-bin/t_lock_refresh_repin_holds_a_sibling_pin_and_says_so",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g09",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_lock_refresh_reuses_monitored_provider_metadata.nim",
     binary: "build/test-bin/t_lock_refresh_reuses_monitored_provider_metadata",
     defines: @[],

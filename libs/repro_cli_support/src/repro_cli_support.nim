@@ -101737,6 +101737,96 @@ proc holdFlakeResolvedPins(projectDir, lockPath: string;
         "` (it re-locks the input's closure through nix, nixpkgs included)")
       break
 
+type
+  RepinHeldSiblings = object
+    ## What `repro lock refresh --repin` says about the sibling revision pins
+    ## it holds (`reportRepinHeldSiblingPins`).
+    lines: seq[string]   ## one sentence per held sibling worth naming
+    held: seq[string]    ## every sibling whose committed pin the re-pin holds
+
+proc reportRepinHeldSiblingPins(projectDir: string;
+    committed: LockedDependencies; observed: openArray[LockedDep];
+    repin, allowRegression: openArray[string]): RepinHeldSiblings =
+  ## Locking-And-Solver.md §"Targeted re-pin": a re-pin carries every sibling
+  ## revision pin (`deps`) the committed lock records forward unchanged
+  ## (`mergeRepinnedLock`), so the pin-regression gate, which judges a pin
+  ## MOVE, has nothing to judge for those siblings and is not run on them.
+  ## Running it reported "allowed pin regression … moved BACKWARD" for moves
+  ## the written lock did not contain, and refused (exit 4) a re-pin over a
+  ## behind checkout that would have moved nothing.
+  ##
+  ## Instead, one sentence per held sibling whose checkout is not at the pin,
+  ## and per sibling named in ``repin`` (a name can be both a package and a
+  ## sibling; `--repin` re-solves only its `packages` entry), saying the pin
+  ## was held and naming `repro lock update`, the writer that moves a sibling
+  ## pin — with `--allow-pin-regression` when the checkout is behind or
+  ## diverged from the pin. A sibling the committed lock does not pin is
+  ## added by the re-pin and is not reported: it has no pin to move.
+  ##
+  ## A held sibling is matched by name or by where this machine has it
+  ## checked out, as `mergeRepinnedLock` matches it. Only VCS entries other
+  ## than the lock's own are siblings.
+  var identity: GitToolIdentity
+  var gitOk = true
+  try:
+    identity = ensureGitToolResolvable(tpmPathOnly, getEnv("PATH"))
+  except CatchableError:
+    gitOk = false
+  let pathBase = committedLockPathBase(projectDir)
+  for e in committed.deps:
+    if isSelfLockedDep(e) or e.coordinates.kind != ckVcs or
+        e.coordinates.revision.len == 0:
+      continue
+    if e.name notin result.held: result.held.add(e.name)
+    var fresh: LockedDep
+    var seen = false
+    for d in observed:
+      if isSelfLockedDep(d) or d.coordinates.kind != ckVcs: continue
+      if d.name == e.name or (d.path.len > 0 and d.path == e.path):
+        fresh = d
+        seen = true
+        break
+    let pinned = e.coordinates.revision
+    let checkout = if seen: fresh.coordinates.revision else: ""
+    let named = e.name in repin
+    let differs = checkout.len > 0 and checkout != pinned
+    if not named and not differs: continue
+    var line = "--repin holds sibling '" & e.name & "' at " & pinned
+    if differs:
+      line.add(" (its checkout is at " & checkout & ")")
+    line.add(": a targeted re-pin re-solves only the named packages' " &
+      "`packages` entries and carries every sibling revision pin (`deps`) " &
+      "forward unchanged")
+    if named:
+      line.add(", so naming '" & e.name & "' in --repin does not move its pin")
+    if differs:
+      var regression = false
+      var relation = ""
+      if gitOk and seen:
+        let depAbs = os.normalizedPath(absolutePath(pathBase / fresh.path))
+        if isGitCheckoutDir(depAbs):
+          let verdict = classifySiblingPin(identity, depAbs, pinned, checkout)
+          regression = verdict.relation.isPinRegression
+          if verdict.relation != sprUnknown:
+            relation = pinRegressionDistance(PinRegression(
+              relation: verdict.relation, aheadBy: verdict.aheadBy,
+              behindBy: verdict.behindBy, pinned: pinned, path: depAbs))
+      if relation.len > 0: line.add("; the checkout is " & relation)
+      if e.name in allowRegression:
+        line.add("; --allow-pin-regression=" & e.name & " allows nothing " &
+          "here, because nothing moves")
+      line.add(". To move the pin to the checkout, run `repro lock update " &
+        pinRegressionShellWord(e.name) & " --to=" & checkout &
+        (if regression:
+           " --allow-pin-regression=" & pinRegressionShellWord(e.name)
+         else: "") &
+        " --repo-root=" & remedyPathWord(projectDir) & "`")
+    else:
+      line.add(". To move the pin, run `repro lock update " &
+        pinRegressionShellWord(e.name) & " --to=<revision> --repo-root=" &
+        remedyPathWord(projectDir) & "`")
+    result.lines.add(line)
+
 proc reportGeneratedLock(verb, lockP: string;
                          generated: LockGenerationResult): int =
   ## Sandbox-And-Monitoring.md §"The Network Dimension" rule 4: the network
@@ -102574,7 +102664,27 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
     for f in incomplete:
       stderr.writeLine("repro lock " & verb & ": warning: " &
         renderUnreachedDevelopSibling(f))
-  if entryPoint == lgeLockRefresh and writeTo.len > 0:
+  if entryPoint == lgeLockRefresh and gen.repin.len > 0 and
+      not gen.reselectProvisioning:
+    # §"Targeted re-pin": every sibling revision pin the committed lock
+    # records is held, so the regression gate (which judges a MOVE) and the
+    # §16.3 H3 flake hold (which keeps a pin from moving) have nothing to act
+    # on; a sibling the committed lock does not pin is added, with no pin to
+    # regress from. What is said instead is that the pins were held.
+    let envAllowance = parsePinRegressionAllowance(
+      getEnv(PinRegressionAllowEnv))
+    var allowance = PinRegressionAllowance(names: gen.allowRegression,
+      rejected: envAllowance.rejected)
+    for n in envAllowance.names:
+      if n notin allowance.names: allowance.names.add(n)
+    let held = reportRepinHeldSiblingPins(projectDir, committedForRepin,
+      request.extraDeps, gen.repin, allowance.names)
+    for line in held.lines:
+      stderr.writeLine("repro lock " & verb & ": " & line)
+    for note in pinRegressionAllowanceNotes(allowance, [], held.held,
+        action = verb & " --repin"):
+      stderr.writeLine("repro lock " & verb & ": note: " & note)
+  elif entryPoint == lgeLockRefresh and writeTo.len > 0:
     let envAllowance = parsePinRegressionAllowance(
       getEnv(PinRegressionAllowEnv))
     var allowance = PinRegressionAllowance(names: gen.allowRegression,
@@ -102618,8 +102728,9 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
     # Every committed version and variant value except the named packages'
     # becomes a hard pin. A held pin that contradicts a declared range is
     # that pin's `ELockConflict`, reported and not widened. Done after the
-    # incomplete-solve refusal and the pin-regression gate, which apply to a
-    # re-pin exactly as to a full refresh and must not be masked by it.
+    # incomplete-solve refusal, which applies to a re-pin exactly as to a
+    # full refresh and must not be masked by it (the pin-regression gate does
+    # not run on a re-pin: it holds every sibling pin, see above).
     let crossRepo = proc (pkg: string): bool =
       not rootDeclaresAsOwn(rootSites, pkg)
     try:

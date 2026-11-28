@@ -704,8 +704,19 @@ the tree the lock was solved from.
   package you did not name.
 - It needs a committed lock and package names the solve actually has.
   If either is missing it exits 2 and writes nothing.
-- The incomplete-solve refusal (exit 5) and the pin-regression gate
-  (exit 4) apply as they do to a full refresh.
+- The incomplete-solve refusal (exit 5) applies as it does to a full
+  refresh.
+- `--repin` never moves a sibling revision pin, even for a name that is
+  both a package and a sibling: it re-solves that name's `packages` entry
+  and holds its `deps` revision. So the pin-regression gate (exit 4) does
+  not run, and nothing is reported as moved. For each held sibling whose
+  checkout is somewhere else, and each sibling you named, the refresh
+  prints a line saying the pin was held and giving the command that moves
+  it: `repro lock update <sibling> --to=<revision>`, with
+  `--allow-pin-regression=<sibling>` when the checkout is behind or has
+  diverged. `--allow-pin-regression` allows nothing here and is reported as
+  ignored. With `--provisioning` the whole lock is re-solved, and the gate
+  applies as it does to a full refresh.
 
 A full `repro lock refresh` (every version pin and every sibling
 revision pin re-solved) and relaxing the declared constraint are still

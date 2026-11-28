@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22000,
-      "suite": 5180
+      "case": 22003,
+      "suite": 5181
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26186,
+      "nim-unittest": 26190,
       "python-pytest": 7,
       "python-unittest": 984
     },
-    "itemsTotal": 27180,
+    "itemsTotal": 27184,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22000,
-    "casesAddressableThroughTheSurface": 20713,
+    "caseItemsInCatalog": 22003,
+    "casesAddressableThroughTheSurface": 20716,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 21980,
+    "distinctCaseIdentities": 21983,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3328,
-      "compared": 3337,
+      "agree": 3329,
+      "compared": 3338,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3337,
+    "sourcesAddressableThroughTheSurface": 3338,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3345,
-    "trackedStaticCaseCount": 21128
+    "trackedNimSuiteSources": 3346,
+    "trackedStaticCaseCount": 21131
   },
   "schemaVersion": 2,
   "surface": {
@@ -2817,6 +2817,7 @@
     "tests/integration/t_lock_refresh_refuses_a_solve_missing_a_develop_sibling_recipe.nim",
     "tests/integration/t_lock_refresh_refuses_an_unreadable_recipe.nim",
     "tests/integration/t_lock_refresh_repin_clears_a_conflict_from_a_newly_declared_producer.nim",
+    "tests/integration/t_lock_refresh_repin_holds_a_sibling_pin_and_says_so.nim",
     "tests/integration/t_lock_refresh_reuses_monitored_provider_metadata.nim",
     "tests/integration/t_lock_repin_after_testing_makes_the_commit_uncovered.nim",
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
