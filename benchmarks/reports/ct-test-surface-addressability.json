@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22034,
-      "suite": 5186
+      "case": 22040,
+      "suite": 5188
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26212,
+      "nim-unittest": 26220,
       "python-pytest": 7,
       "python-unittest": 998
     },
-    "itemsTotal": 27220,
+    "itemsTotal": 27228,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22034,
-    "casesAddressableThroughTheSurface": 20734,
+    "caseItemsInCatalog": 22040,
+    "casesAddressableThroughTheSurface": 20740,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22014,
+    "distinctCaseIdentities": 22020,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3332,
-      "compared": 3341,
+      "agree": 3334,
+      "compared": 3343,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3341,
+    "sourcesAddressableThroughTheSurface": 3343,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3349,
-    "trackedStaticCaseCount": 21149
+    "trackedNimSuiteSources": 3351,
+    "trackedStaticCaseCount": 21155
   },
   "schemaVersion": 2,
   "surface": {
@@ -774,6 +774,7 @@
     "libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim",
     "libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim",
     "libs/repro_cli_support/tests/t_sub_tool_link_channels.nim",
+    "libs/repro_cli_support/tests/t_test_counts_line.nim",
     "libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim",
     "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
     "libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim",
@@ -3076,6 +3077,7 @@
     "tests/integration/t_repro_push_sync_integrates_upstream_then_publishes.nim",
     "tests/integration/t_repro_reap_verb_is_dispatched.nim",
     "tests/integration/t_repro_runtime_dlopen_without_library_path.nim",
+    "tests/integration/t_repro_test_ends_with_test_counts.nim",
     "tests/integration/t_repro_test_issues_certificate_by_default_in_clean_state.nim",
     "tests/integration/t_repro_test_of_a_project_path_runs_that_projects_tests.nim",
     "tests/integration/t_repro_test_reports_no_certificate_with_remedy_when_dirty_or_unpushed.nim",

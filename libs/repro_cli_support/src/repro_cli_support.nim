@@ -46,6 +46,7 @@ import repro_cli_support/cli_program
 import repro_cli_support/runquota_helper_cli
 import repro_cli_support/profile_helper_cli
 import repro_cli_support/cache_cli
+import repro_cli_support/test_counts
 import repro_cli_support/daemon_cli
 # W8-R1/R2 — the one canonicalization the deleting consumers in this file ask
 # their containment question under. Imported by MODULE rather than folded into
@@ -97049,6 +97050,13 @@ proc runFixtureModeShard(opts: ReproTestShardOpts;
   report["tests"] = testResults
   report["test_pass_count"] = %passed
   report["test_fail_count"] = %failed
+  # The fixture runs every assigned command itself, uncached; one the build
+  # failure kept from running is skipped.
+  var counts: TestCommandCounts
+  for _ in 0 ..< passed: counts.add(tcsPassed)
+  for _ in 0 ..< failed: counts.add(tcsFailed)
+  for _ in 0 ..< assignedEdges.len - passed - failed: counts.add(tcsNotRun)
+  report["test_counts"] = %counts
   report["partition_file"] = %partitionFilePath
   report["degraded_plan"] = %plan.degraded
   report["unknown_build_count"] = %plan.unknownBuildCount
@@ -97060,6 +97068,7 @@ proc runFixtureModeShard(opts: ReproTestShardOpts;
       "test-logs" / ("shard-" & $opts.shardIndex & "-of-" &
         $opts.shardCount & ".json")
   writeShardReport(reportPath, report)
+  stderr.writeLine(testCountsLine(counts))
 
   # TC-1: finalise the run outcome. A run "ran" once we got past the build
   # phase to the per-edge loop; ``allPassed`` requires at least one edge and
@@ -97798,6 +97807,10 @@ type
     records: Table[string, ExecutedActionRecord]
       ## That outcome, by engine action id.
     certificates: seq[NodeCertificateOutcome]
+    reusedEveryTest: bool
+      ## The run ran nothing because the local certificate store already
+      ## covers every selected name for this content (the incremental no-op):
+      ## every test command's result was reused.
 
 proc anchoredBuildSelectors(resolved: ResolvedPositionalSelectors): seq[string] =
   ## The selectors a build is handed for ``resolved``: the resolved anchor
@@ -97973,6 +97986,116 @@ proc collectingBuild(opts: ReproTestShardOpts; selectors: seq[string];
   result.delivered = collector.delivered
   result.records = collector.records
 
+proc plainTestSelectors(selectors: seq[string]): seq[string] =
+  ## What ``plainTestBuild`` hands the build for ``selectors``.
+  if selectors.len == 0: @[TestCollectionSelector]
+  else: testCollectionSelectors(selectors)
+
+# ---------------------------------------------------------------------------
+# The closing count of a run. The line itself, and why it is spelled as it
+# is, is ``repro_cli_support/test_counts``.
+#
+# The counted set is the selection's test commands as the plan names them
+# (``certifyingPlanTestCommands``): the edges each selected root groups. The
+# rest of what the selection materializes builds what they need and is not
+# counted. Each is classified from the engine's per-action outcome
+# (``ExecutedActionRecord``), so the counts are exact, and a result the
+# engine reused is ``cached``, never ``executed``.
+# ---------------------------------------------------------------------------
+
+proc testCommandSettlement(id: string;
+                           records: Table[string, ExecutedActionRecord];
+                           reused: bool): TestCommandSettlement =
+  ## How the test command with engine id ``id`` settled. ``reused`` says the
+  ## run reused every result without building (the certificate no-op).
+  if not records.hasKey(id):
+    return (if reused: tcsReused else: tcsNotRun)
+  let record = records[id]
+  case record.status
+  of asFailed:
+    tcsFailed
+  of asSucceeded:
+    # Succeeded without this run launching it: answered by a result the
+    # engine already had.
+    (if record.launched: tcsPassed else: tcsReused)
+  of asCacheHit, asUpToDate:
+    tcsReused
+  of asPending, asRunning, asWouldRun, asBlocked:
+    tcsNotRun
+
+proc planAliases(plan: CertifyingPlan): DirectTargetAliases =
+  ## The lowering's renames, so a provider action id is spelled as the
+  ## engine's records key it.
+  result = DirectTargetAliases(byAction: initTable[string, string](),
+    rankByAction: initTable[string, int]())
+  for target in plan.part.targets.values:
+    considerDirectAlias(result, target)
+
+proc countTestCommands(ids: openArray[string]; aliases: DirectTargetAliases;
+                       records: Table[string, ExecutedActionRecord];
+                       reused: bool): TestCommandCounts =
+  ## The counts of the test commands ``ids`` (provider action ids).
+  var seen = initHashSet[string]()
+  for id in ids:
+    let engineId = aliases.byAction.getOrDefault(id, id)
+    if seen.containsOrIncl(engineId):
+      continue
+    result.add(testCommandSettlement(engineId, records, reused))
+
+proc reportTestCounts(plan: CertifyingPlan; testCommands: seq[string];
+                      records: Table[string, ExecutedActionRecord];
+                      reused: bool; scope = ""): TestCommandCounts =
+  ## Print the run's closing count of ``testCommands`` and return it. When
+  ## the plan materializes more than one certificate-producing node, each
+  ## node's own count comes first, under a prefix the total does not share.
+  ## ``scope`` names a shard, whose total is only its assignment.
+  let aliases = planAliases(plan)
+  if plan.nodes.len > 1:
+    let counted = toHashSet(testCommands)
+    for node in plan.nodes:
+      var members: seq[string]
+      for id in certificateNodeMembers(plan.part, node.nodeKind, node.node):
+        if id in counted:
+          members.add(id)
+      if members.len > 0:
+        stderr.writeLine(perNodeCountsLine("'" & node.name & "'" &
+          (if scope.len > 0: " in " & scope else: ""),
+          countTestCommands(members, aliases, records, reused)))
+  result = countTestCommands(testCommands, aliases, records, reused)
+  stderr.writeLine(testCountsLine(result))
+
+proc reportUncountedRun(why: string) =
+  ## Say that a run that executes tests prints no count, and why: an absent
+  ## line must not be mistaken for a run that ran nothing.
+  stderr.writeLine("repro test: no TEST-COUNTS line — " & why)
+
+proc countedTestBuild(opts: ReproTestShardOpts; publicCliPath: string): int =
+  ## A ``repro test`` that executes tests and issues nothing (``--no-certify``):
+  ## ``plainTestBuild``'s build, collecting the per-action outcome, then the
+  ## closing count of the selection's test commands.
+  let mode =
+    if opts.toolProvisioning == tpmUnspecified: tpmPathOnly
+    else: opts.toolProvisioning
+  let plan = prepareCertifyingPlan(opts, mode, publicCliPath)
+  case plan.outcome
+  of cpoExit:
+    return plan.exitCode
+  of cpoUnknownSelector:
+    # The build reports the same selector error in its ordinary form.
+    return plainTestBuild(opts, opts.selectors, publicCliPath)
+  of cpoUnreadable:
+    result = plainTestBuild(opts, opts.selectors, publicCliPath)
+    reportUncountedRun("the selection's test commands could not be read (" &
+      plan.problem & ")")
+    return
+  of cpoReady:
+    discard
+  let built = collectingBuild(opts, plainTestSelectors(opts.selectors),
+    publicCliPath)
+  discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
+    built.records, reused = false)
+  built.code
+
 proc withholdCertificates(run: var CertifyingRun;
                           runs: seq[CertificateNodeRun]; why: string) =
   ## Record that no node of ``runs`` was certified, for ``why``.
@@ -98077,7 +98200,13 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
       result.records = built.records
       reportShardNotJudged(result, scope, partial, elsewhere)
     else:
-      result.code = plainTestBuild(opts, plan.selectors, publicCliPath)
+      # Collected, so the run's closing count can classify every test
+      # command (``runCertifyingTestBuild``).
+      let built = collectingBuild(opts, plainTestSelectors(plan.selectors),
+        publicCliPath)
+      result.code = built.code
+      result.delivered = built.delivered
+      result.records = built.records
       reportSelectorsCertifyingNothing(part, plan.nodes, plan.spellings,
         plan.anchorSelector)
     reportUnselectedCertificates(plan.unselected)
@@ -98171,6 +98300,7 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
         "covers [" & covered.join(", ") & "] for content " & pre.content &
         " on " & pre.platform & " (no relevant change; tests not re-run)")
       reportUnselectedCertificates(plan.unselected)
+      result.reusedEveryTest = true
       return
     for name in covered:
       stderr.writeLine("repro test: '" & name & "' is already certified " &
@@ -98181,10 +98311,7 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
 
   # 4. Each remaining node's test commands and closure, in engine ids, and
   # which of its members each member depends on (for the command order).
-  var aliases = DirectTargetAliases(byAction: initTable[string, string](),
-    rankByAction: initTable[string, int]())
-  for target in part.targets.values:
-    considerDirectAlias(aliases, target)
+  let aliases = planAliases(plan)
   var runs: seq[CertificateNodeRun]
   for node in judged:
     if covered.find(node.name) >= 0:
@@ -98354,10 +98481,16 @@ proc runCertifyingTestBuild(opts: ReproTestShardOpts;
   of cpoUnreadable:
     stderr.writeLine("repro test: no certificate — the plan's " &
       "certificate-producing nodes could not be read (" & plan.problem & ")")
-    return plainTestBuild(opts, plan.selectors, publicCliPath)
+    result = plainTestBuild(opts, plan.selectors, publicCliPath)
+    reportUncountedRun("the selection's test commands could not be read (" &
+      plan.problem & ")")
+    return
   of cpoReady:
     discard
-  executeCertifyingPlan(opts, publicCliPath, plan, ShardScope()).code
+  let run = executeCertifyingPlan(opts, publicCliPath, plan, ShardScope())
+  discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
+    run.records, run.reusedEveryTest)
+  run.code
 
 # ---------------------------------------------------------------------------
 # The workspace-driven shard: ``repro test --shard k/N`` (and ``repro certify
@@ -98597,10 +98730,7 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
 
   # The per-shard report: the assignment, each assigned test command's
   # outcome as the engine reported it, and what was certified.
-  var aliases = DirectTargetAliases(byAction: initTable[string, string](),
-    rankByAction: initTable[string, int]())
-  for target in plan.part.targets.values:
-    considerDirectAlias(aliases, target)
+  let aliases = planAliases(plan)
   var tests = newJArray()
   var passed, failed = 0
   for id in assigned:
@@ -98623,6 +98753,10 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
       entry["status"] = %"no-outcome"
       entry["passed"] = %false
     tests.add(entry)
+  # The shard's closing count, of its assignment only: the shards' lines
+  # together count the selection once.
+  let counts = reportTestCounts(plan, assigned, run.records,
+    run.reusedEveryTest, label)
   var certificates = newJArray()
   for c in run.certificates:
     certificates.add(%*{"name": c.name, "issued": c.issued,
@@ -98661,6 +98795,7 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
   report["tests"] = tests
   report["test_pass_count"] = %passed
   report["test_fail_count"] = %failed
+  report["test_counts"] = %counts
   report["certificates"] = certificates
   report["partition_file"] = %partitionFilePath
   report["degraded_plan"] = %shardPlan.degraded
@@ -98751,8 +98886,13 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
     # certificate-producing node it materializes. ``--no-certify`` opts out,
     # and a run that executes nothing (a dry run, a listing, a solved-graph
     # print, a prepare-only pass) has nothing to attest.
+    #
+    # A run that executes tests ends with its closing count
+    # (``repro_cli_support/test_counts``), with or without issuance.
     if opts.certify and opts.executesTests:
       return runCertifyingTestBuild(opts, publicCliPath)
+    if opts.executesTests:
+      return countedTestBuild(opts, publicCliPath)
     return plainTestBuild(opts, opts.selectors, publicCliPath)
 
   # Two code paths from here:
@@ -98820,6 +98960,11 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
           "in the local store (" & existing.searched.join(", ") & ") " &
           "already covers content " & pre.content & " on " & pre.platform &
           " (no relevant change; tests not re-run)")
+        # The run's closing count: every test command was answered by the
+        # certificate, none ran, so all of them are ``cached``.
+        var reused: TestCommandCounts
+        for _ in requestedTargets: reused.add(tcsReused)
+        stderr.writeLine(testCountsLine(reused))
         return 0
     # Run the tests (real result captured in ``outcome``).
     var outcome: TestRunOutcome
