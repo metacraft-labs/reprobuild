@@ -99592,8 +99592,10 @@ proc lockVerbInputsOf[T](c: T; verb: string; r: var LockVerbInputs): int =
   ## ``repro lock solve`` / ``refresh`` / ``validate`` from their
   ## configuration: ``[<projectDir>] [--inputs <file>] [--lock <file>]
   ## [--platform <p>] [--strategy <default|lowest|highest|lowest-direct>]
-  ## [--lowest] [--highest] [--registry <url>] [--write] [--json]``, plus,
-  ## for ``refresh`` only, ``[--provisioning]``,
+  ## [--lowest] [--highest] [--registry <url>] [--json]``, plus, for
+  ## ``solve`` and ``validate`` only, ``[--write]`` (``refresh`` always
+  ## writes, and does not declare it), and, for ``refresh`` only,
+  ## ``[--provisioning]``,
   ## ``[--allow-pin-regression=<sibling>[,<sibling>…]]`` (see
   ## `gateRefreshedSiblingPins`), ``[--repin=<package>[,<package>…]]`` (see
   ## `runLockGenerationVerb`) and ``--allow-stale-manifest``. Returns 0 on
@@ -99633,7 +99635,10 @@ proc lockVerbInputsOf[T](c: T; verb: string; r: var LockVerbInputs): int =
     r.gen.strategy = strategies[0].value
   for registry in c.registry:
     r.gen.registries.add(registry)
-  r.gen.write = c.write
+  # `refresh` declares no `--write`: it always writes (`writeByDefault` in
+  # `runReproLockRefresh`).
+  when compiles(c.write):
+    r.gen.write = c.write
   r.asJson = c.json
   when compiles(c.excludeNewer):
     if c.excludeNewer.len > 0:
