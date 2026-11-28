@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22023,
-      "suite": 5184
+      "case": 22034,
+      "suite": 5186
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26199,
+      "nim-unittest": 26212,
       "python-pytest": 7,
       "python-unittest": 998
     },
-    "itemsTotal": 27207,
+    "itemsTotal": 27220,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22023,
-    "casesAddressableThroughTheSurface": 20723,
+    "caseItemsInCatalog": 22034,
+    "casesAddressableThroughTheSurface": 20734,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22003,
+    "distinctCaseIdentities": 22014,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3330,
-      "compared": 3339,
+      "agree": 3332,
+      "compared": 3341,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3339,
+    "sourcesAddressableThroughTheSurface": 3341,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3347,
-    "trackedStaticCaseCount": 21138
+    "trackedNimSuiteSources": 3349,
+    "trackedStaticCaseCount": 21149
   },
   "schemaVersion": 2,
   "surface": {
@@ -1672,6 +1672,7 @@
     "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
     "libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim",
+    "libs/repro_tool_profiles/tests/t_path_mode_refuses_an_unwrapped_nix_compiler.nim",
     "libs/repro_tool_profiles/tests/t_path_sidecar_batches.nim",
     "libs/repro_tool_profiles/tests/t_provisioning_pin_selects_and_keys.nim",
     "libs/repro_tool_profiles/tests/t_realization_selection.nim",
@@ -2819,6 +2820,7 @@
     "tests/integration/t_lock_refresh_refuses_an_unreadable_recipe.nim",
     "tests/integration/t_lock_refresh_repin_clears_a_conflict_from_a_newly_declared_producer.nim",
     "tests/integration/t_lock_refresh_reuses_monitored_provider_metadata.nim",
+    "tests/integration/t_lock_refresh_takes_no_write_flag.nim",
     "tests/integration/t_lock_repin_after_testing_makes_the_commit_uncovered.nim",
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
     "tests/integration/t_lock_store_backend_roundtrip_each_backend.nim",
