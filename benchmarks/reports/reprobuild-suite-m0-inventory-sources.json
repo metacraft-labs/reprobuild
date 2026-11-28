@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3362,
+    "nimTestBinaries": 3363,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 863,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3426
+    "testEntries": 3427
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1890,7 +1890,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1918,
+      "integration": 1919,
       "platform/destructive": 207,
       "pure unit": 863,
       "unclassified": 407
@@ -2113,9 +2113,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3362,
+    "nimTestBinaryCount": 3363,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3426
+    "testEntryCount": 3427
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18406,6 +18406,23 @@
       "source": "libs/repro_core/tests/t_ambient_execution_external_import.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_another_checkout_of_the_same_repository",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -54412,7 +54429,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_lock_refresh_folds_uses_sibling_producer_deps.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

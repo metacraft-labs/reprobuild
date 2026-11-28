@@ -135,6 +135,11 @@ suite "FUP-M: lock refresh folds uses: sibling producer deps":
       let producer = scratch / "producer"
       createDir(producer)
       initRepo(gitBin, producer)
+      # A lock never records a local path as a sibling's fetch URL
+      # (reprobuild `870858ea2`), so the sibling names a published-style
+      # remote, as the consumer below does; it is never fetched.
+      check git(gitBin, producer,
+        "remote set-url origin https://example.invalid/acme/producer.git").code == 0
       writeFile(producer / "repro.nim", producerRecipe)
       check git(gitBin, producer, "add repro.nim").code == 0
       check git(gitBin, producer, "commit -q -m producer").code == 0
@@ -249,3 +254,118 @@ suite "FUP-M: lock refresh folds uses: sibling producer deps":
       let validated = run(q(reproBinary) & " lock validate " & q(consumer))
       checkpoint(validated.output)
       check validated.code == 0
+
+  # A ``uses:`` back-edge to the root project. The root ``consumer`` uses ``producer``, and ``producer`` uses
+  # ``consumer`` back. The refresh runs in a SECOND checkout of ``consumer``
+  # (a linked worktree, or an independent clone of the same repository),
+  # whose recipe has moved on: it now needs ``nim >=2.4``. The directory
+  # beside ``producer`` named ``consumer`` is the first checkout, still at the
+  # old recipe, which caps ``nim`` below 2.3. The back-edge names the project
+  # being solved, so it must resolve to the tree being locked. Resolved to the
+  # namesake beside ``producer`` instead, the solve read the OLD recipe's
+  # ``nim >=2.2 <2.3`` next to the root's ``nim >=2.4 <3.0`` and was UNSAT,
+  # and a lock written for one revision would have recorded another's
+  # constraints. Real git repositories and worktrees, the built engine and
+  # the real provider compile and solve; nothing is mocked.
+  #
+  # The producer's DIRECTORY (``producer-repo``) differs from its PACKAGE
+  # (``producer``), as ``reprobuild-test-adapters`` / ``repro_test_adapters``
+  # do: the consumer's ``uses:`` names the directory, so the DSL's
+  # compile-time cycle check (keyed by package) does not refuse the pair, and
+  # the cycle is left to the lock fold, which walks the recipes on disk.
+  test "t_lock_refresh_resolves_a_uses_back_edge_to_the_root_being_solved":
+    let gitBin = findExe("git")
+    require gitBin.len > 0
+    require fileExists(reproBinary)
+    for layout in ["worktree", "clone"]:
+      checkpoint("second checkout of the root: " & layout)
+      let scratch = getTempDir() / ("uses-back-edge-" & layout & "-" &
+        $getCurrentProcessId())
+      removeDir(scratch)
+      createDir(scratch)
+      defer: removeDir(scratch)
+      let producer = scratch / "producer-repo"
+      let stale = scratch / "consumer"
+      createDir(producer)
+      initRepo(gitBin, producer)
+      require git(gitBin, producer,
+        "remote set-url origin https://example.invalid/acme/producer-repo.git").code == 0
+      writeFile(producer / "repro.nim", """
+import repro_project_dsl
+
+package producer:
+  defaultToolProvisioning "path"
+  library producer
+  uses:
+    "consumer"
+""")
+      require git(gitBin, producer, "add repro.nim").code == 0
+      require git(gitBin, producer, "commit -q -m producer").code == 0
+
+      createDir(stale)
+      initRepo(gitBin, stale)
+      require git(gitBin, stale,
+        "remote set-url origin https://example.invalid/acme/consumer.git").code == 0
+      const recipe = """
+import repro_project_dsl
+
+package consumer:
+  defaultToolProvisioning "path"
+  library consumer
+  uses:
+    "$nim"
+    "producer-repo"
+"""
+      writeFile(stale / "repro.nim", recipe.replace("$nim", "nim >=2.2 <2.3"))
+      require git(gitBin, stale, "add repro.nim").code == 0
+      require git(gitBin, stale, "commit -q -m old-recipe").code == 0
+      let oldRev = git(gitBin, stale, "rev-parse HEAD").output.strip()
+
+      # The second checkout sits one level deeper than ``producer``, so
+      # sibling discovery reaches ``producer`` by walking up, and from
+      # ``producer`` the name ``consumer`` lands on the stale first checkout:
+      # the route the issue measured (``reprobuild-wt-*`` beside a shared
+      # ``reprobuild``).
+      let root = scratch / "elsewhere" / "consumer-second"
+      createDir(scratch / "elsewhere")
+      if layout == "worktree":
+        require git(gitBin, stale, "worktree add -q -b newer " & q(root)).code == 0
+      else:
+        require run(q(gitBin) & " clone -q " & q(stale) & " " & q(root)).code == 0
+        require git(gitBin, root, "config user.email t@example.invalid").code == 0
+        require git(gitBin, root, "config user.name Tester").code == 0
+        require git(gitBin, root,
+          "remote set-url origin https://example.invalid/acme/consumer.git").code == 0
+      writeFile(root / "repro.nim", recipe.replace("$nim", "nim >=2.4 <3.0"))
+      require git(gitBin, root, "add repro.nim").code == 0
+      require git(gitBin, root, "commit -q -m newer-recipe").code == 0
+      let newRev = git(gitBin, root, "rev-parse HEAD").output.strip()
+      require newRev != oldRev
+
+      let refresh = run(q(reproBinary) & " lock refresh " & q(root))
+      checkpoint(refresh.output)
+      check refresh.code == 0
+      check "UNSAT" notin refresh.output
+      let lockPath = root / "repro.lock"
+      require fileExists(lockPath)
+      let body = readFile(lockPath)
+      let lock = parseSolvedGraphLock(body)
+      var nimVersion = ""
+      for pkg in lock.packages:
+        if pkg.name == "nim": nimVersion = pkg.version
+      # The root's own range governs: the floor of ``>=2.4``.
+      check nimVersion == "2.4.0"
+      # One record of the root, at the revision being locked; the stale
+      # checkout is neither a sibling nor a second ``consumer``.
+      check body.count("self = \"true\"") == 1
+      check body.count("{ name = \"consumer\", self = \"true\"") == 1
+      check "{ name = \"consumer\", coord_kind" notin body
+      check newRev in body
+      check oldRev notin body
+      check "{ name = \"producer-repo\", coord_kind = \"vcs\"" in body
+      let validated = run(q(reproBinary) & " lock validate " & q(root))
+      checkpoint(validated.output)
+      check validated.code == 0
+      # The stale checkout was read for nothing it should not be: it is
+      # untouched.
+      check not fileExists(stale / "repro.lock")
