@@ -15673,6 +15673,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_tool_profiles_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_path_mode_refuses_an_unwrapped_nix_compiler.nim",
+    binary: "build/test-bin/t_path_mode_refuses_an_unwrapped_nix_compiler",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_tool_profiles_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_path_sidecar_batches.nim",
     binary: "build/test-bin/t_path_sidecar_batches",
     defines: @[],

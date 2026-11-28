@@ -12,6 +12,7 @@ verifies:
     - tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim
     - libs/repro_cli_support/tests/t_path_mode_dev_env_provides_realized_tools.nim
     - libs/repro_tool_profiles/tests/t_uses_realization_version_range.nim
+    - libs/repro_tool_profiles/tests/t_path_mode_refuses_an_unwrapped_nix_compiler.nim
     - libs/repro_tool_profiles/tests/t_bootstrap_toolchain_provisioned_in_every_mode.nim
     - libs/repro_project_dsl/tests/dsl_port/t_dsl_environment_surface_is_typed.nim
     - tests/unit/t_tool_provisioning_override_precedence.nim
@@ -253,6 +254,16 @@ naming the tool and the remedy (`--tool-provisioning=nix` or
 declares one), and the development environment reports it as unresolved.
 Path mode never quietly downloads an archive or builds from Nix in its
 place.
+
+A C or C++ compiler (`cc`, `clang`, `gcc` and their C++ drivers) that your
+`PATH` finds inside an *unwrapped* Nix compiler package is refused as well.
+Nixpkgs' wrapped compilers (`clang-wrapper-*`, `gcc-wrapper-*`) are the ones
+that add the C library and SDK paths and provide `cc`; the unwrapped
+`clang-*` or `gcc-*` package they wrap does neither, so a compile or a Rust
+link through it fails later with a less helpful error. The refusal names the
+path and tells you to put the wrapper first on your `PATH`. A development
+shell usually puts the unwrapped compiler there by listing `libclang` or
+`clang-unwrapped` as a whole package, when only its libraries are wanted.
 
 ## Related
 
