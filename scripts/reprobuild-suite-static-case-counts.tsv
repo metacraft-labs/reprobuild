@@ -2294,6 +2294,7 @@ tests/integration/t_health_fix_announces_its_plan_before_acting.nim	nim	2
 tests/integration/t_health_fix_remediates_safe_issues_only.nim	nim	2
 tests/integration/t_health_names_the_binary_skew_and_does_not_propose_an_older_ensure.nim	nim	1
 tests/integration/t_health_names_the_row_and_checkout_it_is_in.nim	nim	3
+tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim	nim	7
 tests/integration/t_health_push_gateway_check_reports_observed_state.nim	nim	5
 tests/integration/t_health_reports_a_disagreement_between_two_repro_resolutions.nim	nim	2
 tests/integration/t_health_reports_a_malformed_repo_fragment.nim	nim	1
@@ -3360,6 +3361,7 @@ tests/unit/test_bootstrap_dry_run_outputs.py	python	2
 tests/unit/test_build_apps_width.py	python	20
 tests/unit/test_build_report_attribution.py	python	20
 tests/unit/test_bump_version.py	python	6
+tests/unit/test_check_markdown_link_targets.py	python	12
 tests/unit/test_check_markdown_links_stay_in_repo.py	python	18
 tests/unit/test_check_private_pm_references.py	python	14
 tests/unit/test_check_superseded_doc_pointers.py	python	3
