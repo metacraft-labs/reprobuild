@@ -1227,6 +1227,61 @@ proc addPathToolNixDarwinSdkLibraryChannels*(
     profile: var PathOnlyToolProfile)
   ## Defined beside `addNixDarwinSdkLibraryChannels`.
 
+type
+  UnwrappedNixCompilerOnPath* = object of OSError
+    ## A C or C++ compiler driver path mode found on ``$PATH`` (or that a
+    ## profile sidecar names) inside a Nix store entry that is not a
+    ## cc-wrapper (``unwrappedNixCompilerStoreEntry``). Distinct, like
+    ## ``UsesVersionOutOfRange``, so callers can tell "this tool is on PATH
+    ## and refused" from "this tool is absent".
+
+proc pathModeRemedy*(useDef: InterfaceToolUse): string
+  ## Defined beside `hasHostTarballProvisioning`.
+
+proc unwrappedNixCompilerRefusal*(useDef: InterfaceToolUse;
+                                  resolved: string;
+                                  storeDir = nixStoreDir()): string =
+  ## The refusal, or "", for a compiler driver ``useDef`` resolved to
+  ## ``resolved`` in path mode.
+  ##
+  ## Path mode takes the first match on ``$PATH``. A dev shell that lists
+  ## ``libclang`` (or ``clang-unwrapped``) whole propagates the unwrapped
+  ## clang, whose directory can come before the wrapper's. Taken, it fails
+  ## far away: rustc finds its linker as ``cc`` by bare name from the
+  ## declared compiler's directory, and the unwrapped ``bin/`` has none
+  ## (cargo: "linker `cc` not found"); a compile finds no libc headers. The
+  ## unwrapped driver injects no libc or SDK paths, so it is nobody's C
+  ## compiler, and it is refused here, naming where it was found, the way
+  ## ``REPRO_BOOTSTRAP_CC`` refuses one. Like an out-of-range version, the
+  ## refusal is final: later matches on ``$PATH`` are not tried, so which
+  ## executable a build uses still depends only on the ``$PATH`` order.
+  ##
+  ## Only the compiler driver names are checked
+  ## (``NixCCompilerDriverNames``): ``clang-format`` or ``clang-tidy`` from
+  ## the same entry run fine unwrapped.
+  if useDef.executableName notin NixCCompilerDriverNames:
+    return ""
+  let entry = unwrappedNixCompilerStoreEntry(resolved, storeDir)
+  if entry.len == 0:
+    return ""
+  "tool-resolution failed: " & useDef.executableName & " requested by uses \"" &
+    useDef.rawConstraint & "\" resolved on PATH to " & resolved &
+    ", an unwrapped Nix compiler (store entry " & entry & " is not a " &
+    "cc-wrapper: it has no nix-support/" & NixWrapperOrigCcManifest &
+    "). An unwrapped compiler injects no libc, crt or SDK paths, and its " &
+    "bin/ directory has no `cc`, which rustc runs as its linker, so it " &
+    "cannot be the C compiler. Put a wrapped compiler (a `clang-wrapper-*` " &
+    "or `gcc-wrapper-*` store path, e.g. nixpkgs' `clang` or `stdenv.cc`) " &
+    "ahead of it on PATH; a dev shell usually propagates the unwrapped one " &
+    "from listing `libclang` or `clang-unwrapped` whole, where only its " &
+    "`lib` output is wanted. " & pathModeRemedy(useDef)
+
+proc enforceWrappedNixCompiler(useDef: InterfaceToolUse; resolved: string) =
+  ## Raise ``UnwrappedNixCompilerOnPath`` for ``unwrappedNixCompilerRefusal``.
+  let refusal = unwrappedNixCompilerRefusal(useDef, resolved)
+  if refusal.len > 0:
+    raise newException(UnwrappedNixCompilerOnPath, refusal)
+
 proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
                          lookup: SidecarPathLookup;
                          holdToDeclaredRange = true): PathOnlyToolProfile =
@@ -1250,6 +1305,7 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
     let resolvedFromSidecar = sidecar.getOrDefault("resolvedExecutablePath")
     if resolvedFromSidecar.len > 0 and
         fileExists(extendedPath(resolvedFromSidecar)):
+      enforceWrappedNixCompiler(useDef, resolvedFromSidecar)
       result = PathOnlyToolProfile(
         installMethod: "path",
         packageSelector: useDef.packageSelector,
@@ -1275,6 +1331,9 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
       "tool-resolution failed: " & useDef.executableName &
       " requested by uses \"" & useDef.rawConstraint &
       "\" was not found in PATH while --tool-provisioning=path is active")
+  # Before any probe runs: an unwrapped compiler is refused for what it is,
+  # not for whatever its version probe or a later compile reports.
+  enforceWrappedNixCompiler(useDef, resolved)
 
   result = PathOnlyToolProfile(
     installMethod: "path",
@@ -2652,9 +2711,6 @@ proc enforceUsesVersionRange*(profile: PathOnlyToolProfile;
     "nix://" & profile.nixSelector & " (" & profile.resolvedExecutablePath & ")")
   if refusal.len > 0:
     raise newException(UsesVersionOutOfRange, refusal)
-
-proc pathModeRemedy*(useDef: InterfaceToolUse): string
-  ## Defined beside `hasHostTarballProvisioning`.
 
 proc pathToolVersionRangeRefusal*(profile: PathOnlyToolProfile;
                                   useDef: InterfaceToolUse): string =
@@ -11709,6 +11765,10 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
       # Refused for its version: ``pathToolVersionRangeRefusal`` already
       # names the selector, the range, the executable, the version it
       # reports and the remedy. It is final, like an absent tool.
+      raise
+    except UnwrappedNixCompilerOnPath:
+      # Refused as an unwrapped Nix compiler: the refusal already names the
+      # executable, its store entry and the remedy. Final, likewise.
       raise
     except OSError as absent:
       raise newException(OSError, pathModeAbsentRefusal(useDef, absent.msg))
