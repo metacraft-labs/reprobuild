@@ -1826,9 +1826,9 @@ proc lockSolveFlags(writeFlag: bool): NimNode {.compileTime.} =
   ## `writeFlag` says whether the verb declares `--write`. `solve` and
   ## `validate` write nothing unless it is given, so they declare it.
   ## `refresh` always writes, so it does not: a `--write` it accepted would
-  ## promise that a refresh without it is read-only, and it is not
-  ## (spec/CLI/lock/refresh.md, "A refresh always writes; it has no
-  ## `--write`"). A refresh given `--write` is refused as an unknown flag.
+  ## promise that a refresh without it is read-only, and it is not. A
+  ## refresh given `--write` is refused as an unknown flag; the read-only
+  ## check of a committed lock is `repro lock validate` without `--write`.
   let solveShape = quote do:
     flag inputs is string,
       help = "Solve from this solver-inputs file instead of the recipe"
@@ -2034,6 +2034,8 @@ proc runquotaHelperParams(): NimNode {.compileTime.} =
       help = "A `NAME=VALUE` entry of the command's environment"
     boolFlag isolatedEnv is bool,
       help = "Give the command only the `--env` entries"
+    flag memoryCap is string,
+      help = "The build's memory-cap policy, as the engine resolved it"
     pos command is seq[string], afterSeparator = true,
       help = "The command to run, after `--`"
 
