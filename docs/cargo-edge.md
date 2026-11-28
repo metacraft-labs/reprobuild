@@ -283,3 +283,48 @@ whole build, never ones derived from the manifests or `cargo metadata`.
   (`PlanUnitsRefusal`, naming each unit and why). Every check, a registry
   crate's included, is made before anything is written, so a refused plan
   makes no edge and no directory: such a workspace is built by cargo.
+
+## Building a crates.io workspace from its plan (opt-in)
+
+The Rust convention builds a workspace with crates.io dependencies from
+cargo's plan when `REPRO_CARGO_MODE_A_REGISTRY=on` is set (only that exact
+value; the default is off). With it off, such a workspace is built by cargo
+through the delegated edge, as before. The convention reads the variable
+when it decides the workspace's mode and records it as an evaluation input
+of the graph it emits, so changing it re-decides the workspace.
+
+With it on, and when the workspace's members have no build script, no
+proc-macro, no feature or optional dependency, and every dependency that is
+not a member comes from crates.io, evaluating the workspace runs no tool. It
+declares graph-production edges, which run as part of the build:
+
+1. one `cargo.fetch/<name>@<version>` edge per locked crates.io crate, run by
+   `repro build` itself: it finds the crate's prefix in the store, or fetches
+   and verifies it (receipts under `.repro/build/cargo-fetch`). It runs on
+   every build, so a prefix the store has lost is fetched again;
+2. the plan edge `cargo.plan/<workspace>`, the record run (`--cargo-plan`,
+   planning `cargo build --release --workspace`) under the io monitor, whose
+   one output is the plan (`.repro/build/cargo-plan/plan.rbsz`). It is
+   launched from a closed environment, the toolchain's `PATH` (the
+   directories of `cargo`, `rustc` and `cc`), and sets its own private
+   `TMPDIR`, `CARGO_HOME` and `HOME`, so no variable of the caller's
+   environment (`RUSTFLAGS`, `CARGO_PROFILE_*`, `CARGO_BUILD_*`, ...) shapes
+   the plan. It is cached on what it reads;
+3. the units edge `cargo.plan-units/<workspace>`, which reads the plan and
+   writes a dynamic graph fragment with one rustc edge per unit
+   (`planUnitEdges`, outputs under `.repro/build/cargo-units`, that same
+   `PATH` as the one toolchain variable);
+4. the collector `cargo.workspace/<workspace>`, in the default target: the
+   engine creates the fragment's edges when it is about to run.
+
+Each rustc edge is launched from its declared environment alone, and nothing
+runs cargo. The record wrapper is found beside the provider, or at
+`REPRO_RUSTC_WRAPPER_PATH`; without it, or with a git or alternate-registry
+source, the workspace is built by cargo. A crate that cannot be fetched fails
+its fetch edge. When the record run refuses the workspace (a cargo
+configuration above it, `[patch]`, ...) or the plan holds a unit these edges
+do not build (a build script, a proc-macro, ...), the units edge writes the
+delegated cargo edge instead, so the whole workspace is built by cargo.
+The `test` target stays the delegated one (`cargo
+test`), outside the default target: test targets are not taken from the plan
+yet. A fallback to cargo is not reported yet.

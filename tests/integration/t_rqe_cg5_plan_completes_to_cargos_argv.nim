@@ -49,6 +49,20 @@
 ## with another record-run `PATH`, which moves the wrapper's `PATH` in every
 ## unit's difference, every edge keeps its weak fingerprint.
 ##
+## THE THIRD CASE, through the Rust convention's Mode A path. A workspace
+## whose members declare no feature and depend on crates.io crates
+## (`writeRegistryWorkspace`: a registry crate with features and a registry
+## dependency of its own), emitted by the production Rust convention with the
+## registry lift switched on (`REPRO_CARGO_MODE_A_REGISTRY=on`), and built
+## with `repro build`, whose graph-production edges fetch the crates, plan
+## the build and create one rustc edge per unit of the plan. Each created
+## edge, as the units edge's fragment states it (argv, working directory,
+## environment), mapped back, must equal what the logging wrapper saw in a
+## real `cargo build --release --workspace` (the selection the convention
+## plans), with the registry crates' remap as the one difference and the
+## toolchain's `PATH` as the one variable beyond cargo's. The binaries the
+## build made print what cargo's print.
+##
 ## KNOWN DIFFERENCE, compared explicitly: the plan gives every unit its own
 ## output directory, so cargo's one `-L dependency=<deps>` becomes one
 ## `-L dependency=` per unit of the closure (checked against the closure),
@@ -60,10 +74,28 @@
 ## their slots: the plan's side without its slot tokens, the real side
 ## without the values the fixture's build scripts printed.
 ##
-## WHAT IS LEFT for later deliverables: completing the fed units (the slots
-## filled from the build-script run edges' output by the launcher), the
-## directive table's real values with `OUT_DIR` paths, `DEP_*` reaching the
-## direct and not the transitive dependent, and the order of slots.
+## THE FOURTH CASE, the build scripts. The first case's workspace again,
+## its build scripts now as edges (`build_script_edges`): the plan as a whole
+## is refused, naming exactly `mid`'s compile (fed by `bdep`'s run) and run
+## (fed by `bdep`'s, and receiving `sysdep`'s `links` metadata), which later
+## changes build. Every other build script (`app`, `sysdep`, `bdep` and the
+## registry crate `regbs`) becomes a compile and a run edge; each compile
+## edge's argv, working directory and environment, mapped back, equal the
+## real build's, with the registry crate's remap as the one difference; and
+## all of them build through the real engine and monitor. Then every fed
+## unit whose every feeding run is among them (the libraries of `sysdep`,
+## `bdep` and `regbs`) is completed from the run edges' interpreted files
+## and compared with the real build's command line and environment WITHOUT
+## hiding anything: the build scripts' printed values included. The
+## completion here is the test's own, a stand-in for the launcher a later
+## change adds: each slot token is replaced by its kind's values in the
+## order the record holds them, as the flags cargo emits for that kind, and
+## each `rustc-env` value is added to the environment.
+##
+## WHAT IS LEFT for later deliverables: the launcher that completes the fed
+## units at execution, the directive table's real values with `OUT_DIR`
+## paths in a fed unit, `DEP_*` reaching the direct and not the transitive
+## dependent, and the order of slots.
 ##
 ## REGISTRY CRATES. Both workspaces depend on crates.io crates in a store
 ## root (`setupRegistry`); the first on one with a build script. The record
@@ -84,21 +116,32 @@
 ## argv check, and the embedded-path scan of its rlib and rmeta); keeping
 ## the cargo wrapper's variables in an edge's environment fails the second
 ## case's PATH, wrapper-variable and fingerprint checks; leaving the
-## toolchain's variables out of the launch fails its environment checks.
+## toolchain's variables out of the launch fails its environment checks;
+## dropping the registry crates' remap from the convention's edges (passing
+## `cargoArgv` instead of the edge's argv) fails the third case's argv
+## check; writing no `rustc-check-cfg` values from a run edge fails the
+## fourth case's completed argv; dropping the remap from a registry crate's
+## build-script compile fails its fourth-case argv check.
 ##
 ## NO MOCKS: real cargo and rustc, the real wrapper, the real engine and
 ## monitor. The logging wrapper runs the real compiler with the arguments it
 ## was given and changes nothing.
 
-import std/[algorithm, os, osproc, sequtils, sets, strutils, tables,
+import std/[algorithm, json, os, osproc, sequtils, sets, strutils, tables,
             tempfiles, unittest]
 
 import repro_build_engine
 import repro_build_engine/embedded_root_scan
-import repro_cargo_edge/[cargo_plan, plan_run, plan_units, record_mode]
+import repro_cargo_edge/[build_script_edges, build_script_output, cargo_plan,
+                         plan_run, plan_units, record_mode]
+import repro_project_dsl
 import repro_test_support
+import repro_standard_provider/conventions/rust_plan_mode
 
 import ./rqe_cg5_plan_fixture
+import ./rqe_cg5_mode_a_support
+import ./rqe_cg5_repro_build_support
+import repro_lock/identity
 
 const
   ShellVariables = ["_", "SHLVL", "PWD", "OLDPWD"]
@@ -355,7 +398,8 @@ proc compareToOracle(argv: seq[string]; cwd: string;
     else:
       planEnv[name] = mp.mapBack(value)
   let depsDirs = toHashSet([oracle.target / "debug" / "deps",
-    oracle.target / "debug"])
+    oracle.target / "debug", oracle.target / "release" / "deps",
+    oracle.target / "release"])
   var realEnv = initTable[string, string]()
   for name, value in o.env:
     if name in ShellVariables or name in CargoProcessVariables: continue
@@ -455,7 +499,8 @@ suite "the plan of a record run":
     let outRoot = work / "edges-out"
     var refused: seq[(string, string)]
     try:
-      discard planUnitEdges(plan, PlanUnitsConfig(projectRoot: ws,
+      discard planUnitEdges(plan, PlanUnitsConfig(governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+      projectRoot: ws,
         storeRoot: reg.store, outRoot: outRoot, registryCrates: reg.rows,
         toolchainEnv: @["PATH=" & storeOnlyPath()]))
       checkpoint "the plan was not refused"
@@ -521,7 +566,8 @@ suite "the plan of a record run":
     createSymlink(cc, tcBin / "cc")
     let toolchain = @["PATH=" & tcBin & ":" & storeOnlyPath()]
     check toolchain[0] != "PATH=" & storeOnlyPath()
-    let edges = planUnitEdges(plan, PlanUnitsConfig(projectRoot: ws,
+    let edges = planUnitEdges(plan, PlanUnitsConfig(governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+      projectRoot: ws,
       storeRoot: reg.store, outRoot: outRoot, registryCrates: rows,
       toolchainEnv: toolchain))
     check edges.len == plan.units.len
@@ -576,7 +622,8 @@ suite "the plan of a record run":
     checkpoint "plan PATHs: " & unitPaths(plan).join(" | ")
     check unitPaths(plan).len > 0
     check unitPaths(plan) != unitPaths(plan2)
-    let edges2 = planUnitEdges(plan2, PlanUnitsConfig(projectRoot: ws,
+    let edges2 = planUnitEdges(plan2, PlanUnitsConfig(governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+      projectRoot: ws,
       storeRoot: reg.store, outRoot: outRoot, registryCrates: rows,
       toolchainEnv: toolchain))
     check edges2.len == edges.len
@@ -634,3 +681,271 @@ suite "the plan of a record run":
       checkpoint "edges: " & ours & "cargo: " & theirs
       check ours == theirs
       check "fast extra leaf5 0.1.0" in ours
+
+  test "test_rqe_cg5_plan_completes_to_cargos_argv: the Rust convention's " &
+      "Mode A edges for a crates.io workspace run cargo's argv and link " &
+      "what cargo links":
+    let t = findTools()
+    let work = createTempDir("cg5-plan-convention-", "")
+    defer: removeTestTree(work)
+    let ws = work / "ws"
+    writeRegistryWorkspace(ws)
+    let reg = setupRegistry(work, smReal, withRegmid = true)
+    lockWorkspace(ws, work, reg)
+    # Built with `repro build`: the units edge creates the unit edges from
+    # the plan while the build runs, and its fragment states them.
+    let built = reproBuild(reproBuildEnv(work / "build", reg), ws)
+    checkpoint built.describe
+    require built.code == 0
+    let defs = unitRecords(ws)
+    checkpoint "actions: " & defs.mapIt(it.id).join(" ")
+    check defs.len == 5
+    let plan = readCargoPlan(ws / PlanFileRel)
+    check plan.runs.len == 0
+    check plan.units.len == defs.len
+    let devEnv = @[("PATH", storeOnlyPath()),
+      ("TMPDIR", getEnv("TMPDIR", work))]
+    let oracle = oracleBuild(t, ws, reg, devEnv, work, @PlanCargoArgs)
+    check oracle.units.len == plan.units.len
+    let matched = matchUnits(plan, oracle)
+    let outRoot = ws / UnitsOutRel
+    let mp = mapper(plan, oracle, reg, ws, outRoot = outRoot,
+      storeRoot = reg.store)
+    for def in defs:
+      checkpoint "edge " & def.id
+      var unit: PlanUnit
+      var found = false
+      for u in plan.units:
+        if planUnitEdgeId(u) == def.id:
+          unit = u
+          found = true
+      require found
+      check def.isolateHostEnvironment
+      let argv = def.argv
+      let registry = unit.cwd.startsWith("${store}/")
+      var cargoArgv = argv
+      if registry:
+        # The one difference from cargo's command line: the remap that keeps
+        # the store path out of the crate's outputs.
+        check argv.len > 0 and argv[^1].startsWith("--remap-path-prefix=" &
+          reg.store & "/prefixes/" & unit.package & "/") and
+          argv[^1].endsWith("=" & unit.package & "-" & unit.version)
+        cargoArgv = argv[0 ..< ^1]
+      else:
+        check not argv.anyIt(it.startsWith("--remap-path-prefix="))
+      # The environment: cargo's variables, and the toolchain's PATH as the
+      # only PATH.
+      var cargoEnv: seq[(string, string)]
+      var paths = 0
+      for entry in def.env:
+        let eq = entry.find('=')
+        let (name, value) = (entry[0 ..< eq], entry[eq + 1 .. ^1])
+        if name == "PATH": inc paths
+        else: cargoEnv.add (name, value)
+      check paths == 1
+      var closureDirs: seq[string]
+      for c in unit.closure: closureDirs.add outRoot / c
+      closureDirs.sort()
+      compareToOracle(cargoArgv, def.cwd, cargoEnv, closureDirs,
+        false, matched[unit.id], oracle, mp, edge = true)
+
+    for def in defs:
+      checkpoint def.id
+      check built.action(def.id){"status"}.getStr() == "asSucceeded"
+    for crate in ["app", "util"]:
+      var built = ""
+      for def in defs:
+        if "bin" in def.argv and
+            ("cargo.rustc/" & crate & "@") in def.id:
+          for o in def.outputs:
+            if extractFilename(o).startsWith(crate & "-") and
+                not o.endsWith(".rlib"):
+              built = o
+      checkpoint crate & ": " & built
+      require built.len > 0
+      let ours = execProcess(built, options = {})
+      let theirs = execProcess(oracle.target / "release" / crate,
+        options = {})
+      checkpoint "edges: " & ours & "cargo: " & theirs
+      check ours == theirs
+
+  test "test_rqe_cg5_plan_completes_to_cargos_argv: build scripts become " &
+      "compile and run edges, and the units they feed, completed from the " &
+      "run edges' output, are cargo's":
+    let t = findTools()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let work = createTempDir("cg5-plan-scripts-", "")
+    defer: removeTestTree(work)
+    let ws = work / "ws"
+    writePlanWorkspace(ws, smReal, registry = true)
+    let reg = setupRegistry(work, smReal)
+    let devEnv = @[("PATH", storeOnlyPath()),
+      ("TMPDIR", getEnv("TMPDIR", work))]
+    let plan = recordPlan(t, ws, reg, reg.crates, devEnv, work)
+    let oracle = oracleBuild(t, ws, reg, devEnv, work)
+    let matched = matchUnits(plan, oracle)
+    let outRoot = work / "edges-out"
+    let tcBin = work / "toolchain-bin"
+    createDir(tcBin)
+    let cc = findExe("cc")
+    let cxx = findExe("c++")
+    let ar = findExe("ar")
+    require cc.len > 0 and cxx.len > 0 and ar.len > 0
+    createSymlink(cc, tcBin / "cc")
+    let toolchain = @["PATH=" & tcBin & ":" & storeOnlyPath()]
+    let cfg = BuildScriptEdgesConfig(
+      units: PlanUnitsConfig(governingLockIdentity:
+        lockIdentityOutsideSolvedGraph(), projectRoot: ws, storeRoot: reg.store,
+        outRoot: outRoot, registryCrates: reg.rows, toolchainEnv: toolchain),
+      devEnv: devEnv.mapIt(it[0] & "=" & it[1]), rustc: t.rustc,
+      cToolchain: CToolchain(cc: cc, cxx: cxx, ar: ar, binDir: tcBin),
+      interpreter: t.wrapper)
+
+    # The plan as a whole: refused for mid's compile and run only.
+    var midRun: PlanRun
+    for r in plan.runs:
+      if r.package == "mid": midRun = r
+    require midRun.id.len > 0
+    try:
+      discard buildScriptEdges(plan, cfg)
+      checkpoint "the plan was not refused"
+      check false
+    except BuildScriptRefusal as err:
+      checkpoint err.msg
+      check err.refused.mapIt(it[0]).sorted ==
+        @[midRun.compileUnit, midRun.id, midRun.id].sorted
+      for (id, why) in err.refused:
+        if id == midRun.compileUnit: check "fed by a build script" in why
+    check not dirExists(outRoot)
+
+    # Every other build script: a compile and a run edge.
+    var edges: seq[BuildScriptEdge]
+    for r in plan.runs:
+      if r.id != midRun.id: edges.add buildScriptEdgesOf(plan, r.id, cfg)
+    var packages: seq[string]
+    for e in edges: packages.add e.run.package
+    check packages.sorted == @["app", "bdep", "regbs", "sysdep"]
+    let mp = mapper(plan, oracle, reg, ws, outRoot = outRoot,
+      storeRoot = reg.store)
+    for e in edges:
+      let u = e.compileUnit
+      checkpoint "compile edge " & e.compile.id
+      check e.compile.argv == e.compileCargoArgv & e.compileArgvDifference
+      if e.registry:
+        check u.package == "regbs"
+        check e.compileArgvDifference.len == 1 and
+          e.compileArgvDifference[0].startsWith("--remap-path-prefix=" &
+            reg.store & "/prefixes/regbs/") and
+          e.compileArgvDifference[0].endsWith("=regbs-0.1.0")
+      else:
+        check e.compileArgvDifference.len == 0
+      check e.compile.isolateHostEnvironment
+      check e.compile.env.sorted == (e.compileEnv & toolchain).sorted
+      var closureDirs: seq[string]
+      for c in u.closure: closureDirs.add outRoot / c
+      closureDirs.sort()
+      compareToOracle(e.compileCargoArgv, e.compile.cwd,
+        envPairsOf(e.compileEnv), closureDirs, false, matched[u.id], oracle,
+        mp, edge = true)
+
+    # Through the real engine and monitor.
+    let tools = prepareMonitorTools(repoRoot, work / "monitor",
+      "cg5-plan-scripts")
+    putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
+    let config = BuildEngineConfig(
+      cacheRoot: work / "engine-cache",
+      runQuotaCliPath: tools.monitorCliPath,
+      monitorCliPath: tools.monitorCliPath,
+      monitorCliArgs: tools.monitorCliArgs,
+      maxParallelism: 1'u32,
+      stdoutLimit: 1024 * 1024,
+      stderrLimit: 1024 * 1024,
+      bypassRunQuota: true)
+    var actions: seq[BuildAction]
+    for e in edges: actions.add [e.compile, e.runAction]
+    let run = runBuild(graph(actions), config)
+    check run.results.len == actions.len
+    for r in run.results:
+      checkpoint r.id & ": " & $r.status & " " & r.reason &
+        (if r.stderr.len > 0: "\nstderr: " & r.stderr else: "")
+      check r.status == asSucceeded
+
+    # The fed units every feeding run of which is an edge here, completed
+    # from the interpreted files (the test's stand-in for the launcher).
+    var byRun = initTable[string, int]()
+    for i, e in edges: byRun[e.run.id] = i
+    let planRootsHere = planRoots(cfg.units)
+    proc expandPlan(text: string): string = expandRecorded(planRootsHere, text)
+    proc values(runId, kind: string): seq[string] =
+      ## The run's values of `kind`, expanded on this host as the launcher
+      ## expands them: `${OUT_DIR}` as that run's OUT_DIR, every other token
+      ## as its root.
+      let e = edges[byRun[runId]]
+      let roots = parseRecordRoots(OutDirRootLabel & "=" & e.outDir) &
+        planRootsHere
+      for v in readDirectiveRecord(directivePath(e.directivesDir,
+          kind)).values:
+        result.add expandRecorded(roots, v)
+    proc searchPath(v: string): string =
+      ## A `rustc-link-search` value's path, without its `KIND=`.
+      let eq = v.find('=')
+      if eq > 0 and v[0 ..< eq] in ["dependency", "crate", "native",
+          "framework", "all"]: v[eq + 1 .. ^1]
+      else: v
+    proc slotOf(token: string): (string, string, string) =
+      let parts = token["${slot:".len ..< token.len - 1].split(':')
+      (parts[0], parts[1], (if parts.len > 2: parts[2] else: ""))
+    var completed: seq[string]
+    for u in plan.units:
+      if not u.isFed or u.buildScriptCompile: continue
+      var feeders = u.fedBy
+      if u.outDirRun.len > 0: feeders.add u.outDirRun
+      for s in u.envSlots: feeders.add s.run
+      if not feeders.allIt(it in byRun): continue
+      completed.add u.crateName
+      checkpoint "completed unit " & u.id
+      var argv: seq[string]
+      for a in u.argv:
+        if not a.startsWith("${slot:"):
+          argv.add expandPlan(a)
+          continue
+        let (kind, runId, bin) = slotOf(a)
+        for v in values(runId, kind):
+          case kind
+          of "rustc-cfg": argv.add ["--cfg", v]
+          of "rustc-check-cfg": argv.add ["--check-cfg", v]
+          of "rustc-link-lib": argv.add ["-l", v]
+          of "rustc-link-search-in-out-dir": argv.add ["-L", v]
+          of "rustc-link-search-outside-out-dir": argv.add ["-L", v]
+          of "rustc-link-arg-bin":
+            let eq = v.find('=')
+            if v[0 ..< eq] == bin: argv.add ["-C", "link-arg=" & v[eq + 1 .. ^1]]
+          else: argv.add ["-C", "link-arg=" & v]
+      var env: seq[(string, string)]
+      for (name, value) in u.env:
+        if SlotTokenPrefix notin value:
+          env.add (name, expandPlan(value))
+          continue
+        # A path list with slots: only a search path inside an OUT_DIR is on
+        # a dynamic-library path; the other kind never is.
+        var parts: seq[string]
+        for entry in value.split(':'):
+          if not entry.startsWith("${slot:"):
+            parts.add expandPlan(entry)
+            continue
+          let (kind, runId, _) = slotOf(entry)
+          check kind == "rustc-link-search-in-out-dir"
+          for v in values(runId, kind): parts.add searchPath(v)
+        env.add (name, parts.join(":"))
+      for s in u.envSlots:
+        for v in values(s.run, "rustc-env"):
+          let eq = v.find('=')
+          env.add (v[0 ..< eq], v[eq + 1 .. ^1])
+      env.sort(proc (a, b: (string, string)): int = cmp(a[0], b[0]))
+      var closureDirs: seq[string]
+      for c in u.closure: closureDirs.add outRoot / c
+      closureDirs.sort()
+      compareToOracle(argv, expandPlan(u.cwd), env, closureDirs, false,
+        matched[u.id], oracle, mp)
+    completed.sort()
+    check completed == @["bdep", "regbs", "sysdep"]
