@@ -336,6 +336,7 @@ libs/repro_cli_support/tests/t_action_cache_root_resolution.nim	nim	3
 libs/repro_cli_support/tests/t_addon_platform_dispatch.nim	nim	7
 libs/repro_cli_support/tests/t_anywhere_plan_digest_covers_what_it_applies.nim	nim	6
 libs/repro_cli_support/tests/t_audit_holds_at_the_gate_rate.nim	nim	3
+libs/repro_cli_support/tests/t_build_phases_reach_a_log.nim	nim	2
 libs/repro_cli_support/tests/t_build_report_is_streamed_not_held_in_memory.nim	nim	6
 libs/repro_cli_support/tests/t_build_source_trees_follow_a_membership_edit.nim	nim	2
 libs/repro_cli_support/tests/t_build_worker_holds_no_daemon_key.nim	nim	1
@@ -2794,6 +2795,7 @@ tests/integration/t_runquota_close_refusal_names_the_leaked_lease.nim	nim	1
 tests/integration/t_runquota_daemon_from_another_build_makes_way.nim	nim	5
 tests/integration/t_runquota_hold_covers_the_whole_invocation.nim	nim	1
 tests/integration/t_runquota_long_temp_rendezvous.nim	nim	4
+tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim	nim	3
 tests/integration/t_runquota_test_threads_follow_grant.nim	nim	3
 tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim	nim	1
 tests/integration/t_s7_repro_build_restores_a_deleted_output.nim	nim	1
