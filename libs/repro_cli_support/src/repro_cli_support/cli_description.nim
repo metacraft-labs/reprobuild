@@ -4161,7 +4161,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
     subcmd "health", help = "Diagnose the reprobuild environment; exit 1 " &
         "when any check fails":
       flag workspaceRoot is string,
-        help = "The workspace (default: the current directory)"
+        help = "The workspace (default: found from the current directory)"
       boolFlag json is bool, help = "Print the checks as JSON"
       boolFlag offline is bool, help = "Skip the forge identity probes"
       boolFlag fix is bool, help = "Perform the safe remediations"

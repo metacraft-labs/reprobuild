@@ -83946,9 +83946,23 @@ type
       ## ``shared-clone-pack-temporaries``: the pools holding abandoned git
       ## pack temporaries, which ``--fix`` sweeps under each pool's lock.
 
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro health` resolves the workspace it diagnoses
+  ## the way `repro branch` and `repro switch` do (defined below).
+
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
   ## description, `repro_cli_support/cli_description`).
+  ##
+  ## Without ``--workspace-root`` the diagnosed workspace is the one that
+  ## encloses the current directory (``resolveInvokedWorkspaceRoot``), not
+  ## the directory itself. Taken verbatim, a run from inside a member checkout
+  ## diagnosed that checkout: one with its own committed ``repro.lock``
+  ## resolved as a manifest-optional workspace of its own, so every row that
+  ## sweeps the participating repos walked that member's few siblings and
+  ## never the checkouts the real workspace declares beneath it (a
+  ## ``references/`` tree whose shared cache was deleted, for one), and
+  ## ``--fix`` could not repair what the walk never reached.
   result.forgeCache = newRepositoryIdentityCache()
   result.workspaceRoot = c.workspaceRoot
   result.json = c.json
@@ -83956,9 +83970,7 @@ proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   result.fix = c.fix
   result.verbose = c.verbose
   result.projectName = c.project
-  if result.workspaceRoot.len == 0:
-    result.workspaceRoot = getCurrentDir()
-  result.workspaceRoot = absolutePath(result.workspaceRoot)
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(result.workspaceRoot)
 
 proc resolveHealthProject(parsed: HealthArgs): ResolvedProject =
   ## MO-10 — delegates to the shared ``resolveWorkspaceProjectShared`` ladder
