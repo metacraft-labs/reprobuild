@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3353,
+    "nimTestBinaries": 3355,
     "pureUnitConsolidationGroups": 97,
     "pureUnitTests": 862,
     "staticallyDetectedRuntimeCompilerFlowTests": 165,
-    "testEntries": 3416
+    "testEntries": 3418
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1876,7 +1876,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 30,
-      "integration": 1911,
+      "integration": 1913,
       "platform/destructive": 207,
       "pure unit": 862,
       "unclassified": 406
@@ -2099,9 +2099,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3353,
+    "nimTestBinaryCount": 3355,
     "pythonTestFileCount": 63,
-    "testEntryCount": 3416
+    "testEntryCount": 3418
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15733,6 +15733,23 @@
       "source": "libs/repro_cli_support/tests/t_audit_holds_at_the_gate_rate.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_build_phases_reach_a_log",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_build_phases_reach_a_log.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -60459,6 +60476,25 @@
       "source": "tests/integration/t_runquota_long_temp_rendezvous.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_runquota_start_lock_wait_is_loud_and_bounded",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
