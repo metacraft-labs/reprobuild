@@ -364,14 +364,16 @@ list-standalone-gates:
 # Enters the dev shell repeatedly and lints twice, so it is not part of
 # `just test`. The commit hook's shell holds a permanent GC root for its
 # closure (a local probe shell; `just lint` runs only its wiring check).
-# A push of a commit whose tree-derived suite artifacts are stale is refused
-# by the installed pre-push hook, which judges the pushed commit.
+# A push of a commit whose tree-derived suite artifacts, or generated user
+# docs, are stale is refused by the installed pre-push hook, which judges the
+# pushed commit.
 dev-shell-hooks:
     bash ./tests/test_dev_shell_entry_roots_its_closure.sh
     bash ./tests/test_dev_shell_writes_nothing_elsewhere.sh
     bash ./tests/test_dev_shell_hooks_warning_names_the_command_it_ran.sh
     bash ./tests/test_pre_commit_runs_lint_in_dev_shell.sh
     bash ./tests/test_pre_push_refuses_stale_suite_artifacts.sh
+    bash ./tests/test_pre_push_refuses_stale_generated_user_docs.sh
 
 # The test runner uses the host's RunQuota daemon, and keeps a private
 # per-user endpoint only where no host service answers. Needs `runquota` and
@@ -841,6 +843,13 @@ lint:
     # public URL or state the fact in the document. Pure Python over tracked
     # Markdown, no build needed.
     python3 ./scripts/check_markdown_links_stay_in_repo.py 2>&1 | tee -a test-logs/lint.log
+    # Its in-repository half: every relative link that stays inside this
+    # repository must name a tracked path. Design documents copied here from
+    # beside their planning documents kept links to files this repository
+    # never held, dead for every reader. It shares the line above's Markdown
+    # parser, so the two agree on what a link is. Pure Python over tracked
+    # Markdown, no build needed.
+    python3 ./scripts/check_markdown_link_targets.py 2>&1 | tee -a test-logs/lint.log
     # Distributed-Execution M7 (deployment-security-architecture.md CONF-1,
     # CONF-3, CONF-4): the worker unit carries the confinement floor (every
     # omission argued in the unit), its syscall additions are the derived

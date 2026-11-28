@@ -581,6 +581,7 @@ libs/repro_dsl_stdlib/tests/t_installed_prefix.nim	nim	19
 libs/repro_dsl_stdlib/tests/t_isonim_ssg_render_edge.nim	nim	5
 libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim	nim	5
 libs/repro_dsl_stdlib/tests/t_lock_conflict_names_a_cross_repo_producer_and_the_targeted_repin.nim	nim	5
+libs/repro_dsl_stdlib/tests/t_lock_conflict_names_a_producer_checkout_behind_its_pin.nim	nim	9
 libs/repro_dsl_stdlib/tests/t_lock_conflict_names_a_recipe_the_writing_solve_never_saw.nim	nim	3
 libs/repro_dsl_stdlib/tests/t_m68_baseline_catalog.nim	nim	7
 libs/repro_dsl_stdlib/tests/t_module_init_solve_is_deferred_to_first_read.nim	nim	25
@@ -2293,6 +2294,7 @@ tests/integration/t_health_fix_announces_its_plan_before_acting.nim	nim	2
 tests/integration/t_health_fix_remediates_safe_issues_only.nim	nim	2
 tests/integration/t_health_names_the_binary_skew_and_does_not_propose_an_older_ensure.nim	nim	1
 tests/integration/t_health_names_the_row_and_checkout_it_is_in.nim	nim	3
+tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim	nim	7
 tests/integration/t_health_push_gateway_check_reports_observed_state.nim	nim	5
 tests/integration/t_health_reports_a_disagreement_between_two_repro_resolutions.nim	nim	2
 tests/integration/t_health_reports_a_malformed_repo_fragment.nim	nim	1
@@ -2431,6 +2433,7 @@ tests/integration/t_local_store_prune_keeps_newest_and_head_tree.nim	nim	7
 tests/integration/t_local_store_refuses_foreign_roots_and_protects_head_scopes.nim	nim	1
 tests/integration/t_lock_bytes_do_not_depend_on_remote_tracking_refs.nim	nim	1
 tests/integration/t_lock_coherence_reports_the_diff_advisory_only.nim	nim	3
+tests/integration/t_lock_conflict_from_a_producer_checkout_behind_its_pin_names_the_checkout.nim	nim	1
 tests/integration/t_lock_entry_pins_the_resolved_target.nim	nim	5
 tests/integration/t_lock_failure_remedies_name_a_runnable_command.nim	nim	1
 tests/integration/t_lock_file_only_workspace_fully_described_from_lock_not_head.nim	nim	1
@@ -2594,6 +2597,7 @@ tests/integration/t_pre_push_dependency_closure_comes_from_repro_nim.nim	nim	5
 tests/integration/t_pre_push_gate_checks_only_pushed_repo_dependency_closure.nim	nim	1
 tests/integration/t_pre_push_gate_enforces_inside_a_linked_worktree.nim	nim	1
 tests/integration/t_pre_push_gate_judges_a_large_reference_tree.nim	nim	1
+tests/integration/t_pre_push_identity_of_a_linked_worktree_beside_a_redirected_checkout.nim	nim	3
 tests/integration/t_pre_push_identity_of_a_nested_submodule_checkout.nim	nim	4
 tests/integration/t_pre_push_lock_records_unmaterialized_declared_repo.nim	nim	3
 tests/integration/t_pre_push_membership_repo_scopes_to_touched_fragments.nim	nim	2
@@ -3358,6 +3362,7 @@ tests/unit/test_bootstrap_dry_run_outputs.py	python	2
 tests/unit/test_build_apps_width.py	python	20
 tests/unit/test_build_report_attribution.py	python	20
 tests/unit/test_bump_version.py	python	6
+tests/unit/test_check_markdown_link_targets.py	python	12
 tests/unit/test_check_markdown_links_stay_in_repo.py	python	18
 tests/unit/test_check_private_pm_references.py	python	14
 tests/unit/test_check_superseded_doc_pointers.py	python	3
