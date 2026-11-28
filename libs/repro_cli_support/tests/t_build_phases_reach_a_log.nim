@@ -45,6 +45,7 @@
 
 import std/[importutils, json, os, osproc, streams, strutils, unittest]
 
+import repro_core/process_streams
 import repro_cli_support {.all.}
 
 privateAccess(BuildProgressRenderer)
@@ -76,7 +77,7 @@ suite "build phases reach a log":
     # stderr only, through a pipe: the child's stderr is not a terminal.
     let child = startProcess(getAppFilename(), args = [childFlag],
       options = {})
-    let output = child.errorStream.readAll()
+    let output = drainStream(child.errorStream)
     let code = child.waitForExit()
     child.close()
     checkpoint("child stderr:\n" & output)

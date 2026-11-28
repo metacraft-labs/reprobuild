@@ -15815,7 +15815,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_cli_support"
+        "repro_cli_support",
+        "repro_core"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,

@@ -34,6 +34,7 @@
 
 import std/[os, osproc, posix, streams, strutils, times, unittest]
 
+import repro_core/process_streams
 import repro_cli_support
 import repro_cli_support/user_runquota_daemon
 import repro_core/file_lock
@@ -148,7 +149,7 @@ suite "the RunQuota start-lock wait is loud and bounded":
       if exitCode == -1:
         child.kill()
         discard child.waitForExit()
-      let output = child.outputStream.readAll()
+      let output = drainStream(child.outputStream)
       child.close()
       checkpoint("child output:\n" & output)
       # Before the fix the child never returned: it is still blocked in
