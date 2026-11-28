@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22040,
-      "suite": 5188
+      "case": 22041,
+      "suite": 5189
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26220,
+      "nim-unittest": 26222,
       "python-pytest": 7,
       "python-unittest": 998
     },
-    "itemsTotal": 27228,
+    "itemsTotal": 27230,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22040,
-    "casesAddressableThroughTheSurface": 20740,
+    "caseItemsInCatalog": 22041,
+    "casesAddressableThroughTheSurface": 20741,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22020,
+    "distinctCaseIdentities": 22021,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3334,
-      "compared": 3343,
+      "agree": 3335,
+      "compared": 3344,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3343,
+    "sourcesAddressableThroughTheSurface": 3344,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3351,
-    "trackedStaticCaseCount": 21155
+    "trackedNimSuiteSources": 3352,
+    "trackedStaticCaseCount": 21156
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "PATH:ct-test",
-    "sha256": "ee098e52f64984e71c20a8bcf47018c1b5dc43be679ca4bc94c91e78cc4b0ad5"
+    "resolvedBy": "environment",
+    "sha256": "746a73fd92f7d51f970910820f3ed136aebc59a2f58a0b0f6f97263d6d8eafe6"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2290,6 +2290,7 @@
     "tests/integration/t_a_committed_lock_never_records_a_local_path_as_a_url.nim",
     "tests/integration/t_a_compiler_environment_difference_is_a_miss_not_a_wrong_hit.nim",
     "tests/integration/t_a_contract_refusal_is_distinguishable_from_a_successful_dispatch.nim",
+    "tests/integration/t_a_directory_the_build_creates_in_a_package_root_does_not_recompile_the_provider.nim",
     "tests/integration/t_a_dirty_sibling_leaves_the_lock_alone.nim",
     "tests/integration/t_a_dirty_sibling_outside_the_closure_does_not_block.nim",
     "tests/integration/t_a_flake_pinned_input_is_not_moved_behind_the_flakes_back.nim",

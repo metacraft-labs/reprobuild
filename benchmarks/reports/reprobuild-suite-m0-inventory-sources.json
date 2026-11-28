@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3351,
+    "nimTestBinaries": 3352,
     "pureUnitConsolidationGroups": 97,
     "pureUnitTests": 862,
     "staticallyDetectedRuntimeCompilerFlowTests": 165,
-    "testEntries": 3414
+    "testEntries": 3415
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1876,7 +1876,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 30,
-      "integration": 1909,
+      "integration": 1910,
       "platform/destructive": 207,
       "pure unit": 862,
       "unclassified": 406
@@ -2099,9 +2099,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3351,
+    "nimTestBinaryCount": 3352,
     "pythonTestFileCount": 63,
-    "testEntryCount": 3414
+    "testEntryCount": 3415
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -44961,6 +44961,25 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_contract_refusal_is_distinguishable_from_a_successful_dispatch.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_directory_the_build_creates_in_a_package_root_does_not_recompile_the_provider",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_directory_the_build_creates_in_a_package_root_does_not_recompile_the_provider.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
