@@ -47578,6 +47578,17 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
           cloneEntries[i].path & ": status=" & $outcome.status &
           " reason=" & outcome.reason &
           (if outcome.stderr.len > 0: " stderr=" & outcome.stderr else: ""))
+      elif not isGitCheckoutDir(args.workspaceRoot / cloneEntries[i].path):
+        # A repo is listed under ``cloned`` only when its checkout exists
+        # once the run ends: init is resumable, and its report must say how
+        # far the run really got. The engine's verdict covers the clone's
+        # declared output (the receipt), not the working tree, so a
+        # successful outcome alone does not prove the checkout is there.
+        inc cloneFailures
+        stderr.writeLine("workspace init: clone failed for " &
+          cloneEntries[i].path & ": status=" & $outcome.status &
+          " but no checkout exists at " &
+          (args.workspaceRoot / cloneEntries[i].path))
       else:
         report.cloned.add(cloneEntries[i])
     # CLI/sync.md § "A cloned repository's own submodules are not
