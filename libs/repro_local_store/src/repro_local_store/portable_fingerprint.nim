@@ -301,8 +301,9 @@ proc ancestorProbeKey*(roots: openArray[LogicalRoot]; physical: string):
   ## (`ancestorProbeIdentity`), computed the same way when recording and
   ## when looking up. That over-approximates what the tool saw, in the
   ## direction of a miss: a file anywhere up the tree on either host flips
-  ## it. Reads are never keyed this way — content outside the roots stays
-  ## non-portable.
+  ## it. A read that found content is never keyed this way — content
+  ## outside the roots stays non-portable; one that found nothing is an
+  ## absent probe (`computePortableFingerprint`).
   let target = normalizeForCompare(physical)
   for root in sortedByLength(roots):
     if root.kind != lrkTracked:
@@ -790,13 +791,34 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
                                    openArray[string];
                                  staticFields: openArray[string] = [];
                                  observedEnv: openArray[ObservedEnv] = [];
-                                 identify: PhysicalIdentity = nil):
+                                 identify: PhysicalIdentity = nil;
+                                 changesKnown = false;
+                                 changed: openArray[string] = []):
     PortableFingerprint =
   ## Everything at once. Deduplicates each observation class by logical path
   ## (the monitor reports repeats), drops untracked accesses, and marks the
   ## action not portable at the first access under no known root.
   ## `identify`, when given, overrides the on-disk identity of a tracked
   ## access (see `PhysicalIdentity`).
+  ##
+  ## An attempted READ outside every root that found nothing is a PROBE of
+  ## an absent path: an `open` that fails learns only that the path is not
+  ## there, which is what a `stat` that fails learns, so it is named and
+  ## identified as one (`ancestorProbeKey`, `ancestorProbeIdentity`) and the
+  ## lookup checks the absence again. cargo opens `<dir>/.cargo/config` in
+  ## every directory from its working directory up to `/`; each is absent
+  ## (the record run refuses a configuration above the workspace), and
+  ## before this rule each kept the plan edge's record off every other
+  ## checkout. A content read outside the roots stays non-portable.
+  ##
+  ## Only when `changesKnown`: `changed` is then every path the action wrote,
+  ## removed or renamed away, and none of them, nor anything beneath one, is
+  ## taken for an absence (absent now, it may have held what the action read
+  ## before it removed it). And only when the name is absent above the root
+  ## at every level (`ancestorProbeIdentity` answers "absent"), so the
+  ## probe's identity says what the read found. A caller that does not know
+  ## the changes (a record derived from a stored access list) leaves every
+  ## such read a read, which keeps that record on this host.
   ##
   ## An access of a path the action DECLARED as an input carries the role
   ## `irDeclared`; every other access is `irObserved` (Edge-Derived-
@@ -812,6 +834,23 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
   for input in declaredInputs:
     declaredKeys.add(normalizeForCompare(input))
   var seen: seq[string] = @[]
+  var changedKeys: seq[string] = @[]
+  for path in changed:
+    var key = normalizeForCompare(path)
+    while key.len > 1 and key.endsWith("/"):
+      key.setLen(key.len - 1)
+    changedKeys.add(key)
+  proc underChanged(physical: string): bool =
+    ## Whether `physical` is a path the action wrote, removed or renamed
+    ## away, or lies beneath one, by whole components: a file inside a
+    ## directory the action removed or moved is gone for the same reason.
+    let key = normalizeForCompare(physical)
+    for changedKey in changedKeys:
+      if key == changedKey or (key.len > changedKey.len and
+          key.startsWith(changedKey) and
+          (changedKey.endsWith("/") or key[changedKey.len] == '/')):
+        return true
+    false
   var rootKeys: seq[string] = @[]
   for root in roots:
     rootKeys.add(normalizeForCompare(root.path))
@@ -847,8 +886,22 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       # no content to read, so it says no more than the probe.
       if aboveARoot(physical):
         continue
-      if inputKind == pikProbe:
-        let ancestorKey = ancestorProbeKey(roots, physical)
+      let ancestorKey =
+        if inputKind == pikProbe or (changesKnown and inputKind == pikRead):
+          ancestorProbeKey(roots, physical)
+        else: ""
+      # A failed read is an absent probe only where nothing of its name is
+      # above the root at all: its key's identity is then "absent" on this
+      # host, and any other host where the name exists anywhere up the tree
+      # misses. Were one present at another ancestor, the key would say
+      # "present" while the read found nothing, and a host whose read finds
+      # content at that place would hit on content no key holds.
+      let asProbe = inputKind == pikProbe or
+        (changesKnown and inputKind == pikRead and ancestorKey.len > 0 and
+         entryKindAt(physical) == iekAbsent and
+         not underChanged(physical) and
+         ancestorProbeIdentity(roots, ancestorKey) == ProbeAbsent)
+      if asProbe:
         if ancestorKey.len > 0:
           let key = $ord(pikProbe) & "|" & ancestorKey
           if key notin seen:

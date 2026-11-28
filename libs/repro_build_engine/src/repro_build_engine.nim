@@ -1843,6 +1843,16 @@ type
       ## cache ignored them, which is a false cache HIT whenever a build reads
       ## a variable whose value later changes.
 
+    renamedAway*: seq[string]
+      ## Paths a successful rename moved AWAY. io-mon's Linux shim reports a
+      ## rename's source as a READ (`recordRenameMutation`: "rename source",
+      ## "renameat ... source", "renameat2 ... source"; `isRenameSource`),
+      ## and the read stays in `monitorReads`; its macOS shim reports only
+      ## the destination's WRITE and names the source in the detail
+      ## (`renameWriteSource`). Not a channel and no input: the portable
+      ## recorder consults it only so that a file the action read and then
+      ## renamed away, gone from disk afterwards, is never taken for a probe
+      ## of an absent path (`computePortableFingerprint`'s `changed`).
     monitorDirectoryEnumerations*: ObservedPathChannel
       ## Directories the action ENUMERATED (`opendir`/`readdir`), as opposed
       ## to merely probed for existence. The monitor reports the two as
@@ -9130,6 +9140,36 @@ proc sourceWriteOffenders*(action: BuildAction; evidence: PathSetEvidence):
   detectSourceWrites(action.readOnlyRoots,
     evidence.monitorWrites.paths & evidence.monitorRemovals.paths)
 
+proc withoutRunStamp*(detail: string): string =
+  ## `detail` without the `run=<id>` token io-mon's writer stamps at the end
+  ## of every record's detail (Linux `stampRunId`, macOS likewise).
+  result = detail
+  let cut = result.rfind(" run=")
+  if cut >= 0 and ' ' notin result[cut + 1 .. ^1]:
+    result.setLen(cut)
+
+proc isRenameSource*(detail: string): bool =
+  ## Whether a READ record is the source of a successful rename, which
+  ## moved the path away: io-mon's Linux shim names the call first and the
+  ## role last (`rename source`, `renameat olddirfd=... source`,
+  ## `renameat2 ... source`), before the run stamp. A link's source
+  ## (`link source`) stays where it was and is not one.
+  let bare = detail.withoutRunStamp()
+  bare.startsWith("rename") and bare.endsWith(" source")
+
+proc renameWriteSource*(detail: string): string =
+  ## The source of a rename that io-mon's macOS shim reports as a WRITE of
+  ## its destination (`recordRename`: `rename from=<source>`,
+  ## `renameat fromfd=... tofd=... from=<source>`, before the run stamp),
+  ## or "" for any other write.
+  let bare = detail.withoutRunStamp()
+  if not bare.startsWith("rename"):
+    return ""
+  let at = bare.find(" from=")
+  if at < 0:
+    return ""
+  bare[at + " from=".len .. ^1]
+
 proc isRemovalMutation*(detail: string): bool =
   ## Whether an `mrPathMutation` record is a REMOVAL. io-mon names the call
   ## first in the record's detail, on Linux (`linux_preload.nim`,
@@ -9405,6 +9445,8 @@ proc foldOneMonitorRecord(record: MonitorRecord; cwd: string;
   of mrFileRead:
     evidence.monitorReads.observe(evidence.evidenceProvenance,
       evcMonitorCapture, seen.monitorReads, materialized)
+    if record.detail.isRenameSource():
+      evidence.renamedAway.add(materialized)
   of mrLibraryLoad:
     # A library the dynamic loader MAPPED into the action. This is a
     # content dependency and nothing else: change the file, change what
@@ -9487,6 +9529,10 @@ proc foldOneMonitorRecord(record: MonitorRecord; cwd: string;
   of mrFileWrite:
     evidence.monitorWrites.observe(evidence.evidenceProvenance,
       evcMonitorCapture, seen.monitorWrites, materialized)
+    let movedFrom = record.detail.renameWriteSource()
+    if movedFrom.len > 0 and record.result == 0:
+      evidence.renamedAway.add(materialPath(cwd,
+        withoutExtendedLengthPrefix(movedFrom)))
   of mrPathMutation:
     # A namespace change with no open behind it. A directory or a symbolic
     # link CREATED changes the tree exactly as a write does, so it is one:
@@ -22555,6 +22601,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # disk names whichever downstream outputs a previous build left there,
     # so a cold first run and every later one keyed it differently.
     let ancestors = graphAncestorsOf(action.id)
+    # A directory's LISTING is in the key only when the action listed it, as
+    # the local record attaches a membership digest only to an enumerated
+    # directory (`recordActionResult`'s `enumeratedDirectories`; the record
+    # also leaves out listings it does not track, which this key keeps, so
+    # the key is the stricter of the two). A probe or
+    # an open of one learns that it is there: `realpath("/nix/store")`
+    # learned nothing of the store's thousands of entries, which other
+    # builds on the host change between any two runs, and with the listing
+    # keyed every run of such an action was a new candidate and none was
+    # ever verified (measured: cargo's plan edge, whose record run resolves
+    # `/nix/store` as a root spelling).
+    var enumerated = initHashSet[string]()
+    for dir in evidence.evidence.monitorDirectoryEnumerations:
+      enumerated.incl(normalizeWriteRoot(materialPath(action.cwd, dir)))
     for path in inputs:
       if isLaunchMachinery(path) or
           transient.transientOwnPath(path) or
@@ -22576,7 +22636,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           (if view.exists: "d" & membershipHexOfNames(view.names)
            else: "absent")
         elif fileExists(extendedPath(path)): "f" & fileContentHex(path)
-        elif isDir: "d" & membershipHex(path)
+        elif normalizeWriteRoot(materialPath(action.cwd, path)) in enumerated:
+          # A directory, or a PATTERN-SCOPED name
+          # (`patternScopedEnumerationPath`), which is no path on disk and
+          # whose listing `membershipHex` takes from its base directory.
+          "e" & membershipHex(path)
+        elif isDir: "d"
         else: "absent"
       key.add(path & "\0" & identity & "\0")
     var env = action.cacheEnvInputs(evidence.evidence, unsafeAddr config)
@@ -22737,9 +22802,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                             recordInputs: seq[FileFingerprint];
                             evidenceLevel: EvidenceLevel;
                             evidenceSource: EvidenceSource;
-                            hostBoundInput = "") =
+                            hostBoundInput = "";
+                            changesKnown = false;
+                            changed: seq[string] = @[]) =
     ## The shared tail of both portable recorders: fingerprint, outputs,
     ## local memo record, and (once per record) publication.
+    ##
+    ## `changesKnown` says the caller has this execution's evidence, and
+    ## `changed` is then every path it wrote or removed: only then is an
+    ## attempted read that found nothing outside every root a probe of an
+    ## absent path (`computePortableFingerprint`).
     ##
     ## `hostBoundInput` is a runtime object under `/run` (a socket, a FIFO, a
     ## device node) the execution read and the volatile-runtime fold dropped
@@ -22783,7 +22855,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     var fp = computePortableFingerprint(portableRecordRoots(), action.argv,
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
-      observedEnv, graphViewIdentifier(action))
+      observedEnv, graphViewIdentifier(action), changesKnown, changed)
     if hostBoundInput.len > 0:
       # HOST-BOUND: the fold dropped a runtime object under `/run` that the
       # action read (a daemon's socket, a FIFO, a device node). Its outputs
@@ -23056,7 +23128,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         present: variable.present, value: variable.value))
     finishPortableRecord(idx, action, accesses.reads, accesses.probes,
       accesses.enumerations, observed, record.policy, record.inputs,
-      evidenceLevel, evidenceSource, accesses.hostBoundReason)
+      evidenceLevel, evidenceSource, accesses.hostBoundReason,
+      changesKnown = true,
+      changed = toSeq(evidence.monitorWrites.items) &
+        toSeq(evidence.monitorRemovals.items) & evidence.renamedAway)
 
   proc recordFixedOutputPortable(idx: int; action: BuildAction;
                                  evidenceLevel: EvidenceLevel) =

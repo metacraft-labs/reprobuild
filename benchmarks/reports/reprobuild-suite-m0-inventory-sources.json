@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3355,
-    "pureUnitConsolidationGroups": 97,
-    "pureUnitTests": 862,
+    "nimTestBinaries": 3358,
+    "pureUnitConsolidationGroups": 98,
+    "pureUnitTests": 863,
     "staticallyDetectedRuntimeCompilerFlowTests": 165,
-    "testEntries": 3418
+    "testEntries": 3421
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -152,6 +152,20 @@
         "libs/repro_build_engine/tests/t_self_written_set_is_derived.nim",
         "libs/repro_build_engine/tests/test_m9r72_monitor_loss_classifier.nim",
         "libs/repro_build_engine/tests/test_m9r75_source_write_reject.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "io_mon",
+        "repro_build_engine"
+      ],
+      "owner": "libs/repro_build_engine",
+      "sources": [
+        "libs/repro_build_engine/tests/t_named_pipe_evidence.nim",
+        "libs/repro_build_engine/tests/t_renamed_away_paths_are_changes.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1876,9 +1890,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 30,
-      "integration": 1913,
+      "integration": 1915,
       "platform/destructive": 207,
-      "pure unit": 862,
+      "pure unit": 863,
       "unclassified": 406
     },
     "graphOwnedTestArtifacts": [
@@ -2099,9 +2113,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3355,
+    "nimTestBinaryCount": 3358,
     "pythonTestFileCount": 63,
-    "testEntryCount": 3418
+    "testEntryCount": 3421
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -14119,6 +14133,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_probed_directory_listing_leaves_the_probe_key",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_probed_directory_listing_leaves_the_probe_key.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_provision_receipt_publish_is_atomic",
       "class": "unclassified",
       "classificationReason": "creates threads",
@@ -14239,6 +14273,24 @@
       "source": "libs/repro_build_engine/tests/t_remove_before_run.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_renamed_away_paths_are_changes",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": false,
+      "source": "libs/repro_build_engine/tests/t_renamed_away_paths_are_changes.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -24707,7 +24759,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_portable_fingerprint.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 19,
+      "staticCaseCount": 20,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -51582,7 +51634,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -65641,6 +65693,28 @@
       "source": "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_local_store",
+        "repro_standard_provider",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
