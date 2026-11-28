@@ -17,9 +17,13 @@
 ## builds in its own process tree succeeds and executes the edge. It holds
 ## ``reproIn`` (``repro build``, and ``repro test --no-certify``, the step
 ## that failed in the issue) and ``reproInEnv``. Removing ``REPRO_DAEMON=off``
-## from ``ownDaemonEnv`` turns all three red with "daemon mode required but
-## repro-daemon is unavailable". A last certifying ``repro test`` checks that
-## the fixture still certifies in that environment.
+## from ``ownDaemonEnv`` turns the two ``repro build`` steps red with "daemon
+## mode required but repro-daemon is unavailable". The ``repro test
+## --no-certify`` step stays green either way, since that run collects the
+## per-action outcome for its closing ``TEST-COUNTS`` line, which builds
+## in-process as a certifying run always has; it is kept as the step the
+## issue named. A last certifying ``repro test`` checks that the fixture
+## still certifies in that environment.
 ##
 ## NO MOCKS: real repositories and manifest, the built ``repro``, the real
 ## provider, engine and monitor. Skip rule: ``git`` or ``ssh-keygen`` missing.
