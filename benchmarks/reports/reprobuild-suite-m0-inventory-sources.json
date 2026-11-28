@@ -51490,7 +51490,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

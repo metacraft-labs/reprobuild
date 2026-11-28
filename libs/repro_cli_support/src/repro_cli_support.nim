@@ -33805,17 +33805,36 @@ proc committedLockDerivedProject(workspaceRoot: string):
     var lockedPaths: seq[string] = @[]
     var rootIdx = -1
     var rootName = ""
+    # A ``ResolvedRepo.path`` is relative to the workspace root: every
+    # consumer joins it to ``root``. The locator states a lock-derived path
+    # relative to ``committedLockPathBase(root)`` instead, which in a linked
+    # worktree is the same position in the MAIN worktree (so a worktree and
+    # the repo root agree on where a dependency is). Joined to the worktree
+    # unconverted, ``../<name>`` named a directory beside the worktree, where
+    # ``repro health`` reported the sibling missing and ``--fix`` cloned it.
+    # So each such path is re-expressed relative to ``root``; outside a
+    # linked worktree the two frames are the same directory and nothing
+    # changes. The self entry stays ``.``: it is the checkout at ``root``.
+    let normalizedRoot = os.normalizedPath(root)
+    let lockFrame = committedLockPathBase(normalizedRoot)
     for d in ld.deps:
       if d.coordinates.kind != ckVcs or d.coordinates.revision.len == 0:
         continue
+      let placedPath =
+        if isSelfLockedDep(d) or d.path.len == 0 or
+            cmpPaths(lockFrame, normalizedRoot) == 0:
+          d.path
+        else:
+          relativePath(os.normalizedPath(lockFrame / d.path),
+            normalizedRoot).replace('\\', '/')
       repos.add(ResolvedRepo(
-        name: d.name, path: d.path, projectRemote: "origin",
+        name: d.name, path: placedPath, projectRemote: "origin",
         fetchUrl: d.coordinates.url, revision: d.coordinates.revision,
         vcs: defaultRepoVcs, stability: defaultRepoStability,
         visibility: visibilityFromLockString(d.visibility),
         participation: d.participation, depends: d.depends, tags: d.tags))
       lockedNames.add(d.name)
-      lockedPaths.add(d.path)
+      lockedPaths.add(placedPath)
       if isSelfLockedDep(d):
         rootIdx = repos.high
         rootName = d.name
@@ -84545,10 +84564,16 @@ proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
   if hasCommittedLockWorkspaceMarker(root) and
       not hasResolvedManifestCheckout(root) and
       not isCompositionalWorkspaceToml(root, projectName):
-    let parent = parentDir(root)
-    if parent.len > 0 and parent != root and parentDir(parent).len > 0 and
-        parentDir(parent) != parent:
-      result.add(os.normalizedPath(parent))
+    # The one-level siblings sit beside the directory the lock is placed
+    # from: the root itself, and, in a linked worktree, the same position in
+    # the main worktree (``committedLockPathBase``), whose parent is where
+    # the worktree's ``../<name>`` dependencies are.
+    for base in [root, os.normalizedPath(committedLockPathBase(root))]:
+      let parent = parentDir(base)
+      if parent.len > 0 and parent != base and parentDir(parent).len > 0 and
+          parentDir(parent) != parent and
+          os.normalizedPath(parent) notin result:
+        result.add(os.normalizedPath(parent))
     var loc = lockedDepLocator(root)
     loc.loadMembership()
     if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
@@ -85408,7 +85433,9 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         parsed.progress.beginItem(repo.path, index + 1,
           ctx.resolved.repos.len)
         let abs = parsed.workspaceRoot / repo.path
-        if not dirExists(abs / ".git"):
+        # A linked worktree's `.git` is a file naming its git directory
+        # (https://git-scm.com/docs/gitrepository-layout); it is checked out.
+        if not isGitCheckoutDir(abs):
           ctx.missingSiblings.add(repo)
       if ctx.missingSiblings.len == 0:
         checks.add(HealthCheck(
@@ -87193,7 +87220,7 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
         let res = gitRunPlain(ctx.gitIdentity,
           ["clone", repo.fetchUrl, abs])
-        if res.code == 0 and dirExists(abs / ".git"):
+        if res.code == 0 and isGitCheckoutDir(abs):
           inc cloned
           emit("fix: cloned " & repo.path)
         else:

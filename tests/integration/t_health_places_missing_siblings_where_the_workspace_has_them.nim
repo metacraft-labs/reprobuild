@@ -42,7 +42,12 @@
 ##      checkout inside a member;
 ##   7. a project checkout that carries a workspace state file of its own is
 ##      still a committed-lock-only workspace: its ``../<name>`` siblings are
-##      cloned, not refused.
+##      cloned, not refused;
+##   8. in a linked worktree of the project (``.claude/worktrees/<w>``), the
+##      siblings are those of the main checkout — the lock places them from
+##      the main worktree's position — so the row is ``ok`` and ``--fix``
+##      clones a missing one beside the main checkout, not beside the
+##      worktree.
 ##
 ## Test doubles: none. The production ``repro`` binary, real git, real bare
 ## origins reached by ``file://`` URLs, and a hand-written committed lock in
@@ -370,3 +375,32 @@ suite "repro health places missing siblings where the workspace has them":
       check "refusing to clone" notin fixed.output
       check dirExists(dest / ".git")
       check "fix: siblings: cloned 1, failed 0" in fixed.output
+
+  test "a linked worktree finds the main checkout's siblings":
+    if findExe("git").len == 0:
+      skip("git not on PATH; this case builds real repositories")
+    else:
+      let fx = setupFixture("repro-health-sib-worktree-")
+      defer: removeDir(fx.scratch)
+      let app = fx.dev / "app"
+      fx.cloneApp(app)
+      fx.cloneSibling("lib-a", fx.dev / "lib-a")
+      let worktree = app / ".claude" / "worktrees" / "w"
+      discard fx.git("-C " & q(app) & " worktree add -q --detach " &
+        q(worktree))
+
+      let diag = fx.health(worktree, fix = false)
+      checkpoint("health (worktree):\n" & diag.output)
+      let row = siblingsRow(diag.output)
+      # lib-a is found beside the main checkout; only lib-b is missing.
+      check "lib-a" notin row
+      check "missing checkouts: ../../../../lib-b (" & (fx.dev / "lib-b") &
+        ")" in row
+
+      let fixed = fx.health(worktree, fix = true)
+      checkpoint("health --fix (worktree):\n" & fixed.output)
+      check "refusing to clone" notin fixed.output
+      check dirExists(fx.dev / "lib-b" / ".git")
+      check not dirExists(app / ".claude" / "worktrees" / "lib-b")
+      check not dirExists(app / ".claude" / "worktrees" / "lib-a")
+      check " ok " in siblingsRow(fixed.output)
