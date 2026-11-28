@@ -27445,6 +27445,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g06",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim",
+    binary: "build/test-bin/t_health_places_missing_siblings_where_the_workspace_has_them",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g07",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_health_push_gateway_check_reports_observed_state.nim",
     binary: "build/test-bin/t_health_push_gateway_check_reports_observed_state",
     defines: @[],
@@ -28186,7 +28198,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g07",
+    group: "t_group_tests_integration_g08",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_integration_hcr_linux_elf_object_parsing_and_patch_plan.nim",
@@ -28906,7 +28918,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g08",
+    group: "t_group_tests_integration_g09",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_local_daemons_control_plane_m1.nim",
@@ -29530,7 +29542,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g09",
+    group: "t_group_tests_integration_g10",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_lock_url_spelling_does_not_depend_on_the_writing_clone.nim",
@@ -30250,7 +30262,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g10",
+    group: "t_group_tests_integration_g11",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_nf4_foreign_env_contract.nim",
@@ -40280,6 +40292,7 @@ const pythonTestPaths*: seq[string] = @[
   "tests/unit/test_build_apps_width.py",
   "tests/unit/test_build_report_attribution.py",
   "tests/unit/test_bump_version.py",
+  "tests/unit/test_check_markdown_link_targets.py",
   "tests/unit/test_check_markdown_links_stay_in_repo.py",
   "tests/unit/test_check_private_pm_references.py",
   "tests/unit/test_check_superseded_doc_pointers.py",
