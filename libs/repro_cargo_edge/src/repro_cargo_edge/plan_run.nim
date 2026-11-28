@@ -125,6 +125,9 @@ const
   CargoHomeSubdir* = "cargo-home"
   HomeSubdir* = "home"
   TmpSubdir* = "tmp"
+  TlsSubdir* = "tls"
+    ## The record run's empty trust store and OpenSSL configuration
+    ## (`hostTlsReadsAvoided`).
   MetadataFile* = "metadata.json"
   VendorSubdir* = "vendor"
   VendorSourceName = "repro-store-crates"
@@ -520,6 +523,38 @@ proc tomlString(s: string): string =
     else: result.add ch
   result.add "\""
 
+proc hostTlsReadsAvoided*(dir: string): seq[(string, string)] =
+  ## The variables that keep cargo's start-up off the host's TLS and git
+  ## configuration, and the empty bundle, certificate directory and OpenSSL
+  ## configuration they name, made in `dir`.
+  ##
+  ## Every cargo process sets up libgit2 at start-up, `--offline` or not,
+  ## and that does two things that read the host (measured with the
+  ## official cargo 1.94.0 and 1.97.1, `strace -f`):
+  ##
+  ## - it looks for a certificate bundle, unless `SSL_CERT_FILE` and
+  ##   `SSL_CERT_DIR` both name existing paths, and reads the bundle it
+  ##   finds (`/etc/pki/tls/certs/ca-bundle.crt` on the measured host).
+  ##   OpenSSL then reads its configuration (`<OPENSSLDIR>/openssl.cnf`)
+  ##   unless `OPENSSL_CONF` names one;
+  ## - it opens git's configuration (`/etc/gitconfig`, `~/.gitconfig`) to
+  ##   look for `http.proxy`, unless cargo's own `http.proxy` is set.
+  ##
+  ## The record run is offline and contacts nothing, so it trusts no
+  ## certificate, has no OpenSSL configuration and no proxy: the bundle and
+  ## the configuration are empty files and `CARGO_HTTP_PROXY` is empty.
+  ## What remains is the `stat` of the fixed directories the certificate
+  ## search walks until the first that exists, which are probes. Should
+  ## the run reach the network after all, an empty bundle makes the
+  ## connection fail rather than trust the host's certificates.
+  createDir(dir / "certs")
+  writeFile(dir / "ca-bundle.pem", "")
+  writeFile(dir / "openssl.cnf", "")
+  @[("SSL_CERT_FILE", dir / "ca-bundle.pem"),
+    ("SSL_CERT_DIR", dir / "certs"),
+    ("OPENSSL_CONF", dir / "openssl.cnf"),
+    ("CARGO_HTTP_PROXY", "")]
+
 proc runCargoPlan*(opts: PlanRunOptions): int =
   ## The edge's process (see the module docstring). Raises `PlanRunError`
   ## (or `CargoPlanError`, `RecordModeError`) on failure.
@@ -589,11 +624,18 @@ proc runCargoPlan*(opts: PlanRunOptions): int =
     let tmp = scratch / TmpSubdir
     emptyOrAbsent(tmp, "the edge-private TMPDIR")
     createDir(tmp)
-    let callerTmp = (existsEnv("TMPDIR"), getEnv("TMPDIR"))
+    let tls = scratch / TlsSubdir
+    emptyOrAbsent(tls, "the record run's trust store")
+    var private = @[("TMPDIR", tmp)]
+    private.add hostTlsReadsAvoided(tls)
+    var callerVars: seq[(string, bool, string)]
+    for (name, _) in private:
+      callerVars.add (name, existsEnv(name), getEnv(name))
     defer:
-      if callerTmp[0]: putEnv("TMPDIR", callerTmp[1])
-      else: delEnv("TMPDIR")
-    putEnv("TMPDIR", tmp)
+      for (name, had, value) in callerVars:
+        if had: putEnv(name, value)
+        else: delEnv(name)
+    for (name, value) in private: putEnv(name, value)
 
     var rootLines = @["project=" & project, TargetRootLabel & "=" & targetDir,
       ScratchRootLabel & "=" & scratch]

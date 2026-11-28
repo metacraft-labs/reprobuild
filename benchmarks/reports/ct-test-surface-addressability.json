@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22053,
-      "suite": 5192
+      "case": 22062,
+      "suite": 5195
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26237,
+      "nim-unittest": 26249,
       "python-pytest": 7,
       "python-unittest": 998
     },
-    "itemsTotal": 27245,
+    "itemsTotal": 27257,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22053,
-    "casesAddressableThroughTheSurface": 20753,
+    "caseItemsInCatalog": 22062,
+    "casesAddressableThroughTheSurface": 20762,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22033,
+    "distinctCaseIdentities": 22042,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3338,
-      "compared": 3347,
+      "agree": 3341,
+      "compared": 3350,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3347,
+    "sourcesAddressableThroughTheSurface": 3350,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3355,
-    "trackedStaticCaseCount": 21168
+    "trackedNimSuiteSources": 3358,
+    "trackedStaticCaseCount": 21177
   },
   "schemaVersion": 2,
   "surface": {
@@ -611,12 +611,14 @@
     "libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim",
     "libs/repro_build_engine/tests/t_present_outputs_without_a_record_do_not_make_an_action_up_to_date.nim",
     "libs/repro_build_engine/tests/t_preserve_tree_rerun_never_writes_through_links.nim",
+    "libs/repro_build_engine/tests/t_probed_directory_listing_leaves_the_probe_key.nim",
     "libs/repro_build_engine/tests/t_provision_receipt_publish_is_atomic.nim",
     "libs/repro_build_engine/tests/t_published_record_states_evidence_source.nim",
     "libs/repro_build_engine/tests/t_publishers_refuse_level1_records.nim",
     "libs/repro_build_engine/tests/t_publishers_refuse_zero_evidence_records.nim",
     "libs/repro_build_engine/tests/t_relocatable_record_follows_the_working_tree.nim",
     "libs/repro_build_engine/tests/t_remove_before_run.nim",
+    "libs/repro_build_engine/tests/t_renamed_away_paths_are_changes.nim",
     "libs/repro_build_engine/tests/t_run_build_returns_its_results_without_copying.nim",
     "libs/repro_build_engine/tests/t_scratch_dirs.nim",
     "libs/repro_build_engine/tests/t_self_written_set_is_derived.nim",
@@ -3441,6 +3443,7 @@
     "tests/integration/test_cs_m14_shim_answers_tests_entry.nim",
     "tests/integration/test_cs_m8d_generated_packages_add_completion.nim",
     "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
+    "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
     "tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim",
     "tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim",
