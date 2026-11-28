@@ -35104,7 +35104,8 @@ proc runBuildCommand(args: openArray[string]; publicCliPath: string;
                      graphAugmenter: BuildGraphAugmenter = nil): int =
   ## `runBuildCommandBody`, then the one-line summary of the provider startup
   ## failures it met (`providerStartupFailureSummary`). Those stay non-fatal:
-  ## each skips only its own package's registrations, and the build goes on.
+  ## each costs only that package's speculative startup pass -- its body runs
+  ## again for every real request -- and the build goes on.
   ## The summary is written however the body ends, so a build that stopped
   ## for another reason still names them last.
   resetProviderStartupFailures()
