@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22006,
-      "suite": 5181
+      "case": 22040,
+      "suite": 5187
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26193,
+      "nim-unittest": 26219,
       "python-pytest": 7,
-      "python-unittest": 984
+      "python-unittest": 998
     },
-    "itemsTotal": 27187,
+    "itemsTotal": 27227,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22006,
-    "casesAddressableThroughTheSurface": 20719,
+    "caseItemsInCatalog": 22040,
+    "casesAddressableThroughTheSurface": 20740,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 21986,
+    "distinctCaseIdentities": 22020,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3329,
-      "compared": 3338,
+      "agree": 3333,
+      "compared": 3342,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3338,
+    "sourcesAddressableThroughTheSurface": 3342,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3346,
-    "trackedStaticCaseCount": 21134
+    "trackedNimSuiteSources": 3350,
+    "trackedStaticCaseCount": 21155
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "746a73fd92f7d51f970910820f3ed136aebc59a2f58a0b0f6f97263d6d8eafe6"
+    "sha256": "ee098e52f64984e71c20a8bcf47018c1b5dc43be679ca4bc94c91e78cc4b0ad5"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1673,6 +1673,7 @@
     "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
     "libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim",
+    "libs/repro_tool_profiles/tests/t_path_mode_refuses_an_unwrapped_nix_compiler.nim",
     "libs/repro_tool_profiles/tests/t_path_sidecar_batches.nim",
     "libs/repro_tool_profiles/tests/t_provisioning_pin_selects_and_keys.nim",
     "libs/repro_tool_profiles/tests/t_realization_selection.nim",
@@ -2654,6 +2655,7 @@
     "tests/integration/t_health_fix_remediates_safe_issues_only.nim",
     "tests/integration/t_health_names_the_binary_skew_and_does_not_propose_an_older_ensure.nim",
     "tests/integration/t_health_names_the_row_and_checkout_it_is_in.nim",
+    "tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim",
     "tests/integration/t_health_push_gateway_check_reports_observed_state.nim",
     "tests/integration/t_health_reports_a_disagreement_between_two_repro_resolutions.nim",
     "tests/integration/t_health_reports_a_malformed_repo_fragment.nim",
@@ -2819,6 +2821,7 @@
     "tests/integration/t_lock_refresh_refuses_an_unreadable_recipe.nim",
     "tests/integration/t_lock_refresh_repin_clears_a_conflict_from_a_newly_declared_producer.nim",
     "tests/integration/t_lock_refresh_reuses_monitored_provider_metadata.nim",
+    "tests/integration/t_lock_refresh_takes_no_write_flag.nim",
     "tests/integration/t_lock_repin_after_testing_makes_the_commit_uncovered.nim",
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
     "tests/integration/t_lock_store_backend_roundtrip_each_backend.nim",
@@ -2955,6 +2958,7 @@
     "tests/integration/t_pre_push_gate_checks_only_pushed_repo_dependency_closure.nim",
     "tests/integration/t_pre_push_gate_enforces_inside_a_linked_worktree.nim",
     "tests/integration/t_pre_push_gate_judges_a_large_reference_tree.nim",
+    "tests/integration/t_pre_push_identity_of_a_linked_worktree_beside_a_redirected_checkout.nim",
     "tests/integration/t_pre_push_identity_of_a_nested_submodule_checkout.nim",
     "tests/integration/t_pre_push_lock_records_unmaterialized_declared_repo.nim",
     "tests/integration/t_pre_push_membership_repo_scopes_to_touched_fragments.nim",

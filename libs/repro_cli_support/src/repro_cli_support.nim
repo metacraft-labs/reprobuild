@@ -18401,12 +18401,14 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
         # PATH-only and realizes nothing else (operator decision of
         # 2026-11-17, reprobuild-pm issue
         # 2026-11-12-per-mode-fallback-semantics-disagree). A tool that IS
-        # on PATH but outside its declared range is refused, and that is
-        # worth a warning: the shell would otherwise run it unannounced.
+        # on PATH but outside its declared range, or an unwrapped Nix
+        # compiler, is refused, and that is worth a warning: the shell
+        # would otherwise run it unannounced.
         # An OVERRIDDEN tool is never "merely absent": its override named
         # an arm that failed, and that is reported: a failed realization of
         # an overridden tool is never replaced by the ambient PATH.
         if mode == tpmPathOnly and not (toolErr of UsesVersionOutOfRange) and
+            not (toolErr of UnwrappedNixCompilerOnPath) and
             not winningOverride(activeToolProvisioningOverrides,
               useDef.packageSelector).found:
           inc absentInPathMode
@@ -33057,10 +33059,15 @@ proc committedLockPathBase(projectRoot: string): string =
 # shares:
 #
 #   1. a develop override of that name (`.repro/develop-overrides.toml` of the
-#      lock's directory, then of the enclosing workspace root) — the specified
-#      home of a local materialization (§"Develop-Mode Override File");
+#      lock's directory, then of the enclosing workspace root when the lock
+#      belongs to that workspace, as in rule 2) — the specified home of a
+#      local materialization (§"Develop-Mode Override File");
 #   2. the enclosing workspace's DECLARED membership (`repos/*.toml`): where
-#      the manifest puts the repository of that name;
+#      the manifest puts the repository of that name — consulted only when the
+#      lock belongs to that workspace (`lockBelongsToWorkspace`: a directory
+#      between the lock's directory and the workspace root is a checkout some
+#      fragment declares, or none of them is a checkout), never for a checkout
+#      that merely sits below a workspace root it is not a member of;
 #   3. a directory of that name that is actually present BENEATH the lock's
 #      directory: `<lock dir>/<name>` when the lock's directory is not itself
 #      a repository — a committed-lock-only workspace root, whose member repos
@@ -33100,13 +33107,28 @@ type
     lockDir: string            ## the directory holding the lock, as invoked
     pathBase: string           ## ``committedLockPathBase(lockDir)``
     overrides: Table[string, string]
-      ## dependency name -> absolute override ``local_path``
+      ## dependency name -> absolute override ``local_path``, from the lock's
+      ## own directory
+    outerRoot: string
+      ## The enclosing workspace root (``findWorkspaceRoot`` of ``pathBase``)
+      ## when it is not the lock's directory; "" otherwise.
+    outerOverrides: Table[string, string]
+      ## Like ``overrides``, from ``outerRoot``'s override file. Honoured only
+      ## when the lock belongs to that workspace (``lockBelongsToOuter``).
+    belongsChecked: bool
+    belongs: bool
+      ## Memo of ``lockBelongsToOuter``.
     membershipLoaded: bool
     members: Table[string, string]
       ## repository name -> absolute manifest-declared checkout
+    membershipRoot: string
+      ## The workspace root whose declared membership ``members`` holds, when
+      ## ``loadMembership`` applied one; "" otherwise (including when the
+      ## caller supplied the membership). ``repro health --fix`` counts it as
+      ## part of the extent it may clone into.
 
-proc addDevelopOverridesOf(loc: var LockedDepLocator; root: string) =
-  ## Fold ``<root>/.repro/develop-overrides.toml`` into ``loc``; an entry
+proc addDevelopOverridesOf(table: var Table[string, string]; root: string) =
+  ## Fold ``<root>/.repro/develop-overrides.toml`` into ``table``; an entry
   ## already placed by an earlier file wins. An unreadable file contributes
   ## nothing: an override is a local preference, and the strict reader of
   ## that file is `repro develop`'s business, not every lock reader's.
@@ -33115,8 +33137,8 @@ proc addDevelopOverridesOf(loc: var LockedDepLocator; root: string) =
     if doc.isNone: return
     for e in listOverrides(doc.get()):
       if e.package.len == 0 or e.local_path.len == 0: continue
-      if e.package in loc.overrides: continue
-      loc.overrides[e.package] =
+      if e.package in table: continue
+      table[e.package] =
         os.normalizedPath(absolutePath(e.local_path, root))
   except CatchableError:
     discard
@@ -33130,11 +33152,13 @@ proc lockedDepLocator*(lockDir: string; pathBase = ""): LockedDepLocator =
   result = LockedDepLocator(lockDir: dir,
     pathBase: (if pathBase.len > 0: pathBase else: committedLockPathBase(dir)),
     overrides: initTable[string, string](),
+    outerOverrides: initTable[string, string](),
     members: initTable[string, string]())
-  result.addDevelopOverridesOf(dir)
+  result.overrides.addDevelopOverridesOf(dir)
   let ws = findWorkspaceRoot(result.pathBase)
   if ws.len > 0 and cmpPaths(os.normalizedPath(absolutePath(ws)), dir) != 0:
-    result.addDevelopOverridesOf(os.normalizedPath(absolutePath(ws)))
+    result.outerRoot = os.normalizedPath(absolutePath(ws))
+    result.outerOverrides.addDevelopOverridesOf(result.outerRoot)
 
 proc lockedDepLocator*(lockDir, workspaceRoot: string;
     members: openArray[tuple[name, path: string]];
@@ -33145,11 +33169,83 @@ proc lockedDepLocator*(lockDir, workspaceRoot: string;
   ## then resolves the membership once, not once per lock.
   result = lockedDepLocator(lockDir, pathBase)
   result.membershipLoaded = true
+  # The caller walks the participating repos of ``workspaceRoot``, so the lock
+  # is one of that workspace's own.
+  result.belongsChecked = true
+  result.belongs = true
   for m in members:
     if m.name.len == 0 or m.path.len == 0 or m.name in result.members:
       continue
     result.members[m.name] =
       os.normalizedPath(absolutePath(m.path, workspaceRoot))
+
+proc declaredFragmentCheckouts(ws: string): seq[string] =
+  ## The absolute checkout of every repository a ``repos/*.toml`` fragment of
+  ## ``ws``'s manifests declares, whether or not an enabled project includes
+  ## it. An unreadable fragment contributes nothing.
+  let reposDir = manifestsRoot(ws) / "repos"
+  if not dirExists(reposDir): return
+  for kind, path in walkDir(reposDir):
+    if kind notin {pcFile, pcLinkToFile} or not path.endsWith(".toml"):
+      continue
+    try:
+      # Manifest file I/O the compiler cannot prove GC-safe; lock readers call
+      # this from `{.gcsafe.}` procs on the owning thread (see
+      # ``loadMembership`` for the same cast).
+      var fragment: RepoFragment
+      {.cast(gcsafe).}:
+        fragment = readRepoFragment(path)
+      if fragment.repo.path.len > 0:
+        result.add(os.normalizedPath(absolutePath(fragment.repo.path, ws)))
+    except CatchableError:
+      discard
+
+proc lockBelongsToWorkspace(pathBase, ws: string;
+    declared: openArray[string]): bool =
+  ## Does the lock whose frame is ``pathBase`` belong to the workspace rooted
+  ## at ``ws`` (Workspace-Manifests.md §"The locked-dependency model", rule
+  ## 2)? ``declared`` holds the absolute checkouts the workspace's resolved
+  ## membership names; every fragment its manifests declare counts as well.
+  ##
+  ## The nearest marked ancestor is not necessarily the lock's workspace: a
+  ## project cloned into a plain directory below a home directory that is
+  ## itself a workspace root finds that home workspace, which declares its own
+  ## ``<home>/<name>`` checkouts and knows nothing of this one. Placing the
+  ## lock's dependencies by it (or by its develop overrides) put every
+  ## sibling at ``<home>/<name>`` while the real checkouts sat at
+  ## ``../<name>``, and ``repro health --fix`` cloned them into the home
+  ## directory.
+  ##
+  ## So the directories from ``pathBase`` up to, not including, ``ws`` are
+  ## examined. The lock belongs when one of them is a declared checkout (the
+  ## lock is a member's own, or sits anywhere inside a member's tree, such as
+  ## a nested ``deps/<name>`` checkout or a subdirectory project), or when none
+  ## of them is a checkout at all (the lock is the root repository's own, or
+  ## sits in a plain directory of the workspace). A ``ws`` that is not an
+  ## ancestor of ``pathBase`` was named explicitly (``REPRO_WORKSPACE_CONFIG``)
+  ## and is taken as the lock's workspace.
+  if cmpPaths(pathBase, ws) == 0: return true
+  let rel = relativePath(pathBase, ws).replace('\\', '/')
+  if rel.len == 0 or rel == ".." or rel.startsWith("../") or rel.isAbsolute:
+    return true
+  var fragments: seq[string]
+  var fragmentsRead = false
+  var sawCheckout = false
+  var probe = pathBase
+  while probe.len > 0 and cmpPaths(probe, ws) != 0:
+    if isGitCheckoutDir(probe):
+      sawCheckout = true
+      for path in declared:
+        if cmpPaths(path, probe) == 0: return true
+      if not fragmentsRead:
+        fragments = declaredFragmentCheckouts(ws)
+        fragmentsRead = true
+      for path in fragments:
+        if cmpPaths(path, probe) == 0: return true
+    let parent = parentDir(probe)
+    if parent.len == 0 or parent == probe: break
+    probe = parent
+  not sawCheckout
 
 proc loadMembership(loc: var LockedDepLocator) =
   ## Resolve the enclosing workspace's membership into ``loc.members``, once.
@@ -33180,12 +33276,35 @@ proc loadMembership(loc: var LockedDepLocator) =
     {.cast(gcsafe).}:
       repos = resolveWorkspaceProjectShared(ws, "",
         "placing a locked dependency").resolved.repos
+    var members = initTable[string, string]()
     for r in repos:
-      if r.name.len == 0 or r.path.len == 0 or r.name in loc.members:
+      if r.name.len == 0 or r.path.len == 0 or r.name in members:
         continue
-      loc.members[r.name] = os.normalizedPath(absolutePath(r.path, ws))
+      members[r.name] = os.normalizedPath(absolutePath(r.path, ws))
+    # The membership describes this lock only when the lock BELONGS to that
+    # workspace (``lockBelongsToWorkspace``); otherwise rules 3 and 4 decide.
+    var declared: seq[string]
+    for path in members.values: declared.add(path)
+    if not lockBelongsToWorkspace(loc.pathBase, ws, declared):
+      return
+    for name, path in members:
+      if name notin loc.members:
+        loc.members[name] = path
+    loc.membershipRoot = ws
   except CatchableError:
     discard
+
+proc lockBelongsToOuter(loc: var LockedDepLocator): bool =
+  ## Does this lock belong to the enclosing workspace ``loc.outerRoot``
+  ## (``lockBelongsToWorkspace``)? Memoized; false when there is none.
+  if loc.belongsChecked: return loc.belongs
+  loc.belongsChecked = true
+  loc.belongs = false
+  if loc.outerRoot.len == 0: return false
+  loc.loadMembership()
+  loc.belongs = loc.membershipRoot.len > 0 or
+    lockBelongsToWorkspace(loc.pathBase, loc.outerRoot, [])
+  loc.belongs
 
 proc lockedDepCheckoutPath*(loc: var LockedDepLocator; name: string;
     honourOverrides = true): string =
@@ -33205,6 +33324,12 @@ proc lockedDepCheckoutPath*(loc: var LockedDepLocator; name: string;
     else: rel
   if honourOverrides and name in loc.overrides:
     let rel = loc.placed(loc.overrides[name])
+    if rel.len > 0: return rel
+  # The enclosing workspace's overrides speak for that workspace's checkouts
+  # only, exactly like its membership below (``lockBelongsToOuter``).
+  if honourOverrides and name in loc.outerOverrides and
+      loc.lockBelongsToOuter():
+    let rel = loc.placed(loc.outerOverrides[name])
     if rel.len > 0: return rel
   loc.loadMembership()
   if name in loc.members:
@@ -49691,7 +49816,10 @@ type
     repoIndex: int
     worktree: GitWorktreeDiscovery
     diagnostic: string
-    previousIdentityNotice: string
+    identityNotice: string
+      ## When found: a notice the gate prints with its verdict — the match
+      ## came through a declared previous identity, or through the Git common
+      ## directory of a declared checkout that is not its own worktree root.
     declaredCheckoutIndex: int
       ## When not found: the declared repo whose checkout EXISTS and whose
       ## remote identity the pushed worktree shares, or -1. The pushed
@@ -49859,6 +49987,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
     return
 
   var commonMatches: seq[int]
+  var commonNotices = initTable[int, string]()
   var missingDeclaredWorktrees = initHashSet[int]()
   var presentDeclaredWorktrees: seq[int]
   for index, repo in repos:
@@ -49869,6 +49998,40 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
         commonMatches.add(index)
       else:
         presentDeclaredWorktrees.add(index)
+    elif hasGitEntry(declaredPath):
+      # The declared path holds a repository (`.git` is there), but Git does
+      # not answer the path as its worktree root. In practice this is a
+      # `core.worktree` in the SHARED config — which every linked worktree of
+      # the repository reads — pointing the main worktree at another
+      # directory, so `rev-parse --show-toplevel` from the declared path
+      # answers that directory. The repository is still the one at the
+      # declared path, and sharing its Git common directory is what this
+      # step identifies a linked worktree by, so read it from the declared
+      # path's OWN `.git` entry: `--git-dir` binds to exactly that entry and
+      # never walks up, so a plain directory nested in another checkout
+      # cannot borrow the enclosing repository's identity. This must not
+      # become remote recovery for a corrupt checkout (below): only a
+      # worktree that shares this object store matches here. Without it,
+      # every push from every linked worktree of such a repository was
+      # refused as matching no declared repo.
+      let common = gitRunPlainQuery(identity,
+        ["--git-dir=" & declaredPath / ".git", "rev-parse", "--git-common-dir"])
+      let declaredCommon =
+        if common.code == 0 and common.output.strip().len > 0:
+          canonicalDiscoveredGitPath(declaredPath, common.output.strip())
+        else: ""
+      if declaredCommon.len > 0 and
+          samePathIdentity(result.worktree.commonDir, declaredCommon):
+        commonMatches.add(index)
+        commonNotices[index] = "recognized '" & repo.name & "' by its Git " &
+          "common directory, but its declared checkout at " &
+          canonicalDiscoveredGitPath(workspaceRoot, declaredPath) &
+          " is not its own Git worktree root (" &
+          declaredWorktree.diagnostic & "); a `core.worktree` in " &
+          canonicalDiscoveredGitPath(declaredPath, declaredCommon) /
+            "config" & " is the usual cause: check `git -C " &
+          remedyPathWord(canonicalDiscoveredGitPath(workspaceRoot,
+            declaredPath)) & " config --get core.worktree`"
     elif not dirExists(declaredPath) and not fileExists(declaredPath) and
         not symlinkExists(declaredPath):
       # Remote identity is a recovery path for an ABSENT declared checkout,
@@ -49881,6 +50044,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
   if commonMatches.len == 1:
     result.found = true
     result.repoIndex = commonMatches[0]
+    result.identityNotice = commonNotices.getOrDefault(result.repoIndex)
     return
   if commonMatches.len > 1:
     result.ambiguous = true
@@ -49917,7 +50081,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
   if previousMatches.len == 1:
     result.found = true
     result.repoIndex = previousMatches[0]
-    result.previousIdentityNotice = previousNotices[result.repoIndex]
+    result.identityNotice = previousNotices[result.repoIndex]
     return
   if previousMatches.len > 1:
     result.ambiguous = true
@@ -49952,7 +50116,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
   if remoteMatches.len == 1:
     result.found = true
     result.repoIndex = remoteMatches[0]
-    result.previousIdentityNotice = previousNotices.getOrDefault(result.repoIndex)
+    result.identityNotice = previousNotices.getOrDefault(result.repoIndex)
   elif remoteMatches.len > 1:
     result.ambiguous = true
     result.diagnostic = "more than one declared repo matches the pushed " &
@@ -77221,6 +77385,17 @@ proc executeCheckPrePush(parsed: CheckArgs;
   # observers: it is the shared workspace-level diff that `sync` and `status`
   # also print, so it reads the DECLARED checkouts and would otherwise report a
   # different answer than they do for the same workspace.
+  template recordRefusalActiveBranch() =
+    # An identity refusal returns before the branch is derived below, and the
+    # report's header line then read `branch=<none>` for a workspace that has
+    # one. Best effort: a state file the strict reader rejects must not
+    # replace the identity refusal with its own error.
+    try:
+      result.activeBranch = deriveCheckActiveBranch(
+        parsed, workspaceLocal, resolved)
+    except CatchableError:
+      discard
+
   var currentRepoPath = ""
   var currentRepoName = ""
   var currentRepoMatch: RepoWorktreeMatch
@@ -77231,8 +77406,8 @@ proc executeCheckPrePush(parsed: CheckArgs;
       let repo = resolved.repos[currentRepoMatch.repoIndex]
       currentRepoPath = repo.path
       currentRepoName = repo.name
-      if currentRepoMatch.previousIdentityNotice.len > 0:
-        result.notices.add(currentRepoMatch.previousIdentityNotice)
+      if currentRepoMatch.identityNotice.len > 0:
+        result.notices.add(currentRepoMatch.identityNotice)
     elif currentRepoMatch.ambiguous:
       result.failures.add(CheckFailure(
         repo: "",
@@ -77241,6 +77416,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
           "repair its Git remote, then retry the push",
         evidence: currentRepoMatch.diagnostic))
       result.exitCode = 2
+      recordRefusalActiveBranch()
       return
 
   let layerLocations = enumerateManifestLayerLocations(
@@ -77301,6 +77477,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
       remediation: remediation,
       evidence: currentRepoMatch.diagnostic))
     result.exitCode = 2
+    recordRefusalActiveBranch()
     return
 
   result.activeBranch = deriveCheckActiveBranch(
@@ -83876,6 +84053,14 @@ type
       ## Malformed workspace files ``gatherHealthChecks`` set aside; the rows
       ## then describe the workspace without them, so ``--fix`` must not act.
     missingSiblings: seq[ResolvedRepo]
+    siblingDestinations: seq[string]
+      ## Parallel to ``missingSiblings``: the absolute directory a clone of
+      ## each would create (``siblingDestination``).
+    siblingExtent: seq[string]
+      ## The directories ``--fix`` may clone into (``siblingCloneExtent``).
+    siblingRefused: seq[bool]
+      ## Parallel to ``missingSiblings``: the destination lies outside
+      ## ``siblingExtent``, so ``--fix`` refuses to clone it.
     gitIdentity: GitToolIdentity
     gitOk: bool
     leafReports: seq[LeafCheckReport]
@@ -84331,6 +84516,45 @@ const HealthDigestMaxShown = 5
   ## finding list, so it is a constant rather than a per-call-site default:
   ## two rows that digested at different widths would make the `(+N more)`
   ## suffix unreadable as a convention.
+
+proc siblingDestination(workspaceRoot: string; repo: ResolvedRepo): string =
+  ## The absolute directory a clone of the missing ``repo`` creates: its
+  ## location (relative to ``workspaceRoot``, as the membership resolution
+  ## states it) joined to the root. Printed by the ``siblings`` row and its
+  ## ``--fix`` so the directory is on screen before anything is created there.
+  os.normalizedPath(absolutePath(repo.path, workspaceRoot))
+
+proc pathIsAtOrBelow(path, base: string): bool =
+  ## ``path`` is ``base`` or lies beneath it. Both absolute and normalized.
+  if cmpPaths(path, base) == 0: return true
+  let rel = relativePath(path, base).replace('\\', '/')
+  rel.len > 0 and rel != "." and rel != ".." and
+    not rel.startsWith("../") and not rel.isAbsolute
+
+proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
+  ## The directories ``repro health --fix`` may clone a missing sibling into
+  ## (CLI/health.md §"Dependencies / siblings"): the workspace root; and, for
+  ## a committed-lock-only workspace (one whose membership the resolution
+  ## ladder derives from its committed ``repro.lock``: no resolved manifest
+  ## checkout and no compositional state file, whatever other state file it
+  ## carries), the root's parent, where the one-level ``../<name>`` placement
+  ## puts its siblings — unless that parent is the filesystem root — plus the
+  ## root of an enclosing workspace whose declared membership placed them. A
+  ## develop override may name any directory; one outside this extent is not
+  ## a place a repair should create a repository in unasked.
+  let root = os.normalizedPath(absolutePath(workspaceRoot))
+  result = @[root]
+  if hasCommittedLockWorkspaceMarker(root) and
+      not hasResolvedManifestCheckout(root) and
+      not isCompositionalWorkspaceToml(root, projectName):
+    let parent = parentDir(root)
+    if parent.len > 0 and parent != root and parentDir(parent).len > 0 and
+        parentDir(parent) != parent:
+      result.add(os.normalizedPath(parent))
+    var loc = lockedDepLocator(root)
+    loc.loadMembership()
+    if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
+      result.add(loc.membershipRoot)
 
 proc formatFindingList(items: openArray[string]; verbose: bool;
                        maxShown = HealthDigestMaxShown): string =
@@ -85196,8 +85420,19 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
             " declared repos checked out",
           remedy: "", fixKind: hfNone))
       else:
+        ctx.siblingExtent = siblingCloneExtent(parsed.workspaceRoot,
+          parsed.projectName)
         var names: seq[string]
-        for repo in ctx.missingSiblings: names.add(repo.path)
+        for repo in ctx.missingSiblings:
+          let dest = siblingDestination(parsed.workspaceRoot, repo)
+          var inside = false
+          for base in ctx.siblingExtent:
+            if pathIsAtOrBelow(dest, base):
+              inside = true
+              break
+          ctx.siblingDestinations.add(dest)
+          ctx.siblingRefused.add(not inside)
+          names.add(repo.path & " (" & dest & ")")
         checks.add(HealthCheck(
           name: "siblings",
           status: hsFail,
@@ -86842,12 +87077,28 @@ proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
     of hfStartDaemon:
       steps.add(c.name & ": start the user store daemon")
     of hfCloneSiblings:
-      var names: seq[string]
-      for repo in ctx.missingSiblings: names.add(repo.path)
-      steps.add(c.name & ": clone " & $names.len & " missing " &
-        (if names.len == 1: "repository" else: "repositories") &
-        " over the network (" & formatFindingList(names, parsed.verbose) &
-        ")")
+      # Every directory the fix will create is named here, absolute, and so is
+      # every destination it will refuse (CLI/health.md §"Dependencies /
+      # siblings"): the declared form alone (`../../../x`) hid that the clones
+      # were about to land in the home directory.
+      var names, dests, refused: seq[string]
+      for i, repo in ctx.missingSiblings:
+        if i < ctx.siblingRefused.len and ctx.siblingRefused[i]:
+          refused.add(ctx.siblingDestinations[i])
+        else:
+          names.add(repo.path)
+          dests.add(ctx.siblingDestinations[i])
+      var parts: seq[string]
+      if names.len > 0:
+        parts.add("clone " & $names.len & " missing " &
+          (if names.len == 1: "repository" else: "repositories") &
+          " over the network (" & formatFindingList(names, parsed.verbose) &
+          ") into " & formatFindingList(dests, parsed.verbose))
+      if refused.len > 0:
+        parts.add("refuse " & $refused.len & " outside the workspace (" &
+          ctx.siblingExtent.join(", ") & "): " &
+          formatFindingList(refused, parsed.verbose))
+      steps.add(c.name & ": " & parts.join("; "))
     of hfEnsureVcsHooks:
       steps.add(c.name & ": reinstall the managed VCS hooks across the " &
         "workspace")
@@ -86928,10 +87179,19 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
         emit("fix: cannot clone siblings (no usable git tool)")
         continue
       let total = ctx.missingSiblings.len
-      var cloned = 0
+      var cloned, refusedCount = 0
       for i, repo in ctx.missingSiblings:
-        let abs = parsed.workspaceRoot / repo.path
-        emit("fix: cloning missing sibling " & repo.path &
+        let abs = siblingDestination(parsed.workspaceRoot, repo)
+        # A destination outside the workspace this run diagnoses is refused,
+        # never created (CLI/health.md §"Dependencies / siblings").
+        if i < ctx.siblingRefused.len and ctx.siblingRefused[i]:
+          inc refusedCount
+          emit("fix: refusing to clone " & repo.path & " into " & abs &
+            ": outside the workspace (" & ctx.siblingExtent.join(", ") &
+            "); clone it by hand or correct its develop override if that " &
+            "location is intended (" & $(i + 1) & "/" & $total & ")")
+          continue
+        emit("fix: cloning missing sibling " & repo.path & " into " & abs &
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
         let res = gitRunPlain(ctx.gitIdentity,
           ["clone", repo.fetchUrl, abs])
@@ -86942,7 +87202,8 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
           emit("fix: clone of " & repo.path & " failed: " &
             res.output.strip())
       emit("fix: siblings: cloned " & $cloned & ", failed " &
-        $(total - cloned))
+        $(total - cloned - refusedCount) &
+        (if refusedCount > 0: ", refused " & $refusedCount else: ""))
     of hfEnsureVcsHooks:
       # Reinstalling a managed hook is additive and reversible: a foreign
       # hook found at the canonical path is preserved as
@@ -99888,8 +100149,10 @@ proc lockVerbInputsOf[T](c: T; verb: string; r: var LockVerbInputs): int =
   ## ``repro lock solve`` / ``refresh`` / ``validate`` from their
   ## configuration: ``[<projectDir>] [--inputs <file>] [--lock <file>]
   ## [--platform <p>] [--strategy <default|lowest|highest|lowest-direct>]
-  ## [--lowest] [--highest] [--registry <url>] [--write] [--json]``, plus,
-  ## for ``refresh`` only, ``[--provisioning]``,
+  ## [--lowest] [--highest] [--registry <url>] [--json]``, plus, for
+  ## ``solve`` and ``validate`` only, ``[--write]`` (``refresh`` always
+  ## writes, and does not declare it), and, for ``refresh`` only,
+  ## ``[--provisioning]``,
   ## ``[--allow-pin-regression=<sibling>[,<sibling>…]]`` (see
   ## `gateRefreshedSiblingPins`), ``[--repin=<package>[,<package>…]]`` (see
   ## `runLockGenerationVerb`) and ``--allow-stale-manifest``. Returns 0 on
@@ -99929,7 +100192,10 @@ proc lockVerbInputsOf[T](c: T; verb: string; r: var LockVerbInputs): int =
     r.gen.strategy = strategies[0].value
   for registry in c.registry:
     r.gen.registries.add(registry)
-  r.gen.write = c.write
+  # `refresh` declares no `--write`: it always writes (`writeByDefault` in
+  # `runReproLockRefresh`).
+  when compiles(c.write):
+    r.gen.write = c.write
   r.asJson = c.json
   when compiles(c.excludeNewer):
     if c.excludeNewer.len > 0:

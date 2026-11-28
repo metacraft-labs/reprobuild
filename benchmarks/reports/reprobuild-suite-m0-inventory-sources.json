@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3346,
+    "nimTestBinaries": 3350,
     "pureUnitConsolidationGroups": 97,
     "pureUnitTests": 861,
     "staticallyDetectedRuntimeCompilerFlowTests": 165,
-    "testEntries": 3408
+    "testEntries": 3413
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1875,10 +1875,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 30,
-      "integration": 1905,
+      "integration": 1909,
       "platform/destructive": 207,
       "pure unit": 861,
-      "unclassified": 405
+      "unclassified": 406
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2098,9 +2098,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3346,
-    "pythonTestFileCount": 62,
-    "testEntryCount": 3408
+    "nimTestBinaryCount": 3350,
+    "pythonTestFileCount": 63,
+    "testEntryCount": 3413
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -34006,6 +34006,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_path_mode_refuses_an_unwrapped_nix_compiler",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": true,
+      "source": "libs/repro_tool_profiles/tests/t_path_mode_refuses_an_unwrapped_nix_compiler.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_path_sidecar_batches",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -51499,6 +51518,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_health_places_missing_siblings_where_the_workspace_has_them",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_health_push_gateway_check_reports_observed_state",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -54452,6 +54488,21 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_lock_refresh_takes_no_write_flag",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_lock_refresh_takes_no_write_flag.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_lock_repin_after_testing_makes_the_commit_uncovered",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -56878,6 +56929,25 @@
       "source": "tests/integration/t_pre_push_gate_judges_a_large_reference_tree.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_pre_push_identity_of_a_linked_worktree_beside_a_redirected_checkout",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_pre_push_identity_of_a_linked_worktree_beside_a_redirected_checkout.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -70621,6 +70691,21 @@
       "source": "tests/unit/test_bump_version.py",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "",
+      "class": "unclassified",
+      "classificationReason": "imports `pathlib`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "python",
+      "localDependencyShape": [],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/test_check_markdown_link_targets.py",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

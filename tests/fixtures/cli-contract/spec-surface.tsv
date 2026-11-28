@@ -1377,7 +1377,6 @@ flag	repro lock refresh	--provisioning
 flag	repro lock refresh	--registry
 flag	repro lock refresh	--repin
 flag	repro lock refresh	--strategy
-flag	repro lock refresh	--write
 command	repro lock update
 flag	repro lock update	--allow-pin-regression
 flag	repro lock update	--repo-root
