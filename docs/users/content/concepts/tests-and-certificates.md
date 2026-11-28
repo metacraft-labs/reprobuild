@@ -45,6 +45,25 @@ current project's, as a plain `repro test` does. This differs from
 `repro build ./sub`, which builds that project but leaves its `test` collection
 out.
 
+## The count at the end of a run
+
+A `repro test` that runs tests ends with one line that counts them:
+
+```
+TEST-COUNTS: executed=2 passed=1 failed=1 skipped=0 cached=3 total=5 unit=test-commands
+```
+
+It counts test commands, the actions of the selection's tests, usually one
+test binary each, and not the test cases inside them. `executed` is how many
+this run started, split into `passed` and `failed`. `cached` is how many were
+answered without running, by a cached result or an existing certificate, so a
+run that tested nothing new shows `executed=0`. `skipped` is how many did not
+run because the build stopped before them or something they need failed. When
+the run covers several certificate groups, a line per group,
+`repro test: counts for '<name>': …`, comes before the total. A sharded run's
+line counts only its part, and the shard's JSON report carries the same numbers
+as `test_counts`.
+
 ## Splitting a suite across machines
 
 `repro test --shard 2/4` runs the second of four parts of the suite. Run each

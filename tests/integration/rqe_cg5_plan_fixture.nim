@@ -362,8 +362,9 @@ proc packRegistryCrates(work: string;
       (name & "-0.1.0.crate"))
 
 proc setupRegistry*(work: string; mode: ScriptMode;
-                    withRegmid = false): RegistrySetup =
-  ## Two crates.io crates in a fresh store root under `work`: `regleaf`, a
+                    withRegmid = false; store = ""): RegistrySetup =
+  ## Two crates.io crates in a fresh store root (`store`, else one under
+  ## `work`): `regleaf`, a
   ## plain library, and `regbs`, which has a build script and depends on
   ## `regleaf`, so the plan has a registry unit, a registry build script and
   ## a registry run. With `withRegmid`, a third: `regmid`, a library with
@@ -395,7 +396,7 @@ proc setupRegistry*(work: string; mode: ScriptMode;
     rows.add row
     createDir(parentDir(mirror / crateObjectPath(row.cksum)))
     writeFile(mirror / crateObjectPath(row.cksum), bytes)
-  result.store = work / "store"
+  result.store = if store.len > 0: store else: work / "store"
   var cfg = defaultCrateFetchConfig(work / "fetch-state",
     @[parseMirror(mirror)])
   cfg.storeRoot = result.store

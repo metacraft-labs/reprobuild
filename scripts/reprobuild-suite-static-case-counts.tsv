@@ -252,12 +252,14 @@ libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded
 libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim	nim	5
 libs/repro_build_engine/tests/t_present_outputs_without_a_record_do_not_make_an_action_up_to_date.nim	nim	3
 libs/repro_build_engine/tests/t_preserve_tree_rerun_never_writes_through_links.nim	nim	10
+libs/repro_build_engine/tests/t_probed_directory_listing_leaves_the_probe_key.nim	nim	4
 libs/repro_build_engine/tests/t_provision_receipt_publish_is_atomic.nim	nim	3
 libs/repro_build_engine/tests/t_published_record_states_evidence_source.nim	nim	3
 libs/repro_build_engine/tests/t_publishers_refuse_level1_records.nim	nim	8
 libs/repro_build_engine/tests/t_publishers_refuse_zero_evidence_records.nim	nim	3
 libs/repro_build_engine/tests/t_relocatable_record_follows_the_working_tree.nim	nim	8
 libs/repro_build_engine/tests/t_remove_before_run.nim	nim	5
+libs/repro_build_engine/tests/t_renamed_away_paths_are_changes.nim	nim	3
 libs/repro_build_engine/tests/t_run_build_returns_its_results_without_copying.nim	nim	1
 libs/repro_build_engine/tests/t_scratch_dirs.nim	nim	10
 libs/repro_build_engine/tests/t_self_written_set_is_derived.nim	nim	8
@@ -336,6 +338,7 @@ libs/repro_cli_support/tests/t_action_cache_root_resolution.nim	nim	3
 libs/repro_cli_support/tests/t_addon_platform_dispatch.nim	nim	7
 libs/repro_cli_support/tests/t_anywhere_plan_digest_covers_what_it_applies.nim	nim	6
 libs/repro_cli_support/tests/t_audit_holds_at_the_gate_rate.nim	nim	3
+libs/repro_cli_support/tests/t_build_phases_reach_a_log.nim	nim	2
 libs/repro_cli_support/tests/t_build_report_is_streamed_not_held_in_memory.nim	nim	6
 libs/repro_cli_support/tests/t_build_source_trees_follow_a_membership_edit.nim	nim	2
 libs/repro_cli_support/tests/t_build_worker_holds_no_daemon_key.nim	nim	1
@@ -415,6 +418,7 @@ libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim	nim	6
 libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim	nim	4
 libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim	nim	8
 libs/repro_cli_support/tests/t_sub_tool_link_channels.nim	nim	5
+libs/repro_cli_support/tests/t_test_counts_line.nim	nim	5
 libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim	nim	3
 libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim	nim	2
 libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim	nim	5
@@ -815,7 +819,7 @@ libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim	nim	1
 libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim	nim	4
 libs/repro_local_store/tests/t_pattern_scoped_enumeration_names.nim	nim	7
 libs/repro_local_store/tests/t_per_computation_output_dirs.nim	nim	8
-libs/repro_local_store/tests/t_portable_fingerprint.nim	nim	19
+libs/repro_local_store/tests/t_portable_fingerprint.nim	nim	20
 libs/repro_local_store/tests/t_portable_memo.nim	nim	8
 libs/repro_local_store/tests/t_portable_output_store.nim	nim	6
 libs/repro_local_store/tests/t_prefix_owning_path.nim	nim	4
@@ -1313,6 +1317,8 @@ libs/repro_tool_profiles/tests/t_n48_tool_profiles_tar_operands.nim	nim	3
 libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim	nim	12
 libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim	nim	4
 libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim	nim	3
+libs/repro_tool_profiles/tests/t_path_mode_probes_the_binary_a_realization_names.nim	nim	6
+libs/repro_tool_profiles/tests/t_path_mode_refuses_an_unwrapped_nix_compiler.nim	nim	6
 libs/repro_tool_profiles/tests/t_path_sidecar_batches.nim	nim	12
 libs/repro_tool_profiles/tests/t_provisioning_pin_selects_and_keys.nim	nim	8
 libs/repro_tool_profiles/tests/t_realization_selection.nim	nim	30
@@ -1929,6 +1935,7 @@ tests/integration/t_a_commit_that_moves_no_sibling_does_not_touch_the_lock.nim	n
 tests/integration/t_a_committed_lock_never_records_a_local_path_as_a_url.nim	nim	1
 tests/integration/t_a_compiler_environment_difference_is_a_miss_not_a_wrong_hit.nim	nim	2
 tests/integration/t_a_contract_refusal_is_distinguishable_from_a_successful_dispatch.nim	nim	1
+tests/integration/t_a_directory_the_build_creates_in_a_package_root_does_not_recompile_the_provider.nim	nim	1
 tests/integration/t_a_dirty_sibling_leaves_the_lock_alone.nim	nim	1
 tests/integration/t_a_dirty_sibling_outside_the_closure_does_not_block.nim	nim	1
 tests/integration/t_a_flake_pinned_input_is_not_moved_behind_the_flakes_back.nim	nim	5
@@ -2294,7 +2301,7 @@ tests/integration/t_health_fix_announces_its_plan_before_acting.nim	nim	2
 tests/integration/t_health_fix_remediates_safe_issues_only.nim	nim	2
 tests/integration/t_health_names_the_binary_skew_and_does_not_propose_an_older_ensure.nim	nim	1
 tests/integration/t_health_names_the_row_and_checkout_it_is_in.nim	nim	3
-tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim	nim	7
+tests/integration/t_health_places_missing_siblings_where_the_workspace_has_them.nim	nim	8
 tests/integration/t_health_push_gateway_check_reports_observed_state.nim	nim	5
 tests/integration/t_health_reports_a_disagreement_between_two_repro_resolutions.nim	nim	2
 tests/integration/t_health_reports_a_malformed_repo_fragment.nim	nim	1
@@ -2460,6 +2467,7 @@ tests/integration/t_lock_refresh_refuses_a_solve_missing_a_develop_sibling_recip
 tests/integration/t_lock_refresh_refuses_an_unreadable_recipe.nim	nim	2
 tests/integration/t_lock_refresh_repin_clears_a_conflict_from_a_newly_declared_producer.nim	nim	1
 tests/integration/t_lock_refresh_reuses_monitored_provider_metadata.nim	nim	1
+tests/integration/t_lock_refresh_takes_no_write_flag.nim	nim	5
 tests/integration/t_lock_repin_after_testing_makes_the_commit_uncovered.nim	nim	1
 tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim	nim	5
 tests/integration/t_lock_store_backend_roundtrip_each_backend.nim	nim	1
@@ -2715,6 +2723,7 @@ tests/integration/t_repro_push_real_hooks_publish_outgoing_head_and_closure.nim	
 tests/integration/t_repro_push_sync_integrates_upstream_then_publishes.nim	nim	4
 tests/integration/t_repro_reap_verb_is_dispatched.nim	nim	4
 tests/integration/t_repro_runtime_dlopen_without_library_path.nim	nim	4
+tests/integration/t_repro_test_ends_with_test_counts.nim	nim	1
 tests/integration/t_repro_test_issues_certificate_by_default_in_clean_state.nim	nim	2
 tests/integration/t_repro_test_of_a_project_path_runs_that_projects_tests.nim	nim	1
 tests/integration/t_repro_test_reports_no_certificate_with_remedy_when_dirty_or_unpushed.nim	nim	1
@@ -2788,6 +2797,7 @@ tests/integration/t_runquota_close_refusal_names_the_leaked_lease.nim	nim	1
 tests/integration/t_runquota_daemon_from_another_build_makes_way.nim	nim	5
 tests/integration/t_runquota_hold_covers_the_whole_invocation.nim	nim	1
 tests/integration/t_runquota_long_temp_rendezvous.nim	nim	4
+tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim	nim	3
 tests/integration/t_runquota_test_threads_follow_grant.nim	nim	3
 tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim	nim	1
 tests/integration/t_s7_repro_build_restores_a_deleted_output.nim	nim	1
@@ -3043,7 +3053,7 @@ tests/integration/t_workspace_root_discovered_from_settings_file.nim	nim	1
 tests/integration/t_workspace_routes_repo_sets_to_distinct_backends.nim	nim	2
 tests/integration/t_workspace_sets_list_reads_a_metadata_revision.nim	nim	1
 tests/integration/t_workspace_sets_resolve_reports_closure.nim	nim	7
-tests/integration/t_workspace_shared_clones_list_and_rewire.nim	nim	12
+tests/integration/t_workspace_shared_clones_list_and_rewire.nim	nim	13
 tests/integration/t_workspace_status_shows_active_branch_and_drift.nim	nim	12
 tests/integration/t_workspace_switch_switches_all_repos.nim	nim	6
 tests/integration/t_workspace_sync_does_not_rewrite_a_force_pushed_checkout_unasked.nim	nim	5
@@ -3076,6 +3086,7 @@ tests/integration/test_cs_m8d_generated_packages_add_completion.nim	nim	10
 tests/integration/test_dev_env_local_flake_root.py	python	3
 tests/integration/test_nix_daemon_cache.py	python	4
 tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim	nim	2
+tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim	nim	1
 tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim	nim	1
 tests/test_dev_env_m9_policy.py	python	11
 tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim	nim	2
