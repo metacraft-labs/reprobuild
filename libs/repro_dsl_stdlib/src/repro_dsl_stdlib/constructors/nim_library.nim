@@ -32,6 +32,7 @@ import ../types/library
 import ../packages/nim as nim_module
 import ../active_context
 import ../operations/zig_c
+import ../operations/buildtype
 import ./shared_library_layout
 
 proc activePackageName(): string {.inline.} =
@@ -64,6 +65,11 @@ proc nim_library*(into: string;
     cross = zigNimCross(zigTarget, "nim_library")
   else:
     requireCrossTargetConsulted("nim_library")
+  # The build's debug-information choice, as the ``nim.c`` shorthand
+  # applies it (``nimDebugInfoArgs``): the same for a native and a target
+  # build, spelled for the compiler (``clang`` = zig cc under a target).
+  let debugArgs = nimDebugInfoArgs(currentNimDebugInfo(),
+    if zigTarget != nil: "clang" else: "")
 
   if isStatic:
     # A static archive: no SONAME and no link-time symlink, written where
@@ -76,6 +82,9 @@ proc nim_library*(into: string;
       defines = defines,
       mm = mm,
       paths = paths,
+      debuggerNative = debugArgs.debuggerNative,
+      # An archive is not linked, so only the compile half applies.
+      passC = debugArgs.passC,
       appStaticLib = true)
     result = newLibrary(install = action, api = api,
                         installPrefix = "usr/lib")
@@ -94,13 +103,16 @@ proc nim_library*(into: string;
     defines = defines,
     mm = mm,
     paths = paths,
+    debuggerNative = debugArgs.debuggerNative,
+    passC = debugArgs.passC,
     cpu = cross.cpu,
     os = cross.os,
     cc = (if zigTarget != nil: "clang" else: ""),
     clangExe = cross.ccExe,
     clangLinkerExe = cross.ccExe,
-    passL = (if layout.soname.len > 0: @["-Wl,-soname," & layout.soname]
-             else: @[]),
+    passL = debugArgs.passL &
+      (if layout.soname.len > 0: @["-Wl,-soname," & layout.soname]
+       else: @[]),
     after = (if zigTarget != nil: @[cross.wrappers] else: @[]),
     appLib = true)
   result = newLibrary(install = action, api = api,

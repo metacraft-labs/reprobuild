@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3345,
+    "nimTestBinaries": 3346,
     "pureUnitConsolidationGroups": 97,
     "pureUnitTests": 861,
     "staticallyDetectedRuntimeCompilerFlowTests": 165,
-    "testEntries": 3407
+    "testEntries": 3408
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1875,7 +1875,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 30,
-      "integration": 1904,
+      "integration": 1905,
       "platform/destructive": 207,
       "pure unit": 861,
       "unclassified": 405
@@ -2098,9 +2098,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3345,
+    "nimTestBinaryCount": 3346,
     "pythonTestFileCount": 62,
-    "testEntryCount": 3407
+    "testEntryCount": 3408
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -19996,6 +19996,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_debug_info_choice_reaches_the_image",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_debug_info_choice_reaches_the_image.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_declared_package_source_reaches_the_solver_inputs",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -21531,7 +21552,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 24,
+      "staticCaseCount": 27,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -178,6 +178,12 @@ package zig:
       subcmd "cc":
         boolFlag pic is bool, alias = "-fPIC"
         boolFlag debug3 is bool, alias = "-g3"
+        # ``debugInfo = none`` (``operations/buildtype``). zig cc emits debug
+        # info by default, so ``none`` has to say ``-g0``; and zig compiles a
+        # target's start-up objects and libc components with debug info that
+        # only the link's ``-S`` keeps out of the image.
+        boolFlag noDebugInfo is bool, alias = "-g0"
+        boolFlag linkNoDebugInfo is bool, alias = "-Wl,-S"
         boolFlag compileOnly is bool, alias = "-c"
         boolFlag shared is bool, alias = "-shared"
         boolFlag staticLink is bool, alias = "-static"
