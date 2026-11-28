@@ -596,12 +596,17 @@ proc takeCliModelTypeChecks*(): NimNode {.compileTime.} =
     result.add(checks)
   pendingCliModelTypeChecks.setLen(0)
 
-proc cliCommandsTypeChecks*(commands: seq[CliCommandDef]): NimNode =
+proc cliCommandsTypeChecks*(commands: seq[CliCommandDef];
+                            locations: seq[CliCommandLocations]): NimNode =
   ## ``cliModelTypeChecks`` over commands a front end built without a
   ## ``CliModel`` (``defineCliInterface``): the same checks, for the same
-  ## parameters.
-  cliModelTypeChecks(CliModel[ReproCliCommandExt, ReproCliParamExt](
-    commands: commands))
+  ## parameters. ``locations`` mirrors ``commands`` (``CliModelLocations``):
+  ## clispec's model records no location, so where each command and each
+  ## value expression was written is passed beside it, and a wrong-typed
+  ## value is reported at the line that wrote it, as in a ``cli:`` block.
+  cliModelTypeChecks(CliLocatedModel[ReproCliCommandExt, ReproCliParamExt](
+    model: CliModel[ReproCliCommandExt, ReproCliParamExt](commands: commands),
+    locations: CliModelLocations(commands: locations)))
 
 proc declaresConfigKeys(model: CliModel[ReproCliCommandExt,
                         ReproCliParamExt]): bool =
@@ -620,7 +625,7 @@ proc declaresConfigKeys(model: CliModel[ReproCliCommandExt,
           return true
   false
 
-proc cliConfigDescriptionCode(model: CliModel[ReproCliCommandExt,
+proc cliConfigDescriptionCode(located: CliLocatedModel[ReproCliCommandExt,
                               ReproCliParamExt];
                               executableName: string): NimNode =
   ## ``const <executable>ConfigDescription* = <table>``: the configuration
@@ -630,13 +635,15 @@ proc cliConfigDescriptionCode(model: CliModel[ReproCliCommandExt,
   ## write for the tool against. Derived ONCE, here, where the description
   ## is declared: every block that names it reads the constant. Nothing is
   ## emitted for a description that declares no configuration key.
+  ## ``located`` is the block's model as ``parseCliModel`` returns it, so
+  ## clispec places its diagnostics where the block was written.
   result = newStmtList()
-  if not declaresConfigKeys(model):
+  if not declaresConfigKeys(located.model):
     return
   let name = nnkPostfix.newTree(ident"*",
     ident(executableName & "ConfigDescription"))
   result.add nnkConstSection.newTree(nnkConstDef.newTree(name,
-    newEmptyNode(), cliConfigTableCode(model, executableName)))
+    newEmptyNode(), cliConfigTableCode(located, executableName)))
 
 proc parseReproCliBlock(packageName, executableName: string;
                         cliBody: NimNode): seq[CliCommandDef] =
@@ -644,7 +651,7 @@ proc parseReproCliBlock(packageName, executableName: string;
   ## or ``subcmd`` (never one for the root scope — the wrapper generator,
   ## the interface artifact pipeline and the rest expect exactly that), with
   ## reprobuild's extension filled in.
-  let model = parseCliModel[ReproCliCommandExt, ReproCliParamExt](cliBody,
+  let located = parseCliModel[ReproCliCommandExt, ReproCliParamExt](cliBody,
     # M6: every tool starts UNBLESSED. A tool is blessed only where its own
     # spec says so, in writing, with a reason.
     ReproCliCommandExt(dependencyPolicy: defaultDependencyPolicy(),
@@ -663,17 +670,23 @@ proc parseReproCliBlock(packageName, executableName: string;
           error("subTools expects string tool names", subToolsStmt[i])
         if name notin subTools:
           subTools.add(name)
-  pendingCliModelTypeChecks.add(cliModelTypeChecks(model))
-  pendingCliModelTypeChecks.add(cliConfigDescriptionCode(model,
+  pendingCliModelTypeChecks.add(cliModelTypeChecks(located))
+  pendingCliModelTypeChecks.add(cliConfigDescriptionCode(located,
     executableName))
-  result = model.commands
-  for command in result.mitems:
-    # clispec records the compiler's file names; the DSL records them the
-    # way a recipe-relative or installed-prefix compile must
-    # (``recipeSourceName``, as ``lineFile`` does for every other site).
-    command.sourceFile = recipeSourceName(command.sourceFile)
-    for param in command.params.mitems:
-      param.sourceFile = recipeSourceName(param.sourceFile)
+  result = located.model.commands
+  for k, command in result.mpairs:
+    # clispec keeps where each command and parameter was written beside its
+    # model (``located.locations``), with the compiler's file names; the DSL
+    # records them on its extension, the way a recipe-relative or
+    # installed-prefix compile must (``recipeSourceName``, as ``lineFile``
+    # does for every other site).
+    let commandLocations = cliCommandLocations(located.locations, k)
+    command.ext.sourceFile = recipeSourceName(commandLocations.at.file)
+    command.ext.sourceLine = commandLocations.at.line
+    for j, param in command.params.mpairs:
+      let paramAt = cliParamLocations(commandLocations, j).at
+      param.ext.sourceFile = recipeSourceName(paramAt.file)
+      param.ext.sourceLine = paramAt.line
     command.ext.providerEntrypointId =
       if command.name.len == 0:
         packageName & "." & executableName & ".call"

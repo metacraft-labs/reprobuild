@@ -4180,7 +4180,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
     subcmd "health", help = "Diagnose the reprobuild environment; exit 1 " &
         "when any check fails":
       flag workspaceRoot is string,
-        help = "The workspace (default: the current directory)"
+        help = "The workspace (default: found from the current directory)"
       boolFlag json is bool, help = "Print the checks as JSON"
       boolFlag offline is bool, help = "Skip the forge identity probes"
       boolFlag fix is bool, help = "Perform the safe remediations"
@@ -4294,11 +4294,18 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       `remoteActivate`
   result = arrangeCommandGroups(result)
 
+proc reproCommandLineLocatedModel*(): CliLocatedModel[NoCliExtension,
+    ReproCommandLineParamExt] {.compileTime.} =
+  ## The description parsed into clispec's typed model, with where each part
+  ## of it was written beside it (``parseCliModel``), for a generator whose
+  ## diagnostics name the description's lines (``reproProgramCode``).
+  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
+    reproCommandLineDescription(), NoCliExtension())
+
 proc reproCommandLineModel*(): CliModel[NoCliExtension,
     ReproCommandLineParamExt] {.compileTime.} =
   ## The description parsed into clispec's typed model.
-  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
-    reproCommandLineDescription(), NoCliExtension())
+  reproCommandLineLocatedModel().model
 
 proc flagSpellings*(p: CliParam[ReproCommandLineParamExt]): seq[string] =
   ## Every spelling a flag answers to on the command line: ``--<long>``,

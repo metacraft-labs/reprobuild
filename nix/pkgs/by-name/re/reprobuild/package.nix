@@ -152,8 +152,8 @@
   cliSpecSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-cli-spec";
-    rev = "dc7c08aac8cac11470cdf5e7fbcec88f9e8eb93c";
-    hash = "sha256-Bwe3TE5ksiL744Qd0sAwzLnK6EHJr+/EAYf4+dDiV1o=";
+    rev = "4b25b3fda304a567be036dfadbe4ef42b0c93924";
+    hash = "sha256-H8275yFYko6rMzlYYHu042GWCHqZK1nqdrwGuh9sOq4=";
   },
   # Added after the `src` commit too: nim-entrypoints, the `entrypoints`
   # package (the declarative description of a program's entry points); the
@@ -169,8 +169,8 @@
   confutilsSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-confutils";
-    rev = "f85c716c50f29344d9d28747632897c1ebc03ada";
-    hash = "sha256-ruZnbDwPit3onO/aJfWMgWwEawcA0mf5dNQ7X+Fcy9s=";
+    rev = "7ac80e942f9d63fd58097c356ef5c64fa2987109";
+    hash = "sha256-UAGtdMK/4kQwr9RsyVdQnkJFv+pY+cOc3epH69TD2cs=";
   },
   codetracerSrc ? fetchFromGitHub {
     owner = "metacraft-labs";

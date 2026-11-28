@@ -189,6 +189,80 @@ suite "portable fingerprints":
     createDir(a / "node_modules")
     check upward(projectA, @[a / "x", a]).strongHex != fb.strongHex
 
+  test "a failed read outside every root is a probe of an absent path":
+    ## cargo OPENS `<dir>/.cargo/config` in every directory from its working
+    ## directory up to `/`; each open fails. What the open learned is that
+    ## the file is not there, as a failed `stat` would, so it is named and
+    ## identified as the probe (`^project:.cargo/config`, absent) and two
+    ## checkouts at different depths agree. Only when the caller knows what
+    ## the action wrote and removed: a file it read and then deleted is
+    ## absent now but was read with content.
+    let a = createTempDir("repro-pfp-absent-read-a-", "")
+    let b = createTempDir("repro-pfp-absent-read-b-", "")
+    defer:
+      removeDir(a)
+      removeDir(b)
+    let projectA = a / "x" / "proj"
+    let projectB = b / "y" / "z" / "proj"
+    for p in [projectA, projectB]:
+      createDir(p / "src")
+      writeFile(p / "src" / "main.rs", "fn main() {}\n")
+    proc configSearch(project: string; ancestors: seq[string];
+                      known = true; changed: seq[string] = @[]):
+        PortableFingerprint =
+      var reads = @[project / "src" / "main.rs"]
+      for dir in ancestors:
+        reads.add(dir / ".cargo" / "config")
+      computePortableFingerprint(
+        @[LogicalRoot(label: "project", path: project, kind: lrkTracked)],
+        @["cargo", "build"], project, @[], @[], reads = reads, probes = @[],
+        enumerations = @[], changesKnown = known, changed = changed)
+    let ancestorsA = @[a / "x", a]
+    let fa = configSearch(projectA, ancestorsA)
+    let fb = configSearch(projectB, @[b / "y" / "z", b / "y", b])
+    check fa.portable
+    check fb.portable
+    check fa.strongHex == fb.strongHex
+    var probed = false
+    for input in fa.inputs:
+      if input.path == AncestorPrefix & "project:.cargo/config":
+        probed = true
+        check input.kind == pikProbe
+        check input.digest == ProbeAbsent
+    check probed
+    # Without the action's writes and removals, the read stays a read.
+    let unknown = configSearch(projectA, ancestorsA, known = false)
+    check not unknown.portable
+    check ".cargo/config" in unknown.reason
+    # A path the action removed is not taken for an absence.
+    let removed = configSearch(projectA, ancestorsA,
+      changed = @[a / ".cargo" / "config"])
+    check not removed.portable
+    # So is a path beneath one it removed or renamed away, by components.
+    let beneath = configSearch(projectA, ancestorsA, changed = @[a / ".cargo"])
+    check not beneath.portable
+    let sibling = configSearch(projectA, ancestorsA,
+      changed = @[a / ".carg"])
+    check sibling.portable
+    # The name present at another level above the root: the probe would say
+    # "present" while this read found nothing, and a host whose read finds
+    # content there would hit. So the read stays a read.
+    let nested = a / "x" / "y" / "proj"
+    createDir(nested / "src")
+    writeFile(nested / "src" / "main.rs", "fn main() {}\n")
+    createDir(a / ".cargo")
+    writeFile(a / ".cargo" / "config", "[build]\n")
+    let elsewhere = configSearch(nested, @[a / "x" / "y"])
+    check not elsewhere.portable
+    check ".cargo/config" in elsewhere.reason
+    removeDir(a / ".cargo")
+    # A read that found content outside every root keeps the record here.
+    createDir(a / ".cargo")
+    writeFile(a / ".cargo" / "config", "[build]\n")
+    let present = configSearch(projectA, ancestorsA)
+    check not present.portable
+    check ".cargo/config" in present.reason
+
   test "the observed environment is an input, by its logicalized value":
     ## A variable a process READ is an input whether or not the action
     ## declared it. A value naming a path in the project is the same on every

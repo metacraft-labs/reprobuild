@@ -13,8 +13,9 @@ else:
   from runquota_ipc import rendezvousPolicy, defaultEndpoint,
     directoryResolvesWithin, hostWideEndpointDir, requireTrustedEndpointDir,
     userEndpoint, userEndpointDir, ensureUserEndpointDir, endpointSocketName,
-    userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, acquireStartLock,
-    releaseEndpointLock
+    userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, startLockPath,
+    openEndpointLockFile, releaseEndpointLock
+  from repro_core/file_lock import flockHolderPids
   from runquota_client import connectDefault, close
   # Only these names: the pipe-feeding guard in ``runFeedingStdin``, and the
   # interrupt of an isolated certification (``interruptIsolatedPins``). `from …
@@ -31,6 +32,7 @@ import repro_cli_support/workspace_restore
 import repro_cli_support/force_push_records
 import repro_cli_support/repository_identities
 import repro_cli_support/health_progress
+import repro_cli_support/progress_heartbeat
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
@@ -10888,6 +10890,12 @@ type
     actionCommands: Table[string, string]
     activeActions: seq[string]
     completedActions: HashSet[string]
+    lastPhase: string
+      ## The phase last written as a line (stderr not a terminal), so a
+      ## phase repeated by the same step is written once.
+    phaseSink: proc (phase: string) {.closure.}
+      ## A daemon worker's renderer: phases go to the client through the
+      ## event stream instead of to the worker's stderr, which nobody reads.
 
   ExecutedActionRecord* = object
     ## One action of a finished build, as certificate issuance reads it
@@ -11709,8 +11717,32 @@ proc formatDuration(secs: float): string =
   else:
     formatFloat(secs, ffDecimal, 1) & "s"
 
+proc phaseWrittenAsLine(renderer: BuildProgressRenderer): bool =
+  ## Whether a phase is written as a line of its own rather than redrawn in
+  ## place. A redraw is a carriage return and no newline, which a terminal
+  ## shows and a log does not: a CI log kept the whole of a build's
+  ## preparation -- interface extraction, provider compiles, every cross-repo
+  ## producer -- on one line that ended only when the build did, so 45 and
+  ## 88 minutes of work read as silence (see ``progress_heartbeat``).
+  not renderer.ansi and renderer.mode in
+    {bpmLine, bpmBarLine, bpmLines, bpmLinesBar, bpmSimpleLines}
+
 proc renderPhase(renderer: var BuildProgressRenderer; phase: string) =
   if not renderer.enabled:
+    return
+  if renderer.phaseSink != nil:
+    renderer.phaseSink(phase)
+    return
+  if renderer.phaseWrittenAsLine():
+    if phase == renderer.lastPhase:
+      return
+    renderer.lastPhase = phase
+    if renderer.lastLen > 0:
+      stderr.write("\n")
+      renderer.lastLen = 0
+    stderr.writeLine("repro: " & phase)
+    stderr.flushFile()
+    noteHeartbeatPhase(phase)
     return
   renderer.writeRedrawnProgress(fitProgressLine(phase, progressLineWidth()))
 
@@ -11720,6 +11752,7 @@ proc shouldEmitProgressUnit(event: BuildProgressEvent): bool =
 proc renderProgress(renderer: var BuildProgressRenderer; event: BuildProgressEvent) =
   if not renderer.enabled:
     return
+  noteHeartbeatOutput()
   renderer.writeNativeProgress(event)
   let width = progressLineWidth()
   case renderer.mode
@@ -11863,6 +11896,12 @@ proc finishProgress(renderer: var BuildProgressRenderer) =
       stderr.flushFile()
       renderer.lastLen = 0
 
+proc closeProgress(renderer: var BuildProgressRenderer) =
+  ## The end of the build's progress output: no phase is current any more,
+  ## so the heartbeat has nothing to say.
+  renderer.finishProgress()
+  clearHeartbeatPhase()
+
 proc tryRenderDaemonProgress(renderer: var BuildProgressRenderer;
                              payloadJson: string): bool =
   ## Re-render a daemon-forwarded progress event through the CLIENT's own
@@ -11879,7 +11918,14 @@ proc tryRenderDaemonProgress(renderer: var BuildProgressRenderer;
     node = parseJson(payloadJson)
   except CatchableError:
     return false
-  if node.kind != JObject or node{"event"}.getStr != "progress":
+  if node.kind != JObject:
+    return false
+  if node{"event"}.getStr == "phase":
+    # A phase of the build's preparation, forwarded by the daemon worker
+    # (``phaseSink``): the client is the one writing to the user's stderr.
+    renderer.renderPhase(node{"phase"}.getStr)
+    return true
+  if node{"event"}.getStr != "progress":
     return false
   var event: BuildProgressEvent
   try:
@@ -13794,9 +13840,17 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     publishMaterialized or substituteMaterialized
   var progressRenderer = newBuildProgressRenderer(progressMode,
     progressBarStyle)
+  if eventSink != nil:
+    # A daemon worker's stderr goes nowhere the user sees, so its phases
+    # travel to the client, which renders them (``tryRenderDaemonProgress``).
+    # Before this a daemon-hosted build showed no phase at all: its whole
+    # preparation was silent however long it took.
+    progressRenderer.phaseSink = proc (phase: string) =
+      eventSink("diagnostic", "phase: " & phase,
+        $(%*{"event": "phase", "phase": phase}))
   progressRenderer.renderPhase("preparing build")
   defer:
-    progressRenderer.finishProgress()
+    progressRenderer.closeProgress()
   var invocationFastPath = ""
   var benchmarkExecutedActions = 0
   var invocationActionTally: ActionDecisionTally
@@ -15373,6 +15427,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
             producer.lockedDep.coordinates.kind == ckVcs:
           ", revision=" & producer.lockedDep.coordinates.revision else: "") & ")")
       producerBuildStack.add(producerRootAbs)
+      # Each producer is a step of its own: extracting its interface compiles
+      # its ``repro.nim``, minutes on a loaded host, and a cold build of a
+      # workspace does it once per sibling. Under the one "loading project
+      # interface" phase they were indistinguishable from a hang.
+      progressRenderer.renderPhase("loading cross-repo producer \"" &
+        selector & "\"")
       # Stable per-producer output base under the consumer's ``outDir`` for the
       # producer's interface-extract artifacts. Independent of whether the
       # producer sub-build runs (it may be skipped for a pure-Nim library), so
@@ -29452,8 +29512,19 @@ when not defined(windows):
     putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
     var published = false
     try:
-      let startLock = acquireStartLock(socket)
+      # BOUNDED AND ANNOUNCED (`waitForStartLock`): a launcher behind
+      # another one that never lets go used to wait here forever, silently.
+      let startLock = openEndpointLockFile(startLockPath(socket),
+        create = true)
       defer: releaseEndpointLock(startLock)
+      waitForStartLock(startLock, startLockPath(socket), socket,
+        startLockTimeoutMs(), flockHolderPids,
+        proc (line: string) =
+          try:
+            stderr.writeLine(line)
+            stderr.flushFile()
+          except IOError, OSError:
+            discard)
       let deadline = getMonoTime() + userDaemonReadinessCeiling
       while true:
         var present = false
@@ -33808,17 +33879,36 @@ proc committedLockDerivedProject(workspaceRoot: string):
     var lockedPaths: seq[string] = @[]
     var rootIdx = -1
     var rootName = ""
+    # A ``ResolvedRepo.path`` is relative to the workspace root: every
+    # consumer joins it to ``root``. The locator states a lock-derived path
+    # relative to ``committedLockPathBase(root)`` instead, which in a linked
+    # worktree is the same position in the MAIN worktree (so a worktree and
+    # the repo root agree on where a dependency is). Joined to the worktree
+    # unconverted, ``../<name>`` named a directory beside the worktree, where
+    # ``repro health`` reported the sibling missing and ``--fix`` cloned it.
+    # So each such path is re-expressed relative to ``root``; outside a
+    # linked worktree the two frames are the same directory and nothing
+    # changes. The self entry stays ``.``: it is the checkout at ``root``.
+    let normalizedRoot = os.normalizedPath(root)
+    let lockFrame = committedLockPathBase(normalizedRoot)
     for d in ld.deps:
       if d.coordinates.kind != ckVcs or d.coordinates.revision.len == 0:
         continue
+      let placedPath =
+        if isSelfLockedDep(d) or d.path.len == 0 or
+            cmpPaths(lockFrame, normalizedRoot) == 0:
+          d.path
+        else:
+          relativePath(os.normalizedPath(lockFrame / d.path),
+            normalizedRoot).replace('\\', '/')
       repos.add(ResolvedRepo(
-        name: d.name, path: d.path, projectRemote: "origin",
+        name: d.name, path: placedPath, projectRemote: "origin",
         fetchUrl: d.coordinates.url, revision: d.coordinates.revision,
         vcs: defaultRepoVcs, stability: defaultRepoStability,
         visibility: visibilityFromLockString(d.visibility),
         participation: d.participation, depends: d.depends, tags: d.tags))
       lockedNames.add(d.name)
-      lockedPaths.add(d.path)
+      lockedPaths.add(placedPath)
       if isSelfLockedDep(d):
         rootIdx = repos.high
         rootName = d.name
@@ -34903,6 +34993,10 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
     # instead of dumping the raw "progress: <kind> <id>" line.
     var clientProgress = newBuildProgressRenderer(progressMode,
       progressBarStyle)
+    # The worker's first phase arrives only once it has adopted RunQuota and
+    # begun preparing, so the hand-over is a phase of its own: what the log
+    # says, and what the heartbeat repeats, while the worker gets there.
+    clientProgress.renderPhase("starting the build in repro-daemon")
     let request = UserDaemonBuildRequest(
       runId: buildRunId(),
       target: target,
@@ -34948,7 +35042,7 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
             stdout.write(event.message)
             if not event.message.endsWith("\n"):
               stdout.writeLine(""))
-    clientProgress.finishProgress()
+    clientProgress.closeProgress()
     if not daemonResult.supported:
       raise newException(DaemonBuildUnsupported, daemonResult.message)
     updateBenchmarkDaemonConnection(benchmarkPath, daemonResult.connectionUs)
@@ -84091,9 +84185,23 @@ type
       ## ``shared-clone-pack-temporaries``: the pools holding abandoned git
       ## pack temporaries, which ``--fix`` sweeps under each pool's lock.
 
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro health` resolves the workspace it diagnoses
+  ## the way `repro branch` and `repro switch` do (defined below).
+
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
   ## description, `repro_cli_support/cli_description`).
+  ##
+  ## Without ``--workspace-root`` the diagnosed workspace is the one that
+  ## encloses the current directory (``resolveInvokedWorkspaceRoot``), not
+  ## the directory itself. Taken verbatim, a run from inside a member checkout
+  ## diagnosed that checkout: one with its own committed ``repro.lock``
+  ## resolved as a manifest-optional workspace of its own, so every row that
+  ## sweeps the participating repos walked that member's few siblings and
+  ## never the checkouts the real workspace declares beneath it (a
+  ## ``references/`` tree whose shared cache was deleted, for one), and
+  ## ``--fix`` could not repair what the walk never reached.
   result.forgeCache = newRepositoryIdentityCache()
   result.workspaceRoot = c.workspaceRoot
   result.json = c.json
@@ -84101,9 +84209,7 @@ proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   result.fix = c.fix
   result.verbose = c.verbose
   result.projectName = c.project
-  if result.workspaceRoot.len == 0:
-    result.workspaceRoot = getCurrentDir()
-  result.workspaceRoot = absolutePath(result.workspaceRoot)
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(result.workspaceRoot)
 
 proc resolveHealthProject(parsed: HealthArgs): ResolvedProject =
   ## MO-10 — delegates to the shared ``resolveWorkspaceProjectShared`` ladder
@@ -84559,10 +84665,16 @@ proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
   if hasCommittedLockWorkspaceMarker(root) and
       not hasResolvedManifestCheckout(root) and
       not isCompositionalWorkspaceToml(root, projectName):
-    let parent = parentDir(root)
-    if parent.len > 0 and parent != root and parentDir(parent).len > 0 and
-        parentDir(parent) != parent:
-      result.add(os.normalizedPath(parent))
+    # The one-level siblings sit beside the directory the lock is placed
+    # from: the root itself, and, in a linked worktree, the same position in
+    # the main worktree (``committedLockPathBase``), whose parent is where
+    # the worktree's ``../<name>`` dependencies are.
+    for base in [root, os.normalizedPath(committedLockPathBase(root))]:
+      let parent = parentDir(base)
+      if parent.len > 0 and parent != base and parentDir(parent).len > 0 and
+          parentDir(parent) != parent and
+          os.normalizedPath(parent) notin result:
+        result.add(os.normalizedPath(parent))
     var loc = lockedDepLocator(root)
     loc.loadMembership()
     if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
@@ -85422,7 +85534,9 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         parsed.progress.beginItem(repo.path, index + 1,
           ctx.resolved.repos.len)
         let abs = parsed.workspaceRoot / repo.path
-        if not dirExists(abs / ".git"):
+        # A linked worktree's `.git` is a file naming its git directory
+        # (https://git-scm.com/docs/gitrepository-layout); it is checked out.
+        if not isGitCheckoutDir(abs):
           ctx.missingSiblings.add(repo)
       if ctx.missingSiblings.len == 0:
         checks.add(HealthCheck(
@@ -87207,7 +87321,7 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
         let res = gitRunPlain(ctx.gitIdentity,
           ["clone", repo.fetchUrl, abs])
-        if res.code == 0 and dirExists(abs / ".git"):
+        if res.code == 0 and isGitCheckoutDir(abs):
           inc cloned
           emit("fix: cloned " & repo.path)
         else:
