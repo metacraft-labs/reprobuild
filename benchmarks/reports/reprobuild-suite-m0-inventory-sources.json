@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3363,
+    "nimTestBinaries": 3364,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 863,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3427
+    "testEntries": 3428
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1893,7 +1893,7 @@
       "integration": 1919,
       "platform/destructive": 207,
       "pure unit": 863,
-      "unclassified": 407
+      "unclassified": 408
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2113,9 +2113,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3363,
+    "nimTestBinaryCount": 3364,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3427
+    "testEntryCount": 3428
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -26502,6 +26502,26 @@
       "source": "libs/repro_nimble_generator/tests/test_npc_m10_ini_nimble_read_as_data.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m10_probe_binds_no_host_socket_under_etc",
+      "class": "unclassified",
+      "classificationReason": "re-enters its own executable",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_nimble_generator"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_generator/tests/test_npc_m10_probe_binds_no_host_socket_under_etc.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
