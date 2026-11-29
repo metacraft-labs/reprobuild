@@ -30517,6 +30517,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "repro.nim skips it on Windows"),
   TestSpec(
+    source: "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
+    binary: "build/test-bin/t_nix_daemon_stale_path_after_imported_file_change",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "repro.nim skips it on Windows"),
+  TestSpec(
     source: "tests/integration/t_nix_expression_closure_keys.nim",
     binary: "build/test-bin/t_nix_expression_closure_keys",
     defines: @[],
