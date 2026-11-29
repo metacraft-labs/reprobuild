@@ -20,8 +20,12 @@
 ##
 ## OFF COSTS NOTHING PER ACTION. The host mode and the variable are resolved
 ## once per build (`currentReproMemoryCapPolicy`); with the mode off and the
-## variable unset the policy is inactive, and an action's launch reads no
-## file, touches no cgroup and makes no system call for the cap.
+## variable unset, or with the variable `none` (the mode off for this build
+## whatever the host file says), the policy is inactive, and an action's
+## launch reads no file, touches no cgroup and makes no system call for the
+## cap. The host file's mode, when it does not set one, is RunQuota's
+## platform default (`defaultMemoryCapMode`: `kill` on Linux and macOS, off
+## on Windows).
 ##
 ## THE VARIABLE IS THE ENGINE'S, NEVER THE ACTION'S. An action may declare a
 ## `RUNQUOTA_MEMORY_CAP` of its own in its environment; that is the value
@@ -42,6 +46,7 @@ import runquota_core/memory_cap
 import runquota_daemon/host_config
 import runquota_exec/memory_cap_launch
 import runquota_process
+import runquota_process/memory_cap_unit
 
 # The cap's vocabulary (modes, bases, the grant and the finish block) and
 # RunQuota's launch rules, for the engine and the command line, which name
@@ -57,11 +62,17 @@ type
       ## (the zero value, which is inactive).
     active*: bool
       ## Whether any action's launch has anything to consider. False when
-      ## the host mode is off and `RUNQUOTA_MEMORY_CAP` is unset: then
-      ## nothing below is consulted per action.
+      ## the host mode is off and `RUNQUOTA_MEMORY_CAP` is unset, or when
+      ## the variable is `none`: then nothing below is consulted per action.
     hostMode*: MemoryCapMode
-      ## `[enforcement] memoryCap` of the host file (`mcmOff` when absent or
-      ## unreadable).
+      ## `[enforcement] memoryCap` of the host file; when the file does not
+      ## set it (or cannot be read), RunQuota's platform default narrowed for
+      ## this build (`defaultMemoryCapModeAt`, with a per-action command id).
+    hostSet*: bool
+      ## The host file names the mode, so it is applied as is.
+    modeReason*: string
+      ## Why a default `hostMode` was narrowed ("" when it was not): off on
+      ## Linux without placement, advisory below an unsafe systemd unit.
     hostProblem*: string
       ## Why the host file could not be read, or "".
     envValue*: string
@@ -93,6 +104,9 @@ type
       ## enforced.
 
 const
+  NoneForRun = "none"
+    ## `RUNQUOTA_MEMORY_CAP=none`: the cap mode off for this build, whatever
+    ## the host file says (RunQuota's launchers read it the same way).
   MemoryCapExceededReason* = "memory cap exceeded"
     ## `ActionResult.reason` of an action whose tree its memory cap killed:
     ## what tells it from a command that failed on its own. Its stderr
@@ -100,12 +114,15 @@ const
 
 proc memoryCapPolicy*(hostMode: MemoryCapMode; envValue: string;
                       nested: bool; cgroupRoot: CgroupRoot;
-                      hostProblem = ""): ReproMemoryCapPolicy =
+                      hostProblem = ""; hostSet = true;
+                      modeReason = ""): ReproMemoryCapPolicy =
   ## The policy from what `currentReproMemoryCapPolicy` read. Pure.
   result = ReproMemoryCapPolicy(resolved: true, hostMode: hostMode,
+    hostSet: hostSet, modeReason: modeReason,
     hostProblem: hostProblem, envValue: envValue.strip(), nested: nested,
     cgroupRoot: cgroupRoot)
-  result.active = hostMode != mcmOff or result.envValue.len > 0
+  result.active = result.envValue != NoneForRun and
+    (hostMode != mcmOff or result.envValue.len > 0)
   if not result.active:
     return
   # The variable's validity does not depend on the grant: checked once.
@@ -124,13 +141,17 @@ proc currentReproMemoryCapPolicy*(hostConfig = ""): ReproMemoryCapPolicy =
   let path = if hostConfig.len > 0: hostConfig else: hostConfigPath
   let envValue = getEnv(MemoryCapEnvVar)
   var problem = ""
-  let mode = enforcementMemoryCapMode(problem, path)
-  if mode == mcmOff and envValue.strip().len == 0:
-    return memoryCapPolicy(mode, "", false,
-      CgroupRoot(state: crsOff, reason: "memory cap off"), problem)
+  let setting = enforcementMemoryCapSetting(problem, path)
+  let hostSet = setting.isSome
+  var mode = setting.get(defaultMemoryCapMode())
+  let value = envValue.strip()
+  if value == NoneForRun or (mode == mcmOff and value.len == 0):
+    return memoryCapPolicy(mode, value, false,
+      CgroupRoot(state: crsOff, reason: "memory cap off"), problem, hostSet)
   let nested = parentLeaseFromEnvironment().isSome
   var root = CgroupRoot(state: crsOff,
     reason: "inside the tree of a parent lease")
+  var modeReason = ""
   if not nested:
     when defined(linux):
       var cgroupsProblem = ""
@@ -142,7 +163,16 @@ proc currentReproMemoryCapPolicy*(hostConfig = ""): ReproMemoryCapPolicy =
     else:
       root = CgroupRoot(state: crsUnavailable,
         reason: "cgroups exist only on Linux")
-  memoryCapPolicy(mode, envValue, nested, root, problem)
+    # A DEFAULT IS NARROWED FOR THE BUILD, never widened: off on Linux
+    # without placement, advisory below a systemd unit where a kill is
+    # unsafe. Every action has a command id of its own, so the derived-id
+    # rule never applies here. A mode the host file names, and a size or
+    # mode in the variable, are applied as given.
+    if not hostSet and narrowsDefault(value):
+      let choice = defaultMemoryCapModeAt(explicitStatsKey = true, root)
+      mode = choice.mode
+      modeReason = choice.reason
+  memoryCapPolicy(mode, envValue, nested, root, problem, hostSet, modeReason)
 
 proc encodePolicyArg*(policy: ReproMemoryCapPolicy): string =
   ## The policy as one word for the RunQuota helper's command line: JSON,
@@ -155,6 +185,8 @@ proc encodePolicyArg*(policy: ReproMemoryCapPolicy): string =
     return ""
   $(%*{
     "mode": $policy.hostMode,
+    "hostSet": policy.hostSet,
+    "modeReason": policy.modeReason,
     "env": policy.envValue,
     "nested": policy.nested,
     "root": {
@@ -226,7 +258,9 @@ proc decodePolicyArg*(text: string; policy: var ReproMemoryCapPolicy;
         HolderRootName & ", the root inside its holder"
       return false
   policy = memoryCapPolicy(mode, node{"env"}.getStr(),
-    node{"nested"}.getBool(), root)
+    node{"nested"}.getBool(), root,
+    hostSet = node{"hostSet"}.getBool(true),
+    modeReason = node{"modeReason"}.getStr())
   true
 
 proc resolveActionMemoryCap*(policy: ReproMemoryCapPolicy;
@@ -344,7 +378,15 @@ proc effectiveMode(policy: ReproMemoryCapPolicy): string =
   let value = policy.envValue
   case value
   of "":
-    $policy.hostMode & " (host file)"
+    if policy.hostSet: $policy.hostMode & " (host file)"
+    elif policy.modeReason.len > 0:
+      # The reason names the mode itself ("advisory by default: ...").
+      policy.modeReason
+    elif policy.hostProblem.len > 0:
+      # A file that cannot be read may have meant `off`: say so.
+      $policy.hostMode & " (default; the host file could not be read: " &
+        policy.hostProblem & ")"
+    else: $policy.hostMode & " (default)"
   of "advisory", "kill":
     value & " (" & MemoryCapEnvVar & "=" & value & ")"
   else:
@@ -366,8 +408,16 @@ proc memoryCapStateText*(policy: ReproMemoryCapPolicy;
     return "does not apply: this build ran its actions without RunQuota " &
       "leases, and a launch with no grant has no cap"
   if not policy.active:
-    return "off (the host file's [enforcement] memoryCap is off or " &
-      "absent, and " & MemoryCapEnvVar & " is unset)"
+    if policy.envValue == NoneForRun:
+      return "off (" & MemoryCapEnvVar & "=none)"
+    if policy.modeReason.startsWith("memory cap off"):
+      # A default narrowed to off: say why, without repeating the subject.
+      return policy.modeReason["memory cap ".len .. ^1]
+    if not policy.hostSet:
+      return "off (off by default on this OS, and " & MemoryCapEnvVar &
+        " is unset)"
+    return "off (the host file's [enforcement] memoryCap is off, and " &
+      MemoryCapEnvVar & " is unset)"
   if policy.error.len > 0:
     return "refused: " & policy.error
   if policy.nested:
@@ -375,7 +425,10 @@ proc memoryCapStateText*(policy: ReproMemoryCapPolicy;
       "whose launcher applies the cap"
   if policy.envValue == "off":
     if policy.hostMode == mcmOff:
-      # Nothing to lift: the host file leaves the cap off.
+      # Nothing to lift: the cap is off here (the host file's, or a default
+      # narrowed to off, which says why).
+      if policy.modeReason.startsWith("memory cap off"):
+        return policy.modeReason["memory cap ".len .. ^1]
       return "off"
     return "lifted for this run by " & MemoryCapEnvVar & "=off; each " &
       "action measured " & platformMechanism()
