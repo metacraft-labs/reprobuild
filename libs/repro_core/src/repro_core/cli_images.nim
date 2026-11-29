@@ -201,3 +201,62 @@ proc makeWrapperPublicPath*(image: string): string =
     return ""
   image.parentDir / name[MakeWrapperHiddenPrefix.len ..
     ^(MakeWrapperHiddenSuffix.len + 1)]
+
+const ShippedImageNames* = ["reprobuild", "reprobuild-helper",
+  "repro-binary-cache", "repro-binary-cache-crosshost",
+  "repro-agent-conformance", "repro-install-mirror-publish",
+  "repro-peer-cache-tier2", "repro-peer-cache-admin",
+  "repro-peer-cache-mint-cert", "repro-cmake-dyndep-fragment",
+  "repro-tests-fragment", "repro-completion-files",
+  "repro-cmake-trycompile-provider", "repro-standard-provider",
+  "repro-harvest-apt", "attestation-agent", "repro-rustc-wrapper",
+  "repro-cargo-shim", "repro-evidence-sink", "repro"]
+  ## Every image a reprobuild build ships: the rows of
+  ## `apps/entrypoints.txt`, which `scripts/build_apps.sh` builds and every
+  ## package installs, by basename without an extension. A literal rather
+  ## than a compile-time read of that file, because this module is also
+  ## compiled where only the libraries are; the test of the images root
+  ## (`t_installed_images_are_named_by_their_content`) keeps the two equal.
+
+const StagedSupportImageNames* = ["reprobuild-nix-daemon",
+                                  "reprobuild-sandbox-launcher"]
+  ## The images `scripts/build_apps.sh` stages beside those, which are not
+  ## Nim entry points and so are not rows of `apps/entrypoints.txt`.
+
+const StagedSupportFileNames* = ["cacert.pem"]
+  ## Files `scripts/build_apps.sh` stages beside the images that are not
+  ## images: the CA bundle a Windows `repro.exe` reads for https.
+
+proc isShippedImageEntry*(name: string): bool =
+  ## Whether `name`, an entry of an installed `bin` directory, belongs to a
+  ## reprobuild install: an image of `ShippedImageNames`, as built, with
+  ## Windows' `.exe`, or as makeWrapper's hidden `.<image>-wrapped`; on
+  ## Windows also a DLL `scripts/build_apps.sh` stages beside them
+  ## (`clingo.dll`, `sqlite3.dll`, `libzstd.dll`, ...). Used to tell a
+  ## directory of reprobuild's own images from a shared one such as
+  ## `/usr/bin`.
+  if name in StagedSupportFileNames:
+    return true
+  var base = name
+  when defined(windows):
+    let lower = name.toLowerAscii()
+    if lower.endsWith(".dll"):
+      return true
+    if lower.endsWith(".exe"):
+      base = name[0 ..< ^4]
+  if base.startsWith(".") and base.endsWith("-wrapped"):
+    base = base[1 ..< ^"-wrapped".len]
+  base in ShippedImageNames or base in StagedSupportImageNames
+
+proc holdsOnlyShippedImages*(dir: string): bool =
+  ## Whether `dir` exists and every entry in it is `isShippedImageEntry`.
+  ## False when it cannot be listed.
+  if not dirExists(extendedPath(dir)):
+    return false
+  try:
+    for kind, path in walkDir(extendedPath(dir), relative = true):
+      if not isShippedImageEntry(path):
+        return false
+    true
+  except OSError:
+    false

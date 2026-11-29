@@ -167,11 +167,14 @@ type
       ## rendered fixture and no inputs digest.
     declarationFile*: string
       ## The recipe file that declared this edge, when it is a cross-repo
-      ## producer's (``sdsSiblingRecipe``); empty otherwise. Diagnostics only,
-      ## like ``declarationSite``: it tells a lock conflict WHICH checkout of
-      ## the producer the range was read from, so the conflict can say when
-      ## that checkout is not at the revision the lock pins
-      ## (``lock_pins.staleProducerCheckoutFor``). A producer's package name
+      ## producer's (``sdsSiblingRecipe``); empty otherwise. Like
+      ## ``declarationSite`` it never reaches the solver inputs. It tells a
+      ## lock conflict WHICH checkout of the producer the range was read from,
+      ## so the conflict can say when that checkout is not at the revision the
+      ## lock pins (``lock_pins.staleProducerCheckoutFor``). Through the
+      ## declaration-sites sidecar it also tells the engine's lock fold which
+      ## of a sibling provider's packages were imported from a checkout of
+      ## the ROOT (``renderSolverDeclarationSites``). A producer's package name
       ## need not be its repository's, so the file, not the name, is what
       ## finds the checkout.
 
@@ -1170,7 +1173,8 @@ const SolverDeclarationSitesSuffix* = ".sites"
   ## import this module; see ``SolverInputsEmitEnvVar``).
 
 proc renderSolverDeclarationSites*(): string =
-  ## One ``<parent package>\t<site>`` line per parent package in the pending
+  ## One ``<parent package>\t<site>[\t<sibling recipe file>…]`` line per
+  ## parent package in the pending
   ## registry, sorted by package. A package registered from several sites
   ## reports the strongest claim to being the project's own: the root recipe
   ## over anything else, and any macro-declared site over ``sdsUnknown`` —
@@ -1182,16 +1186,32 @@ proc renderSolverDeclarationSites*(): string =
     of sdsSiblingRecipe, sdsLibraryModule: 1
     of sdsUnknown: 0
   var sites = initTable[string, SolverDeclarationSite]()
+  # Every sibling RECIPE file that registered an edge of the package, in
+  # first-seen order. Appended to the line as further tab-separated fields:
+  # the lock fold uses them to recognise a package a sibling's provider
+  # carries only because it imported a checkout of the ROOT through a
+  # ``uses:`` back-edge, which the root's own recipe already declares.
+  var files = initTable[string, seq[string]]()
   for entry in pendingSolverPackages:
     if entry.parentPackage notin sites or
         strength(entry.declarationSite) >
           strength(sites[entry.parentPackage]):
       sites[entry.parentPackage] = entry.declarationSite
+    if entry.declarationSite == sdsSiblingRecipe and
+        entry.declarationFile.len > 0:
+      var known = files.getOrDefault(entry.parentPackage)
+      if entry.declarationFile notin known:
+        known.add(entry.declarationFile)
+        files[entry.parentPackage] = known
   var names: seq[string] = @[]
   for name in sites.keys: names.add(name)
   names.sort()
   for name in names:
-    result.add(name & "\t" & $sites[name] & "\n")
+    result.add(name & "\t" & $sites[name])
+    if sites[name] == sdsSiblingRecipe:
+      for file in files.getOrDefault(name):
+        result.add("\t" & file)
+    result.add("\n")
 
 proc emitSolverInputsIfRequested(variants: openArray[VariantDecl];
                                  packages: openArray[PackageDecl]) =

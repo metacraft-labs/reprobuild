@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22088,
-      "suite": 5202
+      "case": 22103,
+      "suite": 5204
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26265,
+      "nim-unittest": 26282,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27290,
+    "itemsTotal": 27307,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22088,
-    "casesAddressableThroughTheSurface": 20774,
+    "caseItemsInCatalog": 22103,
+    "casesAddressableThroughTheSurface": 20789,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22068,
+    "distinctCaseIdentities": 22083,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3345,
-      "compared": 3354,
+      "agree": 3347,
+      "compared": 3356,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3354,
+    "sourcesAddressableThroughTheSurface": 3356,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3362,
-    "trackedStaticCaseCount": 21189
+    "trackedNimSuiteSources": 3364,
+    "trackedStaticCaseCount": 21204
   },
   "schemaVersion": 2,
   "surface": {
@@ -585,6 +585,7 @@
     "libs/repro_build_engine/tests/t_ignored_root_survives_a_symlinked_prefix.nim",
     "libs/repro_build_engine/tests/t_inherited_environment_cache.nim",
     "libs/repro_build_engine/tests/t_inline_site_tables.nim",
+    "libs/repro_build_engine/tests/t_installed_images_are_named_by_their_content.nim",
     "libs/repro_build_engine/tests/t_isolated_action_environment.nim",
     "libs/repro_build_engine/tests/t_m4_publisher_path_stores_output_blobs.nim",
     "libs/repro_build_engine/tests/t_m9r73_session_invalidation_reaches_every_consumer.nim",
@@ -833,6 +834,7 @@
     "libs/repro_cli_support/tests/test_npc_warm_build_zero_network.nim",
     "libs/repro_cmake_trycompile/tests/test_envelope_v3.nim",
     "libs/repro_core/tests/t_ambient_execution_external_import.nim",
+    "libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim",
     "libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim",
     "libs/repro_core/tests/t_canonical_work_dir.nim",
     "libs/repro_core/tests/t_deps_refresh_check.nim",
