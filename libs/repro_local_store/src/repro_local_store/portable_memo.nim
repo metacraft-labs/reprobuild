@@ -522,9 +522,9 @@ proc currentIdentity*(roots: openArray[LogicalRoot]; entry: PathSetEntry;
   # otherwise reads as absent, so the same file was "present" under a short
   # checkout path and "absent" under a longer one.
   of pikRead:
-    some(readIdentity(p))
+    some(readIdentity(roots, p))
   of pikProbe:
-    some(probeIdentity(p))
+    some(probeIdentity(roots, p))
   of pikEnumeration:
     if not dirExists(extendedPath(p)):
       return none(string)

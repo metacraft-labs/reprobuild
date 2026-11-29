@@ -50,6 +50,8 @@ from repro_core/paths import extendedPath
 import ./pattern_scoped_enumeration
 import ./nix_store_binding
 export nix_store_binding
+import ./input_identity
+export input_identity.TargetRenderFn
 when defined(posix):
   from std/posix import Stat, stat, S_ISREG
   from std/posix import nil
@@ -332,7 +334,7 @@ proc ancestorProbeKey*(roots: openArray[LogicalRoot]; physical: string):
         return AncestorPrefix & root.label & ":" & rest
   ""
 
-proc probeIdentity*(path: string): string
+proc probeIdentity*(roots: openArray[LogicalRoot]; path: string): string
 
 proc ancestorProbeIdentity*(roots: openArray[LogicalRoot]; key: string):
     string =
@@ -354,7 +356,7 @@ proc ancestorProbeIdentity*(roots: openArray[LogicalRoot]; key: string):
           rest
         if fileExists(extendedPath(candidate)) or
             dirExists(extendedPath(candidate)):
-          return probeIdentity(candidate)
+          return probeIdentity(roots, candidate)
       return ProbeAbsent
   ""
 
@@ -476,34 +478,43 @@ proc membershipHexOfNames*(names: openArray[string]): string =
   publishedDigestHex(pdpMembership, sorted.join("\n"))
 
 proc executableBit*(path: string): bool =
-  ## The executable bit of the file at `path`, following a symbolic link as
-  ## every portable identity does: the OWNER's execute permission
-  ## (`S_IXUSR`), the bit git records as `100755` and the one an owner's
-  ## `exec` needs. Always false on Windows, which has no such bit (a Windows
-  ## record states false for every file, and a record from a host that set
-  ## it does not verify there: a miss, never a wrong hit).
-  when defined(posix):
-    var st: Stat
-    if stat(extendedPath(path).cstring, st) != 0:
-      return false
-    (int(st.st_mode) and 0o100) != 0
-  else:
-    false
+  ## The executable bit of the file at `path`, following a symbolic link: the
+  ## shared identity function's rule (`input_identity.entryFactsAt`), the
+  ## OWNER's execute permission (`S_IXUSR`). Always false on Windows, which
+  ## has no such bit (a Windows record states false for every file, and a
+  ## record from a host that set it does not verify there: a miss, never a
+  ## wrong hit).
+  entryFactsAt(path).executable
 
 proc entryKindAt*(path: string): InputEntryKind =
-  ## What stands at `path`, following a symbolic link: a dangling link is
-  ## absent, as it always was on the portable walk (how a link itself is
-  ## identified is the shared identity function's, M17 chunk 4).
-  let p = extendedPath(path)
-  if dirExists(p):
-    return iekDirectory
-  when defined(posix):
-    var st: Stat
-    if stat(p.cstring, st) != 0:
-      return iekAbsent
-    if S_ISREG(st.st_mode): iekFile else: iekSpecial
-  else:
-    if fileExists(p): iekFile else: iekAbsent
+  ## What `path` RESOLVES to, following a symbolic link (a dangling link is
+  ## absent). This answers "is there a file to read here", which is what
+  ## its callers ask; how a link itself is identified is
+  ## `readIdentity`/`probeIdentity`'s, through the shared identity function.
+  case entryFactsAt(path).resolved
+  of ekAbsent, ekSymlink: iekAbsent
+  of ekFile: iekFile
+  of ekDirectory: iekDirectory
+  of ekSpecial: iekSpecial
+
+proc portableTargetRender*(roots: openArray[LogicalRoot]): TargetRenderFn =
+  ## How a portable identity writes a symbolic link's target text: a
+  ## relative target verbatim (`rel:<text>`), an absolute one under a
+  ## tracked root by its logical path (`abs:<label>:<rel>`), so a link into
+  ## the checkout reads the same on every checkout, and any other absolute
+  ## target verbatim (`abs:<text>`), which binds this host's layout: a miss
+  ## elsewhere, never a wrong hit. The tags keep a relative target that
+  ## happens to spell `<label>:<rel>` apart from a logicalized one.
+  let owned = @roots
+  result = proc (target: string): string {.closure, gcsafe.} =
+    if not isAbsolute(target):
+      return "rel:" & target
+    {.cast(gcsafe).}:
+      let logical = toLogicalPath(owned, target)
+      if logical.kind == lpkTracked:
+        "abs:" & render(logical)
+      else:
+        "abs:" & target.replace('\\', '/')
 
 const
   ReadOfAbsent* = "absent"
@@ -587,7 +598,11 @@ proc nixStoreRootIdentity*(narHash: string): string =
   ## digest (purpose `nix-store-root`) of its NAR hash in SRI form.
   NarPrefix & publishedDigestHex(pdpNixStoreRoot, narHash)
 
-proc readIdentity*(path: string): string =
+proc publishedContentDigest(path: string): string {.gcsafe.} =
+  {.cast(gcsafe).}:
+    fileContentHex(path)
+
+proc readIdentity*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed READ of `path`, the same on the recording
   ## side and the lookup side: what stands there, and for a regular file its
   ## executable bit and published content digest (`fileIdentity`).
@@ -599,15 +614,26 @@ proc readIdentity*(path: string): string =
   ## answered "cannot identify" -- so a path set holding even one of them
   ## could never be evaluated, on any host, the recording one included.
   ## gemini-cli's bundle step had 125.
-  case entryKindAt(path)
-  of iekFile: fileIdentity(fileContentHex(path), executableBit(path))
-  of iekDirectory: ReadOfDirectory
-  of iekSpecial: ReadOfSpecial
-  else: ReadOfAbsent
+  ##
+  ## The rules are the shared identity function's (`input_identity`,
+  ## Edge-Derived-Identities.md §3.5 decision 12): a symbolic link is
+  ## identified as a link, by its target text rendered with `render`, plus
+  ## what a read through it resolves to. The content digest is this
+  ## module's published BLAKE3-256 (`fileContentHex`).
+  readIdentityOf(path, publishedContentDigest, render)
 
-proc probeIdentity*(path: string): string =
-  ## The identity of an observed PROBE of `path`: the kind it finds.
-  probeIdentityOf(entryKindAt(path))
+proc readIdentity*(roots: openArray[LogicalRoot]; path: string): string =
+  ## `readIdentity` with a link target written by `portableTargetRender`:
+  ## what every portable record and its verifier use.
+  readIdentity(path, portableTargetRender(roots))
+
+proc probeIdentity*(path: string; render: TargetRenderFn = nil): string =
+  ## The identity of an observed PROBE of `path`: the kind it finds, and for
+  ## a symbolic link its target text (`input_identity.probeIdentityOf`).
+  probeIdentityOf(path, render)
+
+proc probeIdentity*(roots: openArray[LogicalRoot]; path: string): string =
+  probeIdentity(path, portableTargetRender(roots))
 
 func namesMatchingScope*(names: openArray[string];
                          pattern: string): seq[string] =
@@ -628,15 +654,17 @@ proc membershipHex*(dir: string): string =
   ## exist, not their content (reads of those entries are separate inputs).
   ## A PATTERN-SCOPED name (`patternScopedEnumerationPath`) digests only the
   ## entries of its directory that may match its pattern.
-  let (base, pattern) = splitPatternScopedEnumeration(dir)
-  var names: seq[string] = @[]
-  try:
-    for kind, entry in walkDir(extendedPath(base), relative = true):
-      names.add(entry.replace('\\', '/') &
-        (if kind in {pcDir, pcLinkToDir}: "/" else: ""))
-  except CatchableError:
+  ##
+  ## The listing is the shared identity function's (`input_identity.
+  ## membershipNames`), the one the local walk digests too. "" when the
+  ## directory cannot be listed: it used to be listed with Nim's default
+  ## `checkDir = false`, under which an unlistable directory has the digest
+  ## of an EMPTY one -- a hit for a record made while it was empty.
+  var ok = true
+  let names = membershipNames(dir, ok)
+  if not ok:
     return ""
-  membershipHexOfNames(names.namesMatchingScope(pattern))
+  membershipHexOfNames(names)
 
 proc envIdentity*(roots: openArray[LogicalRoot]; present: bool;
                   value: string): string =
@@ -1292,7 +1320,7 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
     else:
       classify(physical, inputKind, identity)
   for path in reads:
-    consider(path, pikRead, readIdentity(path))
+    consider(path, pikRead, readIdentity(roots, path))
   for path in probes:
     # A DECLARED input is bound by its content (Edge-Derived-Identities.md
     # §3.3, the `rbpm-v2` rider: "the declared/observed split, with declared
@@ -1306,9 +1334,9 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
     # read; a probe of anything else stays a probe.
     if normalizeForCompare(path) in declaredKeys and
         entryKindAt(path) == iekFile:
-      consider(path, pikRead, readIdentity(path))
+      consider(path, pikRead, readIdentity(roots, path))
     else:
-      consider(path, pikProbe, probeIdentity(path))
+      consider(path, pikProbe, probeIdentity(roots, path))
   for path in enumerations:
     consider(path, pikEnumeration, membershipHex(path))
   for variable in observedEnv:

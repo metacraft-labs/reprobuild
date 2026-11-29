@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3373,
+    "nimTestBinaries": 3376,
     "pureUnitConsolidationGroups": 98,
-    "pureUnitTests": 866,
+    "pureUnitTests": 867,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3437
+    "testEntries": 3440
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -603,7 +603,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 6,
+      "count": 7,
       "defines": [],
       "dependencyShape": [
         "repro_local_store"
@@ -612,6 +612,7 @@
       "sources": [
         "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
         "libs/repro_local_store/tests/t_host_system_identity.nim",
+        "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
         "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
         "libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim",
         "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
@@ -1893,10 +1894,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1923,
+      "integration": 1924,
       "platform/destructive": 208,
-      "pure unit": 866,
-      "unclassified": 409
+      "pure unit": 867,
+      "unclassified": 410
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2116,9 +2117,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3373,
+    "nimTestBinaryCount": 3376,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3437
+    "testEntryCount": 3440
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -12472,6 +12473,27 @@
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": true,
       "source": "libs/repro_binary_cache_client/tests/t_portable_memo_refuses_timestamp_records.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_portable_record_untrusted_signature_refused",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_binary_cache_client",
+      "requiresReproBinary": false,
+      "source": "libs/repro_binary_cache_client/tests/t_portable_record_untrusted_signature_refused.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -24638,7 +24660,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -24711,6 +24733,23 @@
       "source": "libs/repro_local_store/tests/t_host_system_identity.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_hot_metadata_dedupe_compares_executable_bit",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -28434,6 +28473,25 @@
       "source": "libs/repro_peer_cache/tests/t_snapshot_index_lock_fails_closed.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_verifier_walks_agree",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": false,
+      "source": "libs/repro_peer_cache/tests/t_verifier_walks_agree.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
