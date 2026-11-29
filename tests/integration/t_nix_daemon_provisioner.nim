@@ -263,10 +263,21 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       expressionUse.nixProvisioning[0].expressionFile = callerRoot / "tool.nix"
       let expressionActions = devEnvNixProvisioningActions([expressionUse], tpmNix,
         callerRoot / "expression-state", compilerRoot, callerRoot)
-      check parseJson(expressionActions[0].builtinText)["expressionFile"].getStr() ==
-        callerRoot / "tool.nix"
-      check callerRoot / "tool.nix" in expressionActions[0].inputs
+      # `tool.nix` is not its directory's `default.nix`, so the fixture's
+      # flake beside it does not stand for it: it is re-evaluated, by one
+      # `nix-eval` built-in, and the provision edge realises the `drvPath`
+      # that edge writes (Edge-Derived-Identities.md §5.3, the amendment "the
+      # `nix-eval` edge as built", item 1).
+      check expressionActions.len == 2
+      check expressionActions[0].argv[0] == NixEvalProvisionerName
       check not expressionActions[0].cacheable
+      let realise = expressionActions[^1]
+      check realise.argv[0] == "nix"
+      let drvPathFile = parseJson(realise.builtinText)["drvPathFile"].getStr()
+      check drvPathFile == expressionActions[0].outputs[0]
+      check drvPathFile in realise.inputs
+      check callerRoot / "tool.nix" in realise.inputs
+      check not realise.cacheable
 
   when not defined(windows):
     # Nix provisions nothing for a Windows host, so there is no edge to
@@ -290,9 +301,18 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         expressionFile: fixtureRoot / "default.nix")]
       let actions = devEnvNixProvisioningActions(
         [selectorOnly, withExpression, withExpression], tpmNix, fixtureRoot, fixtureRoot)
-      check actions.len == 2
-      check actions[0].cacheable
-      check not actions[1].cacheable
+      # One provision edge per acquisition, the repeated one coalesced; the
+      # expression's evaluation edge comes with it, once. Its tool store is
+      # inside the fixture's flake, so it is re-evaluated (one edge), not a
+      # pure flake.
+      var provisions: seq[BuildAction]
+      for action in actions:
+        if action.argv.len > 0 and action.argv[0] == "nix":
+          provisions.add(action)
+      check actions.len == 3
+      check provisions.len == 2
+      check provisions[0].cacheable
+      check not provisions[1].cacheable
 
   when defined(posix):
     test "production provisioner rejects non-executable REPROBUILD_NIX_DAEMON_BIN":

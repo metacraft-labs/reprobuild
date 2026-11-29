@@ -20,7 +20,9 @@ import repro_core/nix_store_roots
 import repro_core/process_env
 import repro_core/nix_wrapper_libc
 export nix_wrapper_libc
+import repro_core/nix_eval
 import repro_core/nix_evaluation_policy
+import repro_core/nix_store_identity
 # The tarball provisioner runs as a built-in executor on the build engine's
 # scheduler thread, possibly while the engine's worker pool is live, so its
 # extraction commands are released without ``osproc.close``'s double close of
@@ -6633,8 +6635,12 @@ registerTarballProvisioner()
 proc provisioningEngineConfig*(storeRoot: string;
                                forceRebuild = false): BuildEngineConfig =
   ## The engine configuration of a provisioning subgraph. Its action cache
-  ## lives beside the receipts, under the tool store. Every edge in it is a
-  ## built-in -- nothing launches a process -- so RunQuota is not consulted.
+  ## lives beside the receipts, under the tool store. RunQuota is not
+  ## consulted. Every edge in it is a built-in except a pure flake's
+  ## `nix-eval`, which runs `nix eval` (0.6 s of wall time measured, as
+  ## light as the helper request it replaces; Edge-Derived-Identities.md
+  ## §5.3, the amendment "the `nix-eval` edge as built", item 6). No monitor
+  ## is wired, so that edge runs unmonitored here.
   let state = provisioningStateRoot(storeRoot)
   result = defaultBuildEngineConfig(state / "scratch", state / "cache")
   result.bypassRunQuota = true
@@ -6642,9 +6648,12 @@ proc provisioningEngineConfig*(storeRoot: string;
   result.forceRebuild = forceRebuild
   result.suppressTrace = true
 
+proc registerNixEvaluationProvisioners*()
+
 proc runProvisioningEdges*(edges: ProvisioningEdges; storeRoot: string;
                            forceRebuild = false): BuildRunResult =
   registerTarballProvisioner()
+  registerNixEvaluationProvisioners()
   lastProvisionError = nil
   try:
     runBuild(graph(edges.actions), provisioningEngineConfig(storeRoot,
@@ -6853,6 +6862,352 @@ proc resolveTarballTool*(useDef: InterfaceToolUse; storeRoot: string;
 # pin names; what Nix itself contacts is Nix's substituter configuration.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# The `nix-eval` edge (Edge-Derived-Identities.md §5.1 and §5.3, and the
+# amendment "the `nix-eval` edge as built"): an expression file to its
+# derivation path. `repro_core/nix_eval` decides the mode and the command;
+# these are the edges. In both modes the host's Nix runs, and the helper
+# takes no part.
+#
+#   * MODE 1, a pure locked flake beside the expression file, is TWO edges.
+#     First `nix-flake-archive`, a fetch built-in (`netFetch`), keyed by
+#     `flake.lock`: it copies the locked inputs into the store and names
+#     them in a receipt, which the run ledger roots. Then `nix-eval`, a
+#     `netDenied` process edge that runs Nix in pure mode, under the monitor
+#     where one is wired. It is cacheable: its evidence is the recognized
+#     format `nix-pure-flake`, which the engine reads back from the flake
+#     tree after every run. Its declared inputs are `flake.lock`, the
+#     archive receipt, the Nix executable (which binds the Nix version) and
+#     the system `nix.conf`. A monitored read outside the tree, the store and
+#     Nix's own reads keeps no record. The split exists because pure
+#     evaluation still downloads a missing locked input, even with
+#     `--offline` (measured), and a process edge may not fetch.
+#   * MODE 2, anything else, is one `nix-eval` built-in that fetches what
+#     the expression fetches (`netFetch`) and is never cacheable, so it
+#     evaluates on every build.
+#
+# The last edge's output is the `drvPath`, with no newline, which the `"nix"`
+# provisioning edge then realises.
+# ---------------------------------------------------------------------------
+
+const
+  NixEvalEdgeSchema = "reprobuild.nix-eval.v1"
+  NixEvalProvisionerName* = "nix-eval"
+    ## The provisioner of a mode-2 `nix-eval` edge, a built-in.
+  NixFlakeArchiveProvisionerName* = "nix-flake-archive"
+    ## The provisioner of a mode-1 plan's fetch edge, a built-in.
+proc nixConfDir(): string =
+  ## The directory Nix reads its system configuration from: `NIX_CONF_DIR`,
+  ## else `/etc/nix`. The edges set it explicitly, so the configuration they
+  ## bind is the one Nix reads.
+  let fromEnv = getEnv("NIX_CONF_DIR")
+  os.normalizedPath(
+    if fromEnv.len > 0: absolutePath(fromEnv) else: "/etc/nix")
+
+type
+  NixEvalEdges* = object
+    ## The edges that evaluate one expression file's `drvPath`, in
+    ## dependency order: mode 1 is the `nix-flake-archive` fetch edge and
+    ## the `nix-eval` process edge, mode 2 one `nix-eval` built-in.
+    mode*: NixEvalMode
+    actions*: seq[BuildAction]
+    drvPathFile*: string
+      ## The last action's one output: the `drvPath`, with no newline.
+
+proc nixEdgeEnvironment(confDir, dataHome: string): seq[string] =
+  ## The environment entries every Nix edge runs with: the user's
+  ## configuration isolated (`NixEvalEnvironment`), the system configuration
+  ## directory named explicitly, and an empty data directory, so that no
+  ## saved flake `nixConfig` answer applies (`NixEvalPinnedOptions`).
+  @NixEvalEnvironment & @["NIX_CONF_DIR=" & confDir,
+    "NIX_DATA_HOME=" & dataHome]
+
+proc runHostNix(nix: string; args, environment: openArray[string]):
+    tuple[output: string; exitCode: int] =
+  ## Run the host's Nix with `hostNixEnvironment` (the caller's environment
+  ## minus loader controls) overlaid with `environment` (`KEY=value`
+  ## entries), and return merged stdout/stderr and the exit code.
+  ## Uncontrolled deliberately: a built-in edge runs the developer's own Nix
+  ## against the developer's own store, as the `"nix"` provisioner's helper
+  ## does.
+  let env = hostNixEnvironment()
+  for entry in environment:
+    let eq = entry.find('=')
+    env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+  var p = uncontrolledStartProcess(nix, args = args, env = env,
+    options = {poStdErrToStdOut})
+  try:
+    let output = drainStream(p.outputStream)
+    result = (output: output, exitCode: p.waitForExit())
+  finally:
+    p.close()
+
+proc resetEmptyDir(dir: string) =
+  ## Make `dir` an empty directory: a built-in Nix edge's data directory is
+  ## emptied before every run, as the process edge's scratch directory is.
+  if dir.len == 0 or not dir.isAbsolute:
+    raise newException(ValueError,
+      "a Nix edge's data directory must be absolute: " & dir)
+  if symlinkExists(dir):
+    removeFile(dir)
+  elif dirExists(dir):
+    removeDir(dir)
+  createDir(dir)
+
+proc nixEdgeSpec(action: BuildAction): JsonNode =
+  ## The JSON object a `nix-eval` or `nix-flake-archive` edge carries in its
+  ## text.
+  try:
+    result = parseJson(action.builtinText)
+  except CatchableError as err:
+    raise newException(ValueError, "the edge's text is not JSON (" &
+      err.msg & "): " & action.id)
+  if result.kind != JObject or result{"schema"}.getStr() != NixEvalEdgeSchema:
+    raise newException(ValueError,
+      "the edge's text is not a " & NixEvalEdgeSchema & " object: " &
+      action.id)
+
+proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
+    {.gcsafe.} =
+  ## The `"nix-flake-archive"` provisioner's executor: copy a pure locked
+  ## flake's inputs into the store, and write the store path of each, one per
+  ## line, as the receipt. The run ledger roots what the receipt names, and
+  ## re-runs this edge when one of them is collected.
+  result = ActionResult(id: action.id, launched: true,
+    runQuotaBackend: "provision-" & NixFlakeArchiveProvisionerName,
+    dependencyPolicyKind: action.dependencyPolicy.kind)
+  try:
+    {.cast(gcsafe).}:
+      let spec = nixEdgeSpec(action)
+      let flakeDir = spec{"flakeDir"}.getStr()
+      if action.outputs.len != 1 or flakeDir.len == 0:
+        raise newException(ValueError, "a " & NixFlakeArchiveProvisionerName &
+          " edge names one flake and one receipt: " & action.id)
+      let dataHome = spec{"dataHome"}.getStr()
+      resetEmptyDir(dataHome)
+      let run = runHostNix(spec{"nix"}.getStr(), nixFlakeArchiveArgs(flakeDir),
+        nixEdgeEnvironment(spec{"confDir"}.getStr(), dataHome))
+      if run.exitCode != 0:
+        raise newException(OSError, "tool-resolution failed: nix flake " &
+          "archive of " & flakeDir & " failed (exit " & $run.exitCode &
+          "): " & run.output.strip())
+      # Nix writes its progress to stderr, merged above. The result is the
+      # last line that has the result's shape; a progress line that merely
+      # starts with `{` does not parse as one.
+      var inputs: seq[string]
+      var parsed = false
+      for line in run.output.splitLines():
+        if line.startsWith("{\"inputs\":"):
+          try:
+            inputs = nixFlakeArchiveInputs(line)
+            parsed = true
+          except NixEvalError:
+            discard
+      if not parsed:
+        raise newException(OSError, "tool-resolution failed: nix flake " &
+          "archive of " & flakeDir & " printed no result: " &
+          run.output.strip())
+      # The edges this executor serves name absolute outputs
+      # (`nixEvalEdges`).
+      publishBuiltinFileOutput(action.outputs[0],
+        inputs.join("\n") & (if inputs.len > 0: "\n" else: ""))
+      result.status = asSucceeded
+      result.exitCode = 0
+      result.evidence = PathSetEvidence(declaredInputs: action.inputs,
+        declaredOutputs: action.outputs)
+  except CatchableError as err:
+    {.cast(gcsafe).}:
+      lastProvisionError = err
+    result.status = asFailed
+    result.exitCode = 1
+    result.stderr = err.msg
+
+proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
+  ## The `"nix-eval"` provisioner's executor, for a mode-2 expression: write
+  ## its `drvPath`. The edge is never cacheable, so this runs on every build.
+  result = ActionResult(id: action.id, launched: true,
+    runQuotaBackend: "provision-" & NixEvalProvisionerName,
+    dependencyPolicyKind: action.dependencyPolicy.kind)
+  try:
+    {.cast(gcsafe).}:
+      let spec = nixEdgeSpec(action)
+      let expressionFile = spec{"expressionFile"}.getStr()
+      if action.outputs.len != 1 or expressionFile.len == 0:
+        raise newException(ValueError, "a " & NixEvalProvisionerName &
+          " edge names one expression file and one output: " & action.id)
+      let output = action.outputs[0]
+      createDir(parentDir(output))
+      # `--write-to` refuses a path that exists.
+      if fileExists(output) or symlinkExists(output):
+        removeFile(output)
+      let plan = NixEvalPlan(mode: nemReEvaluated,
+        expressionFile: expressionFile)
+      let dataHome = spec{"dataHome"}.getStr()
+      resetEmptyDir(dataHome)
+      let run = runHostNix(spec{"nix"}.getStr(), nixEvalArgs(plan, output),
+        nixEdgeEnvironment(spec{"confDir"}.getStr(), dataHome))
+      if run.exitCode != 0 or not fileExists(output):
+        raise newException(OSError, "tool-resolution failed: nix eval of " &
+          expressionFile & " failed (exit " & $run.exitCode & "): " &
+          run.output.strip())
+      let drv = readFile(output)
+      if not (drv.startsWith(PortableNixStoreDir & "/") and
+          drv.endsWith(".drv")):
+        raise newException(OSError, "tool-resolution failed: nix eval of " &
+          expressionFile & " wrote no derivation path: " & drv)
+      result.status = asSucceeded
+      result.exitCode = 0
+      result.evidence = PathSetEvidence(declaredInputs: action.inputs,
+        declaredOutputs: action.outputs)
+  except CatchableError as err:
+    {.cast(gcsafe).}:
+      lastProvisionError = err
+    result.status = asFailed
+    result.exitCode = 1
+    result.stderr = err.msg
+
+proc registerNixEvaluationProvisioners*() =
+  ## Install the `"nix-eval"` and `"nix-flake-archive"` executors on this
+  ## thread, as `registerTarballProvisioner` does for its own.
+  registerForeignProvisionExecutor(NixEvalProvisionerName, executeNixEvalEdge)
+  registerForeignProvisionExecutor(NixFlakeArchiveProvisionerName,
+    executeNixFlakeArchiveEdge)
+
+registerNixEvaluationProvisioners()
+
+proc nixEvalEdges*(expressionFile, storeRoot: string;
+                   nix = hostNixExecutable()): NixEvalEdges =
+  ## The edges that evaluate `expressionFile`'s `drvPath`, with their outputs
+  ## under `storeRoot`'s provisioning state. Raises `OSError` when the host
+  ## has no Nix.
+  if nix.len == 0:
+    raise newException(OSError,
+      "tool-resolution failed: a nixPackage expressionFile is evaluated by " &
+      "the host's Nix, and there is no nix on PATH (or " &
+      "REPRO_FOREIGN_ENV_NIX): " & expressionFile)
+  var plan = nixEvalPlan(expressionFile)
+  let system = nixHostSystem()
+  let identity = digestHex(weakFingerprintFromText(NixEvalEdgeSchema &
+    ".identity\0" & plan.expressionFile & "\0" & system))
+  let stem = safeIdSegment(lastPathPart(parentDir(plan.expressionFile))) &
+    "." & identity[0 .. 11]
+  let store = os.normalizedPath(absolutePath(storeRoot))
+  let state = provisioningStateRoot(store)
+  # A tool store inside the flake would make the flake's own tree hold the
+  # engine's cache of this edge: its membership would change after every run,
+  # and Nix would copy the store into itself. Such a flake is re-evaluated.
+  # Compared after resolving links, so no spelling of either gets past it.
+  proc resolved(path: string): string =
+    var probe = path
+    var tail = ""
+    while probe.len > 1 and not dirExists(probe):
+      tail = lastPathPart(probe) / tail
+      probe = parentDir(probe)
+    let base = try: expandFilename(probe) except OSError: probe
+    os.normalizedPath(if tail.len > 0: base / tail else: base)
+  let resolvedStore = resolved(store)
+  let resolvedFlake = resolved(plan.flakeDir)
+  if plan.mode == nemPureFlake and (resolvedStore == resolvedFlake or
+      resolvedStore.startsWith(resolvedFlake & "/")):
+    plan = NixEvalPlan(mode: nemReEvaluated,
+      expressionFile: plan.expressionFile,
+      reason: "the tool store " & store & " is inside the flake " &
+        plan.flakeDir & ", so it is re-evaluated on every build")
+  result.mode = plan.mode
+  let evalId = "nix-eval." & stem
+  result.drvPathFile = state / "nix-eval" / (evalId & ".drvpath")
+  # Each edge's own empty data directory, emptied before every run: the
+  # process edge's is a scratch directory, and the built-ins recreate theirs.
+  let dataHome = state / "nix-eval" / (evalId & ".data-home")
+  # The system configuration, bound by content: `nix.conf` and every file it
+  # includes. The files it names that do not exist are bound by name, in the
+  # weak fingerprint, with the configuration directory and the store
+  # directory (a different store directory is a different `drvPath`).
+  let confDir = nixConfDir()
+  let conf =
+    try: nixConfigFiles(confDir)
+    except IOError, OSError:
+      raise newException(OSError, "tool-resolution failed: cannot read " &
+        "the Nix configuration under " & confDir & " (" &
+        getCurrentExceptionMsg() & "), which every evaluation of " &
+        plan.expressionFile & " reads")
+  var common = @[nix] & conf.present
+  let environment = nixEdgeEnvironment(confDir, dataHome)
+  let hostFacts = "\0" & system & "\0" & confDir & "\0" &
+    conf.absent.join("\n") & "\0" & nixStoreDir()
+  case plan.mode
+  of nemPureFlake:
+    let lock = plan.flakeDir / "flake.lock"
+    let archiveId = "nix-flake-archive." & stem
+    let receipt = state / "nix-eval" / (archiveId & ".inputs")
+    var archive = builtinAction(bakForeignProvision, archiveId,
+      governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+      cwd = store,
+      inputs = common & @[lock],
+      outputs = [receipt],
+      commandStatsId = "repro nix flake archive edge",
+      cacheable = true,
+      weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
+        "\0archive\0" & plan.flakeDir & hostFacts),
+      actionCachePolicy = ffpChecksum,
+      text = $(%*{"schema": NixEvalEdgeSchema, "nix": nix,
+        "flakeDir": plan.flakeDir, "confDir": confDir,
+        "dataHome": state / "nix-eval" / (archiveId & ".data-home")}),
+      networkMode = netFetch,
+      netDestinations = ["nix://path:" & plan.flakeDir])
+    archive.argv = @[NixFlakeArchiveProvisionerName, "path:" & plan.flakeDir]
+    let eval = action(evalId,
+      nixPureFlakeEvalArgv(nix, plan.flakeDir, result.drvPathFile, system),
+      cwd = store,
+      inputs = common & @[lock, receipt],
+      outputs = [result.drvPathFile],
+      commandStatsId = "repro nix eval edge",
+      cacheable = true,
+      # The tree's `lastModified` and executable bits, which the evaluation
+      # can see and its tree evidence (contents, names) does not carry.
+      weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
+        "\0pure-flake\0" & plan.installable & hostFacts & "\0" &
+        nixPureFlakeTreeStamp(plan.flakeDir)),
+      actionCachePolicy = ffpChecksum,
+      dependencyPolicy = DependencyGatheringPolicy(
+        kind: dgRecognizedFormatValidatedByMonitor,
+        completeness: decComplete,
+        recognizedReports: @[RecognizedDependencyReportSpec(
+          formatName: DependencyFormatName(NixPureFlakeFormatName),
+          outputs: @[ExpectedDependencyFile(logicalName: "flake",
+            path: plan.flakeDir, required: true)],
+          completeness: decComplete)],
+        ignoredInputPrefixes: nixOwnReadRoots()),
+      env = environment,
+      governingLockIdentity = lockIdentityOutsideSolvedGraph())
+    # `--write-to` refuses a path that exists, so the previous run's output
+    # is removed before this one.
+    var evalEdge = eval
+    evalEdge.removeBeforeRun = @[result.drvPathFile]
+    # Emptied by the engine before every run, and never evidence.
+    evalEdge.scratchDirs = @[dataHome]
+    result.actions = @[archive, evalEdge]
+  of nemReEvaluated:
+    var eval = builtinAction(bakForeignProvision, evalId,
+      governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+      cwd = store,
+      inputs = common & @[plan.expressionFile],
+      outputs = [result.drvPathFile],
+      commandStatsId = "repro nix eval edge",
+      # Edge-Derived-Identities.md §5.3 mode 2: no read set makes this
+      # evaluation cacheable.
+      cacheable = false,
+      weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
+        "\0re-evaluated\0" & plan.expressionFile & hostFacts),
+      actionCachePolicy = ffpChecksum,
+      text = $(%*{"schema": NixEvalEdgeSchema, "nix": nix,
+        "expressionFile": plan.expressionFile, "confDir": confDir,
+        "dataHome": dataHome}),
+      networkMode = netFetch,
+      netDestinations = ["nix://" & plan.expressionFile])
+    eval.argv = @[NixEvalProvisionerName, plan.expressionFile]
+    result.actions = @[eval]
+
 const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v1"
 
 proc nixToolProvisionEdgeId(useDef: InterfaceToolUse;
@@ -6899,19 +7254,29 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   # and a re-pin replaces it and lets the superseded realization's root go
   # (as ``rootNixRealization`` does for its own root). A ``cwd`` per project
   # directory would keep every directory's last realization rooted.
-  let text = $(%*{
-    "schema": NixToolProvisionEdgeSchema,
-    "workspaceRoot": workspaceRoot,
-    "expressionFile": plan.nixExpressionFile})
+  # An expression file is evaluated by its own `nix-eval` edges, never by the
+  # helper (Edge-Derived-Identities.md §5.3, the amendment "the `nix-eval`
+  # edge as built", item 5). This edge realises the `drvPath` they write.
+  var evaluation: NixEvalEdges
   var inputs: seq[string]
   if plan.nixExpressionFile.len > 0:
     let expression =
       if isAbsolute(plan.nixExpressionFile): plan.nixExpressionFile
       else: workspaceRoot / plan.nixExpressionFile
-    # A missing file is the helper's error to report, so it is declared only
-    # when present.
+    evaluation = nixEvalEdges(expression, storeRoot)
+    inputs.add(evaluation.drvPathFile)
+    # A missing file is the evaluation's error to report, so it is declared
+    # only when present.
     if fileExists(extendedPath(expression)):
       inputs.add(expression)
+  let text = $(%*{
+    "schema": NixToolProvisionEdgeSchema,
+    "workspaceRoot": workspaceRoot,
+    "drvPathFile": evaluation.drvPathFile,
+    # The output that holds it goes first in the receipt. The helper knows a
+    # package's executable only by its selector, and a `<drvPath>^*` request
+    # names none.
+    "executable": plan.declaredExecutablePath})
   # The helper reads these for every request, and a `.#…` selector is
   # evaluated from them; declaring them is what makes editing the flake miss
   # the action cache instead of serving the previous receipt. Absent files
@@ -6950,6 +7315,7 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     networkMode = netFetch,
     netDestinations = ["nix://" & selector])
   action.argv = @[NixProvisionerName, selector]
+  result.actions = evaluation.actions
   result.actions.add(action)
   result.rootId = id
   result.rootReceipt = receipt
@@ -6981,9 +7347,8 @@ proc realizeNixToolPaths(useDef: InterfaceToolUse;
     defer: removeDir(scratch)
     let edges = nixToolProvisioningEdges(useDef, scratch, workspaceRoot,
       allOutputs)
-    let res = executeBuiltinAction(edges.actions[0])
-    if res.status != asSucceeded:
-      raise newException(OSError, res.stderr)
+    # The whole subgraph: an expression file's `nix-eval` edges come first.
+    raiseNixProvisioningFailure(runProvisioningEdges(edges, scratch))
     result.paths = readNixReceiptPaths(edges.rootReceipt)
   else:
     let stateStore = absolutePath(storeRoot)

@@ -81,6 +81,16 @@ type
       ## ``cacheable = false``) and so must the class. See
       ## ``gradeKeyedInputSet`` and ``emptyKeyedInputSetDiagnostic``.
       ##
+      ##
+    cirImpureNixEvaluation = "impure-nix-evaluation"
+      ## A `nix-eval` edge of a pure locked flake was monitored, and the
+      ## monitor saw a read outside the flake tree, the Nix store and Nix's
+      ## own reads (`repro_core/nix_eval.nixPureFlakeReadRefusal`). Pure
+      ## evaluation cannot make such a read, so the evaluation was not pure
+      ## and its `nix-pure-flake` evidence is not complete.
+      ## Edge-Derived-Identities.md §5.3: "makes the run fail closed: no
+      ## record is stored, and the edge is reported".
+      ##
       ## APPEND NEW MEMBERS HERE. Nothing persists this enum — the set is a
       ## module-private diagnostic field whose only escape is ``$reason`` in
       ## ``traceCacheIneligibility`` — but ordinal order IS the order those

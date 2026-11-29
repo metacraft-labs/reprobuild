@@ -341,13 +341,8 @@ proc noteRealisedOutput*(ids: NixStoreIdentitiesView;
 proc resolveNix(explicit: string): string {.raises: [].} =
   ## The `nix` to ask, or "" when there is none (then every path is
   ## unqueryable, `askStore`).
-  if explicit.len > 0:
-    return explicit
-  let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
-  if fromEnv.len > 0:
-    return fromEnv
   try:
-    uncontrolledFindExe("nix", followSymlinks = false)
+    hostNixExecutable(explicit, followSymlinks = false)
   except CatchableError:
     ""
 

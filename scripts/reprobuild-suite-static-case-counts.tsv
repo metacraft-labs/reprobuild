@@ -493,6 +493,7 @@ libs/repro_core/tests/t_n51_drain_process_stream.nim	nim	11
 libs/repro_core/tests/t_n51_host_tar_resolution.nim	nim	5
 libs/repro_core/tests/t_nim_dep_scanner.nim	nim	19
 libs/repro_core/tests/t_nix_configuration_env.nim	nim	8
+libs/repro_core/tests/t_nix_eval_plan.nim	nim	32
 libs/repro_core/tests/t_nix_store_identity.nim	nim	29
 libs/repro_core/tests/t_nix_store_references_scan.nim	nim	15
 libs/repro_core/tests/t_nix_store_roots_large_closure.nim	nim	4
@@ -2883,6 +2884,7 @@ tests/integration/t_stats_and_pressure_report_store_state.nim	nim	1
 tests/integration/t_stats_reads_shared_store.nim	nim	5
 tests/integration/t_status_health_add_remove_use_unified_resolver.nim	nim	1
 tests/integration/t_stdlib_catalog_tarball_arms_realize.nim	nim	1
+tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	7
 tests/integration/t_stdlib_python_tarball_arms_realize.nim	nim	1
 tests/integration/t_store_and_registry_deps_carry_coordinates_and_integrity.nim	nim	1
 tests/integration/t_store_bundle_cli.nim	nim	1

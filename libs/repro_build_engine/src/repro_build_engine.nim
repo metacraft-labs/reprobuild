@@ -110,6 +110,8 @@ from repro_core/cli_images import holdsOnlyShippedImages
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
 # note in `runBuild`.
 import repro_core/nix_store_roots
+import repro_core/nix_eval
+import repro_core/nix_store_identity
 import repro_core/child_reaper
 import repro_core/nix_wrapper_libc
 import repro_core/nix_configuration_env
@@ -1647,6 +1649,16 @@ type
       ## reported for its own evaluation (class 3 — "a daemon that accounted
       ## for its own" contribution). Derived attribution from a peer, not an
       ## observation this engine made.
+    evcNixPureFlakeTree
+      ## `nix-pure-flake`: the engine READ a pure locked flake's tree from
+      ## disk after a `nix-eval` edge ran (`repro_core/nix_eval.
+      ## nixPureFlakeTree`), every file and every directory's membership. It
+      ## is an observation of the filesystem that IS the evaluation's whole
+      ## input, not of the process: Nix in pure mode can read nothing but
+      ## that tree and the store (Edge-Derived-Identities.md §5.3, the
+      ## amendment "the `nix-eval` edge as built"). Not a list anybody
+      ## wrote, which is what separates it from
+      ## `evcDeclarationDerivedDepfile`.
 
   ObservedPathChannel* = object
     ## DA-1f — one of the FIVE OBSERVED channels of `PathSetEvidence`, which
@@ -10229,6 +10241,101 @@ proc addPathSet(evidence: var PathSetEvidence; seen: var EvidenceSeenSets;
   for diagnostic in pathSet.diagnostics:
     evidence.diagnostics.add(diagnostic)
 
+proc addNixPureFlakeTree(evidence: var PathSetEvidence;
+                         seen: var EvidenceSeenSets;
+                         tree: NixPureFlakeTree) =
+  ## Fold a pure locked flake's tree, read back from disk after its
+  ## `nix-eval` edge ran, as that edge's `nix-pure-flake` evidence. Every
+  ## file is an input by content, in the channel a recognized report fills
+  ## (`depfileInputs`). Every directory is an enumeration, in the two
+  ## channels a monitored listing lands in, exactly as `addPathSet` folds a
+  ## converter's enumeration: an existence dependency (`monitorProbes`) and a
+  ## membership dependency (`monitorDirectoryEnumerations`). Membership is
+  ## what makes a file ADDED to the tree miss, because a `path:` flake copies
+  ## its whole directory. All of it is marked `evcNixPureFlakeTree`.
+  evidence.evidenceProvenance.incl evcNixPureFlakeTree
+  for file in tree.files:
+    evidence.depfileInputs.observe(evidence.evidenceProvenance,
+      evcNixPureFlakeTree, seen.depfileInputs, file)
+  for dir in tree.directories:
+    evidence.monitorProbes.observe(evidence.evidenceProvenance,
+      evcNixPureFlakeTree, seen.monitorProbes, dir)
+    evidence.monitorDirectoryEnumerations.observe(
+      evidence.evidenceProvenance, evcNixPureFlakeTree,
+      seen.monitorDirectoryEnumerations, dir)
+
+proc isNixPureFlakeEvalEdge(action: BuildAction): bool =
+  ## Whether `action` IS the `nix-eval` edge of a pure locked flake, judged
+  ## from what it runs and not from what it declares. The flake tree is
+  ## complete evidence only because the process is Nix evaluating that tree
+  ## in pure mode, so a format name alone proves nothing: any action could
+  ## name `nix-pure-flake`. Required, all of:
+  ##
+  ## * a process action with one output, under a monitor-validated
+  ##   recognized policy declared complete, with exactly one report, a
+  ##   `nix-pure-flake` report naming one flake directory;
+  ## * its executed image is an absolute `/nix/store` path that it also
+  ##   declares as an input, by content;
+  ## * from that image on, its argv is EXACTLY
+  ##   `repro_core/nix_eval.nixPureFlakeEvalArgv` for that directory and that
+  ##   output: pure evaluation, the pinned options and the flake's default
+  ##   package, nothing added.
+  ##
+  ## The image index is `executedImageArgvIndex`'s, so the answer is the same
+  ## before and after the monitor wraps the argv.
+  if action.kind != bakProcess or action.outputs.len != 1:
+    return false
+  let policy = action.dependencyPolicy
+  if policy.kind != dgRecognizedFormatValidatedByMonitor or
+      policy.completeness != decComplete or
+      policy.recognizedReports.len != 1:
+    return false
+  let report = policy.recognizedReports[0]
+  if report.formatName != DependencyFormatName(NixPureFlakeFormatName) or
+      report.completeness != decComplete or report.outputs.len != 1:
+    return false
+  let image = executedImageArgvIndex(action.argv)
+  if image < 0 or image >= action.argv.len:
+    return false
+  let nix = action.argv[image]
+  # The image is the host's Nix, resolved as the edge's constructor
+  # resolves it, not merely some image in the store.
+  if not (nix.isAbsolute and nix.startsWith(PortableNixStoreDir & "/")) or
+      nix notin action.inputs or nix != hostNixExecutable():
+    return false
+  if action.argv[image .. ^1] != nixPureFlakeEvalArgv(nix,
+      report.outputs[0].path, action.outputs[0]):
+    return false
+  # Its environment is exactly the Nix edges' own: the user configuration
+  # isolated, the configuration directory and an empty data directory, and
+  # nothing else, nothing passed through. Every configuration file that
+  # directory names is a declared input, and the data directory is the
+  # action's one scratch directory, which the engine empties before the run.
+  if action.envPassthrough.len > 0 or action.env.len != 4 or
+      action.env[0 .. 1] != @NixEvalEnvironment or
+      not action.env[2].startsWith("NIX_CONF_DIR=") or
+      not action.env[3].startsWith("NIX_DATA_HOME="):
+    return false
+  let confDir = action.env[2]["NIX_CONF_DIR=".len .. ^1]
+  let dataHome = action.env[3]["NIX_DATA_HOME=".len .. ^1]
+  if confDir.len == 0 or dataHome.len == 0 or
+      action.scratchDirs != @[dataHome]:
+    return false
+  try:
+    for file in nixConfigFiles(confDir).present:
+      if file notin action.inputs:
+        return false
+  except CatchableError:
+    return false
+  true
+
+proc nixPureFlakeDirs(action: BuildAction): seq[string] =
+  ## The flake directories of `action`'s `nix-pure-flake` reports.
+  for report in action.reportSpecsForPolicy():
+    if report.formatName == DependencyFormatName(NixPureFlakeFormatName):
+      for output in report.outputs:
+        result.add(action.expectedPath(output))
+
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
                               evidence: var PathSetEvidence;
@@ -10501,6 +10608,18 @@ const DepfileObservingContributors: set[EvidenceContributor] = (block:
       # nothing looked at the action to produce any of them;
       # `evcForeignProvisionerReport` lands in
       # `provisionerReportedInputs`, which is not a term of this guard.
+      discard
+    of evcNixPureFlakeTree:
+      # The engine read the flake tree from disk after the run. That tree is
+      # the evaluation's complete input, but only because Nix enforces pure
+      # mode, so it is evidence about the tree and not an observation of
+      # what THIS process opened. It is therefore not counted as one: the
+      # side that claims less. Nothing depends on the stronger claim either.
+      # The edge's records do not rely on this guard term, because the tree
+      # also fills the probe and enumeration channels and the edge declares
+      # its inputs. Measured: with this arm counting it as observing, the
+      # pure-flake integration test (`t_stdlib_nix_flakes_evaluate_pure`)
+      # gives the same cache hits and misses.
       discard
   observing)
 
@@ -11669,6 +11788,29 @@ proc collectEvidence(action: BuildAction; strict: bool;
       "dependency policy requires a recognized report but none is declared")
     result.publishable = false
   for report in reports:
+    if report.formatName == DependencyFormatName(NixPureFlakeFormatName):
+      # A pure locked flake's `nix-eval` edge (Edge-Derived-Identities.md
+      # §5.3 mode 1). The "report" is the flake directory itself: its
+      # evidence is read back from the tree now, after the run, so it is
+      # what the evaluation saw and not a list anybody wrote. A missing
+      # tree fails the edge, as a required report that is missing does.
+      # Only the Nix edge itself may carry this evidence
+      # (`isNixPureFlakeEvalEdge`); any other action naming the format fails.
+      if not action.isNixPureFlakeEvalEdge():
+        result.evidence.diagnostics.add("action '" & action.id & "' " &
+          "declares " & NixPureFlakeFormatName & " evidence, which only " &
+          "the nix-eval edge of a pure locked flake carries: its argv must " &
+          "be exactly that edge's pure evaluation of the flake it names")
+        result.publishable = false
+        continue
+      for output in report.outputs:
+        let dir = action.expectedPath(output)
+        try:
+          result.evidence.addNixPureFlakeTree(seen, nixPureFlakeTree(dir))
+        except NixEvalError, OSError:
+          result.evidence.diagnostics.add(getCurrentExceptionMsg())
+          result.publishable = false
+      continue
     if report.formatName == DependencyFormatName(IomonFormatName):
       # An edge whose command PRODUCES its own ``.iomon`` dependency
       # capture — e.g. ``ct test`` writing the io-mon record set of the
@@ -11948,6 +12090,53 @@ proc collectEvidence(action: BuildAction; strict: bool;
         mesMonitorUnavailable)
       if action.cacheable:
         result.publishable = false
+  # A MONITORED pure-flake evaluation that read outside its tree, the store
+  # and Nix's own reads was not pure, so its `nix-pure-flake` evidence is not
+  # complete: keep no record (Edge-Derived-Identities.md §5.3, "makes the run
+  # fail closed: no record is stored, and the edge is reported"). The result
+  # is still this build's, so the action succeeds. The action's own outputs
+  # are its writes, not inputs, and are allowed too. Unmonitored, there is
+  # nothing to check, and the tree is the evidence.
+  let flakeDirs = action.nixPureFlakeDirs()
+  if flakeDirs.len > 0 and result.evidence.monitorReads.len > 0:
+    var allowed = nixOwnReadRoots()
+    for output in action.outputs:
+      allowed.add(absolutePath(materialPath(action.cwd, output)))
+    # The declared inputs are bound by content: the Nix executable, the
+    # system configuration and every file it includes (which need not be
+    # under `/etc/nix`), the lock and the archive receipt.
+    for input in action.inputs:
+      allowed.add(os.normalizedPath(absolutePath(materialPath(action.cwd,
+        input))))
+    # The edge's own data directory, emptied before the run: Nix looks there
+    # for saved flake settings (`trusted-settings.json`).
+    for dir in action.scratchDirs:
+      allowed.add(os.normalizedPath(absolutePath(materialPath(action.cwd,
+        dir))))
+    # Nix opens its first argument, relative to its working directory, to see
+    # whether it is a `#!nix` script before it parses any option. Measured
+    # with Nix 2.34.8: `openat(AT_FDCWD, "--extra-experimental-features")`,
+    # ENOENT. That one path, and no other under the working directory.
+    let image = executedImageArgvIndex(action.argv)
+    if image >= 0 and image + 1 < action.argv.len and action.cwd.isAbsolute and
+        action.argv[image + 1] == "--extra-experimental-features":
+      allowed.add(os.normalizedPath(
+        materialPath(action.cwd, action.argv[image + 1])))
+    var reads: seq[string]
+    for read in result.evidence.monitorReads:
+      # A read under the action's working directory may be recorded relative
+      # to it; one that cannot be placed stays relative and is refused.
+      reads.add(
+        if read.isAbsolute or action.cwd.len == 0 or
+            not action.cwd.isAbsolute: read
+        else: action.cwd / read)
+    for dir in flakeDirs:
+      let refusal = nixPureFlakeReadRefusal(reads, dir, allowed)
+      if refusal.len > 0:
+        result.evidence.diagnostics.add("action '" & action.id & "': " &
+          refusal)
+        result.refuseCachePublication(cirImpureNixEvaluation)
+        break
   # M9.R.75 — R6 (source-write reject) post-hoc monitor-evidence check.
   # Spec cite: reprobuild-specs Filesystem-Policy-And-Observed-Inputs.md
   # §"Source Rewrites" (lines 264-278): "source rewrites are errors" is
@@ -15030,6 +15219,16 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
     let monitorCli = monitorCliPath(config)
     if monitorCli.len == 0:
       if not action.cacheable:
+        return
+      # A pure locked flake's `nix-eval` edge carries complete evidence of
+      # its own, read back from its tree (`nix-pure-flake`), so it MAY run
+      # without the monitor, and runs under it only where one is wired
+      # (Edge-Derived-Identities.md §5.3 mode 1;
+      # Build-Engine-And-Scheduler.md §"Recognized dependency formats":
+      # "When a wrapper declares the named format complete, Reprobuild MAY
+      # run without runtime monitoring"). Every other monitored edge still
+      # fails here.
+      if action.isNixPureFlakeEvalEdge():
         return
       result.diagnostic =
         "automatic monitor dependency gathering requires an io-monitor driver"
@@ -21047,9 +21246,12 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         #     and ``cwd``) keeps ONE manifest per tool request and releases a
         #     superseded realization's GC root, while a ``.#…`` selector
         #     still names the project's flake;
-        #   * ``expressionFile``: the Nix expression file the selector is
-        #     realized from (a ``nixPackage`` declared with
-        #     ``expressionFile``); the helper builds that file instead.
+        #   * ``drvPathFile``: the output of the ``nix-eval`` edge of a
+        #     ``nixPackage`` declared with ``expressionFile``. The helper then
+        #     realises every output of that derivation (``<drvPath>^*``) and
+        #     never sees the expression: evaluation is that edge's alone
+        #     (Edge-Derived-Identities.md §5.3, the amendment "the
+        #     ``nix-eval`` edge as built", item 5).
         # An edge with no text -- the dev-env and extractor edges -- sends
         # the request it always sent.
         #
@@ -21060,6 +21262,7 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         # existed tool resolution resolved it from the project directory.
         var helperRoot =
           if action.cwd.len > 0: absolutePath(action.cwd) else: ""
+        var preferredExecutable = ""
         if action.builtinText.len > 0:
           let spec =
             try: parseJson(action.builtinText)
@@ -21073,9 +21276,20 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
           if workspaceRoot.len > 0:
             helperRoot = absolutePath(workspaceRoot)
             req["workspaceRoot"] = %helperRoot
-          let expressionFile = spec{"expressionFile"}.getStr()
-          if expressionFile.len > 0:
-            req["expressionFile"] = %expressionFile
+          let drvPathFile = spec{"drvPathFile"}.getStr()
+          if drvPathFile.len > 0:
+            let drvPath =
+              try: readFile(drvPathFile).strip()
+              except CatchableError as err:
+                raiseEngine("bakForeignProvision: the nix edge cannot read " &
+                  "the derivation path its nix-eval edge wrote (" & err.msg &
+                  "): " & action.id)
+            if not (drvPath.startsWith("/nix/store/") and
+                drvPath.endsWith(".drv")) or '\n' in drvPath:
+              raiseEngine("bakForeignProvision: " & drvPathFile & " does " &
+                "not hold a derivation path: " & action.id)
+            req["selector"] = %(drvPath & "^*")
+            preferredExecutable = spec{"executable"}.getStr()
         let exchange = requestNixDaemon($req, helperRoot)
         if not exchange.connected:
           raiseEngine("Failed to connect or spawn reprobuild-nix-daemon at " &
@@ -21111,6 +21325,15 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         if outPaths.len == 0:
           raiseEngine("Daemon returned no materialized paths for selector: " &
             selector)
+        # A derivation's outputs come back in the helper's order, which puts
+        # a package's executable first only when it knows the selector. For a
+        # `<drvPath>^*` request the edge names the executable itself.
+        if preferredExecutable.len > 0:
+          for i, outPath in outPaths:
+            if i > 0 and fileExists(outPath / preferredExecutable):
+              outPaths.delete(i)
+              outPaths.insert(outPath, 0)
+              break
         publishBuiltinFileOutput(receiptPath, outPaths.join("\n"))
         
         # DA-1f — THE DAEMON'S REPORT IS KEPT AND IS NAMED. It used to be

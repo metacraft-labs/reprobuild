@@ -52,6 +52,7 @@ import std/[json, os, strutils]
 
 import repro_core/ambient_execution
 import repro_core/git_separated
+import repro_core/nix_store_roots
 import repro_core/paths
 import repro_core/scratch_env
 import repro_core/workspace_root
@@ -297,12 +298,7 @@ proc resolveNixExe*(explicit = ""): string =
   ## Absolute path of the `nix` to run. `REPRO_FOREIGN_ENV_NIX` exists so a
   ## test can interpose a counting wrapper and PROVE that a warm re-entry
   ## spawned no evaluation, rather than inferring it from elapsed time.
-  if explicit.len > 0:
-    return explicit
-  let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
-  if fromEnv.len > 0:
-    return fromEnv
-  let found = uncontrolledFindExe("nix")
+  let found = hostNixExecutable(explicit)
   if found.len == 0:
     raise newException(ForeignEnvCaptureError,
       "useFlakeDevShell needs nix on PATH (or REPRO_FOREIGN_ENV_NIX); " &

@@ -354,10 +354,18 @@ suite "a Nix expressionFile tool use is never served from a cache":
       let project = makeProject()
       defer: removeDir(project)
       let store = project / "store"
+      # The expression (no flake beside it) is evaluated by its own
+      # `nix-eval` edge first, which is never cacheable either
+      # (Edge-Derived-Identities.md §5.3 mode 2), and the provision edge
+      # realises what it wrote.
       let withExpression = nixToolProvisioningEdges(
         exprUse(toolExpr(project)), store, project)
-      check withExpression.actions.len == 1
+      check withExpression.actions.len == 2
+      check withExpression.actions[0].argv[0] == NixEvalProvisionerName
       check not withExpression.actions[0].cacheable
+      check not withExpression.actions[^1].cacheable
+      check withExpression.actions[0].outputs[0] in
+        withExpression.actions[^1].inputs
       let selectorOnly = nixToolProvisioningEdges(
         exprUse("", selector = "nixpkgs#hello"), store, project)
       check selectorOnly.actions.len == 1

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3379,
+    "nimTestBinaries": 3381,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 867,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3443
+    "testEntries": 3445
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1894,10 +1894,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1926,
+      "integration": 1927,
       "platform/destructive": 209,
       "pure unit": 867,
-      "unclassified": 410
+      "unclassified": 411
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2117,9 +2117,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3379,
+    "nimTestBinaryCount": 3381,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3443
+    "testEntryCount": 3445
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18734,6 +18734,23 @@
       "source": "libs/repro_core/tests/t_nix_configuration_env.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_eval_plan",
+      "class": "unclassified",
+      "classificationReason": "mutates the process working directory",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_nix_eval_plan.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 32,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -62111,6 +62128,27 @@
       "source": "tests/integration/t_stdlib_catalog_tarball_arms_realize.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_stdlib_nix_flakes_evaluate_pure",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

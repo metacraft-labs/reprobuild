@@ -862,6 +862,7 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
   ## any invocation mode, and one overridden away from it gets none.
   let selectorRoot = absolutePath(if projectRoot.len > 0: projectRoot else: workDir)
   var seen: seq[string]
+  var evaluationIds: seq[string]
   for useDef in toolUses:
     let useMode =
       if selections.hasKey(useDef.packageSelector):
@@ -896,7 +897,16 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
       # namespace while sharing the builder's execution and cache contract.
       let identity = hexDigest(fingerprintText([
         "reprobuild.dev-env.nix-provision.v3", acquisition]))
-      var edge = provision.actions[0]  # Nix acquisition has one foreign edge.
+      # An expression file's `nix-eval` edges come first, then the one
+      # foreign edge that realises what they evaluated. Two acquisitions of
+      # one expression file share its evaluation, so each of those edges is
+      # added once.
+      for i in 0 ..< provision.actions.len - 1:
+        let evaluation = provision.actions[i]
+        if evaluation.id notin evaluationIds:
+          evaluationIds.add(evaluation.id)
+          result.add(evaluation)
+      var edge = provision.actions[^1]
       edge.id = "nix-provision." & identity
       edge.outputs = @[outDir / "tool-store" / "nix-provision" /
         (identity & ".receipt")]

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22249,
-      "suite": 5229
+      "case": 22290,
+      "suite": 5234
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26453,
+      "nim-unittest": 26499,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27478,
+    "itemsTotal": 27524,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.05,
-    "caseItemsInCatalog": 22249,
-    "casesAddressableThroughTheSurface": 20930,
+    "caseItemsInCatalog": 22290,
+    "casesAddressableThroughTheSurface": 20971,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22229,
+    "distinctCaseIdentities": 22270,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3362,
-      "compared": 3371,
+      "agree": 3364,
+      "compared": 3373,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3371,
+    "sourcesAddressableThroughTheSurface": 3373,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3379,
-    "trackedStaticCaseCount": 21346
+    "trackedNimSuiteSources": 3381,
+    "trackedStaticCaseCount": 21387
   },
   "schemaVersion": 2,
   "surface": {
@@ -852,6 +852,7 @@
     "libs/repro_core/tests/t_n51_host_tar_resolution.nim",
     "libs/repro_core/tests/t_nim_dep_scanner.nim",
     "libs/repro_core/tests/t_nix_configuration_env.nim",
+    "libs/repro_core/tests/t_nix_eval_plan.nim",
     "libs/repro_core/tests/t_nix_store_identity.nim",
     "libs/repro_core/tests/t_nix_store_references_scan.nim",
     "libs/repro_core/tests/t_nix_store_roots_large_closure.nim",
@@ -3242,6 +3243,7 @@
     "tests/integration/t_stats_reads_shared_store.nim",
     "tests/integration/t_status_health_add_remove_use_unified_resolver.nim",
     "tests/integration/t_stdlib_catalog_tarball_arms_realize.nim",
+    "tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim",
     "tests/integration/t_stdlib_python_tarball_arms_realize.nim",
     "tests/integration/t_store_and_registry_deps_carry_coordinates_and_integrity.nim",
     "tests/integration/t_store_bundle_cli.nim",
