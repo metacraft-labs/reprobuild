@@ -813,6 +813,7 @@ libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim	n
 libs/repro_local_store/tests/t_content_table.nim	nim	5
 libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim	nim	2
 libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim	nim	12
+libs/repro_local_store/tests/t_host_system_identity.nim	nim	6
 libs/repro_local_store/tests/t_input_access_sidecar.nim	nim	4
 libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim	nim	16
 libs/repro_local_store/tests/t_m8_multi_output_realize.nim	nim	6

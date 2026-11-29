@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22145,
-      "suite": 5210
+      "case": 22153,
+      "suite": 5211
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26330,
+      "nim-unittest": 26339,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27355,
+    "itemsTotal": 27364,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22145,
-    "casesAddressableThroughTheSurface": 20830,
+    "caseItemsInCatalog": 22153,
+    "casesAddressableThroughTheSurface": 20838,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22125,
+    "distinctCaseIdentities": 22133,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3349,
-      "compared": 3358,
+      "agree": 3350,
+      "compared": 3359,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3358,
+    "sourcesAddressableThroughTheSurface": 3359,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3366,
-    "trackedStaticCaseCount": 21246
+    "trackedNimSuiteSources": 3367,
+    "trackedStaticCaseCount": 21254
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a2e5c2bc2bc46e2d0616289e11b0702b48559effd67245f1f852179d6db468d9"
+    "sha256": "6882610a2fff29b4f2e02f71a6d15f3766798a808306ed98c9c598e14d423373"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1172,6 +1172,7 @@
     "libs/repro_local_store/tests/t_content_table.nim",
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
+    "libs/repro_local_store/tests/t_host_system_identity.nim",
     "libs/repro_local_store/tests/t_input_access_sidecar.nim",
     "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
     "libs/repro_local_store/tests/t_m8_multi_output_realize.nim",
