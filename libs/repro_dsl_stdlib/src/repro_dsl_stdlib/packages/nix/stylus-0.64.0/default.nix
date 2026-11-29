@@ -1,19 +1,5 @@
-let
-  pkgs = import ../nixpkgs.nix;
-in pkgs.buildNpmPackage {
-  pname = "reprobuild-stylus-provisioning";
-  version = "1.0.0";
-  src = ./.;
-  npmDepsHash = "sha256-KdTsfQPnTJMAjqEHqF2ZIarebu3OoeYf1e8qBmWrraw=";
-  dontNpmBuild = true;
-  installPhase = ''
-    runHook preInstall
-    mkdir -p $out/lib/node_modules/reprobuild-stylus-provisioning $out/bin
-    cp -R node_modules package.json package-lock.json \
-      $out/lib/node_modules/reprobuild-stylus-provisioning/
-    ln -s \
-      $out/lib/node_modules/reprobuild-stylus-provisioning/node_modules/.bin/stylus \
-      $out/bin/stylus
-    runHook postInstall
-  '';
-}
+# The package for a non-flake evaluation (``nix-build default.nix``), with
+# the sibling ``../nixpkgs.nix`` pin. ``flake.nix`` beside it builds the same
+# derivation from the locked nixpkgs input, in pure mode; see
+# ``package.nix`` for what the package is.
+import ./package.nix { pkgs = import ../nixpkgs.nix; }

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3365,
+    "nimTestBinaries": 3367,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 863,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3429
+    "testEntries": 3431
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1890,7 +1890,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1920,
+      "integration": 1922,
       "platform/destructive": 207,
       "pure unit": 863,
       "unclassified": 408
@@ -2113,9 +2113,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3365,
+    "nimTestBinaryCount": 3367,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3429
+    "testEntryCount": 3431
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18650,6 +18650,24 @@
       "source": "libs/repro_core/tests/t_nix_configuration_env.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_store_identity",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_nix_store_identity.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 29,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -37937,7 +37955,7 @@
       "requiresReproBinary": false,
       "source": "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim",
       "sourceSuiteCount": 16,
-      "staticCaseCount": 113,
+      "staticCaseCount": 114,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -54372,13 +54390,14 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
       "source": "tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -56103,6 +56122,26 @@
       "source": "tests/integration/t_nix_daemon_provisioner.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_daemon_stale_path_after_imported_file_change",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

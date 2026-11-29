@@ -6520,15 +6520,31 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
       fail("fetch failed from " & url & " at pinned revision " & revision &
         ": by revision: " & byRevision & "; all branches and tags: " &
         step.output.strip())
-  step = git(["-C", checkoutRoot, "rev-parse", "--verify", "--quiet",
-    "--end-of-options", revision & "^{commit}"])
-  if step.code != 0:
+  # The object id printed here is PARSED below, so it is read from git's
+  # stdout alone (``gitRunSeparated``): git can warn on stderr while still
+  # exiting 0 with the right answer, and through the merged stream of
+  # ``git`` above that warning would become part of the object id.
+  let resolved = gitRunSeparated(gitBin, ["-C", checkoutRoot, "rev-parse",
+    "--verify", "--quiet", "--end-of-options", revision & "^{commit}"],
+    lockPinnedProducerGitEnv())
+  if resolved.code != 0:
     fail("fetch from " & url & " did not deliver the pinned revision " &
       revision & ": no branch or tag of the remote reaches it. Push the " &
       "commit to the remote, or update the consumer lock to a revision the " &
       "remote has.")
+  # Check out the object id ``rev-parse`` just verified, not the lock's
+  # revision string: a hex object id cannot start with ``-``, so no lock value
+  # reaches ``checkout`` as an option, and the trailing ``--`` ends the
+  # revision so it is never read as a path. ``--end-of-options`` cannot do
+  # this job here: an older git reads it as the first pathspec after
+  # ``--detach`` and refuses ("--detach does not take a path argument");
+  # measured, git 2.40.1 exits 128 and git 2.53.0 exits 0.
+  let commitOid = resolved.output.strip()
+  if commitOid.len notin [40, 64] or not commitOid.allCharsInSet(HexDigits):
+    fail("fetch from " & url & " resolved the pinned revision " & revision &
+      " to \"" & commitOid & "\", which is not a commit object id")
   step = git(["-C", checkoutRoot, "checkout", "--quiet", "--detach",
-    "--end-of-options", revision])
+    commitOid, "--"])
   if step.code != 0:
     fail("fetch succeeded but could not check out the pinned revision " &
       revision & " at " & checkoutRoot & ": " & step.output.strip())
@@ -6557,8 +6573,8 @@ proc materializeLockedRevision*(dep: LockedDep;
   var fromClone = ""
   var cloneWhy = ""
   # The revision is the lock's, which a teammate's commit can carry: only an
-  # object id is handed to git, and after `--end-of-options`, so no lock
-  # value can be read as an option.
+  # object id is handed to git (and to ``fetch`` after `--end-of-options`),
+  # so no lock value can be read as an option.
   let isObjectId = revision.len in [40, 64] and
     revision.allCharsInSet(HexDigits)
   if not isObjectId:
@@ -6589,8 +6605,13 @@ proc materializeLockedRevision*(dep: LockedDep;
             "-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "--quiet",
             "--no-tags", "--end-of-options", placedCheckout, revision])
         if step.code == 0:
+          # ``isObjectId`` has already required hex, so the revision cannot
+          # start with ``-``; the trailing ``--`` keeps it from being read as
+          # a path. Not ``--end-of-options``: an older git reads it as a
+          # pathspec after ``--detach`` and refuses (git 2.40.1 exits 128,
+          # git 2.53.0 exits 0).
           step = git(["-C", checkoutRoot, "checkout", "--quiet", "--detach",
-            "--end-of-options", revision])
+            revision, "--"])
         if step.code == 0:
           fromClone = placedCheckout
         else:

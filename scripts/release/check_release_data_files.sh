@@ -30,8 +30,9 @@
 # which must exist too.
 #
 # What it cannot see: a file an expression reads without importing it (the
-# stylus expression's `src = ./.` takes its whole directory, package.json and
-# package-lock.json with it). The stager ships every file of the source root
+# stylus expression's `src` takes package.json and package-lock.json from its
+# directory, and a stdlib flake's flake.nix and flake.lock sit beside its
+# default.nix unimported). The stager ships every file of the source root
 # for that reason (stage_release_sources.sh); this check proves the files the
 # recipes name, which is what a consumer's error names.
 #
