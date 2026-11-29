@@ -226,6 +226,7 @@ libs/repro_build_engine/tests/t_host_bound_entry_is_served_only_on_its_host.nim	
 libs/repro_build_engine/tests/t_ignored_root_survives_a_symlinked_prefix.nim	nim	3
 libs/repro_build_engine/tests/t_inherited_environment_cache.nim	nim	6
 libs/repro_build_engine/tests/t_inline_site_tables.nim	nim	5
+libs/repro_build_engine/tests/t_installed_images_are_named_by_their_content.nim	nim	10
 libs/repro_build_engine/tests/t_isolated_action_environment.nim	nim	5
 libs/repro_build_engine/tests/t_m4_publisher_path_stores_output_blobs.nim	nim	7
 libs/repro_build_engine/tests/t_m9r73_session_invalidation_reaches_every_consumer.nim	nim	4

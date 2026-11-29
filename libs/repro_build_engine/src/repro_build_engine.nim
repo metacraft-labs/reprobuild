@@ -106,6 +106,7 @@ from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
 from repro_core/path_identity import resolveExistingTraversal, prsResolved
+from repro_core/cli_images import holdsOnlyShippedImages
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
 # note in `runBuild`.
 import repro_core/nix_store_roots
@@ -1243,6 +1244,13 @@ type
       ## pass over every observed input. The local fingerprint and every
       ## local cache decision are unaffected. Which edges it applies to is
       ## `portableContentCheckedOnly`'s.
+    installedImagesDir*: string
+      ## Where reprobuild's installed images are (the engine, the graph
+      ## helper, the record wrappers), for the `reprobuild-images` input root
+      ## (`installedImagesDirOf`, `portableInputRoots`). "" means the
+      ## directory of `monitorCliPath`, which in every shipped layout holds
+      ## them all; set it only where the images are not beside the monitor
+      ## image.
     portableContentCheckedOnly*: bool
       ## Caching-Architecture.md D1: when true, the portable identity (the
       ## record and the pre-pass lookup) is computed only for an edge whose
@@ -13114,6 +13122,84 @@ proc declaredFilesystemRoots*(projectRoot, workRoot: string;
       result.add(LogicalRoot(label: "system" & dir.replace('/', '-'),
                              path: dir, kind: lrkUntracked))
 
+const InstalledImagesRootLabel* = "reprobuild-images"
+  ## The label of the root that names reprobuild's installed images in a
+  ## portable record (`portableInputRoots`).
+
+proc installedImagesDirOf*(config: BuildEngineConfig): string =
+  ## The directory of reprobuild's installed images for this configuration:
+  ## `installedImagesDir`, else the directory of the monitor image, else "".
+  if config.installedImagesDir.len > 0:
+    absolutePath(config.installedImagesDir)
+  elif config.monitorCliPath.len > 0:
+    parentDir(absolutePath(config.monitorCliPath))
+  else:
+    ""
+
+proc portableInputRoots*(declared: seq[LogicalRoot];
+                         imagesDir: string): seq[LogicalRoot] =
+  ## The roots a portable record names its INPUTS and its static
+  ## description by: `declared` plus `reprobuild-images`, the directory of
+  ## reprobuild's installed images (Edge-Derived-Identities.md § 3.2,
+  ## the amendment of 2026-11-29).
+  ##
+  ## An action can run one of those images as part of what it computes:
+  ## cargo's plan edge runs the record wrapper as `RUSTC_WRAPPER`, and the
+  ## graph's helper commands run `reprobuild-helper`. The loader reads the
+  ## image, and it sits beside the engine, under no other root, so the read
+  ## made the record non-portable. As a TRACKED root, a read there is named
+  ## `reprobuild-images:<rel>` and identified by its content, like any
+  ## other named root's: two installs at different paths with the same
+  ## bytes agree, and a different build of an image the action read is a
+  ## different key.
+  ##
+  ## * Nothing is added when `declared` is empty (the portable identity is
+  ##   off) or `imagesDir` is "".
+  ## * Nothing is added when the directory is, is inside, or contains a
+  ##   declared root, in the spelling given or with symbolic links resolved:
+  ##   reprobuild building itself has its `build/bin` in the project, which
+  ##   names it already, and a second name for the same file would rename
+  ##   the project's own paths by a label another checkout does not have.
+  ## * Nothing is added unless every entry of the directory is one of
+  ##   reprobuild's images (`holdsOnlyShippedImages`): an engine installed
+  ##   in a shared directory such as `/usr/bin` must not make the host's
+  ##   other programs there inputs named by this root, nor make `/usr/bin`
+  ##   a path D4 looks for in every output.
+  ## * It is for INPUTS. Outputs are named by `declared` alone, so no record
+  ##   restores into the installed images: an output there is under no root
+  ##   and makes the record non-portable. An image the build itself
+  ##   produces is still known to the lookup by this root's name
+  ##   (`notePortableProducer`), so its stale bytes never key a hit.
+  result = declared
+  if declared.len == 0 or imagesDir.len == 0:
+    return
+  let images = LogicalRoot(label: InstalledImagesRootLabel,
+    path: absolutePath(imagesDir), kind: lrkTracked)
+  proc spellings(path: string): seq[string] =
+    result = @[absolutePath(path)]
+    try:
+      let resolved = expandFilename(result[0])
+      if resolved != result[0]:
+        result.add(resolved)
+    except OSError:
+      discard
+  let imageSpellings = spellings(images.path)
+  for root in declared:
+    if root.path.len == 0:
+      continue
+    for rootSpelling in spellings(root.path):
+      let asRoot = LogicalRoot(label: root.label, path: rootSpelling,
+        kind: lrkTracked)
+      for imageSpelling in imageSpellings:
+        let asImages = LogicalRoot(label: InstalledImagesRootLabel,
+          path: imageSpelling, kind: lrkTracked)
+        if toLogicalPath([asRoot], imageSpelling).kind != lpkOutside or
+            toLogicalPath([asImages], rootSpelling).kind != lpkOutside:
+          return
+  if not holdsOnlyShippedImages(images.path):
+    return
+  result.add(images)
+
 const
   MonitorSandboxToolsPrefix = "repro-fs-snoop-sandbox-tools-"
   CompilerWrapperScratchPrefixes = ["cc-params.", "ld-params."]
@@ -17328,7 +17414,10 @@ proc cargoRustcWrapperEntries(action: BuildAction;
     return
   if not wrapperEnabled(getEnv(WrapperSwitchEnv)):
     return
-  let wrapper = wrapperBinaryPath(getAppFilename().parentDir,
+  # Beside the image that re-enters reprobuild (`publicCliImagePath`), not
+  # `getAppFilename()`: under the portable Linux archive's bundled loader
+  # that is the loader in `<prefix>/lib`, where no wrapper is.
+  let wrapper = wrapperBinaryPath(publicCliImagePath().parentDir,
     getEnv(WrapperPathEnv))
   rustcWrapperEntries(env, wrapper)
 
@@ -22201,6 +22290,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   proc portableDeclaredInputsOf(action: BuildAction): seq[string] =
     portableDeclaredInputPaths(action)
 
+  # The roots a portable record names its inputs and its static description
+  # by: the declared ones plus reprobuild's installed images
+  # (`portableInputRoots`). Outputs are named by `config.portableRoots`
+  # alone, so nothing is restored into the images.
+  let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
+    installedImagesDirOf(config))
+
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false
   proc launchMachineryRoots(): seq[LogicalRoot] =
@@ -22280,8 +22376,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       toLogicalPath(launchMachineryRoots(), path).kind == lpkUntracked
 
   proc portableRecordRoots(): seq[LogicalRoot] =
-    ## `portableRoots` plus the launch machinery, untracked.
-    config.portableRoots & launchMachineryRoots()
+    ## The input roots plus the launch machinery, untracked.
+    portableInputRootsOfRun & launchMachineryRoots()
 
   # The graph view of a directory above build outputs (BuildXL's graph
   # file-system view). Such a directory's listing on disk says which OTHER
@@ -22708,7 +22804,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## is known before the action runs (the P3.4 lookup needs exactly that).
     ## It is the digest of `portableKeyDescriptionOf`, the description
     ## `repro cache key` prints and `repro cache explain` compares.
-    portableWeakFingerprint(portableKeyDescriptionOf(config.portableRoots,
+    portableWeakFingerprint(portableKeyDescriptionOf(portableInputRootsOfRun,
       action, config.hermeticEnv))
 
   var peerCacheQueries = initTable[string, PeerCacheActionQuery]()
@@ -22778,7 +22874,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## (`embedded_root_scan`). An output that cannot be scanned is reported
     ## like one that embeds a path: it is not shown path-free.
     var needles: seq[EmbeddedRootNeedle] = @[]
-    for root in config.portableRoots:
+    for root in portableInputRootsOfRun:
       if root.kind == lrkTracked and root.path.len > 0:
         needles.add(EmbeddedRootNeedle(label: root.label, path: root.path))
     for tree in config.sourceTrees:
@@ -24862,6 +24958,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # dispatch (`latePortableLookup`), so an action looked up late is resolved
   # against the same records the pre-pass resolved its ancestors from.
   let portableRoots = config.portableRoots
+    ## Names OUTPUTS: what a record restores, and which action produces what.
+  let portableLookupRoots = portableInputRootsOfRun
+    ## Names INPUTS: what a record's path set is resolved against, the roots
+    ## the recorder named them by (`portableRecordRoots`).
+  let imagesRootOnly = portableLookupRoots.filterIt(
+    it.label == InstalledImagesRootLabel)
   let portableMemoRoot = sharedRoot / "portable-memo"
   var portableResolved = initTable[string, PortableMemoRecord]()
     ## Actions resolved from a portable record, by id.
@@ -24902,6 +25004,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       let key = portableLogicalKey(physical)
       if key.len > 0:
         portableProducer[key] = action.id
+      # An output under the installed images (a graph that builds
+      # reprobuild's own images where the engine runs them from): a read of
+      # it is named by the images root, so it is known by that name too,
+      # and is unresolved until this action completes, never its stale
+      # bytes on disk.
+      let asImage = toLogicalPath(imagesRootOnly, physical)
+      if asImage.kind == lpkTracked:
+        portableProducer[asImage.label & ":" & asImage.rel] = action.id
 
   proc completedOnDisk(id: string): bool =
     ## Whether ``id`` has completed in this run with its outputs on disk:
@@ -25029,7 +25139,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # action's ancestors produce, from their records, or from disk for an
       # ancestor that completed in this run.
       # The scoped name itself: `graphDirView` applies its scope.
-      let physical = toPhysicalPath(portableRoots, entry.path)
+      let physical = toPhysicalPath(portableLookupRoots, entry.path)
       if physical.isSome:
         let view = graphDirView(physical.get(), action.id, ancestors,
           proc (output: GraphPathEntry): AncestorOutputState =
@@ -25051,10 +25161,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # On disk: what `currentIdentity` would compute without a resolver,
       # memoized when the caller gave a memo (`diskIdentities`).
       if diskIdentities == nil:
-        return currentIdentity(portableRoots, entry, nil)
+        return currentIdentity(portableLookupRoots, entry, nil)
       let memoKey = $entry.kind & "\x00" & entry.path
       if memoKey notin diskIdentities[]:
-        diskIdentities[][memoKey] = currentIdentity(portableRoots, entry, nil)
+        diskIdentities[][memoKey] = currentIdentity(portableLookupRoots, entry,
+          nil)
       diskIdentities[][memoKey]
 
   proc portableLookupRefusal(id: string; action: BuildAction): string =
@@ -25129,13 +25240,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     var hit = none(PortableMemoRecord)
     var source = "local"
     try:
-      hit = lookupMemo(portableMemoRoot, portableRoots, weak, resolver)
+      hit = lookupMemo(portableMemoRoot, portableLookupRoots, weak, resolver)
     except CatchableError as err:
       runResult.trace(id, "portable-lookup-failed", err.msg)
     if hit.isNone and config.portableMemoLookup != nil:
       source = "remote"
       try:
-        hit = config.portableMemoLookup(portableRoots, weak, resolver)
+        hit = config.portableMemoLookup(portableLookupRoots, weak, resolver)
       except CatchableError as err:
         runResult.trace(id, "portable-lookup-failed", err.msg)
       if hit.isSome:
@@ -25145,7 +25256,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # Which input of a stored record differs here, declared or observed
       # (Edge-Derived-Identities.md §3.1): "" when nothing is stored.
       let why =
-        try: explainMemoMiss(portableMemoRoot, portableRoots, weak, resolver)
+        try: explainMemoMiss(portableMemoRoot, portableLookupRoots, weak,
+          resolver)
         except CatchableError: ""
       runResult.trace(id, "portable-miss", "weak=" & weak &
         (if why.len > 0: "; " & why else: ""))

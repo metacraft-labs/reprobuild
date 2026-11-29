@@ -38196,10 +38196,14 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   for action in keyedGraph.actions.mitems:
     action = withArgFilesExpanded(action)
   # The roots a build keys by; with `REPRO_PORTABLE_CACHE=0` there are none,
-  # and the description is still the one the declared roots give.
-  let roots =
-    if config.portableRoots.len > 0: config.portableRoots
-    else: config.filesystemRoots
+  # and the description is still the one the declared roots give. A build
+  # also names its inputs by reprobuild's installed images, beside the
+  # monitor image it runs (`portableInputRoots`).
+  config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
+  let roots = portableInputRoots(
+    (if config.portableRoots.len > 0: config.portableRoots
+     else: config.filesystemRoots),
+    installedImagesDirOf(config))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -38360,7 +38364,9 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   wirePortableCache(config, info.projectRoot, info.outDir)
   # Exactly the roots a build keys portable records by: none when the
   # portable identity is off, which the procedure answers as "not shared".
-  let roots = config.portableRoots
+  config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
+  let roots = portableInputRoots(config.portableRoots,
+    installedImagesDirOf(config))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action

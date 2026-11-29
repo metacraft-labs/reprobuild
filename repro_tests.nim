@@ -2629,6 +2629,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker getAppFilename"),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_installed_images_are_named_by_their_content.nim",
+    binary: "build/test-bin/t_installed_images_are_named_by_their_content",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath("),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_isolated_action_environment.nim",
     binary: "build/test-bin/t_isolated_action_environment",
     defines: @[],
