@@ -49,6 +49,7 @@ from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
 import ./pattern_scoped_enumeration
 import ./nix_store_binding
+import ./host_system_identity
 export nix_store_binding
 import ./input_identity
 export input_identity.TargetRenderFn
@@ -893,7 +894,8 @@ proc portableKeyDescription*(roots: openArray[LogicalRoot];
                              argv: openArray[string]; cwd: string;
                              env: openArray[(string, string)];
                              declaredInputs: openArray[string];
-                             staticFields: openArray[string] = []):
+                             staticFields: openArray[string] = [];
+                             hostIdentity = HostSystemIdentity()):
     PortableKeyDescription =
   ## The action's static description, over logical paths. Environment is
   ## sorted by name; declared inputs are logicalized and sorted, because
@@ -903,6 +905,15 @@ proc portableKeyDescription*(roots: openArray[LogicalRoot];
   ## Without them two builtins with the same inputs (argv is empty for both)
   ## would share one identity. Each is logicalized; their order is kept,
   ## since the caller states it.
+  ##
+  ## A COMPLETE `hostIdentity` is appended as one more static field, its
+  ## `canonicalText`, unlogicalized (it names no path). The reads it covers
+  ## are left out of the record (`computePortableFingerprint`), so the build
+  ## of the operating system they come from has to be part of the key
+  ## instead: two hosts share a record only when they run the same build.
+  ## An identity that is not complete binds nothing; the reads it would have
+  ## covered make the record non-portable instead. The default identity is
+  ## never complete, so a caller that has none keeps the description it had.
   for arg in argv:
     result.argv.add(logicalizeText(roots, arg))
   result.cwd = logicalizeText(roots, cwd)
@@ -915,6 +926,8 @@ proc portableKeyDescription*(roots: openArray[LogicalRoot];
   result.declaredInputs.sort()
   for field in staticFields:
     result.staticFields.add(logicalizeText(roots, field))
+  if hostIdentity.isComplete():
+    result.staticFields.add(hostIdentity.canonicalText())
 
 proc portableWeakFingerprint*(description: PortableKeyDescription): string =
   ## The portable weak fingerprint of a description: BLAKE3 over its framed
@@ -940,10 +953,11 @@ proc portableWeakFingerprint*(roots: openArray[LogicalRoot];
                               argv: openArray[string]; cwd: string;
                               env: openArray[(string, string)];
                               declaredInputs: openArray[string];
-                              staticFields: openArray[string] = []): string =
+                              staticFields: openArray[string] = [];
+                              hostIdentity = HostSystemIdentity()): string =
   ## The action's static description (`portableKeyDescription`), digested.
   portableWeakFingerprint(portableKeyDescription(roots, argv, cwd, env,
-    declaredInputs, staticFields))
+    declaredInputs, staticFields, hostIdentity))
 
 proc portableStrongFingerprint*(weakHex: string;
                                 inputs: openArray[PortableInput]): string =
@@ -1086,7 +1100,10 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
                                  changesKnown = false;
                                  changed: openArray[string] = [];
                                  nixStore: NixStoreResolver = nil;
-                                 nixStoreDir = DefaultNixStoreDir):
+                                 nixStoreDir = DefaultNixStoreDir;
+                                 hostIdentity = HostSystemIdentity();
+                                 hostClassifier: HostSystemPathClassifier =
+                                   nil):
     PortableFingerprint =
   ## Everything at once. Deduplicates each observation class by logical path
   ## (the monitor reports repeats), drops untracked accesses, and marks the
@@ -1135,9 +1152,19 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
   ## non-portable, naming why. Without a resolver every store path is
   ## outside every root, as before the binding existed. `nixStoreDir` is a
   ## parameter for tests only: a binding is made for `DefaultNixStoreDir`.
+  ##
+  ## With a `hostClassifier`, an access it says `hostIdentity` covers (a
+  ## read, probe or listing on a sealed system volume, say) is judged before
+  ## anything else. Under a COMPLETE identity it is left out of the record:
+  ## the identity is in the weak fingerprint (`portableKeyDescription`), and
+  ## it fixes those bytes. Under an identity that is not complete it makes
+  ## the record non-portable, naming the path and `diagnostic(identity)`, so
+  ## an unbound system read is never left out. Without a classifier nothing
+  ## is covered, and such a path is classified like any other.
   result.portable = true
   result.weakHex = portableWeakFingerprint(roots, argv, cwd, env,
-    declaredInputs, staticFields)
+    declaredInputs, staticFields, hostIdentity)
+  let hostComplete = hostIdentity.isComplete()
   var declaredKeys: seq[string] = @[]
   for input in declaredInputs:
     declaredKeys.add(normalizeForCompare(input))
@@ -1285,7 +1312,15 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           digest: (if given.isSome: given.get() else: identity), role: role))
   template consider(physical: string; inputKind: PortableInputKind;
                     identity: untyped) =
-    if nixStore != nil and storeBasenameOf(physical).isSome:
+    if hostClassifier != nil and hostClassifier(hostIdentity, physical):
+      # Covered by the host system identity: left out when the identity is
+      # bound, refused when it is not. `identity` is never evaluated, so a
+      # covered path is not even read.
+      if not hostComplete:
+        markNonPortable("observed " & $inputKind & " of " & physical &
+          ", a host system path whose identity is not bound: " &
+          hostIdentity.diagnostic())
+    elif nixStore != nil and storeBasenameOf(physical).isSome:
       # Bind the store path the access is spelled in and the store path of
       # every link it crossed (a link outside the store is mutable evidence
       # no binding covers), then classify where it landed: inside a store
