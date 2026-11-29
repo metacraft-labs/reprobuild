@@ -2889,7 +2889,7 @@ tests/integration/t_store_daemon_m66_dev.nim	nim	6
 tests/integration/t_store_root_rustc_links_through_the_store_root_c_driver.nim	nim	3
 tests/integration/t_store_roots_resolve_or_report_unresolved.nim	nim	1
 tests/integration/t_suite_artifact_generator_refuses_arguments_it_cannot_honour.nim	nim	6
-tests/integration/t_switch_mainline_and_fetch.nim	nim	6
+tests/integration/t_switch_mainline_and_fetch.nim	nim	8
 tests/integration/t_switch_new_branch_marks_feature_branch.nim	nim	7
 tests/integration/t_switch_stashes_and_restores_per_repo_wip.nim	nim	1
 tests/integration/t_sync_and_hooks_help_print_usage.nim	nim	2

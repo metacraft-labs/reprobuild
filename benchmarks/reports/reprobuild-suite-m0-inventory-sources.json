@@ -62243,7 +62243,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_switch_mainline_and_fetch.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

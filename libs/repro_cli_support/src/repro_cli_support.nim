@@ -90491,6 +90491,13 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         repoPath = repo.path,
         receiptPath = ".repro" / "workspace" / "receipts" /
           ("switch-prefetch-" & idSeg & ".receipt"),
+        # A fetch that is asked for must actually reach the remote. The
+        # engine cache under ``.repro/workspace/engine-cache`` persists
+        # across runs and the fetch's fingerprint does not cover remote
+        # state, so a cache hit would answer "refreshed" with no round-trip
+        # and the classification below would read a stale ref
+        # (CLI/switch.md §"Fetching").
+        cacheable = false,
         branchName = prefetchBranch)
       action.cwd = parsed.workspaceRoot
       fetchActions.add(action)
@@ -90938,6 +90945,10 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         remoteName = rName,
         repoPath = state.repo.path,
         receiptPath = fetchReceiptRel,
+        # Never answered from the engine cache, for the same reason as the
+        # pre-pass: the branch is created from what this fetch brings back,
+        # so a cache hit would create it at a stale remote tip.
+        cacheable = false,
         # The switch below creates the branch from ``<remote>/<target>``,
         # so that is the ref this fetch must produce.
         branchName = state.target)
