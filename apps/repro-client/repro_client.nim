@@ -579,7 +579,9 @@ proc isProgressPayload(payloadJson: string): bool =
     node = parseJson(payloadJson)
   except CatchableError:
     return false
-  node.kind == JObject and node{"event"}.getStr == "progress"
+  # ``phase`` events are the build's preparation phases, which the full
+  # client renders through the same renderer; in quiet mode that is a no-op.
+  node.kind == JObject and node{"event"}.getStr in ["progress", "phase"]
 
 proc streamDaemonBuild(fullCli: string; args: seq[string]): int =
   ## Raises on every failure so the caller can hand over. Nothing here may

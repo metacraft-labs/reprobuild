@@ -179,11 +179,11 @@ proc setup(label: string): Fixture =
     "would not name a package the solve has:\n" & lock
 
 proc repinRefresh(fx: Fixture; extra: string): tuple[code: int; output: string] =
-  ## `repro lock refresh --write --repin=widget <extra>` in app, with
+  ## `repro lock refresh --repin=widget <extra>` in app, with
   ## `REPRO_ALLOW_PIN_REGRESSION` set empty so the suite's environment cannot
   ## leak an allowance in.
   run(AllowEnv & "= REPROBUILD_NO_RUNQUOTA=1 " & q(fx.repro) &
-    " lock refresh --write --repin=widget" &
+    " lock refresh --repin=widget" &
     (if extra.len > 0: " " & extra else: "") & " 2>&1", cwd = fx.app)
 
 suite "repro lock refresh --repin holds a sibling pin and says so":

@@ -1820,9 +1820,16 @@ proc watchFlags(): NimNode {.compileTime.} =
       help = "What to watch: a project path, `path#name`, a target name or " &
         "`package:name` (default: the current directory's default target)"
 
-proc lockSolveFlags(): NimNode {.compileTime.} =
+proc lockSolveFlags(writeFlag: bool): NimNode {.compileTime.} =
   ## The flags `repro lock solve`, `refresh` and `validate` share.
-  quote do:
+  ##
+  ## `writeFlag` says whether the verb declares `--write`. `solve` and
+  ## `validate` write nothing unless it is given, so they declare it.
+  ## `refresh` always writes, so it does not: a `--write` it accepted would
+  ## promise that a refresh without it is read-only, and it is not. A
+  ## refresh given `--write` is refused as an unknown flag; the read-only
+  ## check of a committed lock is `repro lock validate` without `--write`.
+  let solveShape = quote do:
     flag inputs is string,
       help = "Solve from this solver-inputs file instead of the recipe"
     flag lock is string, help = "The lock file (default: the committed lock)"
@@ -1834,10 +1841,22 @@ proc lockSolveFlags(): NimNode {.compileTime.} =
     boolFlag highest is bool, help = "Shorthand for --strategy=highest"
     flag registry is seq[string],
       help = "A metadata index the solve may reach (repeatable)"
+  let write = quote do:
     boolFlag write is bool, help = "Write the solved lock"
+  let output = quote do:
     boolFlag json is bool, help = "Print the result as JSON"
     pos projectDir is string, required = false,
       help = "The project (default: the current directory)"
+  # One flat statement list, in the order `--help` prints the flags. A
+  # `quote` of a single statement is that statement, not a list of one, so
+  # each part is flattened only when it is a list.
+  result = newStmtList()
+  for part in [solveShape, (if writeFlag: write else: newStmtList()),
+      output]:
+    if part.kind == nnkStmtList:
+      for stmt in part: result.add(stmt)
+    else:
+      result.add(part)
 
 type
   ReproCommandGroup* = object
@@ -2351,7 +2370,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let flakeOverrideArgs = flakeVerbFlags()
   let flakeRefreshLock = flakeVerbFlags()
   let flakeOverrideStatus = flakeVerbFlags()
-  let lockSolve = lockSolveFlags()
+  let lockSolve = lockSolveFlags(writeFlag = true)
   # Group 7 (the build family): `build`, and `bench` and `lint`, which take
   # its command line unchanged.
   let buildCommand = buildFlags()
@@ -2362,8 +2381,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let certificatesList = certificatesInspectionFlags()
   let certificatesPlan = certificatesInspectionFlags()
   let watchCommand = watchFlags()
-  let lockRefresh = lockSolveFlags()
-  let lockValidate = lockSolveFlags()
+  let lockRefresh = lockSolveFlags(writeFlag = false)
+  let lockValidate = lockSolveFlags(writeFlag = true)
   let workspaceCommands = workspaceSubcommands(syncWs, pullWs, switchWs,
     branchWs)
   # The mounted command lines of other programs (see the module header).
@@ -4161,7 +4180,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
     subcmd "health", help = "Diagnose the reprobuild environment; exit 1 " &
         "when any check fails":
       flag workspaceRoot is string,
-        help = "The workspace (default: the current directory)"
+        help = "The workspace (default: found from the current directory)"
       boolFlag json is bool, help = "Print the checks as JSON"
       boolFlag offline is bool, help = "Skip the forge identity probes"
       boolFlag fix is bool, help = "Perform the safe remediations"
@@ -4275,11 +4294,18 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       `remoteActivate`
   result = arrangeCommandGroups(result)
 
+proc reproCommandLineLocatedModel*(): CliLocatedModel[NoCliExtension,
+    ReproCommandLineParamExt] {.compileTime.} =
+  ## The description parsed into clispec's typed model, with where each part
+  ## of it was written beside it (``parseCliModel``), for a generator whose
+  ## diagnostics name the description's lines (``reproProgramCode``).
+  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
+    reproCommandLineDescription(), NoCliExtension())
+
 proc reproCommandLineModel*(): CliModel[NoCliExtension,
     ReproCommandLineParamExt] {.compileTime.} =
   ## The description parsed into clispec's typed model.
-  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
-    reproCommandLineDescription(), NoCliExtension())
+  reproCommandLineLocatedModel().model
 
 proc flagSpellings*(p: CliParam[ReproCommandLineParamExt]): seq[string] =
   ## Every spelling a flag answers to on the command line: ``--<long>``,

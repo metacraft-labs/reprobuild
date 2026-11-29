@@ -3024,6 +3024,8 @@ proc packageLiteral(pkg: PackageDef): string =
       # Reprobuild's extension of the clispec command (``cli_extension``).
       result.add("], ext: ReproCliCommandExt(providerEntrypointId: " &
           escForCode(cmd.ext.providerEntrypointId) &
+        ", sourceFile: " & escForCode(cmd.ext.sourceFile) &
+        ", sourceLine: " & $cmd.ext.sourceLine &
         ", dependencyPolicy: " & dependencyPolicyCode(cmd.ext.dependencyPolicy) &
         ", nonDeterminism: " & $cmd.ext.nonDeterminism &
         # The tool's declared input-check policy. The typed wrapper takes it
@@ -3058,23 +3060,22 @@ proc packageLiteral(pkg: PackageDef): string =
         result.add("], pathExpr: " & escForCode(td.pathExpr) &
           ", sourceFile: " & escForCode(td.sourceFile) &
           ", sourceLine: " & $td.sourceLine & ")")
-      result.add("]), sourceFile: " & escForCode(cmd.sourceFile) &
-        ", sourceLine: " & $cmd.sourceLine & ", params: @[")
+      result.add("]), params: @[")
       for paramIndex, param in cmd.params:
         if paramIndex > 0:
           result.add(", ")
         result.add("CliParamDef(name: " & escForCode(param.name) &
           ", nimType: " & escForCode(param.nimType) &
           ", kind: " & $param.kind &
-          ", ext: ReproCliParamExt(role: " & $param.ext.role & ")" &
+          ", ext: ReproCliParamExt(role: " & $param.ext.role &
+            ", sourceFile: " & escForCode(param.ext.sourceFile) &
+            ", sourceLine: " & $param.ext.sourceLine & ")" &
           ", format: " & $param.format &
           ", placement: " & $param.placement &
           ", repeated: " & $param.repeated &
           ", position: " & $param.position &
           ", alias: " & escForCode(param.alias) &
-          ", required: " & $param.required &
-          ", sourceFile: " & escForCode(param.sourceFile) &
-          ", sourceLine: " & $param.sourceLine & ")")
+          ", required: " & $param.required & ")")
       result.add("])")
     result.add("])")
   result.add("], libraries: @[")
@@ -3606,8 +3607,8 @@ proc toolActionWrapperCode(pkg: PackageDef): string =
         actionRef & ".id, implicitNames)\n")
       result.add(wiringIndent & "  registerImplicitTargetExports(" &
         actionRef & ".id, " & escForCode(pkg.packageName) &
-        ", implicitNames, " & escForCode(cmd.sourceFile) & ", " &
-        $cmd.sourceLine & ")\n")
+        ", implicitNames, " & escForCode(cmd.ext.sourceFile) & ", " &
+        $cmd.ext.sourceLine & ")\n")
 
 proc wrapperCode(pkg: PackageDef; recordActions = false): string =
   if recordActions:
@@ -5295,9 +5296,16 @@ proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
       result.add(accessorSrc)
       result.add("\n")
 
-proc parseInterfaceParam(node: NimNode;
+proc parseInterfaceParam(node: NimNode; locations: var CliParamLocations;
                          defaultPlacement = capAfterSubcommand): CliParamDef =
+  ## One ``defineCliInterface`` parameter. ``locations`` is set to where the
+  ## statement and each value expression in it were written, as the
+  ## compiler read them, for clispec's type checks of those expressions
+  ## (``cliCommandsTypeChecks``): clispec's model records no location, so
+  ## they are kept beside it, as ``parseCliModel`` keeps them for a ``cli:``
+  ## block.
   let kindName = calleeName(node).normalize
+  locations = CliParamLocations(at: cliLocationOf(node))
   if node.len < 2:
     error("CLI parameter requires a name", node)
   let head = parseCliTypedHead(node[1], "CLI parameter")
@@ -5335,8 +5343,8 @@ proc parseInterfaceParam(node: NimNode;
     error("CLI command bodies accept pos/flag/boolFlag statements", node)
 
   let loc = lineFile(node)
-  result.sourceFile = loc.file
-  result.sourceLine = loc.line
+  result.ext.sourceFile = loc.file
+  result.ext.sourceLine = loc.line
   for i in optionStart ..< node.len:
     let aliasValue = namedValue(node[i], "alias")
     if not aliasValue.isNil:
@@ -5366,11 +5374,13 @@ proc parseInterfaceParam(node: NimNode;
     let defaultValue = namedValue(node[i], "default")
     if not defaultValue.isNil:
       result.default = cliExprOf(defaultValue)
+      locations.default = cliExprLocationOf(defaultValue)
     let optionalValueNode = namedValue(node[i], "optionalValue")
     if not optionalValueNode.isNil:
       if result.kind != cpkFlag:
         error("optionalValue belongs on a flag", optionalValueNode)
       result.optionalValue = cliExprOf(optionalValueNode)
+      locations.optionalValue = cliExprLocationOf(optionalValueNode)
     let valuesNode = namedValue(node[i], "values")
     if not valuesNode.isNil:
       if valuesNode.kind != nnkBracket or valuesNode.len == 0:
@@ -5378,6 +5388,7 @@ proc parseInterfaceParam(node: NimNode;
           valuesNode.repr, valuesNode)
       for item in valuesNode:
         result.values.add(cliExprOf(item))
+        locations.values.add(cliExprLocationOf(item))
     # `implies = [<param> = <value>, ...]`, written as in a `cli:` block.
     # Whether each target is a parameter of the command is checked once the
     # command's parameters are all known (`checkInterfaceImplications`).
@@ -5393,6 +5404,7 @@ proc parseInterfaceParam(node: NimNode;
             item.repr, item)
         result.implies.add(CliImplication(param: identText(item[0]),
           value: cliExprOf(item[1])))
+        locations.implies.add(cliExprLocationOf(item[1]))
 
 proc checkInterfaceImplications(declared: openArray[(CliParamDef, NimNode)];
                                 visible: openArray[CliParamDef];
@@ -5477,12 +5489,20 @@ proc parseInterfaceDependencyPolicy(node: NimNode;
 proc parseInterfaceCommand(toolId: string; node: NimNode;
                            paramGroups: CliParamGroups;
                            commonParams: openArray[CliParamDef];
+                           commonLocations: openArray[CliParamLocations];
                            defaultPolicy: BuildActionDependencyPolicy;
                            defaultNonDeterminism: NonDeterminismDecl;
                            defaultEnvPassthrough,
-                             defaultEnvPassthroughRefs: seq[string]):
+                             defaultEnvPassthroughRefs: seq[string];
+                           locations: var CliCommandLocations):
     CliCommandDef =
+  ## One ``call:`` or ``subcmd`` of a ``defineCliInterface``, starting with
+  ## the interface's top-level flags (``commonParams``, written where
+  ## ``commonLocations`` says). ``locations`` is set to where the command
+  ## and each of its parameters were written, entry for entry.
   let loc = lineFile(node)
+  locations = CliCommandLocations(at: cliLocationOf(node),
+    params: @commonLocations)
   let head = calleeName(node).normalize
   case head
   of "call":
@@ -5501,8 +5521,8 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
   result.ext.envPassthrough = defaultEnvPassthrough
   result.ext.envPassthroughRefs = defaultEnvPassthroughRefs
   result.params = @commonParams
-  result.sourceFile = loc.file
-  result.sourceLine = loc.line
+  result.ext.sourceFile = loc.file
+  result.ext.sourceLine = loc.line
   let body = node[node.len - 1]
   # This command's own parameters with their statements, for
   # `checkInterfaceImplications` once every parameter is known.
@@ -5584,8 +5604,10 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
     for expandedStmt in expandCliParamGroups(stmt, paramGroups, stack):
       let name = calleeName(expandedStmt).normalize
       if name in ["pos", "flag", "boolflag"]:
-        let param = parseInterfaceParam(expandedStmt)
+        var paramLocations: CliParamLocations
+        let param = parseInterfaceParam(expandedStmt, paramLocations)
         result.params.add(param)
+        locations.params.add(paramLocations)
         declared.add((param, expandedStmt))
       else:
         error("CLI command bodies accept pos/flag/boolFlag statements",
@@ -5757,8 +5779,8 @@ proc defineCliInterfaceCode(toolSymbol, toolId: string;
           ".id, implicitNames)\n")
         result.add("    registerImplicitTargetExports(" & actionRef &
           ".id, " & escForCode(toolId) & ", implicitNames, " &
-          escForCode(command.sourceFile) & ", " &
-          $command.sourceLine & ")\n")
+          escForCode(command.ext.sourceFile) & ", " &
+          $command.ext.sourceLine & ")\n")
     else:
       result.add(emitTargetNameWiring(
         packageNameLit = escForCode(toolId),
@@ -5766,8 +5788,8 @@ proc defineCliInterfaceCode(toolSymbol, toolId: string;
         params = command.params,
         hookProcName = "",
         hookCallTypeRepr = "",
-        sourceFileLit = escForCode(command.sourceFile),
-        sourceLineLit = $command.sourceLine))
+        sourceFileLit = escForCode(command.ext.sourceFile),
+        sourceLineLit = $command.ext.sourceLine))
 
 macro defineCliInterface*(toolSymbol: untyped;
                           toolId: static string;
@@ -5781,6 +5803,7 @@ macro defineCliInterface*(toolSymbol: untyped;
       let group = collectCliParamGroup(stmt)
       paramGroups[group.name] = group.statements
   var commonParams: seq[CliParamDef] = @[]
+  var commonLocations: seq[CliParamLocations] = @[]
   var defaultPolicy = defaultDependencyPolicy()
   # M6: unblessed until the interface says otherwise, with a reason.
   var defaultNonDeterminism: NonDeterminismDecl = (ndpUnblessed, "")
@@ -5793,8 +5816,11 @@ macro defineCliInterface*(toolSymbol: untyped;
     for expandedStmt in expandCliParamGroups(stmt, paramGroups, stack):
       let head = calleeName(expandedStmt).normalize
       if head in ["flag", "boolflag"]:
-        let param = parseInterfaceParam(expandedStmt, capBeforeSubcommand)
+        var paramLocations: CliParamLocations
+        let param = parseInterfaceParam(expandedStmt, paramLocations,
+          capBeforeSubcommand)
         commonParams.add(param)
+        commonLocations.add(paramLocations)
         commonDeclared.add((param, expandedStmt))
       elif head == "pos":
         error("top-level CLI parameters before subcommands must be flags",
@@ -5827,13 +5853,18 @@ macro defineCliInterface*(toolSymbol: untyped;
   checkInterfaceImplications(commonDeclared, commonParams,
     "the interface's top level")
   var commands: seq[CliCommandDef] = @[]
+  # Where each command and its parameters were written, mirroring
+  # `commands`, for clispec's type checks (`cliCommandsTypeChecks`).
+  var commandLocations: seq[CliCommandLocations] = @[]
   for stmt in body:
     let head = calleeName(stmt).normalize
     case head
     of "call", "subcmd":
+      var locations: CliCommandLocations
       commands.add(parseInterfaceCommand(toolId, stmt, paramGroups,
-        commonParams, defaultPolicy, defaultNonDeterminism,
-        defaultEnvPassthrough, defaultEnvPassthroughRefs))
+        commonParams, commonLocations, defaultPolicy, defaultNonDeterminism,
+        defaultEnvPassthrough, defaultEnvPassthroughRefs, locations))
+      commandLocations.add(locations)
     of "flag", "boolflag", "pos", "dependencypolicy", "nondeterminism",
         "envpassthrough":
       discard
@@ -5854,4 +5885,4 @@ macro defineCliInterface*(toolSymbol: untyped;
   # clispec's type checks (`cliModelTypeChecks`): a wrong-typed `default`,
   # `optionalValue`, `values` entry or `implies` value is a compile error
   # naming the parameter, as it is in a package's `cli:` block.
-  result.add(cliCommandsTypeChecks(commands))
+  result.add(cliCommandsTypeChecks(commands, commandLocations))

@@ -403,7 +403,7 @@ proc surfaceOf(body: NimNode): seq[string] =
   ## it is a row of the root, where the specification names it, exactly
   ## when the description declares one.
   let model = parseCliModel[NoCliExtension, ReproCommandLineParamExt](body,
-    NoCliExtension())
+    NoCliExtension()).model
   for cmd in model.commands:
     if not cmd.anonymous and cmd.path.len == 1 and
         cmd.visibility != cvHidden:
@@ -437,7 +437,7 @@ macro declaredCommandPaths(): untyped =
   ## help <namespace>`). A hidden command that spells nothing else
   ## (`workspace projects`) is compared like any other.
   let model = parseCliModel[NoCliExtension, ReproCommandLineParamExt](
-    reproCommandLineDescription(), NoCliExtension())
+    reproCommandLineDescription(), NoCliExtension()).model
   var hidden: seq[seq[string]] = @[]
   for cmd in model.commands:
     if not cmd.anonymous and cmd.visibility == cvHidden and cmd.path.len > 0 and

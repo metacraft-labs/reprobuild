@@ -119,8 +119,11 @@ macro requireCovered(T: typedesc; covered: static[seq[string]]): untyped =
           "exclusion list with the reason", def[i])
   result = newEmptyNode()
 
-requireCovered(ReproCliParamExt, @["role"])
-requireCovered(ReproCliCommandExt, @["dependencyPolicy", "nonDeterminism",
+requireCovered(ReproCliParamExt, @["role", "sourceFile",
+  "sourceLine"])   # excluded: a line number (module header)
+requireCovered(ReproCliCommandExt, @["sourceFile",
+  "sourceLine",    # excluded: a line number (module header)
+  "dependencyPolicy", "nonDeterminism",
   "subTools", "inputCheckPolicy", "envPassthrough", "envPassthroughRefs",
   "nonDeterminismJustification",
   "providerEntrypointId", "optionalOutputFlags", "removeBeforeRunFlags",
@@ -177,13 +180,13 @@ proc renderParam*(param: CliParamDef): string =
     " position=" & $param.position &
     " alias=" & param.alias.escape() &
     " required=" & $param.required &
-    " src=" & param.sourceFile
+    " src=" & param.ext.sourceFile
 
 proc renderCommand*(cmd: CliCommandDef): string =
   result = "command name=" & cmd.name.escape() &
     " path=" & quoted(cmd.path) &
     " entry=" & cmd.ext.providerEntrypointId.escape() &
-    " src=" & cmd.sourceFile & "\n"
+    " src=" & cmd.ext.sourceFile & "\n"
   result.add("    dependencyPolicy=" & $cmd.ext.dependencyPolicy & "\n")
   result.add("    inputCheckPolicy=" & $cmd.ext.inputCheckPolicy & "\n")
   result.add("    nonDeterminism=" & $cmd.ext.nonDeterminism &

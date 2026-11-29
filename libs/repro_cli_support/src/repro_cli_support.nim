@@ -13,8 +13,9 @@ else:
   from runquota_ipc import rendezvousPolicy, defaultEndpoint,
     directoryResolvesWithin, hostWideEndpointDir, requireTrustedEndpointDir,
     userEndpoint, userEndpointDir, ensureUserEndpointDir, endpointSocketName,
-    userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, acquireStartLock,
-    releaseEndpointLock
+    userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, startLockPath,
+    openEndpointLockFile, releaseEndpointLock
+  from repro_core/file_lock import flockHolderPids
   from runquota_client import connectDefault, close
   # Only these names: the pipe-feeding guard in ``runFeedingStdin``, and the
   # interrupt of an isolated certification (``interruptIsolatedPins``). `from …
@@ -31,6 +32,7 @@ import repro_cli_support/workspace_restore
 import repro_cli_support/force_push_records
 import repro_cli_support/repository_identities
 import repro_cli_support/health_progress
+import repro_cli_support/progress_heartbeat
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
@@ -46,6 +48,7 @@ import repro_cli_support/cli_program
 import repro_cli_support/runquota_helper_cli
 import repro_cli_support/profile_helper_cli
 import repro_cli_support/cache_cli
+import repro_cli_support/test_counts
 import repro_cli_support/daemon_cli
 # W8-R1/R2 — the one canonicalization the deleting consumers in this file ask
 # their containment question under. Imported by MODULE rather than folded into
@@ -10887,6 +10890,12 @@ type
     actionCommands: Table[string, string]
     activeActions: seq[string]
     completedActions: HashSet[string]
+    lastPhase: string
+      ## The phase last written as a line (stderr not a terminal), so a
+      ## phase repeated by the same step is written once.
+    phaseSink: proc (phase: string) {.closure.}
+      ## A daemon worker's renderer: phases go to the client through the
+      ## event stream instead of to the worker's stderr, which nobody reads.
 
   ExecutedActionRecord* = object
     ## One action of a finished build, as certificate issuance reads it
@@ -11708,8 +11717,32 @@ proc formatDuration(secs: float): string =
   else:
     formatFloat(secs, ffDecimal, 1) & "s"
 
+proc phaseWrittenAsLine(renderer: BuildProgressRenderer): bool =
+  ## Whether a phase is written as a line of its own rather than redrawn in
+  ## place. A redraw is a carriage return and no newline, which a terminal
+  ## shows and a log does not: a CI log kept the whole of a build's
+  ## preparation -- interface extraction, provider compiles, every cross-repo
+  ## producer -- on one line that ended only when the build did, so 45 and
+  ## 88 minutes of work read as silence (see ``progress_heartbeat``).
+  not renderer.ansi and renderer.mode in
+    {bpmLine, bpmBarLine, bpmLines, bpmLinesBar, bpmSimpleLines}
+
 proc renderPhase(renderer: var BuildProgressRenderer; phase: string) =
   if not renderer.enabled:
+    return
+  if renderer.phaseSink != nil:
+    renderer.phaseSink(phase)
+    return
+  if renderer.phaseWrittenAsLine():
+    if phase == renderer.lastPhase:
+      return
+    renderer.lastPhase = phase
+    if renderer.lastLen > 0:
+      stderr.write("\n")
+      renderer.lastLen = 0
+    stderr.writeLine("repro: " & phase)
+    stderr.flushFile()
+    noteHeartbeatPhase(phase)
     return
   renderer.writeRedrawnProgress(fitProgressLine(phase, progressLineWidth()))
 
@@ -11719,6 +11752,7 @@ proc shouldEmitProgressUnit(event: BuildProgressEvent): bool =
 proc renderProgress(renderer: var BuildProgressRenderer; event: BuildProgressEvent) =
   if not renderer.enabled:
     return
+  noteHeartbeatOutput()
   renderer.writeNativeProgress(event)
   let width = progressLineWidth()
   case renderer.mode
@@ -11862,6 +11896,12 @@ proc finishProgress(renderer: var BuildProgressRenderer) =
       stderr.flushFile()
       renderer.lastLen = 0
 
+proc closeProgress(renderer: var BuildProgressRenderer) =
+  ## The end of the build's progress output: no phase is current any more,
+  ## so the heartbeat has nothing to say.
+  renderer.finishProgress()
+  clearHeartbeatPhase()
+
 proc tryRenderDaemonProgress(renderer: var BuildProgressRenderer;
                              payloadJson: string): bool =
   ## Re-render a daemon-forwarded progress event through the CLIENT's own
@@ -11878,7 +11918,14 @@ proc tryRenderDaemonProgress(renderer: var BuildProgressRenderer;
     node = parseJson(payloadJson)
   except CatchableError:
     return false
-  if node.kind != JObject or node{"event"}.getStr != "progress":
+  if node.kind != JObject:
+    return false
+  if node{"event"}.getStr == "phase":
+    # A phase of the build's preparation, forwarded by the daemon worker
+    # (``phaseSink``): the client is the one writing to the user's stderr.
+    renderer.renderPhase(node{"phase"}.getStr)
+    return true
+  if node{"event"}.getStr != "progress":
     return false
   var event: BuildProgressEvent
   try:
@@ -13793,9 +13840,17 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     publishMaterialized or substituteMaterialized
   var progressRenderer = newBuildProgressRenderer(progressMode,
     progressBarStyle)
+  if eventSink != nil:
+    # A daemon worker's stderr goes nowhere the user sees, so its phases
+    # travel to the client, which renders them (``tryRenderDaemonProgress``).
+    # Before this a daemon-hosted build showed no phase at all: its whole
+    # preparation was silent however long it took.
+    progressRenderer.phaseSink = proc (phase: string) =
+      eventSink("diagnostic", "phase: " & phase,
+        $(%*{"event": "phase", "phase": phase}))
   progressRenderer.renderPhase("preparing build")
   defer:
-    progressRenderer.finishProgress()
+    progressRenderer.closeProgress()
   var invocationFastPath = ""
   var benchmarkExecutedActions = 0
   var invocationActionTally: ActionDecisionTally
@@ -15372,6 +15427,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
             producer.lockedDep.coordinates.kind == ckVcs:
           ", revision=" & producer.lockedDep.coordinates.revision else: "") & ")")
       producerBuildStack.add(producerRootAbs)
+      # Each producer is a step of its own: extracting its interface compiles
+      # its ``repro.nim``, minutes on a loaded host, and a cold build of a
+      # workspace does it once per sibling. Under the one "loading project
+      # interface" phase they were indistinguishable from a hang.
+      progressRenderer.renderPhase("loading cross-repo producer \"" &
+        selector & "\"")
       # Stable per-producer output base under the consumer's ``outDir`` for the
       # producer's interface-extract artifacts. Independent of whether the
       # producer sub-build runs (it may be skipped for a pure-Nim library), so
@@ -18401,12 +18462,14 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
         # PATH-only and realizes nothing else (operator decision of
         # 2026-11-17, reprobuild-pm issue
         # 2026-11-12-per-mode-fallback-semantics-disagree). A tool that IS
-        # on PATH but outside its declared range is refused, and that is
-        # worth a warning: the shell would otherwise run it unannounced.
+        # on PATH but outside its declared range, or an unwrapped Nix
+        # compiler, is refused, and that is worth a warning: the shell
+        # would otherwise run it unannounced.
         # An OVERRIDDEN tool is never "merely absent": its override named
         # an arm that failed, and that is reported: a failed realization of
         # an overridden tool is never replaced by the ambient PATH.
         if mode == tpmPathOnly and not (toolErr of UsesVersionOutOfRange) and
+            not (toolErr of UnwrappedNixCompilerOnPath) and
             not winningOverride(activeToolProvisioningOverrides,
               useDef.packageSelector).found:
           inc absentInPathMode
@@ -29449,8 +29512,19 @@ when not defined(windows):
     putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
     var published = false
     try:
-      let startLock = acquireStartLock(socket)
+      # BOUNDED AND ANNOUNCED (`waitForStartLock`): a launcher behind
+      # another one that never lets go used to wait here forever, silently.
+      let startLock = openEndpointLockFile(startLockPath(socket),
+        create = true)
       defer: releaseEndpointLock(startLock)
+      waitForStartLock(startLock, startLockPath(socket), socket,
+        startLockTimeoutMs(), flockHolderPids,
+        proc (line: string) =
+          try:
+            stderr.writeLine(line)
+            stderr.flushFile()
+          except IOError, OSError:
+            discard)
       let deadline = getMonoTime() + userDaemonReadinessCeiling
       while true:
         var present = false
@@ -33057,10 +33131,15 @@ proc committedLockPathBase(projectRoot: string): string =
 # shares:
 #
 #   1. a develop override of that name (`.repro/develop-overrides.toml` of the
-#      lock's directory, then of the enclosing workspace root) — the specified
-#      home of a local materialization (§"Develop-Mode Override File");
+#      lock's directory, then of the enclosing workspace root when the lock
+#      belongs to that workspace, as in rule 2) — the specified home of a
+#      local materialization (§"Develop-Mode Override File");
 #   2. the enclosing workspace's DECLARED membership (`repos/*.toml`): where
-#      the manifest puts the repository of that name;
+#      the manifest puts the repository of that name — consulted only when the
+#      lock belongs to that workspace (`lockBelongsToWorkspace`: a directory
+#      between the lock's directory and the workspace root is a checkout some
+#      fragment declares, or none of them is a checkout), never for a checkout
+#      that merely sits below a workspace root it is not a member of;
 #   3. a directory of that name that is actually present BENEATH the lock's
 #      directory: `<lock dir>/<name>` when the lock's directory is not itself
 #      a repository — a committed-lock-only workspace root, whose member repos
@@ -33100,13 +33179,28 @@ type
     lockDir: string            ## the directory holding the lock, as invoked
     pathBase: string           ## ``committedLockPathBase(lockDir)``
     overrides: Table[string, string]
-      ## dependency name -> absolute override ``local_path``
+      ## dependency name -> absolute override ``local_path``, from the lock's
+      ## own directory
+    outerRoot: string
+      ## The enclosing workspace root (``findWorkspaceRoot`` of ``pathBase``)
+      ## when it is not the lock's directory; "" otherwise.
+    outerOverrides: Table[string, string]
+      ## Like ``overrides``, from ``outerRoot``'s override file. Honoured only
+      ## when the lock belongs to that workspace (``lockBelongsToOuter``).
+    belongsChecked: bool
+    belongs: bool
+      ## Memo of ``lockBelongsToOuter``.
     membershipLoaded: bool
     members: Table[string, string]
       ## repository name -> absolute manifest-declared checkout
+    membershipRoot: string
+      ## The workspace root whose declared membership ``members`` holds, when
+      ## ``loadMembership`` applied one; "" otherwise (including when the
+      ## caller supplied the membership). ``repro health --fix`` counts it as
+      ## part of the extent it may clone into.
 
-proc addDevelopOverridesOf(loc: var LockedDepLocator; root: string) =
-  ## Fold ``<root>/.repro/develop-overrides.toml`` into ``loc``; an entry
+proc addDevelopOverridesOf(table: var Table[string, string]; root: string) =
+  ## Fold ``<root>/.repro/develop-overrides.toml`` into ``table``; an entry
   ## already placed by an earlier file wins. An unreadable file contributes
   ## nothing: an override is a local preference, and the strict reader of
   ## that file is `repro develop`'s business, not every lock reader's.
@@ -33115,8 +33209,8 @@ proc addDevelopOverridesOf(loc: var LockedDepLocator; root: string) =
     if doc.isNone: return
     for e in listOverrides(doc.get()):
       if e.package.len == 0 or e.local_path.len == 0: continue
-      if e.package in loc.overrides: continue
-      loc.overrides[e.package] =
+      if e.package in table: continue
+      table[e.package] =
         os.normalizedPath(absolutePath(e.local_path, root))
   except CatchableError:
     discard
@@ -33130,11 +33224,13 @@ proc lockedDepLocator*(lockDir: string; pathBase = ""): LockedDepLocator =
   result = LockedDepLocator(lockDir: dir,
     pathBase: (if pathBase.len > 0: pathBase else: committedLockPathBase(dir)),
     overrides: initTable[string, string](),
+    outerOverrides: initTable[string, string](),
     members: initTable[string, string]())
-  result.addDevelopOverridesOf(dir)
+  result.overrides.addDevelopOverridesOf(dir)
   let ws = findWorkspaceRoot(result.pathBase)
   if ws.len > 0 and cmpPaths(os.normalizedPath(absolutePath(ws)), dir) != 0:
-    result.addDevelopOverridesOf(os.normalizedPath(absolutePath(ws)))
+    result.outerRoot = os.normalizedPath(absolutePath(ws))
+    result.outerOverrides.addDevelopOverridesOf(result.outerRoot)
 
 proc lockedDepLocator*(lockDir, workspaceRoot: string;
     members: openArray[tuple[name, path: string]];
@@ -33145,11 +33241,83 @@ proc lockedDepLocator*(lockDir, workspaceRoot: string;
   ## then resolves the membership once, not once per lock.
   result = lockedDepLocator(lockDir, pathBase)
   result.membershipLoaded = true
+  # The caller walks the participating repos of ``workspaceRoot``, so the lock
+  # is one of that workspace's own.
+  result.belongsChecked = true
+  result.belongs = true
   for m in members:
     if m.name.len == 0 or m.path.len == 0 or m.name in result.members:
       continue
     result.members[m.name] =
       os.normalizedPath(absolutePath(m.path, workspaceRoot))
+
+proc declaredFragmentCheckouts(ws: string): seq[string] =
+  ## The absolute checkout of every repository a ``repos/*.toml`` fragment of
+  ## ``ws``'s manifests declares, whether or not an enabled project includes
+  ## it. An unreadable fragment contributes nothing.
+  let reposDir = manifestsRoot(ws) / "repos"
+  if not dirExists(reposDir): return
+  for kind, path in walkDir(reposDir):
+    if kind notin {pcFile, pcLinkToFile} or not path.endsWith(".toml"):
+      continue
+    try:
+      # Manifest file I/O the compiler cannot prove GC-safe; lock readers call
+      # this from `{.gcsafe.}` procs on the owning thread (see
+      # ``loadMembership`` for the same cast).
+      var fragment: RepoFragment
+      {.cast(gcsafe).}:
+        fragment = readRepoFragment(path)
+      if fragment.repo.path.len > 0:
+        result.add(os.normalizedPath(absolutePath(fragment.repo.path, ws)))
+    except CatchableError:
+      discard
+
+proc lockBelongsToWorkspace(pathBase, ws: string;
+    declared: openArray[string]): bool =
+  ## Does the lock whose frame is ``pathBase`` belong to the workspace rooted
+  ## at ``ws`` (Workspace-Manifests.md §"The locked-dependency model", rule
+  ## 2)? ``declared`` holds the absolute checkouts the workspace's resolved
+  ## membership names; every fragment its manifests declare counts as well.
+  ##
+  ## The nearest marked ancestor is not necessarily the lock's workspace: a
+  ## project cloned into a plain directory below a home directory that is
+  ## itself a workspace root finds that home workspace, which declares its own
+  ## ``<home>/<name>`` checkouts and knows nothing of this one. Placing the
+  ## lock's dependencies by it (or by its develop overrides) put every
+  ## sibling at ``<home>/<name>`` while the real checkouts sat at
+  ## ``../<name>``, and ``repro health --fix`` cloned them into the home
+  ## directory.
+  ##
+  ## So the directories from ``pathBase`` up to, not including, ``ws`` are
+  ## examined. The lock belongs when one of them is a declared checkout (the
+  ## lock is a member's own, or sits anywhere inside a member's tree, such as
+  ## a nested ``deps/<name>`` checkout or a subdirectory project), or when none
+  ## of them is a checkout at all (the lock is the root repository's own, or
+  ## sits in a plain directory of the workspace). A ``ws`` that is not an
+  ## ancestor of ``pathBase`` was named explicitly (``REPRO_WORKSPACE_CONFIG``)
+  ## and is taken as the lock's workspace.
+  if cmpPaths(pathBase, ws) == 0: return true
+  let rel = relativePath(pathBase, ws).replace('\\', '/')
+  if rel.len == 0 or rel == ".." or rel.startsWith("../") or rel.isAbsolute:
+    return true
+  var fragments: seq[string]
+  var fragmentsRead = false
+  var sawCheckout = false
+  var probe = pathBase
+  while probe.len > 0 and cmpPaths(probe, ws) != 0:
+    if isGitCheckoutDir(probe):
+      sawCheckout = true
+      for path in declared:
+        if cmpPaths(path, probe) == 0: return true
+      if not fragmentsRead:
+        fragments = declaredFragmentCheckouts(ws)
+        fragmentsRead = true
+      for path in fragments:
+        if cmpPaths(path, probe) == 0: return true
+    let parent = parentDir(probe)
+    if parent.len == 0 or parent == probe: break
+    probe = parent
+  not sawCheckout
 
 proc loadMembership(loc: var LockedDepLocator) =
   ## Resolve the enclosing workspace's membership into ``loc.members``, once.
@@ -33180,12 +33348,35 @@ proc loadMembership(loc: var LockedDepLocator) =
     {.cast(gcsafe).}:
       repos = resolveWorkspaceProjectShared(ws, "",
         "placing a locked dependency").resolved.repos
+    var members = initTable[string, string]()
     for r in repos:
-      if r.name.len == 0 or r.path.len == 0 or r.name in loc.members:
+      if r.name.len == 0 or r.path.len == 0 or r.name in members:
         continue
-      loc.members[r.name] = os.normalizedPath(absolutePath(r.path, ws))
+      members[r.name] = os.normalizedPath(absolutePath(r.path, ws))
+    # The membership describes this lock only when the lock BELONGS to that
+    # workspace (``lockBelongsToWorkspace``); otherwise rules 3 and 4 decide.
+    var declared: seq[string]
+    for path in members.values: declared.add(path)
+    if not lockBelongsToWorkspace(loc.pathBase, ws, declared):
+      return
+    for name, path in members:
+      if name notin loc.members:
+        loc.members[name] = path
+    loc.membershipRoot = ws
   except CatchableError:
     discard
+
+proc lockBelongsToOuter(loc: var LockedDepLocator): bool =
+  ## Does this lock belong to the enclosing workspace ``loc.outerRoot``
+  ## (``lockBelongsToWorkspace``)? Memoized; false when there is none.
+  if loc.belongsChecked: return loc.belongs
+  loc.belongsChecked = true
+  loc.belongs = false
+  if loc.outerRoot.len == 0: return false
+  loc.loadMembership()
+  loc.belongs = loc.membershipRoot.len > 0 or
+    lockBelongsToWorkspace(loc.pathBase, loc.outerRoot, [])
+  loc.belongs
 
 proc lockedDepCheckoutPath*(loc: var LockedDepLocator; name: string;
     honourOverrides = true): string =
@@ -33205,6 +33396,12 @@ proc lockedDepCheckoutPath*(loc: var LockedDepLocator; name: string;
     else: rel
   if honourOverrides and name in loc.overrides:
     let rel = loc.placed(loc.overrides[name])
+    if rel.len > 0: return rel
+  # The enclosing workspace's overrides speak for that workspace's checkouts
+  # only, exactly like its membership below (``lockBelongsToOuter``).
+  if honourOverrides and name in loc.outerOverrides and
+      loc.lockBelongsToOuter():
+    let rel = loc.placed(loc.outerOverrides[name])
     if rel.len > 0: return rel
   loc.loadMembership()
   if name in loc.members:
@@ -33682,17 +33879,36 @@ proc committedLockDerivedProject(workspaceRoot: string):
     var lockedPaths: seq[string] = @[]
     var rootIdx = -1
     var rootName = ""
+    # A ``ResolvedRepo.path`` is relative to the workspace root: every
+    # consumer joins it to ``root``. The locator states a lock-derived path
+    # relative to ``committedLockPathBase(root)`` instead, which in a linked
+    # worktree is the same position in the MAIN worktree (so a worktree and
+    # the repo root agree on where a dependency is). Joined to the worktree
+    # unconverted, ``../<name>`` named a directory beside the worktree, where
+    # ``repro health`` reported the sibling missing and ``--fix`` cloned it.
+    # So each such path is re-expressed relative to ``root``; outside a
+    # linked worktree the two frames are the same directory and nothing
+    # changes. The self entry stays ``.``: it is the checkout at ``root``.
+    let normalizedRoot = os.normalizedPath(root)
+    let lockFrame = committedLockPathBase(normalizedRoot)
     for d in ld.deps:
       if d.coordinates.kind != ckVcs or d.coordinates.revision.len == 0:
         continue
+      let placedPath =
+        if isSelfLockedDep(d) or d.path.len == 0 or
+            cmpPaths(lockFrame, normalizedRoot) == 0:
+          d.path
+        else:
+          relativePath(os.normalizedPath(lockFrame / d.path),
+            normalizedRoot).replace('\\', '/')
       repos.add(ResolvedRepo(
-        name: d.name, path: d.path, projectRemote: "origin",
+        name: d.name, path: placedPath, projectRemote: "origin",
         fetchUrl: d.coordinates.url, revision: d.coordinates.revision,
         vcs: defaultRepoVcs, stability: defaultRepoStability,
         visibility: visibilityFromLockString(d.visibility),
         participation: d.participation, depends: d.depends, tags: d.tags))
       lockedNames.add(d.name)
-      lockedPaths.add(d.path)
+      lockedPaths.add(placedPath)
       if isSelfLockedDep(d):
         rootIdx = repos.high
         rootName = d.name
@@ -34777,6 +34993,10 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
     # instead of dumping the raw "progress: <kind> <id>" line.
     var clientProgress = newBuildProgressRenderer(progressMode,
       progressBarStyle)
+    # The worker's first phase arrives only once it has adopted RunQuota and
+    # begun preparing, so the hand-over is a phase of its own: what the log
+    # says, and what the heartbeat repeats, while the worker gets there.
+    clientProgress.renderPhase("starting the build in repro-daemon")
     let request = UserDaemonBuildRequest(
       runId: buildRunId(),
       target: target,
@@ -34822,7 +35042,7 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
             stdout.write(event.message)
             if not event.message.endsWith("\n"):
               stdout.writeLine(""))
-    clientProgress.finishProgress()
+    clientProgress.closeProgress()
     if not daemonResult.supported:
       raise newException(DaemonBuildUnsupported, daemonResult.message)
     updateBenchmarkDaemonConnection(benchmarkPath, daemonResult.connectionUs)
@@ -49691,7 +49911,10 @@ type
     repoIndex: int
     worktree: GitWorktreeDiscovery
     diagnostic: string
-    previousIdentityNotice: string
+    identityNotice: string
+      ## When found: a notice the gate prints with its verdict — the match
+      ## came through a declared previous identity, or through the Git common
+      ## directory of a declared checkout that is not its own worktree root.
     declaredCheckoutIndex: int
       ## When not found: the declared repo whose checkout EXISTS and whose
       ## remote identity the pushed worktree shares, or -1. The pushed
@@ -49859,6 +50082,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
     return
 
   var commonMatches: seq[int]
+  var commonNotices = initTable[int, string]()
   var missingDeclaredWorktrees = initHashSet[int]()
   var presentDeclaredWorktrees: seq[int]
   for index, repo in repos:
@@ -49869,6 +50093,40 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
         commonMatches.add(index)
       else:
         presentDeclaredWorktrees.add(index)
+    elif hasGitEntry(declaredPath):
+      # The declared path holds a repository (`.git` is there), but Git does
+      # not answer the path as its worktree root. In practice this is a
+      # `core.worktree` in the SHARED config — which every linked worktree of
+      # the repository reads — pointing the main worktree at another
+      # directory, so `rev-parse --show-toplevel` from the declared path
+      # answers that directory. The repository is still the one at the
+      # declared path, and sharing its Git common directory is what this
+      # step identifies a linked worktree by, so read it from the declared
+      # path's OWN `.git` entry: `--git-dir` binds to exactly that entry and
+      # never walks up, so a plain directory nested in another checkout
+      # cannot borrow the enclosing repository's identity. This must not
+      # become remote recovery for a corrupt checkout (below): only a
+      # worktree that shares this object store matches here. Without it,
+      # every push from every linked worktree of such a repository was
+      # refused as matching no declared repo.
+      let common = gitRunPlainQuery(identity,
+        ["--git-dir=" & declaredPath / ".git", "rev-parse", "--git-common-dir"])
+      let declaredCommon =
+        if common.code == 0 and common.output.strip().len > 0:
+          canonicalDiscoveredGitPath(declaredPath, common.output.strip())
+        else: ""
+      if declaredCommon.len > 0 and
+          samePathIdentity(result.worktree.commonDir, declaredCommon):
+        commonMatches.add(index)
+        commonNotices[index] = "recognized '" & repo.name & "' by its Git " &
+          "common directory, but its declared checkout at " &
+          canonicalDiscoveredGitPath(workspaceRoot, declaredPath) &
+          " is not its own Git worktree root (" &
+          declaredWorktree.diagnostic & "); a `core.worktree` in " &
+          canonicalDiscoveredGitPath(declaredPath, declaredCommon) /
+            "config" & " is the usual cause: check `git -C " &
+          remedyPathWord(canonicalDiscoveredGitPath(workspaceRoot,
+            declaredPath)) & " config --get core.worktree`"
     elif not dirExists(declaredPath) and not fileExists(declaredPath) and
         not symlinkExists(declaredPath):
       # Remote identity is a recovery path for an ABSENT declared checkout,
@@ -49881,6 +50139,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
   if commonMatches.len == 1:
     result.found = true
     result.repoIndex = commonMatches[0]
+    result.identityNotice = commonNotices.getOrDefault(result.repoIndex)
     return
   if commonMatches.len > 1:
     result.ambiguous = true
@@ -49917,7 +50176,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
   if previousMatches.len == 1:
     result.found = true
     result.repoIndex = previousMatches[0]
-    result.previousIdentityNotice = previousNotices[result.repoIndex]
+    result.identityNotice = previousNotices[result.repoIndex]
     return
   if previousMatches.len > 1:
     result.ambiguous = true
@@ -49952,7 +50211,7 @@ proc resolveRepoWorktreeMatch(identity: GitToolIdentity;
   if remoteMatches.len == 1:
     result.found = true
     result.repoIndex = remoteMatches[0]
-    result.previousIdentityNotice = previousNotices.getOrDefault(result.repoIndex)
+    result.identityNotice = previousNotices.getOrDefault(result.repoIndex)
   elif remoteMatches.len > 1:
     result.ambiguous = true
     result.diagnostic = "more than one declared repo matches the pushed " &
@@ -77221,6 +77480,17 @@ proc executeCheckPrePush(parsed: CheckArgs;
   # observers: it is the shared workspace-level diff that `sync` and `status`
   # also print, so it reads the DECLARED checkouts and would otherwise report a
   # different answer than they do for the same workspace.
+  template recordRefusalActiveBranch() =
+    # An identity refusal returns before the branch is derived below, and the
+    # report's header line then read `branch=<none>` for a workspace that has
+    # one. Best effort: a state file the strict reader rejects must not
+    # replace the identity refusal with its own error.
+    try:
+      result.activeBranch = deriveCheckActiveBranch(
+        parsed, workspaceLocal, resolved)
+    except CatchableError:
+      discard
+
   var currentRepoPath = ""
   var currentRepoName = ""
   var currentRepoMatch: RepoWorktreeMatch
@@ -77231,8 +77501,8 @@ proc executeCheckPrePush(parsed: CheckArgs;
       let repo = resolved.repos[currentRepoMatch.repoIndex]
       currentRepoPath = repo.path
       currentRepoName = repo.name
-      if currentRepoMatch.previousIdentityNotice.len > 0:
-        result.notices.add(currentRepoMatch.previousIdentityNotice)
+      if currentRepoMatch.identityNotice.len > 0:
+        result.notices.add(currentRepoMatch.identityNotice)
     elif currentRepoMatch.ambiguous:
       result.failures.add(CheckFailure(
         repo: "",
@@ -77241,6 +77511,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
           "repair its Git remote, then retry the push",
         evidence: currentRepoMatch.diagnostic))
       result.exitCode = 2
+      recordRefusalActiveBranch()
       return
 
   let layerLocations = enumerateManifestLayerLocations(
@@ -77301,6 +77572,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
       remediation: remediation,
       evidence: currentRepoMatch.diagnostic))
     result.exitCode = 2
+    recordRefusalActiveBranch()
     return
 
   result.activeBranch = deriveCheckActiveBranch(
@@ -83876,6 +84148,14 @@ type
       ## Malformed workspace files ``gatherHealthChecks`` set aside; the rows
       ## then describe the workspace without them, so ``--fix`` must not act.
     missingSiblings: seq[ResolvedRepo]
+    siblingDestinations: seq[string]
+      ## Parallel to ``missingSiblings``: the absolute directory a clone of
+      ## each would create (``siblingDestination``).
+    siblingExtent: seq[string]
+      ## The directories ``--fix`` may clone into (``siblingCloneExtent``).
+    siblingRefused: seq[bool]
+      ## Parallel to ``missingSiblings``: the destination lies outside
+      ## ``siblingExtent``, so ``--fix`` refuses to clone it.
     gitIdentity: GitToolIdentity
     gitOk: bool
     leafReports: seq[LeafCheckReport]
@@ -83894,9 +84174,23 @@ type
       ## ``shared-clone-pack-temporaries``: the pools holding abandoned git
       ## pack temporaries, which ``--fix`` sweeps under each pool's lock.
 
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro health` resolves the workspace it diagnoses
+  ## the way `repro branch` and `repro switch` do (defined below).
+
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
   ## description, `repro_cli_support/cli_description`).
+  ##
+  ## Without ``--workspace-root`` the diagnosed workspace is the one that
+  ## encloses the current directory (``resolveInvokedWorkspaceRoot``), not
+  ## the directory itself. Taken verbatim, a run from inside a member checkout
+  ## diagnosed that checkout: one with its own committed ``repro.lock``
+  ## resolved as a manifest-optional workspace of its own, so every row that
+  ## sweeps the participating repos walked that member's few siblings and
+  ## never the checkouts the real workspace declares beneath it (a
+  ## ``references/`` tree whose shared cache was deleted, for one), and
+  ## ``--fix`` could not repair what the walk never reached.
   result.forgeCache = newRepositoryIdentityCache()
   result.workspaceRoot = c.workspaceRoot
   result.json = c.json
@@ -83904,9 +84198,7 @@ proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   result.fix = c.fix
   result.verbose = c.verbose
   result.projectName = c.project
-  if result.workspaceRoot.len == 0:
-    result.workspaceRoot = getCurrentDir()
-  result.workspaceRoot = absolutePath(result.workspaceRoot)
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(result.workspaceRoot)
 
 proc resolveHealthProject(parsed: HealthArgs): ResolvedProject =
   ## MO-10 — delegates to the shared ``resolveWorkspaceProjectShared`` ladder
@@ -84331,6 +84623,51 @@ const HealthDigestMaxShown = 5
   ## finding list, so it is a constant rather than a per-call-site default:
   ## two rows that digested at different widths would make the `(+N more)`
   ## suffix unreadable as a convention.
+
+proc siblingDestination(workspaceRoot: string; repo: ResolvedRepo): string =
+  ## The absolute directory a clone of the missing ``repo`` creates: its
+  ## location (relative to ``workspaceRoot``, as the membership resolution
+  ## states it) joined to the root. Printed by the ``siblings`` row and its
+  ## ``--fix`` so the directory is on screen before anything is created there.
+  os.normalizedPath(absolutePath(repo.path, workspaceRoot))
+
+proc pathIsAtOrBelow(path, base: string): bool =
+  ## ``path`` is ``base`` or lies beneath it. Both absolute and normalized.
+  if cmpPaths(path, base) == 0: return true
+  let rel = relativePath(path, base).replace('\\', '/')
+  rel.len > 0 and rel != "." and rel != ".." and
+    not rel.startsWith("../") and not rel.isAbsolute
+
+proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
+  ## The directories ``repro health --fix`` may clone a missing sibling into
+  ## (CLI/health.md §"Dependencies / siblings"): the workspace root; and, for
+  ## a committed-lock-only workspace (one whose membership the resolution
+  ## ladder derives from its committed ``repro.lock``: no resolved manifest
+  ## checkout and no compositional state file, whatever other state file it
+  ## carries), the root's parent, where the one-level ``../<name>`` placement
+  ## puts its siblings — unless that parent is the filesystem root — plus the
+  ## root of an enclosing workspace whose declared membership placed them. A
+  ## develop override may name any directory; one outside this extent is not
+  ## a place a repair should create a repository in unasked.
+  let root = os.normalizedPath(absolutePath(workspaceRoot))
+  result = @[root]
+  if hasCommittedLockWorkspaceMarker(root) and
+      not hasResolvedManifestCheckout(root) and
+      not isCompositionalWorkspaceToml(root, projectName):
+    # The one-level siblings sit beside the directory the lock is placed
+    # from: the root itself, and, in a linked worktree, the same position in
+    # the main worktree (``committedLockPathBase``), whose parent is where
+    # the worktree's ``../<name>`` dependencies are.
+    for base in [root, os.normalizedPath(committedLockPathBase(root))]:
+      let parent = parentDir(base)
+      if parent.len > 0 and parent != base and parentDir(parent).len > 0 and
+          parentDir(parent) != parent and
+          os.normalizedPath(parent) notin result:
+        result.add(os.normalizedPath(parent))
+    var loc = lockedDepLocator(root)
+    loc.loadMembership()
+    if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
+      result.add(loc.membershipRoot)
 
 proc formatFindingList(items: openArray[string]; verbose: bool;
                        maxShown = HealthDigestMaxShown): string =
@@ -85186,7 +85523,9 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         parsed.progress.beginItem(repo.path, index + 1,
           ctx.resolved.repos.len)
         let abs = parsed.workspaceRoot / repo.path
-        if not dirExists(abs / ".git"):
+        # A linked worktree's `.git` is a file naming its git directory
+        # (https://git-scm.com/docs/gitrepository-layout); it is checked out.
+        if not isGitCheckoutDir(abs):
           ctx.missingSiblings.add(repo)
       if ctx.missingSiblings.len == 0:
         checks.add(HealthCheck(
@@ -85196,8 +85535,19 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
             " declared repos checked out",
           remedy: "", fixKind: hfNone))
       else:
+        ctx.siblingExtent = siblingCloneExtent(parsed.workspaceRoot,
+          parsed.projectName)
         var names: seq[string]
-        for repo in ctx.missingSiblings: names.add(repo.path)
+        for repo in ctx.missingSiblings:
+          let dest = siblingDestination(parsed.workspaceRoot, repo)
+          var inside = false
+          for base in ctx.siblingExtent:
+            if pathIsAtOrBelow(dest, base):
+              inside = true
+              break
+          ctx.siblingDestinations.add(dest)
+          ctx.siblingRefused.add(not inside)
+          names.add(repo.path & " (" & dest & ")")
         checks.add(HealthCheck(
           name: "siblings",
           status: hsFail,
@@ -86842,12 +87192,28 @@ proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
     of hfStartDaemon:
       steps.add(c.name & ": start the user store daemon")
     of hfCloneSiblings:
-      var names: seq[string]
-      for repo in ctx.missingSiblings: names.add(repo.path)
-      steps.add(c.name & ": clone " & $names.len & " missing " &
-        (if names.len == 1: "repository" else: "repositories") &
-        " over the network (" & formatFindingList(names, parsed.verbose) &
-        ")")
+      # Every directory the fix will create is named here, absolute, and so is
+      # every destination it will refuse (CLI/health.md §"Dependencies /
+      # siblings"): the declared form alone (`../../../x`) hid that the clones
+      # were about to land in the home directory.
+      var names, dests, refused: seq[string]
+      for i, repo in ctx.missingSiblings:
+        if i < ctx.siblingRefused.len and ctx.siblingRefused[i]:
+          refused.add(ctx.siblingDestinations[i])
+        else:
+          names.add(repo.path)
+          dests.add(ctx.siblingDestinations[i])
+      var parts: seq[string]
+      if names.len > 0:
+        parts.add("clone " & $names.len & " missing " &
+          (if names.len == 1: "repository" else: "repositories") &
+          " over the network (" & formatFindingList(names, parsed.verbose) &
+          ") into " & formatFindingList(dests, parsed.verbose))
+      if refused.len > 0:
+        parts.add("refuse " & $refused.len & " outside the workspace (" &
+          ctx.siblingExtent.join(", ") & "): " &
+          formatFindingList(refused, parsed.verbose))
+      steps.add(c.name & ": " & parts.join("; "))
     of hfEnsureVcsHooks:
       steps.add(c.name & ": reinstall the managed VCS hooks across the " &
         "workspace")
@@ -86928,21 +87294,31 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
         emit("fix: cannot clone siblings (no usable git tool)")
         continue
       let total = ctx.missingSiblings.len
-      var cloned = 0
+      var cloned, refusedCount = 0
       for i, repo in ctx.missingSiblings:
-        let abs = parsed.workspaceRoot / repo.path
-        emit("fix: cloning missing sibling " & repo.path &
+        let abs = siblingDestination(parsed.workspaceRoot, repo)
+        # A destination outside the workspace this run diagnoses is refused,
+        # never created (CLI/health.md §"Dependencies / siblings").
+        if i < ctx.siblingRefused.len and ctx.siblingRefused[i]:
+          inc refusedCount
+          emit("fix: refusing to clone " & repo.path & " into " & abs &
+            ": outside the workspace (" & ctx.siblingExtent.join(", ") &
+            "); clone it by hand or correct its develop override if that " &
+            "location is intended (" & $(i + 1) & "/" & $total & ")")
+          continue
+        emit("fix: cloning missing sibling " & repo.path & " into " & abs &
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
         let res = gitRunPlain(ctx.gitIdentity,
           ["clone", repo.fetchUrl, abs])
-        if res.code == 0 and dirExists(abs / ".git"):
+        if res.code == 0 and isGitCheckoutDir(abs):
           inc cloned
           emit("fix: cloned " & repo.path)
         else:
           emit("fix: clone of " & repo.path & " failed: " &
             res.output.strip())
       emit("fix: siblings: cloned " & $cloned & ", failed " &
-        $(total - cloned))
+        $(total - cloned - refusedCount) &
+        (if refusedCount > 0: ", refused " & $refusedCount else: ""))
     of hfEnsureVcsHooks:
       # Reinstalling a managed hook is additive and reversible: a foreign
       # hook found at the canonical path is preserved as
@@ -96788,6 +97164,13 @@ proc runFixtureModeShard(opts: ReproTestShardOpts;
   report["tests"] = testResults
   report["test_pass_count"] = %passed
   report["test_fail_count"] = %failed
+  # The fixture runs every assigned command itself, uncached; one the build
+  # failure kept from running is skipped.
+  var counts: TestCommandCounts
+  for _ in 0 ..< passed: counts.add(tcsPassed)
+  for _ in 0 ..< failed: counts.add(tcsFailed)
+  for _ in 0 ..< assignedEdges.len - passed - failed: counts.add(tcsNotRun)
+  report["test_counts"] = %counts
   report["partition_file"] = %partitionFilePath
   report["degraded_plan"] = %plan.degraded
   report["unknown_build_count"] = %plan.unknownBuildCount
@@ -96799,6 +97182,7 @@ proc runFixtureModeShard(opts: ReproTestShardOpts;
       "test-logs" / ("shard-" & $opts.shardIndex & "-of-" &
         $opts.shardCount & ".json")
   writeShardReport(reportPath, report)
+  stderr.writeLine(testCountsLine(counts))
 
   # TC-1: finalise the run outcome. A run "ran" once we got past the build
   # phase to the per-edge loop; ``allPassed`` requires at least one edge and
@@ -97537,6 +97921,10 @@ type
     records: Table[string, ExecutedActionRecord]
       ## That outcome, by engine action id.
     certificates: seq[NodeCertificateOutcome]
+    reusedEveryTest: bool
+      ## The run ran nothing because the local certificate store already
+      ## covers every selected name for this content (the incremental no-op):
+      ## every test command's result was reused.
 
 proc anchoredBuildSelectors(resolved: ResolvedPositionalSelectors): seq[string] =
   ## The selectors a build is handed for ``resolved``: the resolved anchor
@@ -97712,6 +98100,116 @@ proc collectingBuild(opts: ReproTestShardOpts; selectors: seq[string];
   result.delivered = collector.delivered
   result.records = collector.records
 
+proc plainTestSelectors(selectors: seq[string]): seq[string] =
+  ## What ``plainTestBuild`` hands the build for ``selectors``.
+  if selectors.len == 0: @[TestCollectionSelector]
+  else: testCollectionSelectors(selectors)
+
+# ---------------------------------------------------------------------------
+# The closing count of a run. The line itself, and why it is spelled as it
+# is, is ``repro_cli_support/test_counts``.
+#
+# The counted set is the selection's test commands as the plan names them
+# (``certifyingPlanTestCommands``): the edges each selected root groups. The
+# rest of what the selection materializes builds what they need and is not
+# counted. Each is classified from the engine's per-action outcome
+# (``ExecutedActionRecord``), so the counts are exact, and a result the
+# engine reused is ``cached``, never ``executed``.
+# ---------------------------------------------------------------------------
+
+proc testCommandSettlement(id: string;
+                           records: Table[string, ExecutedActionRecord];
+                           reused: bool): TestCommandSettlement =
+  ## How the test command with engine id ``id`` settled. ``reused`` says the
+  ## run reused every result without building (the certificate no-op).
+  if not records.hasKey(id):
+    return (if reused: tcsReused else: tcsNotRun)
+  let record = records[id]
+  case record.status
+  of asFailed:
+    tcsFailed
+  of asSucceeded:
+    # Succeeded without this run launching it: answered by a result the
+    # engine already had.
+    (if record.launched: tcsPassed else: tcsReused)
+  of asCacheHit, asUpToDate:
+    tcsReused
+  of asPending, asRunning, asWouldRun, asBlocked:
+    tcsNotRun
+
+proc planAliases(plan: CertifyingPlan): DirectTargetAliases =
+  ## The lowering's renames, so a provider action id is spelled as the
+  ## engine's records key it.
+  result = DirectTargetAliases(byAction: initTable[string, string](),
+    rankByAction: initTable[string, int]())
+  for target in plan.part.targets.values:
+    considerDirectAlias(result, target)
+
+proc countTestCommands(ids: openArray[string]; aliases: DirectTargetAliases;
+                       records: Table[string, ExecutedActionRecord];
+                       reused: bool): TestCommandCounts =
+  ## The counts of the test commands ``ids`` (provider action ids).
+  var seen = initHashSet[string]()
+  for id in ids:
+    let engineId = aliases.byAction.getOrDefault(id, id)
+    if seen.containsOrIncl(engineId):
+      continue
+    result.add(testCommandSettlement(engineId, records, reused))
+
+proc reportTestCounts(plan: CertifyingPlan; testCommands: seq[string];
+                      records: Table[string, ExecutedActionRecord];
+                      reused: bool; scope = ""): TestCommandCounts =
+  ## Print the run's closing count of ``testCommands`` and return it. When
+  ## the plan materializes more than one certificate-producing node, each
+  ## node's own count comes first, under a prefix the total does not share.
+  ## ``scope`` names a shard, whose total is only its assignment.
+  let aliases = planAliases(plan)
+  if plan.nodes.len > 1:
+    let counted = toHashSet(testCommands)
+    for node in plan.nodes:
+      var members: seq[string]
+      for id in certificateNodeMembers(plan.part, node.nodeKind, node.node):
+        if id in counted:
+          members.add(id)
+      if members.len > 0:
+        stderr.writeLine(perNodeCountsLine("'" & node.name & "'" &
+          (if scope.len > 0: " in " & scope else: ""),
+          countTestCommands(members, aliases, records, reused)))
+  result = countTestCommands(testCommands, aliases, records, reused)
+  stderr.writeLine(testCountsLine(result))
+
+proc reportUncountedRun(why: string) =
+  ## Say that a run that executes tests prints no count, and why: an absent
+  ## line must not be mistaken for a run that ran nothing.
+  stderr.writeLine("repro test: no TEST-COUNTS line — " & why)
+
+proc countedTestBuild(opts: ReproTestShardOpts; publicCliPath: string): int =
+  ## A ``repro test`` that executes tests and issues nothing (``--no-certify``):
+  ## ``plainTestBuild``'s build, collecting the per-action outcome, then the
+  ## closing count of the selection's test commands.
+  let mode =
+    if opts.toolProvisioning == tpmUnspecified: tpmPathOnly
+    else: opts.toolProvisioning
+  let plan = prepareCertifyingPlan(opts, mode, publicCliPath)
+  case plan.outcome
+  of cpoExit:
+    return plan.exitCode
+  of cpoUnknownSelector:
+    # The build reports the same selector error in its ordinary form.
+    return plainTestBuild(opts, opts.selectors, publicCliPath)
+  of cpoUnreadable:
+    result = plainTestBuild(opts, opts.selectors, publicCliPath)
+    reportUncountedRun("the selection's test commands could not be read (" &
+      plan.problem & ")")
+    return
+  of cpoReady:
+    discard
+  let built = collectingBuild(opts, plainTestSelectors(opts.selectors),
+    publicCliPath)
+  discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
+    built.records, reused = false)
+  built.code
+
 proc withholdCertificates(run: var CertifyingRun;
                           runs: seq[CertificateNodeRun]; why: string) =
   ## Record that no node of ``runs`` was certified, for ``why``.
@@ -97816,7 +98314,13 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
       result.records = built.records
       reportShardNotJudged(result, scope, partial, elsewhere)
     else:
-      result.code = plainTestBuild(opts, plan.selectors, publicCliPath)
+      # Collected, so the run's closing count can classify every test
+      # command (``runCertifyingTestBuild``).
+      let built = collectingBuild(opts, plainTestSelectors(plan.selectors),
+        publicCliPath)
+      result.code = built.code
+      result.delivered = built.delivered
+      result.records = built.records
       reportSelectorsCertifyingNothing(part, plan.nodes, plan.spellings,
         plan.anchorSelector)
     reportUnselectedCertificates(plan.unselected)
@@ -97910,6 +98414,7 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
         "covers [" & covered.join(", ") & "] for content " & pre.content &
         " on " & pre.platform & " (no relevant change; tests not re-run)")
       reportUnselectedCertificates(plan.unselected)
+      result.reusedEveryTest = true
       return
     for name in covered:
       stderr.writeLine("repro test: '" & name & "' is already certified " &
@@ -97920,10 +98425,7 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
 
   # 4. Each remaining node's test commands and closure, in engine ids, and
   # which of its members each member depends on (for the command order).
-  var aliases = DirectTargetAliases(byAction: initTable[string, string](),
-    rankByAction: initTable[string, int]())
-  for target in part.targets.values:
-    considerDirectAlias(aliases, target)
+  let aliases = planAliases(plan)
   var runs: seq[CertificateNodeRun]
   for node in judged:
     if covered.find(node.name) >= 0:
@@ -98093,10 +98595,16 @@ proc runCertifyingTestBuild(opts: ReproTestShardOpts;
   of cpoUnreadable:
     stderr.writeLine("repro test: no certificate — the plan's " &
       "certificate-producing nodes could not be read (" & plan.problem & ")")
-    return plainTestBuild(opts, plan.selectors, publicCliPath)
+    result = plainTestBuild(opts, plan.selectors, publicCliPath)
+    reportUncountedRun("the selection's test commands could not be read (" &
+      plan.problem & ")")
+    return
   of cpoReady:
     discard
-  executeCertifyingPlan(opts, publicCliPath, plan, ShardScope()).code
+  let run = executeCertifyingPlan(opts, publicCliPath, plan, ShardScope())
+  discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
+    run.records, run.reusedEveryTest)
+  run.code
 
 # ---------------------------------------------------------------------------
 # The workspace-driven shard: ``repro test --shard k/N`` (and ``repro certify
@@ -98336,10 +98844,7 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
 
   # The per-shard report: the assignment, each assigned test command's
   # outcome as the engine reported it, and what was certified.
-  var aliases = DirectTargetAliases(byAction: initTable[string, string](),
-    rankByAction: initTable[string, int]())
-  for target in plan.part.targets.values:
-    considerDirectAlias(aliases, target)
+  let aliases = planAliases(plan)
   var tests = newJArray()
   var passed, failed = 0
   for id in assigned:
@@ -98362,6 +98867,10 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
       entry["status"] = %"no-outcome"
       entry["passed"] = %false
     tests.add(entry)
+  # The shard's closing count, of its assignment only: the shards' lines
+  # together count the selection once.
+  let counts = reportTestCounts(plan, assigned, run.records,
+    run.reusedEveryTest, label)
   var certificates = newJArray()
   for c in run.certificates:
     certificates.add(%*{"name": c.name, "issued": c.issued,
@@ -98400,6 +98909,7 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
   report["tests"] = tests
   report["test_pass_count"] = %passed
   report["test_fail_count"] = %failed
+  report["test_counts"] = %counts
   report["certificates"] = certificates
   report["partition_file"] = %partitionFilePath
   report["degraded_plan"] = %shardPlan.degraded
@@ -98490,8 +99000,13 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
     # certificate-producing node it materializes. ``--no-certify`` opts out,
     # and a run that executes nothing (a dry run, a listing, a solved-graph
     # print, a prepare-only pass) has nothing to attest.
+    #
+    # A run that executes tests ends with its closing count
+    # (``repro_cli_support/test_counts``), with or without issuance.
     if opts.certify and opts.executesTests:
       return runCertifyingTestBuild(opts, publicCliPath)
+    if opts.executesTests:
+      return countedTestBuild(opts, publicCliPath)
     return plainTestBuild(opts, opts.selectors, publicCliPath)
 
   # Two code paths from here:
@@ -98559,6 +99074,11 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
           "in the local store (" & existing.searched.join(", ") & ") " &
           "already covers content " & pre.content & " on " & pre.platform &
           " (no relevant change; tests not re-run)")
+        # The run's closing count: every test command was answered by the
+        # certificate, none ran, so all of them are ``cached``.
+        var reused: TestCommandCounts
+        for _ in requestedTargets: reused.add(tcsReused)
+        stderr.writeLine(testCountsLine(reused))
         return 0
     # Run the tests (real result captured in ``outcome``).
     var outcome: TestRunOutcome
@@ -99888,8 +100408,10 @@ proc lockVerbInputsOf[T](c: T; verb: string; r: var LockVerbInputs): int =
   ## ``repro lock solve`` / ``refresh`` / ``validate`` from their
   ## configuration: ``[<projectDir>] [--inputs <file>] [--lock <file>]
   ## [--platform <p>] [--strategy <default|lowest|highest|lowest-direct>]
-  ## [--lowest] [--highest] [--registry <url>] [--write] [--json]``, plus,
-  ## for ``refresh`` only, ``[--provisioning]``,
+  ## [--lowest] [--highest] [--registry <url>] [--json]``, plus, for
+  ## ``solve`` and ``validate`` only, ``[--write]`` (``refresh`` always
+  ## writes, and does not declare it), and, for ``refresh`` only,
+  ## ``[--provisioning]``,
   ## ``[--allow-pin-regression=<sibling>[,<sibling>…]]`` (see
   ## `gateRefreshedSiblingPins`), ``[--repin=<package>[,<package>…]]`` (see
   ## `runLockGenerationVerb`) and ``--allow-stale-manifest``. Returns 0 on
@@ -99929,7 +100451,10 @@ proc lockVerbInputsOf[T](c: T; verb: string; r: var LockVerbInputs): int =
     r.gen.strategy = strategies[0].value
   for registry in c.registry:
     r.gen.registries.add(registry)
-  r.gen.write = c.write
+  # `refresh` declares no `--write`: it always writes (`writeByDefault` in
+  # `runReproLockRefresh`).
+  when compiles(c.write):
+    r.gen.write = c.write
   r.asJson = c.json
   when compiles(c.excludeNewer):
     if c.excludeNewer.len > 0:

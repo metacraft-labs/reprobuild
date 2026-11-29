@@ -503,7 +503,19 @@
       # CI jobs have no sibling, so seed it from here — exactly like
       # nim-shm-queue-src. Keep this URL, flake.lock, repro.lock and
       # .github/sibling-repos aligned.
-      url = "github:metacraft-labs/nim-cli-spec/dc7c08aac8cac11470cdf5e7fbcec88f9e8eb93c";
+      #
+      # Bumped 2026-11-26 from dc7c08a to 4b25b3f, nim-cli-spec's `agents`
+      # tip. Its f1abde5 keeps source locations beside the model, not in it:
+      # the generators repro_project_dsl and repro_cli_support call
+      # (``cliModelTypeChecks``, ``cliConfigTableCode``, ``cliProgramCode``,
+      # ``cliGrammarOf``) take a ``CliLocatedModel``, and the model and
+      # grammar types lost their ``sourceFile``/``sourceLine`` fields. Every
+      # recipe compile imports repro_project_dsl, and a workspace's
+      # ``../nim-cli-spec`` sibling at or ahead of this pin is what that
+      # compile reads, so a pin behind f1abde5 left no recipe compiling in a
+      # workspace synced to `agents`. The confutils pin below moves with it:
+      # its clispec bridge calls the same generators.
+      url = "github:metacraft-labs/nim-cli-spec/4b25b3fda304a567be036dfadbe4ef42b0c93924";
       flake = false;
     };
     nim-entrypoints-src = {
@@ -530,7 +542,13 @@
       # vendored here); the package root (no ``src/``) is the import path. config.nims reads CONFUTILS_SRC (after a ``../nim-confutils``
       # sibling) exactly like CLI_SPEC_SRC. Keep this URL, flake.lock,
       # repro.lock and .github/sibling-repos aligned.
-      url = "github:metacraft-labs/nim-confutils/f85c716c50f29344d9d28747632897c1ebc03ada";
+      #
+      # Bumped 2026-11-26 from f85c716 to 7ac80e9, the ``codetracer`` tip:
+      # ``cliConfigurationCode`` and ``cliClassicGrammarCode`` take
+      # nim-cli-spec f1abde5's ``CliLocatedModel`` and place their
+      # diagnostics through the grammar's locations, so the bridge compiles
+      # against the nim-cli-spec pin above. f85c716 does not.
+      url = "github:metacraft-labs/nim-confutils/7ac80e942f9d63fd58097c356ef5c64fa2987109";
       flake = false;
     };
     nimcrypto-src = {
@@ -969,8 +987,24 @@
     # repository. Before it, `just format` refused 24 of them and was not
     # idempotent on 23 more.
     # Riding along: nimsuggest runs a NimScript config once.
+    #
+    # Advanced from 0d9a9dcf to 4fda9ccd: a plain `std/unittest` binary
+    # answers nim-entrypoints' run-time `tests` entry itself, as
+    # `libs/ct_test_unittest_parallel` does for a binary linked with it.
+    # `--entrypoint=list` names a `tests` entry listing every test,
+    # `--entrypoint=tests --list` prints one name per line on stdout, and
+    # `--entrypoint=tests --run-exact=<name>` runs exactly that test (an
+    # unknown name exits 64). Before it, the binary read the arguments after
+    # the selector as its own flags and filters, so `--run-exact` ran no test
+    # and passed; `repro test` now collects such a binary per test instead
+    # of as one `.whole-binary` run. The fork stands down where
+    # nim-entrypoints or the shim owns the entry. Riding along: the
+    # compiler drops two redundant conversions that stopped a
+    # `-d:nimStrictMode` boot, with a strict-mode test (499ee2d3); the rest
+    # is the fork's CI and its own `repro.lock` / `repro.nim` pins, no
+    # compiler or stdlib source.
     nim-fork-src = {
-      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=0d9a9dcf2b88c30a69ede9978481e23d2c89ce87";
+      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=4fda9ccd07644eec855b3e645343b2a23a05c27b";
       flake = false;
     };
     nim-csources-src = {

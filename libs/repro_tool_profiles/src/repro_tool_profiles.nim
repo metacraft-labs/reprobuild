@@ -1227,6 +1227,178 @@ proc addPathToolNixDarwinSdkLibraryChannels*(
     profile: var PathOnlyToolProfile)
   ## Defined beside `addNixDarwinSdkLibraryChannels`.
 
+type
+  UnwrappedNixCompilerOnPath* = object of OSError
+    ## A C or C++ compiler driver path mode found on ``$PATH`` (or that a
+    ## profile sidecar names) inside a Nix store entry that is not a
+    ## cc-wrapper (``unwrappedNixCompilerStoreEntry``). Distinct, like
+    ## ``UsesVersionOutOfRange``, so callers can tell "this tool is on PATH
+    ## and refused" from "this tool is absent".
+
+proc pathModeRemedy*(useDef: InterfaceToolUse): string
+  ## Defined beside `hasHostTarballProvisioning`.
+
+proc unwrappedNixCompilerRefusal*(useDef: InterfaceToolUse;
+                                  resolved: string;
+                                  storeDir = nixStoreDir()): string =
+  ## The refusal, or "", for a compiler driver ``useDef`` resolved to
+  ## ``resolved`` in path mode.
+  ##
+  ## Path mode takes the first match on ``$PATH``. A dev shell that lists
+  ## ``libclang`` (or ``clang-unwrapped``) whole propagates the unwrapped
+  ## clang, whose directory can come before the wrapper's. Taken, it fails
+  ## far away: rustc finds its linker as ``cc`` by bare name from the
+  ## declared compiler's directory, and the unwrapped ``bin/`` has none
+  ## (cargo: "linker `cc` not found"); a compile finds no libc headers. The
+  ## unwrapped driver injects no libc or SDK paths, so it is nobody's C
+  ## compiler, and it is refused here, naming where it was found, the way
+  ## ``REPRO_BOOTSTRAP_CC`` refuses one. Like an out-of-range version, the
+  ## refusal is final: later matches on ``$PATH`` are not tried, so which
+  ## executable a build uses still depends only on the ``$PATH`` order.
+  ##
+  ## Only the compiler driver names are checked
+  ## (``NixCCompilerDriverNames``): ``clang-format`` or ``clang-tidy`` from
+  ## the same entry run fine unwrapped.
+  if useDef.executableName notin NixCCompilerDriverNames:
+    return ""
+  let entry = unwrappedNixCompilerStoreEntry(resolved, storeDir)
+  if entry.len == 0:
+    return ""
+  "tool-resolution failed: " & useDef.executableName & " requested by uses \"" &
+    useDef.rawConstraint & "\" resolved on PATH to " & resolved &
+    ", an unwrapped Nix compiler (store entry " & entry & " is not a " &
+    "cc-wrapper: it has no nix-support/" & NixWrapperOrigCcManifest &
+    "). An unwrapped compiler injects no libc, crt or SDK paths, and its " &
+    "bin/ directory has no `cc`, which rustc runs as its linker, so it " &
+    "cannot be the C compiler. Put a wrapped compiler (a `clang-wrapper-*` " &
+    "or `gcc-wrapper-*` store path, e.g. nixpkgs' `clang` or `stdenv.cc`) " &
+    "ahead of it on PATH; a dev shell usually propagates the unwrapped one " &
+    "from listing `libclang` or `clang-unwrapped` whole, where only its " &
+    "`lib` output is wanted. " & pathModeRemedy(useDef)
+
+proc enforceWrappedNixCompiler(useDef: InterfaceToolUse; resolved: string) =
+  ## Raise ``UnwrappedNixCompilerOnPath`` for ``unwrappedNixCompilerRefusal``.
+  let refusal = unwrappedNixCompilerRefusal(useDef, resolved)
+  if refusal.len > 0:
+    raise newException(UnwrappedNixCompilerOnPath, refusal)
+
+type PathModeRealizationName = object
+  kind: string          ## `nix`, `tarball`, `scoop`
+  executablePath: string
+  names: seq[string]    ## the names the realization puts on PATH
+  location: SourceLocation
+
+proc pathModeProgramName(executablePath: string): string =
+  ## The name a realization's ``executablePath`` is invoked by from PATH:
+  ## its file name, without a Windows executable extension.
+  result = executablePath.replace('\\', '/').extractFilename
+  for ext in [".exe", ".cmd", ".bat"]:
+    if result.toLowerAscii.endsWith(ext):
+      return result[0 ..< result.len - ext.len]
+
+proc hostRealizationNames(useDef: InterfaceToolUse):
+    seq[PathModeRealizationName] =
+  ## The realizations of ``useDef`` that apply to this host, each with the
+  ## names it would put on PATH: Nix records on POSIX hosts, the tarball
+  ## record the selector picks for this host (and its alias), Scoop records
+  ## on Windows. A record with no ``executablePath`` names nothing.
+  when not defined(windows):
+    for record in useDef.nixProvisioning:
+      if record.executablePath.len > 0:
+        result.add(PathModeRealizationName(kind: "nix",
+          executablePath: record.executablePath,
+          names: @[pathModeProgramName(record.executablePath)],
+          location: record.location))
+  let choice = selectTarballRecord(useDef.tarballProvisioning,
+    hostRealizationTarget())
+  if choice.index >= 0 and choice.index < useDef.tarballProvisioning.len:
+    let record = useDef.tarballProvisioning[choice.index]
+    if record.executablePath.len > 0:
+      var names = @[pathModeProgramName(record.executablePath)]
+      if record.executableAlias.len > 0:
+        names.add(pathModeProgramName(record.executableAlias))
+      result.add(PathModeRealizationName(kind: "tarball",
+        executablePath: record.executablePath, names: names,
+        location: record.location))
+  when defined(windows):
+    for record in useDef.scoopProvisioning:
+      if record.executablePath.len > 0:
+        result.add(PathModeRealizationName(kind: "scoop",
+          executablePath: record.executablePath,
+          names: @[pathModeProgramName(record.executablePath)],
+          location: record.location))
+
+proc describeRealization(r: PathModeRealizationName): string =
+  "its " & r.kind & " realization (" & r.location.file & ":" &
+    $r.location.line & ", executablePath \"" & r.executablePath & "\")"
+
+proc pathModeExecutableName*(useDef: InterfaceToolUse): string =
+  ## The program name path mode looks up on PATH for ``useDef``.
+  ##
+  ## External-Package-Catalog-Adapters.md, "PATH-Only Bootstrap Mode": path
+  ## mode keeps the same typed executable surface as the other modes and
+  ## changes only where the executable comes from. A ``uses:`` selector is a
+  ## PACKAGE name, and the executable a package provides is named by its
+  ## realizations' ``executablePath``. Probing PATH for the selector made a
+  ## package whose binary is not named after it (``uses:
+  ## "elevenlabs_ffmpeg"``, realized as ``bin/ffmpeg``) resolve in nix mode
+  ## and fail in path mode.
+  ##
+  ## Refusals are ``OSError``s, as path mode's other tool-resolution
+  ## failures are.
+  ##
+  ## * An explicit ``executable <selector>: name: "<binary>"`` (folded into
+  ##   ``executableName`` by the interface lift) is the name, and every
+  ##   realization for this host must provide it; one that names another
+  ##   binary is refused, naming both, since the two declarations cannot
+  ##   both describe the package.
+  ## * Otherwise the selector stays the name when every realization for
+  ##   this host provides it (including a tarball's ``executableAlias``), and
+  ##   when the package declares no realization with an ``executablePath``.
+  ## * Otherwise the realizations' program name is the name; realizations
+  ##   naming different programs are refused, because nothing says which one
+  ##   the ``uses:`` means.
+  let realizations = hostRealizationNames(useDef)
+  let explicit = useDef.executableName.len > 0 and
+    useDef.executableName != useDef.packageSelector
+  if explicit:
+    for r in realizations:
+      if useDef.executableName notin r.names:
+        raise newException(OSError, "tool-resolution failed: " &
+          useDef.packageSelector & " declares its executable as \"" &
+          useDef.executableName & "\" (executable " &
+          useDef.packageSelector & ": name:), but " & describeRealization(r) &
+          " provides \"" & r.names[0] & "\"; path mode cannot tell which " &
+          "binary uses \"" & useDef.rawConstraint & "\" means. Make the " &
+          "two declarations name the same program")
+    return useDef.executableName
+  let selector =
+    if useDef.executableName.len > 0: useDef.executableName
+    else: useDef.packageSelector
+  if realizations.len == 0:
+    return selector
+  var allProvideSelector = true
+  for r in realizations:
+    if selector notin r.names:
+      allProvideSelector = false
+  if allProvideSelector:
+    return selector
+  var programs: seq[string] = @[]
+  for r in realizations:
+    if r.names[0] notin programs:
+      programs.add(r.names[0])
+  if programs.len == 1:
+    return programs[0]
+  var described: seq[string] = @[]
+  for r in realizations:
+    described.add(describeRealization(r))
+  raise newException(OSError, "tool-resolution failed: the realizations " &
+    "of " & useDef.packageSelector & " for this host name different " &
+    "programs (" & programs.join(", ") & "): " & described.join("; ") &
+    ". Declare `executable " & useDef.packageSelector & ": name: " &
+    "\"<binary>\"` to say which one uses \"" & useDef.rawConstraint &
+    "\" means")
+
 proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
                          lookup: SidecarPathLookup;
                          holdToDeclaredRange = true): PathOnlyToolProfile =
@@ -1238,6 +1410,10 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
   ## recipe's realized bin dirs, not the host's ``$PATH``, and a sibling's
   ## realization is not range-checked on any other route either.
   let searchList = splitPathList(pathValue)
+  # The program a realization names, not the `uses:` selector
+  # (`pathModeExecutableName`).
+  var useDef = useDef
+  useDef.executableName = pathModeExecutableName(useDef)
 
   # Sidecar-first lookup: when a generator already knows the tool's
   # absolute path and drops a `<name>.repro-tool-profile` on PATH, honour
@@ -1250,6 +1426,7 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
     let resolvedFromSidecar = sidecar.getOrDefault("resolvedExecutablePath")
     if resolvedFromSidecar.len > 0 and
         fileExists(extendedPath(resolvedFromSidecar)):
+      enforceWrappedNixCompiler(useDef, resolvedFromSidecar)
       result = PathOnlyToolProfile(
         installMethod: "path",
         packageSelector: useDef.packageSelector,
@@ -1275,6 +1452,9 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
       "tool-resolution failed: " & useDef.executableName &
       " requested by uses \"" & useDef.rawConstraint &
       "\" was not found in PATH while --tool-provisioning=path is active")
+  # Before any probe runs: an unwrapped compiler is refused for what it is,
+  # not for whatever its version probe or a later compile reports.
+  enforceWrappedNixCompiler(useDef, resolved)
 
   result = PathOnlyToolProfile(
     installMethod: "path",
@@ -2652,9 +2832,6 @@ proc enforceUsesVersionRange*(profile: PathOnlyToolProfile;
     "nix://" & profile.nixSelector & " (" & profile.resolvedExecutablePath & ")")
   if refusal.len > 0:
     raise newException(UsesVersionOutOfRange, refusal)
-
-proc pathModeRemedy*(useDef: InterfaceToolUse): string
-  ## Defined beside `hasHostTarballProvisioning`.
 
 proc pathToolVersionRangeRefusal*(profile: PathOnlyToolProfile;
                                   useDef: InterfaceToolUse): string =
@@ -11709,6 +11886,10 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
       # Refused for its version: ``pathToolVersionRangeRefusal`` already
       # names the selector, the range, the executable, the version it
       # reports and the remedy. It is final, like an absent tool.
+      raise
+    except UnwrappedNixCompilerOnPath:
+      # Refused as an unwrapped Nix compiler: the refusal already names the
+      # executable, its store entry and the remedy. Final, likewise.
       raise
     except OSError as absent:
       raise newException(OSError, pathModeAbsentRefusal(useDef, absent.msg))
