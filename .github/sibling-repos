@@ -304,7 +304,12 @@ nim-stackable-hooks
 # cgroup target (`memoryOnlyPlacement`) a capped action's leaf is placed in.
 # Moved to b9b280b (2026-11-28), runquota's `agents` tip, recorded by the
 # lock refresh: benchmark and issue changes only, no daemon or client change.
-runquota=b9b280b142715ef9c935efb0e24ae383eaa4f522
+# Moved to 772fbf2 (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock, the revision the development shell builds and tests against:
+# daemon memory-fit admission and set-aside bounds, the nix build hook's
+# holder and probe fixes (and the hook on macOS), and a client wait that
+# stops when its caller's reason goes.
+runquota=772fbf230cce88eb8fbf3e5dcf09df27d1d8ec63
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
