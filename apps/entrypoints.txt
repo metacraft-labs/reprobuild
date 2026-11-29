@@ -103,6 +103,11 @@ attestation-agent apps/attestation-agent/attestation_agent.nim
 # libs/repro_cargo_edge. --opt:size and the vendored hash backend (no libblake3
 # or libxxhash to load on every compile) keep its start-up cost down.
 repro-rustc-wrapper apps/repro-rustc-wrapper/repro_rustc_wrapper.nim --opt:size --define:reproVendoredHash
+# The launcher of a cargo compile edge fed by a build-script run: it completes
+# the unit's rustc command line from the run edges' interpreted output and runs
+# rustc (libs/repro_cargo_edge, launcher.nim). Its image is a declared input of
+# every such edge, so it is its own small binary, beside the wrapper.
+repro-rustc-launcher apps/repro-rustc-launcher/repro_rustc_launcher.nim --opt:size --define:reproVendoredHash
 # RunQuota-Everywhere CG2 D1: the cargo shim. Installed as a file named `cargo`
 # in a directory that comes first on PATH (`libexec/repro-cargo-shim/cargo`
 # beside `bin/` in the Nix package), it records a live set from every

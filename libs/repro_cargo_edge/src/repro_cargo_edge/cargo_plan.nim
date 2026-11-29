@@ -193,6 +193,52 @@ proc slotToken*(slot: PlanSlot): string =
   if slot.bin.len > 0: result.add ":" & slot.bin
   result.add "}"
 
+proc isSlotToken*(text: string): bool =
+  ## Whether ``text`` is exactly one slot token (`slotToken`): a slot stands
+  ## for a whole argument, or a whole entry of a path list, never for part
+  ## of one.
+  text.startsWith(SlotTokenPrefix) and text.endsWith("}") and
+    text.find('}') == text.high
+
+proc splitPathList*(value: string): seq[string] =
+  ## The entries of a `:`-separated path list whose entries may be slot
+  ## tokens or root tokens, which hold `:` themselves: a `:` inside `${...}`
+  ## does not separate entries.
+  var current = ""
+  var i = 0
+  while i < value.len:
+    if value[i] == '$' and i + 1 < value.len and value[i + 1] == '$':
+      current.add "$$"   # an escaped `$`, never the start of a token
+      i += 2
+    elif value[i] == '$' and i + 1 < value.len and value[i + 1] == '{':
+      let close = value.find('}', i + 2)
+      let stop = if close < 0: value.high else: close
+      current.add value[i .. stop]
+      i = stop + 1
+    elif value[i] == ':':
+      result.add current
+      current = ""
+      inc i
+    else:
+      current.add value[i]
+      inc i
+  result.add current
+
+proc parseSlotToken*(text: string): PlanSlot =
+  ## The inverse of `slotToken`. Raises `CargoPlanError` for text that is
+  ## not exactly one well-formed slot token.
+  if not isSlotToken(text):
+    fail("not a slot token: " & text.escape())
+  let parts = text[SlotTokenPrefix.len ..< text.high].split(':')
+  if parts.len notin 2 .. 3 or parts[0].len == 0 or parts[1].len == 0 or
+      (parts.len == 3 and parts[2].len == 0):
+    fail("a malformed slot token: " & text.escape())
+  result = PlanSlot(kind: parts[0], run: parts[1])
+  if parts.len == 3: result.bin = parts[2]
+  if (result.kind == "rustc-link-arg-bin") != (result.bin.len > 0):
+    fail("a slot token whose binary does not match its kind: " &
+      text.escape())
+
 const
   TargetToken = "${" & TargetRootLabel & "}"
   ScratchToken = "${" & ScratchRootLabel & "}"

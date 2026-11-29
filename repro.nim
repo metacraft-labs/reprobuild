@@ -675,6 +675,9 @@ package reprobuild:
   executable reproRustcWrapper:
     name: "repro-rustc-wrapper"
 
+  executable reproRustcLauncher:
+    name: "repro-rustc-launcher"
+
   executable reproCargoShim:
     name: "repro-cargo-shim"
 
@@ -2497,6 +2500,18 @@ package reprobuild:
       nimcache = "build/nimcache/repro-rustc-wrapper",
       runInSourceDir = true,
       actionId = "reprobuild.apps.repro-rustc-wrapper"))
+
+    # The launcher of a cargo compile edge fed by a build-script run, a
+    # sibling of the wrapper (``libs/repro_cargo_edge``, ``launcher.nim``).
+    reprobuildAppsActions.add(nim.c(
+      source = "apps/repro-rustc-launcher/repro_rustc_launcher.nim",
+      binary = "build/bin/repro-rustc-launcher",
+      defines = @["release", "reproVendoredHash"],
+      paths = sourceOnlyNimPaths,
+      extraEnv = sourceOnlyEnv,
+      nimcache = "build/nimcache/repro-rustc-launcher",
+      runInSourceDir = true,
+      actionId = "reprobuild.apps.repro-rustc-launcher"))
 
     # The cargo shim (RunQuota-Everywhere CG2 D1): a row of
     # ``apps/entrypoints.txt`` and therefore a member of ``.#apps`` too.

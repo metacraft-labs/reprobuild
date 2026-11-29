@@ -322,14 +322,18 @@ proc readCrateManifest*(row: CrateRow; prefix: string): CrateManifest =
       for key in ["dependencies", "build-dependencies"]:
         collectOptionalDeps(t.sub(key), result.features)
 
-proc refuseUnbuildable*(row: CrateRow; m: CrateManifest) =
+proc refuseUnbuildable*(row: CrateRow; m: CrateManifest;
+                        buildScriptFed = false) =
   ## Raise `RegistryCrateRefusal` when ``m`` describes a crate whose compile
   ## needs what an edge cannot supply yet: a build script's output, a
   ## proc-macro (a host unit), `links` metadata, or a crate type other than
-  ## a Rust library.
+  ## a Rust library. ``buildScriptFed`` says the caller supplies the build
+  ## script's output itself (a unit of cargo's plan whose build script is
+  ## compiled and run as edges and whose slots a launcher fills), so a
+  ## build script is not refused.
   let crate = row.label
   const whole = "; a workspace that needs it is built by cargo as a whole"
-  if m.buildScript.len > 0:
+  if m.buildScript.len > 0 and not buildScriptFed:
     refuse(rcrBuildScript, crate, "registry crate " & crate &
       " has a build script (" & m.buildScript & "), and build scripts are " &
       "not built as edges yet" & whole)
@@ -598,6 +602,10 @@ type
       ## directory), emptied before each run and never evidence
     isolateHostEnvironment*: bool
       ## launch from `env` alone, nothing of the engine's environment
+    buildScriptFed*: bool
+      ## the unit takes its build script's output from the script's run
+      ## edge (a fed unit of cargo's plan, completed by its launcher), so a
+      ## crate with a build script is not refused (`refuseUnbuildable`)
     governingLockIdentity*: LockIdentity
       ## the identity of the lock the edge is built under: the one its
       ## producer has when it is created from a graph-production edge's
@@ -650,7 +658,7 @@ proc checkRegistryCrateUnit*(row: CrateRow; storeRoot: string;
       row.cksum & ") is not in the store; its cargo.fetch edge must run " &
       "before its compile edge is built")
   let m = readCrateManifest(row, prefix)
-  refuseUnbuildable(row, m)
+  refuseUnbuildable(row, m, unit.buildScriptFed)
   proc unitRefusal(why: string) {.noreturn.} =
     refuse(rcrUnit, crate, "registry crate " & crate & ": the planned unit " &
       unit.hash & " " & why)

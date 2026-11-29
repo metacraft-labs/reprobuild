@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3371,
+    "nimTestBinaries": 3373,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 866,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3435
+    "testEntries": 3437
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1893,10 +1893,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1922,
+      "integration": 1923,
       "platform/destructive": 208,
       "pure unit": 866,
-      "unclassified": 408
+      "unclassified": 409
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2116,9 +2116,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3371,
+    "nimTestBinaryCount": 3373,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3435
+    "testEntryCount": 3437
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15274,6 +15274,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_launcher",
+      "class": "unclassified",
+      "classificationReason": "imports `osproc`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cargo_edge"
+      ],
+      "owner": "libs/repro_cargo_edge",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cargo_edge/tests/t_launcher.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_plan_run_spawn_environment",
       "class": "unclassified",
       "classificationReason": "mutates the process environment",
@@ -15307,7 +15324,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cargo_edge/tests/t_plan_units.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -60265,6 +60282,26 @@
       "source": "tests/integration/t_rqe_cg5_no_mixed_rlibs.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_rqe_cg5_out_dir_outputs_pass_d4_scan",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cargo_edge",
+        "repro_lock",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_rqe_cg5_out_dir_outputs_pass_d4_scan.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

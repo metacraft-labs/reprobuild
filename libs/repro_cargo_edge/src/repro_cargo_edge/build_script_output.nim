@@ -127,7 +127,9 @@ import std/[algorithm, os, sequtils, sets, strutils, tables]
 import ssz_serialization
 import repro_core/codec
 
-import ./[plan_run, record_mode]
+import ./[directive_record, plan_run, record_mode]
+
+export directive_record
 
 const
   BuildScriptRunFlag* = "--build-script-run"
@@ -137,11 +139,6 @@ const
     " --package NAME@VERSION --run RUN --out-dir DIR --directives DIR " &
     "--stdout FILE --tmp DIR --work DIR [--root LABEL=PATH]... " &
     "-- SCRIPT [ARGS...]\n"
-  DirectiveRecordMagic* = "reprobuild.cargoBuildScriptDirectives.v1"
-  DirectiveRecordSchemaVersion* = 1'u16
-  DirectiveRecordExt* = ".rbsz"
-  OutDirRootLabel* = "OUT_DIR"
-    ## The token of a path inside the run's own `OUT_DIR`.
   OutcomeRecordMagic* = "reprobuild.cargoBuildScriptOutcome.v1"
   OutcomeRecordSchemaVersion* = 1'u16
   OutcomeFileName* = "outcome.rbsz"
@@ -155,26 +152,11 @@ const
   BuildErrorExitCode* = 1
     ## Every build error, the script's own non-zero exit included.
   NewFormMinRustVersion = (1, 77)
-  SlotDirectiveKinds* = ["rustc-cfg", "rustc-check-cfg", "rustc-env",
-    "rustc-link-lib", "rustc-link-search-in-out-dir",
-    "rustc-link-search-outside-out-dir", "rustc-link-arg",
-    "rustc-link-arg-bins", "rustc-link-arg-bin", "rustc-link-arg-tests",
-    "rustc-link-arg-examples", "rustc-link-arg-benches",
-    "rustc-link-arg-cdylib"]
-    ## The kinds a unit's slot is filled from: the sentinel kinds the record
-    ## stub prints (`record_mode.sentinelLines`), one file each.
-  DirectiveKinds* = @SlotDirectiveKinds & @["metadata", "rerun-if-changed",
-    "rerun-if-env-changed", "warning"]
-    ## Every kind a run edge writes a file for. `metadata` is the `links`
-    ## metadata (`KEY=VALUE`), which the runs of the package's immediate
-    ## dependents receive as `DEP_<LINKS>_<KEY>`.
   LinkArgKeys = ["rustc-link-arg", "rustc-link-arg-bins",
     "rustc-link-arg-tests", "rustc-link-arg-examples",
     "rustc-link-arg-benches", "rustc-link-arg-cdylib"]
   LinkSearchKinds = ["dependency", "crate", "native", "framework", "all"]
     ## `rustc-link-search=[KIND=]PATH` (rustc's `-L [KIND=]PATH`).
-  MaxRecordTextBytes* = 1 shl 20
-  MaxRecordValues* = 1 shl 16
   ReservedOlderPrefixes = ["rustc-", "rerun-"]
     ## Older-form keys cargo keeps as metadata when it does not know them,
     ## which these edges refuse until a key is modelled.
@@ -193,13 +175,6 @@ type
     ## A script's directives, by kind, with their physical paths.
     values*: Table[string, seq[string]]
     errors*: seq[string]   ## `cargo::error` messages, in order
-
-  DirectiveRecord* = object
-    run*: string    ## the plan id of the run that wrote it
-    kind*: string
-    values*: seq[string]  ## normalised, in printed order
-
-  DirectiveRecordError* = object of CatchableError
 
   RunOutcome* = enum
     roSuccess = "success"
@@ -385,99 +360,6 @@ proc normaliseValues*(roots: openArray[RecordRoot];
 
 # ---------------------------------------------------------------------------
 # The record.
-
-type
-  SszText = List[byte, MaxRecordTextBytes]
-  DirectiveRecordSsz = object
-    run, kind: SszText
-    values: List[SszText, MaxRecordValues]
-
-proc recordFail(msg: string) {.noreturn.} =
-  raise newException(DirectiveRecordError, msg)
-
-proc toText(s: string): SszText =
-  if s.len > MaxRecordTextBytes:
-    recordFail("a directive value exceeds " & $MaxRecordTextBytes & " bytes")
-  SszText.init(toBytes(s))
-
-proc encodeDirectiveRecord*(r: DirectiveRecord): seq[byte] =
-  ## The record's bytes (see the module docstring).
-  if r.kind notin DirectiveKinds:
-    recordFail("not a build-script directive kind: " & r.kind.escape())
-  if r.values.len > MaxRecordValues:
-    recordFail("a build script printed more than " & $MaxRecordValues &
-      " directives of kind " & r.kind)
-  var values: seq[SszText]
-  for v in r.values: values.add toText(v)
-  let wire = DirectiveRecordSsz(run: toText(r.run), kind: toText(r.kind),
-    values: List[SszText, MaxRecordValues].init(values))
-  var payload: seq[byte]
-  try:
-    payload = SSZ.encode(wire)
-  except SszError as err:
-    recordFail("could not encode a directive record: " & err.msg)
-  except IOError as err:
-    recordFail("could not encode a directive record: " & err.msg)
-  result.writeString(DirectiveRecordMagic)
-  result.writeU16Le(DirectiveRecordSchemaVersion)
-  result.writeU32Le(uint32(payload.len))
-  result.add payload
-
-proc decodeDirectiveRecord*(bytes: openArray[byte]): DirectiveRecord =
-  ## The inverse of `encodeDirectiveRecord`. Raises `DirectiveRecordError` on
-  ## a wrong magic, an unknown version, a length that does not match, an
-  ## invalid payload or a kind that is not one of `DirectiveKinds`.
-  var pos = 0
-  var version: uint16
-  var length: uint32
-  try:
-    let magic = readString(bytes, pos)
-    if magic != DirectiveRecordMagic:
-      recordFail("not a build-script directive record: magic " &
-        magic.escape())
-    version = readU16Le(bytes, pos)
-    length = readU32Le(bytes, pos)
-  except EnvelopeError as err:
-    recordFail("a truncated build-script directive record: " & err.msg)
-  if version != DirectiveRecordSchemaVersion:
-    recordFail("unsupported build-script directive record version " &
-      $version)
-  if uint64(pos) + uint64(length) != uint64(bytes.len):
-    recordFail("a build-script directive record whose length does not match")
-  var wire: DirectiveRecordSsz
-  try:
-    wire = SSZ.decode(bytes.toOpenArray(pos, bytes.high), DirectiveRecordSsz)
-  except SszError as err:
-    recordFail("an invalid build-script directive record: " & err.msg)
-  except IOError as err:
-    recordFail("an unreadable build-script directive record: " & err.msg)
-  result.run = fromBytes(wire.run.asSeq())
-  result.kind = fromBytes(wire.kind.asSeq())
-  for v in wire.values.asSeq(): result.values.add fromBytes(v.asSeq())
-  if result.kind notin DirectiveKinds:
-    recordFail("a build-script directive record of unknown kind " &
-      result.kind.escape())
-
-proc directiveFileName*(kind: string): string = kind & DirectiveRecordExt
-
-proc writeBytes(path: string; bytes: openArray[byte]) =
-  ## Write ``bytes`` to ``path`` in place. Not through a temporary sibling:
-  ## inside a monitored edge that sibling would be a write outside the
-  ## declared outputs, and a run that fails part-way is discarded whole by
-  ## the engine, so no reader sees a partial file.
-  var f = open(path, fmWrite)
-  try:
-    if bytes.len > 0 and
-        f.writeBuffer(unsafeAddr bytes[0], bytes.len) != bytes.len:
-      raise newException(IOError, "short write to " & path)
-  finally:
-    f.close()
-
-proc writeDirectiveRecord*(path: string; r: DirectiveRecord) =
-  writeBytes(path, encodeDirectiveRecord(r))
-
-proc readDirectiveRecord*(path: string): DirectiveRecord =
-  decodeDirectiveRecord(toBytes(readFile(path)))
 
 type OutcomeRecordSsz = object
   run, outcome, refusalClass, message: SszText
@@ -669,7 +551,7 @@ proc dirEmptyOrAbsent(dir: string): bool =
 proc writeOutcome(opts: BuildScriptRunOptions; outcome: RunOutcome;
                   refusalClass, message: string): int =
   ## Write the outcome record and return the exit status that follows it.
-  writeBytes(opts.directives / OutcomeFileName, encodeOutcomeRecord(
+  writeRecordBytes(opts.directives / OutcomeFileName, encodeOutcomeRecord(
     OutcomeRecord(run: opts.run, outcome: outcome,
       refusalClass: refusalClass, message: message)))
   case outcome
@@ -762,7 +644,7 @@ proc runBuildScript*(opts: BuildScriptRunOptions): int =
   discard foldRerunPaths(parsed.values["rerun-if-changed"], skip)
   var lines: seq[string]
   for line in text.split('\n'): lines.add logicalize(roots, line)
-  writeBytes(opts.stdoutFile, toBytes(lines.join("\n")))
+  writeRecordBytes(opts.stdoutFile, toBytes(lines.join("\n")))
   for kind in DirectiveKinds:
     writeDirectiveRecord(opts.directives / directiveFileName(kind),
       DirectiveRecord(run: opts.run, kind: kind, values: normalised[kind]))
