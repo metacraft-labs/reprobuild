@@ -309,7 +309,12 @@ nim-stackable-hooks
 # daemon memory-fit admission and set-aside bounds, the nix build hook's
 # holder and probe fixes (and the hook on macOS), and a client wait that
 # stops when its caller's reason goes.
-runquota=772fbf230cce88eb8fbf3e5dcf09df27d1d8ec63
+# Moved to 93476ef (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: the jobserver bridge does no job control when it is orphaned
+# at start and encodes its tree list so a ':' cannot split it, and a macOS
+# process group member that is a zombie or cannot be read no longer blocks
+# its join. runquota's own locks are unchanged from 772fbf2.
+runquota=93476eff2b5e60261878864d2af9a5ce68260029
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops

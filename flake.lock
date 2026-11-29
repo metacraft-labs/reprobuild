@@ -2659,11 +2659,11 @@
         "runquota-package-catalog": "runquota-package-catalog"
       },
       "locked": {
-        "lastModified": 1795916544,
-        "narHash": "sha256-6ACfUZTXw/ubt1i9ICZvGx2cGRchltRPgDwkJsY1DY0=",
+        "lastModified": 1795939637,
+        "narHash": "sha256-66DgX6zZHhVUTpE+rIbRTwG5hh7/Yj6rdQAuhx1YxSU=",
         "owner": "metacraft-labs",
         "repo": "runquota",
-        "rev": "772fbf230cce88eb8fbf3e5dcf09df27d1d8ec63",
+        "rev": "93476eff2b5e60261878864d2af9a5ce68260029",
         "type": "github"
       },
       "original": {
