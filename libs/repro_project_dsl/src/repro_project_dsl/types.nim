@@ -103,6 +103,14 @@ type
       ## ``role = input`` / ``role = output``: the parameter names a path
       ## the edge reads or writes. Output parameters are the only ones
       ## ``outputs``, ``optionalOutputs`` and ``removeBeforeRun`` may name.
+    sourceFile*: string
+    sourceLine*: int
+      ## Where the parameter was declared in the recipe, as the DSL records
+      ## every declaration site (``recipeSourceName``); an inherited
+      ## parameter keeps its declaration's. clispec's model records no
+      ## location (it keeps them beside the model, in ``CliModelLocations``,
+      ## for its own diagnostics), so reprobuild keeps the one it publishes
+      ## (interface artifacts, ``packageLiteral``) here.
 
   TypedOutputDef* = object
     ## Typed-Outputs M0: one record per typed ``outputs`` statement of the
@@ -189,6 +197,10 @@ type
       ## ``ndpEntropyBlessed`` (the macro rejects a bare blessing), carried
       ## through to the engine so ``repro why`` can print the reason a
       ## tool's randomness was ignored instead of leaving it to folklore.
+    sourceFile*: string
+    sourceLine*: int
+      ## Where the command (its ``call:`` or ``subcmd`` scope) was declared
+      ## in the recipe, recorded like ``ReproCliParamExt.sourceFile``.
     providerEntrypointId*: string
       ## ``<package>.<executable>.call`` for an anonymous ``call:``, else
       ## ``<package>.<executable>.<path joined by ".">``.

@@ -238,11 +238,11 @@ suite "CS-M1: the clispec extraction leaves external tools unchanged":
       for exe in pkg.executables.mitems:
         exe.sourceLine += 1000
         for cmd in exe.commands.mitems:
-          cmd.sourceLine += 1000
+          cmd.ext.sourceLine += 1000
           for td in cmd.ext.typedOutputs.mitems:
             td.sourceLine += 1000
           for param in cmd.params.mitems:
-            param.sourceLine += 1000
+            param.ext.sourceLine += 1000
             inc moved
     check moved > 100
     let actual = surfaceOf(packages)

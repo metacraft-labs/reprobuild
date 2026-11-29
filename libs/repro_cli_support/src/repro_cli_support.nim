@@ -13,8 +13,9 @@ else:
   from runquota_ipc import rendezvousPolicy, defaultEndpoint,
     directoryResolvesWithin, hostWideEndpointDir, requireTrustedEndpointDir,
     userEndpoint, userEndpointDir, ensureUserEndpointDir, endpointSocketName,
-    userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, acquireStartLock,
-    releaseEndpointLock
+    userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, startLockPath,
+    openEndpointLockFile, releaseEndpointLock
+  from repro_core/file_lock import flockHolderPids
   from runquota_client import connectDefault, close
   # Only these names: the pipe-feeding guard in ``runFeedingStdin``, and the
   # interrupt of an isolated certification (``interruptIsolatedPins``). `from …
@@ -31,6 +32,7 @@ import repro_cli_support/workspace_restore
 import repro_cli_support/force_push_records
 import repro_cli_support/repository_identities
 import repro_cli_support/health_progress
+import repro_cli_support/progress_heartbeat
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
@@ -46,6 +48,7 @@ import repro_cli_support/cli_program
 import repro_cli_support/runquota_helper_cli
 import repro_cli_support/profile_helper_cli
 import repro_cli_support/cache_cli
+import repro_cli_support/test_counts
 import repro_cli_support/daemon_cli
 # W8-R1/R2 — the one canonicalization the deleting consumers in this file ask
 # their containment question under. Imported by MODULE rather than folded into
@@ -10887,6 +10890,12 @@ type
     actionCommands: Table[string, string]
     activeActions: seq[string]
     completedActions: HashSet[string]
+    lastPhase: string
+      ## The phase last written as a line (stderr not a terminal), so a
+      ## phase repeated by the same step is written once.
+    phaseSink: proc (phase: string) {.closure.}
+      ## A daemon worker's renderer: phases go to the client through the
+      ## event stream instead of to the worker's stderr, which nobody reads.
 
   ExecutedActionRecord* = object
     ## One action of a finished build, as certificate issuance reads it
@@ -11708,8 +11717,32 @@ proc formatDuration(secs: float): string =
   else:
     formatFloat(secs, ffDecimal, 1) & "s"
 
+proc phaseWrittenAsLine(renderer: BuildProgressRenderer): bool =
+  ## Whether a phase is written as a line of its own rather than redrawn in
+  ## place. A redraw is a carriage return and no newline, which a terminal
+  ## shows and a log does not: a CI log kept the whole of a build's
+  ## preparation -- interface extraction, provider compiles, every cross-repo
+  ## producer -- on one line that ended only when the build did, so 45 and
+  ## 88 minutes of work read as silence (see ``progress_heartbeat``).
+  not renderer.ansi and renderer.mode in
+    {bpmLine, bpmBarLine, bpmLines, bpmLinesBar, bpmSimpleLines}
+
 proc renderPhase(renderer: var BuildProgressRenderer; phase: string) =
   if not renderer.enabled:
+    return
+  if renderer.phaseSink != nil:
+    renderer.phaseSink(phase)
+    return
+  if renderer.phaseWrittenAsLine():
+    if phase == renderer.lastPhase:
+      return
+    renderer.lastPhase = phase
+    if renderer.lastLen > 0:
+      stderr.write("\n")
+      renderer.lastLen = 0
+    stderr.writeLine("repro: " & phase)
+    stderr.flushFile()
+    noteHeartbeatPhase(phase)
     return
   renderer.writeRedrawnProgress(fitProgressLine(phase, progressLineWidth()))
 
@@ -11719,6 +11752,7 @@ proc shouldEmitProgressUnit(event: BuildProgressEvent): bool =
 proc renderProgress(renderer: var BuildProgressRenderer; event: BuildProgressEvent) =
   if not renderer.enabled:
     return
+  noteHeartbeatOutput()
   renderer.writeNativeProgress(event)
   let width = progressLineWidth()
   case renderer.mode
@@ -11862,6 +11896,12 @@ proc finishProgress(renderer: var BuildProgressRenderer) =
       stderr.flushFile()
       renderer.lastLen = 0
 
+proc closeProgress(renderer: var BuildProgressRenderer) =
+  ## The end of the build's progress output: no phase is current any more,
+  ## so the heartbeat has nothing to say.
+  renderer.finishProgress()
+  clearHeartbeatPhase()
+
 proc tryRenderDaemonProgress(renderer: var BuildProgressRenderer;
                              payloadJson: string): bool =
   ## Re-render a daemon-forwarded progress event through the CLIENT's own
@@ -11878,7 +11918,14 @@ proc tryRenderDaemonProgress(renderer: var BuildProgressRenderer;
     node = parseJson(payloadJson)
   except CatchableError:
     return false
-  if node.kind != JObject or node{"event"}.getStr != "progress":
+  if node.kind != JObject:
+    return false
+  if node{"event"}.getStr == "phase":
+    # A phase of the build's preparation, forwarded by the daemon worker
+    # (``phaseSink``): the client is the one writing to the user's stderr.
+    renderer.renderPhase(node{"phase"}.getStr)
+    return true
+  if node{"event"}.getStr != "progress":
     return false
   var event: BuildProgressEvent
   try:
@@ -13793,9 +13840,17 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     publishMaterialized or substituteMaterialized
   var progressRenderer = newBuildProgressRenderer(progressMode,
     progressBarStyle)
+  if eventSink != nil:
+    # A daemon worker's stderr goes nowhere the user sees, so its phases
+    # travel to the client, which renders them (``tryRenderDaemonProgress``).
+    # Before this a daemon-hosted build showed no phase at all: its whole
+    # preparation was silent however long it took.
+    progressRenderer.phaseSink = proc (phase: string) =
+      eventSink("diagnostic", "phase: " & phase,
+        $(%*{"event": "phase", "phase": phase}))
   progressRenderer.renderPhase("preparing build")
   defer:
-    progressRenderer.finishProgress()
+    progressRenderer.closeProgress()
   var invocationFastPath = ""
   var benchmarkExecutedActions = 0
   var invocationActionTally: ActionDecisionTally
@@ -15372,6 +15427,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
             producer.lockedDep.coordinates.kind == ckVcs:
           ", revision=" & producer.lockedDep.coordinates.revision else: "") & ")")
       producerBuildStack.add(producerRootAbs)
+      # Each producer is a step of its own: extracting its interface compiles
+      # its ``repro.nim``, minutes on a loaded host, and a cold build of a
+      # workspace does it once per sibling. Under the one "loading project
+      # interface" phase they were indistinguishable from a hang.
+      progressRenderer.renderPhase("loading cross-repo producer \"" &
+        selector & "\"")
       # Stable per-producer output base under the consumer's ``outDir`` for the
       # producer's interface-extract artifacts. Independent of whether the
       # producer sub-build runs (it may be skipped for a pure-Nim library), so
@@ -29451,8 +29512,19 @@ when not defined(windows):
     putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
     var published = false
     try:
-      let startLock = acquireStartLock(socket)
+      # BOUNDED AND ANNOUNCED (`waitForStartLock`): a launcher behind
+      # another one that never lets go used to wait here forever, silently.
+      let startLock = openEndpointLockFile(startLockPath(socket),
+        create = true)
       defer: releaseEndpointLock(startLock)
+      waitForStartLock(startLock, startLockPath(socket), socket,
+        startLockTimeoutMs(), flockHolderPids,
+        proc (line: string) =
+          try:
+            stderr.writeLine(line)
+            stderr.flushFile()
+          except IOError, OSError:
+            discard)
       let deadline = getMonoTime() + userDaemonReadinessCeiling
       while true:
         var present = false
@@ -33807,17 +33879,36 @@ proc committedLockDerivedProject(workspaceRoot: string):
     var lockedPaths: seq[string] = @[]
     var rootIdx = -1
     var rootName = ""
+    # A ``ResolvedRepo.path`` is relative to the workspace root: every
+    # consumer joins it to ``root``. The locator states a lock-derived path
+    # relative to ``committedLockPathBase(root)`` instead, which in a linked
+    # worktree is the same position in the MAIN worktree (so a worktree and
+    # the repo root agree on where a dependency is). Joined to the worktree
+    # unconverted, ``../<name>`` named a directory beside the worktree, where
+    # ``repro health`` reported the sibling missing and ``--fix`` cloned it.
+    # So each such path is re-expressed relative to ``root``; outside a
+    # linked worktree the two frames are the same directory and nothing
+    # changes. The self entry stays ``.``: it is the checkout at ``root``.
+    let normalizedRoot = os.normalizedPath(root)
+    let lockFrame = committedLockPathBase(normalizedRoot)
     for d in ld.deps:
       if d.coordinates.kind != ckVcs or d.coordinates.revision.len == 0:
         continue
+      let placedPath =
+        if isSelfLockedDep(d) or d.path.len == 0 or
+            cmpPaths(lockFrame, normalizedRoot) == 0:
+          d.path
+        else:
+          relativePath(os.normalizedPath(lockFrame / d.path),
+            normalizedRoot).replace('\\', '/')
       repos.add(ResolvedRepo(
-        name: d.name, path: d.path, projectRemote: "origin",
+        name: d.name, path: placedPath, projectRemote: "origin",
         fetchUrl: d.coordinates.url, revision: d.coordinates.revision,
         vcs: defaultRepoVcs, stability: defaultRepoStability,
         visibility: visibilityFromLockString(d.visibility),
         participation: d.participation, depends: d.depends, tags: d.tags))
       lockedNames.add(d.name)
-      lockedPaths.add(d.path)
+      lockedPaths.add(placedPath)
       if isSelfLockedDep(d):
         rootIdx = repos.high
         rootName = d.name
@@ -34902,6 +34993,10 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
     # instead of dumping the raw "progress: <kind> <id>" line.
     var clientProgress = newBuildProgressRenderer(progressMode,
       progressBarStyle)
+    # The worker's first phase arrives only once it has adopted RunQuota and
+    # begun preparing, so the hand-over is a phase of its own: what the log
+    # says, and what the heartbeat repeats, while the worker gets there.
+    clientProgress.renderPhase("starting the build in repro-daemon")
     let request = UserDaemonBuildRequest(
       runId: buildRunId(),
       target: target,
@@ -34947,7 +35042,7 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
             stdout.write(event.message)
             if not event.message.endsWith("\n"):
               stdout.writeLine(""))
-    clientProgress.finishProgress()
+    clientProgress.closeProgress()
     if not daemonResult.supported:
       raise newException(DaemonBuildUnsupported, daemonResult.message)
     updateBenchmarkDaemonConnection(benchmarkPath, daemonResult.connectionUs)
@@ -84079,9 +84174,23 @@ type
       ## ``shared-clone-pack-temporaries``: the pools holding abandoned git
       ## pack temporaries, which ``--fix`` sweeps under each pool's lock.
 
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro health` resolves the workspace it diagnoses
+  ## the way `repro branch` and `repro switch` do (defined below).
+
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
   ## description, `repro_cli_support/cli_description`).
+  ##
+  ## Without ``--workspace-root`` the diagnosed workspace is the one that
+  ## encloses the current directory (``resolveInvokedWorkspaceRoot``), not
+  ## the directory itself. Taken verbatim, a run from inside a member checkout
+  ## diagnosed that checkout: one with its own committed ``repro.lock``
+  ## resolved as a manifest-optional workspace of its own, so every row that
+  ## sweeps the participating repos walked that member's few siblings and
+  ## never the checkouts the real workspace declares beneath it (a
+  ## ``references/`` tree whose shared cache was deleted, for one), and
+  ## ``--fix`` could not repair what the walk never reached.
   result.forgeCache = newRepositoryIdentityCache()
   result.workspaceRoot = c.workspaceRoot
   result.json = c.json
@@ -84089,9 +84198,7 @@ proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   result.fix = c.fix
   result.verbose = c.verbose
   result.projectName = c.project
-  if result.workspaceRoot.len == 0:
-    result.workspaceRoot = getCurrentDir()
-  result.workspaceRoot = absolutePath(result.workspaceRoot)
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(result.workspaceRoot)
 
 proc resolveHealthProject(parsed: HealthArgs): ResolvedProject =
   ## MO-10 — delegates to the shared ``resolveWorkspaceProjectShared`` ladder
@@ -84547,10 +84654,16 @@ proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
   if hasCommittedLockWorkspaceMarker(root) and
       not hasResolvedManifestCheckout(root) and
       not isCompositionalWorkspaceToml(root, projectName):
-    let parent = parentDir(root)
-    if parent.len > 0 and parent != root and parentDir(parent).len > 0 and
-        parentDir(parent) != parent:
-      result.add(os.normalizedPath(parent))
+    # The one-level siblings sit beside the directory the lock is placed
+    # from: the root itself, and, in a linked worktree, the same position in
+    # the main worktree (``committedLockPathBase``), whose parent is where
+    # the worktree's ``../<name>`` dependencies are.
+    for base in [root, os.normalizedPath(committedLockPathBase(root))]:
+      let parent = parentDir(base)
+      if parent.len > 0 and parent != base and parentDir(parent).len > 0 and
+          parentDir(parent) != parent and
+          os.normalizedPath(parent) notin result:
+        result.add(os.normalizedPath(parent))
     var loc = lockedDepLocator(root)
     loc.loadMembership()
     if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
@@ -85410,7 +85523,9 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         parsed.progress.beginItem(repo.path, index + 1,
           ctx.resolved.repos.len)
         let abs = parsed.workspaceRoot / repo.path
-        if not dirExists(abs / ".git"):
+        # A linked worktree's `.git` is a file naming its git directory
+        # (https://git-scm.com/docs/gitrepository-layout); it is checked out.
+        if not isGitCheckoutDir(abs):
           ctx.missingSiblings.add(repo)
       if ctx.missingSiblings.len == 0:
         checks.add(HealthCheck(
@@ -87195,7 +87310,7 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
         let res = gitRunPlain(ctx.gitIdentity,
           ["clone", repo.fetchUrl, abs])
-        if res.code == 0 and dirExists(abs / ".git"):
+        if res.code == 0 and isGitCheckoutDir(abs):
           inc cloned
           emit("fix: cloned " & repo.path)
         else:
@@ -97049,6 +97164,13 @@ proc runFixtureModeShard(opts: ReproTestShardOpts;
   report["tests"] = testResults
   report["test_pass_count"] = %passed
   report["test_fail_count"] = %failed
+  # The fixture runs every assigned command itself, uncached; one the build
+  # failure kept from running is skipped.
+  var counts: TestCommandCounts
+  for _ in 0 ..< passed: counts.add(tcsPassed)
+  for _ in 0 ..< failed: counts.add(tcsFailed)
+  for _ in 0 ..< assignedEdges.len - passed - failed: counts.add(tcsNotRun)
+  report["test_counts"] = %counts
   report["partition_file"] = %partitionFilePath
   report["degraded_plan"] = %plan.degraded
   report["unknown_build_count"] = %plan.unknownBuildCount
@@ -97060,6 +97182,7 @@ proc runFixtureModeShard(opts: ReproTestShardOpts;
       "test-logs" / ("shard-" & $opts.shardIndex & "-of-" &
         $opts.shardCount & ".json")
   writeShardReport(reportPath, report)
+  stderr.writeLine(testCountsLine(counts))
 
   # TC-1: finalise the run outcome. A run "ran" once we got past the build
   # phase to the per-edge loop; ``allPassed`` requires at least one edge and
@@ -97798,6 +97921,10 @@ type
     records: Table[string, ExecutedActionRecord]
       ## That outcome, by engine action id.
     certificates: seq[NodeCertificateOutcome]
+    reusedEveryTest: bool
+      ## The run ran nothing because the local certificate store already
+      ## covers every selected name for this content (the incremental no-op):
+      ## every test command's result was reused.
 
 proc anchoredBuildSelectors(resolved: ResolvedPositionalSelectors): seq[string] =
   ## The selectors a build is handed for ``resolved``: the resolved anchor
@@ -97973,6 +98100,116 @@ proc collectingBuild(opts: ReproTestShardOpts; selectors: seq[string];
   result.delivered = collector.delivered
   result.records = collector.records
 
+proc plainTestSelectors(selectors: seq[string]): seq[string] =
+  ## What ``plainTestBuild`` hands the build for ``selectors``.
+  if selectors.len == 0: @[TestCollectionSelector]
+  else: testCollectionSelectors(selectors)
+
+# ---------------------------------------------------------------------------
+# The closing count of a run. The line itself, and why it is spelled as it
+# is, is ``repro_cli_support/test_counts``.
+#
+# The counted set is the selection's test commands as the plan names them
+# (``certifyingPlanTestCommands``): the edges each selected root groups. The
+# rest of what the selection materializes builds what they need and is not
+# counted. Each is classified from the engine's per-action outcome
+# (``ExecutedActionRecord``), so the counts are exact, and a result the
+# engine reused is ``cached``, never ``executed``.
+# ---------------------------------------------------------------------------
+
+proc testCommandSettlement(id: string;
+                           records: Table[string, ExecutedActionRecord];
+                           reused: bool): TestCommandSettlement =
+  ## How the test command with engine id ``id`` settled. ``reused`` says the
+  ## run reused every result without building (the certificate no-op).
+  if not records.hasKey(id):
+    return (if reused: tcsReused else: tcsNotRun)
+  let record = records[id]
+  case record.status
+  of asFailed:
+    tcsFailed
+  of asSucceeded:
+    # Succeeded without this run launching it: answered by a result the
+    # engine already had.
+    (if record.launched: tcsPassed else: tcsReused)
+  of asCacheHit, asUpToDate:
+    tcsReused
+  of asPending, asRunning, asWouldRun, asBlocked:
+    tcsNotRun
+
+proc planAliases(plan: CertifyingPlan): DirectTargetAliases =
+  ## The lowering's renames, so a provider action id is spelled as the
+  ## engine's records key it.
+  result = DirectTargetAliases(byAction: initTable[string, string](),
+    rankByAction: initTable[string, int]())
+  for target in plan.part.targets.values:
+    considerDirectAlias(result, target)
+
+proc countTestCommands(ids: openArray[string]; aliases: DirectTargetAliases;
+                       records: Table[string, ExecutedActionRecord];
+                       reused: bool): TestCommandCounts =
+  ## The counts of the test commands ``ids`` (provider action ids).
+  var seen = initHashSet[string]()
+  for id in ids:
+    let engineId = aliases.byAction.getOrDefault(id, id)
+    if seen.containsOrIncl(engineId):
+      continue
+    result.add(testCommandSettlement(engineId, records, reused))
+
+proc reportTestCounts(plan: CertifyingPlan; testCommands: seq[string];
+                      records: Table[string, ExecutedActionRecord];
+                      reused: bool; scope = ""): TestCommandCounts =
+  ## Print the run's closing count of ``testCommands`` and return it. When
+  ## the plan materializes more than one certificate-producing node, each
+  ## node's own count comes first, under a prefix the total does not share.
+  ## ``scope`` names a shard, whose total is only its assignment.
+  let aliases = planAliases(plan)
+  if plan.nodes.len > 1:
+    let counted = toHashSet(testCommands)
+    for node in plan.nodes:
+      var members: seq[string]
+      for id in certificateNodeMembers(plan.part, node.nodeKind, node.node):
+        if id in counted:
+          members.add(id)
+      if members.len > 0:
+        stderr.writeLine(perNodeCountsLine("'" & node.name & "'" &
+          (if scope.len > 0: " in " & scope else: ""),
+          countTestCommands(members, aliases, records, reused)))
+  result = countTestCommands(testCommands, aliases, records, reused)
+  stderr.writeLine(testCountsLine(result))
+
+proc reportUncountedRun(why: string) =
+  ## Say that a run that executes tests prints no count, and why: an absent
+  ## line must not be mistaken for a run that ran nothing.
+  stderr.writeLine("repro test: no TEST-COUNTS line — " & why)
+
+proc countedTestBuild(opts: ReproTestShardOpts; publicCliPath: string): int =
+  ## A ``repro test`` that executes tests and issues nothing (``--no-certify``):
+  ## ``plainTestBuild``'s build, collecting the per-action outcome, then the
+  ## closing count of the selection's test commands.
+  let mode =
+    if opts.toolProvisioning == tpmUnspecified: tpmPathOnly
+    else: opts.toolProvisioning
+  let plan = prepareCertifyingPlan(opts, mode, publicCliPath)
+  case plan.outcome
+  of cpoExit:
+    return plan.exitCode
+  of cpoUnknownSelector:
+    # The build reports the same selector error in its ordinary form.
+    return plainTestBuild(opts, opts.selectors, publicCliPath)
+  of cpoUnreadable:
+    result = plainTestBuild(opts, opts.selectors, publicCliPath)
+    reportUncountedRun("the selection's test commands could not be read (" &
+      plan.problem & ")")
+    return
+  of cpoReady:
+    discard
+  let built = collectingBuild(opts, plainTestSelectors(opts.selectors),
+    publicCliPath)
+  discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
+    built.records, reused = false)
+  built.code
+
 proc withholdCertificates(run: var CertifyingRun;
                           runs: seq[CertificateNodeRun]; why: string) =
   ## Record that no node of ``runs`` was certified, for ``why``.
@@ -98077,7 +98314,13 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
       result.records = built.records
       reportShardNotJudged(result, scope, partial, elsewhere)
     else:
-      result.code = plainTestBuild(opts, plan.selectors, publicCliPath)
+      # Collected, so the run's closing count can classify every test
+      # command (``runCertifyingTestBuild``).
+      let built = collectingBuild(opts, plainTestSelectors(plan.selectors),
+        publicCliPath)
+      result.code = built.code
+      result.delivered = built.delivered
+      result.records = built.records
       reportSelectorsCertifyingNothing(part, plan.nodes, plan.spellings,
         plan.anchorSelector)
     reportUnselectedCertificates(plan.unselected)
@@ -98171,6 +98414,7 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
         "covers [" & covered.join(", ") & "] for content " & pre.content &
         " on " & pre.platform & " (no relevant change; tests not re-run)")
       reportUnselectedCertificates(plan.unselected)
+      result.reusedEveryTest = true
       return
     for name in covered:
       stderr.writeLine("repro test: '" & name & "' is already certified " &
@@ -98181,10 +98425,7 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
 
   # 4. Each remaining node's test commands and closure, in engine ids, and
   # which of its members each member depends on (for the command order).
-  var aliases = DirectTargetAliases(byAction: initTable[string, string](),
-    rankByAction: initTable[string, int]())
-  for target in part.targets.values:
-    considerDirectAlias(aliases, target)
+  let aliases = planAliases(plan)
   var runs: seq[CertificateNodeRun]
   for node in judged:
     if covered.find(node.name) >= 0:
@@ -98354,10 +98595,16 @@ proc runCertifyingTestBuild(opts: ReproTestShardOpts;
   of cpoUnreadable:
     stderr.writeLine("repro test: no certificate — the plan's " &
       "certificate-producing nodes could not be read (" & plan.problem & ")")
-    return plainTestBuild(opts, plan.selectors, publicCliPath)
+    result = plainTestBuild(opts, plan.selectors, publicCliPath)
+    reportUncountedRun("the selection's test commands could not be read (" &
+      plan.problem & ")")
+    return
   of cpoReady:
     discard
-  executeCertifyingPlan(opts, publicCliPath, plan, ShardScope()).code
+  let run = executeCertifyingPlan(opts, publicCliPath, plan, ShardScope())
+  discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
+    run.records, run.reusedEveryTest)
+  run.code
 
 # ---------------------------------------------------------------------------
 # The workspace-driven shard: ``repro test --shard k/N`` (and ``repro certify
@@ -98597,10 +98844,7 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
 
   # The per-shard report: the assignment, each assigned test command's
   # outcome as the engine reported it, and what was certified.
-  var aliases = DirectTargetAliases(byAction: initTable[string, string](),
-    rankByAction: initTable[string, int]())
-  for target in plan.part.targets.values:
-    considerDirectAlias(aliases, target)
+  let aliases = planAliases(plan)
   var tests = newJArray()
   var passed, failed = 0
   for id in assigned:
@@ -98623,6 +98867,10 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
       entry["status"] = %"no-outcome"
       entry["passed"] = %false
     tests.add(entry)
+  # The shard's closing count, of its assignment only: the shards' lines
+  # together count the selection once.
+  let counts = reportTestCounts(plan, assigned, run.records,
+    run.reusedEveryTest, label)
   var certificates = newJArray()
   for c in run.certificates:
     certificates.add(%*{"name": c.name, "issued": c.issued,
@@ -98661,6 +98909,7 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
   report["tests"] = tests
   report["test_pass_count"] = %passed
   report["test_fail_count"] = %failed
+  report["test_counts"] = %counts
   report["certificates"] = certificates
   report["partition_file"] = %partitionFilePath
   report["degraded_plan"] = %shardPlan.degraded
@@ -98751,8 +99000,13 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
     # certificate-producing node it materializes. ``--no-certify`` opts out,
     # and a run that executes nothing (a dry run, a listing, a solved-graph
     # print, a prepare-only pass) has nothing to attest.
+    #
+    # A run that executes tests ends with its closing count
+    # (``repro_cli_support/test_counts``), with or without issuance.
     if opts.certify and opts.executesTests:
       return runCertifyingTestBuild(opts, publicCliPath)
+    if opts.executesTests:
+      return countedTestBuild(opts, publicCliPath)
     return plainTestBuild(opts, opts.selectors, publicCliPath)
 
   # Two code paths from here:
@@ -98820,6 +99074,11 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
           "in the local store (" & existing.searched.join(", ") & ") " &
           "already covers content " & pre.content & " on " & pre.platform &
           " (no relevant change; tests not re-run)")
+        # The run's closing count: every test command was answered by the
+        # certificate, none ran, so all of them are ``cached``.
+        var reused: TestCommandCounts
+        for _ in requestedTargets: reused.add(tcsReused)
+        stderr.writeLine(testCountsLine(reused))
         return 0
     # Run the tests (real result captured in ``outcome``).
     var outcome: TestRunOutcome

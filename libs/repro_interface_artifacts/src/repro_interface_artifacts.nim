@@ -3432,7 +3432,7 @@ proc toInterfaceParam(param: CliParamDef): InterfaceParam =
     position: param.position,
     alias: param.alias,
     required: param.required,
-    location: SourceLocation(file: param.sourceFile, line: param.sourceLine))
+    location: SourceLocation(file: param.ext.sourceFile, line: param.ext.sourceLine))
 
 proc toInterfaceNixProvisioning(packageName: string;
                                 provisioning: NixPackageProvisioningDef;
@@ -3726,7 +3726,7 @@ proc toProjectInterface*(pkg: PackageDef;
       var normalizedCmd = InterfaceCommand(
         name: cmd.name,
         providerEntrypointId: cmd.ext.providerEntrypointId,
-        location: SourceLocation(file: cmd.sourceFile, line: cmd.sourceLine))
+        location: SourceLocation(file: cmd.ext.sourceFile, line: cmd.ext.sourceLine))
       for param in cmd.params:
         normalizedCmd.params.add(toInterfaceParam(param))
       normalizedExe.commands.add(normalizedCmd)
@@ -8501,6 +8501,38 @@ proc topLevelModuleNames(root: string): HashSet[string] =
     of pcDir, pcLinkToDir:
       result.incl(name)
 
+proc providesAnyModule(root: string; names: HashSet[string]): bool =
+  ## Whether the `--path:` root ``root`` contributes any of ``names`` to
+  ## Nim's module namespace: `<name>.nim` or `<name>/` directly under it,
+  ## the two shapes `topLevelModuleNames` reports.
+  ##
+  ## WHY PROBES AND NOT A LISTING. This runs inside the monitored provider
+  ## compile (`repro internal compile-provider`), so whatever it touches is
+  ## an input of that edge. Listing ``root`` keyed the compile on every entry
+  ## of the directory, and a package root is often a working tree the build
+  ## writes into: codetracer's `src/` is the `ct_incremental_adapter` root of
+  ## every recipe compiled against a sibling reprobuild checkout, and
+  ## codetracer's own build creates `src/build-debug-repro/`. The first
+  ## re-run of a fresh checkout then compiled the provider again on both
+  ## edges (measured 2026-11-26: the records of both edges differed in the
+  ## listing of `codetracer/src` and nothing else once `repro.paths` was out
+  ## of the compile). The answer depends only on whether these names exist
+  ## there, so probing exactly them records exactly that.
+  ##
+  ## Names are probed in sorted order, so the probe sequence is a function of
+  ## the names and the directory, not of the set's iteration order.
+  if root.len == 0 or not dirExists(extendedPath(root)):
+    return false
+  var sorted = toSeq(names)
+  sorted.sort(system.cmp[string])
+  for name in sorted:
+    if name.len == 0 or name.startsWith("."):
+      continue
+    if fileExists(extendedPath(root / (name & ".nim"))) or
+        dirExists(extendedPath(root / name)):
+      return true
+  false
+
 proc protectSdkCompilePaths(command: var seq[string]; workDir, moduleArg: string;
                             packageFlags: openArray[string]) =
   ## Recipe/configuration paths remain usable, but may not replace the SDK's
@@ -8544,7 +8576,7 @@ proc protectSdkCompilePaths(command: var seq[string]; workDir, moduleArg: string
   var overrides: seq[string]
   for flag in protectedFlags:
     if flag notin sdkRootFlags and
-        (topLevelModuleNames(flag["--path:".len .. ^1]) * sdkModules).len > 0:
+        providesAnyModule(flag["--path:".len .. ^1], sdkModules):
       overrides.add(flag)
   for flag in overrides:
     protectedFlags.excl(flag)
