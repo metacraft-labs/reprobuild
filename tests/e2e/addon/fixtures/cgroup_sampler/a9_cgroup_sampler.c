@@ -4,10 +4,13 @@
  * milestone A9). Built statically by the gate for the guest's architecture
  * and run in the guest while the add-on's units work.
  *
- *   a9-cgroup-sampler <out> <period-us> <unit>...
+ *   a9-cgroup-sampler <out> <period-us> <cgroup>...
  *
- * Every <period-us> microseconds it reads the cgroup.procs of each
- * /sys/fs/cgroup/system.slice/<unit> (cgroup v2, cgroups(7)) and, for each
+ * Each <cgroup> is a unit's control group relative to /sys/fs/cgroup
+ * (system.slice/<unit>, or system.slice/<slice>/<unit> for a unit in a
+ * slice of its own, as the deploy agent's fetch unit is under the egress
+ * observer). Every <period-us> microseconds it reads the cgroup.procs of
+ * each /sys/fs/cgroup/<cgroup> (cgroup v2, cgroups(7)) and, for each
  * pid there, the process's start time: field 22 of /proc/<pid>/stat, in
  * clock ticks since boot (proc(5)). A process is identified by (pid, start
  * time): a pid the kernel reuses later is another process. For each one it
@@ -15,6 +18,8 @@
  * seen. On SIGTERM it writes one line per process to <out>:
  *
  *   <unit> <pid> <start> <last-seen>
+ *
+ * where <unit> is the last component of <cgroup>.
  *
  * both times in seconds since the epoch (start = boot time from
  * /proc/stat's btime + ticks / sysconf(_SC_CLK_TCK); last-seen from
@@ -92,13 +97,19 @@ static void seen(int unit, int pid, unsigned long long st, double t) {
 
 int main(int argc, char **argv) {
   if (argc < 4) {
-    fprintf(stderr, "usage: a9-cgroup-sampler <out> <period-us> <unit>...\n");
+    fprintf(stderr, "usage: a9-cgroup-sampler <out> <period-us> <cgroup>...\n");
     return 2;
   }
   const char *out = argv[1];
   long period = strtol(argv[2], NULL, 10);
   int nunits = argc - 3;
-  char **units = argv + 3;
+  char **cgroups = argv + 3;
+  /* The unit each control group belongs to: its last path component. */
+  char *units[nunits];
+  for (int u = 0; u < nunits; u++) {
+    char *slash = strrchr(cgroups[u], '/');
+    units[u] = slash ? slash + 1 : cgroups[u];
+  }
   long tck = sysconf(_SC_CLK_TCK);
   double btime = 0;
   FILE *st = fopen("/proc/stat", "r");
@@ -115,8 +126,8 @@ int main(int argc, char **argv) {
     double t = now();
     for (int u = 0; u < nunits; u++) {
       char path[512];
-      snprintf(path, sizeof path, "/sys/fs/cgroup/system.slice/%s/cgroup.procs",
-               units[u]);
+      snprintf(path, sizeof path, "/sys/fs/cgroup/%s/cgroup.procs",
+               cgroups[u]);
       FILE *f = fopen(path, "r");
       if (!f) continue;
       int pid;

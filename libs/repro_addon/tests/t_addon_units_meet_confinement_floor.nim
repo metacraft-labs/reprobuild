@@ -60,9 +60,10 @@ const
     (BootConfirmUnit, 25),
     (SecretsUnit, 25),
     # A11's egress observer, since the operator's decision of 2026-11-25
-    # ("Include it": G55's scope).
-    (EgressUnit, 32),
-    (EgressCheckUnit, 32),
+    # ("Include it": G55's scope); 32 each until both units set
+    # MemoryDenyWriteExecute= and a syscall filter, which measured 16.
+    (EgressUnit, 16),
+    (EgressCheckUnit, 16),
     ("a9-store.service", 14),
     ("a9-closure.service", 14)]
     ## Each unit's committed exposure, on ``--threshold=``'s scale: the

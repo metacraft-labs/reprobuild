@@ -3439,7 +3439,7 @@
             "bin",
             "src"
           ],
-          "line": 154,
+          "line": 177,
           "path": "tests/e2e/addon/t_e2e_addon_unit_syscall_filters_cover_their_traces.nim",
           "patterns": [
             "static-c-compiler"
@@ -3454,7 +3454,7 @@
             "bin",
             "src"
           ],
-          "line": 305,
+          "line": 335,
           "path": "tests/e2e/addon/t_e2e_addon_unit_syscall_filters_cover_their_traces.nim",
           "patterns": [
             "static-c-compiler"

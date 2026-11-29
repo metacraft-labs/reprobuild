@@ -64,8 +64,11 @@ let ProbeRows*: seq[ProbeRow] = @[
     # CAP_CHOWN and CAP_FOWNER make the setuid copy; CAP_SYS_ADMIN keeps
     # systemd from implying NoNewPrivileges= through the unit's other
     # settings (systemd.exec(5), "NoNewPrivileges="), which would hide the
-    # removal.
-    held: @["RestrictSUIDSGID=no", "ReadWritePaths=/var/lib/a9probe",
+    # removal. The filter goes too: the copy's chown(2) is in @chown, which
+    # the recipe's ~@privileged denies, and only the root units add it back
+    # -- the egress units, whose filter is the recipe, failed the copy with
+    # EPERM, HELD and REMOVED alike.
+    held: @[FilterReset, "RestrictSUIDSGID=no", "ReadWritePaths=/var/lib/a9probe",
             "CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_SYS_ADMIN"],
     removed: @["NoNewPrivileges=no"],
     rootOnly: true),
