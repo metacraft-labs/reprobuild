@@ -683,6 +683,16 @@ proc writeOutcome(opts: BuildScriptRunOptions; outcome: RunOutcome;
       message
     BuildErrorExitCode
 
+proc runScript(script: openArray[string]; stdoutFile: string): int =
+  ## Run the build script with its standard output in ``stdoutFile`` and
+  ## return its exit status. The run edge spawns through `spawnWait`, which
+  ## exists on POSIX hosts only; elsewhere this refuses, so a caller never
+  ## holds an exit status the script did not produce.
+  when defined(posix):
+    spawnWait(script, stdoutFile)
+  else:
+    runFail("the build-script run edge is supported on POSIX hosts only")
+
 proc runBuildScript*(opts: BuildScriptRunOptions): int =
   ## Run the script, interpret its output and write the normalised files
   ## and the outcome record (see the module docstring). Returns the exit
@@ -708,10 +718,7 @@ proc runBuildScript*(opts: BuildScriptRunOptions): int =
       "that are not the run edge's")
   let roots = runRoots(opts)
   let rawStdout = opts.workDir / "build-script-stdout"
-  when defined(posix):
-    let code = spawnWait(opts.script, rawStdout)
-  else:
-    runFail("the build-script run edge is supported on POSIX hosts only")
+  let code = runScript(opts.script, rawStdout)
   if not dirEmptyOrAbsent(opts.directives):
     var names: seq[string]
     for _, entry in walkDir(opts.directives, relative = true): names.add entry
