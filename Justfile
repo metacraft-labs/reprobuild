@@ -395,6 +395,13 @@ test-lint-nim-checks-are-admitted:
 test-run-tests-bounds-process-memory:
     bash ./tests/test_run_tests_bounds_process_memory.sh
 
+# VM gates started together in one tree share one checkout of the pinned
+# gosti, made once under a lock; runs the real scripts/run_addon_gate.sh up
+# to its backend check (no KVM, no guest). A few seconds; see
+# tests/test_run_addon_gate_shares_one_gosti_worktree.sh.
+test-run-addon-gate-gosti-worktree:
+    bash ./tests/test_run_addon_gate_shares_one_gosti_worktree.sh
+
 # The lint's `nim check` sweep runs no more checks at once than the memory
 # available to it (a cgroup `memory.max`, or MemAvailable) holds, and names
 # a check that is killed. Runs the real sweep in transient user scopes with
@@ -821,6 +828,14 @@ lint:
     # contributor to edit a copy nobody reads; the published page under
     # docs/users/content/ goes stale. Pure grep, no build needed.
     bash ./scripts/check_superseded_doc_pointers.sh 2>&1 | tee -a test-logs/lint.log
+    # A link `page.md#fragment` under docs/ must name a heading the page
+    # produces on github.com. Ten user-guide links to the Mode 1 section used
+    # an anchor its heading did not produce and opened the page at its top;
+    # the docs/users site gate (`just check-links`) does not read these pages.
+    # The test first, so a check that has lost its power cannot pass the tree.
+    # Python only, under a second.
+    python3 ./tests/unit/test_check_doc_anchors.py 2>&1 | tee -a test-logs/lint.log
+    python3 ./scripts/check_doc_anchors.py 2>&1 | tee -a test-logs/lint.log
     # The generated user-docs regions (command tables, the `repro health`
     # check table, installer help, llms.txt) must match the sources they are
     # rendered from. Before this line only the docs build ran `--check`, so a
