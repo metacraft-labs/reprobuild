@@ -10153,6 +10153,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_local_store_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_local_store/tests/t_windows_host_system_identity_reader.nim",
+    binary: "build/test-bin/t_windows_host_system_identity_reader",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let identity = readWindowsSystemIdentity()"),
+  TestSpec(
     source: "libs/repro_local_store/tests/t_write_sequence_never_falls_behind_a_surviving_record.nim",
     binary: "build/test-bin/t_write_sequence_never_falls_behind_a_surviving_record",
     defines: @[],
