@@ -57,6 +57,7 @@ import repro_provider_runtime
 import repro_cargo_fetch
 import repro_cargo_edge/[plan_edge, plan_run, plan_units_edge, wrapper_env]
 import repro_local_store/store
+from repro_core/source_root import publicCliImagePath
 
 const
   ModeARegistrySwitch* = "REPRO_CARGO_MODE_A_REGISTRY"
@@ -180,11 +181,14 @@ proc planWorkspace*(projectRoot: string; tools: PlanToolchain;
       " from " & p.source & " (" & p.reason & "); only crates.io crates " &
       "are built from the plan"
     return
-  result.wrapper = wrapperBinaryPath(parentDir(getAppFilename()),
-    getEnv(WrapperPathEnv))
+  # Beside the image that re-enters reprobuild (`publicCliImagePath`), not
+  # `getAppFilename()`: under the portable Linux archive's bundled loader
+  # that is the loader in `<prefix>/lib`, where no wrapper is.
+  let images = parentDir(publicCliImagePath())
+  result.wrapper = wrapperBinaryPath(images, getEnv(WrapperPathEnv))
   if result.wrapper.len == 0:
     result.reason = "the record wrapper (" & WrapperBinaryName & ") is " &
-      "not installed beside " & getAppFilename() & " and " & WrapperPathEnv &
+      "not installed in " & images & " and " & WrapperPathEnv &
       " names none"
     return
   result.storeRoot = resolveStoreRoot()

@@ -3697,6 +3697,25 @@ proc wrapperCode(pkg: PackageDef; recordActions = false): string =
           escForCode(cmd.ext.providerEntrypointId) & ", @[" & argCalls.join(", ") &
           "])\n")
 
+var declaredRootRecipeOfThisCompile {.compileTime.} = ""
+  ## The recipe this compile is FOR, when its main module is not that recipe
+  ## (the interface-extraction runner imports the recipe it extracts). Set by
+  ## ``declareRootRecipeOfThisCompile``; empty means the main module itself.
+
+proc declareRootRecipeOfThisCompile*(recipePath: string) {.compileTime.} =
+  ## Name the recipe a generated main module compiles for, BEFORE it imports
+  ## that recipe, so a ``uses:`` back-edge reached through a sibling resolves
+  ## to it (`workspaceProducerLocation`). A runner that imports a recipe calls
+  ## this in a ``static:`` block ahead of the import.
+  declaredRootRecipeOfThisCompile = recipePath
+
+proc rootRecipeOfThisCompile(): string {.compileTime.} =
+  ## The recipe whose compile this is: the declared one, else the main module.
+  if declaredRootRecipeOfThisCompile.len > 0:
+    declaredRootRecipeOfThisCompile
+  else:
+    querySetting(projectFull)
+
 proc workspaceProducerLocation(selector, consumerSourceFile: string):
     tuple[workspaceRoot, modulePath: string] =
   ## Cross-Repo-Source-Consumption SC-9 — compile-time discovery of a
@@ -3747,6 +3766,21 @@ proc workspaceProducerLocation(selector, consumerSourceFile: string):
   # without a project file is not walked past to a farther checkout.
   let sibling = nearestWorkspaceSibling(consumerSourceFile.parentDir, selector)
   if sibling.dir.len == 0:
+    return
+  # A ``uses:`` back-edge to the recipe this compile is for. Found from a
+  # sibling's directory, the name can land on ANOTHER checkout of the root's
+  # repository (the shared main checkout beside the sibling, while the root
+  # is a linked worktree): importing that recipe would compile revision Y's
+  # package declarations and ranges into revision X's provider, and its solve
+  # would take Y's constraints. The back-edge resolves to the root recipe itself, exactly as it does when the
+  # directory beside the sibling IS the root. The engine's lock fold applies
+  # the same rule (`isAnotherCheckoutOf`).
+  let rootRecipe = rootRecipeOfThisCompile()
+  if rootRecipe.len > 0 and rootRecipe.endsWith(".nim") and
+      isAnotherCheckoutOf(sibling.dir, rootRecipe.parentDir):
+    result.modulePath =
+      rootRecipe[0 ..< rootRecipe.len - ".nim".len].replace('\\', '/')
+    result.workspaceRoot = sibling.workspaceRoot
     return
   for base in ["repro.nim", "reprobuild.nim"]:
     let candidate = sibling.dir / base

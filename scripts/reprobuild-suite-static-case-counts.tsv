@@ -126,7 +126,7 @@ libs/repro_addon/tests/t_addon_state_sets.nim	nim	17
 libs/repro_addon/tests/t_addon_store_custody.nim	nim	7
 libs/repro_addon/tests/t_addon_store_verify.nim	nim	9
 libs/repro_addon/tests/t_addon_switch_exclusive_retention.nim	nim	35
-libs/repro_addon/tests/t_addon_switch_planning.nim	nim	28
+libs/repro_addon/tests/t_addon_switch_planning.nim	nim	29
 libs/repro_addon/tests/t_addon_system_file_with_mode_or_group_is_a_private_copy.nim	nim	8
 libs/repro_addon/tests/t_addon_tmpfiles_scope.nim	nim	7
 libs/repro_addon/tests/t_addon_trace_attribution.nim	nim	6
@@ -226,6 +226,7 @@ libs/repro_build_engine/tests/t_host_bound_entry_is_served_only_on_its_host.nim	
 libs/repro_build_engine/tests/t_ignored_root_survives_a_symlinked_prefix.nim	nim	3
 libs/repro_build_engine/tests/t_inherited_environment_cache.nim	nim	6
 libs/repro_build_engine/tests/t_inline_site_tables.nim	nim	5
+libs/repro_build_engine/tests/t_installed_images_are_named_by_their_content.nim	nim	10
 libs/repro_build_engine/tests/t_isolated_action_environment.nim	nim	5
 libs/repro_build_engine/tests/t_m4_publisher_path_stores_output_blobs.nim	nim	7
 libs/repro_build_engine/tests/t_m9r73_session_invalidation_reaches_every_consumer.nim	nim	4
@@ -474,6 +475,7 @@ libs/repro_cli_support/tests/test_npc_resolve_spawns_no_git.nim	nim	2
 libs/repro_cli_support/tests/test_npc_warm_build_zero_network.nim	nim	2
 libs/repro_cmake_trycompile/tests/test_envelope_v3.nim	nim	3
 libs/repro_core/tests/t_ambient_execution_external_import.nim	nim	1
+libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim	nim	3
 libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim	nim	4
 libs/repro_core/tests/t_canonical_work_dir.nim	nim	13
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
@@ -911,6 +913,7 @@ libs/repro_nimble_generator/tests/test_npc_m10_concurrent_fetch_edges_bounded.ni
 libs/repro_nimble_generator/tests/test_npc_m10_head_move_supersedes_snapshot.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m10_independent_regeneration_mismatch_alerts.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m10_ini_nimble_read_as_data.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_m10_probe_binds_no_host_socket_under_etc.nim	nim	4
 libs/repro_nimble_generator/tests/test_npc_m10_probe_cannot_reach_network_or_write_outside_scratch.nim	nim	4
 libs/repro_nimble_generator/tests/test_npc_m10_publisher_refuses_malformed_worker_output.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m10_unspellable_registry_name_refused.nim	nim	1
@@ -2318,7 +2321,7 @@ tests/integration/t_health_vcs_hooks_digest_output.nim	nim	1
 tests/integration/t_helper_list_edge_runs_only_build_host_tools.nim	nim	1
 tests/integration/t_hermetic_published_catalog_fixture.nim	nim	7
 tests/integration/t_highest_satisfied_floor_wins.nim	nim	1
-tests/integration/t_home_profile_catalog_imports.nim	nim	10
+tests/integration/t_home_profile_catalog_imports.nim	nim	20
 tests/integration/t_hook_protocol_v2_mixed_version_fails_closed.nim	nim	6
 tests/integration/t_hook_whose_config_is_gone_is_reported.nim	nim	2
 tests/integration/t_hooks_consult_only_the_repos_own_dependencies.nim	nim	4
@@ -2454,7 +2457,7 @@ tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim	nim	3
 tests/integration/t_lock_publish_hook_refusal_is_not_read_as_connectivity.nim	nim	1
 tests/integration/t_lock_publish_recovers_verified_ahead_chain.nim	nim	13
 tests/integration/t_lock_refresh_and_validate_without_building.nim	nim	6
-tests/integration/t_lock_refresh_folds_uses_sibling_producer_deps.nim	nim	2
+tests/integration/t_lock_refresh_folds_uses_sibling_producer_deps.nim	nim	3
 tests/integration/t_lock_refresh_holds_a_pin_flake_lock_also_resolves.nim	nim	1
 tests/integration/t_lock_refresh_keeps_a_foreign_platform_lock.nim	nim	6
 tests/integration/t_lock_refresh_never_moves_a_pin_backward.nim	nim	7

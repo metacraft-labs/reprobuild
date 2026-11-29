@@ -32910,6 +32910,31 @@ proc isGitCheckoutDir(path: string): bool =
     (dirExists(extendedPath(path / ".git")) or
      fileExists(extendedPath(path / ".git")))
 
+proc isAnotherCheckoutOfRoot(candidate, root: string): bool =
+  ## Whether ``candidate`` is a DIFFERENT checkout of the repository ``root``
+  ## is a checkout of (``workspace_siblings.isAnotherCheckoutOf``: a linked
+  ## worktree sharing the root's common git directory, or a clone with a
+  ## remote naming the same repository, holding the project at the same path
+  ## within it).
+  ##
+  ## This is how the lock fold and the lock writer recognise a ``uses:``
+  ## back-edge. A sibling's ``uses:`` that names the project being solved is
+  ## found by sibling discovery from THAT sibling's directory, and lands on
+  ## whatever checkout of the root's repository sits beside it — when the
+  ## refresh runs in a worktree, that is another revision of the root. Its
+  ## recipe must not be read: the solve of revision X would take revision Y's
+  ## constraints. The DSL's
+  ## compile-time producer import asks the same helper, so the solve and the
+  ## provider compile resolve a back-edge alike.
+  ##
+  ## A directory that merely carries the root's NAME is not matched: a
+  ## different repository with the same name stays a sibling, and the lock
+  ## writer refuses the name collision as before.
+  if not dirExists(extendedPath(candidate)) or not dirExists(extendedPath(root)):
+    return false
+  isAnotherCheckoutOf(os.normalizedPath(expandFilename(candidate)),
+    os.normalizedPath(expandFilename(root)))
+
 proc catalogRootsOfToolUses*(uses: openArray[InterfaceToolUse]): seq[string] =
   ## The `reprobuild-packages` catalog checkouts the given tool uses'
   ## realizations were declared in, each once, in first-seen order. A
@@ -33591,8 +33616,15 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     # through an alias. Exclude that proven checkout BEFORE recording any
     # sibling name: otherwise it could hide a different repository with the
     # same name. Name-only collisions still reach strict v3 validation.
+    #
+    # A back-edge can also land on ANOTHER checkout of the root's repository
+    # (the main worktree beside a sibling, when this refresh runs in a linked
+    # worktree). It is the root all the same: the self entry already records
+    # the revision being locked, and recording that checkout too would pin a
+    # second, older revision of this repository under its own name.
     isGitCheckoutDir(path) and
-      cmpPaths(os.normalizedPath(expandFilename(path)), rootCheckout) == 0
+      (cmpPaths(os.normalizedPath(expandFilename(path)), rootCheckout) == 0 or
+       isAnotherCheckoutOfRoot(path, root))
   for d in nested:
     let depAbs = absolutePath(root / d.path)
     if isRootCheckout(depAbs): continue
@@ -38217,10 +38249,14 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   for action in keyedGraph.actions.mitems:
     action = withArgFilesExpanded(action)
   # The roots a build keys by; with `REPRO_PORTABLE_CACHE=0` there are none,
-  # and the description is still the one the declared roots give.
-  let roots =
-    if config.portableRoots.len > 0: config.portableRoots
-    else: config.filesystemRoots
+  # and the description is still the one the declared roots give. A build
+  # also names its inputs by reprobuild's installed images, beside the
+  # monitor image it runs (`portableInputRoots`).
+  config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
+  let roots = portableInputRoots(
+    (if config.portableRoots.len > 0: config.portableRoots
+     else: config.filesystemRoots),
+    installedImagesDirOf(config))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -38381,7 +38417,9 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   wirePortableCache(config, info.projectRoot, info.outDir)
   # Exactly the roots a build keys portable records by: none when the
   # portable identity is off, which the procedure answers as "not shared".
-  let roots = config.portableRoots
+  config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
+  let roots = portableInputRoots(config.portableRoots,
+    installedImagesDirOf(config))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -100638,14 +100676,33 @@ const SolverDeclarationSitesSuffix = ".sites"
 
 proc parseSolverDeclarationSites(text: string): Table[string, string] =
   ## ``<package>\t<site>`` lines (``variants.renderSolverDeclarationSites``).
-  ## A malformed line is skipped: the sites only decide whether a diagnostic
-  ## says "cross-repo producer", so a line this reader cannot use costs that
-  ## sentence and nothing else.
+  ## Only the site is returned; the sibling recipe files that may follow it
+  ## are read by ``parseSolverDeclarationFiles``.
+  ##
+  ## A malformed line is skipped. A diagnostic then loses its "cross-repo
+  ## producer" sentence, and the fold keeps the package it names (it drops a
+  ## sibling provider's package only on a positive reading that the package
+  ## came from a checkout of the root), so a line this reader cannot use
+  ## costs nothing more.
   result = initTable[string, string]()
   for line in text.splitLines():
-    let tab = line.find('\t')
-    if tab <= 0: continue
-    result[line[0 ..< tab]] = line[tab + 1 .. ^1].strip()
+    let fields = line.split('\t')
+    if fields.len < 2 or fields[0].len == 0: continue
+    result[fields[0]] = fields[1].strip()
+
+proc parseSolverDeclarationFiles(text: string): Table[string, seq[string]] =
+  ## The sibling RECIPE files each parent package's edges were declared in:
+  ## the third and later fields of a ``variants.renderSolverDeclarationSites``
+  ## line (present only for a ``sdsSiblingRecipe`` package).
+  result = initTable[string, seq[string]]()
+  for line in text.splitLines():
+    let fields = line.split('\t')
+    if fields.len < 3 or fields[0].len == 0: continue
+    var files: seq[string] = @[]
+    for field in fields[2 .. ^1]:
+      let file = field.strip()
+      if file.len > 0: files.add(file)
+    if files.len > 0: result[fields[0]] = files
 
 const SolverInputsEmitEnvVar = "REPRO_EMIT_SOLVER_INPUTS"
   ## MUST match ``repro_dsl_stdlib/configurables/variants.SolverInputsEmitEnvVar``
@@ -100699,9 +100756,16 @@ type CompiledProviderSolverInputs = object
   declarationSites: Table[string, string]
     ## Where THIS provider's recipe registered each parent package
     ## (``variants.SolverDeclarationSite`` spelled as text), read from the
-    ## sidecar the provider writes beside its emitted inputs. Diagnostics only
-    ## — never merged across providers, because a site is relative to the
-    ## recipe being evaluated: see ``rootDeclaresAsOwn``.
+    ## sidecar the provider writes beside its emitted inputs. Never merged
+    ## across providers, because a site is relative to the recipe being
+    ## evaluated: see ``rootDeclaresAsOwn``. Diagnostics read it, and so does
+    ## the fold, together with ``declarationFiles``, before it merges a
+    ## sibling's provider (``foldProviderSolverInputs``).
+  declarationFiles: Table[string, seq[string]]
+    ## For each parent package this provider registered ONLY from imported
+    ## sibling recipes, the recipe files it was declared in
+    ## (``parseSolverDeclarationFiles``). The fold reads it to recognise a
+    ## back-edge copy of the root's own recipe (``foldProviderSolverInputs``).
 
 type DurableSolverProviderArtifacts = object
   interfaceArtifact: ProjectInterfaceArtifact
@@ -101148,15 +101212,17 @@ proc solverInputsFromCompiledProvider(projectDir: string;
     if parsed.packages.len == 0 and parsed.variants.len == 0:
       return result
     let sitesPath = emitPath & SolverDeclarationSitesSuffix
-    let sites =
+    let sitesText =
       if fileExists(extendedPath(sitesPath)):
-        parseSolverDeclarationSites(readFile(extendedPath(sitesPath)))
-      else: initTable[string, string]()
+        readFile(extendedPath(sitesPath))
+      else: ""
+    let sites = parseSolverDeclarationSites(sitesText)
     return some(CompiledProviderSolverInputs(
       variants: parsed.variants,
       packages: parsed.packages,
       text: text,
       declarationSites: sites,
+      declarationFiles: parseSolverDeclarationFiles(sitesText),
       toolUses: artifact.projectInterface.toolUses,
       usesSelectors: usesSelectors,
       pinnedSiblings: artifact.projectInterface.pinnedSiblings,
@@ -101340,12 +101406,41 @@ proc foldProviderSolverInputs(projectDir: string;
     recipeDir = absolutePath(recipeDir)
     if recipeDir in seenRecipeDirs:
       continue
+    if isAnotherCheckoutOfRoot(recipeDir, root):
+      # A back-edge to the project being solved, found beside a sibling as a
+      # different checkout of the root's repository. The root's own recipe is
+      # already folded: it is the tree whose revision is being locked, so the
+      # back-edge resolves to it and that checkout's recipe is never read.
+      # The edge itself stays recorded above, as for a back-edge that
+      # finds the root directory directly.
+      continue
     seenRecipeDirs.add(recipeDir)
     let provider = solverInputsFromCompiledProvider(recipeDir,
       requireSolverBinding = false, strict = true)
     if provider.isNone:
       continue
-    let producerInputs = provider.get()
+    var producerInputs = provider.get()
+    # The sibling's provider imported its own ``uses:`` producers' recipes at
+    # macro expansion, and a back-edge to the root among them imported
+    # whatever checkout of the root sits beside the sibling. A package it
+    # registered ONLY from a recipe in such a checkout (or in the root
+    # directory itself) is a copy of the root's own declarations, perhaps at
+    # another revision: the root's recipe, folded above, is the one that
+    # governs, so the copy is not merged.
+    var kept: seq[PackageDecl] = @[]
+    for pkg in producerInputs.packages:
+      let files = producerInputs.declarationFiles.getOrDefault(pkg.name)
+      var fromRoot = files.len > 0 and
+        producerInputs.declarationSites.getOrDefault(pkg.name) ==
+          "sdsSiblingRecipe"
+      for file in files:
+        if not fromRoot: break
+        let dir = absolutePath(file).parentDir
+        fromRoot = cmpPaths(os.normalizedPath(dir), os.normalizedPath(root)) == 0 or
+          isAnotherCheckoutOfRoot(dir, root)
+      if not fromRoot:
+        kept.add(pkg)
+    producerInputs.packages = kept
     for transitiveUse in producerInputs.toolUses:
       pending.add((recipeDir, transitiveUse))
     aggregate.mergeProviderSolverInputs(producerInputs)

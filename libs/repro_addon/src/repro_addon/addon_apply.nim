@@ -7258,6 +7258,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         # sysinit.target -- every service with default dependencies
         # (systemd.unit(5), Requires=). It only runs at boot.
         restartHeld: r.suRestartHeld or r.suName == BootHoldUnit,
+        # Nor started, whether added (an upgrade installs it on a host an
+        # older engine bootstrapped, decision 159) or changed (a migration
+        # renders it again): it runs only at boot (§13 decision 196), as
+        # the boot-confirm unit does.
+        bootOnly: r.suName in BootOnlyUnits,
         reloadIfChanged: r.suReloadIfChanged,
         stopHeld: r.suStopHeld or r.suName == BootHoldUnit,
         credentialsChanged: r.suCredentials.len > 0 and

@@ -443,15 +443,6 @@ proc recoverPendingSwitch*(stateDir: string; atBoot: bool;
   afterRecovery(recoverMarker(stateDir, atBoot, driver, bootConfirm), stateDir,
                 atBoot = atBoot and not bootConfirm)
 
-const BootOnlyUnits* = [BootHoldUnit, BootConfirmUnit]
-  ## The add-on's units that run only at boot and are never started at run
-  ## time (§13 decision 196): the boot-hold unit, which ``sysinit.target``
-  ## requires and which re-arms a pending switch's holds before any trigger
-  ## starts, and the boot-confirm unit, a boot run of the replay with the
-  ## boot's confirm cap. Both are conditioned on the pending marker and
-  ## inactive once they have run, so "the generation started it and it is
-  ## not active" says nothing about them.
-
 type CommittedStarts* = object
   ## What a recovery starts again (``committedStarts``).
   start*: seq[string]  ## units to start, in ledger order
