@@ -24930,7 +24930,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 11,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

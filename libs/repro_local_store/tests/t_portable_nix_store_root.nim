@@ -209,6 +209,70 @@ suite "Nix store paths in portable records":
     check not fp.portable
     check (f.outside / "profile-link") in fp.reason
 
+  test "a store directory reached through a symbolic link still binds":
+    # On macOS the temporary directory is under /var, a link to
+    # /private/var; a host can also reach /nix itself through a link. Links
+    # crossed while resolving the store directory are where the host keeps
+    # the store, not links inside any store path, and an access that lands
+    # in the resolved store directory is in the store.
+    let f = fixture("linked-store")
+    defer: f.cleanup()
+    let real = f.base / "real-nix"
+    moveDir(f.base / "nix", real)
+    createSymlink(real, f.base / "nix")
+    let fp = f.fingerprint(
+      reads = @[f.glibc / "lib" / "libc.so.6",
+        f.glibc / "lib" / "libgcc_s.so.1"],
+      resolver = tableResolver(producerStore()))
+    checkpoint(fp.reason)
+    check fp.portable
+    var paths: seq[string] = @[]
+    for input in fp.storeInputs(): paths.add(input.path)
+    check ("nix-store:" & GlibcName) in paths
+    check ("nix-store:" & GccName) in paths
+    # A link INSIDE a store path pointing out is still refused.
+    let outward = f.fingerprint(reads = @[f.glibc / "etc-link"],
+      resolver = tableResolver(producerStore()))
+    check not outward.portable
+    # A store link aimed at where THIS host really keeps the store names a
+    # path another host does not have: refused, not read as the store.
+    createSymlink(real / "store" / GccName / "lib" / "libgcc_s.so.1",
+      f.glibc / "real-spelled")
+    let realTarget = f.fingerprint(reads = @[f.glibc / "real-spelled"],
+      resolver = tableResolver(producerStore()))
+    check not realTarget.portable
+    # So is an access spelled at the real location in the first place.
+    let realSpelled = f.fingerprint(
+      reads = @[real / "store" / GlibcName / "lib" / "libc.so.6"],
+      resolver = tableResolver(producerStore()))
+    check not realSpelled.portable
+    # `..` out of a link on the store directory's own path: the walk keeps
+    # the link as written, but the system climbs from where it points, so
+    # where such an access lands is not known from its spelling. Refused.
+    createSymlink("../../../nix/store/" & GccName & "/lib/libgcc_s.so.1",
+      f.glibc / "climb-out")
+    let climbOut = f.fingerprint(reads = @[f.glibc / "climb-out"],
+      resolver = tableResolver(producerStore()))
+    check not climbOut.portable
+
+  test "a store directory behind two levels of links still binds":
+    # `nix` is a link whose target holds `store` as a link again: both lie
+    # on the store directory's own path, spelled canonically.
+    let f = fixture("linked-twice")
+    defer: f.cleanup()
+    let realStore = f.base / "disk" / "store"
+    createDir(f.base / "disk")
+    moveDir(f.base / "nix" / "store", realStore)
+    createDir(f.base / "mid")
+    createSymlink(realStore, f.base / "mid" / "store")
+    removeDir(f.base / "nix")
+    createSymlink(f.base / "mid", f.base / "nix")
+    let fp = f.fingerprint(reads = @[f.glibc / "lib" / "libc.so.6"],
+      resolver = tableResolver(producerStore()))
+    checkpoint(fp.reason)
+    check fp.portable
+    check fp.storeInputs().len == 1
+
   test "without a resolver every store path is non-portable, as before":
     let f = fixture("nil")
     defer: f.cleanup()

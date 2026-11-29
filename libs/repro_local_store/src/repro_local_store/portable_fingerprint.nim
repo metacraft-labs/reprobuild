@@ -943,7 +943,8 @@ const MaxLinkHops = 40
   ## The number of symbolic links one resolution follows before it counts as
   ## a loop, as Linux's own path walk does (`MAXSYMLINKS`).
 
-proc resolveThroughLinks*(path: string; crossed: var seq[string]): string =
+proc resolveThroughLinks*(path: string; crossed: var seq[string];
+                          opaque: openArray[string] = []): string =
   ## Where the absolute `path` resolves, following every symbolic link in it
   ## (dangling ones included: a dangling link's target is where an access
   ## through it looked), and `..` after the links before it are resolved.
@@ -951,6 +952,14 @@ proc resolveThroughLinks*(path: string; crossed: var seq[string]): string =
   ## link that cannot be read, or a relative `path`. `crossed` receives the
   ## location of every link followed, in order: each one decided where the
   ## access went, so each is evidence in its own right.
+  ##
+  ## A link at a location listed in `opaque` is not followed: it is kept as
+  ## written, as if it were a directory, and the operating system resolves
+  ## it when the components below it are examined. The portable recorder
+  ## lists the links on the Nix store directory's own path there, so a store
+  ## reached through a link keeps its canonical spelling. A `..` that would
+  ## climb out of such a link gives "": the system climbs from where the
+  ## link points, which its spelling does not say.
   ##
   ## This is the portable recorder's answer to "where did this access land,
   ## and through what", so a store path's binding covers only what lands
@@ -969,10 +978,17 @@ proc resolveThroughLinks*(path: string; crossed: var seq[string]): string =
     if component.len == 0 or component == ".":
       continue
     if component == "..":
+      if resolved in opaque:
+        # Climbing out of a link that was not followed: the system climbs
+        # from where the link points, which the spelling does not say.
+        return ""
       let slash = resolved.rfind('/')
       resolved = if slash <= 0: "" else: resolved[0 ..< slash]
       continue
     let candidate = resolved & "/" & component
+    if candidate in opaque:
+      resolved = candidate
+      continue
     if symlinkExists(candidate):
       inc hops
       if hops > MaxLinkHops:
@@ -1132,6 +1148,25 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           (key.endsWith("/") or rootKey[key.len] == '/'):
         return true
     false
+  # The links on the store directory's own path (macOS keeps temporary
+  # directories under `/var`, a link to `/private/var`; a host may reach
+  # `/nix` itself through a link) are where this host keeps the store, not
+  # links inside any store path. They are not followed (`opaque`), so an
+  # access keeps the canonical spelling `nixStoreDir`, and only that
+  # spelling names the store: a store link aimed at where THIS host really
+  # keeps the store names a path another host does not have, and an access
+  # spelled there lies under no root.
+  # Collected over the CANONICAL prefixes of `nixStoreDir`, as an access's
+  # walk will spell them (the OS resolves the links above each one).
+  var storeDirLinks: seq[string] = @[]
+  if nixStore != nil:
+    var prefix = ""
+    for component in nixStoreDir.replace('\\', '/').split('/'):
+      if component.len == 0 or component == ".":
+        continue
+      prefix.add("/" & component)
+      if symlinkExists(prefix):
+        storeDirLinks.add(prefix)
   proc storeBasenameOf(path: string): Option[string] =
     nixStoreBasenameOf(path, nixStoreDir)
   template markNonPortable(why: string) =
@@ -1231,7 +1266,7 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       # is the landed path's).
       bindStorePath(physical, inputKind)
       var crossed: seq[string] = @[]
-      let landed = resolveThroughLinks(physical, crossed)
+      let landed = resolveThroughLinks(physical, crossed, storeDirLinks)
       for link in crossed:
         if storeBasenameOf(link).isSome:
           bindStorePath(link, inputKind)
