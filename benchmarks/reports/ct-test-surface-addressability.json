@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22196,
-      "suite": 5216
+      "case": 22202,
+      "suite": 5217
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26387,
+      "nim-unittest": 26394,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27412,
+    "itemsTotal": 27419,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.05,
-    "caseItemsInCatalog": 22196,
-    "casesAddressableThroughTheSurface": 20881,
+    "caseItemsInCatalog": 22202,
+    "casesAddressableThroughTheSurface": 20887,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22176,
+    "distinctCaseIdentities": 22182,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3353,
-      "compared": 3362,
+      "agree": 3354,
+      "compared": 3363,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3362,
+    "sourcesAddressableThroughTheSurface": 3363,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3370,
-    "trackedStaticCaseCount": 21297
+    "trackedNimSuiteSources": 3371,
+    "trackedStaticCaseCount": 21303
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "506e74b0bf7252c2c4478d5a1209e2dbcd972e8cc155ed12dd4f33fca353ec7c"
+    "sha256": "6882610a2fff29b4f2e02f71a6d15f3766798a808306ed98c9c598e14d423373"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2313,6 +2313,7 @@
     "tests/integration/t_a_linked_worktree_sibling_is_reported_and_gated.nim",
     "tests/integration/t_a_lock_pin_named_like_a_tool_is_not_its_producer.nim",
     "tests/integration/t_a_managed_hook_resolves_the_build_that_installed_it.nim",
+    "tests/integration/t_a_managed_hook_resolves_the_org_pinned_build.nim",
     "tests/integration/t_a_mixed_direction_refusal_clears_in_one_pass.nim",
     "tests/integration/t_a_mixed_workspace_records_only_the_ahead_inputs.nim",
     "tests/integration/t_a_mixed_workspace_records_only_the_publishable_inputs.nim",

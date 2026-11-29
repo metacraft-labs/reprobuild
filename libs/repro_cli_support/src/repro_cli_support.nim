@@ -2,6 +2,7 @@ import std/[algorithm, base64, hashes, json, options, os, osproc, sequtils,
     sets, streams, strtabs, strutils, sysrand, tables, tempfiles, terminal,
     times]
 import std/monotimes
+from std/sha1 import secureHash, `$`
 
 when defined(windows):
   import std/[importutils, winlean]
@@ -22576,7 +22577,11 @@ type
                            ## managed body demanding a contract token this
                            ## build does not generate (CLI/hooks.md
                            ## §"Re-anchoring is explicit"). Never passed by a
-                           ## generated or shell-entry caller.
+                           ## shell-entry caller.
+    singleRepo: bool       ## ``--single-repo``: ``ensure --vcs`` acts on the
+                           ## repository at the target path alone, even when
+                           ## it is a workspace root (CLI/hooks.md §"Org-pin
+                           ## resolution": the hook's own adoption re-anchor).
 
   NativeShellActivationRequest = object
     cwd: string
@@ -24621,6 +24626,63 @@ const
   ManagedHookInstallingBuildSource* = "installing-build"
     ## ``REPRO_CMD_SOURCE`` (and the refusal record's ``resolvedFrom``) when the
     ## body resolved the build that installed it.
+  ManagedHookOrgPinLockAssignment* = "REPRO_PIN_LOCK="
+  ManagedHookOrgPinInputAssignment* = "REPRO_PIN_INPUT="
+  ManagedHookOrgPinFileAssignment* = "REPRO_PIN_FILE="
+    ## The three column-zero assignments a generated body bakes its workspace's
+    ## org pin into (CLI/hooks.md §"Org-pin resolution"): the workspace root's
+    ## ``flake.lock``, the root input of that lock whose tree carries the pin,
+    ## and the pin file's path inside that tree. All three are '' when the
+    ## workspace declares no pin, and every body written before this step
+    ## carries none of them; both resolve exactly as they did before.
+  ManagedHookOrgPinSource* = "org-pin"
+    ## ``REPRO_CMD_SOURCE`` (and the refusal record's ``resolvedFrom``) when the
+    ## body resolved the build its workspace's org pin names.
+  ManagedHookOrgPinExtensionKey* = "repro_pin"
+    ## The key under the workspace settings file's ``[extensions]`` table that
+    ## declares the org pin. ``[extensions]``, deliberately, for the reason
+    ## ``PreviousRepoIdentity`` gives: every ``repro`` that reads
+    ## ``repro-workspace.toml`` passes an unknown key there through, while an
+    ## unknown top-level table fails every older build on the fleet.
+  ManagedHookOrgPinCacheSubdir* = "reprobuild/hook-pins"
+    ## Beneath ``$XDG_CACHE_HOME`` (else ``$HOME/.cache``): one Nix out-link
+    ## per resolved pin, which is also the GC root that keeps the pinned
+    ## build alive.
+  ManagedHookOrgPinNixExpr* =
+    "let env = builtins.getEnv; " &
+    "l = builtins.fromJSON (builtins.readFile (env \"REPRO_PIN_LOCK\")); " &
+    "refNode = ref: if builtins.isList ref then walk l.root ref else ref; " &
+    "step = node: name: refNode l.nodes.${node}.inputs.${name}; " &
+    "walk = node: path: if path == [ ] then node " &
+    "else walk (step node (builtins.head path)) (builtins.tail path); " &
+    "file = env \"REPRO_PIN_FILE\"; " &
+    "src = builtins.fetchTree " &
+    "l.nodes.${step l.root (env \"REPRO_PIN_INPUT\")}.locked; " &
+    "p = builtins.fromJSON (builtins.readFile \"${src}/${file}\"); " &
+    "attr = (p.attrs or { }).repro or \"default\"; " &
+    "in if (p.schema or 0) != 1 " &
+    "then throw \"${file}: unsupported pin schema\" " &
+    "else (builtins.getFlake " &
+    "\"github:${p.owner}/${p.repo}/${p.rev}?narHash=${p.narHash}\")" &
+    ".packages.${builtins.currentSystem}.${attr}"
+    ## The package the org pin names, evaluated from the LOCKED pin file: the
+    ## node the workspace root's ``flake.lock`` records for the declared input
+    ## (a ``follows`` path is walked from the root, as Nix does), fetched by
+    ## its ``narHash``, then the pin file's ``rev``/``narHash`` as the locked
+    ## flake reference the actions repository's ``pins/README.md`` documents,
+    ## and the package its ``attrs.repro`` names. The three inputs arrive as
+    ## environment variables, so no path is ever spliced into Nix source.
+    ## Contains no single quote: the body passes it single-quoted.
+
+type
+  ManagedHookOrgPin* = object
+    ## Where a workspace's org pin is read (CLI/hooks.md §"Org-pin
+    ## resolution"). All empty when the workspace declares none.
+    lock*: string   ## absolute path of the workspace root's ``flake.lock``
+    input*: string  ## the root input of that lock that carries the pin file
+    file*: string   ## the pin file's relative path inside that input's tree
+
+proc isDeclared*(pin: ManagedHookOrgPin): bool = pin.lock.len > 0
 
 const ManagedHookRefusalRecordSchemaId* =
   "reprobuild.managed-hook.contract-refusal.v1"
@@ -24678,6 +24740,9 @@ proc managedHookRefusalRecordName*(hookName: string): string =
 # It is DECLARED here because the hook BODY generator needs its answer at
 # install time and necessarily precedes those writers in this module.
 proc managedHookRefusalRecordDir(repoRoot: string): string
+# `managedHookOrgPinFor` likewise: DEFINED beside `managedHookRefusalRecordDir`
+# (it resolves the same enclosing workspace), DECLARED here for the generator.
+proc managedHookOrgPinFor*(repoRoot: string): ManagedHookOrgPin
 
 type
   ManagedHookSite = object
@@ -24723,6 +24788,17 @@ type
       ## ``commitHookReportDir`` exists to prevent, and a REFUSING hook is the
       ## worst possible caller to exempt from it: it is writing into a
       ## workspace whose ``repro`` it has just established it cannot trust.
+    orgPin: ManagedHookOrgPin
+      ## Where the body reads its workspace's org pin (CLI/hooks.md §"Org-pin
+      ## resolution"), or empty when the workspace declares none. Derived
+      ## from the WORKSPACE at install time, like ``refusalRecordDir``, and
+      ## machine-local (an absolute path), so excluded from the digest too.
+
+proc orgPinCacheKeyFile(pin: ManagedHookOrgPin): string =
+  ## The part of an org-pin out-link's name that is not the lock's digest:
+  ## ``<input>.<file with '/' as '+'>``. The body computes the same string
+  ## with ``tr``.
+  pin.input & "." & pin.file.replace('/', '+')
 
 proc vcsManagedHookBody(hookName, hookContract: string;
                         site: ManagedHookSite): string =
@@ -24783,6 +24859,90 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   # empty site) is the same for every install of one build.
   result.add(ManagedHookInstallingBuildAssignment &
     quoteShellPosix(site.installingBuild) & "\n")
+  # Org-pin resolution (CLI/hooks.md §"Org-pin resolution"): where this
+  # workspace's org pin is read. Column-zero plain assignments for the same
+  # reason as the line above, and always written, '' when undeclared.
+  result.add(ManagedHookOrgPinLockAssignment &
+    quoteShellPosix(site.orgPin.lock) & "\n")
+  result.add(ManagedHookOrgPinInputAssignment &
+    quoteShellPosix(site.orgPin.input) & "\n")
+  result.add(ManagedHookOrgPinFileAssignment &
+    quoteShellPosix(site.orgPin.file) & "\n")
+  # `repro_org_pin_cmd` sets REPRO_PIN_CMD to the pinned build's `repro`, or
+  # fails so that resolution falls through to the next step. The cache hit is
+  # one `git hash-object` and one `test -x`; only a lock this user has not
+  # resolved before pays for a Nix evaluation, and `--max-jobs 0` means it
+  # can substitute or reuse the pinned build, never compile one inside a git
+  # hook. No `nix` on the host (Windows) falls through silently: there the
+  # pinned build is what the installer put on PATH. A resolution that FAILED
+  # says so, and is not retried for ten minutes, so a broken pin cannot add
+  # an evaluation to every commit.
+  result.add("REPRO_PIN_CMD=\n")
+  result.add("repro_org_pin_cmd() {\n")
+  result.add("  [ -n \"$REPRO_PIN_LOCK\" ] || return 1\n")
+  result.add("  if [ ! -f \"$REPRO_PIN_LOCK\" ]; then\n")
+  result.add("    echo \"repro hooks: NOTE the org pin's lock " &
+    "$REPRO_PIN_LOCK does not exist; resolving repro without it.\" >&2\n")
+  result.add("    return 1\n")
+  result.add("  fi\n")
+  result.add("  REPRO_PIN_CACHE=${XDG_CACHE_HOME:-}\n")
+  result.add("  if [ -z \"$REPRO_PIN_CACHE\" ]; then\n")
+  result.add("    [ -n \"${HOME:-}\" ] || return 1\n")
+  result.add("    REPRO_PIN_CACHE=$HOME/.cache\n")
+  result.add("  fi\n")
+  result.add("  REPRO_PIN_CACHE=$REPRO_PIN_CACHE/" &
+    ManagedHookOrgPinCacheSubdir & "\n")
+  # The key is the lock's SHA-1 blob id whatever the object format of the
+  # repository that fired: `git hash-object` outside every repository (git's
+  # repository-binding variables and GIT_DEFAULT_HASH unset, cwd `/`) hashes
+  # with SHA-1, which is what `orgPinOutLink` computes in process. Inside a
+  # hook git exports GIT_DIR, so a bare `git hash-object` would hash with the
+  # firing repository's format and miss the entry in a sha256 repository.
+  result.add("  REPRO_PIN_KEY=$(unset " & GitRepositoryLocalEnv.join(" ") &
+    " GIT_DEFAULT_HASH; cd / && git hash-object --no-filters -- " &
+    "\"$REPRO_PIN_LOCK\" 2>/dev/null) || return 1\n")
+  result.add("  REPRO_PIN_LINK=$REPRO_PIN_CACHE/$REPRO_PIN_KEY.$REPRO_PIN_INPUT." &
+    "$(printf '%s' \"$REPRO_PIN_FILE\" | tr / +)\n")
+  result.add("  if [ -x \"$REPRO_PIN_LINK/bin/repro\" ]; then\n")
+  result.add("    REPRO_PIN_CMD=$REPRO_PIN_LINK/bin/repro\n")
+  result.add("    return 0\n")
+  result.add("  fi\n")
+  result.add("  command -v nix >/dev/null 2>&1 || return 1\n")
+  result.add("  if [ -n \"$(find \"$REPRO_PIN_LINK.unresolved\" -mmin -10 " &
+    "2>/dev/null)\" ]; then\n")
+  result.add("    echo \"repro hooks: NOTE the org pin did not resolve in the " &
+    "last 10 minutes ($REPRO_PIN_LINK.unresolved); resolving repro without " &
+    "it.\" >&2\n")
+  result.add("    return 1\n")
+  result.add("  fi\n")
+  result.add("  echo \"repro hooks: resolving the org pin $REPRO_PIN_INPUT:" &
+    "$REPRO_PIN_FILE locked by $REPRO_PIN_LOCK (once per change of that " &
+    "lock)\" >&2\n")
+  result.add("  mkdir -p \"$REPRO_PIN_CACHE\" || return 1\n")
+  result.add("  if REPRO_PIN_OUT=$(REPRO_PIN_LOCK=\"$REPRO_PIN_LOCK\" " &
+    "REPRO_PIN_INPUT=\"$REPRO_PIN_INPUT\" REPRO_PIN_FILE=\"$REPRO_PIN_FILE\" " &
+    "nix --extra-experimental-features 'nix-command flakes' build --impure " &
+    "--max-jobs 0 --out-link \"$REPRO_PIN_LINK\" --expr '" &
+    ManagedHookOrgPinNixExpr & "' </dev/null 2>&1) && " &
+    "[ -x \"$REPRO_PIN_LINK/bin/repro\" ]; then\n")
+  result.add("    rm -f \"$REPRO_PIN_LINK.unresolved\"\n")
+  # Out-links created more than a month ago are dropped, so the GC roots
+  # this cache holds do not keep every past pinned build alive. A hit does
+  # not refresh an entry's age (that would cost a process on every fire), so
+  # a workspace whose entry was dropped resolves it again on its next fire.
+  result.add("    find \"$REPRO_PIN_CACHE\" -maxdepth 1 -type l -mtime +30 " &
+    "-exec rm -f {} + 2>/dev/null || :\n")
+  result.add("    REPRO_PIN_CMD=$REPRO_PIN_LINK/bin/repro\n")
+  result.add("    return 0\n")
+  result.add("  fi\n")
+  result.add("  printf '%s\\n' \"$REPRO_PIN_OUT\" > " &
+    "\"$REPRO_PIN_LINK.unresolved\" 2>/dev/null || :\n")
+  result.add("  echo \"repro hooks: NOTE the org pin did not resolve, so " &
+    "repro is resolved without it; nix said:\" >&2\n")
+  result.add("  printf '%s\\n' \"$REPRO_PIN_OUT\" | tail -n 5 | " &
+    "sed 's/^/repro hooks:   /' >&2\n")
+  result.add("  return 1\n")
+  result.add("}\n")
   result.add("REPROBUILD_CAPTURED_INTERNAL_CONTEXT=${" &
     InternalHookContextEnv & ":-}\n")
   result.add("unset " & InternalHookContextEnv & "\n")
@@ -24803,6 +24963,50 @@ proc vcsManagedHookBody(hookName, hookContract: string;
     # be able to wave its own push past them.
     result.add("if [ \"$REPROBUILD_CAPTURED_INTERNAL_CONTEXT\" = \"" &
       InternalDrivenOperationContext & "\" ]; then exit 0; fi\n")
+  # A pin bump must not strand the hooks. The pinned build is the declared
+  # authority for this workspace, so when it answers the handshake with 3
+  # ("I write a different body") the body asks it to re-author this one
+  # repository's hooks and runs again as the body it wrote. This is the one
+  # re-anchor a hook performs by itself, and only for the build the pin names:
+  # the reason plain `ensure` never re-anchors (a different build is not
+  # known to be the right one, §"Re-anchoring is explicit") does not hold for
+  # it. It runs after the internal-context exits above (a lock commit or a
+  # driven operation resolves nothing) and before anything below captures,
+  # scrubs or reads stdin; the one value already captured, the internal
+  # context, is handed back, so the second run sees exactly what git gave the
+  # first. REPRO_HOOK_PIN_ADOPTION
+  # makes it happen at most once per fire. `--single-repo` keeps the re-anchor
+  # to the repository that fired even when that repository is the workspace
+  # root, where a bare path would sweep every participating repo. A probe that answers 0 is
+  # remembered so the handshake below does not ask it again.
+  result.add("REPRO_PIN_PROBED_OK=0\n")
+  result.add("if [ -z \"${REPROBUILD_REPRO:-}\" ] && repro_org_pin_cmd; then\n")
+  result.add("  REPRO_PIN_PROBE_STATUS=0\n")
+  result.add("  \"$REPRO_PIN_CMD\" hooks protocol --require=2 " &
+    "--hook-contract=" & hookContract & " </dev/null >/dev/null 2>&1 || " &
+    "REPRO_PIN_PROBE_STATUS=$?\n")
+  result.add("  if [ \"$REPRO_PIN_PROBE_STATUS\" -eq 0 ]; then\n")
+  result.add("    REPRO_PIN_PROBED_OK=1\n")
+  result.add("  elif [ \"$REPRO_PIN_PROBE_STATUS\" -eq 3 ] && " &
+    "[ -z \"${REPRO_HOOK_PIN_ADOPTION:-}\" ]; then\n")
+  result.add("    REPRO_PIN_REPO=$(git rev-parse --show-toplevel 2>/dev/null) " &
+    "|| REPRO_PIN_REPO=\n")
+  result.add("    if [ -n \"$REPRO_PIN_REPO\" ]; then\n")
+  result.add("      echo \"repro hooks: " & hookName & ": the org-pinned repro " &
+    "($REPRO_PIN_CMD) writes a different hook body; re-anchoring " &
+    "$REPRO_PIN_REPO to it.\" >&2\n")
+  result.add("      if (unset " & GitRepositoryLocalEnv.join(" ") & "; " &
+    "REPRO_HOOK_PIN_ADOPTION=1 exec \"$REPRO_PIN_CMD\" hooks ensure --vcs " &
+    "--re-anchor --single-repo \"$REPRO_PIN_REPO\" </dev/null >&2); then\n")
+  result.add("        REPRO_HOOK_PIN_ADOPTION=1 " & InternalHookContextEnv &
+    "=\"$REPROBUILD_CAPTURED_INTERNAL_CONTEXT\" exec \"$0\" \"$@\"\n")
+  result.add("      fi\n")
+  result.add("      echo \"repro hooks: " & hookName & ": re-anchoring to the " &
+    "org-pinned repro failed; the contract check below decides.\" >&2\n")
+  result.add("    fi\n")
+  result.add("  fi\n")
+  result.add("fi\n")
+  result.add("unset REPRO_HOOK_PIN_ADOPTION\n")
   if hookName == "pre-push":
     result.add("REPROBUILD_CAPTURED_CAPABILITY=${" & HookCapabilityEnv & ":-}\n")
     result.add("REPROBUILD_CAPTURED_DISPATCH_PROTOCOL=${" &
@@ -24836,6 +25040,13 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   result.add("      return 0\n")
   result.add("    fi\n")
   result.add("    return 1\n")
+  result.add("  fi\n")
+  # Step 2, the org pin, was resolved (or found unresolvable) above, before
+  # the adoption check; it is only read here.
+  result.add("  if [ -n \"$REPRO_PIN_CMD\" ]; then\n")
+  result.add("    REPRO_CMD=$REPRO_PIN_CMD\n")
+  result.add("    REPRO_CMD_SOURCE=" & ManagedHookOrgPinSource & "\n")
+  result.add("    return 0\n")
   result.add("  fi\n")
   result.add("  if [ -n \"$REPRO_INSTALLING_BUILD\" ] && " &
     "[ -x \"$REPRO_INSTALLING_BUILD\" ]; then\n")
@@ -25310,7 +25521,9 @@ proc vcsManagedHookBody(hookName, hookContract: string;
     # capture is dropped unread: a probe that confirmed the contract has
     # nothing an operator needs, and printing its "2" would be noise on every
     # commit in every repo.
-    result.add("  REPRO_PROBE_DIAGNOSTIC=$(\"$REPRO_CMD\" hooks protocol " &
+    result.add("  [ \"$REPRO_CMD_SOURCE\" = " & ManagedHookOrgPinSource &
+      " ] && [ \"$REPRO_PIN_PROBED_OK\" = 1 ] || " &
+      "REPRO_PROBE_DIAGNOSTIC=$(\"$REPRO_CMD\" hooks protocol " &
       "--require=2 --hook-contract=" & hookContract & " 2>&1) || " &
       "REPRO_PROBE_STATUS=$?\n")
     result.add("  if [ \"$REPRO_PROBE_STATUS\" -ne 0 ]; then\n")
@@ -25334,7 +25547,9 @@ proc vcsManagedHookBody(hookName, hookContract: string;
     # terminal is the only thing that ever saw the refusal, and §1.6b
     # measures that the shells which refuse are precisely the ones with no
     # terminal attached.
-    result.add("  REPRO_PROBE_DIAGNOSTIC=$(\"$REPRO_CMD\" hooks protocol " &
+    result.add("  [ \"$REPRO_CMD_SOURCE\" = " & ManagedHookOrgPinSource &
+      " ] && [ \"$REPRO_PIN_PROBED_OK\" = 1 ] || " &
+      "REPRO_PROBE_DIAGNOSTIC=$(\"$REPRO_CMD\" hooks protocol " &
       "--require=2 --hook-contract=" & hookContract & " 2>&1) || " &
       "REPRO_PROBE_STATUS=$?\n")
     result.add("  if [ \"$REPRO_PROBE_STATUS\" -ne 0 ]; then\n")
@@ -25583,6 +25798,23 @@ proc managedHookInstallingBuild*(body: string): string =
       return unquoteShellPosixWord(
         line[ManagedHookInstallingBuildAssignment.len .. ^1])
   ""
+
+proc managedHookOrgPinAdvertised*(body: string): ManagedHookOrgPin =
+  ## The org pin an installed managed hook reads (CLI/hooks.md §"Org-pin
+  ## resolution"), or an empty one when it reads none: every generation
+  ## written before that step carries none of the three lines, and a body
+  ## installed in a workspace that declares no pin carries them empty. Both
+  ## resolve without the step, so a mirror need not tell them apart.
+  for line in body.splitLines():
+    if line.startsWith(ManagedHookOrgPinLockAssignment):
+      result.lock = unquoteShellPosixWord(
+        line[ManagedHookOrgPinLockAssignment.len .. ^1])
+    elif line.startsWith(ManagedHookOrgPinInputAssignment):
+      result.input = unquoteShellPosixWord(
+        line[ManagedHookOrgPinInputAssignment.len .. ^1])
+    elif line.startsWith(ManagedHookOrgPinFileAssignment):
+      result.file = unquoteShellPosixWord(
+        line[ManagedHookOrgPinFileAssignment.len .. ^1])
 
 proc managedHookBodyContractDemand*(body: string): string =
   ## The contract token an installed managed-hook BODY demands, or ``""`` when
@@ -25972,8 +26204,109 @@ proc thisBuildInstallingPath*(): string =
     return wrapper
   path
 
-proc resolveManagedHookInterpreter*(repoRoot, installingBuild: string):
-    tuple[path, source: string] =
+proc orgPinCacheRoot(): string =
+  ## ``$XDG_CACHE_HOME`` (else ``$HOME/.cache``) / reprobuild / hook-pins, or
+  ## "" when neither variable is set -- exactly what the body computes.
+  var base = getEnv("XDG_CACHE_HOME")
+  if base.len == 0:
+    let home = getEnv("HOME")
+    if home.len == 0:
+      return ""
+    base = home / ".cache"
+  base / ManagedHookOrgPinCacheSubdir
+
+proc orgPinOutLink*(pin: ManagedHookOrgPin): string =
+  ## The out-link a body resolving ``pin`` reads and writes, or "" when the
+  ## pin is undeclared, its lock is unreadable, or there is no cache root.
+  ## Named by the git blob id of the lock's bytes (``git hash-object
+  ## --no-filters``), so a relock -- a pin bump among others -- names a new
+  ## link and an unchanged lock shared by several workspaces names one.
+  if not pin.isDeclared:
+    return ""
+  let root = orgPinCacheRoot()
+  if root.len == 0:
+    return ""
+  let content =
+    try: readFile(pin.lock)
+    except IOError, OSError: return ""
+  let blob = toLowerAscii($secureHash("blob " & $content.len & "\0" & content))
+  root / (blob & "." & orgPinCacheKeyFile(pin))
+
+proc orgPinCachedBuild*(pin: ManagedHookOrgPin): string =
+  ## The pinned ``repro`` a body resolving ``pin`` would take from its cache
+  ## WITHOUT evaluating anything, or "". The in-process mirrors read only the
+  ## cache: a health row or a push preflight must not start a Nix evaluation,
+  ## and the hook that fires first resolves a missing entry itself.
+  let link = orgPinOutLink(pin)
+  if link.len == 0:
+    return ""
+  let candidate = link / "bin" / "repro"
+  if executableFile(candidate): candidate else: ""
+
+proc resolveOrgPinBuild*(pin: ManagedHookOrgPin): tuple[path, diagnostic: string] =
+  ## ``repro_org_pin_cmd`` from the generated body, evaluated in this process:
+  ## the cached pinned ``repro`` when there is one, else the same Nix
+  ## evaluation the body runs on a miss (``ManagedHookOrgPinNixExpr``, inputs
+  ## through the environment, ``--max-jobs 0``, the out-link as the cache entry
+  ## and GC root), behind the same ten-minute ``<link>.unresolved`` backoff.
+  ## ``path`` is "" when the pin is undeclared or does not resolve;
+  ## ``diagnostic`` then says why.
+  ##
+  ## Only ``hooks ensure`` calls this, and only when it meets a body whose
+  ## contract it does not generate: that is the one moment it needs to know
+  ## whether it is the build the pin names (``thisBuildIsOrgPinned``). The
+  ## mirrors that only REPORT read the cache (``orgPinCachedBuild``).
+  if not pin.isDeclared:
+    return ("", "the workspace declares no org pin")
+  let cached = orgPinCachedBuild(pin)
+  if cached.len > 0:
+    return (cached, "")
+  let link = orgPinOutLink(pin)
+  if link.len == 0:
+    return ("", "the org pin's lock " & pin.lock &
+      " cannot be read, or neither XDG_CACHE_HOME nor HOME is set")
+  # AMBIENT ON PURPOSE: the hook resolves `nix` from PATH, and this mirrors it.
+  let nixExe = uncontrolledFindExe("nix")
+  if nixExe.len == 0:
+    return ("", "no 'nix' on PATH to evaluate the org pin with")
+  # The body's ten-minute backoff, honoured and written exactly as it does
+  # (`find <link>.unresolved -mmin -10`), so a broken pin costs one evaluation
+  # per ten minutes here too, not one per `ensure` or dev-shell entry.
+  let marker = link & ".unresolved"
+  try:
+    if fileExists(marker) and
+        getTime() - getLastModificationTime(marker) < initDuration(minutes = 10):
+      return ("", "the org pin did not resolve in the last 10 minutes (" &
+        marker & ")")
+  except CatchableError:
+    discard
+  try:
+    createDir(parentDir(link))
+  except CatchableError as e:
+    return ("", "cannot create " & parentDir(link) & ": " & e.msg)
+  let env = inheritedEnvTable()
+  env["REPRO_PIN_LOCK"] = pin.lock
+  env["REPRO_PIN_INPUT"] = pin.input
+  env["REPRO_PIN_FILE"] = pin.file
+  let res =
+    try:
+      uncontrolledExecArgvEx([nixExe, "--extra-experimental-features",
+        "nix-command flakes", "build", "--impure", "--max-jobs", "0",
+        "--out-link", link, "--expr", ManagedHookOrgPinNixExpr],
+        env = env)
+    except CatchableError as e:
+      (output: e.msg, exitCode: -1)
+  let candidate = link / "bin" / "repro"
+  if res.exitCode == 0 and executableFile(candidate):
+    try: removeFile(marker)
+    except CatchableError: discard
+    return (candidate, "")
+  try: writeFile(marker, res.output.strip() & "\n")
+  except CatchableError: discard
+  ("", "nix exited " & $res.exitCode & ": " & res.output.strip())
+
+proc resolveManagedHookInterpreter*(repoRoot, installingBuild: string;
+    orgPin = ManagedHookOrgPin()): tuple[path, source: string] =
   ## ``find_repro_cmd`` from the generated body, evaluated in this process:
   ## ``$REPROBUILD_REPRO`` if it is set (not executable: nothing, never a
   ## fall-through), else ``installingBuild`` if it is executable, else the
@@ -26001,6 +26334,11 @@ proc resolveManagedHookInterpreter*(repoRoot, installingBuild: string):
       return (candidate, "REPROBUILD_REPRO")
     return ("", "REPROBUILD_REPRO (set to '" & configured &
       "', which is not executable)")
+  # Step 2, the org pin (CLI/hooks.md §"Org-pin resolution"), from the cache
+  # only; see ``orgPinCachedBuild``.
+  let pinned = orgPinCachedBuild(orgPin)
+  if pinned.len > 0:
+    return (pinned, ManagedHookOrgPinSource)
   if installingBuild.len > 0 and executableFile(installingBuild):
     return (installingBuild, ManagedHookInstallingBuildSource)
   # AMBIENT ON PURPOSE: ``command -v repro`` is what the hook does.
@@ -26047,11 +26385,67 @@ type
       ## root, not cached guard-wide, because two repos of one workspace can
       ## legitimately resolve to different roots (a nested checkout under
       ## ``references/`` is the measured case).
+    orgPins: Table[string, ManagedHookOrgPin]
+      ## ``managedHookOrgPinFor`` per repo root, memoised for the reason
+      ## ``recordDirs`` is: the same workspace walk, plus a settings read.
+    pinnedSelf: Table[string, bool]
+      ## ``thisBuildIsOrgPinned`` per org-pin out-link: at most one Nix
+      ## evaluation per distinct pin in one ``ensure`` run.
 
 proc newHookWriteGuard*(): HookWriteGuard =
   HookWriteGuard(
     probed: initTable[string, HookContractServicing](),
-    recordDirs: initTable[string, string]())
+    recordDirs: initTable[string, string](),
+    orgPins: initTable[string, ManagedHookOrgPin](),
+    pinnedSelf: initTable[string, bool]())
+
+proc sameReproBuild(a, b: string): bool =
+  ## Are the ``repro`` at ``a`` and the one at ``b`` the same build? Same Nix
+  ## store path when both live in the store, else the same real directory:
+  ## a build's thin client and its engine are siblings (``repro`` and
+  ## ``reprobuild``), so two paths into one build differ in file but not in
+  ## directory.
+  if a.len == 0 or b.len == 0:
+    return false
+  let ra = try: expandFilename(a) except CatchableError: a
+  let rb = try: expandFilename(b) except CatchableError: b
+  let sa = nixStorePathOf(ra)
+  let sb = nixStorePathOf(rb)
+  if sa.len > 0 or sb.len > 0:
+    return sa == sb
+  parentDir(ra) == parentDir(rb)
+
+proc orgPin*(guard: HookWriteGuard; repoRoot: string): ManagedHookOrgPin =
+  ## The org pin a hook installed into ``repoRoot`` reads (CLI/hooks.md
+  ## §"Org-pin resolution"). Memoised per repo root; see ``orgPins``.
+  if guard.isNil:
+    return managedHookOrgPinFor(repoRoot)
+  if repoRoot in guard.orgPins:
+    return guard.orgPins[repoRoot]
+  let pin = managedHookOrgPinFor(repoRoot)
+  guard.orgPins[repoRoot] = pin
+  pin
+
+proc thisBuildIsOrgPinned*(guard: HookWriteGuard; repoRoot: string): bool =
+  ## Is THIS build the one the org pin of ``repoRoot``'s workspace names
+  ## (CLI/hooks.md §"Org-pin resolution", "The pinned build is the
+  ## authority")? False when no pin is declared or it does not resolve.
+  ## Resolving may run one Nix evaluation (``resolveOrgPinBuild``), so it is
+  ## asked only about a body whose contract this build does not generate, and
+  ## answered once per pin per ``ensure`` run.
+  let g = if guard.isNil: newHookWriteGuard() else: guard
+  let pin = g.orgPin(repoRoot)
+  if not pin.isDeclared:
+    return false
+  let key = orgPinOutLink(pin)
+  if key.len > 0 and key in g.pinnedSelf:
+    return g.pinnedSelf[key]
+  let resolved = resolveOrgPinBuild(pin)
+  let mine =
+    try: publicCliImagePath() except CatchableError: ""
+  result = resolved.path.len > 0 and sameReproBuild(resolved.path, mine)
+  if key.len > 0:
+    g.pinnedSelf[key] = result
 
 proc interpreter*(guard: HookWriteGuard; repoRoot: string):
     tuple[path, source: string] =
@@ -26060,7 +26454,8 @@ proc interpreter*(guard: HookWriteGuard; repoRoot: string):
   if not guard.resolved:
     # The guard is asked about the bodies THIS build writes, so step 2 is this
     # build (CLI/hooks.md §"Per-install resolution").
-    let r = resolveManagedHookInterpreter(repoRoot, thisBuildInstallingPath())
+    let r = resolveManagedHookInterpreter(repoRoot, thisBuildInstallingPath(),
+      guard.orgPin(repoRoot))
     guard.interpreterPath = r.path
     guard.interpreterSource = r.source
     guard.resolved = true
@@ -26135,7 +26530,8 @@ proc vcsManagedHookContent(hookName, repoRoot: string;
     ManagedHookSite(
       authorBin: (if installing.len > 0: installing else: publicCliImagePath()),
       installingBuild: installing,
-      refusalRecordDir: guard.refusalRecordDir(repoRoot)))
+      refusalRecordDir: guard.refusalRecordDir(repoRoot),
+      orgPin: guard.orgPin(repoRoot)))
 
 type
   VcsHookEnsureOutcome* = enum
@@ -26475,7 +26871,13 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
       isReprobuildVcsHook(managed, hookName):
     let demanded = managedHookBodyContractDemand(
       readFile(extendedPath(managed)))
-    if demanded.len > 0 and demanded != managedHookContract(hookName):
+    # The one exception (CLI/hooks.md §"Org-pin resolution"): the build the
+    # workspace's org pin names is the declared authority for its hooks, so
+    # it re-authors a foreign body as `--re-anchor` would. Asked last, because
+    # it is the only question here that can cost a Nix evaluation.
+    if demanded.len > 0 and demanded != managedHookContract(hookName) and
+        not guard.thisBuildIsOrgPinned(
+          if repoRoot.len > 0: repoRoot else: parentDir(parentDir(hooksDir))):
       return vheoRefusedForeignContract
   createDir(extendedPath(hooksDir))
 
@@ -27446,6 +27848,15 @@ proc runVcsHooksEnsureCommand(parsed: ParsedHooksCommand;
   let workspaceRoot = resolveHooksWorkspaceRoot(parsed)
   if parsed.recordStore:
     registerRecordStoreCheckout(workspaceRoot)
+  if parsed.singleRepo:
+    # `--single-repo`: exactly the repository at the target, never the sweep
+    # a workspace root would otherwise get. The hook's adoption re-anchor
+    # passes it (CLI/hooks.md §"Org-pin resolution"), so a hook firing in the
+    # workspace root's own repository re-anchors that repository alone.
+    var single = parsed
+    if single.targetPath.len == 0:
+      single.targetPath = workspaceRoot
+    return runVcsHooksCommand(hakEnsure, single)
   let enumerated = enumerateParticipatingRepos(workspaceRoot)
   if enumerated.mode == "single-repo":
     # Single-repo fallback. Mirror the legacy stdout line so callers
@@ -27518,6 +27929,7 @@ proc hooksCommandOf[T](c: T; action: HookActionKind): ParsedHooksCommand =
     result.recordStore = true
     result.vcs = true
   result.reAnchor = c.reAnchor
+  result.singleRepo = c.singleRepo
   if c.profile and c.system:
     raise newException(HooksUsageError,
       "--profile and --system exclude each other: choose one scope")
@@ -27562,6 +27974,12 @@ proc hooksCommandOf[T](c: T; action: HookActionKind): ParsedHooksCommand =
     raise newException(ValueError,
       "--re-anchor applies only to 'repro hooks ensure --vcs' (reinstall " &
       "already rewrites every managed hook of one repository)")
+  if result.singleRepo and (result.action != hakEnsure or not result.vcs):
+    # Refused for the reason `--re-anchor` is: reinstall and uninstall act on
+    # one repository already, and a flag that did nothing would mislead.
+    raise newException(ValueError,
+      "--single-repo applies only to 'repro hooks ensure --vcs' (reinstall " &
+      "and uninstall already act on one repository)")
 
 # Forward declaration: M18 wires ``pre-push`` dispatch through the
 # ``repro check --mode=pre-push`` gate; the implementation lives further
@@ -60637,7 +61055,8 @@ proc managedHookBodyIsCurrent(hookName, body: string): bool =
   let site = ManagedHookSite(
     authorBin: managedHookAuthorBin(body),
     installingBuild: managedHookInstallingBuild(body),
-    refusalRecordDir: managedHookRefusalRecordDirAdvertised(body))
+    refusalRecordDir: managedHookRefusalRecordDirAdvertised(body),
+    orgPin: managedHookOrgPinAdvertised(body))
   if site.authorBin.len == 0:
     return false
   body == vcsManagedHookBody(hookName, managedHookContract(hookName), site)
@@ -60689,13 +61108,17 @@ proc resolveHookReproCli(repoRoot: string): string =
   ## the push will execute: preflight must probe the interpreter it resolves,
   ## not the one a body this build would write resolves.
   var installing = ""
+  var pin = ManagedHookOrgPin()
   try:
     let managed = managedHookPath(gitHooksDir(repoRoot), "pre-push")
     if fileExists(extendedPath(managed)):
-      installing = managedHookInstallingBuild(readFile(extendedPath(managed)))
+      let body = readFile(extendedPath(managed))
+      installing = managedHookInstallingBuild(body)
+      pin = managedHookOrgPinAdvertised(body)
   except CatchableError:
     installing = ""
-  resolveManagedHookInterpreter(repoRoot, installing).path
+    pin = ManagedHookOrgPin()
+  resolveManagedHookInterpreter(repoRoot, installing, pin).path
 
 proc configuredPushLocation(identity: GitToolIdentity; repoRoot,
     remote: string): tuple[ok: bool; value: string; diagnostic: string] =
@@ -63598,6 +64021,66 @@ proc managedHookRefusalRecordDir(repoRoot: string): string =
   let repoKey = digestHex(blake3DomainDigest(canonicalRoot.bytesOf(),
     hdMetadataEnvelope))
   reportDir / "managed-hook-refusals" / repoKey
+
+proc managedHookOrgPinFor*(repoRoot: string): ManagedHookOrgPin =
+  ## The org pin a managed hook installed into ``repoRoot`` reads
+  ## (CLI/hooks.md §"Org-pin resolution"), from the enclosing workspace's
+  ## settings file:
+  ##
+  ##   [extensions]
+  ##   repro_pin = { flake_input = "<root input>", file = "<path in its tree>" }
+  ##
+  ## and the ``flake.lock`` at that workspace's root. Empty when there is no
+  ## workspace, no settings file, no declaration or no lock: the hooks then
+  ## resolve exactly as before the step existed. A declaration that is there
+  ## but malformed raises, naming the file, like every other settings error.
+  ##
+  ## The workspace is found by ``enclosingWorkspaceRoot``, the walk
+  ## ``managedHookRefusalRecordDir`` uses, so one repository's two
+  ## workspace-derived site values always describe the same workspace.
+  if repoRoot.len == 0:
+    return
+  let root = enclosingWorkspaceRoot(repoRoot)
+  if root.len == 0:
+    return
+  let settingsPath = findWorkspaceSettingsPath(root)
+  if settingsPath.len == 0:
+    return
+  let ext = readWorkspaceSettings(settingsPath).extensions
+  if ext.raw.isNil or ManagedHookOrgPinExtensionKey notin ext.raw:
+    return
+  let key = "extensions." & ManagedHookOrgPinExtensionKey
+  let node = ext.raw[ManagedHookOrgPinExtensionKey]
+  proc bad(why: string): ref ValueError =
+    newException(ValueError, settingsPath & ": `" & key & "` " & why &
+      "; expected `" & ManagedHookOrgPinExtensionKey &
+      " = { flake_input = \"<root input of flake.lock>\", " &
+      "file = \"<pin file in that input's tree>\" }`")
+  if node.isNil or node.kind notin {TomlKind.InlineTable, TomlKind.Table}:
+    raise bad("must be a table")
+  var input, file: string
+  for k, v in node.tableVal[]:
+    if v.isNil or v.kind != TomlKind.String:
+      raise bad("." & k & " must be a string")
+    case k
+    of "flake_input": input = v.stringVal
+    of "file": file = v.stringVal
+    else: raise bad("has an unknown key `" & k & "`")
+  # Both values become part of a file name in the cache (``orgPinOutLink``)
+  # and reach Nix only through the environment, so a narrow character set
+  # keeps the name unambiguous; nothing here is ever spliced into source.
+  const inputChars = {'a' .. 'z', 'A' .. 'Z', '0' .. '9', '_', '-'}
+  const fileChars = inputChars + {'.', '/'}
+  if input.len == 0 or not input.allCharsInSet(inputChars):
+    raise bad(".flake_input must be a non-empty input name of " &
+      "letters, digits, '_' and '-'")
+  if file.len == 0 or not file.allCharsInSet(fileChars) or
+      file.startsWith("/") or ".." in file.split('/'):
+    raise bad(".file must be a relative path inside the input's tree")
+  let lock = root / "flake.lock"
+  if not fileExists(lock):
+    return
+  ManagedHookOrgPin(lock: absolutePath(lock), input: input, file: file)
 
 proc postCommitReportPath(workspaceRoot: string): string =
   workspaceReportDir(workspaceRoot) / "post-commit-report.json"
@@ -75496,7 +75979,7 @@ proc assessHookWriterRunnerSkew*(repoRoot: string;
   # (CLI/hooks.md §"Per-install resolution"), so absent `$REPROBUILD_REPRO`
   # the writer and the runner are one build by construction.
   let resolved = resolveManagedHookInterpreter(repoRoot,
-    thisBuildInstallingPath())
+    thisBuildInstallingPath(), managedHookOrgPinFor(repoRoot))
   result.runnerSource =
     if resolved.source.len > 0: resolved.source
     else: "neither REPROBUILD_REPRO, the installing build nor PATH"
@@ -84451,6 +84934,9 @@ type InstalledManagedBody = object
   ## before ``PATH`` ("" for a body that predates per-install resolution).
   token: string
   installingBuild: string
+  orgPin: ManagedHookOrgPin
+    ## The org pin it resolves before its installing build (CLI/hooks.md
+    ## §"Org-pin resolution"); empty for a body that reads none.
 
 proc installedManagedHookContracts(repos: seq[HookRepoTarget]):
     tuple[tokens, authors: seq[string]; bodies, contractless: int;
@@ -84485,7 +84971,8 @@ proc installedManagedHookContracts(repos: seq[HookRepoTarget]):
         if token notin result.tokens:
           result.tokens.add(token)
         result.demands.add(InstalledManagedBody(token: token,
-          installingBuild: managedHookInstallingBuild(body)))
+          installingBuild: managedHookInstallingBuild(body),
+          orgPin: managedHookOrgPinAdvertised(body)))
       # The body names the build that WROTE it. That build is the other half of
       # "both builds" the skew report has to name: one wrote these hooks, one
       # will run them, and a report that names only the runner leaves the
@@ -84557,7 +85044,8 @@ proc enumerateHookInterpreterResolutions(workspaceRoot: string;
   let bodies =
     if installed.len > 0: installed
     else: @[InstalledManagedBody(token: fallbackContract,
-      installingBuild: thisBuildInstallingPath())]
+      installingBuild: thisBuildInstallingPath(),
+      orgPin: managedHookOrgPinFor(workspaceRoot))]
   let explicitRepro = getEnv("REPROBUILD_REPRO").len > 0
 
   # 1. The resolution each body gets when a hook fires in THIS process
@@ -84565,15 +85053,21 @@ proc enumerateHookInterpreterResolutions(workspaceRoot: string;
   #    about.
   for body in bodies:
     let mine = resolveManagedHookInterpreter(workspaceRoot,
-      body.installingBuild)
+      body.installingBuild, body.orgPin)
     result.add(mine.path, mine.source & " (this shell)", @[body.token], true)
 
   # 2. Other shells. A body whose installing build still runs resolves that
   #    build in every shell that does not set `$REPROBUILD_REPRO`; when this
   #    shell sets it, those builds are what the other shells get.
+  #    A body whose org pin is resolved (CLI/hooks.md §"Org-pin resolution")
+  #    resolves the pinned build ahead of that, in the same shells.
   var pathTokens: seq[string]
   for body in bodies:
-    if body.installingBuild.len > 0 and executableFile(body.installingBuild):
+    let pinned = orgPinCachedBuild(body.orgPin)
+    if pinned.len > 0:
+      if explicitRepro:
+        result.add(pinned, ManagedHookOrgPinSource, @[body.token], false)
+    elif body.installingBuild.len > 0 and executableFile(body.installingBuild):
       if explicitRepro:
         result.add(body.installingBuild, ManagedHookInstallingBuildSource,
           @[body.token], false)

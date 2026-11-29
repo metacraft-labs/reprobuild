@@ -915,6 +915,10 @@ proc hooksActionFlags(): NimNode {.compileTime.} =
         "contract this build does not generate (plain `ensure` leaves " &
         "them untouched and exits non-zero). Reconcile what supplies " &
         "repro first"
+    boolFlag singleRepo is bool,
+      help = "With `ensure --vcs`: only the repository at PATH, even when " &
+        "PATH is a workspace root (which otherwise means every " &
+        "participating repo)"
     boolFlag shellDirenv is bool,
       help = "The direnv `.envrc` activation block"
     boolFlag shellAutocomplete is bool,
