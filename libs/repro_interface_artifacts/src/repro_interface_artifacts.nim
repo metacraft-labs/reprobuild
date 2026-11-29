@@ -10577,6 +10577,11 @@ proc extractInterfaceFromModuleBody(modulePath, artifactPath,
     "import repro_interface_artifacts\n" &
     "import repro_project_dsl\n" &
     "import repro_dsl_stdlib/constructors\n" &
+    # The runner, not the recipe, is this compile's main module, so it names
+    # the recipe it compiles for before importing it: a ``uses:`` back-edge a
+    # sibling reaches then resolves to THIS recipe rather than to another
+    # checkout of its repository (`declareRootRecipeOfThisCompile`).
+    "static: declareRootRecipeOfThisCompile(\"" & absoluteModulePath & "\")\n" &
     resourceImport &
     "import \"" & absoluteModulePath & "\"\n\n" &
     "let artifact = artifactFromRegisteredDsl(paramStr(3))\n" &

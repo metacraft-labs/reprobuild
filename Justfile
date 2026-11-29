@@ -828,6 +828,14 @@ lint:
     # contributor to edit a copy nobody reads; the published page under
     # docs/users/content/ goes stale. Pure grep, no build needed.
     bash ./scripts/check_superseded_doc_pointers.sh 2>&1 | tee -a test-logs/lint.log
+    # A link `page.md#fragment` under docs/ must name a heading the page
+    # produces on github.com. Ten user-guide links to the Mode 1 section used
+    # an anchor its heading did not produce and opened the page at its top;
+    # the docs/users site gate (`just check-links`) does not read these pages.
+    # The test first, so a check that has lost its power cannot pass the tree.
+    # Python only, under a second.
+    python3 ./tests/unit/test_check_doc_anchors.py 2>&1 | tee -a test-logs/lint.log
+    python3 ./scripts/check_doc_anchors.py 2>&1 | tee -a test-logs/lint.log
     # The generated user-docs regions (command tables, the `repro health`
     # check table, installer help, llms.txt) must match the sources they are
     # rendered from. Before this line only the docs build ran `--check`, so a
