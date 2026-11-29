@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22247,
-      "suite": 5228
+      "case": 22249,
+      "suite": 5229
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26450,
+      "nim-unittest": 26453,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27475,
+    "itemsTotal": 27478,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.05,
-    "caseItemsInCatalog": 22247,
-    "casesAddressableThroughTheSurface": 20928,
+    "caseItemsInCatalog": 22249,
+    "casesAddressableThroughTheSurface": 20930,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22227,
+    "distinctCaseIdentities": 22229,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3361,
-      "compared": 3370,
+      "agree": 3362,
+      "compared": 3371,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3370,
+    "sourcesAddressableThroughTheSurface": 3371,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3378,
-    "trackedStaticCaseCount": 21344
+    "trackedNimSuiteSources": 3379,
+    "trackedStaticCaseCount": 21346
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "bcd2f8ecbe5b98559ee7ab4a658638724b7bc38371ba008a2176c34d4d56cc8a"
+    "sha256": "a9f0647060f8367d3594ffe0135e9074dfdd3827b6d3aad69cf4409ab154cc46"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2952,6 +2952,7 @@
     "tests/integration/t_pool_gc_leaves_no_abandoned_pack_temporaries.nim",
     "tests/integration/t_post_commit_cache_push_covers_every_active_project.nim",
     "tests/integration/t_post_commit_cache_push_does_not_hold_callers_pipe.nim",
+    "tests/integration/t_post_commit_cache_push_logs_a_failed_ref_write.nim",
     "tests/integration/t_post_commit_cache_push_propagates_objects_to_sibling_workspace.nim",
     "tests/integration/t_post_commit_cache_push_runs_opportunistic_gc.nim",
     "tests/integration/t_post_commit_dispatch_returns_and_detached_push_lands.nim",
