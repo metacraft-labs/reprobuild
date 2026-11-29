@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22172,
-      "suite": 5213
+      "case": 22196,
+      "suite": 5216
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26360,
+      "nim-unittest": 26387,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27385,
+    "itemsTotal": 27412,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -348,29 +348,29 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22172,
-    "casesAddressableThroughTheSurface": 20857,
+    "caseCoveragePercent": 98.05,
+    "caseItemsInCatalog": 22196,
+    "casesAddressableThroughTheSurface": 20881,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22152,
+    "distinctCaseIdentities": 22176,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3352,
-      "compared": 3361,
+      "agree": 3353,
+      "compared": 3362,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3361,
+    "sourcesAddressableThroughTheSurface": 3362,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3369,
-    "trackedStaticCaseCount": 21273
+    "trackedNimSuiteSources": 3370,
+    "trackedStaticCaseCount": 21297
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "6882610a2fff29b4f2e02f71a6d15f3766798a808306ed98c9c598e14d423373"
+    "sha256": "506e74b0bf7252c2c4478d5a1209e2dbcd972e8cc155ed12dd4f33fca353ec7c"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1176,6 +1176,7 @@
     "libs/repro_local_store/tests/t_input_access_sidecar.nim",
     "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
     "libs/repro_local_store/tests/t_m8_multi_output_realize.nim",
+    "libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim",
     "libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim",
     "libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim",
     "libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim",

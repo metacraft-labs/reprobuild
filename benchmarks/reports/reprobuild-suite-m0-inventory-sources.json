@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3369,
+    "nimTestBinaries": 3370,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 866,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3433
+    "testEntries": 3434
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1894,7 +1894,7 @@
     "classificationCounts": {
       "graph-fixture": 31,
       "integration": 1921,
-      "platform/destructive": 207,
+      "platform/destructive": 208,
       "pure unit": 866,
       "unclassified": 408
     },
@@ -2116,9 +2116,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3369,
+    "nimTestBinaryCount": 3370,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3433
+    "testEntryCount": 3434
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -24728,6 +24728,23 @@
       "source": "libs/repro_local_store/tests/t_m8_multi_output_realize.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_macos_host_system_identity_reader",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

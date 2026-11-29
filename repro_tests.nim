@@ -9721,6 +9721,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_local_store_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim",
+    binary: "build/test-bin/t_macos_host_system_identity_reader",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim",
     binary: "build/test-bin/t_multi_output_realization_id_covers_modes_and_links",
     defines: @[],
