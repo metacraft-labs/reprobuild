@@ -2423,6 +2423,7 @@ flag	repro internal runquota-helper	--env
 flag	repro internal runquota-helper	--isolated-env
 flag	repro internal runquota-helper	--label
 flag	repro internal runquota-helper	--mem
+flag	repro internal runquota-helper	--memory-cap
 flag	repro internal runquota-helper	--pool
 flag	repro internal runquota-helper	--pool-capacity
 flag	repro internal runquota-helper	--pool-units
