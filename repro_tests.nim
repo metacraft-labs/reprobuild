@@ -34535,7 +34535,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "suite-scope statement runs at every start-up: var root, store: string"),
+    singleReason: "module-level statement runs at every start-up: randomize()"),
   TestSpec(
     source: "tests/integration/t_stdlib_python_tarball_arms_realize.nim",
     binary: "build/test-bin/t_stdlib_python_tarball_arms_realize",

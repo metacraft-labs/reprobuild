@@ -18750,7 +18750,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_nix_eval_plan.nim",
       "sourceSuiteCount": 4,
-      "staticCaseCount": 32,
+      "staticCaseCount": 28,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -62148,7 +62148,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

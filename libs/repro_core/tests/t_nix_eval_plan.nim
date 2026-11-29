@@ -100,9 +100,40 @@ suite "nix-eval plan":
       "--no-update-lock-file", "--",
       plan.installable]
     check "--impure" notin args
-    check nixPureFlakeEvalArgv("/nix/store/x-nix/bin/nix", dir,
-      root / "out.drv", system = "x86_64-linux") ==
+    let argv = nixPureFlakeEvalArgv("/nix/store/x-nix/bin/nix", dir,
+      root / "out.drv", "/nix/store/u-util-linux/bin/unshare",
+      system = "x86_64-linux")
+    check argv == nixEvalIsolationPrefix(
+      "/nix/store/u-util-linux/bin/unshare") &
       @["/nix/store/x-nix/bin/nix"] & args
+    let parts = nixPureFlakeEvalArgvParts(argv)
+    check parts.ok
+    check parts.isolator == "/nix/store/u-util-linux/bin/unshare"
+    check parts.nix == "/nix/store/x-nix/bin/nix"
+    check not nixPureFlakeEvalArgvParts(["/bin/unshare"]).ok
+
+  test "the evaluation is isolated from the network":
+    when defined(macosx):
+      check nixEvalIsolationPrefix("/usr/bin/sandbox-exec") ==
+        @["/usr/bin/sandbox-exec", "-p", NixDenyNetworkProfile]
+      check "deny network-outbound (remote ip)" in NixDenyNetworkProfile
+    else:
+      # An empty network namespace, in a user namespace mapping the caller's
+      # own uid, so no privilege is needed.
+      check nixEvalIsolationPrefix("/u/unshare") ==
+        @["/u/unshare", "--net", "--map-current-user", "--"]
+
+  test "the interfaces a process sees are listed one per line":
+    check nixNetDevInterfaces("lo") == @["lo"]
+    check nixNetDevInterfaces("wlan0\nlo\neth0\n") ==
+      @["eth0", "lo", "wlan0"]
+    check nixNetDevInterfaces("") == newSeq[string]()
+    check "/proc/self/net/dev_snmp6" in NixNetInterfacesExpr
+
+  test "the host isolator runs nix, or says why not":
+    let probe = hostNixEvalIsolator("")
+    check probe.executable == ""
+    check probe.reason.len > 0
 
   test "a flake at a checkout's root is mode 2":
     let dir = root / "repo"
@@ -257,8 +288,7 @@ suite "nix-pure-flake tree evidence":
     check nixPureFlakeTreeStamp(dir) ==
       "lastModified=1700000200\nexecutable sub/tool.sh\n"
 
-suite "nix-pure-flake read check":
-  let flake = "/w/pkg"
+suite "Nix's own reads":
   let own = nixOwnReadRoots(cacheHome = "/home/u/.cache")
 
   test "Nix's own reads are named, the caches under the cache home":
@@ -274,41 +304,3 @@ suite "nix-pure-flake read check":
   test "the cache home defaults to ~/.cache":
     let defaulted = nixOwnReadRoots(cacheHome = "", home = "/home/v")
     check "/home/v/.cache/nix" in defaulted
-
-  test "reads in the tree, the store and Nix's own list are accepted":
-    check nixPureFlakeReadRefusal([
-      "/w/pkg/flake.nix", "/w/pkg/sub/x.json",
-      "/nix/store/abc-source/lib/default.nix",
-      "/home/u/.cache/nix/eval-cache-v6/x.sqlite",
-      "/home/u/.cache/nix/fetcher-cache-v4.sqlite-wal",
-      "/nix/var/nix/db/db.sqlite", "/etc/nix/nix.conf",
-      "/etc/ssl/certs/ca-certificates.crt", "/proc/self/maps",
-      "/dev/urandom"], flake, own) == ""
-
-  test "a read outside fails closed and names the path":
-    let refusal = nixPureFlakeReadRefusal(["/w/pkg/flake.nix",
-      "/w/other/secret.nix"], flake, own)
-    check "/w/other/secret.nix" in refusal
-    check "nix-pure-flake" in refusal
-
-  test "a sibling sharing the tree's name prefix is outside":
-    check nixPureFlakeReadRefusal(["/w/pkg-evil/x.nix"], flake, own) != ""
-    check nixPureFlakeReadRefusal(["/nix/store-evil/x"], flake, own) != ""
-    check nixPureFlakeReadRefusal(["/etc/nix/nix.conf.d/x"], flake,
-      own) != ""
-
-  test "a dot-dot spelling that leaves the tree is outside":
-    check nixPureFlakeReadRefusal(["/w/pkg/../other/x.nix"], flake,
-      own) != ""
-
-  test "another process's shared memory is outside":
-    check nixPureFlakeReadRefusal(["/dev/shm/other"], flake, own) != ""
-
-  test "a user configuration file is outside":
-    check nixPureFlakeReadRefusal(["/home/u/.config/nix/nix.conf"], flake,
-      own) != ""
-    check nixPureFlakeReadRefusal(["/home/u/.config/nixpkgs/config.nix"],
-      flake, own) != ""
-
-  test "a relative read cannot be judged and fails closed":
-    check nixPureFlakeReadRefusal(["flake.nix"], flake, own) != ""

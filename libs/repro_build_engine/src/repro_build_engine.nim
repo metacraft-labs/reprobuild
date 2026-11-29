@@ -6864,6 +6864,14 @@ type
       ## How many `mrProcessExec` records the fold has passed in this capture:
       ## the key into `failedExecAttempts`. Reset with it, per capture.
 
+    processRecords*: seq[MonitorRecord]
+      ## Every process record of the capture (`mrProcessStart`,
+      ## `mrProcessExec`, `mrProcessSpawn`), whatever its path, in capture
+      ## order. Unlike `execImageByPid`, which keeps only what attributes a
+      ## pid to an absolute image, this is the whole process tree, and the
+      ## `nix-eval` edge of a pure locked flake is judged on it
+      ## (`nixEvalProcessStrangers`).
+
 proc monitorProfileEvidenceComplete(detail: string): bool =
   ## Does this `mrBackendProfile` record CLAIM that its capture's evidence is
   ## complete? A record that does not say so has not said so.
@@ -7527,8 +7535,29 @@ type
     name*: string
     contribution*: TrustedDaemonContribution
     source*: string
+    peerUnmappedInUserNamespace*: bool
+      ## The client runs in a user namespace that maps only its own uid, so
+      ## the kernel reports a root acceptor as the overflow uid
+      ## (`/proc/sys/kernel/overflowuid`, 65534 by default) rather than 0.
+      ## Then the overflow uid stands for root on this endpoint only: that
+      ## only root controls the path (`endpointRootOwned`) is what says the
+      ## acceptor is root, and it is checked at declaration and again at
+      ## grading. Set only by the `nix-eval` edge of a pure locked flake,
+      ## whose isolator creates that namespace; never by a declaration.
 
 var endpointTrustedDaemons: seq[TrustedEndpoint]
+
+proc overflowUid(): int =
+  ## The uid the kernel reports for an id with no mapping in the reader's user
+  ## namespace (https://www.kernel.org/doc/html/latest/admin-guide/sysctl/kernel.html#overflowuid).
+  ## -1 where it cannot be read, which matches no peer.
+  when defined(linux):
+    try:
+      parseInt(readFile("/proc/sys/kernel/overflowuid").strip())
+    except CatchableError:
+      -1
+  else:
+    -1
 
 proc trustedEndpointRegistry*(): seq[TrustedEndpoint] =
   endpointTrustedDaemons
@@ -9096,11 +9125,14 @@ proc resolvePeerAttribution(attribution: var MonitorPeerAttribution;
     # connection. io-mon keys the loss per endpoint, so another service behind
     # the same activator pid is a separate loss that no match here reaches.
     var endpointMatch = -1
-    if identity.key.len > 0 and identity.peerUid == 0 and
-        identity.path.len > 0:
+    if identity.key.len > 0 and identity.path.len > 0:
       for i, trusted in attribution.endpoints:
-        if identity.path == trusted.endpoint or
-            identity.path == trusted.canonical:
+        let acceptor =
+          identity.peerUid == 0 or
+          (trusted.peerUnmappedInUserNamespace and
+           identity.peerUid == overflowUid())
+        if acceptor and (identity.path == trusted.endpoint or
+            identity.path == trusted.canonical):
           endpointMatch = i
           break
     if endpointMatch >= 0:
@@ -9108,8 +9140,10 @@ proc resolvePeerAttribution(attribution: var MonitorPeerAttribution;
       inc attribution.attributed
       evidence.diagnostics.add(
         "ipc peer attributed to daemon '" & trusted.name & "' by endpoint " &
-        trusted.endpoint & " (root-owned path, peer uid 0 on this " &
-        "connection; checked at declaration and re-validated at grading " &
+        trusted.endpoint & " (root-owned path, peer uid " &
+        $identity.peerUid & (if identity.peerUid == 0: "" else:
+          ", root seen from a user namespace that does not map it") &
+        " on this connection; checked at declaration and re-validated at grading " &
         "time) — Dependency-Observation-Attribution.md §Class 3 " &
         class3BranchText(trusted.contribution) &
         " (Dev-Env-Warm-Entry.md §3); forgave: " & loss)
@@ -9318,6 +9352,11 @@ proc foldOneMonitorRecord(record: MonitorRecord; cwd: string;
   # ordinary build buffers nothing.
   if record.kind == mrIpcConnect and attribution.trustsAnyPeer():
     attribution.ipcRecords.add(record)
+
+  # The whole process tree, for the rule that judges a `nix-eval` edge on
+  # it. A handful of records per capture, so it costs nothing to keep.
+  if record.kind in {mrProcessStart, mrProcessExec, mrProcessSpawn}:
+    seen.processRecords.add(record)
 
   if record.kind == mrEventLoss or record.observationKind == moEventLoss:
     # M9.R.72.3 — classify the loss instead of collapsing to a bool.
@@ -10031,6 +10070,7 @@ proc foldMonitorDepFileEvidence*(path, cwd: string;
     seen.execImageByPid.clear()
     seen.failedExecAttempts.clear()
     seen.execRecordOrdinal = 0
+    seen.processRecords.setLen(0)
     var pendingExecAttempts: PendingExecAttempts
     var execOrdinal = 0
     for record in streamMonitorDepFileRecords(path,
@@ -10107,6 +10147,7 @@ proc foldMonitorRecordsEvidence*(records: openArray[MonitorRecord];
   seen.execImageByPid.clear()
   seen.failedExecAttempts.clear()
   seen.execRecordOrdinal = 0
+  seen.processRecords.setLen(0)
   var pendingExecAttempts: PendingExecAttempts
   var execOrdinal = 0
   for record in records:
@@ -10264,7 +10305,7 @@ proc addNixPureFlakeTree(evidence: var PathSetEvidence;
       evidence.evidenceProvenance, evcNixPureFlakeTree,
       seen.monitorDirectoryEnumerations, dir)
 
-proc isNixPureFlakeEvalEdge(action: BuildAction): bool =
+proc isNixPureFlakeEvalEdge(action: BuildAction; monitorCli = ""): bool =
   ## Whether `action` IS the `nix-eval` edge of a pure locked flake, judged
   ## from what it runs and not from what it declares. The flake tree is
   ## complete evidence only because the process is Nix evaluating that tree
@@ -10274,15 +10315,19 @@ proc isNixPureFlakeEvalEdge(action: BuildAction): bool =
   ## * a process action with one output, under a monitor-validated
   ##   recognized policy declared complete, with exactly one report, a
   ##   `nix-pure-flake` report naming one flake directory;
-  ## * its executed image is an absolute `/nix/store` path that it also
-  ##   declares as an input, by content;
+  ## * its executed image is the host's network isolator
+  ##   (`hostNixEvalIsolatorPath`), and the Nix it runs is the host's Nix, an
+  ##   absolute `/nix/store` path; it declares both as inputs, by content;
   ## * from that image on, its argv is EXACTLY
   ##   `repro_core/nix_eval.nixPureFlakeEvalArgv` for that directory and that
-  ##   output: pure evaluation, the pinned options and the flake's default
-  ##   package, nothing added.
+  ##   output: no network, pure evaluation, the pinned options and the
+  ##   flake's default package, nothing added.
   ##
   ## The image index is `executedImageArgvIndex`'s, so the answer is the same
-  ## before and after the monitor wraps the argv.
+  ## before and after the monitor wraps the argv. A wrapper is accepted only
+  ## when it is THIS engine's monitor driver (`monitorCli`, the
+  ## configuration's): anything else shaped like one would run first, unseen
+  ## by the rule, and the payload's exactness would prove nothing.
   if action.kind != bakProcess or action.outputs.len != 1:
     return false
   let policy = action.dependencyPolicy
@@ -10297,14 +10342,23 @@ proc isNixPureFlakeEvalEdge(action: BuildAction): bool =
   let image = executedImageArgvIndex(action.argv)
   if image < 0 or image >= action.argv.len:
     return false
-  let nix = action.argv[image]
-  # The image is the host's Nix, resolved as the edge's constructor
-  # resolves it, not merely some image in the store.
+  if image > 0 and (monitorCli.len == 0 or action.argv[0] != monitorCli):
+    return false
+  let parts = nixPureFlakeEvalArgvParts(action.argv[image .. ^1])
+  if not parts.ok:
+    return false
+  # Both images are the host's, resolved as the edge's constructor resolves
+  # them, not merely some image in the store.
+  let isolator = hostNixEvalIsolatorPath()
+  if isolator.len == 0 or parts.isolator != isolator or
+      isolator notin action.inputs:
+    return false
+  let nix = parts.nix
   if not (nix.isAbsolute and nix.startsWith(PortableNixStoreDir & "/")) or
       nix notin action.inputs or nix != hostNixExecutable():
     return false
   if action.argv[image .. ^1] != nixPureFlakeEvalArgv(nix,
-      report.outputs[0].path, action.outputs[0]):
+      report.outputs[0].path, action.outputs[0], isolator):
     return false
   # Its environment is exactly the Nix edges' own: the user configuration
   # isolated, the configuration directory and an empty data directory, and
@@ -10329,12 +10383,84 @@ proc isNixPureFlakeEvalEdge(action: BuildAction): bool =
     return false
   true
 
-proc nixPureFlakeDirs(action: BuildAction): seq[string] =
-  ## The flake directories of `action`'s `nix-pure-flake` reports.
-  for report in action.reportSpecsForPolicy():
-    if report.formatName == DependencyFormatName(NixPureFlakeFormatName):
-      for output in report.outputs:
-        result.add(action.expectedPath(output))
+proc nixEvalProcessStrangers(records: openArray[MonitorRecord];
+                             isolator, nix: string): seq[string] =
+  ## Everything in a capture's process tree that is not the `nix-eval` edge
+  ## running alone, described; empty when it ran alone. Alone is exactly:
+  ##
+  ## * the monitor's own root spawn (`io-mon-root-spawn`);
+  ## * every `mrProcessStart` and `mrProcessExec` in ONE pid, running the
+  ##   isolator or Nix and nothing else;
+  ## * exactly one successful exec, of Nix, and no failed one.
+  ##
+  ## Measured on a monitored run: the root spawn, a start of `unshare`, a
+  ## start of `nix` and one exec of `nix`, all in the root pid. Any other
+  ## spawn (a relative name, a fork), a second pid, another image or a second
+  ## exec is a stranger: something ran whose inputs Nix does not name.
+  var pid = none(uint64)
+  var execs = 0
+  for record in records:
+    let where = $record.kind & " pid " & $record.osPid &
+      (if record.path.len > 0: " " & record.path else: "")
+    case record.kind
+    of mrProcessSpawn:
+      if not record.detail.contains("io-mon-root-spawn"):
+        result.add(where)
+    of mrProcessStart, mrProcessExec:
+      if pid.isNone:
+        pid = some(record.osPid)
+      if record.osPid != pid.get:
+        result.add(where & " (a second process)")
+        continue
+      if record.kind == mrProcessExec:
+        if record.detail.contains(FailedExecDetailToken):
+          result.add(where & " (a failed exec)")
+          continue
+        inc execs
+        if record.path != nix:
+          result.add(where)
+      elif record.path != isolator and record.path != nix:
+        result.add(where)
+    else:
+      discard
+  # Exactly one: no exec at all means the capture holds no account of the
+  # process tree (a backend that records none, or a root whose records were
+  # lost), which is not evidence that Nix ran alone.
+  if execs > 1:
+    result.add($execs & " execs of nix")
+  elif execs == 0:
+    result.add("no exec of nix in the capture's process tree")
+
+const NixDaemonSocket = "/nix/var/nix/daemon-socket/socket"
+  ## Where the Nix daemon listens on a multi-user install.
+
+proc nixPureFlakeEvalEndpoints(action: BuildAction; monitorCli = ""):
+    seq[TrustedEndpoint] =
+  ## The Nix daemon's socket, as a trusted endpoint for this one action, when
+  ## the action is the `nix-eval` edge of a pure locked flake and only root
+  ## controls the socket (`endpointRootOwned`); otherwise nothing.
+  ##
+  ## Edge-Derived-Identities.md §5.3, the amendment "the `nix-eval` edge as
+  ## built", item 7: the daemon-socket loss does not withhold this edge's
+  ## record. It is §Class 3 branch (b), the branch `ddkNixDaemon` carries,
+  ## and it is measured for this edge. Decoded from the worker-protocol ops a
+  ## pure evaluation sends, the daemon only answers validity queries, adds
+  ## content-addressed paths (the flake source, each new `.drv`) and ensures a
+  ## locked input's source path. It never builds, because the edge pins
+  ## import-from-derivation off. The same endpoint check a machine-declared
+  ## Nix daemon passes is asked here, and asked again when the capture is
+  ## graded (`revalidatedTrustedEndpoints`).
+  if not action.isNixPureFlakeEvalEdge(monitorCli):
+    return
+  let owned = endpointRootOwned(NixDaemonSocket)
+  if owned.ok:
+    result.add(TrustedEndpoint(endpoint: NixDaemonSocket,
+      canonical: owned.canonical, name: daemonKindName(ddkNixDaemon),
+      contribution: class3Contribution(ddkNixDaemon),
+      source: "the nix-eval edge of a pure locked flake",
+      # Its isolator puts Nix in a user namespace mapping only the caller's
+      # uid (measured: the daemon's acceptor read as peeruid=65534).
+      peerUnmappedInUserNamespace: defined(linux)))
 
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
@@ -11714,6 +11840,9 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # legacy linear ``find`` made the per-action wrap-up the dominant
   # term on the 14-app / ~1044-action collections from B1/B3/B5.
   var seen: EvidenceSeenSets
+  # The monitor driver this configuration wraps actions in: the only wrapper
+  # `isNixPureFlakeEvalEdge` accepts in front of the edge's own argv.
+  let evalMonitorCli = (if config != nil: config[].monitorCliPath else: "")
   # DA-2/DA-4 — the class-3 trust this action's evidence is graded against:
   # every daemon THIS PROCESS SPAWNED (derived, DA-2) plus every daemon a
   # machine declaration named AND a check established the identity of
@@ -11726,7 +11855,7 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # talks to the same daemons as one the engine monitors, and a guard wired at
   # one of two sites is a guard half of production does not execute.
   var attribution = initMonitorPeerAttribution(trustedDaemonRegistry(),
-    trustedEndpointRegistry())
+    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli))
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -11796,7 +11925,7 @@ proc collectEvidence(action: BuildAction; strict: bool;
       # tree fails the edge, as a required report that is missing does.
       # Only the Nix edge itself may carry this evidence
       # (`isNixPureFlakeEvalEdge`); any other action naming the format fails.
-      if not action.isNixPureFlakeEvalEdge():
+      if not action.isNixPureFlakeEvalEdge(evalMonitorCli):
         result.evidence.diagnostics.add("action '" & action.id & "' " &
           "declares " & NixPureFlakeFormatName & " evidence, which only " &
           "the nix-eval edge of a pure locked flake carries: its argv must " &
@@ -12090,53 +12219,26 @@ proc collectEvidence(action: BuildAction; strict: bool;
         mesMonitorUnavailable)
       if action.cacheable:
         result.publishable = false
-  # A MONITORED pure-flake evaluation that read outside its tree, the store
-  # and Nix's own reads was not pure, so its `nix-pure-flake` evidence is not
-  # complete: keep no record (Edge-Derived-Identities.md §5.3, "makes the run
-  # fail closed: no record is stored, and the edge is reported"). The result
-  # is still this build's, so the action succeeds. The action's own outputs
-  # are its writes, not inputs, and are allowed too. Unmonitored, there is
-  # nothing to check, and the tree is the evidence.
-  let flakeDirs = action.nixPureFlakeDirs()
-  if flakeDirs.len > 0 and result.evidence.monitorReads.len > 0:
-    var allowed = nixOwnReadRoots()
-    for output in action.outputs:
-      allowed.add(absolutePath(materialPath(action.cwd, output)))
-    # The declared inputs are bound by content: the Nix executable, the
-    # system configuration and every file it includes (which need not be
-    # under `/etc/nix`), the lock and the archive receipt.
-    for input in action.inputs:
-      allowed.add(os.normalizedPath(absolutePath(materialPath(action.cwd,
-        input))))
-    # The edge's own data directory, emptied before the run: Nix looks there
-    # for saved flake settings (`trusted-settings.json`).
-    for dir in action.scratchDirs:
-      allowed.add(os.normalizedPath(absolutePath(materialPath(action.cwd,
-        dir))))
-    # Nix opens its first argument, relative to its working directory, to see
-    # whether it is a `#!nix` script before it parses any option. Measured
-    # with Nix 2.34.8: `openat(AT_FDCWD, "--extra-experimental-features")`,
-    # ENOENT. That one path, and no other under the working directory.
+  # Where the monitor ran the `nix-eval` edge of a pure locked flake, only
+  # its PROCESS TREE decides (Edge-Derived-Identities.md §5.3, the amendment
+  # "the `nix-eval` edge as built", item 7). That edge is keyed by what Nix
+  # names, which is complete only if Nix ran alone. Measured, it does: one
+  # exec of Nix, by the isolator, in the isolator's own pid, and no other
+  # process. Any other exec or spawn the capture records means something else
+  # ran, whose inputs Nix does not name, so no record is kept and the next
+  # build evaluates again. The result is still this build's.
+  if action.monitorEvidenceRequired() and
+      action.isNixPureFlakeEvalEdge(evalMonitorCli):
     let image = executedImageArgvIndex(action.argv)
-    if image >= 0 and image + 1 < action.argv.len and action.cwd.isAbsolute and
-        action.argv[image + 1] == "--extra-experimental-features":
-      allowed.add(os.normalizedPath(
-        materialPath(action.cwd, action.argv[image + 1])))
-    var reads: seq[string]
-    for read in result.evidence.monitorReads:
-      # A read under the action's working directory may be recorded relative
-      # to it; one that cannot be placed stays relative and is refused.
-      reads.add(
-        if read.isAbsolute or action.cwd.len == 0 or
-            not action.cwd.isAbsolute: read
-        else: action.cwd / read)
-    for dir in flakeDirs:
-      let refusal = nixPureFlakeReadRefusal(reads, dir, allowed)
-      if refusal.len > 0:
-        result.evidence.diagnostics.add("action '" & action.id & "': " &
-          refusal)
-        result.refuseCachePublication(cirImpureNixEvaluation)
-        break
+    let parts = nixPureFlakeEvalArgvParts(action.argv[image .. ^1])
+    let strangers = nixEvalProcessStrangers(seen.processRecords,
+      parts.isolator, parts.nix)
+    if strangers.len > 0:
+      result.evidence.diagnostics.add("action '" & action.id & "': the " &
+        "nix-eval edge of a pure locked flake ran more than nix alone (" &
+        strangers.join(", ") & "), so what Nix names is not all it read; " &
+        "the result is used for this build and no record is kept")
+      result.refuseCachePublication(cirNixEvalChildProcess)
   # M9.R.75 — R6 (source-write reject) post-hoc monitor-evidence check.
   # Spec cite: reprobuild-specs Filesystem-Policy-And-Observed-Inputs.md
   # §"Source Rewrites" (lines 264-278): "source rewrites are errors" is

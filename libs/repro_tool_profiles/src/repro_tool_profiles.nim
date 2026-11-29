@@ -6896,6 +6896,11 @@ const
     ## The provisioner of a mode-2 `nix-eval` edge, a built-in.
   NixFlakeArchiveProvisionerName* = "nix-flake-archive"
     ## The provisioner of a mode-1 plan's fetch edge, a built-in.
+  NixPureEvalEntropyJustification = "Nix draws randomness for its own " &
+    "temporary names and connection state; a pure evaluation's result, the " &
+    "derivation path, is a hash of the derivation it computes from the " &
+    "flake tree and its locked inputs, so that randomness cannot reach it " &
+    "(operator decision, 2026-11-29)"
 proc nixConfDir(): string =
   ## The directory Nix reads its system configuration from: `NIX_CONF_DIR`,
   ## else `/etc/nix`. The edges set it explicitly, so the configuration they
@@ -7113,6 +7118,18 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       expressionFile: plan.expressionFile,
       reason: "the tool store " & store & " is inside the flake " &
         plan.flakeDir & ", so it is re-evaluated on every build")
+  # A pure evaluation runs with no network, so that a hash-locked fetch in an
+  # expression either arrives through the daemon by its hash or fails. A host
+  # that cannot isolate it re-evaluates every build.
+  var isolator = ""
+  if plan.mode == nemPureFlake:
+    let probe = hostNixEvalIsolator(nix)
+    if probe.executable.len == 0:
+      plan = NixEvalPlan(mode: nemReEvaluated,
+        expressionFile: plan.expressionFile,
+        reason: probe.reason & ", so it is re-evaluated on every build")
+    else:
+      isolator = probe.executable
   result.mode = plan.mode
   let evalId = "nix-eval." & stem
   result.drvPathFile = state / "nix-eval" / (evalId & ".drvpath")
@@ -7157,9 +7174,10 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       netDestinations = ["nix://path:" & plan.flakeDir])
     archive.argv = @[NixFlakeArchiveProvisionerName, "path:" & plan.flakeDir]
     let eval = action(evalId,
-      nixPureFlakeEvalArgv(nix, plan.flakeDir, result.drvPathFile, system),
+      nixPureFlakeEvalArgv(nix, plan.flakeDir, result.drvPathFile, isolator,
+        system),
       cwd = store,
-      inputs = common & @[lock, receipt],
+      inputs = common & @[isolator, lock, receipt],
       outputs = [result.drvPathFile],
       commandStatsId = "repro nix eval edge",
       cacheable = true,
@@ -7168,6 +7186,14 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
         "\0pure-flake\0" & plan.installable & hostFacts & "\0" &
         nixPureFlakeTreeStamp(plan.flakeDir)),
+      # Operator decision, 2026-11-29, scoped to
+      # this edge and to the `nix` image: Nix's own randomness does not reach
+      # the derivation path a pure evaluation computes. The isolator execs
+      # Nix in its own pid, so a monitor's capture names `nix` for the pid
+      # that draws.
+      entropyBlessedImages = [EntropyBlessedTool(image: "nix",
+        spec: "Edge-Derived-Identities.md §5.3",
+        justification: NixPureEvalEntropyJustification)],
       actionCachePolicy = ffpChecksum,
       dependencyPolicy = DependencyGatheringPolicy(
         kind: dgRecognizedFormatValidatedByMonitor,

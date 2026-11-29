@@ -26,12 +26,17 @@
 ## (`NixEvalEnvironment`), and write the `drvPath` to the edge's one output
 ## with `nix eval --write-to`.
 ##
-## Nix's own reads. Whatever the expression, Nix reads its configuration,
-## its store database and daemon socket, its fetcher and evaluation caches,
-## TLS roots and some kernel interfaces (`nixOwnReadRoots`). A monitored run
-## of a mode-1 edge may read those and the store, and its tree. Any other read
-## means the evaluation was not really pure, and `nixPureFlakeReadRefusal`
-## refuses to keep the result.
+## Keyed by what Nix names. A pure locked flake's evaluation depends on its
+## tree (contents, membership, `lastModified`, executable bits,
+## `nixPureFlakeTreeStamp`), its lock, Nix and Nix's configuration, and on
+## nothing else, because pure mode refuses every other read except a fetch
+## whose hash is written in the tree. It runs with no network
+## (`nixEvalIsolationPrefix`), so such a fetch either arrives through the
+## daemon by that hash or fails. Measured: it runs as one process. Where a
+## monitor is wired, only its process tree decides; a child process keeps no
+## record. Whatever the expression, Nix also reads its configuration, its
+## store database and daemon socket, its caches, TLS roots and some kernel
+## interfaces (`nixOwnReadRoots`); those are kept out of a monitored record.
 ##
 ## References: Nix's flake reference syntax, including `path:`
 ## (https://nix.dev/manual/nix/2.34/command-ref/new-cli/nix3-flake.html);
@@ -41,12 +46,14 @@
 ## `NIX_USER_CONF_FILES` settings
 ## (https://nix.dev/manual/nix/2.34/command-ref/conf-file.html).
 
-import std/[algorithm, json, os, strutils, times]
+import std/[algorithm, json, os, osproc, strtabs, strutils, tables, times]
 
 when defined(posix):
   import std/posix
 
+import ./ambient_execution
 import ./nix_store_identity
+import ./process_streams
 
 const
   NixPureFlakeFormatName* = "nix-pure-flake"
@@ -226,15 +233,155 @@ proc nixConfigFiles*(confDir: string): tuple[present, absent: seq[string]] =
   result.present.sort()
   result.absent.sort()
 
-proc nixPureFlakeEvalArgv*(nix, flakeDir, outputPath: string;
+const
+  NixDenyNetworkProfile* =
+    "(version 1)(allow default)(deny network-outbound (remote ip))" &
+    "(deny network-inbound (local ip))"
+    ## The macOS `sandbox-exec` profile a mode-1 evaluation runs under: every
+    ## IP connection refused, unix sockets (the Nix daemon's) allowed.
+
+proc nixEvalIsolationPrefix*(isolator: string): seq[string] =
+  ## The argv a mode-1 evaluation is run behind, so that it has no network
+  ## (Edge-Derived-Identities.md §5.3, the amendment "the `nix-eval` edge as
+  ## built", item 7). On Linux, an empty network namespace: `unshare --net`,
+  ## in a user namespace that maps the caller's own uid (`--map-current-user`)
+  ## so no privilege is needed; the daemon's unix socket is still reachable,
+  ## because it is a path, not a network address. On macOS, `sandbox-exec`
+  ## with `NixDenyNetworkProfile`. Either way Nix is exec'd in the same
+  ## process, so the evaluation is still that one process.
+  ##
+  ## Measured (Nix 2.34.8 on Linux; Nix 2.34.7 on macOS 26.5.2): a pure
+  ## evaluation succeeds behind it, and a hash-locked remote fetch that no
+  ## binary cache holds fails ("Could not connect"). A path the daemon can
+  ## substitute by hash still arrives, through the daemon, which is outside
+  ## the isolation; it is fixed by the hash written in the tree.
+  when defined(macosx):
+    @[isolator, "-p", NixDenyNetworkProfile]
+  else:
+    @[isolator, "--net", "--map-current-user", "--"]
+
+proc nixPureFlakeEvalArgv*(nix, flakeDir, outputPath, isolator: string;
                            system = nixHostSystem()): seq[string] =
-  ## The exact argv of a mode-1 `nix-eval` edge. The engine compares an
-  ## action's argv against this before it lets the action run unmonitored or
-  ## accepts its `nix-pure-flake` evidence: the tree is complete evidence
-  ## only because the process is Nix in pure mode on that tree.
+  ## The exact argv of a mode-1 `nix-eval` edge: the isolation, then the host's
+  ## Nix in pure mode on the flake. The engine compares an action's argv
+  ## against this before it accepts the action's `nix-pure-flake` evidence or
+  ## lets it run unmonitored: the tree is complete evidence only because the
+  ## process is Nix in pure mode on that tree, with no network.
   let plan = NixEvalPlan(mode: nemPureFlake, flakeDir: flakeDir,
     installable: nixFlakeInstallable(flakeDir, system))
-  @[nix] & nixEvalArgs(plan, outputPath)
+  nixEvalIsolationPrefix(isolator) & @[nix] & nixEvalArgs(plan, outputPath)
+
+proc nixPureFlakeEvalArgvParts*(argv: openArray[string]):
+    tuple[ok: bool; isolator, nix: string] =
+  ## The isolator and the Nix an argv shaped like `nixPureFlakeEvalArgv`
+  ## names, or `ok = false`. It only locates them; whether the whole argv is
+  ## the edge's is answered by comparing it with `nixPureFlakeEvalArgv`.
+  let prefix = nixEvalIsolationPrefix("")
+  if argv.len <= prefix.len:
+    return
+  (ok: true, isolator: argv[0], nix: argv[prefix.len])
+
+const NixNetInterfacesExpr* =
+  "builtins.concatStringsSep \"\\n\" (builtins.attrNames " &
+  "(builtins.readDir \"/proc/self/net/dev_snmp6\"))"
+  ## A Nix expression whose value is the network interfaces of the evaluating
+  ## process's own network namespace, one per line: `/proc/self/net` is per
+  ## namespace, and `dev_snmp6` holds one entry per interface. A directory
+  ## listing, because `builtins.readFile` reads a `/proc` file as empty (it
+  ## trusts the file's size, which is 0). Measured: `lo` alone behind
+  ## `unshare --net`, the host's interfaces without it.
+
+proc nixNetDevInterfaces*(listing: string): seq[string] =
+  ## The interface names `NixNetInterfacesExpr` printed, sorted.
+  for line in listing.splitLines():
+    let name = line.strip()
+    if name.len > 0:
+      result.add(name)
+  result.sort()
+
+proc hostNixEvalIsolatorPath*(): string =
+  ## Where the host's isolator is, without running it: `unshare` on PATH on
+  ## Linux, resolved through links; `/usr/bin/sandbox-exec` on macOS; "" when
+  ## there is none. `hostNixEvalIsolator` proves it works; the engine compares
+  ## an edge's argv with this, so the two cannot name different tools.
+  when defined(macosx):
+    if fileExists("/usr/bin/sandbox-exec"): "/usr/bin/sandbox-exec" else: ""
+  elif defined(linux):
+    uncontrolledFindExe("unshare")
+  else:
+    ""
+
+proc probeNixEvalIsolator(nix: string): tuple[executable, reason: string] =
+  ## The probe `hostNixEvalIsolator` memoises; see there.
+  let isolator = hostNixEvalIsolatorPath()
+  if isolator.len == 0:
+    return ("", "this host has no way to run the evaluation without a " &
+      "network (unshare on Linux, sandbox-exec on macOS)")
+  if nix.len == 0:
+    return ("", "this host has no nix")
+  # On Linux the probe also shows that the namespace really has no network:
+  # Nix itself, behind the isolator, reads the interfaces the kernel gives
+  # its process, and only the loopback may be there. An `unshare` that just
+  # ran its command would show the host's. On macOS the profile is the
+  # isolation; the probe shows Nix runs under it.
+  let probe =
+    when defined(linux):
+      nixEvalIsolationPrefix(isolator) & @[nix,
+        "--extra-experimental-features", "nix-command", "eval", "--raw",
+        "--impure", "--option", "eval-cache", "false", "--expr",
+        NixNetInterfacesExpr]
+    else:
+      nixEvalIsolationPrefix(isolator) & @[nix, "--version"]
+  # With the edge's own isolation from the user's Nix configuration: a user
+  # setting Nix cannot honour (a plugin that does not exist) must not make
+  # the host look unable to isolate.
+  let env = newStringTable(modeCaseSensitive)
+  for key, value in envPairs():
+    env[key] = value
+  for entry in NixEvalEnvironment:
+    let eq = entry.find('=')
+    env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+  try:
+    var p = uncontrolledStartProcess(probe[0], args = probe[1 .. ^1],
+      env = env, options = {poStdErrToStdOut})
+    let output = drainStream(p.outputStream)
+    let code = p.waitForExit()
+    p.close()
+    if code != 0:
+      return ("", "running nix behind " & isolator & " failed (exit " &
+        $code & "): " & output.strip())
+    when defined(linux):
+      let interfaces = nixNetDevInterfaces(output)
+      if interfaces != @["lo"]:
+        return ("", "nix behind " & isolator & " still sees network " &
+          "interfaces " & $interfaces & ", so the evaluation would not be " &
+          "isolated")
+  except CatchableError as err:
+    return ("", "running nix behind " & isolator & " failed: " & err.msg)
+  (isolator, "")
+
+var isolatorProbes {.threadvar.}: Table[string, tuple[executable,
+  reason: string]]
+
+proc hostNixEvalIsolator*(nix: string): tuple[executable, reason: string] =
+  ## The host's isolator for a mode-1 evaluation, proved by running Nix
+  ## behind it, or "" and why not. A host that cannot isolate the evaluation
+  ## re-evaluates it on every build (mode 2), because its network could not
+  ## be closed.
+  ##
+  ## On Linux the proof is that Nix, behind the isolator, sees only the
+  ## loopback (`NixNetInterfacesExpr`). That reads `dev_snmp6`, which exists
+  ## only where IPv6 is enabled; a host booted with IPv6 disabled fails the
+  ## probe and re-evaluates every build, the safe direction.
+  ##
+  ## Asked once per isolator and Nix in a process: the probe is a whole
+  ## `nix eval`, and graph construction asks it for every pure flake.
+  ## Uncontrolled deliberately, like the Nix it isolates: the host's own
+  ## tool.
+  let key = hostNixEvalIsolatorPath() & "\0" & nix
+  if key notin isolatorProbes:
+    isolatorProbes[key] = probeNixEvalIsolator(nix)
+  isolatorProbes[key]
 
 proc nixFlakeArchiveArgs*(flakeDir: string): seq[string] =
   ## The arguments after `argv[0]` of a mode-1 plan's fetch edge: copy the
@@ -328,14 +475,6 @@ proc nixOwnReadRoots*(cacheHome = getEnv("XDG_CACHE_HOME");
       unique.add(item)
   result = unique
 
-proc isAtOrUnder(path, root: string): bool =
-  ## Whether `path` is `root` or below it, by whole components. Both are
-  ## absolute and normalized.
-  if path == root:
-    return true
-  let prefix = if root.endsWith('/'): root else: root & '/'
-  path.startsWith(prefix)
-
 proc nixPureFlakeTree*(flakeDir: string): NixPureFlakeTree =
   ## Read the evidence of a mode-1 edge from the flake tree on disk: every
   ## entry, without following links. Raises `NixEvalError` when the
@@ -412,31 +551,3 @@ proc nixPureFlakeTreeStamp*(flakeDir: string): string =
   for path in executables:
     result.add("executable " & path & "\n")
 
-proc nixPureFlakeReadRefusal*(reads: openArray[string]; flakeDir: string;
-                              ownReadRoots: openArray[string]): string =
-  ## Why a monitored run of a mode-1 edge must not be kept, or "" when it
-  ## may. Every read must be in the flake tree, or under one of Nix's own
-  ## read roots (`nixOwnReadRoots`). A read anywhere else means the
-  ## evaluation was not really pure. A relative read cannot be placed and
-  ## is refused too.
-  let tree = normalizedPath(absolutePath(flakeDir))
-  for read in reads:
-    if not read.isAbsolute:
-      return "nix-pure-flake: the monitored evaluation read a path that " &
-        "cannot be placed (it is relative): " & read & "; the result is " &
-        "used for this build and no record is kept"
-    let path = normalizedPath(read)
-    if path.isAtOrUnder(tree):
-      continue
-    var own = false
-    for root in ownReadRoots:
-      if path.isAtOrUnder(root):
-        own = true
-        break
-    if own:
-      continue
-    return "nix-pure-flake: the monitored evaluation read " & path &
-      ", which is outside the flake tree " & tree & ", the Nix store and " &
-      "Nix's own reads, so it was not a pure evaluation; the result is " &
-      "used for this build and no record is kept"
-  ""
