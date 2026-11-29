@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22201,
+      "case": 22203,
       "suite": 5217
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26393,
+      "nim-unittest": 26395,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27418,
+    "itemsTotal": 27420,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,10 +349,10 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.05,
-    "caseItemsInCatalog": 22201,
-    "casesAddressableThroughTheSurface": 20886,
+    "caseItemsInCatalog": 22203,
+    "casesAddressableThroughTheSurface": 20888,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22181,
+    "distinctCaseIdentities": 22183,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
       "agree": 3354,
@@ -363,14 +363,14 @@
     "sourcesAddressableThroughTheSurface": 3363,
     "sourcesNotAddressable": 8,
     "trackedNimSuiteSources": 3371,
-    "trackedStaticCaseCount": 21302
+    "trackedStaticCaseCount": 21304
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "6882610a2fff29b4f2e02f71a6d15f3766798a808306ed98c9c598e14d423373"
+    "sha256": "a9f0647060f8367d3594ffe0135e9074dfdd3827b6d3aad69cf4409ab154cc46"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [

@@ -1998,15 +1998,15 @@ type
     ## m9r72_phaseB_gap_enumeration.txt Gap I.
     mesComplete            ## Level 0
     mesKnownScopeLoss
-      ## Level 1. NOT the same handling as Level 2, and the difference is
-      ## the one a reader most needs: a Level 1 action PUBLISHES its own
-      ## action-cache record and narrows the consequence to the paths it
-      ## produced (``EvidenceCollection.invalidatedPaths``), while a Level
-      ## 2 action withholds its publish and disables hits session-wide.
-      ## The two were collapsed until M9.R.73.2 shipped Gap II's narrow
-      ## path-set invalidation; a comment still saying so invites the
-      ## conclusion that a Level 1 action is as safe as one that never
-      ## published, which is exactly backwards.
+      ## Level 1. Both Level 1 and Level 2 withhold the affected action's
+      ## OWN record: its key lacks the inputs whose reads were lost, and
+      ## nothing that compensates outlives the session. They differ in
+      ## what ELSE they invalidate: Level 1 narrows the consequence to the
+      ## paths the action produced (``EvidenceCollection.invalidatedPaths``)
+      ## and other actions keep their hits, while Level 2 disables hits
+      ## session-wide. Earlier engines stored a Level 1 action's own record,
+      ## and a later session served it after a lost input changed; it is no
+      ## longer stored, and one an earlier engine stored is not served.
     mesUnknownScopeLoss    ## Level 2
     mesMonitorUnavailable  ## Level 3
 
@@ -5671,6 +5671,28 @@ proc unservableCacheRecordReason*(action: BuildAction;
     "that refuses to, or arrived from a producer that lacks it. Re-running. " &
     "Spec: Failure-Semantics.md:11-12, " &
     "Reprobuild-Development.milestones.org M17."
+
+proc storedLevel1RecordReason(cache: ActionCache; action: BuildAction;
+                               record: ActionResultRecord): string =
+  ## Why a record an EARLIER engine stored at monitor-loss Level 1 must not be
+  ## served, or `""`.
+  ##
+  ## This engine stores no Level-1 record (`applyMonitorEvidenceStatus`): its
+  ## key lacks the reads the loss took, and the narrowing that compensated
+  ## lived only in the session that saw the loss. Earlier engines did store
+  ## one, with the level in its access sidecar (`InputAccesses.evidenceLevel`).
+  ## Such a record would be served after a lost input changed. The check is
+  ## `recordStoredAtKnownScopeLoss`, which also finds the sidecar of a
+  ## metadata-only projection (whose strong fingerprint is zeroed), and which
+  ## the whole-graph metadata scan applies too. A record with no sidecar, or
+  ## one that does not state a level, cannot be told apart from a Level-0
+  ## one and is served as before.
+  if not cache.recordStoredAtKnownScopeLoss(record):
+    return ""
+  "action '" & action.id & "': refusing a cached record stored after a " &
+    "known-scope (Level 1) monitor loss. Its key lacks the inputs whose " &
+    "reads were lost, so it could be served after one of them changed. " &
+    "Re-running."
 
 proc cachedResultReusableInPlace(action: BuildAction;
                                  declaredOutputsPresent: bool): bool =
@@ -9843,9 +9865,10 @@ proc gradeCaptureScope(profileRecords: openArray[MonitorRecord];
   # same mistake as grading a deliberate narrowing `mcIncomplete`, which DA-1i
   # already discarded — one rung further up the ladder.
   #
-  # DELIBERATELY NOT LEVEL 1 EITHER. Level 1 publishes the action's own record
-  # and only gates DOWNSTREAM lookups; here it is precisely this action's own
-  # input set that is narrower than this build trusts.
+  # DELIBERATELY NOT LEVEL 1 EITHER. Level 1 also withholds the action's own
+  # record, but it bounds the consequence for OTHER actions to the paths this
+  # one produced; here the dropped observations name paths nobody wrote down,
+  # so there is no such bound to claim.
   #
   # AND THE COST IS NAMED RATHER THAN ELIDED: Level 2 additionally flips the
   # scheduler's session-wide `sessionCacheHitsDisabled`, so one refused
@@ -10692,22 +10715,24 @@ proc applyMonitorEvidenceStatus(action: BuildAction;
     # memo). Populate ``invalidatedPaths`` with the materialized
     # output paths and let the scheduler fold them into a
     # session-scoped accumulator that gates DOWNSTREAM cache
-    # lookups. The current action still publishes its own cache
-    # entry — the narrow invalidation covers downstream consumers
-    # of its outputs, not the action itself.
+    # lookups.
     #
-    # That entry is LOCAL. Campaign M17 (Edge-Derived-Identities.md §3.4
-    # item 1): the narrowing lives in this session's memory and travels
-    # with nothing, so neither cross-host publisher offers a Level-1
-    # record. The publish sites pass `evidenceLevelOf(monitorStatus)` on,
-    # and the portable recorder stores it beside the record so a later
-    # local hit does not publish it either.
+    # The action's OWN record is withheld, exactly as at Level 2. It
+    # would be keyed on a read set that lacks the reads the kill lost,
+    # and the narrowing above lives in this session's memory only: a
+    # later session would serve it after one of those lost inputs
+    # changed. Nothing is stored, so nothing is offered to
+    # either cross-host publisher. Both publishers still refuse a record
+    # whose stored level is Level 1, which is what an older engine left
+    # in a local cache (Edge-Derived-Identities.md §3.4 item 1).
     col.evidence.diagnostics.add(
-      "monitor depfile has known-scope loss; downstream cache " &
-      "lookups intersecting this action's outputs will be skipped " &
-      "this session per Failure-Semantics.md §Monitoring Failures " &
-      "and Monitor-Loss-Path-Invalidation.md")
+      "monitor depfile has known-scope loss; this action's cache " &
+      "record is withheld and downstream cache lookups intersecting " &
+      "its outputs will be skipped this session per " &
+      "Failure-Semantics.md §Monitoring Failures and " &
+      "Monitor-Loss-Path-Invalidation.md")
     if action.cacheable:
+      col.refuseCachePublication(cirMonitorLoss)
       for output in action.outputs:
         col.invalidatedPaths.incl(materialPath(action.cwd, output))
   of mesUnknownScopeLoss:
@@ -11848,8 +11873,9 @@ proc collectEvidence(action: BuildAction; strict: bool;
     # M9.R.72.3 — implement the spec's monitor-loss ladder from
     # Failure-Semantics.md §"Monitoring Failures":
     #   Level 0 (mesComplete):        publish action-cache record.
-    #   Level 1 (mesKnownScopeLoss):  the action succeeds AND PUBLISHES
-    #                                 its own action-cache record; the
+    #   Level 1 (mesKnownScopeLoss):  the action succeeds and does NOT
+    #                                 publish its own action-cache record
+    #                                 (its key lacks the lost reads); the
     #                                 consequence is narrowed to the paths
     #                                 the loss can have reached, which for
     #                                 kill-before-flush is this action's
@@ -23817,6 +23843,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # there, and states the reason once.
       if action.unservableCacheRecordReason(hotRecord.get()).len > 0:
         return none(BuildRunResult)
+      if cache.storedLevel1RecordReason(action, hotRecord.get()).len > 0:
+        return none(BuildRunResult)
       hotRecords.add(hotRecord.get())
       hotRecordEnvResolvers.add(action.actionEnvResolver(unsafeAddr config))
     let lookupStart = statStart()
@@ -26608,7 +26636,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # was already on disk. See `unservableCacheRecordReason` for what it
           # refuses and, just as importantly, what it does not try to.
           if lookup.status in {aclHit, aclHybridCutoff}:
-            let refusal = action.unservableCacheRecordReason(lookup.record)
+            var refusal = action.unservableCacheRecordReason(lookup.record)
+            if refusal.len == 0:
+              refusal = cache.storedLevel1RecordReason(action, lookup.record)
             if refusal.len > 0:
               runResult.trace(id, "cache-record-refused", refusal)
               lookup = ActionCacheLookup(status: aclMissNoRecord,

@@ -335,6 +335,13 @@ type
       ## on-disk version. Existing cache entries keep their keys and stay
       ## readable by an older peer.
     strongFingerprint*: ContentDigest
+    projectedFromStrong*: ContentDigest
+      ## On a metadata-only projection (`hotMetadataRecord`), which zeroes
+      ## `strongFingerprint` so the projection is never mistaken for a
+      ## restorable record: the strong fingerprint of the full record it was
+      ## made from, so that record's sidecars (its evidence level) can still
+      ## be found. Zero on every other record. NOT serialized and NOT part
+      ## of either fingerprint, like `determinism` below.
     outputPayloadKind*: OutputPayloadKind
     outputs*: seq[OutputBlob]
     determinism*: EntryDeterminism
@@ -4365,6 +4372,7 @@ proc hotMetadataRecord(record: ActionResultRecord): ActionResultRecord =
   for i in 0 ..< result.outputs.len:
     result.outputs[i].blob = CasBlobRef()
   result.outputPayloadKind = opkMetadataOnly
+  result.projectedFromStrong = record.strongFingerprint
   result.strongFingerprint = ContentDigest()
 
 proc recordTail(payload: openArray[byte]): uint32 =
@@ -6048,6 +6056,38 @@ proc loadRecordsForWeak(cache: ActionCache; weak: ContentDigest):
         if result.len > MaxRecFilesPerEdge:
           result = result[result.len - MaxRecFilesPerEdge .. ^1]
 
+proc inputAccessesFor*(cache: ActionCache; weak, strong: ContentDigest):
+    Option[InputAccesses] =
+  ## The accesses recorded for one (edge, path-set) pair, or `none` when no
+  ## sidecar is there or it cannot be read: a record written before the
+  ## sidecar existed, one installed from a peer, or one whose sidecar was
+  ## lost.
+  let strongHex = digestHex(strong)
+  let path = cache.perEdgeDirPath(weak) / inputAccessFileName(strongHex)
+  if not fileExists(extendedPath(path)):
+    return none(InputAccesses)
+  try:
+    decodeInputAccesses(bytes(readFile(extendedPath(path))), strongHex)
+  except OSError, IOError:
+    none(InputAccesses)
+
+proc recordStoredAtKnownScopeLoss*(cache: ActionCache;
+                                   record: ActionResultRecord): bool =
+  ## Whether `record` was stored after a known-scope (Level 1) monitor loss,
+  ## as its access sidecar states. This engine stores no such record; an
+  ## earlier one did, and such a record must not be served: its key lacks the
+  ## reads the loss took. A metadata-only projection is checked through the
+  ## full record it was made from (`projectedFromStrong`). A record with no
+  ## sidecar, or one that states no level, cannot be told apart from a
+  ## Level-0 record and is not refused here.
+  let strong =
+    if record.strongFingerprint != ContentDigest(): record.strongFingerprint
+    else: record.projectedFromStrong
+  if strong == ContentDigest():
+    return false
+  let accesses = cache.inputAccessesFor(record.weakFingerprint, strong)
+  accesses.isSome and accesses.get().evidenceLevel == elKnownScopeLoss
+
 proc scanHotIndexMetadataInputsUnchanged*(cache: ActionCache;
                                           probes: openArray[HotMetadataProbe];
                                           metadataCache: ptr FileMetadataCache = nil;
@@ -6145,6 +6185,13 @@ proc scanHotIndexMetadataInputsUnchanged*(cache: ActionCache;
     # reported as `hmssMissingRecord` for the same reason: the scheduler
     # re-consults the edge and `lookupActionResult` names the host.
     if not record.servableOnThisHost(probe.determinism):
+      return HotMetadataScan(status: hmssMissingRecord,
+        recordCount: totalRecords, checkedInputCount: checkedInputs)
+    # A record an earlier engine stored after a known-scope (Level 1)
+    # monitor loss: its key lacks the reads the loss took, so it must not be
+    # served. `hmssMissingRecord` for the reason given above; the scheduler's
+    # lookup seam refuses it again and names the loss.
+    if cache.recordStoredAtKnownScopeLoss(record):
       return HotMetadataScan(status: hmssMissingRecord,
         recordCount: totalRecords, checkedInputCount: checkedInputs)
     # M10 — the OBSERVED ENVIRONMENT has to be checked on this path too.
@@ -7052,20 +7099,6 @@ proc recordInputAccesses*(cache: ActionCache; weak, strong: ContentDigest;
       try: removeFile(extendedPath(tmpPath))
       except OSError: discard
 
-proc inputAccessesFor*(cache: ActionCache; weak, strong: ContentDigest):
-    Option[InputAccesses] =
-  ## The accesses recorded for one (edge, path-set) pair, or `none` when no
-  ## sidecar is there or it cannot be read: a record written before the
-  ## sidecar existed, one installed from a peer, or one whose sidecar was
-  ## lost.
-  let strongHex = digestHex(strong)
-  let path = cache.perEdgeDirPath(weak) / inputAccessFileName(strongHex)
-  if not fileExists(extendedPath(path)):
-    return none(InputAccesses)
-  try:
-    decodeInputAccesses(bytes(readFile(extendedPath(path))), strongHex)
-  except OSError, IOError:
-    none(InputAccesses)
 
 # ---------------------------------------------------------------------------
 # Action-output sidecar (Provider-Compile-Tiering.md §"A TryCompile hit must
