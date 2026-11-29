@@ -1467,17 +1467,17 @@
     "nim-shm-queue-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1794438542,
-        "narHash": "sha256-x9UKDQRIJtADZqwKJsBR2AMG2OPZWqj8ztf/xDn17v4=",
+        "lastModified": 1795874999,
+        "narHash": "sha256-rOeIpG5GTnHuh7T3jfMHuJS45i4VIaDnAOym6FSU1FQ=",
         "owner": "metacraft-labs",
         "repo": "nim-shm-queue",
-        "rev": "8dff4ad246ff4b15ef63ddf7d65938af3115f844",
+        "rev": "4ef19fef4ed433a1286b5b7f555dd70293d69191",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "nim-shm-queue",
-        "rev": "8dff4ad246ff4b15ef63ddf7d65938af3115f844",
+        "rev": "4ef19fef4ed433a1286b5b7f555dd70293d69191",
         "type": "github"
       }
     },
