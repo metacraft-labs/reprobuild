@@ -27772,7 +27772,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     source: "tests/integration/t_home_profile_catalog_imports.nim",
     binary: "build/test-bin/t_home_profile_catalog_imports",
     defines: @[],
-    requiresReproBinary: false,
+    requiresReproBinary: true,
     requiresMonitorShim: false,
     extraPassC: @[],
     extraPassL: @[],

@@ -40,7 +40,7 @@
 ## already use for tools nixpkgs does not carry) pinned to
 ## ``AppImageToolUrl`` and ``AppImageToolSha256`` — the SAME asset, the
 ## SAME sha256, fetched by nix instead of by reprobuild. See
-## ``nix/appimagetool-1.9.1/default.nix`` for why the expression is a
+## ``nix/appimagetool-1.9.1/package.nix`` for why the expression is a
 ## plain copy rather than ``autoPatchelfHook`` or ``wrapType2``.
 ##
 ## ``archiveType = "raw"`` because the asset is not an archive: an
