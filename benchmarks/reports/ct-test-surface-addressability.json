@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22062,
-      "suite": 5195
+      "case": 22071,
+      "suite": 5198
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26249,
+      "nim-unittest": 26261,
       "python-pytest": 7,
       "python-unittest": 998
     },
-    "itemsTotal": 27257,
+    "itemsTotal": 27269,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22062,
-    "casesAddressableThroughTheSurface": 20762,
+    "caseItemsInCatalog": 22071,
+    "casesAddressableThroughTheSurface": 20771,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22042,
+    "distinctCaseIdentities": 22051,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3341,
-      "compared": 3350,
+      "agree": 3344,
+      "compared": 3353,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3350,
+    "sourcesAddressableThroughTheSurface": 3353,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3358,
-    "trackedStaticCaseCount": 21177
+    "trackedNimSuiteSources": 3361,
+    "trackedStaticCaseCount": 21186
   },
   "schemaVersion": 2,
   "surface": {
@@ -2648,6 +2648,7 @@
     "tests/integration/t_gem_closure_offline_install.nim",
     "tests/integration/t_generated_envrc_block_never_runs_hooks_ensure.nim",
     "tests/integration/t_generated_hook_remedies_name_each_path_as_one_shell_word.nim",
+    "tests/integration/t_generated_project_index_never_dirties_the_workspace_root.nim",
     "tests/integration/t_genuine_tier_policy_refuses_emulated_cvm_evidence.nim",
     "tests/integration/t_git_answer_probes_read_stdout_not_warnings.nim",
     "tests/integration/t_git_object_store_lookups_are_not_cache_inputs.nim",
@@ -3360,6 +3361,7 @@
     "tests/integration/t_workspace_init_clones_missing_and_reports_existing.nim",
     "tests/integration/t_workspace_init_clones_org_root_repo_and_syncs_into_named_path.nim",
     "tests/integration/t_workspace_init_cold_starts_a_flat_settings_root.nim",
+    "tests/integration/t_workspace_init_recreates_a_deleted_checkout.nim",
     "tests/integration/t_workspace_init_resolves_url_shorthand_and_default_host.nim",
     "tests/integration/t_workspace_list_walks_resolved_repos.nim",
     "tests/integration/t_workspace_lock_latest_resolves_via_git_history_per_repo.nim",
@@ -3667,6 +3669,7 @@
     "tests/unit/t_recipe_lock_consistency_check.nim",
     "tests/unit/t_recipe_module_init_solves_only_for_a_toolchain_variant.nim",
     "tests/unit/t_recipe_pin_edit.nim",
+    "tests/unit/t_recipe_without_cli_block_compiles_against_clispec.nim",
     "tests/unit/t_repo_fragment_role_keys.nim",
     "tests/unit/t_repo_fragment_writer_emits_only_repo_v2.nim",
     "tests/unit/t_repo_relocation_move_ordering.nim",

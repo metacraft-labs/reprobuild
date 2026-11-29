@@ -53,17 +53,36 @@ proc providerStartupFailurePackages*(): seq[string] =
       result.add(name)
 
 proc providerStartupFailureSummary*(): string =
-  ## One line naming every package whose startup body failed during this
-  ## build, or "" when none did. The failures stay non-fatal (each skips only
-  ## that package's registrations), but they scroll past long before a build
-  ## ends; this is what the operator sees last.
+  ## One line naming every package whose ``build:`` body raised during a
+  ## provider's STARTUP PASS in this build, or "" when none did.
+  ##
+  ## The line has to say what was skipped, because the obvious reading of
+  ## "a package's startup failed" is that its graph was dropped from the
+  ## build, and it was not. The startup pass (``macros_b.nim``'s
+  ## ``providerModeInitCall``) runs every body once with no request -- so
+  ## no project root and none of the variants only a real build passes --
+  ## and its one durable effect is pre-populating the shell/fetch registry.
+  ## A failure there is contained and costs that pass only: the same body
+  ## runs again for every real request, and a raise THERE fails the build
+  ## as it always did. So a green build that prints this line still built
+  ## every graph it asked for, the failing packages' included.
+  ##
+  ## The failures scroll past long before a build ends, so this is what the
+  ## operator sees last. It names the remedy as well, so the next reader
+  ## fixes the recipe instead of hunting for a lost graph: a body that
+  ## cannot do its work without a request asks ``providerStartupBodyActive()``
+  ## and skips that work during the pass (as the stdlib's ``nim.c`` publish
+  ## tagging does).
   let names = providerStartupFailurePackages()
   if names.len == 0:
     return ""
-  "repro: " & $names.len & " provider startup failure" &
-    (if names.len == 1: "" else: "s") & " (skipped, the build went on): " &
-    names.join(", ") & "; search the output for \"" &
-    ProviderStartupBodyFailurePrefix.strip() & "\""
+  "repro: " & $names.len & " provider startup-pass failure" &
+    (if names.len == 1: "" else: "s") &
+    " (that pass only; each package's body runs again for a real request," &
+    " and a failure there fails the build): " & names.join(", ") &
+    "; search the output for \"" & ProviderStartupBodyFailurePrefix.strip() &
+    "\"; a recipe that needs a request can skip that work while" &
+    " providerStartupBodyActive() is true"
 
 proc raiseRuntime(message: string) {.noreturn.} =
   raise newException(ProviderRuntimeError, message)

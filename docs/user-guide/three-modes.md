@@ -10,7 +10,9 @@ specification repository; everything you need in order to choose and use
 a mode is on this page, and the per-language recognition rules are
 summarized on each [language page](README.md#languages).
 
-## Mode 1 — layout-as-manifest *(supported for Nim, Rust, Go, Python, JS/TS, C/C++, Fortran, Zig, D)*
+## Mode 1 — layout-as-manifest
+
+*Supported for Nim, Rust, Go, Python, JS/TS, C/C++, Fortran, Zig, D.*
 
 In Mode 1 the directory tree IS the spec. There is no project file at
 all. You drop files into directories whose names match a recognized

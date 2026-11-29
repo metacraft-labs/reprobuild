@@ -35125,7 +35125,8 @@ proc runBuildCommand(args: openArray[string]; publicCliPath: string;
                      graphAugmenter: BuildGraphAugmenter = nil): int =
   ## `runBuildCommandBody`, then the one-line summary of the provider startup
   ## failures it met (`providerStartupFailureSummary`). Those stay non-fatal:
-  ## each skips only its own package's registrations, and the build goes on.
+  ## each costs only that package's speculative startup pass -- its body runs
+  ## again for every real request -- and the build goes on.
   ## The summary is written however the body ends, so a build that stopped
   ## for another reason still names them last.
   resetProviderStartupFailures()
@@ -47514,6 +47515,55 @@ proc activeMembershipManifestFile(manifestsDir, name: string): string =
       return candidate
   ""
 
+const GeneratedProjectsIndexName = "workspace-projects.md"
+  ## The generated project index's file name at the workspace root.
+
+type GeneratedIndexTrackedError* = object of CatchableError
+  ## The workspace root's git repository TRACKS ``workspace-projects.md``, so
+  ## regenerating it would modify a tracked file and leave the checkout dirty.
+
+proc prepareGeneratedIndexDestination(workspaceRoot: string) =
+  ## Make sure writing ``<workspaceRoot>/workspace-projects.md`` cannot leave
+  ## the root's checkout dirty, BEFORE the file is written.
+  ##
+  ## The index is gitignored by the org root repo's tracked ``.gitignore``,
+  ## but a workspace root is not always that repo. A product repo that
+  ## commits ``repro.lock`` is its own workspace (MO-2), and a verb run there
+  ## (``repro sync``, the remedy the pre-push gate itself prints for a missing
+  ## sibling) wrote the index into the product repo untracked and unignored.
+  ## The next push was then refused as dirty, and every retry the same way,
+  ## because nothing ever removed the file.
+  ##
+  ## Two cases, both settled before any byte is written:
+  ##
+  ##   * untracked: ``/workspace-projects.md`` (``GeneratedIndexIgnoreEntry``)
+  ##     is added to the managed block in the root's ``.git/info/exclude``
+  ##     first, so the file is ignored from the moment it exists. Only that
+  ##     entry is added (``ensureRootFileIgnored``), not a full refresh of the
+  ##     block: the authoring verbs regenerate the index mid-edit, before they
+  ##     ``git add`` a manifest directory they may have just created, and a
+  ##     full refresh would ignore that untracked directory and fail their
+  ##     ``git add``. Best-effort like every other update of that block: a
+  ##     root that is not a git checkout has no tree to dirty.
+  ##   * tracked: regenerating would modify a tracked file. Raise
+  ##     ``GeneratedIndexTrackedError`` naming the remedy instead; the callers
+  ##     already report a failed index write without failing the verb.
+  let gitBin = findExe("git")
+  if gitBin.len == 0 or not dirExists(workspaceRoot):
+    return
+  let root = absolutePath(workspaceRoot)
+  if gitTracksPath(gitBin, root, GeneratedProjectsIndexName):
+    raise newException(GeneratedIndexTrackedError,
+      "not regenerated: git tracks " &
+      (workspaceRoot / GeneratedProjectsIndexName) &
+      ", and rewriting it would leave the checkout dirty (the pre-push " &
+      "gate refuses a dirty tree). The index is generated and must not be " &
+      "committed: run `git -C " & quoteShell(workspaceRoot) &
+      " rm --cached " & GeneratedProjectsIndexName & "` and commit")
+  # Best-effort: a failure here only means the index may show up untracked,
+  # which must never fail the verb that regenerates it.
+  discard ensureRootFileIgnored(gitBin, root, GeneratedIndexIgnoreEntry)
+
 proc writeGeneratedWorkspaceProjects(workspaceRoot: string) =
   ## Regenerate ``<workspaceRoot>/workspace-projects.md`` — the index the
   ## workspace's ``AGENTS.md`` / ``CLAUDE.md`` ``@import``s, so it is the first
@@ -47531,6 +47581,10 @@ proc writeGeneratedWorkspaceProjects(workspaceRoot: string) =
   ## gets its diagnostic recorded under its own heading while the other
   ## projects still render. The callers treat the whole write as best-effort on
   ## top of that (`refreshWorkspaceProjectsIndexBestEffort`).
+  ##
+  ## Writing it never dirties the root's checkout: see
+  ## `prepareGeneratedIndexDestination`, which runs first.
+  prepareGeneratedIndexDestination(workspaceRoot)
   let workspaceToml = workspaceTomlPath(workspaceRoot)
   var projectNames: seq[string] = @[]
   if fileExists(workspaceToml):
@@ -47544,7 +47598,7 @@ proc writeGeneratedWorkspaceProjects(workspaceRoot: string) =
   projectNames.sort()
 
   if projectNames.len == 0:
-    writeFile(workspaceRoot / "workspace-projects.md",
+    writeFile(workspaceRoot / GeneratedProjectsIndexName,
         workspaceProjectsPlaceholderContent())
     return
 
@@ -47607,7 +47661,8 @@ proc writeGeneratedWorkspaceProjects(workspaceRoot: string) =
       output.add ""
       output.add "Error resolving repositories: " & err.msg
 
-  writeFile(workspaceRoot / "workspace-projects.md", output.join("\n") & "\n")
+  writeFile(workspaceRoot / GeneratedProjectsIndexName,
+    output.join("\n") & "\n")
 
 proc refreshWorkspaceProjectsIndexBestEffort(workspaceRoot, verb: string) =
   ## Rewrite the generated project index after a verb changed what it should
@@ -48088,6 +48143,17 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
           cloneEntries[i].path & ": status=" & $outcome.status &
           " reason=" & outcome.reason &
           (if outcome.stderr.len > 0: " stderr=" & outcome.stderr else: ""))
+      elif not isGitCheckoutDir(args.workspaceRoot / cloneEntries[i].path):
+        # A repo is listed under ``cloned`` only when its checkout exists
+        # once the run ends: init is resumable, and its report must say how
+        # far the run really got. The engine's verdict covers the clone's
+        # declared output (the receipt), not the working tree, so a
+        # successful outcome alone does not prove the checkout is there.
+        inc cloneFailures
+        stderr.writeLine("workspace init: clone failed for " &
+          cloneEntries[i].path & ": status=" & $outcome.status &
+          " but no checkout exists at " &
+          (args.workspaceRoot / cloneEntries[i].path))
       else:
         report.cloned.add(cloneEntries[i])
     # CLI/sync.md § "A cloned repository's own submodules are not

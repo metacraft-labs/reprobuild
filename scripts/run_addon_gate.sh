@@ -72,13 +72,12 @@ else
     if [ -d "$c/.git" ] || [ -f "$c/.git" ]; then clone="$(cd "$c" && pwd)"; break; fi
   done
   [ -n "$clone" ] || { echo "run_addon_gate: no gosti clone beside reprobuild" >&2; exit 2; }
-  git -C "$clone" cat-file -e "$gosti_pin^{commit}" 2>/dev/null ||
-    git -C "$clone" fetch -q origin "$gosti_pin" || {
-      echo "run_addon_gate: $clone cannot provide the pinned gosti $gosti_pin" >&2; exit 2; }
+  # Gates started together in one tree share this worktree; the helper
+  # serialises its checkout under a lock beside it.
+  # shellcheck source=scripts/lib/gosti_worktree.sh
+  source scripts/lib/gosti_worktree.sh
   wt="$(pwd)/build/gosti-$gosti_pin"
-  if [ ! -f "$wt/src/gosti.nim" ]; then
-    git -C "$clone" worktree add -q --detach "$wt" "$gosti_pin"
-  fi
+  gosti_worktree_ensure "$clone" "$gosti_pin" "$wt"
   GOSTI_SRC="$wt/src"
 fi
 export GOSTI_SRC
