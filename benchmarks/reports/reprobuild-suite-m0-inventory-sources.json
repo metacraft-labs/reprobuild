@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3359,
+    "nimTestBinaries": 3361,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 863,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3423
+    "testEntries": 3425
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1890,7 +1890,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1915,
+      "integration": 1917,
       "platform/destructive": 207,
       "pure unit": 863,
       "unclassified": 407
@@ -2113,9 +2113,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3359,
+    "nimTestBinaryCount": 3361,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3423
+    "testEntryCount": 3425
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -34388,7 +34388,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -51419,6 +51419,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_generated_project_index_never_dirties_the_workspace_root",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_generated_project_index_never_dirties_the_workspace_root.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_genuine_tier_policy_refuses_emulated_cvm_evidence",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -64220,6 +64237,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_workspace_init_recreates_a_deleted_checkout",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_workspace_init_recreates_a_deleted_checkout.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_workspace_init_resolves_url_shorthand_and_default_host",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -65395,7 +65430,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_workspace_vcs_clone_cacheable.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

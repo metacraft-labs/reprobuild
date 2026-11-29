@@ -6,11 +6,13 @@
 ##
 ##   repro project provider: startup body failed: <package>: <error>
 ##
-## and only that package's registrations are lost; the build goes on. In a
-## CodeTracer build these lines (`codetracer_ruby_recorder: cannot open:
-## version.txt`, `runquota: ... Duplicate test binary name`) scrolled past
-## within the first minutes of an hour-long build and were found only by
-## reading the whole log. `repro build` now ends with one line that names
+## and the build goes on. What failed is the startup pass alone: it runs every
+## `build:` body once with no request (so no project root), and the same body
+## runs again for every real request, where a raise fails the build as it
+## always did. In a CodeTracer build these lines (`codetracer_ruby_recorder:
+## cannot open: version.txt`, `runquota: ... Duplicate test binary name`)
+## scrolled past within the first minutes of an hour-long build and were
+## found only by reading the whole log. `repro build` now ends with one line that names
 ## every such package.
 ##
 ## WHAT IS GRADED. A consumer that `uses:` a develop-override sibling whose
@@ -18,6 +20,18 @@
 ## recorder's failure). The build must still succeed and build the consumer's
 ## own target, print the startup failure, and end with the summary naming the
 ## sibling exactly once.
+##
+## The summary must also say WHAT was skipped. It used to read "provider
+## startup failures (skipped, the build went on): <packages>", which reviewers
+## read as "those packages' graphs were dropped from the build" -- including
+## the package being built, whose build was in fact complete. So the line is
+## graded for naming the startup pass as the thing that failed, for saying the
+## body runs again for a real request, for not claiming the packages were
+## skipped, and for naming the remedy a recipe author applies
+## (`providerStartupBodyActive()`). The summary line is located by what it
+## is about (a `repro: ` line naming the package and a provider startup), not
+## by its wording, so a regression in the wording fails the wording checks
+## below rather than the "there is a summary" check.
 ##
 ## MOCK POLICY -- none. The real `build/bin/repro` builds real recipes.
 
@@ -98,10 +112,18 @@ suite "provider startup failures are summarised at the end of the build":
       check "startup body failed: brokenbody" in res.output
       var summary = ""
       for line in res.output.strip().splitLines():
-        if line.startsWith("repro: ") and "provider startup failure" in line:
+        if line.startsWith("repro: ") and "provider startup" in line and
+            "brokenbody" in line:
           summary = line
       checkpoint("summary: " & summary)
       check summary.len > 0
       check "brokenbody" in summary
       check summary.count("brokenbody") == 1
-      check "1 provider startup failure " in summary
+      check "1 provider startup-pass failure " in summary
+      # The claim the old wording made, and the reading it invited.
+      check "skipped" notin summary
+      check "runs again for a real request" in summary
+      check "a failure there fails the build" in summary
+      check "providerStartupBodyActive()" in summary
+      check "search the output for \"repro project provider: startup " &
+        "body failed:\"" in summary

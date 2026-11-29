@@ -350,10 +350,9 @@ suite "a sync clone reports the submodules it left uninitialised":
     check doc.hasKey("submodulesUninitialized")
     if doc.hasKey("submodulesUninitialized"):
       check doc["submodulesUninitialized"].len == 0
-    # The JSON shape of a cloning init is pinned by a FRESH workspace, not by
-    # deleting the checkouts and re-running init here: a re-run is served from
-    # init's action cache and does not recreate a deleted checkout at all (a
-    # separate defect, recorded on its own), so it would test that instead.
+    # The JSON shape of a cloning init is pinned by a FRESH workspace, so this
+    # case depends only on the notice. Re-cloning a checkout deleted since
+    # the last run is t_workspace_init_recreates_a_deleted_checkout's case.
     let fresh = setupFixture(gitBin, "init-json", enabled = @["beta"])
     defer: removeDir(fresh.scratch)
     let js = runReproSplit(fresh, ["workspace", "init", "beta", "--json"])
@@ -394,8 +393,7 @@ suite "a sync clone reports the submodules it left uninitialised":
       check doc.hasKey("submodulesUninitialized")
       if doc.hasKey("submodulesUninitialized"):
         check doc["submodulesUninitialized"].len == 0
-    # The report of a cloning pull, on a fresh workspace (see the init case for
-    # why not by deleting a checkout and re-running).
+    # The report of a cloning pull, on a fresh workspace (see the init case).
     let fresh = setupFixture(gitBin, "pull-report", enabled = @["alpha", "beta"])
     defer: removeDir(fresh.scratch)
     let js = runRepro(fresh, ["workspace", "pull", "--write-report"])

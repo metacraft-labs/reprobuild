@@ -395,6 +395,13 @@ test-lint-nim-checks-are-admitted:
 test-run-tests-bounds-process-memory:
     bash ./tests/test_run_tests_bounds_process_memory.sh
 
+# VM gates started together in one tree share one checkout of the pinned
+# gosti, made once under a lock; runs the real scripts/run_addon_gate.sh up
+# to its backend check (no KVM, no guest). A few seconds; see
+# tests/test_run_addon_gate_shares_one_gosti_worktree.sh.
+test-run-addon-gate-gosti-worktree:
+    bash ./tests/test_run_addon_gate_shares_one_gosti_worktree.sh
+
 # The lint's `nim check` sweep runs no more checks at once than the memory
 # available to it (a cgroup `memory.max`, or MemAvailable) holds, and names
 # a check that is killed. Runs the real sweep in transient user scopes with

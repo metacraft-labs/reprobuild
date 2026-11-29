@@ -2354,13 +2354,23 @@ proc buildPayload(identity: GitToolIdentity; op: GitVcsOp;
 proc gitCloneAction*(id: string; identity: GitToolIdentity;
                      remoteUrl, repoPath, receiptPath: string;
                      revision = ""; cwd = ""; deps: openArray[string] = [];
-                     cacheable = true; referencePath = "";
+                     cacheable = false; referencePath = "";
                      cloneFilter = ""; depth = 0;
                      singleBranch = false): BuildAction =
-  ## Construct a cacheable clone action. The receipt path is the
-  ## action's declared output and the unit of caching (per M2 design
-  ## rule 1). ``revision``, when non-empty, is passed as ``--branch``
-  ## to ``git clone``.
+  ## Construct a clone action. The receipt path is the action's declared
+  ## output. ``revision``, when non-empty, is passed as ``--branch`` to
+  ## ``git clone``.
+  ##
+  ## ``cacheable`` defaults to ``false`` (like ``gitSwitchAction``): the
+  ## clone's EFFECT is the working tree at ``repoPath``, which is not a
+  ## declared output and which the action cache does not hold. A cache hit
+  ## restores only the receipt, so a clone served from the cache after the
+  ## checkout was deleted would report success while no checkout exists,
+  ## and a re-run of a workspace verb would not recreate the deleted
+  ## checkout. Every caller schedules a clone only for a checkout that is
+  ## missing, so caching never saves real work: a completed repo is skipped
+  ## before any action is built. ``cacheable = true`` remains available for
+  ## a caller that only needs the receipt.
   ##
   ## The action fingerprint folds the ``GitToolIdentity.digest`` so
   ## two workspaces resolving to different git binaries cannot share
