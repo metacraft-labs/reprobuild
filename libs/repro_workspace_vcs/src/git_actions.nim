@@ -36,7 +36,7 @@
 ## bind the executor to a fresh ``GitToolIdentity`` for hermetic
 ## fixtures can call ``installGitVcsExecutor(identity)`` explicitly.
 
-import std/[os, osproc, strutils]
+import std/[os, osproc, strtabs, strutils]
 
 import repro_build_engine
 import repro_core/codec
@@ -52,6 +52,7 @@ import repro_hash
 import git_tool
 import git_fast_forward
 from shared_clones import prepareSharedBare, sharedBareFetchArgs,
+  sharedBareSafetyArgs, canonicalRemoteIdentity,
   checkRegisteredLeaves, messages, registerLeafWithPool,
   withCacheEntryVcsLock, withCheckoutVcsLock, isTransientGitLockContention,
   leafFetchNeedsPromisor, checkSubmoduleLeaves, defaultCacheRoot,
@@ -594,6 +595,36 @@ proc gitVersionStringMatches(identityVersion: string;
   observedVersion.len > 0 and identityVersion.len > 0 and
     observedVersion == identityVersion
 
+proc isPinnedRefresh(payload: GitVcsPayload): bool =
+  ## A refresh-bare action that carries a pinned commit: the home-profile
+  ## catalog fetch (Federated-Catalog-Imports.md § Home profiles, "Fetching
+  ## the pin"). ``repro ws sync`` builds its refreshes with no revision.
+  payload.op == gvoRefreshBare and payload.revision.len > 0
+
+proc gitEnvFor(payload: GitVcsPayload): StringTableRef =
+  ## The environment git runs in: the ambient one without the repository-
+  ## local bindings (``scrubbedGitRepositoryEnv``). The user's own git
+  ## configuration, credential helpers and transport variables stay, which is
+  ## how a private remote is reached. A pinned refresh additionally sets
+  ## ``GIT_TERMINAL_PROMPT=0``: a ``repro home`` verb must never block on a
+  ## credential prompt, and a refusal names the import instead (manager
+  ## ruling gnm-mgr 2026-11-29, recorded in Federated-Catalog-Imports.md
+  ## § Home profiles). ``repro ws sync``'s refreshes are left as they were.
+  ##
+  ## A pinned refresh also sets ``GIT_NO_LAZY_FETCH=1``. The pool is a
+  ## partial clone (``prepareSharedBare`` makes ``origin`` a promisor), and a
+  ## lazy fetch would answer "is the pin here?" by quietly fetching the
+  ## commit alone: unreferenced, and without the blobs a filtered pool lacks.
+  ## Every fetch this action makes is explicit instead. This is defence in
+  ## depth: the one presence probe, ``rev-list --missing=print``
+  ## (``pinPresent``), already never lazy-fetches, so no test fails when the
+  ## variable is dropped (PN7 mutation M6). It guards any git read added to
+  ## the pinned path later, as a ``cat-file -e`` probe here once did.
+  result = scrubbedGitRepositoryEnv()
+  if payload.isPinnedRefresh:
+    result["GIT_TERMINAL_PROMPT"] = "0"
+    result["GIT_NO_LAZY_FETCH"] = "1"
+
 proc runGit(payload: GitVcsPayload; args: openArray[string];
             workingDir = ""): tuple[exitCode: int; output: string] =
   # git-merged-reader: clone/fetch/checkout, whose stderr IS the payload
@@ -617,7 +648,7 @@ proc runGit(payload: GitVcsPayload; args: openArray[string];
     cmd.add(" ")
     cmd.add(quoteShell(arg))
   let res = execCmdExCloseOnce(cmd, workingDir = workingDir,
-    env = scrubbedGitRepositoryEnv())
+    env = gitEnvFor(payload))
   (exitCode: res.exitCode, output: res.output)
 
 proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
@@ -636,7 +667,7 @@ proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
   discard exactStdout
   try:
     let run = runSeparated(payload.binaryPath, args,
-      scrubbedGitRepositoryEnv(), workingDir = workingDir)
+      gitEnvFor(payload), workingDir = workingDir)
     (exitCode: run.code, stdoutText: run.stdoutText,
      stderrText: run.stderrText)
   except CatchableError as err:
@@ -1676,6 +1707,81 @@ proc executeForkBranch(payload: GitVcsPayload;
   writeReceipt(receiptPath, renderForkBranchReceipt(payload, wanted, outcome))
   succeeded()
 
+const CatalogPinRefPrefix* = "refs/reprobuild/catalog-pins/"
+  ## Where a pinned refresh keeps a commit it had to fetch by id. A commit no
+  ## branch of the remote advertises would otherwise be referenced by nothing
+  ## in the pool (only ``FETCH_HEAD``), and a later manual ``git gc`` would
+  ## prune it. ``repro ws sync``'s ``fetch --all --prune`` prunes only under
+  ## its own refspec, so the ref survives it.
+
+proc pinPresent(payload: GitVcsPayload; bare: string): bool =
+  ## Whether the shared bare holds the pinned commit AND every object of its
+  ## tree, answered from the local store alone (lazy fetch is off, see
+  ## ``gitEnvFor``), so an offline host with the pin present is served
+  ## without the network. The tree matters, not only the commit: in a
+  ## filtered (``blob:none``) pool a refresh brings commits and trees and no
+  ## blobs, and discovery, which never fetches, reads the artifact blobs.
+  ## ``--missing=print`` lists each absent object as ``?<oid>``, the commit
+  ## included; ``--no-walk`` keeps it to this one commit, not its history.
+  let res = runGitQuery(payload, ["--git-dir=" & bare, "rev-list",
+    "--objects", "--no-walk", "--missing=print", payload.revision])
+  if res.exitCode != 0:
+    return false
+  for line in res.output.splitLines():
+    if line.startsWith("?"):
+      return false
+  true
+
+proc pinOriginDefect(payload: GitVcsPayload; bare: string): string =
+  ## Why an EXISTING shared bare must not be fetched into for this pin, or
+  ## "". It must say it is a clone of the import's remote: exactly one
+  ## ``remote.origin.url``, with the remote's canonical identity
+  ## (Federated-Catalog-Imports.md § Where the objects come from). Discovery
+  ## repeats the full check, URL shape and ``insteadOf`` included, before it
+  ## reads anything; this one only keeps the fetch out of a clone of another
+  ## repository, which it would otherwise fill with that repository's objects.
+  ##
+  ## It deliberately does not check the ``insteadOf``-applied URL
+  ## (``remote get-url``). That URL is what the fetch uses, and the fetch is
+  ## specified to honour the user's git configuration (manager ruling 2), so
+  ## a transport rewrite there is the user's choice; discovery refuses a
+  ## rewritten origin on its own read, before and after this action.
+  let res = runGitQuery(payload, ["--git-dir=" & bare, "config", "--get-all",
+    "remote.origin.url"])
+  var urls: seq[string] = @[]
+  for line in res.output.splitLines():
+    if line.strip().len > 0:
+      urls.add(line.strip())
+  if urls.len != 1:
+    return "the shared clone at " & bare & " names " & $urls.len &
+      " remote.origin.url values, not exactly one"
+  if canonicalRemoteIdentity(urls[0]) !=
+      canonicalRemoteIdentity(payload.remoteUrl):
+    return "the shared clone at " & bare & " is a clone of " & urls[0] &
+      ", not of " & payload.remoteUrl & "; it is not fetched into"
+  ""
+
+proc fetchPinById(payload: GitVcsPayload; bare: string):
+    tuple[exitCode: int; output: string] =
+  # git-merged-reader: a fetch, whose stderr is the diagnostic; the caller only quotes it in a refusal
+  ## Fetch the pinned commit by id from ``origin`` into
+  ## ``CatalogPinRefPrefix & <commit>``, never shallow, and complete. Run only
+  ## when the refresh left the pin incomplete: no advertised branch reaches
+  ## the commit, or the pool's filter left its blobs behind.
+  ##
+  ## ``--no-filter`` overrides the pool's ``partialclonefilter``.
+  ## ``--refetch`` is needed as well: a pool that has the commit without its
+  ## blobs tells the remote it "has" that commit, and the remote then sends
+  ## nothing, so a plain unfiltered fetch repairs nothing (measured with git
+  ## 2.54). ``--refetch`` ignores what the pool claims to have and receives
+  ## everything reachable from the pin, which is the full history and never
+  ## a shallow one. https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---refetch
+  var args = sharedBareSafetyArgs()
+  args.add(["-C", bare, "fetch", "--refetch", "--no-filter", "--no-tags",
+    "--quiet", "origin",
+    "+" & payload.revision & ":" & CatalogPinRefPrefix & payload.revision])
+  runGit(payload, args)
+
 proc executeRefreshBare(payload: GitVcsPayload;
                         cwd, receiptPath: string): ActionResult {.gcsafe.} =
   ## RA-27 — clone-if-missing / fetch-if-present the RA-5 shared bare for
@@ -1693,12 +1799,40 @@ proc executeRefreshBare(payload: GitVcsPayload;
   ## expire objects that checkouts in other workspaces still borrow, and
   ## rewrite the commit-graph layers they chain onto). One preparation proc
   ## for every refresh path is what keeps the two from drifting apart again.
+  ##
+  ## With a pinned ``revision`` (``isPinnedRefresh``, the home-profile catalog
+  ## fetch), the same refresh is bracketed by the pin: an existing bare is
+  ## checked to be a clone of ``remoteUrl`` first and is never fetched into
+  ## otherwise; a bare that already holds the commit is left alone with no
+  ## network use (outcome ``present``); after the refresh, a commit still
+  ## missing is fetched by id (``fetchPinById``), and one the remote does not
+  ## serve fails the action. Federated-Catalog-Imports.md § Home profiles,
+  ## "Fetching the pin"; Edge-Derived-Identities.md § 6.1.
   let bare = payload.repoPath
+  let pinned = payload.isPinnedRefresh
+  if pinned and not isCommitSha(payload.revision):
+    return failed("refresh-bare-bad-pin", "the pinned revision " &
+      payload.revision.escape() & " is not a full 40-hex commit id")
   var outcome = "fetched"
   var checkLeaves = false
   withCacheEntryVcsLock(bare,
       (block: return failed("refresh-bare-lock-failed", "could not lock shared bare: " & bare))):
-    if dirExists(bare / "objects") or dirExists(bare / ".git"):
+    let existed = dirExists(bare / "objects") or dirExists(bare / ".git")
+    if pinned and not existed and dirExists(bare):
+      # Something that is not a clone sits at the clone's path. The clone arm
+      # below removes the directory after a failed clone, which is right for
+      # a half-made clone of its own and wrong for whatever this is: refuse
+      # and leave it alone.
+      return failed("refresh-bare-not-a-clone", "the path " & bare &
+        " exists and is not a git repository; it is left alone. Move it " &
+        "aside and re-run")
+    if pinned and existed:
+      let defect = pinOriginDefect(payload, bare)
+      if defect.len > 0:
+        return failed("refresh-bare-foreign-origin", defect)
+    if pinned and existed and pinPresent(payload, bare):
+      outcome = "present"
+    elif existed:
       let prepared = prepareSharedBare(payload.binaryPath, bare)
       if prepared.len > 0:
         return failed("refresh-bare-prepare-failed", prepared)
@@ -1756,6 +1890,18 @@ proc executeRefreshBare(payload: GitVcsPayload;
           return failed("refresh-bare-prepare-failed",
             "cloned the shared bare but " & prepared)
         outcome = "cloned"
+    if pinned and outcome != "present" and not pinPresent(payload, bare):
+      let byId = fetchPinById(payload, bare)
+      if byId.exitCode == 0 and pinPresent(payload, bare):
+        outcome &= "+pin-by-id"
+      else:
+        return failed("refresh-bare-commit-unserved",
+          "the remote " & payload.remoteUrl & " did not serve commit " &
+            payload.revision & " with its complete tree (a full refresh, " &
+            "then an unfiltered fetch of that commit by id" &
+            (if byId.exitCode != 0: ", which failed (" & $byId.exitCode &
+               "): " & byId.output.trimmed
+             else: ", which succeeded without bringing it") & ")")
   # Shared-Clone-Pool-Integrity §4.2: a refresh is what strands a rewritten
   # upstream's old commits, so every leaf registered with this pool is
   # checked right after it (outside the bare lock so lock ordering remains
@@ -1770,6 +1916,8 @@ proc executeRefreshBare(payload: GitVcsPayload;
   receipt.add("operation\trefresh-bare\n")
   receipt.add("remote-url\t" & payload.remoteUrl & "\n")
   receipt.add("bare-path\t" & bare & "\n")
+  if pinned:
+    receipt.add("pinned-revision\t" & payload.revision & "\n")
   receipt.add("outcome\t" & outcome & "\n")
   receipt.add("git-version\t" & payload.identityVersion & "\n")
   writeReceipt(receiptPath, receipt)
@@ -2537,13 +2685,18 @@ proc gitForkBranchAction*(id: string; identity: GitToolIdentity;
 proc gitRefreshBareAction*(id: string; identity: GitToolIdentity;
                            remoteUrl, barePath, receiptPath: string;
                            cwd = ""; deps: openArray[string] = [];
-                           cacheable = false): BuildAction =
+                           cacheable = false;
+                           pinnedRevision = ""): BuildAction =
   ## RA-27 — engine action for the RA-5 shared-bare warm-up, so the per-URL
   ## network work runs on the ``vcs/fetch`` pool instead of a serial loop.
   ## ``cacheable = false``: the bare's freshness is live remote state, not a
   ## function of the declared inputs.
+  ##
+  ## ``pinnedRevision`` (a full commit id) makes it the home-profile catalog
+  ## fetch: the action succeeds only with that commit in the bare (see
+  ## ``executeRefreshBare``). It is part of the payload, so it is fingerprinted.
   let payload = buildPayload(identity, gvoRefreshBare, remoteUrl, "", "",
-    "", barePath, receiptPath)
+    pinnedRevision, barePath, receiptPath)
   result = builtinAction(bakWorkspaceVcs, id, cwd = cwd,
     deps = deps, outputs = @[receiptPath], cacheable = cacheable,
     weakFingerprint = actionFingerprint(payload),
