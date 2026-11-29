@@ -70,7 +70,7 @@ package `appimage-runtime`:
   provisioning:
     # THE NIX CHANNEL -- M1's N29. The same asset and the same sha256 as
     # the tarball entry below, fetched by nix instead of by reprobuild;
-    # see `nix/appimage-runtime-20251108/default.nix`. Without it
+    # see `nix/appimage-runtime-20251108/package.nix`. Without it
     # `--tool-provisioning=nix` cannot resolve the dogfood distribution
     # at all -- not just the AppImage edge -- because tool resolution is
     # a property of the whole graph.

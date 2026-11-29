@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22104,
-      "suite": 5204
+      "case": 22145,
+      "suite": 5210
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26283,
+      "nim-unittest": 26330,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27308,
+    "itemsTotal": 27355,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22104,
-    "casesAddressableThroughTheSurface": 20790,
+    "caseItemsInCatalog": 22145,
+    "casesAddressableThroughTheSurface": 20830,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22084,
+    "distinctCaseIdentities": 22125,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3347,
-      "compared": 3356,
+      "agree": 3349,
+      "compared": 3358,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3356,
+    "sourcesAddressableThroughTheSurface": 3358,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3364,
-    "trackedStaticCaseCount": 21205
+    "trackedNimSuiteSources": 3366,
+    "trackedStaticCaseCount": 21246
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "ee098e52f64984e71c20a8bcf47018c1b5dc43be679ca4bc94c91e78cc4b0ad5"
+    "sha256": "a2e5c2bc2bc46e2d0616289e11b0702b48559effd67245f1f852179d6db468d9"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -848,6 +848,7 @@
     "libs/repro_core/tests/t_n51_host_tar_resolution.nim",
     "libs/repro_core/tests/t_nim_dep_scanner.nim",
     "libs/repro_core/tests/t_nix_configuration_env.nim",
+    "libs/repro_core/tests/t_nix_store_identity.nim",
     "libs/repro_core/tests/t_nix_store_references_scan.nim",
     "libs/repro_core/tests/t_nix_store_roots_large_closure.nim",
     "libs/repro_core/tests/t_normalized_path_folds_absolute_dotdot.nim",
@@ -2908,6 +2909,7 @@
     "tests/integration/t_nitro_enclave_attestation_surface.nim",
     "tests/integration/t_nix_daemon_ipc.nim",
     "tests/integration/t_nix_daemon_provisioner.nim",
+    "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
     "tests/integration/t_nix_expression_closure_keys.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",
     "tests/integration/t_nix_tool_realizations_are_gc_rooted.nim",
@@ -3760,7 +3762,7 @@
     },
     {
       "detail": "declares no literal suite/test of its own; any cases it contributes are declared in the modules it imports, which are discovered separately under their own identities",
-      "inventoryStaticCaseCount": 113,
+      "inventoryStaticCaseCount": 114,
       "reason": "declares-no-cases-of-its-own",
       "source": "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim"
     },
