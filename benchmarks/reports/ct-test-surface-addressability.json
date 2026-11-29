@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22214,
-      "suite": 5219
+      "case": 22247,
+      "suite": 5228
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26408,
+      "nim-unittest": 26450,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27433,
+    "itemsTotal": 27475,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.05,
-    "caseItemsInCatalog": 22214,
-    "casesAddressableThroughTheSurface": 20899,
+    "caseItemsInCatalog": 22247,
+    "casesAddressableThroughTheSurface": 20928,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22194,
+    "distinctCaseIdentities": 22227,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3356,
-      "compared": 3365,
+      "agree": 3361,
+      "compared": 3370,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3365,
+    "sourcesAddressableThroughTheSurface": 3370,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3373,
-    "trackedStaticCaseCount": 21315
+    "trackedNimSuiteSources": 3378,
+    "trackedStaticCaseCount": 21344
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a9f0647060f8367d3594ffe0135e9074dfdd3827b6d3aad69cf4409ab154cc46"
+    "sha256": "bcd2f8ecbe5b98559ee7ab4a658638724b7bc38371ba008a2176c34d4d56cc8a"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -524,6 +524,7 @@
     "libs/repro_binary_cache_client/tests/t_local_platform_is_named_and_unknown_refuses.nim",
     "libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim",
     "libs/repro_binary_cache_client/tests/t_portable_memo_refuses_timestamp_records.nim",
+    "libs/repro_binary_cache_client/tests/t_portable_record_untrusted_signature_refused.nim",
     "libs/repro_binary_cache_client/tests/t_publish_compressed_payload_is_exclusive_and_verified.nim",
     "libs/repro_binary_cache_client/tests/t_publish_refuses_a_prefix_that_fails_verification.nim",
     "libs/repro_binary_cache_client/tests/t_publisher_key_files_are_never_overwritten.nim",
@@ -608,6 +609,7 @@
     "libs/repro_build_engine/tests/t_pattern_scoped_enumeration_keys_only_matching_entries.nim",
     "libs/repro_build_engine/tests/t_peer_key_binds_builtin_payload.nim",
     "libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim",
+    "libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim",
     "libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded_content.nim",
     "libs/repro_build_engine/tests/t_portable_nix_store_engine.nim",
     "libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim",
@@ -1175,10 +1177,12 @@
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
     "libs/repro_local_store/tests/t_host_system_identity.nim",
+    "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
     "libs/repro_local_store/tests/t_input_access_sidecar.nim",
     "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
     "libs/repro_local_store/tests/t_m8_multi_output_realize.nim",
     "libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim",
+    "libs/repro_local_store/tests/t_macos_system_reads_bound_by_os_build_identity.nim",
     "libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim",
     "libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim",
     "libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim",
@@ -1378,6 +1382,7 @@
     "libs/repro_peer_cache/tests/t_poisoned_cache_record.nim",
     "libs/repro_peer_cache/tests/t_sim_tls_smoke_pass_stops_its_peers.nim",
     "libs/repro_peer_cache/tests/t_snapshot_index_lock_fails_closed.nim",
+    "libs/repro_peer_cache/tests/t_verifier_walks_agree.nim",
     "libs/repro_platform/tests/test_msvc_activation_multiline_env.nim",
     "libs/repro_platform/tests/test_msvc_activation_spawns_no_telemetry.nim",
     "libs/repro_platform/tests/test_msvc_activation_tracks_the_host_environment.nim",

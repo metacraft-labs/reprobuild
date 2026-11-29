@@ -1294,6 +1294,18 @@ type
       ## ask `portableNixStore` about, so it can query the store once.
     portableNixStoreDir*: string
       ## The store directory; "" is `DefaultNixStoreDir`. Only tests set it.
+    portableHostIdentity*: HostSystemIdentity
+      ## The identity of the operating system this run executes on (the
+      ## sealed system volume's build on macOS), read once per run
+      ## (`hostSystemBindingHere`). A complete one is bound into every
+      ## portable weak fingerprint, on the recording side and the lookup
+      ## side alike, so hosts on different builds never share a key. The
+      ## default is never complete and binds nothing.
+    portableHostClassifier*: HostSystemPathClassifier
+      ## Which reads `portableHostIdentity` covers. A record leaves them out
+      ## when the identity is complete; when it is not, such a read keeps
+      ## the record on this host, naming the field it lacks. Nil covers
+      ## nothing.
     hermeticEnv*: bool
       ## Hermetic-Builds-And-Path-Independence: "environment variables are
       ## allowlisted and normalized". A process action is launched with
@@ -21453,13 +21465,16 @@ proc portableStaticFields*(action: BuildAction;
 
 proc portableKeyDescriptionOf*(roots: openArray[LogicalRoot];
                                action: BuildAction;
-                               hermeticEnv: bool): PortableKeyDescription =
+                               hermeticEnv: bool;
+                               hostIdentity = HostSystemIdentity()):
+    PortableKeyDescription =
   ## The action's portable static description against `roots`; its digest
   ## (`portableWeakFingerprint`) is the portable weak fingerprint `runBuild`
-  ## looks the action up by under the same roots and `hermeticEnv`.
+  ## looks the action up by under the same roots, `hermeticEnv` and
+  ## `hostIdentity` (`BuildEngineConfig.portableHostIdentity`).
   portableKeyDescription(roots, action.argv, action.cwd,
     portableEnvPairs(action), portableDeclaredInputPaths(action),
-    portableStaticFields(action, hermeticEnv))
+    portableStaticFields(action, hermeticEnv), hostIdentity)
 
 proc portableIdentityRefusal*(action: BuildAction;
                               contentCheckedOnly: bool): string =
@@ -22844,7 +22859,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## It is the digest of `portableKeyDescriptionOf`, the description
     ## `repro cache key` prints and `repro cache explain` compares.
     portableWeakFingerprint(portableKeyDescriptionOf(portableInputRootsOfRun,
-      action, config.hermeticEnv))
+      action, config.hermeticEnv, config.portableHostIdentity))
 
   var peerCacheQueries = initTable[string, PeerCacheActionQuery]()
     ## Distributed-Execution M0: the query computed for each action when the
@@ -23003,7 +23018,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
       observedEnv, graphViewIdentifier(action), changesKnown, changed,
-      nixStore = config.portableNixStore, nixStoreDir = nixStoreDir)
+      nixStore = config.portableNixStore, nixStoreDir = nixStoreDir,
+      hostIdentity = config.portableHostIdentity,
+      hostClassifier = config.portableHostClassifier)
     if hostBoundInput.len > 0:
       # HOST-BOUND: the fold dropped a runtime object under `/run` that the
       # action read (a daemon's socket, a FIFO, a device node). Its outputs

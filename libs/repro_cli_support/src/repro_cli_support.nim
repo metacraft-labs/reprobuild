@@ -38313,7 +38313,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     result.actionId = id
     result.project = info.projectRoot
     result.description = portableKeyDescriptionOf(roots, action,
-      config.hermeticEnv)
+      config.hermeticEnv, config.portableHostIdentity)
     result.weakHex = portableWeakFingerprint(result.description)
     if config.portableRoots.len == 0:
       result.refusal = "REPRO_PORTABLE_CACHE turns the portable identity off"
@@ -38330,7 +38330,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         if producer.actionId in records:
           upstream.add(records[producer.actionId])
       else:
-        let identity = readIdentity(physical)
+        let identity = readIdentity(roots, physical)
         input.identity = if identity == ReadOfAbsent: "" else: identity
       result.inputs.add(input)
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
@@ -90491,6 +90491,13 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         repoPath = repo.path,
         receiptPath = ".repro" / "workspace" / "receipts" /
           ("switch-prefetch-" & idSeg & ".receipt"),
+        # A fetch that is asked for must actually reach the remote. The
+        # engine cache under ``.repro/workspace/engine-cache`` persists
+        # across runs and the fetch's fingerprint does not cover remote
+        # state, so a cache hit would answer "refreshed" with no round-trip
+        # and the classification below would read a stale ref
+        # (CLI/switch.md §"Fetching").
+        cacheable = false,
         branchName = prefetchBranch)
       action.cwd = parsed.workspaceRoot
       fetchActions.add(action)
@@ -90938,6 +90945,10 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         remoteName = rName,
         repoPath = state.repo.path,
         receiptPath = fetchReceiptRel,
+        # Never answered from the engine cache, for the same reason as the
+        # pre-pass: the branch is created from what this fetch brings back,
+        # so a cache hit would create it at a stale remote tip.
+        cacheable = false,
         # The switch below creates the branch from ``<remote>/<target>``,
         # so that is the ref this fetch must produce.
         branchName = state.target)

@@ -11,16 +11,19 @@
 # this checkout, as in a reprobuild workspace).
 #
 # WHICH REVISIONS. `fetch` checks out isonim-docs at the revision named by
-# REPRO_DOCS_ISONIM_DOCS_REF (default: its default branch), then every other
-# repository at the revision isonim-docs' own committed repro.lock names. The
-# framework's lock is therefore the one source of those revisions: nothing here
-# pins them a second time. An existing checkout is moved to the locked
-# revision, never re-cloned, and a checkout with local changes is refused.
+# REPRO_DOCS_ISONIM_DOCS_REF (default: the revision `fetch` names below), then
+# every other repository at the revision isonim-docs' own committed repro.lock
+# names. The framework's lock is therefore the one source of those revisions:
+# nothing here pins them a second time. An existing checkout is moved to the
+# locked revision, never re-cloned, and a checkout with local changes is
+# refused. The default must be an isonim-docs whose lock pins an isonim that
+# has isonim/testing/legacy_api_gate, the scanner the retired-API gate calls.
 #
 # `build` runs in an environment that provides a Nim 2.2 compiler and Python 3;
-# CI enters isonim's development shell for that. It runs the reference gate,
-# the command-equivalents check, and the static build, in that order, and
-# stops at the first failure.
+# CI enters isonim's development shell for that. It runs the retired-API gate
+# (docs/users/tests/test_no_legacy_apis.nim), the reference gate, the
+# command-equivalents check, and the static build, in that order, and stops at
+# the first failure.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,7 +55,7 @@ checkout_at() {
 fetch() {
   mkdir -p "${sibling_root}"
   echo "build_user_docs.sh: framework checkouts in ${sibling_root}"
-  local framework_ref="${REPRO_DOCS_ISONIM_DOCS_REF:-4e7041386d5cf319c68628cc49063b76391b7f8a}"
+  local framework_ref="${REPRO_DOCS_ISONIM_DOCS_REF:-bbcc5b47b8d3b9df2613d87f4d264bdbb4f5bba6}"
   checkout_at isonim-docs "${framework_ref}"
   local lock="${sibling_root}/isonim-docs/repro.lock"
   [[ -f "${lock}" ]] || die "${lock} is missing; isonim-docs records its dependencies there"
@@ -80,6 +83,7 @@ build() {
   cd "${site}"
   # --skipParentCfg keeps the reprobuild engine's own config.nims, at the
   # repository root, out of the site's compiles (see src/config.nims).
+  nim c -r --skipParentCfg --hints:off -o:build/test_no_legacy_apis tests/test_no_legacy_apis.nim
   nim c -r --skipParentCfg --hints:off -o:build/check_links src/check_links.nim
   python3 "${repo_root}/scripts/render_command_equivalents.py" --check
   python3 "${repo_root}/scripts/render_user_docs_generated.py" --check

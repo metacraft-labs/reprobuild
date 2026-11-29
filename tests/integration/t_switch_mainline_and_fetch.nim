@@ -30,11 +30,27 @@
 ##      Local and remote both moved. `switch` REFUSES (exit 2) and leaves the
 ##      local commit reachable — it must never `checkout -B` the branch to the
 ##      remote tip the way the ungated `pull` path once did.
+##   7. ``test_switch_prefetch_refetches_an_advanced_tcp_upstream_after_a_warm_switch``
+##      The ``--fetch`` pre-pass reaches the remote on EVERY run: a first
+##      ``switch --mainline`` leaves its fetch receipt and the engine cache
+##      behind, the remote then advances, and the second switch must fetch the
+##      new tip and fast-forward rather than let that receipt answer for the
+##      fetch (CLI/switch.md §"Fetching").
+##   8. ``test_switch_fetch_and_track_refetches_an_advanced_tcp_upstream``
+##      The same for the fetch-and-track step of a branch that exists only on
+##      the remote: run twice under ``--no-fetch`` (so it is the only fetch),
+##      with the local branch deleted and the remote branch advanced in
+##      between, the second run must create the branch at the NEW tip.
+##
+## Cases 7 and 8 serve the origin with ``git daemon`` on a loopback port, so
+## the remote advancing changes nothing on the local filesystem that the
+## engine could notice: only actually running ``git fetch`` sees the new tip.
 ##
 ## No mocks: real git repositories on the real filesystem, driven through the
-## real `repro` binary. Skip rule: ``git`` missing on PATH.
+## real `repro` binary, and a real ``git daemon`` for cases 7 and 8. Skip rule:
+## ``git`` missing on PATH; cases 7 and 8 also require ``git daemon``.
 
-import std/[json, options, os, osproc, strutils, tempfiles, unittest]
+import std/[json, net, options, os, osproc, strutils, tempfiles, unittest]
 
 import repro_test_support
 import repro_workspace_manifests
@@ -213,6 +229,63 @@ proc entryByName(report: JsonNode; name: string): JsonNode =
     if entry["name"].getStr() == name:
       return entry
   newJNull()
+
+proc gitRev(gitBin, repoPath, rev: string): string =
+  let res = runCmd(q(gitBin) & " -C " & q(repoPath) &
+    " rev-parse --verify -q " & q(rev))
+  if res.code != 0: "" else: res.output.strip()
+
+type GitDaemon = object
+  process: Process
+  url: string  ## ``git://`` URL of ``origin-<name>.git`` under the scratch dir
+
+proc startGitDaemon(gitBin: string; fx: Fixture; repoName: string): GitDaemon =
+  ## Serve the fixture's bare origins over TCP on a free loopback port and
+  ## point both the manifest and (via ``cloneOverTcp``) the checkout at it.
+  ## A ``file://`` origin would let a cache key that hashed the origin's files
+  ## notice the advance; a TCP remote leaves nothing local to notice.
+  let execPath = requireGit(q(gitBin) & " --exec-path").strip()
+  require fileExists(execPath / "git-daemon")
+  let port = block:
+    let s = newSocket()
+    s.bindAddr(Port(0), "127.0.0.1")
+    let p = int(s.getLocalAddr()[1])
+    s.close()
+    p
+  result.process = startProcess(gitBin, args = @["daemon", "--reuseaddr",
+    "--export-all", "--listen=127.0.0.1", "--port=" & $port,
+    "--base-path=" & fx.scratch, fx.scratch],
+    options = {poStdErrToStdOut})
+  result.url = "git://127.0.0.1:" & $port & "/origin-" & repoName & ".git"
+  var listening = false
+  for attempt in 0 ..< 100:
+    if runCmd(q(gitBin) & " ls-remote " & q(result.url)).code == 0:
+      listening = true
+      break
+    sleep(100)
+  require listening
+  let manifest = fx.workspaceRoot / "projects" / "mainline-fixture.toml"
+  for s in fx.seeds:
+    if s.name == repoName:
+      writeFile(manifest, readFile(manifest).replace(fileUrl(s.origin),
+        result.url))
+
+proc stop(d: GitDaemon) =
+  d.process.terminate()
+  discard d.process.waitForExit()
+  d.process.close()
+
+proc cloneOverTcp(gitBin, url, targetPath: string) =
+  discard requireGit(q(gitBin) & " clone " & q(url) & " " & q(targetPath))
+  discard requireGit(q(gitBin) & " -C " & q(targetPath) &
+    " config user.email tester@example.invalid")
+  discard requireGit(q(gitBin) & " -C " & q(targetPath) &
+    " config user.name \"Switch Tester\"")
+
+proc receiptsMatching(fx: Fixture; pattern: string): seq[string] =
+  for path in walkFiles(fx.workspaceRoot / ".repro" / "workspace" /
+      "receipts" / pattern):
+    result.add(path)
 
 # ---- the suite -------------------------------------------------------------
 
@@ -417,3 +490,81 @@ suite "repro switch --mainline / --fetch":
       check headSha(gitBin, repoPath) == localSha
       check commitReachable(gitBin, repoPath, localSha)
       check fileExists(repoPath / "local-work.txt")
+
+  test "test_switch_prefetch_refetches_an_advanced_tcp_upstream_after_a_warm_switch":
+    let gitBin = findExe("git")
+    require gitBin.len > 0
+    let fx = setupFixture(gitBin, "tcp-prefetch", @[
+      (name: "prod", branch: "dev", useBranchField: true)])
+    defer: removeDirEventually(fx.scratch)
+    let daemon = startGitDaemon(gitBin, fx, "prod")
+    defer: daemon.stop()
+    let repoPath = fx.workspaceRoot / "prod"
+    cloneOverTcp(gitBin, daemon.url, repoPath)
+    seedMetadata(fx, "dev")
+    let base = headSha(gitBin, repoPath)
+
+    # Warm switch: nothing to do, and its prefetch leaves a receipt behind.
+    let warm = invokeSwitch(fx, @["--mainline"])
+    checkpoint("warm switch output: " & warm.output)
+    require warm.code == 0
+    check entryByName(readReport(fx), "prod")["outcome"].getStr() ==
+      "already_on_branch"
+    require receiptsMatching(fx, "switch-prefetch-*.receipt").len == 1
+
+    let advanced = advanceOrigin(gitBin, fx.seeds[0].seedPath, "dev", "moved")
+    require advanced != base
+    # The checkout has not seen the advance: only a fetch can show it.
+    require gitRev(gitBin, repoPath, "refs/remotes/origin/dev") == base
+
+    let res = invokeSwitch(fx, @["--mainline"])
+    checkpoint("second switch output: " & res.output)
+    check res.code == 0
+    check entryByName(readReport(fx), "prod")["outcome"].getStr() ==
+      "fast_forwarded"
+    check gitRev(gitBin, repoPath, "refs/remotes/origin/dev") == advanced
+    check headSha(gitBin, repoPath) == advanced
+    check currentBranch(gitBin, repoPath) == "dev"
+
+  test "test_switch_fetch_and_track_refetches_an_advanced_tcp_upstream":
+    let gitBin = findExe("git")
+    require gitBin.len > 0
+    let fx = setupFixture(gitBin, "tcp-fetch-track", @[
+      (name: "prod", branch: "dev", useBranchField: true)])
+    defer: removeDirEventually(fx.scratch)
+    let seed = fx.seeds[0].seedPath
+    # ``feat`` exists only on the remote.
+    discard requireGit(q(gitBin) & " -C " & q(seed) & " switch -c feat")
+    let featA = advanceOrigin(gitBin, seed, "feat", "feat-a")
+    let daemon = startGitDaemon(gitBin, fx, "prod")
+    defer: daemon.stop()
+    let repoPath = fx.workspaceRoot / "prod"
+    cloneOverTcp(gitBin, daemon.url, repoPath)
+    seedMetadata(fx, "dev")
+
+    # First run: ``--no-fetch`` leaves fetch-and-track as the only fetch.
+    let first = invokeSwitch(fx, @["--no-fetch", "feat"])
+    checkpoint("first switch output: " & first.output)
+    require first.code == 0
+    require currentBranch(gitBin, repoPath) == "feat"
+    require headSha(gitBin, repoPath) == featA
+    require receiptsMatching(fx, "checkout-fetch-*.receipt").len == 1
+
+    # Back to ``dev`` and forget the local ``feat``, so the next run takes the
+    # same fetch-and-track path with the same action id; then ``feat`` moves
+    # on the remote.
+    let back = invokeSwitch(fx, @["--no-fetch", "dev"])
+    checkpoint("back to dev output: " & back.output)
+    require back.code == 0
+    require currentBranch(gitBin, repoPath) == "dev"
+    discard requireGit(q(gitBin) & " -C " & q(repoPath) & " branch -D feat")
+    let featB = advanceOrigin(gitBin, seed, "feat", "feat-b")
+    require featB != featA
+    require gitRev(gitBin, repoPath, "refs/remotes/origin/feat") == featA
+
+    let res = invokeSwitch(fx, @["--no-fetch", "feat"])
+    checkpoint("second switch output: " & res.output)
+    check res.code == 0
+    check currentBranch(gitBin, repoPath) == "feat"
+    check gitRev(gitBin, repoPath, "refs/remotes/origin/feat") == featB
+    check headSha(gitBin, repoPath) == featB

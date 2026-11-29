@@ -56,12 +56,14 @@ import ./repro_local_store/lru_eviction
 import ./repro_local_store/sandbox_manifest
 import ./repro_local_store/content_table
 import ./repro_local_store/optimise
+import ./repro_local_store/input_identity
 import ./repro_local_store/portable_fingerprint
 import ./repro_local_store/portable_memo
 import ./repro_local_store/key_explanation
 import ./repro_local_store/portable_output_store
 import ./repro_local_store/publication_rule
 import ./repro_local_store/pattern_scoped_enumeration
+import ./repro_local_store/host_system_identity_here
 export action_index
 export evidence_level
 export evidence_source
@@ -78,6 +80,7 @@ export key_explanation
 export portable_output_store
 export publication_rule
 export pattern_scoped_enumeration
+export host_system_identity_here
 
 type
   LocalStoreError* = object of CatchableError
@@ -139,6 +142,17 @@ type
     kind*: FingerprintedFileKind
     sizeBytes*: uint64
     mtimeNs*: uint64
+    executable*: bool
+      ## The owner execute bit of the regular file the path resolves to
+      ## (`input_identity.entryFactsAt`, the shared identity function's
+      ## rule); false for every other kind and always on Windows. Part of
+      ## the metadata so that EVERY policy compares it
+      ## (Edge-Derived-Identities.md §2.1, "the file mode"; ReproOS M17
+      ## deliverable 7): `chmod` moves neither size nor mtime, so a
+      ## timestamp-policy record was served after an input's executable bit
+      ## changed. Encoded in the record frame as the top bit of the kind
+      ## byte (`writeMetadata`), so a non-executable entry's bytes, and the
+      ## strong fingerprint over them, are what they were.
 
   FileFingerprint* = object
     path*: string
@@ -765,8 +779,36 @@ const
     ## `except CatchableError` -> peer miss), and the standalone `.rbar`
     ## diagnostic reader. The shm tier stores digests, not bytes, and reopens
     ## the containers through the same path.
-  TrustedActionRecordVersions = {ActionRecordVersionEvidenceEpoch,
-                                 ActionRecordVersionInheritedEnv}
+  ActionRecordVersionIdentityEpoch = 8'u16
+    ## The minimum trusted version since the shared identity function
+    ## (Edge-Derived-Identities.md §3.5, owner decision 2026-10-27, §10
+    ## decision 12; ReproOS M17 deliverables 7 and 8). A TRUST line, drawn
+    ## for the reason the epoch above gives: what makes an older record
+    ## unsafe was never written into it.
+    ##
+    ## WHAT IS UNTRUSTED. Every earlier record identified its inputs without
+    ## the executable bit, and recorded no device, FIFO or socket at all
+    ## (`isRecordableInput` dropped them). Such a record cannot be told
+    ## apart from one whose inputs really had the bit clear: an input that
+    ## was executable when recorded reads `executable = false` back, and if
+    ## it is not executable now, the metadata and the content identity
+    ## (a plain file's identity is its content digest, unchanged) both
+    ## compare equal -- a hit for an action that saw a different mode. Same
+    ## for a special file that became a regular one.
+    ##
+    ## WHAT IT COSTS. Every local record and peer bundle written before this
+    ## version is a miss once, as at the previous epoch; outputs are
+    ## unaffected. An older `repro` sharing the cache root ignores what this
+    ## one writes (it refuses version 8 as unknown -- `actionRecordIsNewer
+    ## Format` -- which is a miss, not an error).
+    ##
+    ## Layout: version 8 is version 6's frame and version 9 is version 7's,
+    ## with the executable bit in the metadata kind byte
+    ## (`MetadataExecutableBit`). 9 is written only for a record carrying
+    ## observed environment inputs, as 7 was.
+  ActionRecordVersionIdentityEpochEnv = 9'u16
+  TrustedActionRecordVersions = {ActionRecordVersionIdentityEpoch,
+                                 ActionRecordVersionIdentityEpochEnv}
     ## THE decoder's accept set, named once so that it has exactly one
     ## source of truth. `decodeRecord` tests membership of this set, and
     ## `actionRecordVersionsThisBuildRefuses` is derived from it, so a
@@ -900,16 +942,28 @@ proc readLocalHash(data: openArray[byte]; pos: var int): LocalInvalidationHash =
   result.domain = HashDomain(domain)
   result.value = readU64Le(data, pos)
 
+const MetadataExecutableBit = 0x80'u8
+  ## The top bit of the metadata kind byte: set when `FileMetadata.executable`
+  ## is. The kind enum needs three bits, so the bit is free, and a
+  ## non-executable entry encodes exactly as before. Only frames of
+  ## `TrustedActionRecordVersions` are decoded, so no reader meets the bit
+  ## without knowing it (see `ActionRecordVersionIdentityEpoch`).
+
 proc writeMetadata(outp: var seq[byte]; metadata: FileMetadata) =
-  outp.add(byte(ord(metadata.kind)))
+  outp.add(byte(ord(metadata.kind)) or
+    (if metadata.executable: MetadataExecutableBit else: 0'u8))
   outp.writeU64Le(metadata.sizeBytes)
   outp.writeU64Le(metadata.mtimeNs)
 
 proc readMetadata(data: openArray[byte]; pos: var int): FileMetadata =
-  let kind = readByte(data, pos)
+  let raw = readByte(data, pos)
+  let kind = raw and not MetadataExecutableBit
   if kind > byte(ord(high(FingerprintedFileKind))):
     raiseEnvelopeError(eeMalformed, "invalid file metadata kind")
   result.kind = FingerprintedFileKind(kind)
+  result.executable = (raw and MetadataExecutableBit) != 0
+  if result.executable and result.kind != ffkRegular:
+    raiseEnvelopeError(eeMalformed, "executable bit on a non-regular entry")
   result.sizeBytes = readU64Le(data, pos)
   result.mtimeNs = readU64Le(data, pos)
 
@@ -1362,8 +1416,14 @@ proc fingerprintMetadata(path: string): FileMetadata =
     if lstat(fsPath.cstring, stat) != 0:
       return FileMetadata(kind: ffkMissing)
     var linkToDirectory = false
+    var linkToSpecial = false
+    # The owner execute bit of the resolved regular file, from the same
+    # `lstat` (or, for a link, the `stat` below): the rule of the shared
+    # identity function (`input_identity.entryFactsAt`).
+    var executable = false
     result.kind =
       if S_ISREG(stat.st_mode):
+        executable = (int(stat.st_mode) and 0o100) != 0
         ffkRegular
       elif S_ISDIR(stat.st_mode):
         ffkDirectory
@@ -1406,20 +1466,43 @@ proc fingerprintMetadata(path: string): FileMetadata =
         elif S_ISDIR(target.st_mode):
           linkToDirectory = true
           ffkDirectory
-        else:
+        elif S_ISREG(target.st_mode):
+          executable = (int(target.st_mode) and 0o100) != 0
           ffkRegular
+        else:
+          # A link to a device, FIFO or socket. It used to land on
+          # `ffkRegular`, so a content-keyed policy OPENED it to hash it --
+          # and opening a FIFO for reading waits for a writer. It is what it
+          # resolves to, as every other link is.
+          linkToSpecial = true
+          ffkOther
       else:
-        # FIFOs, sockets, devices. `isRecordableInput` drops `ffkOther`
-        # entirely, which is the point: a socket has no meaningful size or
-        # mtime, so recording one as a comparable input asserts something that
-        # is not true. The generic branch called these `ffkMissing` --
-        # `fileExists` is false for a FIFO -- and so recorded a path that
-        # exists as an absent-path probe.
+        # FIFOs, sockets, devices. The generic branch called these
+        # `ffkMissing` -- `fileExists` is false for a FIFO -- and so recorded
+        # a path that exists as an absent-path probe.
         ffkOther
-    result.sizeBytes =
-      if stat.st_size < 0: 0'u64 else: uint64(stat.st_size)
-    result.mtimeNs = uint64(cast[int64](stat.st_mtim.tv_sec)) *
-      1_000_000_000'u64 + uint64(stat.st_mtim.tv_nsec)
+    result.executable = executable
+    if result.kind == ffkOther:
+      # A special file has no size or mtime a later run can compare, so it
+      # records neither: it is compared by its KIND alone, under every
+      # policy, as the shared identity function identifies it (`special`).
+      # It used to be dropped from the record (`isRecordableInput`), which
+      # made a FIFO replaced by a regular file invisible to the local walk
+      # while the portable and peer walks saw it.
+      result.sizeBytes = 0
+      result.mtimeNs = 0
+      if linkToSpecial:
+        # A LINK to one is not the special file: like a link to a directory
+        # (`linkedDirectoryIdentity`), it carries a digest of its target
+        # text, the one retarget signal a metadata-validated policy has
+        # (`in -> /dev/null` retargeted at `/dev/zero`; found by the
+        # independent review of M17 deliverables 7/8).
+        result.sizeBytes = linkedDirectoryIdentity(path)
+    else:
+      result.sizeBytes =
+        if stat.st_size < 0: 0'u64 else: uint64(stat.st_size)
+      result.mtimeNs = uint64(cast[int64](stat.st_mtim.tv_sec)) *
+        1_000_000_000'u64 + uint64(stat.st_mtim.tv_nsec)
   elif defined(windows):
     var data: Win32FileAttributeData
     let wide = newWideCString(fsPath)
@@ -1793,21 +1876,35 @@ proc directoryMembershipDigest*(root: string; entriesWalked: var int64;
   ## (`globComponentMatches`): the key of a PATTERN-SCOPED enumeration (see
   ## `pattern_scoped_enumeration.nim`). `entriesWalked` still counts every
   ## entry read, because that is the work done.
+  ##
+  ## WHAT a member contributes is the shared identity function's rule
+  ## (`input_identity.membershipName`: its name, marked when it is a
+  ## directory or a link to one; Edge-Derived-Identities.md §3.5 decision
+  ## 12), the rule the portable and peer walks digest. It used to be the
+  ## name plus `walkDir`'s four-way kind, so a member file replaced by a
+  ## link to a file changed the local membership and no other walk's.
   var entries = 0'u64
   var walked = 0'i64
   var scratch = newSeq[byte](0)
-  for kind, path in walkDir(extendedPath(root), relative = true,
-      checkDir = true):
-    inc walked
-    if pattern.len > 0 and not globComponentMatches(pattern, path):
-      continue
+  var listed = true
+  # With no `pattern`, `root` is listed as the directory it names. A
+  # pattern-scoped NAME passed here without its pattern is listed as its
+  # directory, exactly as the NUL ending the name made the old `walkDir` do:
+  # that is the "reader that ignores the scope" the scoped key is designed
+  # to stay correct for (`t_pattern_scoped_enumeration_names`).
+  let scoped =
+    if pattern.len == 0: splitPatternScopedEnumeration(root)[0]
+    else: patternScopedEnumerationPath(root, pattern)
+  let members = membershipEntries(scoped, listed, walked)
+  entriesWalked = walked
+  if not listed:
+    raise newException(OSError, "cannot list directory: " & root)
+  for member in members:
     inc entries
     scratch.setLen(0)
-    for c in path:
+    for c in membershipName(member):
       scratch.add(byte(c))
-    scratch.writeU64Le(uint64(ord(kind)))
     result = result + localHash(scratch).value
-  entriesWalked = walked
   # Fold the count in so an empty directory and a missing one differ, and so
   # a pair of entries cannot cancel out.
   result = result xor (entries * 0x9E3779B97F4A7C15'u64)
@@ -2375,115 +2472,6 @@ proc fingerprintRecordedMetadata(path: string; recorded: FileMetadata;
     attributeMetadataProbe(cache, path,
       (getMonoTime() - started).inNanoseconds)
 
-const UnresolvedSymlinkIdentityDomain = "reprobuild.unresolved-symlink.v1"
-  ## Leads the bytes `unresolvedSymlinkIdentity` hashes and versions their
-  ## layout. It does NOT keep that identity apart from a regular file: a
-  ## file can contain these exact bytes. What keeps the two apart is the
-  ## kind, which every content-keyed comparison checks beside the hash
-  ## (`sameContentIdentity`).
-
-proc unresolvedSymlinkIdentity(path: string): seq[byte] =
-  ## The bytes a content-keyed policy hashes for an `ffkUnresolvedSymlink`
-  ## input: what an action that touched the link could have learned from it.
-  ##
-  ## * The `readlink` text. Retargeting the link at another path that does
-  ##   not resolve either changes it even when the text keeps its length and
-  ##   the link's mtime is restored -- the case its own `lstat` cannot see.
-  ## * Why it does not resolve: `absent` (`ENOENT`/`ENOTDIR`), `loop`
-  ##   (`ELOOP`), `denied` (`EACCES`), or the errno. A loop that becomes a
-  ##   dangling chain changes what `open` returns to the action, so it is a
-  ##   different input.
-  ##
-  ## Deliberately NOT the whole resolution chain. When a link resolves
-  ## through intermediate links to nothing, the action observing THIS path
-  ## sees one errno either way; an intermediate hop it inspected itself
-  ## (`readlink`, `lstat`) is recorded by the monitor as an input of its own.
-  ##
-  ## Never raises: a link that vanished or became readable between the
-  ## classification and this call yields an identity that differs from the
-  ## one recorded for the stable state, which is the conservative direction.
-  var target = ""
-  try:
-    target = readSymlinkTarget(extendedPath(path))
-  except OSError:
-    target = ""
-  var reason = "resolves"
-  when defined(posix):
-    var st: Stat
-    if posix.stat(extendedPath(path).cstring, st) != 0:
-      let err = errno
-      reason =
-        if err == ENOENT or err == ENOTDIR: "absent"
-        elif err == ELOOP: "loop"
-        elif err == EACCES: "denied"
-        else: "errno " & $err
-  let text = UnresolvedSymlinkIdentityDomain & "\0" & target & "\0" & reason
-  result = newSeq[byte](text.len)
-  for i, ch in text:
-    result[i] = byte(ord(ch))
-
-const LinkedFileIdentityDomain = "reprobuild.linked-file.v1"
-  ## Leads the `readlink` text `linkedFileIdentity` prepends to a linked
-  ## file's content, so a link's identity cannot collide with file bytes.
-
-proc linkedFileIdentity(path: string): seq[byte] =
-  ## Empty for a path that is not itself a symbolic link; for a link that
-  ## resolves to a regular file, its `readlink` text in a namespace of its own.
-  ##
-  ## A content-keyed policy used to hash only the bytes the link leads to, so
-  ## retargeting it at another file with the same content compared equal --
-  ## `ffpChecksum` directly, `ffpHybrid` once its metadata check fell through
-  ## to the hash. An action that READ the link (`readlink`, `realpath`; the
-  ## monitor records those as probes of the link) answered differently, and
-  ## the record kept being served. `ffpTimestamp` already sees the retarget in
-  ## the link's own size and mtime, which is what its metadata carries.
-  ##
-  ## Hashing the link text as well costs a retarget-to-identical-content
-  ## re-execution for an action that only opened through the link: the
-  ## conservative direction.
-  when defined(posix):
-    var st: Stat
-    if lstat(extendedPath(path).cstring, st) != 0 or not S_ISLNK(st.st_mode):
-      return @[]
-  else:
-    if not symlinkExists(extendedPath(path)):
-      return @[]
-  var target = ""
-  try:
-    target = readSymlinkTarget(extendedPath(path))
-  except OSError:
-    target = ""
-  let text = LinkedFileIdentityDomain & "\0" & target & "\0"
-  result = newSeq[byte](text.len)
-  for i, ch in text:
-    result[i] = byte(ord(ch))
-
-proc fileBytesForHash(path: string; metadata: FileMetadata):
-    tuple[readable: bool; payload: seq[byte]] =
-  ## The bytes a content-keyed policy hashes for `path`, or `readable =
-  ## false` when the input has content that cannot be read.
-  ##
-  ## Never raises. It is reached from two places that must not abort a build
-  ## on the state of an observed file: recording (`recordActionResult` turns
-  ## an unreadable input into `UnreadableInputError`, i.e. "do not publish")
-  ## and revalidation (`refreshedInputs` treats a missing current hash as a
-  ## changed input, i.e. "re-execute"). Before, `readFile` raised straight
-  ## out of both, and a single unreadable observed path failed the build.
-  case metadata.kind
-  of ffkRegular:
-    try:
-      (readable: true,
-       payload: linkedFileIdentity(path) & bytes(readFile(extendedPath(path))))
-    except IOError, OSError:
-      (readable: false, payload: newSeq[byte]())
-  of ffkUnresolvedSymlink:
-    (readable: true, payload: unresolvedSymlinkIdentity(path))
-  of ffkMissing, ffkDirectory, ffkOther:
-    # No content to read. A directory's membership travels in its metadata
-    # (`fingerprintDirectoryMembership`); an absent path's absence in its
-    # kind. The hash of the empty payload is the stable identity of both.
-    (readable: true, payload: newSeq[byte]())
-
 proc isDirectRegularFile(path: string): bool =
   when defined(linux):
     var stat: Stat
@@ -2493,8 +2481,9 @@ proc isDirectRegularFile(path: string): bool =
     info.kind == pcFile
 
 const LocalHashTableKey = "localHash.v1"
-  ## The content-table key of `localHash` over `fileBytesForHash`'s payload.
-  ## A change to either is a new key, so no entry outlives its meaning.
+  ## The content-table key of `localHash` over a regular file's bytes
+  ## (`localContentHash`; the table never memoizes a symbolic link). A
+  ## change to either is a new key, so no entry outlives its meaning.
 
 proc tableLocalHashText(hash: LocalInvalidationHash): string =
   $ord(hash.algorithm) & ":" & $ord(hash.domain) & ":" & $hash.value
@@ -2517,45 +2506,112 @@ proc parseTableLocalHash(text: string):
   except ValueError:
     discard
 
+proc localContentHash(path: string; metadata: FileMetadata):
+    tuple[readable: bool; hash: LocalInvalidationHash] =
+  ## The local content digest (XXH3-64) of the regular file `path` resolves
+  ## to: the CONTENT parameter of the shared identity function on the local
+  ## walk. `readable = false` when its bytes cannot be read. Never raises.
+  ##
+  ## The per-host content table (`content_table`): a regular file whose
+  ## identity, size, modification time and file-system version are the ones
+  ## its hash was recorded under is not read again. The version is read
+  ## before hashing and checked after it, so a file written while it was
+  ## hashed is never memoized. `contentVersion` takes the path's own `lstat`
+  ## and answers only for a regular file, so a symbolic link is never
+  ## memoized under its target's version. The memo holds the digest of the
+  ## bytes alone, which is what `LocalHashTableKey` always held for a file
+  ## that is not a link.
+  let memoize = metadata.kind == ffkRegular and contentTableRoot().len > 0
+  let hashStarted = if memoize: hashStartNs() else: 0'i64
+  let before =
+    if memoize: contentVersion(extendedPath(path)) else: ContentVersion()
+  if before.known:
+    let memo = lookupContentHash(before, LocalHashTableKey)
+    if memo.len > 0:
+      let parsed = parseTableLocalHash(memo)
+      if parsed.ok:
+        return (true, parsed.hash)
+  var payload: seq[byte]
+  try:
+    payload = bytes(readFile(extendedPath(path)))
+  except IOError, OSError:
+    return (false, LocalInvalidationHash())
+  let hash = localHash(payload)
+  if before.known:
+    let after = contentVersion(extendedPath(path))
+    if after == before:
+      recordContentHash(before, LocalHashTableKey, tableLocalHashText(hash),
+        hashStarted)
+  (true, hash)
+
+const LocalIdentityDomain = "reprobuild.local-input-identity.v1"
+  ## Leads the identity text a local content-keyed hash is taken over, for
+  ## every input whose identity is not simply a plain file's content.
+
+proc localInputIdentity(path: string; metadata: FileMetadata):
+    tuple[readable: bool; hash: LocalInvalidationHash] =
+  ## The local content-keyed identity of an input: the shared identity
+  ## function's READ identity of `path` (`input_identity.readIdentityOf`;
+  ## Edge-Derived-Identities.md §3.5, decision 12), with XXH3-64 as its
+  ## content digest and the link target verbatim, folded to the 64-bit
+  ## `LocalInvalidationHash` the record frame and strong fingerprint carry.
+  ##
+  ## A plain, non-executable regular file -- the overwhelming majority of
+  ## inputs -- keeps exactly the hash it always had, its content digest, so
+  ## such inputs do not re-key. Every other identity (absent, a directory, a
+  ## special file, an executable file, a symbolic link in any state) is
+  ## XXH3-64 of the identity text under `LocalIdentityDomain`, which the
+  ## domain keeps apart from any file's content digest. The kind, link,
+  ## mode and absence rules are therefore the shared function's: retargeting
+  ## a link at equal bytes, replacing it by a regular file holding them,
+  ## retargeting a dangling link, and setting an executable bit each change
+  ## the identity.
+  ##
+  ## `readable = false` when the identity has no honest value: the resolved
+  ## regular file's bytes cannot be read.
+  let facts =
+    case metadata.kind
+    of ffkMissing:
+      # The common case by far (absent library and header search paths);
+      # `fingerprintMetadata`'s `lstat` already said nothing is there, so no
+      # second one is spent on it.
+      EntryFacts(kind: ekAbsent, resolved: ekAbsent)
+    else:
+      entryFactsAt(path)
+  var readable = true
+  var content: LocalInvalidationHash
+  let digest = proc (resolved: string): string {.closure, gcsafe.} =
+    {.cast(gcsafe).}:
+      let got = localContentHash(path, metadata)
+      if not got.readable:
+        readable = false
+        return ""
+      content = got.hash
+      tableLocalHashText(got.hash)
+  let text = readIdentityOf(path, facts, digest)
+  if not readable:
+    return (false, LocalInvalidationHash())
+  if facts.kind == ekFile and not facts.executable:
+    return (true, content)
+  let framed = LocalIdentityDomain & "\0" & text
+  var payload = newSeq[byte](framed.len)
+  for i, ch in framed:
+    payload[i] = byte(ord(ch))
+  (true, localHash(payload))
+
 proc observeFileWithMetadata(path: string; policy: FileFingerprintPolicy;
                              metadata: FileMetadata): FileFingerprint =
   result.path = path
   result.policy = policy
   result.metadata = metadata
   if policy in {ffpChecksum, ffpHybrid}:
-    # The per-host content table (`content_table`): a regular file whose
-    # identity, size, modification time and file-system version are the ones
-    # its hash was recorded under is not read again. The version is read
-    # before hashing and checked after it, so a file written while it was
-    # hashed is never memoized.
-    let memoize = metadata.kind == ffkRegular and contentTableRoot().len > 0
-    let hashStarted = if memoize: hashStartNs() else: 0'i64
-    let before =
-      if memoize: contentVersion(extendedPath(path)) else: ContentVersion()
-    if before.known:
-      let memo = lookupContentHash(before, LocalHashTableKey)
-      if memo.len > 0:
-        let parsed = parseTableLocalHash(memo)
-        if parsed.ok:
-          result.hasLocalHash = true
-          result.localHash = parsed.hash
-          return
-    let content = fileBytesForHash(path, result.metadata)
-    if content.readable and before.known:
-      let hash = localHash(content.payload)
-      let after = contentVersion(extendedPath(path))
-      if after == before:
-        recordContentHash(before, LocalHashTableKey, tableLocalHashText(hash),
-          hashStarted)
-      result.hasLocalHash = true
-      result.localHash = hash
-      return
     # An unreadable file leaves `hasLocalHash` false: there is no honest
     # value to put there. Revalidation reads that as "changed"; recording
     # refuses to publish (`UnreadableInputError`).
-    if content.readable:
+    let identity = localInputIdentity(path, metadata)
+    if identity.readable:
       result.hasLocalHash = true
-      result.localHash = localHash(content.payload)
+      result.localHash = identity.hash
 
 proc observeFile*(path: string; policy: FileFingerprintPolicy): FileFingerprint =
   observeFileWithMetadata(path, policy, fingerprintMetadata(path))
@@ -2572,7 +2628,11 @@ proc observeEnumeratedDirectory*(path: string;
   observeFileWithMetadata(path, policy, fingerprintDirectoryMembership(path))
 
 proc isRecordableInput(input: FileFingerprint): bool =
-  ## A FIFO, socket or device has no size or mtime a later run can compare.
+  ## Every observed input is recorded, a device, FIFO or socket included: it
+  ## is compared by its kind alone (`fingerprintMetadata` records no size or
+  ## mtime for one). Dropping them made the local walk disagree with the
+  ## portable and peer walks, which identify one as `special`
+  ## (Edge-Derived-Identities.md §3.5, decision 12: one identity function).
   ##
   ## WHICH PATHS are runtime state and stay out of the record is decided once,
   ## by the build engine, before the input list reaches this layer
@@ -2581,7 +2641,8 @@ proc isRecordableInput(input: FileFingerprint): bool =
   ## `/run` cannot be told from runtime state. This layer used to decide it a
   ## second time, by prefix alone; a path the evidence kept and the record
   ## dropped is an entry keyed on an input it does not carry.
-  input.metadata.kind != ffkOther
+  discard input
+  true
 
 proc requireContentIdentity(input: FileFingerprint; location: string) =
   ## Refuse to record a content-keyed input whose content could not be read.
@@ -4077,7 +4138,7 @@ proc encodeRecord(record: ActionResultRecord): seq[byte] =
   result.add(byte(ord(ActionRecordMagic[2])))
   result.add(byte(ord(ActionRecordMagic[3])))
   result.writeU16Le(if record.envInputs.len > 0:
-    ActionRecordVersionInheritedEnv else: ActionRecordVersionEvidenceEpoch)
+    ActionRecordVersionIdentityEpochEnv else: ActionRecordVersionIdentityEpoch)
   result.writeDigest(record.weakFingerprint)
   result.add(byte(ord(record.policy)))
   let paths = buildRecordPathTable(record)
@@ -4173,7 +4234,8 @@ proc decodeRecordImpl(payload: openArray[byte]): ActionResultRecord =
       result.inputs[i] = readFingerprint(payload, pos)
   if version >= ActionRecordVersionEnv:
     let envCount = readElementCount(payload, pos, 9)
-    if envCount > 0 and version < ActionRecordVersionInheritedEnv:
+    if envCount > 0 and version notin {ActionRecordVersionInheritedEnv,
+                                       ActionRecordVersionIdentityEpochEnv}:
       raiseEnvelopeError(eeUnsupportedVersion,
         "action record predates inherited environment evidence")
     result.envInputs = newSeq[EnvFingerprint](envCount)
@@ -4255,7 +4317,7 @@ proc actionRecordVersionWithoutEnvInputs*(): uint16 =
   ## it, and an exported accessor with no caller is surface that has to
   ## be maintained against a use that does not exist. Add it when a
   ## probe needs it; the one line it takes is not worth pre-paying for.
-  ActionRecordVersionEvidenceEpoch
+  ActionRecordVersionIdentityEpoch
 
 proc newestTrustedActionRecordVersion(): uint16 =
   ## The highest member of `TrustedActionRecordVersions`, read OUT of the
@@ -5627,9 +5689,14 @@ proc writePerEdgeRecords*(cache: ActionCache; weak: ContentDigest;
       cache.indexRecord(weak, recs[0].strongFingerprint)
 
 proc hotInputKey(input: FileFingerprint): string =
+  ## The dedupe key of `hotMetadataRecordInputsUnchanged`: EVERY field its
+  ## comparison compares, because an input skipped as already seen is never
+  ## compared. The executable bit is one of them (it was missing: two records
+  ## stating one file once executable and once not shared a key, and the
+  ## second was never checked; `t_hot_metadata_dedupe_compares_executable_bit`).
   input.path & "\0" & $ord(input.policy) & "\0" &
     $ord(input.metadata.kind) & "\0" & $input.metadata.sizeBytes & "\0" &
-    $input.metadata.mtimeNs
+    $input.metadata.mtimeNs & "\0" & $input.metadata.executable
 
 proc envInputChanged*(record: ActionResultRecord; resolver: EnvResolver;
                      changedName: var string): bool =
@@ -6647,8 +6714,14 @@ proc sameContentIdentity(recorded, current: FileFingerprint): bool =
   ## moved the metadata, fell through to this comparison under `ffpHybrid`,
   ## and compared equal, serving the old generation's outputs. Compared here
   ## rather than hashed, for the reason above: no existing key moves.
+  ##
+  ## The executable bit is compared beside the kind for the same reason: a
+  ## plain file's hash is its content digest, while an executable file's is
+  ## the digest of its identity text (`localInputIdentity`), so a plain file
+  ## whose bytes are exactly that text hashes equal to it.
   recorded.hasLocalHash and current.hasLocalHash and
     recorded.metadata.kind == current.metadata.kind and
+    recorded.metadata.executable == current.metadata.executable and
     recorded.localHash == current.localHash and
     (recorded.metadata.kind != ffkDirectory or
       recorded.metadata.sizeBytes == current.metadata.sizeBytes)
