@@ -88,6 +88,15 @@ type
     ## A declared catalog could not be read at its pinned identity. The
     ## message names every cause and the remedy; nothing falls back.
 
+  CatalogRevisionAbsent* = object of CatalogDiscoveryError
+    ## The one refusal a fetch can cure: the shared clone does not exist, or
+    ## exists, passes its origin checks and lacks the pinned commit object.
+    ## A home profile fetches the pin on it and reads again
+    ## (Federated-Catalog-Imports.md § Home profiles, "Fetching the pin").
+    ## A damaged, substituted or foreign store is a plain
+    ## ``CatalogDiscoveryError``: fetching would not change what it holds.
+    store*: string     ## the shared clone path that was read.
+
   DiscoveredCatalog* = object
     ## One catalog, read at one exact revision.
     repo*: string
@@ -241,6 +250,10 @@ type ObjectTooLarge = object of CatalogDiscoveryError
   ## An object larger than its reader's bound, refused before it was read.
   size: int64
 
+type ObjectUnreadable = object of CatalogDiscoveryError
+  ## git could not return the object (``cat-file`` failed): absent from the
+  ## store, as opposed to present with bytes that do not hash to its id.
+
 proc objectSize(store: GitStore; oid: string): int64 =
   ## The size git records for object ``oid`` (`git cat-file -s`), read from
   ## the object's header without reading its content. Raises when git cannot
@@ -271,8 +284,8 @@ proc readVerified(store: GitStore; kind, oid: string; maxBytes = -1): string =
       raise e
   let r = store.run(["cat-file", kind, oid])
   if r.code != 0:
-    discoveryError("object " & oid & " (" & kind & ") cannot be read from " &
-      store.gitDir & ": " & r.errors.strip())
+    raise newException(ObjectUnreadable, "object " & oid & " (" & kind &
+      ") cannot be read from " & store.gitDir & ": " & r.errors.strip())
   let actual = gitObjectId(kind, r.output)
   if actual != oid:
     discoveryError("object " & oid & " (" & kind & ") read from " &
@@ -331,11 +344,14 @@ proc openCatalogStore(repo, remote, projectRoot: string): GitStore =
       remote.escape() & " " & remoteShape)
   let bare = catalogObjectStore(remote, projectRoot)
   if not (dirExists(bare / "objects") and fileExists(bare / "HEAD")):
-    discoveryError(catalogName(repo, remote) & ": there is no shared clone " &
+    var absent = newException(CatalogRevisionAbsent, "")
+    absent.store = bare
+    absent.msg = (catalogName(repo, remote) & ": there is no shared clone " &
       "of catalog remote " & remote & " at " & bare & ". Populate it with " &
       "`repro ws sync` (or " & recloneCommand(remote, bare) & "). Discovery " &
       "reads ONLY that store -- never a working checkout, a sibling " &
       "directory or a develop override")
+    raise absent
   result = GitStore(gitBin: gitBin, gitDir: bare)
   # What the store says it is a clone of. EVERY ``remote.origin.url`` value
   # (``--get`` would answer with the last of several, while a fetch uses the
@@ -395,6 +411,15 @@ proc pinnedRootTree(store: GitStore; revision, where, republish: string):
   var commit = ""
   try:
     commit = store.readVerified("commit", revision)
+  except ObjectUnreadable as err:
+    var absent = newException(CatalogRevisionAbsent, where &
+      ": the pinned commit is not available in the " &
+      "shared clone " & store.gitDir & " (" & err.msg & "). Fetch it with " &
+      "`git --git-dir=" & quoteShell(store.gitDir) & " fetch origin " &
+      revision & "` or `repro ws sync`; another revision, a checkout or a " &
+      "sibling directory is never used instead")
+    absent.store = store.gitDir
+    raise absent
   except CatalogDiscoveryError as err:
     discoveryError(where & ": the pinned commit is not available in the " &
       "shared clone " & store.gitDir & " (" & err.msg & "). Fetch it with " &
@@ -408,6 +433,24 @@ proc pinnedRootTree(store: GitStore; revision, where, republish: string):
   if not isLowerHex40(result):
     discoveryError(where & ": the commit names a malformed tree" & republish)
 
+proc revisionAbsent(store: GitStore; where, what: string;
+                    err: ref CatalogDiscoveryError) {.noreturn.} =
+  ## Raise ``CatalogRevisionAbsent`` for an object on the pinned path that the
+  ## store does not have (``ObjectUnreadable``). Reached only after
+  ## ``openCatalogStore`` accepted the store's origin, so a fetch of the pin
+  ## into this store can cure it: in a blob-filtered pool, a refresh leaves a
+  ## commit's trees or blobs behind (Federated-Catalog-Imports.md § Home
+  ## profiles, "Fetching the pin", step 1: present means the commit AND its
+  ## tree). An object that is present but hashes wrongly is not this.
+  var absent = newException(CatalogRevisionAbsent, where & ": " & what &
+    " is not available in the shared clone " & store.gitDir & " (" &
+    err.msg & "). Fetch the pinned commit with `git --git-dir=" &
+    quoteShell(store.gitDir) & " fetch --refetch --no-filter origin <commit>` " &
+    "or `repro ws sync`; another revision, a checkout or a sibling directory " &
+    "is never used instead")
+  absent.store = store.gitDir
+  raise absent
+
 proc verifiedTree(store: GitStore; oid, where, republish: string):
     seq[TreeEntry] =
   ## A tree on the path to the published objects. Its refusal names the
@@ -416,6 +459,8 @@ proc verifiedTree(store: GitStore; oid, where, republish: string):
   ## was published that way.
   try:
     result = parseTree(store.readVerified("tree", oid), oid)
+  except ObjectUnreadable as err:
+    revisionAbsent(store, where, "tree " & oid, err)
   except CatalogDiscoveryError as err:
     if err.msg.endsWith(" is malformed"):
       discoveryError(where & ": " & err.msg & republish)
@@ -482,6 +527,10 @@ proc discoverCatalogAt*(repo, remote, gitRef, revision,
       var bytes = ""
       try:
         bytes = store.readVerified("blob", e.oid)
+      except ObjectUnreadable as err:
+        # Absent, not damaged: a fetch of the pin can cure it.
+        revisionAbsent(store, where, "the artifact blob " & e.oid & " (" &
+          path & ")", err)
       except CatalogDiscoveryError as err:
         # A damaged store, not a bad publication: its own remedy.
         refusals.add(err.msg & ". Move the shared clone " & store.gitDir &
