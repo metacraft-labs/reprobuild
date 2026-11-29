@@ -48,6 +48,8 @@ import std/[algorithm, options, os, strutils]
 from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
 import ./pattern_scoped_enumeration
+import ./nix_store_binding
+export nix_store_binding
 when defined(posix):
   from std/posix import Stat, stat, S_ISREG
   from std/posix import nil
@@ -101,6 +103,11 @@ type
     ## before the split.
     irObserved = "observed"
     irDeclared = "declared"
+    irTool = "tool"
+      ## The program the action executed (its `argv[0]`, resolved), bound by
+      ## its identity as an input of its own, so that a record names the tool
+      ## that made it even where no access of the tool's image was observed.
+      ## At most one per record, and always a read.
 
   InputEntryKind* = enum
     ## What stands at an input's path, as a published record states it
@@ -112,16 +119,21 @@ type
     iekFile = "file"
     iekDirectory = "directory"
     iekSymlink = "symlink"
-      ## Reserved for the shared identity function of M17 chunk 4, which
-      ## decides how a symbolic link is identified on every walk. Today a link
-      ## is FOLLOWED (as it always was on the portable walk) and identified as
-      ## what it resolves to; no identity is produced with this kind.
+      ## A symbolic link, identified as a link: its target text
+      ## (`symlinkProbeIdentity`) and, for a read through it, what the read
+      ## found (`symlinkReadIdentity`). The walks follow links and identify
+      ## what they resolve to until they produce this kind.
     iekSpecial = "special"
       ## A device, FIFO or socket: something whose "content" is not a fixed
       ## byte string.
     iekValue = "value"
       ## An environment variable that is set (its identity is the digest of
       ## its logicalized value); an unset one is `iekAbsent`.
+    iekNixStoreRoot = "nix-store-root"
+      ## A Nix store path as a whole, named `nix-store:<basename>` and
+      ## identified by its NAR hash (`nixStoreRootIdentity`): every read,
+      ## probe and listing inside the path is this one input. Read access
+      ## only, never executable.
 
   PortableInput* = object
     kind*: PortableInputKind
@@ -200,6 +212,9 @@ const
     ## bytes without the domain, or under any other domain, is a different
     ## value and never verifies. The LOCAL hash (XXH3-64, `localHash`) is
     ## untouched: it stays the digest of local records and same-machine checks.
+  NixStoreLabel* = "nix-store"
+    ## The logical root of Nix store paths: an input `nix-store:<basename>`
+    ## names one store path as a whole (`iekNixStoreRoot`).
   ProbeAbsent* = "absent"
     ## The identity of a PROBE whose target does not exist. A probe whose
     ## target exists is identified by the KIND it found (`probeIdentity`):
@@ -389,6 +404,8 @@ type
     pdpContent = "content"
     pdpMembership = "membership"
     pdpEnvironment = "environment"
+    pdpNixStoreRoot = "nix-store-root"
+      ## The NAR hash of a Nix store path, in SRI form, as the payload.
 
 proc publishedDigestHasher*(purpose: PublishedDigestPurpose): Blake3Hasher =
   ## A BLAKE3-256 hasher already fed the domain prefix of `purpose`; the
@@ -518,6 +535,57 @@ func probeIdentityOf*(kind: InputEntryKind): string =
   of iekSymlink: "symlink"
   of iekSpecial: "special"
   of iekValue: "value"
+  of iekNixStoreRoot: "nix-store-root"
+
+const
+  SymlinkPrefix* = "symlink:"
+  ResolvedSeparator* = "=>"
+  UnresolvedPrefix* = "unresolved:"
+  NarPrefix* = "nar:"
+
+func isUnresolvedReason*(reason: string): bool =
+  ## `absent`, `loop`, `denied`, or `errno-<n>` with `n` a decimal number
+  ## with no sign and no leading zero.
+  if reason in ["absent", "loop", "denied"]:
+    return true
+  if not reason.startsWith("errno-"):
+    return false
+  let digits = reason["errno-".len .. ^1]
+  if digits.len == 0 or digits.len > 9 or
+      (digits.len > 1 and digits[0] == '0'):
+    return false
+  for ch in digits:
+    if ch notin {'0' .. '9'}:
+      return false
+  true
+
+func symlinkProbeIdentity*(target: string): string =
+  ## The identity of a symbolic link as a link: `symlink:<len>:<target>`. The
+  ## length frames the target, so a target that contains `:` or `=>` cannot
+  ## be read as the rest of the identity. A PROBE of a link is identified by
+  ## this alone, whether or not the link resolves.
+  SymlinkPrefix & $target.len & ":" & target
+
+func symlinkReadIdentity*(target, resolvedIdentity: string): string =
+  ## The identity of a READ through a symbolic link: the link
+  ## (`symlinkProbeIdentity`), then `=>` and what the read found behind it:
+  ## the read identity of the resolved path (`file:<hex>`, `exec:<hex>`,
+  ## `directory`, `special` or `unreadable`), or `unresolved:<reason>` when
+  ## the link did not resolve. `resolvedIdentity` "" or `ReadOfAbsent` is
+  ## `unresolved:absent`. Binding both is what makes a file changed behind an
+  ## unchanged link a different input, as the local walk's link identity
+  ## already is; binding the reason keeps a loop that becomes a dangling
+  ## chain a change, as the local walk does.
+  result = symlinkProbeIdentity(target) & ResolvedSeparator
+  if resolvedIdentity.len == 0 or resolvedIdentity == ReadOfAbsent:
+    result.add(UnresolvedPrefix & "absent")
+  else:
+    result.add(resolvedIdentity)
+
+proc nixStoreRootIdentity*(narHash: string): string =
+  ## The identity of a Nix store path as a whole: `nar:<hex>`, the published
+  ## digest (purpose `nix-store-root`) of its NAR hash in SRI form.
+  NarPrefix & publishedDigestHex(pdpNixStoreRoot, narHash)
 
 proc readIdentity*(path: string): string =
   ## The identity of an observed READ of `path`, the same on the recording
@@ -585,10 +653,24 @@ proc envIdentity*(roots: openArray[LogicalRoot]; present: bool;
 
 type
   IdentityParts* = object
-    ## An identity text taken apart, as the `rbpm-v2` record carries it.
+    ## An identity text taken apart, as the `rbpm-v3` record carries it.
     entryKind*: InputEntryKind
     executable*: bool
+      ## A file's executable bit; for a read through a link, the bit of the
+      ## file it resolved to.
     digest*: string
+      ## The content, membership, value or NAR digest; for a read through a
+      ## link, the content digest of the file it resolved to.
+    linkTarget*: string
+      ## A symbolic link's target text; set only for `iekSymlink`.
+    resolvedKind*: InputEntryKind
+      ## What a READ through a symbolic link found: `iekFile`,
+      ## `iekDirectory` or `iekSpecial`, or `iekAbsent` when the link did not
+      ## resolve (then `unresolvedReason` says why). `iekAbsent` for every
+      ## other identity.
+    unresolvedReason*: string
+      ## Why a READ through a symbolic link did not resolve: `absent`,
+      ## `loop`, `denied` or `errno-<n>`. Set only then.
 
 func isHexDigest(text: string): bool =
   if text.len != 64:
@@ -606,6 +688,54 @@ func identityParts*(access: PortableInputKind; identity: string;
   ##
   ## The ancestor-probe identity (`ancestorProbeIdentity`) is a probe's.
   parts = IdentityParts()
+  if identity.startsWith(SymlinkPrefix):
+    # `symlink:<len>:<target>`, then for a read `=><resolved>` unless the
+    # link dangles. The length is decimal with no sign and no leading zero.
+    if access notin {pikRead, pikProbe}:
+      return false
+    let colon = identity.find(':', SymlinkPrefix.len)
+    if colon < 0:
+      return false
+    let digits = identity[SymlinkPrefix.len ..< colon]
+    if digits.len == 0 or digits.len > 9 or
+        (digits.len > 1 and digits[0] == '0'):
+      return false
+    var n = 0
+    for ch in digits:
+      if ch notin {'0' .. '9'}:
+        return false
+      n = n * 10 + (ord(ch) - ord('0'))
+    if n == 0 or colon + 1 + n > identity.len:
+      return false
+    parts.entryKind = iekSymlink
+    parts.linkTarget = identity[colon + 1 ..< colon + 1 + n]
+    let rest = identity[colon + 1 + n .. ^1]
+    if access == pikProbe:
+      return rest.len == 0   # a probe names the link only
+    if not rest.startsWith(ResolvedSeparator):
+      return false           # a read always says what it found
+    let resolved = rest[ResolvedSeparator.len .. ^1]
+    if resolved.startsWith(UnresolvedPrefix):
+      let reason = resolved[UnresolvedPrefix.len .. ^1]
+      if not isUnresolvedReason(reason):
+        return false
+      parts.unresolvedReason = reason
+      return true
+    var inner: IdentityParts
+    if resolved == ReadOfAbsent or resolved.startsWith(SymlinkPrefix) or
+        resolved.startsWith(NarPrefix) or
+        not identityParts(pikRead, resolved, inner):
+      return false
+    parts.resolvedKind = inner.entryKind
+    parts.executable = inner.executable
+    parts.digest = inner.digest
+    return true
+  if identity.startsWith(NarPrefix):
+    if access != pikRead or not isHexDigest(identity[NarPrefix.len .. ^1]):
+      return false
+    parts = IdentityParts(entryKind: iekNixStoreRoot,
+      digest: identity[NarPrefix.len .. ^1])
+    return true
   case access
   of pikRead:
     if identity == ReadOfAbsent: parts.entryKind = iekAbsent
@@ -644,6 +774,41 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
   ## Inverse of `identityParts`: the one canonical identity text, or false
   ## for a combination no identity function produces (an executable
   ## directory, a digest on a probe, ...).
+  if parts.entryKind != iekSymlink and
+      (parts.linkTarget.len != 0 or parts.resolvedKind != iekAbsent or
+       parts.unresolvedReason.len != 0):
+    return false
+  if parts.entryKind == iekSymlink:
+    if access notin {pikRead, pikProbe} or parts.linkTarget.len == 0:
+      return false
+    if access == pikProbe:
+      if parts.resolvedKind != iekAbsent or parts.executable or
+          parts.digest.len != 0 or parts.unresolvedReason.len != 0:
+        return false
+      identity = symlinkProbeIdentity(parts.linkTarget)
+      return true
+    if parts.resolvedKind == iekAbsent:
+      if parts.executable or parts.digest.len != 0 or
+          not isUnresolvedReason(parts.unresolvedReason):
+        return false
+      identity = symlinkProbeIdentity(parts.linkTarget) & ResolvedSeparator &
+        UnresolvedPrefix & parts.unresolvedReason
+      return true
+    if parts.unresolvedReason.len != 0 or
+        parts.resolvedKind notin {iekFile, iekDirectory, iekSpecial}:
+      return false
+    var resolved = ""
+    if not identityFromParts(pikRead, IdentityParts(
+        entryKind: parts.resolvedKind, executable: parts.executable,
+        digest: parts.digest), resolved):
+      return false
+    identity = symlinkReadIdentity(parts.linkTarget, resolved)
+    return true
+  if parts.entryKind == iekNixStoreRoot:
+    if access != pikRead or parts.executable or not isHexDigest(parts.digest):
+      return false
+    identity = NarPrefix & parts.digest
+    return true
   if parts.executable and (access != pikRead or parts.entryKind != iekFile):
     return false
   case access
@@ -774,6 +939,60 @@ proc portableStrongFingerprint*(weakHex: string;
     payload.add(frame(input.digest))
   blake3.digest(payload).toHex()
 
+const MaxLinkHops = 40
+  ## The number of symbolic links one resolution follows before it counts as
+  ## a loop, as Linux's own path walk does (`MAXSYMLINKS`).
+
+proc resolveThroughLinks*(path: string; crossed: var seq[string]): string =
+  ## Where the absolute `path` resolves, following every symbolic link in it
+  ## (dangling ones included: a dangling link's target is where an access
+  ## through it looked), and `..` after the links before it are resolved.
+  ## Components that do not exist are kept as written. "" for a link loop, a
+  ## link that cannot be read, or a relative `path`. `crossed` receives the
+  ## location of every link followed, in order: each one decided where the
+  ## access went, so each is evidence in its own right.
+  ##
+  ## This is the portable recorder's answer to "where did this access land,
+  ## and through what", so a store path's binding covers only what lands
+  ## inside that store path, through links that store paths hold.
+  crossed.setLen(0)
+  let spelled = path.replace('\\', '/')
+  if not spelled.startsWith("/"):
+    return ""
+  var pending = spelled.split('/')
+  var resolved = ""     # a link-free absolute prefix; "" is the root
+  var hops = 0
+  var i = 0
+  while i < pending.len:
+    let component = pending[i]
+    inc i
+    if component.len == 0 or component == ".":
+      continue
+    if component == "..":
+      let slash = resolved.rfind('/')
+      resolved = if slash <= 0: "" else: resolved[0 ..< slash]
+      continue
+    let candidate = resolved & "/" & component
+    if symlinkExists(candidate):
+      inc hops
+      if hops > MaxLinkHops:
+        return ""
+      crossed.add(candidate)
+      var target = ""
+      try:
+        target = expandSymlink(candidate).replace('\\', '/')
+      except OSError:
+        return ""
+      if target.len == 0:
+        return ""
+      pending = target.split('/') & pending[i .. ^1]
+      i = 0
+      if target.startsWith("/"):
+        resolved = ""
+      continue
+    resolved = candidate
+  if resolved.len == 0: "/" else: resolved
+
 type
   PhysicalIdentity* = proc (physical: string;
                             kind: PortableInputKind): Option[string] {.closure.}
@@ -793,7 +1012,9 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
                                  observedEnv: openArray[ObservedEnv] = [];
                                  identify: PhysicalIdentity = nil;
                                  changesKnown = false;
-                                 changed: openArray[string] = []):
+                                 changed: openArray[string] = [];
+                                 nixStore: NixStoreResolver = nil;
+                                 nixStoreDir = DefaultNixStoreDir):
     PortableFingerprint =
   ## Everything at once. Deduplicates each observation class by logical path
   ## (the monitor reports repeats), drops untracked accesses, and marks the
@@ -827,6 +1048,21 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
   ## the role labels them, it adds and removes none (the caller's filters --
   ## an action's own outputs, its transient writes -- apply to declared
   ## inputs as to every other access).
+  ##
+  ## With a `nixStore` resolver, an access under `nixStoreDir` is not under
+  ## "no root": it is classified where it resolves (`resolveThroughLinks`).
+  ## The store path it is spelled in is bound as one input,
+  ## `nix-store:<basename>`, identified by the NAR hash the resolver states
+  ## (`nixStoreRootIdentity`), and so is the store path it lands in and the
+  ## store path of every link it crossed. An access that crosses a link
+  ## outside the store, or lands outside the store (other than under an
+  ## untracked root), makes the record non-portable: a store link's target
+  ## is a physical string another host follows to its own copy of that
+  ## path. A store path the resolver does not bind, the store directory
+  ## itself and a store-internal entry (`.links`) make the record
+  ## non-portable, naming why. Without a resolver every store path is
+  ## outside every root, as before the binding existed. `nixStoreDir` is a
+  ## parameter for tests only: a binding is made for `DefaultNixStoreDir`.
   result.portable = true
   result.weakHex = portableWeakFingerprint(roots, argv, cwd, env,
     declaredInputs, staticFields)
@@ -868,7 +1104,50 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           (key.endsWith("/") or rootKey[key.len] == '/'):
         return true
     false
-  template consider(physical: string; inputKind: PortableInputKind;
+  let storeKey = normalizeForCompare(nixStoreDir)
+  proc storeBasenameOf(path: string): Option[string] =
+    ## The store-path basename `path` is spelled under, `some("")` for the
+    ## store directory itself, `none` when it is not under the store. A
+    ## pattern-scoped listing (`patternScopedEnumerationPath`) is one of its
+    ## directory, so a scoped listing of the store is of the store itself.
+    let key = normalizeForCompare(path.patternScopedBase())
+    if key == storeKey:
+      return some("")
+    if storeKey.len > 0 and key.startsWith(storeKey & "/"):
+      let rest = key[storeKey.len + 1 .. ^1]
+      let slash = rest.find('/')
+      return some(if slash < 0: rest else: rest[0 ..< slash])
+    none(string)
+  template markNonPortable(why: string) =
+    if result.portable:
+      result.portable = false
+      result.reason = why
+  template bindStorePath(spelled: string; inputKind: PortableInputKind) =
+    block:
+      let base = storeBasenameOf(spelled).get()
+      if base.len == 0:
+        markNonPortable("observed " & $inputKind &
+          " of the Nix store directory itself: " & spelled)
+      elif base.startsWith("."):
+        markNonPortable("observed " & $inputKind &
+          " of the store-internal entry " & base & ": " & spelled)
+      elif ("nix|" & base) notin seen:
+        seen.add("nix|" & base)
+        let binding = nixStore(base)
+        if binding.kind == nsbBound and binding.basename == base and
+            binding.narHash.len > 0:
+          result.inputs.add(PortableInput(kind: pikRead,
+            path: NixStoreLabel & ":" & base,
+            digest: nixStoreRootIdentity(binding.narHash), role: irObserved))
+        else:
+          markNonPortable("observed " & $inputKind &
+            " under the Nix store path " & base &
+            ", which the store resolver did not bind (" &
+            (if binding.kind == nsbBound: "bound under another name"
+             else: $binding.kind) &
+            (if binding.detail.len > 0: ": " & binding.detail else: "") &
+            "): " & spelled)
+  template classify(physical: string; inputKind: PortableInputKind;
                     identity: untyped) =
     let logical = toLogicalPath(roots, physical)
     case logical.kind
@@ -925,6 +1204,42 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           else: irObserved
         result.inputs.add(PortableInput(kind: inputKind, path: render(logical),
           digest: (if given.isSome: given.get() else: identity), role: role))
+  template consider(physical: string; inputKind: PortableInputKind;
+                    identity: untyped) =
+    if nixStore != nil and storeBasenameOf(physical).isSome:
+      # Bind the store path the access is spelled in and the store path of
+      # every link it crossed (a link outside the store is mutable evidence
+      # no binding covers), then classify where it landed: inside a store
+      # path, that one is bound; anywhere else, it is classified as that
+      # path (reading through a link reads what it points to, so `identity`
+      # is the landed path's).
+      bindStorePath(physical, inputKind)
+      var crossed: seq[string] = @[]
+      let landed = resolveThroughLinks(physical, crossed)
+      for link in crossed:
+        if storeBasenameOf(link).isSome:
+          bindStorePath(link, inputKind)
+        else:
+          markNonPortable("observed " & $inputKind &
+            " through the symbolic link " & link &
+            ", which is outside the Nix store: " & physical)
+      if landed.len == 0:
+        markNonPortable("observed " & $inputKind &
+          " through a symbolic link loop or an unreadable link: " & physical)
+      elif storeBasenameOf(landed).isSome:
+        if storeBasenameOf(landed) != storeBasenameOf(physical):
+          bindStorePath(landed, inputKind)
+      elif toLogicalPath(roots, landed).kind != lpkUntracked:
+        # The link's target is a string the NAR hash pins: a PHYSICAL path
+        # on this host (or a `..` climb out of the store). Another host that
+        # holds the same store path follows the same string to ITS copy of
+        # that path, not to its own checkout, so the landing cannot be named
+        # by a logical root, wherever it lies here.
+        markNonPortable("observed " & $inputKind & " through " & physical &
+          ", a store path whose link target is outside the Nix store: " &
+          landed)
+    else:
+      classify(physical, inputKind, identity)
   for path in reads:
     consider(path, pikRead, readIdentity(path))
   for path in probes:

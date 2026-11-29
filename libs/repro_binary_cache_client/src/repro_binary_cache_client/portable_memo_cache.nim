@@ -71,7 +71,10 @@ import ../../../repro_build_engine/src/repro_build_engine/platform as enginePlat
 
 const
   MemoCacheToolchain* = "reprobuild-memo"
-  MemoCacheVersion* = "2"
+  MemoCacheVersion* = "3"
+    ## "3" with `rbpm-v3`: legacy path sets would otherwise keep occupying
+    ## the per-weak-fingerprint slots that v3 path sets publish into, and
+    ## every lookup would fetch them only to skip them.
     ## "2" since the published-trace record `rbpm-v2` (campaign M17 chunk 2):
     ## every key moved with it, so no `rbpm-v1` entry is ever fetched by a
     ## lookup -- the one-time re-key of Edge-Derived-Identities.md §3.3's
@@ -378,7 +381,8 @@ proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string):
 # --- lookup ------------------------------------------------------------------
 
 proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
-                       weakHex: string; resolve: IdentityResolver = nil):
+                       weakHex: string; resolve: IdentityResolver = nil;
+                       nixStore: NixStoreResolver = nil):
     RemoteMemoLookup =
   ## BuildXL's two-phase lookup against the remote plane. For each candidate
   ## path set, compute the strong fingerprint from what is true HERE (the
@@ -392,14 +396,15 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
     result.reason =
       if legacy > 0:
         "refused: the only path sets published for this weak fingerprint " &
-          "are " & LegacyPathSetTag & ", from before the published-trace " &
-          "record " & MemoTag & "; they are not used across hosts"
+          "are in a legacy format (" & LegacyPathSetTag & " or " &
+          LegacyV2PathSetTag & "), from before the published-trace record " &
+          MemoTag & "; they are not used across hosts"
       else:
         "no path set published for this weak fingerprint"
     return
   var refusals: seq[string] = @[]
   for pathSet in candidates:
-    let strong = strongForPathSet(roots, weakHex, pathSet, resolve)
+    let strong = strongForPathSet(roots, weakHex, pathSet, resolve, nixStore)
     if strong.isNone:
       continue
     let psHash = pathSetHash(pathSet)

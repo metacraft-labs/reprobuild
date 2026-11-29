@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22153,
-      "suite": 5211
+      "case": 22172,
+      "suite": 5213
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26339,
+      "nim-unittest": 26360,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27364,
+    "itemsTotal": 27385,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22153,
-    "casesAddressableThroughTheSurface": 20838,
+    "caseItemsInCatalog": 22172,
+    "casesAddressableThroughTheSurface": 20857,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22133,
+    "distinctCaseIdentities": 22152,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3350,
-      "compared": 3359,
+      "agree": 3352,
+      "compared": 3361,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3359,
+    "sourcesAddressableThroughTheSurface": 3361,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3367,
-    "trackedStaticCaseCount": 21254
+    "trackedNimSuiteSources": 3369,
+    "trackedStaticCaseCount": 21273
   },
   "schemaVersion": 2,
   "surface": {
@@ -1184,9 +1184,11 @@
     "libs/repro_local_store/tests/t_per_computation_output_dirs.nim",
     "libs/repro_local_store/tests/t_portable_fingerprint.nim",
     "libs/repro_local_store/tests/t_portable_memo.nim",
+    "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
     "libs/repro_local_store/tests/t_portable_output_store.nim",
     "libs/repro_local_store/tests/t_prefix_owning_path.nim",
     "libs/repro_local_store/tests/t_published_trace_record.nim",
+    "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
     "libs/repro_local_store/tests/t_refresh_restored_outputs.nim",
     "libs/repro_local_store/tests/t_retention_gc.nim",
     "libs/repro_local_store/tests/t_sqlite_smoke.nim",
