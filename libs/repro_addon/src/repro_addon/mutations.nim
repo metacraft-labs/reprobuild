@@ -644,6 +644,9 @@
 ##     a retire leaves the generations' requirement drop-ins behind (round 15, decision 195)
 ## ``retire-requirements-first``
 ##     a retire removes the requirements before the marker (round 15, decision 195)
+## ``restore-requires-whole-set``
+##     a restore requires every unit of the set stopped, whatever it is
+##     about to write (round 15, decision 198)
 ## ``secret-put-user-profile-only``
 ##     a secret put judges its consumers in the user profile alone (round 15, decision 190)
 ## ``secret-put-unjudged``
@@ -2377,6 +2380,7 @@ const
                           "retire-without-confirmed-restore",
                           "retire-leaves-requirements",
                           "retire-requirements-first",
+                          "restore-requires-whole-set",
                           "restore-holds-sysinit",
                           "restore-removes-filled-placeholder",
                           "restore-unbounded",

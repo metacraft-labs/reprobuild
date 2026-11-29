@@ -136,6 +136,12 @@ const
   CarriedRestoreUnit* = "repro-state-restore.service"
     ## The first-boot unit that restores carried state (``repro_addon/
     ## adoption_cli.installRestoreUnit`` installs it).
+  RestoreFailureName* = "restore-failed.txt"
+    ## Beside the manifest: why the last restore failed, written by the
+    ## ``restore`` verb when it fails and removed when one succeeds, so a
+    ## full apply whose starts fail on the restore can name the reason
+    ## (§13 decision 198). A diagnostic, never an authority: nothing
+    ## decides anything on it.
   RestoreRequiredDropIn* = "80-repro-state-restore.conf"
     ## The drop-in ``install-unit`` writes for each unit its manifest names.
   RequirementDropInName* = "state-restore"

@@ -201,8 +201,8 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.exec("test -L " & WantsLink).exitCode == 0 and
          g.exec("grep -c 'name = \"" & Unit & "\"' " & OwnProfile).stdout.strip() == "1",
          r.stdout & r.stderr & "\n" & ledger)
-    # §10.1, §13 decision 196: the apply that adds the unit does not start
-    # it. Its switch wrote the pending marker the unit is conditioned on,
+    # §10.1, §13 decision 196 (the unit runs only at boot): the apply that
+    # adds the unit does not start it. Its switch wrote the pending marker the unit is conditioned on,
     # so a start would have run the boot-time script now; systemd records
     # a main process that ran since the boot in
     # ``ExecMainStartTimestampMonotonic`` (0 when none did,

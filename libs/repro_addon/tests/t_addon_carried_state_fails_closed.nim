@@ -3515,3 +3515,41 @@ suite "carried state is retired once a restore has succeeded (§13 decision 195)
       # A second run finishes from wherever the crash left it.
       discard retireCarriedState(h.d, h.root, h.state)
       check protection(h.root, h.d) == (false, false, 0)
+
+  test "decision 198: a failed restore leaves its reason, and the apply names it":
+    # The restore verb: carried state installed (the marker) but its
+    # manifest gone -- a boot's restore fails, and says why beside where
+    # the manifest belongs; a successful restore removes it.
+    let d = fresh("r15-d198-fail") / "carried"
+    createDir(d)
+    writeFile(installedMarkerPath(d), d & "\n")
+    check runStateCommand(StateCommand(verb: "restore", fromDir: d,
+                                       boot: true)) != 0
+    check fileExists(d / RestoreFailureName)
+    check "but its manifest is missing" in readFile(d / RestoreFailureName)
+    # The apply: a start failed on a dependency while the restore unit has
+    # failed -- the problem names the restore unit and that reason.
+    let failedRestore = LiveHost(
+      show: proc (u: string): Table[string, string] =
+        if u == CarriedRestoreUnit:
+          {"ActiveState": "failed", "Result": "exit-code"}.toTable
+        else: {"ActiveState": "inactive"}.toTable)
+    let problems = @["systemctl start eth-r10-sock.socket (a trigger " &
+      "stopped for the carried-state check's hold, §13 decision 151): A " &
+      "dependency job for eth-r10-sock.socket failed. See 'journalctl -xe' " &
+      "for details."]
+    let why = restoreDependencyExplanation(problems, failedRestore, d)
+    check CarriedRestoreUnit & " has failed" in why
+    check "Result=exit-code" in why
+    check "but its manifest is missing" in why
+    # Without the record, the journal is named instead.
+    removeFile(d / RestoreFailureName)
+    check ("journalctl -u " & CarriedRestoreUnit) in
+      restoreDependencyExplanation(problems, failedRestore, d)
+    # Nothing to explain: no dependency failure, or the restore did not fail.
+    check restoreDependencyExplanation(@["systemctl start x: Job failed"],
+                                       failedRestore, d) == ""
+    let okRestore = LiveHost(
+      show: proc (u: string): Table[string, string] =
+        {"ActiveState": "active", "Result": "success"}.toTable)
+    check restoreDependencyExplanation(problems, okRestore, d) == ""
