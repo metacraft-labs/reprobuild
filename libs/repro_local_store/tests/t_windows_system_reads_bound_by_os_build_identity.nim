@@ -1,127 +1,127 @@
 ## Verification entry `t_windows_system_reads_bound_by_os_build_identity`
-## (Edge-Derived-Identities.md §3.2 item 2, owner decision C1): on Windows
-## a record carries no observed path under `%SystemRoot%`, and its portable
-## weak fingerprint carries the OS build identity tuple instead. A missing
-## field makes the record non-portable.
+## (Edge-Derived-Identities.md §3.2 item 2, owner decision C1): on Windows a
+## record carries no observed path under `%SystemRoot%`; its portable weak
+## fingerprint carries the OS build identity tuple in its place. A missing
+## field makes the record non-portable, naming it. These cases check that
+## binding end to end through `computePortableFingerprint`, with the real
+## reader and the real classifier -- mirroring
+## `t_macos_system_reads_bound_by_os_build_identity.nim`.
 ##
-## rq-memcap-mac's review of this leg (relayed 2026-11-29): in the engine,
-## `%SystemRoot%` is today a blanket UNTRACKED logical root, and
-## `classify()` drops every read under an untracked root outright -- with
-## no identity in the record's key at all. That is the bug the spec
-## forbids: either the identity is complete and the read is elided because
-## it is BOUND through the identity instead, or the read must make the
-## record non-portable, naming the field. "Dropped, and still portable,
-## with nothing bound" is never a legal third outcome.
+## MOCK POLICY: `readWindowsSystemIdentity()` reads this host for real; the
+## "a missing field" and "each field moves the fingerprint" cases start from
+## that real identity and mutate one field of the VALUE (never the reader),
+## which is the test seam `HostSystemIdentity`/`HostSystemPathClassifier`
+## document: the callers of a reader, not the reader itself, choose what to
+## feed `computePortableFingerprint`.
 ##
-## The platform-neutral hook that enforces this (`computePortableFingerprint`
-## and the engine taking a `HostSystemIdentity` plus a
-## `HostSystemPathClassifier`, replacing the blanket untracked-root drop for
-## the paths the classifier covers) has not landed yet, so this file cannot
-## exercise the real engine. What it proves instead is the DECISION RULE the
-## hook must implement, against this leg's real reader and classifier:
-## `systemReadRefusal` below is that rule, written once here so the
-## assertions are about the rule's actual behaviour, not a restatement of
-## it; once the hook lands, the Windows leg's job is to pass `identity` and
-## `windowsSystemPathCovered` into it and delete this local copy.
-##
-## Falsifier: dropping UBR from the tuple leaves the case that changes only
-## UBR unmoved, and the case below that relies on it (a missing UBR must
-## refuse a `%SystemRoot%` read) turns red.
+## Falsifier: dropping UBR from the tuple leaves the "missing UBR" case
+## below unrefused (it would stay portable, with the read silently left
+## out) and turns it red.
 
-import std/[options, os, strutils, unittest]
+import std/[exitprocs, os, sequtils, strutils, unittest]
 
-import repro_local_store/host_system_identity
+import repro_local_store/portable_fingerprint
 import repro_local_store/host_system_identity_windows
-
-proc systemReadRefusal(identity: HostSystemIdentity;
-                       classifier: HostSystemPathClassifier;
-                       path: string): Option[string] =
-  ## What the hook must decide for one read of `path`: `none` when the
-  ## classifier does not cover it (some other rule names its root, or it is
-  ## outside every one); otherwise `none` only when `identity` is complete
-  ## (the read is elided, bound through the identity instead), and
-  ## `some(diagnostic)` when it is not.
-  ##
-  ## Checked THIS way around deliberately: `classifier` is asked first, with
-  ## the identity exactly as given, incomplete or not. `readWindowsSystemIdentity`
-  ## sets `coveredPrefixes` before any registry read and never clears it on
-  ## failure, precisely so this call still answers "covered" for a
-  ## `%SystemRoot%` path when the identity reading it is incomplete. A rule
-  ## that instead special-cased "ask the classifier only when complete"
-  ## would let an incomplete identity's reads through uncovered -- the exact
-  ## defect rq-memcap-mac's review named.
-  if not classifier(identity, path):
-    return none(string)
-  if not identity.isComplete():
-    return some(identity.diagnostic())
-  none(string)
 
 let realIdentity = readWindowsSystemIdentity()
 
 suite "windows: system reads are bound by the OS build identity":
 
-  test "the real reader completes on this host":
-    checkpoint realIdentity.diagnostic()
-    check realIdentity.isComplete()
-    check realIdentity.coveredPrefixes.len > 0
+  checkpoint realIdentity.diagnostic()
+  doAssert realIdentity.isComplete(),
+    "this host's own identity must be complete for the rest of this suite " &
+    "to mean anything: " & realIdentity.diagnostic()
 
-  test "a %SystemRoot% read is not refused when the identity is complete":
-    # It is ELIDED instead: bound through canonicalText into the weak
-    # fingerprint (t_windows_host_system_identity_reader.nim and
-    # t_host_system_identity.nim cover that binding), not read byte for
-    # byte. This rule's job is only to say the read is not what makes the
-    # record non-portable.
-    let path = realIdentity.coveredPrefixes[0] / "System32" / "kernel32.dll"
-    check realIdentity.isComplete()
-    check systemReadRefusal(realIdentity, windowsSystemPathCovered,
-      path).isNone()
+  let project = getTempDir() / ("t-windows-binding-" & $getCurrentProcessId())
+  createDir(project)
+  writeFile(project / "main.c", "int main(void) { return 0; }\n")
+  addExitProc(proc() = removeDir(project))
+  let roots = @[LogicalRoot(label: "project", path: project, kind: lrkTracked)]
+  const argv = ["cl.exe", "/c", "main.c"]
+  const SystemReads = [r"C:\Windows\System32\kernel32.dll",
+    r"C:\Windows\System32\ntdll.dll", r"C:\Windows\win.ini",
+    r"C:\Windows\System32\drivers\etc\hosts"]
 
-  test "a path outside %SystemRoot% is not this rule's concern either way":
-    var incomplete = realIdentity
-    incomplete.fields = @[]
-    incomplete.missingField = WinUBR
-    incomplete.missingReason = "RegGetValueW failed (2)"
-    check systemReadRefusal(realIdentity, windowsSystemPathCovered,
-      r"C:\Users\someone\file.txt").isNone()
-    check systemReadRefusal(incomplete, windowsSystemPathCovered,
-      r"C:\Users\someone\file.txt").isNone()
+  proc record(identity: HostSystemIdentity;
+              reads: openArray[string]): PortableFingerprint =
+    var all = @[project / "main.c"]
+    all.add(reads)
+    computePortableFingerprint(roots, argv, project, [], [], all, [], [],
+      hostIdentity = identity, hostClassifier = windowsSystemPathCovered)
 
-  test "a missing UBR refuses a %SystemRoot% read, naming UBR (the falsifier)":
-    var missingUbr = realIdentity
-    missingUbr.fields = @[]
-    missingUbr.missingField = WinUBR
-    missingUbr.missingReason = "RegGetValueW failed (2)"
-    check not missingUbr.isComplete()
-    # coveredPrefixes carries over: set before any field read, so the rule
-    # still recognises this as a %SystemRoot% path.
-    check missingUbr.coveredPrefixes == realIdentity.coveredPrefixes
-    let path = realIdentity.coveredPrefixes[0] / "System32" / "kernel32.dll"
-    let refusal = systemReadRefusal(missingUbr, windowsSystemPathCovered,
-      path)
-    check refusal.isSome()
-    check WinUBR in refusal.get()
+  proc weakOf(identity: HostSystemIdentity): string =
+    record(identity, SystemReads).weakHex
 
-  test "a missing ANY field refuses a %SystemRoot% read":
+  test "(1) %SystemRoot% reads leave the record, the tuple enters instead":
+    let fp = record(realIdentity, SystemReads)
+    checkpoint fp.reason
+    check fp.portable
+    check fp.strongHex.len > 0
+    # The only observed input is the project's own file.
+    check fp.inputs.mapIt(it.path) == @["project:main.c"]
+    let description = portableKeyDescription(roots, argv, project, [], [],
+      [], hostIdentity = realIdentity)
+    check portableWeakFingerprint(description) == fp.weakHex
+    let bound = description.staticFields.filterIt(
+      it.startsWith(IdentityDomain))
+    check bound.len == 1
+    if bound.len == 1:
+      let lines = bound[0].splitLines()
+      check ("platform=" & $hspWindows) in lines
+      for (name, value) in realIdentity.fields:
+        check (name & "=" & value) in lines
+    # Without an identity the same reads are outside every logical root.
+    let bare = computePortableFingerprint(roots, argv, project, [], [],
+      @[project / "main.c", SystemReads[0]], [], [])
+    check not bare.portable
+    check SystemReads[0] in bare.reason
+    check bare.weakHex != fp.weakHex
+
+  test "(2) each field alone moves the weak fingerprint":
+    let baseline = weakOf(realIdentity)
+    var seen = @[baseline]
+    for i in 0 ..< realIdentity.fields.len:
+      var moved = realIdentity
+      let (name, value) = moved.fields[i]
+      moved.fields[i] = (name, value & "-changed")
+      checkpoint name
+      check moved.isComplete()
+      check moved.canonicalText() != realIdentity.canonicalText()
+      let weak = weakOf(moved)
+      check weak notin seen
+      seen.add(weak)
+      check record(moved, SystemReads).portable
+
+  test "(3) a missing field refuses every %SystemRoot% read, naming it":
     for i in 0 ..< realIdentity.fields.len:
       let name = realIdentity.fields[i][0]
       var missing = realIdentity
       missing.fields = @[]
       missing.missingField = name
       missing.missingReason = "RegGetValueW failed (2)"
-      let path = realIdentity.coveredPrefixes[0] / "System32" / "x.dll"
-      let refusal = systemReadRefusal(missing, windowsSystemPathCovered,
-        path)
-      check refusal.isSome()
-      check name in refusal.get()
+      check not missing.isComplete()
+      for read in SystemReads:
+        let fp = record(missing, [read])
+        checkpoint name & ": " & read
+        check not fp.portable
+        check name in fp.reason
+      # A record with no %SystemRoot% read is unaffected.
+      check record(missing, []).portable
 
-  test "an identity that never read SystemRoot still covers nothing, " &
-      "safely, not incorrectly \"not a system path\"":
-    # A caller that constructs a HostSystemIdentity without going through
-    # this leg's reader at all (a test seam elsewhere, say) gets the FAIL-
-    # CLOSED answer: nothing is covered, so this rule reports no verdict --
-    # correctly leaving the read to whatever OTHER rule applies to an
-    # unclassified path, rather than silently asserting it is a system read.
-    let blank = HostSystemIdentity(platform: hspWindows)
-    check blank.coveredPrefixes.len == 0
-    check systemReadRefusal(blank, windowsSystemPathCovered,
-      r"C:\Windows\System32\x.dll").isNone()
+  test "(4) a missing UBR specifically refuses (the falsifier)":
+    var missingUbr = realIdentity
+    missingUbr.fields = @[]
+    missingUbr.missingField = WinUBR
+    missingUbr.missingReason = "RegGetValueW failed (2)"
+    let fp = record(missingUbr, [SystemReads[0]])
+    check not fp.portable
+    check WinUBR in fp.reason
+
+  test "(5) a path outside %SystemRoot% is unaffected by the identity":
+    check record(realIdentity, [project / "main.c"]).portable
+    var missing = realIdentity
+    missing.fields = @[]
+    missing.missingField = WinUBR
+    missing.missingReason = "RegGetValueW failed (2)"
+    # No %SystemRoot% read at all: a missing field names nothing to refuse.
+    check record(missing, []).portable

@@ -25422,7 +25422,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_windows_system_reads_bound_by_os_build_identity.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
