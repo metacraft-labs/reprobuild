@@ -320,7 +320,11 @@ nim-stackable-hooks
 # default-mode helpers (`enforcementMemoryCapSetting`,
 # `defaultMemoryCapModeAt`) Reprobuild's per-build policy calls. 41718e4
 # itself changes only runquota's flake inputs; its sources are 3036c66's.
-runquota=41718e4c16418e4e5da1540f3e77fc39e27ce9c2
+# Moved to 4019add (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock. Its repro.lock pins nim-shm-queue 4ef19fe, the revision
+# this repository pins, so the two move together. The rest since 41718e4
+# is benchmark and test changes to the memory-cap overhead gate.
+runquota=4019add19ba6dda185830dcfe75fcee98646d814
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
