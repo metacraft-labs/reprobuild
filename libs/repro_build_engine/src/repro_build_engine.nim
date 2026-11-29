@@ -633,6 +633,30 @@ type
       ## Refused (the action fails) when a scratch directory is or contains
       ## the action's cwd, a declared input or a declared output: emptying it
       ## would destroy what the action reads or makes.
+    scratchEnv*: seq[string]
+      ## SCRATCH-DIRECTORY ENVIRONMENT VARIABLES (Edge-Derived-Identities.md
+      ## §3.2 and §3.4, the owner's decision 20 of 2026-10-28; ReproOS M17
+      ## deliverable 12): names such as `HOME` or `TMPDIR` that the action
+      ## uses only as a place for its own disposable files. The engine sets
+      ## each to a fresh directory of its own (`scratchEnvDirs`), emptied
+      ## before the run with `scratchDirs` semantics; the host's value never
+      ## reaches the action, including the value an allowlisted launch would
+      ## pass for an OS-essential name. Every key binds the value as the
+      ## logical root `scratch:<NAME>`, nothing observed under the directory
+      ## is evidence, and a directory that is not empty at launch makes the
+      ## record non-portable (`environmentPublicationRefusal`).
+      ##
+      ## The union of the tool profile's declaration (its `cli:` block) and
+      ## the edge's own. A name also in the edge's `env` or `envPassthrough`
+      ## is refused when the graph is built (`scratchEnvProblem`).
+    scratchEnvDirs*: seq[tuple[name, dir: string]]
+      ## The directory each `scratchEnv` name was given for THIS run, set at
+      ## launch on the engine's copy of the action (as `canonicalWorkDir`).
+      ## Never persisted, never keyed.
+    scratchEnvPreexisting*: string
+      ## Set at launch: "" when every scratch-environment directory was empty
+      ## immediately before the action started, else `<NAME>: <first entry>`.
+      ## Never persisted, never keyed.
     canonicalWorkKey*: string
       ## The key of the action's CANONICAL WORK TREE (reprobuild-pm
       ## `spec/Hermetic-Builds-And-Path-Independence.md` §"Canonical work
@@ -934,6 +958,10 @@ type
     # `<actionCacheRoot>/action-cache` instead of paths under `cacheRoot`.
     # Phase 1 of Provider-Compile-Tiering.md §"Cache Scope".
     actionCacheRoot*: string
+    scratchEnvLaunchSeam*: proc (actionId, name, dir: string) {.closure.}
+      ## TEST SEAM, nil in production: called for each scratch-environment
+      ## directory (`BuildAction.scratchEnv`) after it was emptied and before
+      ## the pre-launch emptiness check (`prepareScratchEnvDirs`).
     runQuotaCliPath*: string
     monitorCliPath*: string
     # Argument vector prepended to ``monitorCliPath`` when wrapping a monitored
@@ -3600,6 +3628,35 @@ proc keyedOnActionEnvironment*(fingerprint: ContentDigest;
   framed.add($text.len & "\x1f" & text & "\x1e")
   blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
 
+proc scratchEnvValue*(name: string): string =
+  ## The logical value every key binds for a scratch-environment variable
+  ## (`BuildAction.scratchEnv`): `scratch:<NAME>`, never the directory the
+  ## engine handed the action, which differs per host and per run
+  ## (Edge-Derived-Identities.md §3.4, decision 20 rider: "The local key
+  ## binds the same logical form, so it does not move when the work area
+  ## moves").
+  "scratch:" & name
+
+proc keyedOnScratchEnv*(fingerprint: ContentDigest;
+                        scratchEnv: openArray[string]): ContentDigest =
+  ## Mix an action's scratch-environment declaration into its weak
+  ## fingerprint: each name, by its logical value (`scratchEnvValue`),
+  ## sorted. The IDENTITY on the empty declaration, so no fingerprint that
+  ## existed before the field moves. An action given `HOME` as scratch runs
+  ## with another `HOME` than one that is not, so the two are different
+  ## actions.
+  if scratchEnv.len == 0:
+    return fingerprint
+  var names = @scratchEnv
+  names.sort()
+  var framed = "action-scratch-env\x1e"
+  let base = toHex(fingerprint.bytes)
+  framed.add($base.len & "\x1f" & base & "\x1e")
+  for name in names:
+    let value = name & "=" & scratchEnvValue(name)
+    framed.add($value.len & "\x1f" & value & "\x1e")
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
+
 proc keyedOnEnvironmentIsolation*(fingerprint: ContentDigest;
                                   isolate: bool): ContentDigest =
   ## The IDENTITY for an inheriting action, so no existing fingerprint moves.
@@ -3975,6 +4032,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
              contentKeyedToolCaches: openArray[string] = [];
              env: openArray[string] = [];
              envPassthrough: openArray[string] = [];
+             scratchEnv: openArray[string] = [];
              requiresElevation = false;
              relocatable = false;
              relocationAnchors: openArray[string] = [];
@@ -4030,6 +4088,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     cwd: cwd,
     env: @env,
     envPassthrough: @envPassthrough,
+    scratchEnv: @scratchEnv,
     pool: pool,
     poolUnits: poolUnits,
     cpuMilli: cpuMilli,
@@ -4068,9 +4127,11 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
       keyedOnRelocation(keyedOnGoverningLock(
         keyedOnContentAddressedToolRoot(
           keyedOnEnvironmentIsolation(
-            keyedOnActionEnvironment(
-              keyedOnArgv(weakFingerprint, keyed.argv, keyed.cwd),
-              env, envPassthrough),
+            keyedOnScratchEnv(
+              keyedOnActionEnvironment(
+                keyedOnArgv(weakFingerprint, keyed.argv, keyed.cwd),
+                env, envPassthrough),
+              scratchEnv),
             isolateHostEnvironment),
           argv),
         governingLockIdentity), relocatable, cwd),
@@ -5080,6 +5141,53 @@ proc allActions*(expansion: WaveExpansion): seq[BuildAction] =
   for wave in expansion.waves:
     for a in wave: result.add(a)
 
+proc envNameKey*(name: string): string
+
+proc scratchEnvProblem*(action: BuildAction): string =
+  ## Why `action`'s scratch-environment declaration (`BuildAction.scratchEnv`)
+  ## cannot be honoured, or "". Refused when the graph is built
+  ## (Edge-Derived-Identities.md §3.4, decision 20 rider): an empty name, or
+  ## `PATH` (a search path, never a place for disposable files), and a name
+  ## the same edge also declares in `env` (a value of its own) or in
+  ## `envPassthrough` (the host's value): the variable cannot be both the
+  ## engine's directory and something else. The diagnostic names both
+  ## declarations. Names compare as the platform compares them
+  ## (`envNameKey`: case-insensitively on Windows).
+  if action.scratchEnv.len == 0:
+    return ""
+  if action.requiresElevation:
+    # An elevated edge is launched by the elevation broker from its declared
+    # environment, before the engine prepares any scratch directory, so it
+    # would run with the broker's `HOME` while its key binds `scratch:HOME`
+    # (found by the independent review of M17 deliverable 12). Refused, as an
+    # elevated edge's canonical work tree is.
+    return "action " & action.id & " declares scratchEnv, which an " &
+      "elevated edge cannot be given"
+  var declared = initHashSet[string]()
+  for name in action.scratchEnv:
+    if name.len == 0 or '=' in name:
+      return "action " & action.id & ": scratchEnv names an invalid " &
+        "variable '" & name & "'"
+    if envNameKey(name) == envNameKey("PATH"):
+      return "action " & action.id & ": scratchEnv may not name PATH, a " &
+        "search path rather than a place for the action's own files"
+    declared.incl(envNameKey(name))
+  for entry in action.env:
+    let eq = entry.find('=')
+    let name = if eq > 0: entry[0 ..< eq] else: entry
+    if envNameKey(name) in declared:
+      return "action " & action.id & ": '" & name & "' is declared both " &
+        "as a scratch-directory variable (scratchEnv) and with a value of " &
+        "its own (env '" & entry & "'); a scratch variable is the engine's " &
+        "directory, so declare it in one place only"
+  for name in action.envPassthrough:
+    if envNameKey(name) in declared:
+      return "action " & action.id & ": '" & name & "' is declared both " &
+        "as a scratch-directory variable (scratchEnv) and as a passthrough " &
+        "(envPassthrough), which hands the action the host's value; " &
+        "declare it in one place only"
+  ""
+
 proc validateGraph(g: BuildGraph) =
   # Named-Lock-Files §7.2 — the second half of the structural check, and the
   # release gate. `{.requiresInit.}` on `BuildAction.governingLockIdentity` is
@@ -5121,6 +5229,9 @@ proc validateGraph(g: BuildGraph) =
     byId[action.id] = action
     if action.kind == bakProcess and action.argv.len == 0 and action.outputs.len == 0 and action.optionalOutputs.len == 0:
       raiseEngine("action has neither command nor outputs: " & action.id)
+    let scratchEnvRefusal = action.scratchEnvProblem()
+    if scratchEnvRefusal.len > 0:
+      raiseEngine(scratchEnvRefusal)
     let managedWriter = action.kind in ManagedFileWriterKinds
     for output in action.outputs & action.optionalOutputs:
       if outputs.hasKey(output):
@@ -11296,6 +11407,14 @@ proc scratchRoots*(action: BuildAction): seq[string] =
   if action.canonicalWorkDir.len > 0:
     result.add(scratchKey(materialContainmentPath(action.cwd,
       action.canonicalWorkDir)))
+  # So is every scratch-environment directory (`BuildAction.scratchEnv`) --
+  # unless one held content when the action started. Then the engine cannot
+  # tell a read of what was there from a read of what the action wrote, so
+  # its observations are kept as ordinary ones and the record is
+  # non-portable (Edge-Derived-Identities.md §3.4, decision 20 rider).
+  if action.scratchEnvPreexisting.len == 0:
+    for entry in action.scratchEnvDirs:
+      result.add(scratchKey(materialContainmentPath(action.cwd, entry.dir)))
 
 proc isUnderScratch(key: string; roots: openArray[string]): bool =
   for root in roots:
@@ -11311,14 +11430,35 @@ const PreRunVerdictSidecarRefusal* =
   ## (`InputAccesses.hostBoundUnknown`) is neither derived into a portable
   ## record nor published from a local hit.
 
+const ScratchEnvHostBoundMarker* = "scratch-env-not-empty:"
+  ## Leads the host-bound reason stored with a record (the access sidecar's
+  ## `hostBoundReason`) when one of the action's scratch-environment
+  ## directories held content at launch (`BuildAction.scratchEnvPreexisting`),
+  ## followed by `<NAME>: <entry>`. That fact is the launched action's, and a
+  ## portable record derived from a later local hit sees only the declared
+  ## action, so it travels with the record the way a host-bound input does
+  ## (found by the independent review of M17 deliverable 12).
+
+func scratchEnvContentReason*(preexisting: string): string =
+  ## The diagnostic for a scratch-environment directory that held content
+  ## at launch (`preexisting` is `<NAME>: <entry>`), naming both.
+  "the scratch directory of " & preexisting &
+    " existed before the action started, so what the action read there " &
+    "may be an earlier run's, which no other host has; the record stays " &
+    "on this host (Edge-Derived-Identities.md §3.4, decision 20)"
+
 func hostBoundRefusal*(hostBoundInput: string): string =
   ## The reason every publisher and the portable recorder give for refusing a
   ## record that read `hostBoundInput`, a runtime object under `/run`
   ## (`PathSetEvidence.hostBoundInput`). One text, so a trace and
   ## `repro why` say the same thing whichever refusal fired. "" when
-  ## nothing was read there.
+  ## nothing was read there. A `ScratchEnvHostBoundMarker` reason is the
+  ## scratch-environment refusal instead.
   if hostBoundInput.len == 0:
     return ""
+  if hostBoundInput.startsWith(ScratchEnvHostBoundMarker):
+    return scratchEnvContentReason(
+      hostBoundInput[ScratchEnvHostBoundMarker.len .. ^1])
   "input " & hostBoundInput & " is a runtime object under /run (a socket, " &
     "FIFO or device node) of this host, which no fingerprint can carry, so " &
     "the record is host-bound"
@@ -11382,6 +11522,31 @@ proc dropScratchEvidence*(action: BuildAction; evidence: var PathSetEvidence) =
   keep(evidence.monitorProbes)
   keep(evidence.monitorDirectoryEnumerations)
   keep(evidence.depfileInputs)
+  # An existence PROBE of a proper ancestor of a scratch-environment
+  # directory (`BuildAction.scratchEnv`) is implied by the directory itself,
+  # which the engine created for this run: a tool that resolves `$HOME`
+  # (`realpath`, a `getcwd`-style walk) probes each component on the way,
+  # and those components lie under the engine's cache root, under no logical
+  # root, so keeping them made every such record non-portable (found by the
+  # independent review of M17 deliverable 12). Only probes: an ENUMERATION
+  # of an ancestor observes the host's listing and stays evidence. Not when
+  # a root held content at launch (`scratchEnvPreexisting`): its evidence is
+  # kept whole, as `scratchRoots` keeps it.
+  if action.scratchEnvPreexisting.len == 0 and action.scratchEnvDirs.len > 0:
+    var implied = initHashSet[string]()
+    for entry in action.scratchEnvDirs:
+      var dir = parentDir(materialContainmentPath(action.cwd, entry.dir))
+      while dir.len > 0:
+        implied.incl(scratchKey(dir))
+        let up = parentDir(dir)
+        if up == dir:
+          break
+        dir = up
+    var drop = initHashSet[string]()
+    for path in evidence.monitorProbes:
+      if scratchKey(materialContainmentPath(action.cwd, path)) in implied:
+        drop.incl(path)
+    evidence.monitorProbes.dropObserved(drop)
 
 proc scratchDirProblem*(action: BuildAction): string =
   ## Why emptying the action's scratch directories would be unsafe, or "".
@@ -11616,6 +11781,82 @@ proc resetScratchDirs*(action: BuildAction): string =
       createDir(physical)
     except CatchableError as err:
       return "cannot empty scratch directory '" & dir & "': " & err.msg
+  ""
+
+type ScratchEnvLaunchSeam* = proc (actionId, name, dir: string) {.closure.}
+  ## Test seam: called for each scratch-environment directory after it was
+  ## emptied and before the emptiness check (`prepareScratchEnvDirs`), so a
+  ## test can plant content there and observe the non-portable outcome.
+
+proc scratchEnvDirName(index: int; name: string): string =
+  ## A directory name for variable `name`: its position (names that differ
+  ## only in characters a file name cannot hold stay apart) and the name with
+  ## anything outside `[A-Za-z0-9_]` replaced.
+  result = $index & "-"
+  for ch in name:
+    result.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '_'}: ch else: '_')
+
+proc prepareScratchEnvDirs*(action: var BuildAction; cacheRoot: string;
+                            seam: ScratchEnvLaunchSeam = nil): string =
+  ## Gives each of `action`'s scratch-environment variables
+  ## (`BuildAction.scratchEnv`) an empty directory of its own for this run,
+  ## and records it in `action.scratchEnvDirs`; returns why it could not, or
+  ## "". Edge-Derived-Identities.md §3.4, decision 20 rider: the directory
+  ## follows `scratchDirs` semantics -- emptied before the run, refused if it
+  ## overlaps the cwd, a declared input or a declared output
+  ## (`scratchDirProblem`, over `scratchRoots`).
+  ##
+  ## The directories live under `<cacheRoot>/scratch-env/<edge>/`, where
+  ## `<edge>` digests the action's id and working directory: stable for an
+  ## edge, so a run reuses (and empties) the previous run's directories
+  ## rather than leaving one behind per run, and apart for two checkouts
+  ## sharing a cache root. The path is a host-side fact and is in no key;
+  ## every key binds `scratch:<NAME>` (`scratchEnvValue`).
+  ##
+  ## Immediately before launch, after emptying (and after `seam`, a test's
+  ## chance to plant a file), each directory is checked to be empty; the
+  ## first entry found is recorded in `action.scratchEnvPreexisting`, which
+  ## makes the record non-portable (`environmentPublicationRefusal`) and
+  ## keeps the observations under that root (`scratchRoots`).
+  action.scratchEnvDirs = @[]
+  action.scratchEnvPreexisting = ""
+  if action.scratchEnv.len == 0:
+    return ""
+  let edgeKey = blake3DomainDigest(textBytes(action.id & "\0" &
+    absolutePath(if action.cwd.len > 0: action.cwd else: getCurrentDir())),
+    hdActionFingerprint)
+  let base = cacheRoot / "scratch-env" / toHex(edgeKey.bytes)[0 ..< 32]
+  var names = action.scratchEnv
+  names.sort()
+  for i, name in names:
+    action.scratchEnvDirs.add((name: name, dir: base / scratchEnvDirName(i,
+      name)))
+  let overlap = action.scratchDirProblem()
+  if overlap.len > 0:
+    return overlap
+  for entry in action.scratchEnvDirs:
+    let physical = extendedPath(entry.dir)
+    try:
+      if dirExists(physical) or symlinkExists(physical) or
+          fileExists(physical):
+        removePathNoFollow(physical)
+      createDir(physical)
+    except CatchableError as err:
+      return "cannot empty the scratch directory of " & entry.name & " (" &
+        entry.dir & "): " & err.msg
+  if seam != nil:
+    for entry in action.scratchEnvDirs:
+      seam(action.id, entry.name, entry.dir)
+  for entry in action.scratchEnvDirs:
+    try:
+      for _, found in walkDir(extendedPath(entry.dir), relative = true,
+          checkDir = true):
+        action.scratchEnvPreexisting = entry.name & ": " & found
+        return ""
+    except CatchableError as err:
+      action.scratchEnvPreexisting = entry.name & ": the directory " &
+        "cannot be listed (" & err.msg & ")"
+      return ""
   ""
 
 proc refuseForeignTargetOutputs(action: BuildAction; triple: string;
@@ -14146,8 +14387,18 @@ proc actionEnvResolver*(action: BuildAction;
       env.add(action.env)
   else:
     env = action.env
+  # A scratch-environment variable is always the engine's directory for the
+  # run, whatever the snapshot holds (at lookup no directory exists yet, and
+  # the host's value is never the action's): its observed value is the
+  # logical `scratch:<NAME>` on both sides (`scratchEnvValue`).
+  var scratch = initHashSet[string]()
+  if action.kind == bakProcess:
+    for name in action.scratchEnv:
+      scratch.incl(envNameKey(name))
   result = proc(name: string): tuple[present: bool, value: string]
       {.gcsafe, raises: [].} =
+    if envNameKey(name) in scratch:
+      return (true, scratchEnvValue(name))
     # Every key and every lookup reads the environment through here, so a
     # `nix print-dev-env` session directory is spelled the same way on both
     # sides (`repro_core/scratch_env.fingerprintedEnvValue`).
@@ -17385,6 +17636,16 @@ proc launchChildEnv(action: BuildAction;
   # caller's shell happens to hold; these names are what the OS needs.
   if config.hermeticEnv or action.isolateHostEnvironment:
     result.add(hostEssentialEnv())
+  # Each scratch-environment variable (`BuildAction.scratchEnv`) is the
+  # directory the engine gave it for this run (`prepareScratchEnvDirs`),
+  # layered AFTER the OS-essential set so it replaces the host's value for
+  # that name (`HOME`, `TMPDIR`), and over an inherited environment too. A
+  # launch fact like the canonical work tree: the path is in no key, which
+  # binds `scratch:<NAME>` instead (`scratchEnvValue`). `scratchEnvProblem`
+  # keeps a scratch name out of `env` and `envPassthrough`, so nothing below
+  # replaces it.
+  for entry in action.scratchEnvDirs:
+    result.add(entry.name & "=" & actionVisiblePath(entry.dir))
   for entry in action.env:
     result.add(entry)
   # BuildXL `PipEnvironment.GetEffectiveEnvironmentVariables`
@@ -21787,6 +22048,168 @@ proc portableStaticFields*(action: BuildAction;
       passthrough.add("passthrough=" & name)
   passthrough.sort()
   result.add(passthrough)
+  # Each scratch-environment variable by its logical value
+  # (`scratchEnvValue`), never the engine's per-run directory. Added only
+  # when declared, so every other action's description is unchanged.
+  var scratch: seq[string] = @[]
+  for name in action.scratchEnv:
+    scratch.add("scratchEnv=" & name & "=" & scratchEnvValue(name))
+  scratch.sort()
+  result.add(scratch)
+
+type
+  LaunchedHostEnvValue* = object
+    ## One variable whose value a process action's launch takes from the
+    ## HOST rather than from the action's declaration.
+    name*: string
+    present*: bool
+    value*: string
+
+proc launchedHostEnvValues*(action: BuildAction;
+                            hermeticEnv: bool): seq[LaunchedHostEnvValue] =
+  ## The variables a process action's launch passes from the host, with the
+  ## host's values now, sorted by name: each passthrough name the action
+  ## does not declare a value for, and -- under an allowlisted environment
+  ## (`hermeticEnv`) or for an isolated action -- each OS-essential name
+  ## (`HostEssentialEnvNames`) it does not declare. The same composition as
+  ## `launchChildEnv`, which hands exactly these over. Empty for a builtin,
+  ## which has no environment.
+  if action.kind != bakProcess:
+    return
+  # EXACTLY the launch's own rules (`launchChildEnv`), so the key binds every
+  # value the launch takes from the host and nothing it does not (found by
+  # the independent review of M17 deliverable 7: the two disagreed on an
+  # entry without `=` and on letter case):
+  #   * a passthrough name is resolved from the host unless the edge
+  #     declares a value for exactly that name (an `env` entry `NAME=...`);
+  #   * the OS-essential set is handed over first and the declared
+  #     environment layered after it, so a declared value replaces the
+  #     host's for that name, as the platform compares names (`envNameKey`).
+  var declaredExact = initHashSet[string]()
+  var declaredKey = initHashSet[string]()
+  for entry in action.env:
+    let eq = entry.find('=')
+    if eq > 0:
+      declaredExact.incl(entry[0 ..< eq])
+      declaredKey.incl(envNameKey(entry[0 ..< eq]))
+  # A scratch-environment variable is the engine's directory, never a host
+  # value (`BuildAction.scratchEnv`): it is bound as `scratch:<NAME>`
+  # instead (`portableStaticFields`). `scratchEnvProblem` keeps it out of
+  # `env` and `envPassthrough`; it replaces an OS-essential name's value.
+  var scratch = initHashSet[string]()
+  for name in action.scratchEnv:
+    scratch.incl(envNameKey(name))
+  var seen = initHashSet[string]()
+  proc take(name: string; essential: bool;
+            into: var seq[LaunchedHostEnvValue]) =
+    let key = envNameKey(name)
+    if name.len == 0 or key in scratch or key in seen:
+      return
+    if essential:
+      if key in declaredKey:
+        return
+    elif name in declaredExact:
+      return
+    seen.incl(key)
+    # Read through `fingerprintedEnvValue`, as every key reads the
+    # environment (`actionEnvResolver`): a `nix print-dev-env` session
+    # directory (`TMPDIR` in a flake shell) is spelled the same in every
+    # shell, instead of making each new shell a portable miss.
+    into.add(LaunchedHostEnvValue(name: name, present: existsEnv(name),
+      value: fingerprintedEnvValue(name, getEnv(name))))
+  for name in action.envPassthrough:
+    take(name, essential = false, result)
+  if hermeticEnv or action.isolateHostEnvironment:
+    for name in HostEssentialEnvNames:
+      take(name, essential = true, result)
+  result.sort(proc (a, b: LaunchedHostEnvValue): int =
+    cmp(envNameKey(a.name), envNameKey(b.name)))
+
+const PassthroughValueEnvPrefix = "passthrough-value:"
+  ## Names a host-taken value in the portable key's environment section,
+  ## apart from a declared variable of the same name.
+
+proc portablePassthroughEnvPairs*(action: BuildAction;
+                                  hermeticEnv: bool): seq[(string, string)] =
+  ## The VALUES a record that crosses checkouts binds for the variables the
+  ## launch takes from the host (`launchedHostEnvValues`):
+  ## Edge-Derived-Identities.md §3.4 item 5, its coordinator rider of
+  ## 2026-10-27 (decision 13, C5) and the owner's decision 20 as ruled on
+  ## 2026-11-29 (A'). `portableKeyDescription` logicalizes each value by the
+  ## roots, so a value inside a checkout reads the same on every checkout;
+  ## any other value is bound literally, and an unset variable as `unset`.
+  ## A consumer whose value differs misses, never substitutes a wrong result.
+  ##
+  ## Only the portable key binds these. The LOCAL action-cache key keeps
+  ## BuildXL's passthrough semantics, the name only (`portableStaticFields`
+  ## names them too), so a local re-run with another value is still a hit.
+  for v in launchedHostEnvValues(action, hermeticEnv):
+    result.add((PassthroughValueEnvPrefix & v.name,
+      if v.present: "=" & v.value else: "unset"))
+
+proc passthroughValuesPeerKey*(action: BuildAction;
+                               hermeticEnv: bool): ContentDigest =
+  ## The key the LAN peer cache agrees on for `action` when it keys peers on
+  ## the LOCAL weak fingerprint (portable caching off): that fingerprint
+  ## mixed with the values the launch takes from the host
+  ## (`portablePassthroughEnvPairs`), and exactly the weak fingerprint when
+  ## it takes none, so no other action's peer key moves.
+  ## Edge-Derived-Identities.md §3.4 item 5, decision 13 C5 and decision 20
+  ## (A'): a PUBLISHED record binds those values. The local key binds the
+  ## names only, so without this a peer with `FEATURE=b` was served a
+  ## `FEATURE=a` result (found by the independent review of M17 deliverable
+  ## 7). Producer and consumer compute it the same way
+  ## (`computePeerCacheQuery`).
+  let pairs = portablePassthroughEnvPairs(action, hermeticEnv)
+  if pairs.len == 0:
+    return action.weakFingerprint
+  var framed = "peer-passthrough-values\x1e"
+  let base = toHex(action.weakFingerprint.bytes)
+  framed.add($base.len & "\x1f" & base & "\x1e")
+  for (name, value) in pairs:
+    let entry = name & "\x1f" & value
+    framed.add($entry.len & "\x1f" & entry & "\x1e")
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
+
+proc scratchEnvContentRefusal*(action: BuildAction): string =
+  ## Why a record of the LAUNCHED `action` is not portable on account of its
+  ## scratch-environment directories, or "": one of them held content when
+  ## the action started (`scratchEnvPreexisting`), naming the variable and
+  ## the first entry (Edge-Derived-Identities.md §3.4, decision 20 rider).
+  if action.scratchEnvPreexisting.len > 0:
+    return scratchEnvContentReason(action.scratchEnvPreexisting)
+  ""
+
+proc environmentPublicationRefusal*(action: BuildAction;
+                                    hermeticEnv: bool): string =
+  ## Why a record of `action` may not cross hosts on account of its
+  ## environment, or "" when it may. `action` is the copy the engine
+  ## LAUNCHED (it carries `scratchEnvPreexisting`). Two reasons:
+  ##
+  ## * Edge-Derived-Identities.md §3.4 item 5, "a trace is publishable only
+  ##   if the edge ran with no inherited environment beyond its declared
+  ##   variables". A process action launched neither under an allowlisted
+  ##   environment (`hermeticEnv`) nor isolated (`isolateHostEnvironment`)
+  ##   inherits the build's whole environment, and a variable it reads
+  ##   through `environ` is in no key. Every value the launch does take from
+  ##   the host is bound in the portable key (`portablePassthroughEnvPairs`)
+  ##   and in the peer cache's key (`passthroughValuesPeerKey`);
+  ##   since the 2026-11-29 rider (A') neither a value outside every root nor
+  ##   an unset OS-essential variable refuses.
+  ## * The owner's decision 20 rider: a scratch-environment directory that
+  ##   was not empty when the action started (`scratchEnvPreexisting`). What
+  ##   the action read there may have been what an earlier run left, which no
+  ##   consumer's empty directory holds; the diagnostic names the variable
+  ##   and the entry.
+  if action.kind != bakProcess:
+    return ""
+  if not hermeticEnv and not action.isolateHostEnvironment:
+    return "the action inherits the build's whole environment (it was " &
+      "launched with neither an allowlisted environment nor isolation), so " &
+      "a variable it reads is in no key; a record crosses hosts only from " &
+      "an edge with a closed environment (Edge-Derived-Identities.md §3.4 " &
+      "item 5)"
+  scratchEnvContentRefusal(action)
 
 proc portableKeyDescriptionOf*(roots: openArray[LogicalRoot];
                                action: BuildAction;
@@ -21796,9 +22219,14 @@ proc portableKeyDescriptionOf*(roots: openArray[LogicalRoot];
   ## The action's portable static description against `roots`; its digest
   ## (`portableWeakFingerprint`) is the portable weak fingerprint `runBuild`
   ## looks the action up by under the same roots, `hermeticEnv` and
-  ## `hostIdentity` (`BuildEngineConfig.portableHostIdentity`).
+  ## `hostIdentity` (`BuildEngineConfig.portableHostIdentity`). Its
+  ## environment section binds the declared variables and, for the
+  ## variables the launch takes from the host, their values
+  ## (`portablePassthroughEnvPairs`).
   portableKeyDescription(roots, action.argv, action.cwd,
-    portableEnvPairs(action), portableDeclaredInputPaths(action),
+    portableEnvPairs(action) & portablePassthroughEnvPairs(action,
+      hermeticEnv),
+    portableDeclaredInputPaths(action),
     portableStaticFields(action, hermeticEnv), hostIdentity)
 
 proc portableIdentityRefusal*(action: BuildAction;
@@ -22613,6 +23041,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # (Tool-Owned-Caches.md "Trust Boundary"), and it also refuses a record
     # written before the engine derived that class, which carries no sidecar
     # and would pass the record check below.
+    let envRefusal = environmentPublicationRefusal(action, config.hermeticEnv)
+    if envRefusal.len > 0:
+      runResult.trace(actionId, "peer-cache-publish-refused", envRefusal)
+      return
     let classRefusal = action.crossHostRefusal()
     if classRefusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", classRefusal)
@@ -22663,8 +23095,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return true
     false
 
+  # One read for both digests (M17 deliverable 4): the published content
+  # digests the local recorder computed over the bytes it read for ONE
+  # execution (`beginPublishedDigestCapture` / `takePublishedDigestCapture`
+  # around `recordActionResult`), tagged with that action's id. That action's
+  # portable recording takes its input digests from here instead of reading
+  # each file again (`finishPortableRecord`), and clears it; any other
+  # portable recording -- a record derived from a local hit, another action
+  # -- never sees it.
+  var capturedDigests: tuple[id: string, digests: Table[string, string]]
+
   proc portableEnvOf(action: BuildAction): seq[(string, string)] =
-    portableEnvPairs(action)
+    ## The environment section `portableKeyDescriptionOf` binds: the
+    ## recorder and the lookup key the action identically.
+    portableEnvPairs(action) & portablePassthroughEnvPairs(action,
+      config.hermeticEnv)
 
   proc portableDeclaredInputsOf(action: BuildAction): seq[string] =
     portableDeclaredInputPaths(action)
@@ -23224,6 +23669,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # A builtin's payload is part of what peers agree on, whatever its
       # constructor keyed (`builtinPayloadPeerKey`).
       result.peerKey = builtinPayloadPeerKey(action).bytes
+    else:
+      # The values a process takes from the host are part of what peers
+      # agree on (the portable fingerprint above binds them already).
+      result.peerKey = passthroughValuesPeerKey(action,
+        config.hermeticEnv).bytes
 
   proc peerCacheQueryOf(action: BuildAction): PeerCacheActionQuery =
     ## The query for `action`: the one recorded when it was scheduled (see
@@ -23339,13 +23789,47 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         nixStoreDir)
       if basenames.len > 0:
         config.portableNixStorePrefetch(basenames)
+    # The identities the recorder takes from elsewhere than a fresh read of
+    # the disk: a produced output from the graph view (`graphViewIdentifier`)
+    # first, then a READ whose published content digest the local recorder
+    # computed over the same bytes for this execution (`capturedDigests`, one
+    # read for both digests). Only tracked-root accesses consult it; a store
+    # path takes its identity from the store resolver.
+    let viewIdentify = graphViewIdentifier(action)
+    var recordIdentify = viewIdentify
+    if capturedDigests.id == launched.id and capturedDigests.digests.len > 0:
+      let known = capturedDigests.digests
+      let identityRoots = portableRecordRoots()
+      recordIdentify = proc (physical: string;
+                             kind: PortableInputKind): Option[string] =
+        if viewIdentify != nil:
+          let fromView = viewIdentify(physical, kind)
+          if fromView.isSome:
+            return fromView
+        if kind == pikRead and known.hasKey(physical):
+          return some(readIdentity(identityRoots, physical, known))
+        none(string)
+    capturedDigests = ("", initTable[string, string]())
     var fp = computePortableFingerprint(portableRecordRoots(), action.argv,
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
-      observedEnv, graphViewIdentifier(action), changesKnown, changed,
+      observedEnv, recordIdentify, changesKnown, changed,
       nixStore = config.portableNixStore, nixStoreDir = nixStoreDir,
       hostIdentity = config.portableHostIdentity,
-      hostClassifier = config.portableHostClassifier)
+      hostClassifier = config.portableHostClassifier,
+      # The executed tool, stated as such (M17 deliverable 2): the image the
+      # launcher resolves for the action's own command, not `argv[0]` as
+      # spelled (a bare name is resolved along the launch `PATH`). A builtin
+      # runs no image, and a FIXED-OUTPUT record states none: its outputs are
+      # fixed by the content hashes it declares and verifies, so which
+      # fetcher produced them does not matter, and binding it (a bare `sh`
+      # resolved outside every root, or one store build of it) would keep a
+      # record that is keyed by what it declares from crossing hosts (found
+      # by the independent review of M17 deliverable 2).
+      executedTool =
+        if launched.kind == bakProcess and not action.fixedOutput:
+          executedToolImagePath(launched, unsafeAddr config)
+        else: "")
     if hostBoundInput.len > 0:
       # HOST-BOUND: the fold dropped a runtime object under `/run` that the
       # action read (a daemon's socket, a FIFO, a device node). Its outputs
@@ -23360,6 +23844,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # the one the trace and `repro why` must name.
       fp.portable = false
       fp.reason = hostBoundRefusal(hostBoundInput)
+      fp.strongHex = ""
+    if launched.scratchEnvPreexisting.len > 0:
+      # A SCRATCH-ENVIRONMENT directory held content when the action started
+      # (`BuildAction.scratchEnv`; Edge-Derived-Identities.md §3.4, decision
+      # 20 rider): what the action read there may be an earlier run's, which
+      # no consumer's empty directory holds, so the record is not portable.
+      # Like the host-bound reason above it REPLACES whatever the fingerprint
+      # gave (the kept observations under the directory are outside every
+      # root, which names a path and not the cause): this is a fact about the
+      # execution, and the diagnostic names the variable and the entry.
+      fp.portable = false
+      fp.reason = scratchEnvContentRefusal(launched)
       fp.strongHex = ""
     if fp.portable:
       # An input the volatile-path fold KEPT under a volatile prefix -- under
@@ -23460,6 +23956,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           evidenceSource, observations)
         if refusal.len == 0:
           refusal = portableRecordRefusal(memo)
+        if refusal.len == 0:
+          # The LAUNCHED copy: it carries what the launch found in its
+          # scratch-environment directories (`scratchEnvPreexisting`).
+          refusal = environmentPublicationRefusal(launched, config.hermeticEnv)
         # Caching-Architecture D6: a record that may be served across
         # checkouts (the publication rule allows it, the edge is not
         # host-bound, and D4 found no embedded root above) also stores the
@@ -23561,6 +24061,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # Stored beside the record with the accesses, so a portable record
     # derived from a later local hit is host-bound exactly as this one is.
     result.hostBoundReason = evidence.hostBoundInput
+    if result.hostBoundReason.len == 0 and
+        action.scratchEnvPreexisting.len > 0:
+      # A scratch-environment directory held content at launch: the record
+      # serves this host only, and a portable record derived from a later
+      # local hit must say so too (`ScratchEnvHostBoundMarker`).
+      result.hostBoundReason = ScratchEnvHostBoundMarker &
+        action.scratchEnvPreexisting
     for path in keyed:
       if path in enumerated or isHostTempListing(path) or
           transient.transientOwnPath(path) or
@@ -26393,6 +26900,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           let storeOutputBlobs =
             storeOutputBlobsFor(plan.action, evidence.evidence)
           let keyed = plan.action.cacheInputPaths(evidence.evidence)
+          beginPublishedDigestCapture()
+          # Ends the capture on every exit, an exception from the recorder
+          # included; after the take below it is an empty no-op.
+          defer: discard takePublishedDigestCapture()
           let record = cache.recordActionResult(cas.inner,
             plan.action.weakFingerprint,
             plan.action.actionCachePolicy,
@@ -26412,6 +26923,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               enumeratedDirectoriesForKey(plan.action, evidence.evidence)),
             determinism = entryDeterminismFor(config, plan.action),
             computationStagingDir = plan.action.computationStagingDir)
+          capturedDigests = (plan.action.id, takePublishedDigestCapture())
           finishStat("repro cache record", recordStart)
           runResult.results[idx].computationOutputDir =
             recordComputationDir(record)
@@ -27476,6 +27988,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 let storeOutputBlobs =
                   storeOutputBlobsFor(action, evidence.evidence)
                 let keyed = action.cacheInputPaths(evidence.evidence)
+                beginPublishedDigestCapture()
+                defer: discard takePublishedDigestCapture()
                 let record = cache.recordActionResult(cas.inner,
                   action.weakFingerprint,
                   action.actionCachePolicy,
@@ -27498,6 +28012,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                     enumeratedDirectoriesForKey(action, evidence.evidence)),
                   determinism = entryDeterminismFor(config, action),
                   computationStagingDir = action.computationStagingDir)
+                capturedDigests = (action.id, takePublishedDigestCapture())
                 finishStat("repro cache record", recordStart)
                 runResult.results[idx].computationOutputDir =
                   recordComputationDir(record)
@@ -27615,6 +28130,27 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             completed = terminalCount()
             launchedAny = true
             continue
+        if action.scratchEnv.len > 0:
+          # Each scratch-environment variable's own directory, emptied now
+          # that the action will run, and handed to every launch route
+          # through the action (`launchChildEnv`, `scratchRoots`).
+          let scratchEnvProblemNow = action.prepareScratchEnvDirs(
+            config.cacheRoot, config.scratchEnvLaunchSeam)
+          actionsById[id] = action
+          if scratchEnvProblemNow.len > 0:
+            statuses[id] = asFailed
+            let idx = idToIndex.resultIndex(id)
+            runResult.results[idx].status = asFailed
+            runResult.results[idx].stderr = scratchEnvProblemNow
+            runResult.trace(id, "failed", scratchEnvProblemNow)
+            blockClosure(id, id)
+            emitProgress(bpkActionCompleted, id)
+            completed = terminalCount()
+            launchedAny = true
+            continue
+          if action.scratchEnvPreexisting.len > 0:
+            runResult.trace(id, "scratch-env-not-empty",
+              action.scratchEnvPreexisting)
         if action.removeBeforeRun.len > 0 or action.optionalOutputs.len > 0:
           let removeProblem = action.removeOutputsBeforeRun()
           if removeProblem.len > 0:
@@ -28416,6 +28952,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # blob payloads back out of the local CAS.
             let storeOutputBlobs = storeOutputBlobsFor(action, evidence.evidence)
             let keyed = action.cacheInputPaths(evidence.evidence)
+            beginPublishedDigestCapture()
+            defer: discard takePublishedDigestCapture()
             let record = cache.recordActionResult(cas.inner, action.weakFingerprint,
               action.actionCachePolicy,
               action.recordedInputNames(keyed),
@@ -28427,6 +28965,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 enumeratedDirectoriesForKey(action, evidence.evidence)),
               determinism = entryDeterminismFor(config, action),
               computationStagingDir = action.computationStagingDir)
+            capturedDigests = (action.id, takePublishedDigestCapture())
             finishStat("repro cache record", recordStart)
             runResult.results[idx].computationOutputDir =
               recordComputationDir(record)

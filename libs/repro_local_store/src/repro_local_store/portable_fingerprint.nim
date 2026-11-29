@@ -43,7 +43,7 @@
 ## Pure over strings and the filesystem: the engine adapts its own action and
 ## evidence types to these procs, which keeps this module testable alone.
 
-import std/[algorithm, options, os, strutils]
+import std/[algorithm, options, os, strutils, tables]
 
 from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
@@ -428,6 +428,17 @@ proc publishedDigestHex*(purpose: PublishedDigestPurpose;
                          payload: string): string =
   publishedDigestHex(purpose, payload.toOpenArrayByte(0, payload.high))
 
+var publishedContentFileReads {.threadvar.}: CountTable[string]
+
+proc publishedContentReadsOf*(path: string): int =
+  ## How many times `fileContentHex` has read `path`'s bytes on this thread
+  ## since `resetPublishedContentReads`: the measurement behind "one read for
+  ## both digests" (`beginPublishedDigestCapture` in `repro_local_store`).
+  publishedContentFileReads.getOrDefault(path)
+
+proc resetPublishedContentReads*() =
+  publishedContentFileReads = initCountTable[string]()
+
 proc fileContentHex*(path: string): string =
   ## The published content digest of a file: BLAKE3-256 of its bytes under
   ## `PublishedDigestDomain` (purpose `content`), streamed. "" when it cannot
@@ -436,6 +447,7 @@ proc fileContentHex*(path: string): string =
   ## identified as unreadable, the way a socket (which cannot be opened at
   ## all) always was. The store's recovery hashes trees it did not write
   ## (``storeTreeDigest``), where a planted FIFO must not hang it.
+  publishedContentFileReads.inc(path)
   var f: File
   when defined(posix):
     let fd = posix.open(extendedPath(path).cstring,
@@ -627,6 +639,22 @@ proc readIdentity*(roots: openArray[LogicalRoot]; path: string): string =
   ## `readIdentity` with a link target written by `portableTargetRender`:
   ## what every portable record and its verifier use.
   readIdentity(path, portableTargetRender(roots))
+
+proc readIdentity*(roots: openArray[LogicalRoot]; path: string;
+                   knownDigests: Table[string, string]): string =
+  ## `readIdentity(roots, path)`, taking the published content digest of
+  ## `path` from `knownDigests` when it holds one: the digest the local
+  ## recorder computed over the bytes it read for the same execution
+  ## (`repro_local_store.beginPublishedDigestCapture`, one read for both
+  ## digests). The kind, link and mode rules are the shared identity
+  ## function's either way; only where the content digest comes from
+  ## differs, and a path the capture does not hold is read as before.
+  let captured = knownDigests
+  let digest = proc (p: string): string {.closure, gcsafe.} =
+    {.cast(gcsafe).}:
+      if captured.hasKey(p): captured.getOrDefault(p)
+      else: fileContentHex(p)
+  readIdentityOf(path, digest, portableTargetRender(roots))
 
 proc probeIdentity*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed PROBE of `path`: the kind it finds, and for
@@ -1103,7 +1131,8 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
                                  nixStoreDir = DefaultNixStoreDir;
                                  hostIdentity = HostSystemIdentity();
                                  hostClassifier: HostSystemPathClassifier =
-                                   nil):
+                                   nil;
+                                 executedTool = ""):
     PortableFingerprint =
   ## Everything at once. Deduplicates each observation class by logical path
   ## (the monitor reports repeats), drops untracked accesses, and marks the
@@ -1380,6 +1409,67 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       seen.add($ord(pikEnvironment) & "|" & key)
       result.inputs.add(PortableInput(kind: pikEnvironment, path: key,
         digest: envIdentity(roots, variable.present, variable.value)))
+  # THE EXECUTED TOOL (Edge-Derived-Identities.md §3.1, `rbpm-v3` rider item
+  # 3; ReproOS M17 deliverable 2): the image the action's own command runs,
+  # as the engine's launcher resolves it (`executedToolImagePath`), stated as
+  # an input of its own role, `irTool`, one read. Being an input, the strong
+  # fingerprint binds it with its role and a consumer's ordinary walk
+  # verifies it on its own files. Classified like any read:
+  #   * under a tracked root: its logical path and the shared identity
+  #     function's read identity (`identify` overrides it, as for any
+  #     tracked access);
+  #   * under the Nix store: the bound store path the image LANDS in,
+  #     identified by its NAR hash (a store path the resolver does not bind
+  #     makes the record non-portable);
+  #   * under an untracked root (Windows' `%SystemRoot%`): not stated; such
+  #     a path cannot be located on a consumer, and the host system identity
+  #     in the weak fingerprint binds it;
+  #   * anywhere else: the record is not portable, naming the tool.
+  if executedTool.len > 0:
+    if hostClassifier != nil and hostClassifier(hostIdentity, executedTool):
+      # Covered by the host system identity (the macOS sealed system volume,
+      # Windows' system directory): not stated, the identity binding it, as
+      # for any read the classifier covers; refused when the identity is not
+      # bound.
+      if not hostComplete:
+        markNonPortable("the executed tool " & executedTool &
+          " is a host system path whose identity is not bound: " &
+          hostIdentity.diagnostic())
+    elif nixStore != nil and storeBasenameOf(executedTool).isSome:
+      var crossed: seq[string] = @[]
+      let landed = resolveThroughLinks(executedTool, crossed, storeDirLinks)
+      let base =
+        if landed.len > 0: storeBasenameOf(landed) else: none(string)
+      if base.isNone or base.get().len == 0 or base.get().startsWith("."):
+        markNonPortable("the executed tool " & executedTool &
+          " does not resolve to a Nix store path")
+      else:
+        let binding = nixStore(base.get())
+        if binding.kind == nsbBound and binding.basename == base.get() and
+            binding.narHash.len > 0:
+          result.inputs.add(PortableInput(kind: pikRead,
+            path: NixStoreLabel & ":" & base.get(),
+            digest: nixStoreRootIdentity(binding.narHash), role: irTool))
+        else:
+          markNonPortable("the executed tool " & executedTool &
+            " is under the Nix store path " & base.get() &
+            ", which the store resolver did not bind")
+    else:
+      let logical = toLogicalPath(roots, executedTool)
+      case logical.kind
+      of lpkTracked:
+        let given =
+          if identify != nil: identify(executedTool, pikRead)
+          else: none(string)
+        result.inputs.add(PortableInput(kind: pikRead, path: render(logical),
+          digest: (if given.isSome: given.get()
+                   else: readIdentity(roots, executedTool)),
+          role: irTool))
+      of lpkUntracked:
+        discard
+      of lpkOutside:
+        markNonPortable("the executed tool " & executedTool &
+          " is outside every logical root")
   if result.portable:
     result.strongHex = portableStrongFingerprint(result.weakHex,
       result.inputs)

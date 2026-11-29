@@ -2506,6 +2506,31 @@ proc parseTableLocalHash(text: string):
   except ValueError:
     discard
 
+var publishedDigestCapture {.threadvar.}: Table[string, string]
+var publishedDigestCaptureOn {.threadvar.}: bool
+
+proc beginPublishedDigestCapture*() =
+  ## ONE READ FOR BOTH DIGESTS (Edge-Derived-Identities.md §3.3; ReproOS M17
+  ## deliverable 4). Between this and `takePublishedDigestCapture`, every
+  ## input whose bytes the local recorder reads (`localContentHash`) also
+  ## gets its published content digest (BLAKE3-256 under the published-digest
+  ## domain, `fileContentHex`'s value) computed over THE SAME BYTES, captured
+  ## by path. The engine brackets one execution's local recording with these
+  ## and hands the capture to that execution's portable recording, so the
+  ## two records make their content claims from one read: there is no second
+  ## read after the action that could see other bytes than the local hash
+  ## covered. An input the local recorder did not read (a memoized hash, a
+  ## timestamp-policy record) is not captured, and the portable recorder
+  ## reads it itself, once.
+  publishedDigestCapture = initTable[string, string]()
+  publishedDigestCaptureOn = true
+
+proc takePublishedDigestCapture*(): Table[string, string] =
+  ## Ends the capture `beginPublishedDigestCapture` started and returns it.
+  publishedDigestCaptureOn = false
+  result = move(publishedDigestCapture)
+  publishedDigestCapture = initTable[string, string]()
+
 proc localContentHash(path: string; metadata: FileMetadata):
     tuple[readable: bool; hash: LocalInvalidationHash] =
   ## The local content digest (XXH3-64) of the regular file `path` resolves
@@ -2537,6 +2562,9 @@ proc localContentHash(path: string; metadata: FileMetadata):
   except IOError, OSError:
     return (false, LocalInvalidationHash())
   let hash = localHash(payload)
+  if publishedDigestCaptureOn:
+    # The published digest of the same bytes (`beginPublishedDigestCapture`).
+    publishedDigestCapture[path] = publishedDigestHex(pdpContent, payload)
   if before.known:
     let after = contentVersion(extendedPath(path))
     if after == before:

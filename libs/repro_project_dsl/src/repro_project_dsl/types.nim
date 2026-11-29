@@ -192,6 +192,17 @@ type
       ## wrapper is generated to pass it on, resolved where the tool's
       ## ``cli:`` block is compiled, and to check its names there. Inherited
       ## and deduplicated (by spelling) like ``envPassthrough``.
+    scratchEnv*: seq[string]
+      ## The environment variables every edge of this command is given a
+      ## fresh directory of its own for (``BuildActionDef.scratchEnv``;
+      ## Edge-Derived-Identities.md §3.4, decision 20), declared as string
+      ## literals with ``scratchEnv "HOME", ...`` in the ``cli:`` block: the
+      ## claim, about the TOOL, that it uses the variable only as a place for
+      ## its own disposable files (whether ``npm`` keeps a cache under
+      ## ``HOME`` is a fact about ``npm``). Inherited by nested scopes, each
+      ## name once; the typed wrapper stamps it on every edge it records and
+      ## exposes no formal through which a call site could drop one
+      ## (``scratchEnvNameProblem``).
     nonDeterminismJustification*: string
       ## Why the blessing above is sound. Required when the policy is
       ## ``ndpEntropyBlessed`` (the macro rejects a bare blessing), carried
@@ -2106,6 +2117,20 @@ type
       ## it on every edge; an edge adds its own names through
       ## ``appendRegisteredActionEnvPassthrough``. Payload codec v36+; an
       ## older payload decodes with the list empty.
+    scratchEnv*: seq[string]
+      ## SCRATCH-DIRECTORY ENVIRONMENT VARIABLES (Edge-Derived-Identities.md
+      ## §3.2 and §3.4, the owner's decision 20; ReproOS M17 deliverable 12):
+      ## names such as ``HOME`` or ``TMPDIR`` the engine sets to a fresh
+      ## directory of its own for each run, emptied first, instead of the
+      ## host's value. Every key binds ``scratch:<NAME>``, nothing observed
+      ## under the directory is evidence, and a directory that holds content
+      ## at launch makes the record non-portable. Lowered onto the engine's
+      ## ``BuildAction.scratchEnv``. The union of the tool's ``cli:``
+      ## declaration (``ReproCliCommandExt.scratchEnv``) and the edge's own
+      ## (``buildAction``'s ``scratchEnv``, or
+      ## ``appendRegisteredActionScratchEnv``); a name also in ``env`` or
+      ## ``envPassthrough`` is refused when the graph is built. Payload codec
+      ## v41+; an older payload decodes with the list empty.
     canonicalWorkKey*: string
       ## The key of the action's CANONICAL WORK TREE (reprobuild-pm
       ## ``spec/Hermetic-Builds-And-Path-Independence.md`` §"Canonical work

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22288,
-      "suite": 5234
+      "case": 22315,
+      "suite": 5241
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26497,
+      "nim-unittest": 26531,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27522,
+    "itemsTotal": 27556,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -348,22 +348,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.05,
-    "caseItemsInCatalog": 22288,
-    "casesAddressableThroughTheSurface": 20969,
+    "caseCoveragePercent": 98.06,
+    "caseItemsInCatalog": 22315,
+    "casesAddressableThroughTheSurface": 20996,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22268,
+    "distinctCaseIdentities": 22295,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3364,
-      "compared": 3373,
+      "agree": 3370,
+      "compared": 3379,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3373,
+    "sourcesAddressableThroughTheSurface": 3379,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3381,
-    "trackedStaticCaseCount": 21385
+    "trackedNimSuiteSources": 3387,
+    "trackedStaticCaseCount": 21412
   },
   "schemaVersion": 2,
   "surface": {
@@ -608,11 +608,13 @@
     "libs/repro_build_engine/tests/t_path_mutation_evidence.nim",
     "libs/repro_build_engine/tests/t_pattern_scoped_enumeration_keys_only_matching_entries.nim",
     "libs/repro_build_engine/tests/t_peer_key_binds_builtin_payload.nim",
+    "libs/repro_build_engine/tests/t_peer_key_binds_passthrough_values.nim",
     "libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim",
     "libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim",
     "libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded_content.nim",
     "libs/repro_build_engine/tests/t_portable_nix_store_engine.nim",
     "libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim",
+    "libs/repro_build_engine/tests/t_portable_record_reads_each_input_once.nim",
     "libs/repro_build_engine/tests/t_present_outputs_without_a_record_do_not_make_an_action_up_to_date.nim",
     "libs/repro_build_engine/tests/t_preserve_tree_rerun_never_writes_through_links.nim",
     "libs/repro_build_engine/tests/t_probed_directory_listing_leaves_the_probe_key.nim",
@@ -929,6 +931,7 @@
     "libs/repro_dsl_stdlib/tests/t_catalog_nim_nix_arm_is_the_recipe_compiler_release.nim",
     "libs/repro_dsl_stdlib/tests/t_certificate_policy_builder.nim",
     "libs/repro_dsl_stdlib/tests/t_cli_env_passthrough_directive.nim",
+    "libs/repro_dsl_stdlib/tests/t_cli_scratch_env_directive.nim",
     "libs/repro_dsl_stdlib/tests/t_committed_lock_pins_versions.nim",
     "libs/repro_dsl_stdlib/tests/t_committed_lock_variants_are_hard.nim",
     "libs/repro_dsl_stdlib/tests/t_create_dmg_removes_its_image_before_running.nim",
@@ -1176,6 +1179,7 @@
     "libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim",
     "libs/repro_local_store/tests/t_content_table.nim",
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
+    "libs/repro_local_store/tests/t_executed_tool_is_a_bound_input.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
     "libs/repro_local_store/tests/t_host_system_identity.nim",
     "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
@@ -3036,6 +3040,8 @@
     "tests/integration/t_provisioning_contributions.nim",
     "tests/integration/t_public_committed_team_manifest_personal_db_mixed.nim",
     "tests/integration/t_publication_probe_is_one_walk_on_a_large_reference_tree.nim",
+    "tests/integration/t_published_record_binds_passthrough_values.nim",
+    "tests/integration/t_published_record_scratch_env_is_logical.nim",
     "tests/integration/t_pull_refuses_to_rewind_unpublished_work.nim",
     "tests/integration/t_push_gateway_opt_out_is_a_settings_key.nim",
     "tests/integration/t_push_of_a_flake_lock_only_change_names_the_certified_content.nim",

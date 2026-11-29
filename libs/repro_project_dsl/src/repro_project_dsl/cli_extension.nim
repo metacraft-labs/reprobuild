@@ -254,6 +254,28 @@ proc parseEnvPassthroughDecl(node: NimNode; names, refs: var seq[string]) =
       error("envPassthrough expects a string literal or the name of a " &
         "const list of strings, got: " & operand.repr, operand)
 
+proc parseScratchEnvDecl*(node: NimNode; names: var seq[string]) =
+  ## Parse ``scratchEnv "HOME", "TMPDIR"`` into the scope's accumulated
+  ## declaration (``ReproCliCommandExt.scratchEnv``), each name once.
+  ## Edge-Derived-Identities.md §3.4, decision 20: a tool's profile may name
+  ## the variables it uses only as a place for its own disposable files, and
+  ## every edge that runs the tool is given a fresh directory for each.
+  ## String literals only, each checked HERE (``scratchEnvNameProblem``), so
+  ## an empty name or ``PATH`` is a compile error at the declaration.
+  if calleeName(node).normalize != "scratchenv" or node.len < 2:
+    error("scratchEnv expects one or more variable names (string literals)",
+      node)
+  for i in 1 ..< node.len:
+    let operand = node[i]
+    if operand.kind notin {nnkStrLit .. nnkTripleStrLit}:
+      error("scratchEnv expects string literals, got: " & operand.repr,
+        operand)
+    let problem = scratchEnvNameProblem(operand.strVal)
+    if problem.len > 0:
+      error(problem, operand)
+    if operand.strVal notin names:
+      names.add(operand.strVal)
+
 proc parseInputCheckPolicyDecl(node: NimNode): ActionCacheFingerprintPolicy =
   ## Caching-Architecture D2 -- ``inputCheckPolicy hybrid`` (or ``checksum``,
   ## ``timestamp``) in a ``cli:`` block: the policy an edge that runs this
@@ -466,6 +488,10 @@ proc parseCliCommandExtension(cmd: var CliCommandDef; stmt: NimNode;
     # ``subcmd`` starts from a copy of its parent's lists and adds its own.
     parseEnvPassthroughDecl(stmt, cmd.ext.envPassthrough,
       cmd.ext.envPassthroughRefs)
+  of "scratchenv":
+    # The variables every edge of this scope is given a fresh directory for,
+    # accumulated over nested scopes like ``envPassthrough``.
+    parseScratchEnvDecl(stmt, cmd.ext.scratchEnv)
   of "dependencypolicy":
     cmd.ext.dependencyPolicy = parseCommandDependencyPolicy(stmt,
       cmd.ext.dependencyPolicy)

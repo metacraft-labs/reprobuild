@@ -2679,6 +2679,17 @@ proc envPassthroughCode(actionRef, site: string;
     result.add("  appendRegisteredActionEnvPassthrough(" & actionRef & ", " &
       refCode & ")\n")
 
+proc scratchEnvCode(actionRef: string; names: openArray[string]): string =
+  ## The statement a generated typed wrapper runs after it records its edge:
+  ## the tool's scratch-directory variables (``scratchEnv`` in its ``cli:``
+  ## block) go on the registered edge and on the handle it returns
+  ## (``appendRegisteredActionScratchEnv``'s ``var`` overload). Spliced, never
+  ## a formal, for the reason ``envPassthroughCode`` gives: the declaration
+  ## is the tool's, and a call site may add names but not drop one.
+  if names.len > 0:
+    result.add("  appendRegisteredActionScratchEnv(" & actionRef & ", [" &
+      escapedCodeList(names) & "])\n")
+
 proc inputCheckPolicyCode(policy: ActionCacheFingerprintPolicy): string =
   ## The source text of a typed wrapper's ``actionCachePolicy`` default
   ## (Caching-Architecture D2): the declared policy, or the unstated default.
@@ -3557,6 +3568,7 @@ proc toolActionWrapperCode(pkg: PackageDef): string =
     result.add(envPassthroughCode(actionRef,
       exe.exportName & "." & (if cmd.name.len > 0: cmd.name else: "call"),
       cmd.ext.envPassthrough, cmd.ext.envPassthroughRefs))
+    result.add(scratchEnvCode(actionRef, cmd.ext.scratchEnv))
     if cmd.ext.removeBeforeRunFlags.len > 0:
       result.add("  appendRegisteredActionRemoveBeforeRun(" & actionRef &
         ".id, call, [" & escapedCodeList(cmd.ext.removeBeforeRunFlags) & "])\n")
@@ -5528,6 +5540,7 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
                            defaultNonDeterminism: NonDeterminismDecl;
                            defaultEnvPassthrough,
                              defaultEnvPassthroughRefs: seq[string];
+                           defaultScratchEnv: seq[string];
                            locations: var CliCommandLocations):
     CliCommandDef =
   ## One ``call:`` or ``subcmd`` of a ``defineCliInterface``, starting with
@@ -5554,6 +5567,7 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
   result.ext.nonDeterminismJustification = defaultNonDeterminism.justification
   result.ext.envPassthrough = defaultEnvPassthrough
   result.ext.envPassthroughRefs = defaultEnvPassthroughRefs
+  result.ext.scratchEnv = defaultScratchEnv
   result.params = @commonParams
   result.ext.sourceFile = loc.file
   result.ext.sourceLine = loc.line
@@ -5573,6 +5587,10 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
       # interface's top level declared.
       parseEnvPassthroughDecl(stmt, result.ext.envPassthrough,
         result.ext.envPassthroughRefs)
+      continue
+    if calleeName(stmt).normalize == "scratchenv":
+      # As in the ``package`` door: a subcommand adds to the top level's.
+      parseScratchEnvDecl(stmt, result.ext.scratchEnv)
       continue
     if calleeName(stmt).normalize == "nondeterminism":
       # M6: same statement, same meaning, in the second parser. The two CLI
@@ -5782,6 +5800,7 @@ proc defineCliInterfaceCode(toolSymbol, toolId: string;
     result.add(envPassthroughCode(actionRef,
       toolId & "." & (if command.name.len > 0: command.name else: "call"),
       command.ext.envPassthrough, command.ext.envPassthroughRefs))
+    result.add(scratchEnvCode(actionRef, command.ext.scratchEnv))
     # Typed-Outputs M1: bind typed fields against the call-site flag
     # values via the shared helper (the ``package``-block wrapper uses
     # the same one).
@@ -5842,6 +5861,7 @@ macro defineCliInterface*(toolSymbol: untyped;
   # M6: unblessed until the interface says otherwise, with a reason.
   var defaultNonDeterminism: NonDeterminismDecl = (ndpUnblessed, "")
   var defaultEnvPassthrough, defaultEnvPassthroughRefs: seq[string]
+  var defaultScratchEnv: seq[string]
   # The top-level flags with their statements, for
   # `checkInterfaceImplications`.
   var commonDeclared: seq[(CliParamDef, NimNode)] = @[]
@@ -5878,6 +5898,8 @@ macro defineCliInterface*(toolSymbol: untyped;
     elif head == "envpassthrough":
       parseEnvPassthroughDecl(stmt, defaultEnvPassthrough,
         defaultEnvPassthroughRefs)
+    elif head == "scratchenv":
+      parseScratchEnvDecl(stmt, defaultScratchEnv)
     else:
       refuseBareEnvPassthrough(stmt)
   # A top-level flag may imply only another top-level flag, as a root
@@ -5897,10 +5919,11 @@ macro defineCliInterface*(toolSymbol: untyped;
       var locations: CliCommandLocations
       commands.add(parseInterfaceCommand(toolId, stmt, paramGroups,
         commonParams, commonLocations, defaultPolicy, defaultNonDeterminism,
-        defaultEnvPassthrough, defaultEnvPassthroughRefs, locations))
+        defaultEnvPassthrough, defaultEnvPassthroughRefs, defaultScratchEnv,
+        locations))
       commandLocations.add(locations)
     of "flag", "boolflag", "pos", "dependencypolicy", "nondeterminism",
-        "envpassthrough":
+        "envpassthrough", "scratchenv":
       discard
     of "":
       if stmt.kind == nnkTemplateDef:

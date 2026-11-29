@@ -3596,6 +3596,11 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
     # preserving pre-M9.R.75 behaviour byte-for-byte.
     result.declaredOutputs = payload.declaredOutputs
     result.scratchDirs = payload.scratchDirs
+    # The scratch-directory variables (Edge-Derived-Identities.md §3.4,
+    # decision 20). Copied on every branch: a branch that dropped them would
+    # hand the edge the host's `HOME`. The payload they came in is keyed, so
+    # the weak fingerprint already binds them.
+    result.scratchEnv = payload.scratchEnv
     result.removeBeforeRun = payload.removeBeforeRun
     result.optionalOutputs = payload.optionalOutputs
     result.readOnlyRoots = payload.readOnlyRoots
@@ -5661,7 +5666,12 @@ const
   # passthrough resolution and the stage-2 census both read this field,
   # and a census that answers differently cold and warm is not a
   # measurement.
-  LoweredGraphCacheVersion = 21'u16
+  LoweredGraphCacheVersion = 22'u16
+    # v22: ``BuildAction.scratchEnv`` (a string list) after
+    # ``isolateHostEnvironment`` (Edge-Derived-Identities.md §3.4, decision
+    # 20). A v21 record decoded without it would hand the edge the host's
+    # `HOME` on the warm path only, while its weak fingerprint (cached)
+    # still bound `scratch:HOME`.
     # v21: ``BuildAction.isolateHostEnvironment`` (a byte) after
     # ``relocationAnchors``. A v20 record decoded without it would launch an
     # isolated edge with the engine's environment on the warm path only.
@@ -7146,6 +7156,7 @@ proc writeBuildAction(outp: var seq[byte]; action: BuildAction) =
   outp.add(if action.relocatable: 1'u8 else: 0'u8)
   outp.writeStringSeq(action.relocationAnchors)
   outp.add(if action.isolateHostEnvironment: 1'u8 else: 0'u8)
+  outp.writeStringSeq(action.scratchEnv)
 
 proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
   result = BuildAction(
@@ -7250,6 +7261,7 @@ proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
     raiseEnvelopeError(eeMalformed,
       "invalid lowered action isolate-host-environment sentinel")
   result.isolateHostEnvironment = isolateByte == 1'u8
+  result.scratchEnv = readStringSeq(bytes, pos)
 
 proc encodeLoweredAction*(action: BuildAction): seq[byte] =
   ## One lowered action as the lowered-graph cache stores it.
