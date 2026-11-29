@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3378,
+    "nimTestBinaries": 3379,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 867,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3442
+    "testEntries": 3443
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1894,7 +1894,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1925,
+      "integration": 1926,
       "platform/destructive": 209,
       "pure unit": 867,
       "unclassified": 410
@@ -2117,9 +2117,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3378,
+    "nimTestBinaryCount": 3379,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3442
+    "testEntryCount": 3443
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -56880,6 +56880,23 @@
       "source": "tests/integration/t_post_commit_cache_push_does_not_hold_callers_pipe.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_post_commit_cache_push_logs_a_failed_ref_write",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_post_commit_cache_push_logs_a_failed_ref_write.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

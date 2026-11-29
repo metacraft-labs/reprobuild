@@ -63941,6 +63941,35 @@ proc logCachePushSkipped(workspaceRoot, diagnostic: string) =
   appendPostCommitLog(workspaceRoot,
     cachePushSkippedTraceLine(isoTimestampNow(), diagnostic))
 
+proc logCachePushFailed(workspaceRoot, diagnostic: string) =
+  ## Record a cache push that tried to write its ref and did not, under the
+  ## ``cache-push-failed`` tag, in the same trace and shape as
+  ## ``logCachePushSkipped``. A successful write logs nothing, so the trace
+  ## separates "wrote the ref", "declined before trying" and "tried and
+  ## failed".
+  appendPostCommitLog(workspaceRoot,
+    cachePushFailedTraceLine(isoTimestampNow(), diagnostic))
+
+proc runCachePushMaintenance(gitBin, workspaceRoot, cacheRoot,
+                              bare: string) =
+  ## The maintenance tail of ``runCachePushCommand``, run after the ref step.
+  # Opportunistic, budget-gated shared-bare maintenance (spec:
+  # Workspace-And-Develop-Mode.md §"Cache maintenance: gc / repack"). The
+  # post-commit cache-ref push is exactly what accumulates loose objects in
+  # the shared bare, and this runs inside the already-detached post-commit
+  # process, so a gc/repack + dead-workspace-ref prune here never blocks the
+  # commit. ``maintenanceDue`` bounds the pass to the loose-object / age /
+  # size budget (at most ~weekly on a quiet cache; fires once on a
+  # never-maintained bare, then respects the stamp).
+  if maintenanceDue(gitBin, bare, defaultMaintenanceBudget()):
+    let live = liveWorkspaceNamesForCache(workspaceRoot)
+    discard maintainSharedBare(gitBin, bare, live, defaultMaintenanceBudget())
+  # Then every other due bare in the cache. A bare whose checkouts never
+  # commit is never pushed into, so without this its age bound would never
+  # fire. Each is budget-gated, and this process is already detached.
+  discard maintainOtherSharedBares(gitBin, absolutePath(cacheRoot), [bare],
+    defaultMaintenanceBudget())
+
 proc runCachePushCommand*(repoRoot, workspaceName: string): int =
   ## Internal entry point for the detached post-commit cache push:
   ## ``repro hooks cache-push --repo-root=PATH --workspace-name=NAME``.
@@ -63948,13 +63977,22 @@ proc runCachePushCommand*(repoRoot, workspaceName: string): int =
   ## that URL, and pushes the current branch to
   ## ``refs/cache/<workspace>/<branch>`` via the RA-5 ``pushCacheRef``
   ## mechanism. Best-effort: always exits 0, never raises. Designed to be
-  ## run from a detached background process (it is a no-op if the shared
-  ## bare is absent or the repo is detached).
+  ## run from a detached background process.
+  ##
+  ## Every outcome but a written ref (and the deliberate evidence-only
+  ## exclusion) is reported in the post-commit trace: a decline before the
+  ## push (no shared bare, no clone URL, ...) under ``cache-push-skipped``, a
+  ## push that was attempted and failed or refused (a detached HEAD included:
+  ## ``pushCacheRef`` refuses it) under ``cache-push-failed``, carrying
+  ## ``pushCacheRef``'s diagnostic. The exit status stays 0 either way:
+  ## nobody waits on it.
   if repoRoot.len == 0 or workspaceName.len == 0:
     return 0
+  # Outside the ``try`` so the handler can still log into it.
+  var workspaceRoot = ""
   try:
     let repoAbs = absolutePath(repoRoot)
-    let workspaceRoot = resolvePostCommitWorkspaceRoot(repoAbs, "")
+    workspaceRoot = resolvePostCommitWorkspaceRoot(repoAbs, "")
     if workspaceRoot.len == 0:
       return 0 # no workspace to log into
     let repos = resolveWorkspaceReposForHook(workspaceRoot)
@@ -63998,26 +64036,32 @@ proc runCachePushCommand*(repoRoot, workspaceName: string): int =
       return 0
     let gitBin = findExe("git")
     if gitBin.len == 0:
+      logCachePushSkipped(workspaceRoot, repoAbs &
+        ": git is not on PATH, so nothing was pushed to " & bare)
       return 0
-    discard pushCacheRef(gitBin, repoAbs, bare, workspaceName)
-    # Opportunistic, budget-gated shared-bare maintenance (spec:
-    # Workspace-And-Develop-Mode.md §"Cache maintenance: gc / repack"). The
-    # post-commit cache-ref push is exactly what accumulates loose objects in
-    # the shared bare, and this runs inside the already-detached post-commit
-    # process, so a gc/repack + dead-workspace-ref prune here never blocks the
-    # commit. ``maintenanceDue`` bounds the pass to the loose-object / age /
-    # size budget (at most ~weekly on a quiet cache; fires once on a
-    # never-maintained bare, then respects the stamp).
-    if maintenanceDue(gitBin, bare, defaultMaintenanceBudget()):
-      let live = liveWorkspaceNamesForCache(workspaceRoot)
-      discard maintainSharedBare(gitBin, bare, live, defaultMaintenanceBudget())
-    # Then every other due bare in the cache. A bare whose checkouts never
-    # commit is never pushed into, so without this its age bound would never
-    # fire. Each is budget-gated, and this process is already detached.
-    discard maintainOtherSharedBares(gitBin, absolutePath(cacheRoot), [bare],
-      defaultMaintenanceBudget())
-  except CatchableError:
-    discard
+    # The write itself reports too. This used to be ``discard``, so a push
+    # that was refused or failed left no trace anywhere, indistinguishable
+    # from one that worked.
+    let pushed = pushCacheRef(gitBin, repoAbs, bare, workspaceName)
+    if not pushed.ok:
+      logCachePushFailed(workspaceRoot, repoAbs & ": " & pushed.diagnostic)
+    # The ref step is over, written or reported. What follows is maintenance,
+    # whose results are discarded by design; an exception from it must not
+    # reach the handler below, which would report a ref that WAS written as a
+    # failed push.
+    try:
+      runCachePushMaintenance(gitBin, workspaceRoot, cacheRoot, bare)
+    except CatchableError:
+      discard
+  except CatchableError as err:
+    # Best-effort: never raise out of the detached child, but do not lose the
+    # reason either. The logging itself must not raise.
+    if workspaceRoot.len > 0:
+      try:
+        logCachePushFailed(workspaceRoot, absolutePath(repoRoot) &
+          ": cache push raised " & $err.name & ": " & err.msg)
+      except CatchableError:
+        discard
   0
 
 when defined(windows):
@@ -65279,7 +65323,8 @@ proc runPostCommitLockCommand*(currentRepo: string): int =
 
   # RA-4: fire the detached cache-ref push independently of the lock
   # refresh. It is best-effort and non-blocking — the originating commit
-  # has already landed and a failed/absent shared bare is a silent no-op.
+  # has already landed; a failed push or an absent shared bare never
+  # fails it, and is reported in the post-commit trace instead.
   # We use the post-commit repo (``--current-repo``) as the push source
   # and the workspace directory's basename as the namespace.
   if parsed.currentRepo.len > 0:

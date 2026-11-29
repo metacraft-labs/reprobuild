@@ -143,17 +143,38 @@ const
     ## bare. It is deliberately NOT a ``PostCommitOutcome``: the cache push is
     ## not the lock writer, so the ``lock-writer`` row must ignore it, as it
     ## ignores the ``evidence`` lines (CLI/health.md, **Lock writer**).
+  PostCommitCachePushFailedTag* = "cache-push-failed"
+    ## The tag of the line the detached eager cache push appends when it
+    ## ATTEMPTED the ref write and the write did not happen: ``pushCacheRef``
+    ## returned ``ok = false`` (the HEAD is detached, its plan refused the
+    ## destination, workspace name or branch, the pool lock could not be
+    ## taken, or ``git push`` failed or overran its deadline), or an exception
+    ## escaped the steps up to and including the push. The maintenance pass
+    ## that follows a push never writes this line.
+    ## Kept apart from ``cache-push-skipped`` so the trace separates "declined
+    ## before trying" from "tried and failed"; a successful write appends
+    ## nothing. Not a ``PostCommitOutcome`` either, for the same reason.
 
-proc cachePushSkippedTraceLine*(timestamp, diagnostic: string): string =
-  ## One trace line for a skipped cache push, in the trace's shape
-  ## ``<ISO-8601 timestamp> cache-push-skipped <diagnostic>``. The trace is
-  ## one line per entry, so a newline in ``diagnostic`` (a repo path can hold
-  ## one) is flattened to a space rather than leaving an untimestamped
+proc cachePushTraceLine(timestamp, tag, diagnostic: string): string =
+  ## One trace line in the trace's shape ``<ISO-8601 timestamp> <tag>
+  ## <diagnostic>``. The trace is one line per entry, so a newline in
+  ## ``diagnostic`` (a repo path, or git's multi-line output, can hold one)
+  ## is flattened to a space rather than leaving an untimestamped
   ## continuation line behind it.
   var flat = diagnostic
   for ch in ['\r', '\n']:
     flat = flat.replace($ch, " ")
-  timestamp & " " & PostCommitCachePushSkippedTag & " " & flat
+  timestamp & " " & tag & " " & flat
+
+proc cachePushSkippedTraceLine*(timestamp, diagnostic: string): string =
+  ## One trace line for a skipped cache push:
+  ## ``<ISO-8601 timestamp> cache-push-skipped <diagnostic>``.
+  cachePushTraceLine(timestamp, PostCommitCachePushSkippedTag, diagnostic)
+
+proc cachePushFailedTraceLine*(timestamp, diagnostic: string): string =
+  ## One trace line for a cache push that tried to write its ref and failed:
+  ## ``<ISO-8601 timestamp> cache-push-failed <diagnostic>``.
+  cachePushTraceLine(timestamp, PostCommitCachePushFailedTag, diagnostic)
 
 # ---- reading the trace ------------------------------------------------------
 
