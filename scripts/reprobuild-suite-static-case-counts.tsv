@@ -1334,7 +1334,7 @@ libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.
 libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim	nim	8
 libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim	nim	1
 libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim	nim	3
-libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	4
+libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	6
 recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim	nim	5
 recipes/packages/source/alsa-lib/test_alsa_lib_source.nim	nim	9
 recipes/packages/source/at-spi2-core/test_at_spi2_core_source.nim	nim	3
@@ -2290,6 +2290,7 @@ tests/integration/t_gateway_reads_the_policy_from_the_pushed_tree_by_destination
 tests/integration/t_gem_closure_offline_install.nim	nim	4
 tests/integration/t_generated_envrc_block_never_runs_hooks_ensure.nim	nim	1
 tests/integration/t_generated_hook_remedies_name_each_path_as_one_shell_word.nim	nim	1
+tests/integration/t_generated_project_index_never_dirties_the_workspace_root.nim	nim	2
 tests/integration/t_genuine_tier_policy_refuses_emulated_cvm_evidence.nim	nim	9
 tests/integration/t_git_answer_probes_read_stdout_not_warnings.nim	nim	4
 tests/integration/t_git_object_store_lookups_are_not_cache_inputs.nim	nim	10
@@ -3002,6 +3003,7 @@ tests/integration/t_workspace_init_bootstraps_manifest_cache_outside_workspace.n
 tests/integration/t_workspace_init_clones_missing_and_reports_existing.nim	nim	5
 tests/integration/t_workspace_init_clones_org_root_repo_and_syncs_into_named_path.nim	nim	1
 tests/integration/t_workspace_init_cold_starts_a_flat_settings_root.nim	nim	1
+tests/integration/t_workspace_init_recreates_a_deleted_checkout.nim	nim	2
 tests/integration/t_workspace_init_resolves_url_shorthand_and_default_host.nim	nim	1
 tests/integration/t_workspace_list_walks_resolved_repos.nim	nim	3
 tests/integration/t_workspace_lock_latest_resolves_via_git_history_per_repo.nim	nim	1
@@ -3068,7 +3070,7 @@ tests/integration/t_workspace_sync_selectors_narrow_the_default_path.nim	nim	3
 tests/integration/t_workspace_sync_seven_corner_cases.nim	nim	11
 tests/integration/t_workspace_sync_summary_counts_a_force_reset.nim	nim	1
 tests/integration/t_workspace_sync_torn_force_pushes_record.nim	nim	1
-tests/integration/t_workspace_vcs_clone_cacheable.nim	nim	2
+tests/integration/t_workspace_vcs_clone_cacheable.nim	nim	3
 tests/integration/t_workspace_vcs_evidence_round_trips_through_build_report.nim	nim	6
 tests/integration/t_workspace_vcs_fetch_no_op_when_up_to_date.nim	nim	2
 tests/integration/t_workspace_vcs_hybrid_workspace_clone.nim	nim	1

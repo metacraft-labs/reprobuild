@@ -171,13 +171,13 @@ suite "Workspace VCS — hybrid git+hg workspace clone (M3)":
         checkpoint("git clone stderr: " & gitOutcome.stderr &
           " reason=" & gitOutcome.reason)
       check gitOutcome.status == asSucceeded
-      check gitOutcome.cacheDecision == cdMiss
+      check gitOutcome.cacheDecision == cdNotCacheable
 
       if hgOutcome.status != asSucceeded:
         checkpoint("hg clone stderr: " & hgOutcome.stderr &
           " reason=" & hgOutcome.reason)
       check hgOutcome.status == asSucceeded
-      check hgOutcome.cacheDecision == cdMiss
+      check hgOutcome.cacheDecision == cdNotCacheable
 
       # Both working trees exist at the declared paths.
       check dirExists(workRoot / gitTargetRel / ".git")
@@ -208,10 +208,11 @@ suite "Workspace VCS — hybrid git+hg workspace clone (M3)":
       check cleanRes.status == hqsOk
       check cleanRes.isClean
 
-      # Replay the same plan a second time. Each clone hits the
-      # receipt CAS — proving the receipt is the unit of caching for
-      # BOTH backends and the multiplexer's routing does not break
-      # the fingerprint contract.
+      # Replay the same plan into a second workspace with the same
+      # engine cache. A clone is never served from the action cache (its
+      # effect is the working tree, which the cache does not hold), so
+      # BOTH backends really clone again and the multiplexer routes each
+      # payload to its own backend a second time.
       let secondWorkRoot = scratch / "workspace-second"
       createDir(secondWorkRoot)
       var gitAct2 = gitCloneAction("m3-git-clone", gitIdentity,
@@ -229,18 +230,16 @@ suite "Workspace VCS — hybrid git+hg workspace clone (M3)":
       let secondRes = runBuild(graph([gitAct2, hgAct2]), config)
       check secondRes.results.len == 2
       for outcome in secondRes.results:
-        if outcome.status notin {asCacheHit, asUpToDate}:
+        if outcome.status != asSucceeded:
           checkpoint("second " & outcome.id & " status=" & $outcome.status &
             " reason=" & outcome.reason &
             " stderr=" & outcome.stderr)
-        check outcome.cacheDecision == cdHit
-        check outcome.status in {asCacheHit, asUpToDate}
-      # Receipts restored byte-for-byte into the second workspace.
+        check outcome.cacheDecision == cdNotCacheable
+        check outcome.status == asSucceeded
+      # The same receipts, and both working trees materialised again.
       check fileExists(secondWorkRoot / gitReceiptRel)
       check readFile(secondWorkRoot / gitReceiptRel) == gitReceipt
       check fileExists(secondWorkRoot / hgReceiptRel)
       check readFile(secondWorkRoot / hgReceiptRel) == hgReceipt
-      # Neither working tree is restored — the receipt is the cache
-      # unit, not the working tree (M2 design rule 1, inherited).
-      check not dirExists(secondWorkRoot / gitTargetRel / ".git")
-      check not dirExists(secondWorkRoot / hgTargetRel / ".hg")
+      check dirExists(secondWorkRoot / gitTargetRel / ".git")
+      check dirExists(secondWorkRoot / hgTargetRel / ".hg")
