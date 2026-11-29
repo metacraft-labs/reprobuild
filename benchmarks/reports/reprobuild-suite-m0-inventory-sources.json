@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3377,
+    "nimTestBinaries": 3378,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 867,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3441
+    "testEntries": 3442
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1894,7 +1894,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1924,
+      "integration": 1925,
       "platform/destructive": 209,
       "pure unit": 867,
       "unclassified": 410
@@ -2117,9 +2117,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3377,
+    "nimTestBinaryCount": 3378,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3441
+    "testEntryCount": 3442
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -14115,6 +14115,27 @@
       "source": "libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_portable_host_system_identity_engine",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -50,7 +50,7 @@ from repro_core/paths import extendedPath
 import ./pattern_scoped_enumeration
 import ./nix_store_binding
 import ./host_system_identity
-export nix_store_binding
+export nix_store_binding, host_system_identity
 import ./input_identity
 export input_identity.TargetRenderFn
 when defined(posix):

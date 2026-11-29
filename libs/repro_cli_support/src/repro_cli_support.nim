@@ -38313,7 +38313,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     result.actionId = id
     result.project = info.projectRoot
     result.description = portableKeyDescriptionOf(roots, action,
-      config.hermeticEnv)
+      config.hermeticEnv, config.portableHostIdentity)
     result.weakHex = portableWeakFingerprint(result.description)
     if config.portableRoots.len == 0:
       result.refusal = "REPRO_PORTABLE_CACHE turns the portable identity off"

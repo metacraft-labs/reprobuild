@@ -167,6 +167,10 @@ proc wirePortableCache*(config: var BuildEngineConfig;
     return
   config.portableRoots = config.filesystemRoots
   config.portableLookup = true
+  # The OS build a record's system reads are bound by, read once here so
+  # the recording side, the lookup and `cache key` see the same one.
+  (config.portableHostIdentity, config.portableHostClassifier) =
+    hostSystemBindingHere()
   if not portableCacheEnabled():
     config.portableContentCheckedOnly = true
     return

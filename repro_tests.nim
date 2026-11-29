@@ -2866,7 +2866,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_libs_repro_build_engine_tests_g02",
+    group: "t_group_libs_repro_build_engine_tests_g01",
     singleReason: ""),
   TestSpec(
     source: "libs/repro_build_engine/tests/t_path_mutation_evidence.nim",
@@ -2907,6 +2907,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim",
     binary: "build/test-bin/t_portable_fingerprint_engine",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_build_engine_tests_g02",
+    singleReason: ""),
+  TestSpec(
+    source: "libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim",
+    binary: "build/test-bin/t_portable_host_system_identity_engine",
     defines: @[],
     requiresReproBinary: true,
     requiresMonitorShim: false,

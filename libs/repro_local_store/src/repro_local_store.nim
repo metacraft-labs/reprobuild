@@ -63,6 +63,7 @@ import ./repro_local_store/key_explanation
 import ./repro_local_store/portable_output_store
 import ./repro_local_store/publication_rule
 import ./repro_local_store/pattern_scoped_enumeration
+import ./repro_local_store/host_system_identity_here
 export action_index
 export evidence_level
 export evidence_source
@@ -79,6 +80,7 @@ export key_explanation
 export portable_output_store
 export publication_rule
 export pattern_scoped_enumeration
+export host_system_identity_here
 
 type
   LocalStoreError* = object of CatchableError

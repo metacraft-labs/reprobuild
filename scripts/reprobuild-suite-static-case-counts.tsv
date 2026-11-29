@@ -250,6 +250,7 @@ libs/repro_build_engine/tests/t_path_mutation_evidence.nim	nim	4
 libs/repro_build_engine/tests/t_pattern_scoped_enumeration_keys_only_matching_entries.nim	nim	9
 libs/repro_build_engine/tests/t_peer_key_binds_builtin_payload.nim	nim	2
 libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim	nim	10
+libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim	nim	6
 libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded_content.nim	nim	2
 libs/repro_build_engine/tests/t_portable_nix_store_engine.nim	nim	3
 libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim	nim	5
