@@ -157,9 +157,11 @@ proc publisherFor(target: MemoRemote): PortableMemoPublisher =
 
 proc lookupFor(target: MemoRemote): PortableMemoLookup =
   result = proc (roots: seq[LogicalRoot]; weakHex: string;
-                 resolve: IdentityResolver): Option[PortableMemoRecord] =
+                 resolve: IdentityResolver; nixStore: NixStoreResolver):
+                 Option[PortableMemoRecord] =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve).hit
+      result = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore).hit
 
 proc restorerFor(target: MemoRemote): PortableMemoRestorer =
   result = proc (roots: seq[LogicalRoot]; record: PortableMemoRecord):

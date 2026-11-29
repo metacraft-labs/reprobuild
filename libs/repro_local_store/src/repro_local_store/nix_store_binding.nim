@@ -81,6 +81,14 @@ type
       ## Human-readable context for a refusal, quoted in the non-portable
       ## diagnostic and by `cache explain`. Empty for `nsbBound`.
 
+  NixStorePrefetch* = proc(storePathBasenames: seq[string]) {.gcsafe,
+    raises: [].}
+    ## Tells the resolver which basenames are about to be asked, so it can
+    ## query the store for all of them at once. Called once per record before
+    ## the record is made, and once per lookup before its candidates are
+    ## evaluated. It answers nothing: a basename it did not cover is still
+    ## resolved when it is asked. A nil prefetch is never called.
+
   NixStoreResolver* = proc(storePathBasename: string): NixStoreBinding {.
     gcsafe, raises: [].}
     ## Answers for one store path basename (no store directory prefix, no

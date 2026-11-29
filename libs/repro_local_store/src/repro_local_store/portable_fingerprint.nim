@@ -993,6 +993,34 @@ proc resolveThroughLinks*(path: string; crossed: var seq[string]): string =
     resolved = candidate
   if resolved.len == 0: "/" else: resolved
 
+proc nixStoreBasenameOf*(path: string;
+                         nixStoreDir = DefaultNixStoreDir): Option[string] =
+  ## The store-path basename `path` is spelled under, `some("")` for the
+  ## store directory itself, `none` when it is not under the store. A
+  ## pattern-scoped listing (`patternScopedEnumerationPath`) is one of its
+  ## directory, so a scoped listing of the store is of the store itself.
+  let storeKey = normalizeForCompare(nixStoreDir)
+  let key = normalizeForCompare(path.patternScopedBase())
+  if key == storeKey:
+    return some("")
+  if storeKey.len > 0 and key.startsWith(storeKey & "/"):
+    let rest = key[storeKey.len + 1 .. ^1]
+    let slash = rest.find('/')
+    return some(if slash < 0: rest else: rest[0 ..< slash])
+  none(string)
+
+proc nixStoreBasenames*(paths: openArray[string];
+                        nixStoreDir = DefaultNixStoreDir): seq[string] =
+  ## The distinct store-path basenames `paths` are spelled under, in first
+  ## appearance order: what a record of those accesses will ask the store
+  ## resolver about first (a link may lead it to ask about more). The store
+  ## directory itself and store-internal entries are not store paths.
+  for path in paths:
+    let base = nixStoreBasenameOf(path, nixStoreDir)
+    if base.isSome and base.get().len > 0 and base.get()[0] != '.' and
+        base.get() notin result:
+      result.add(base.get())
+
 type
   PhysicalIdentity* = proc (physical: string;
                             kind: PortableInputKind): Option[string] {.closure.}
@@ -1104,20 +1132,8 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           (key.endsWith("/") or rootKey[key.len] == '/'):
         return true
     false
-  let storeKey = normalizeForCompare(nixStoreDir)
   proc storeBasenameOf(path: string): Option[string] =
-    ## The store-path basename `path` is spelled under, `some("")` for the
-    ## store directory itself, `none` when it is not under the store. A
-    ## pattern-scoped listing (`patternScopedEnumerationPath`) is one of its
-    ## directory, so a scoped listing of the store is of the store itself.
-    let key = normalizeForCompare(path.patternScopedBase())
-    if key == storeKey:
-      return some("")
-    if storeKey.len > 0 and key.startsWith(storeKey & "/"):
-      let rest = key[storeKey.len + 1 .. ^1]
-      let slash = rest.find('/')
-      return some(if slash < 0: rest else: rest[0 ..< slash])
-    none(string)
+    nixStoreBasenameOf(path, nixStoreDir)
   template markNonPortable(why: string) =
     if result.portable:
       result.portable = false

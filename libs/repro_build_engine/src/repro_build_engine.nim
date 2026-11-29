@@ -1282,6 +1282,18 @@ type
       ## still needs. Off by default; requires `portableRoots`.
     portableMemoLookup*: PortableMemoLookup
     portableMemoRestorer*: PortableMemoRestorer
+    portableNixStore*: NixStoreResolver
+      ## Binds a Nix store path a portable record reads by its NAR hash
+      ## (`computePortableFingerprint`'s `nixStore`), on the recording side
+      ## and in the portable lookup. Nil keeps every store path outside every
+      ## root, so a record that reads one stays on this host. The engine
+      ## hands it to the remote lookup too (`PortableMemoLookup`'s
+      ## `nixStore`).
+    portableNixStorePrefetch*: NixStorePrefetch
+      ## Called with the store basenames a record or a lookup is about to
+      ## ask `portableNixStore` about, so it can query the store once.
+    portableNixStoreDir*: string
+      ## The store directory; "" is `DefaultNixStoreDir`. Only tests set it.
     hermeticEnv*: bool
       ## Hermetic-Builds-And-Path-Independence: "environment variables are
       ## allowlisted and normalized". A process action is launched with
@@ -2595,7 +2607,8 @@ type
     ## Returns "" on success, otherwise the reason — traced, never fatal.
 
   PortableMemoLookup* = proc(roots: seq[LogicalRoot]; weakHex: string;
-                             resolve: IdentityResolver):
+                             resolve: IdentityResolver;
+                             nixStore: NixStoreResolver):
                             Option[PortableMemoRecord] {.gcsafe, closure.}
     ## Cache-Scope P3.4. Remote half of the lookup-without-materialization
     ## walk: the verified record whose strong fingerprint, computed HERE
@@ -22948,10 +22961,23 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         runResult.trace(action.id, "portable-memo-publish-refused",
           UnsafePreserveOutputsCrossHostRefusal)
       return
+    # A store path the record reads is bound by its NAR hash through the
+    # configured resolver; tell it the basenames first, so the store is
+    # asked once for the record rather than once per path.
+    let nixStoreDir =
+      if config.portableNixStoreDir.len > 0: config.portableNixStoreDir
+      else: DefaultNixStoreDir
+    if config.portableNixStore != nil and
+        config.portableNixStorePrefetch != nil:
+      let basenames = nixStoreBasenames(reads & probes & enumerations,
+        nixStoreDir)
+      if basenames.len > 0:
+        config.portableNixStorePrefetch(basenames)
     var fp = computePortableFingerprint(portableRecordRoots(), action.argv,
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
-      observedEnv, graphViewIdentifier(action), changesKnown, changed)
+      observedEnv, graphViewIdentifier(action), changesKnown, changed,
+      nixStore = config.portableNixStore, nixStoreDir = nixStoreDir)
     if hostBoundInput.len > 0:
       # HOST-BOUND: the fold dropped a runtime object under `/run` that the
       # action read (a daemon's socket, a FIFO, a device node). Its outputs
@@ -25239,14 +25265,32 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     let resolver = makeResolver(ancestors, action, diskIdentities)
     var hit = none(PortableMemoRecord)
     var source = "local"
+    if config.portableNixStore != nil and
+        config.portableNixStorePrefetch != nil:
+      # The store paths the stored candidates name, asked of the resolver
+      # once for this lookup (`nix-store:<basename>` entries).
+      var basenames: seq[string] = @[]
+      try:
+        for pathSet in candidatePathSets(portableMemoRoot, weak):
+          for entry in pathSet:
+            if entry.path.startsWith(NixStoreLabel & ":"):
+              let base = entry.path[NixStoreLabel.len + 1 .. ^1]
+              if base notin basenames:
+                basenames.add(base)
+      except CatchableError:
+        discard
+      if basenames.len > 0:
+        config.portableNixStorePrefetch(basenames)
     try:
-      hit = lookupMemo(portableMemoRoot, portableLookupRoots, weak, resolver)
+      hit = lookupMemo(portableMemoRoot, portableLookupRoots, weak, resolver,
+        config.portableNixStore)
     except CatchableError as err:
       runResult.trace(id, "portable-lookup-failed", err.msg)
     if hit.isNone and config.portableMemoLookup != nil:
       source = "remote"
       try:
-        hit = config.portableMemoLookup(portableLookupRoots, weak, resolver)
+        hit = config.portableMemoLookup(portableLookupRoots, weak, resolver,
+          config.portableNixStore)
       except CatchableError as err:
         runResult.trace(id, "portable-lookup-failed", err.msg)
       if hit.isSome:
@@ -25257,7 +25301,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # (Edge-Derived-Identities.md §3.1): "" when nothing is stored.
       let why =
         try: explainMemoMiss(portableMemoRoot, portableLookupRoots, weak,
-          resolver)
+          resolver, config.portableNixStore)
         except CatchableError: ""
       runResult.trace(id, "portable-miss", "weak=" & weak &
         (if why.len > 0: "; " & why else: ""))

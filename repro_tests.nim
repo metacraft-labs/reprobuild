@@ -2917,6 +2917,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath("),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_portable_nix_store_engine.nim",
+    binary: "build/test-bin/t_portable_nix_store_engine",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath(\"build/test-tmp/t_portable_nix_sto..."),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim",
     binary: "build/test-bin/t_portable_record_from_local_hit",
     defines: @[],
