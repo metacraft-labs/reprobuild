@@ -92,6 +92,14 @@ when defined(windows):
     ## for Windows. Reads every field of `WindowsFieldOrder`, in order, and
     ## stops at the first it cannot read.
     result.platform = hspWindows
+    # Set before any field read, and never cleared below: a caller that binds
+    # an untracked system root to a classifier (rather than dropping it
+    # outright) must be able to tell a read is UNDER %SystemRoot% even when
+    # the identity that would name it is incomplete -- otherwise an empty
+    # `coveredPrefixes` reads as "not a system path" instead of "a system
+    # path this invocation could not identify", and the read is silently
+    # treated as an ordinary one instead of making the record non-portable.
+    result.coveredPrefixes = @[getEnv("SystemRoot", r"C:\Windows")]
     try:
       template dwordField(name: string) =
         let (status, value) = readDwordValue(name)
@@ -135,8 +143,6 @@ when defined(windows):
         result.missingReason = "unrecognized native machine 0x" &
           nativeMachine.toHex()
         return result
-
-      result.coveredPrefixes = @[getEnv("SystemRoot", r"C:\Windows")]
     except Exception as err:
       result.fields = @[]
       result.missingField = "host-system-identity"
