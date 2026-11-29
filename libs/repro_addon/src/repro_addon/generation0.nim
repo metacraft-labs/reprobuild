@@ -135,6 +135,17 @@ const
   BootHoldTimeoutSec* = 60
     ## The boot-hold unit's start timeout: it is on the base's boot path,
     ## and it writes a few files and reloads systemd once.
+  BootOnlyUnits* = [BootHoldUnit, BootConfirmUnit]
+    ## The add-on's units that run only at boot and are never started at run
+    ## time (§10.1, §13 decision 196): the boot-hold unit, which
+    ## ``sysinit.target`` requires and which re-arms a pending switch's holds
+    ## before any trigger starts, and the boot-confirm unit, a boot run of the
+    ## replay with the boot's confirm cap. Both are conditioned on the pending
+    ## marker, which every switch and recovery writes before it starts
+    ## anything, and are inactive once they have run, so neither a switch
+    ## (``transitions.planTransitions``, the ``bootOnly`` fact) nor a recovery
+    ## (``reassert.committedStarts``) may read "enabled and not active" as
+    ## "start it": the start would run the boot-time script at run time.
   PendingMarkerPath* = "/var/lib/repro/system/addon/pending"
     ## The pending-switch marker (``static_tree.pendingMarkerPath`` of the
     ## system state directory), the boot-hold unit's condition.

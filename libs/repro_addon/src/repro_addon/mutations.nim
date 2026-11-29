@@ -2009,6 +2009,10 @@ const
                           # boot (the boot-hold and boot-confirm units)
                           # at run time (§13 decision 196).
                           "recovery-starts-boot-only-units",
+                          # a switch starts a unit that runs only at boot
+                          # (the boot-hold or boot-confirm unit) when it
+                          # adds or changes it (§13 decision 196).
+                          "switch-starts-boot-only-units",
                           # recovery starts again a run-once oneshot unit
                           # that already succeeded this boot (§13
                           # decision 197).
