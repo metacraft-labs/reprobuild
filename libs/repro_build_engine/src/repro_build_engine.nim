@@ -112,6 +112,7 @@ from repro_core/cli_images import holdsOnlyShippedImages
 import repro_core/nix_store_roots
 import repro_core/nix_eval
 import repro_core/nix_store_identity
+import repro_core/nix_receipt
 import repro_core/child_reaper
 import repro_core/nix_wrapper_libc
 import repro_core/nix_configuration_env
@@ -21726,7 +21727,15 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
               outPaths.delete(i)
               outPaths.insert(outPath, 0)
               break
-        publishBuiltinFileOutput(receiptPath, outPaths.join("\n"))
+        # Each output with the NAR hash this host's store registered for it
+        # (`repro_core/nix_receipt`): a store path is input-addressed, and
+        # the receipt is every consumer's input, so the hash is what makes a
+        # consumer's key bind the bytes (Edge-Derived-Identities.md §10
+        # decision 13 C6). One batched `nix path-info` for all outputs. An
+        # output the store states no hash for is named by its path alone,
+        # and the tool's profile is then `local-only`.
+        publishBuiltinFileOutput(receiptPath, formatNixReceipt(
+          nixReceiptEntries(outPaths, newNixStoreIdentities())))
         
         # DA-1f — THE DAEMON'S REPORT IS KEPT AND IS NAMED. It used to be
         # assigned to `monitorReads`, the MONITOR's channel, which is the
@@ -22854,6 +22863,29 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     let checkStart = statStart()
     result = nixLedgerLookup(action)
     finishStat("repro nix store reference check", checkStart)
+
+  # One store-identity cache per build for the receipt check below, so every
+  # Nix tool of the build shares its answers (one `nix path-info` per path
+  # at most).
+  var nixReceiptIds: NixStoreIdentities = nil
+
+  proc nixReceiptContradicted(action: BuildAction): seq[string] =
+    ## For the receipt of a `"nix"` provisioning edge that is on disk: the
+    ## outputs whose stated NAR hash this host's store does not hold
+    ## (`nixReceiptContradictions`). Such a receipt was written by another
+    ## run, perhaps another host's, and serving it would let a consumer's
+    ## key match bytes this store does not have. Empty for any other action,
+    ## and for a receipt that is absent or states no hash.
+    if action.kind != bakForeignProvision or action.argv.len == 0 or
+        action.argv[0] != "nix" or action.outputs.len != 1:
+      return
+    let receipt = action.builtinPath(action.outputs[0])
+    let text =
+      try: readFile(receipt)
+      except CatchableError: return
+    if nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    nixReceiptContradictions(parseNixReceipt(text), nixReceiptIds)
 
   proc nixOutputsLostPaths(action: BuildAction): seq[string] =
     ## The DETECTION rule in full, for every arm that could otherwise serve
@@ -24988,6 +25020,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return decline("the restored outputs name Nix store paths that are " &
           "no longer in the store (" & absent.join(", ") & "), so the " &
           "record cannot stand for them; re-running")
+    # A restored Nix receipt states the NAR hashes of the run that recorded
+    # it, perhaps another host's; this store must hold the same bytes.
+    let contradicted = nixReceiptContradicted(action)
+    if contradicted.len > 0:
+      return decline("the restored Nix receipt states NAR hashes this store " &
+        "does not hold for " & contradicted.join(", ") & "; re-running")
     RestoreOutcome(ok: true, detail: "restored")
 
   # `fileMetadataCache` used to be allocated HERE, empty, immediately after the
@@ -27325,6 +27363,23 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # monitor-loss arm above does: the outputs-present shortcut below
           # only asks whether the paths exist, and here they all do.
           let reason = nixReferencesLostReason(nixLostPaths)
+          runResult.results[idToIndex.resultIndex(id)].cacheDecision =
+            if action.cacheable: cdMiss else: cdNotCacheable
+          runResult.results[idToIndex.resultIndex(id)].reason = reason
+          if action.cacheable:
+            runResult.results[idToIndex.resultIndex(id)].cacheMissReason =
+              reason
+          runResult.trace(id, "cache-skipped", reason)
+          cacheInvalidatedByPolicy = true
+        elif (nixLostPaths = nixReceiptContradicted(action);
+              nixLostPaths.len > 0):
+          # A Nix receipt on disk states NAR hashes this store does not hold
+          # (written by another run). Like a lost path, nothing can make it
+          # stand for this store's outputs: the edge realises again and
+          # writes this store's hashes (Edge-Derived-Identities.md §10
+          # decision 13 C6).
+          let reason = "the Nix receipt states NAR hashes this store does " &
+            "not hold for " & nixLostPaths.join(", ") & "; realising again"
           runResult.results[idToIndex.resultIndex(id)].cacheDecision =
             if action.cacheable: cdMiss else: cdNotCacheable
           runResult.results[idToIndex.resultIndex(id)].reason = reason

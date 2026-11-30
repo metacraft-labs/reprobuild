@@ -123,9 +123,10 @@ proc nixStore(args: openArray[string]): tuple[output: string; code: int] =
   (output: output, code: code)
 
 proc receiptPaths(receipt: string): seq[string] =
-  for line in readFile(receipt).splitLines():
-    if line.strip().len > 0:
-      result.add(line.strip())
+  ## The store paths the receipt names, read as its own reader reads them
+  ## (each line also carries the output's NAR hash).
+  doAssert fileExists(receipt), "no receipt at " & receipt
+  readNixReceiptPaths(receipt)
 
 type Fixture = object
   ## One case's private world: a tool store, a scratch root and, per

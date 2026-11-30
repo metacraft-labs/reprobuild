@@ -13765,6 +13765,23 @@ proc runProjectGraph(g: BuildGraph; config: BuildEngineConfig):
   defer: clearSourceFetchExecutor(CrateFetchEdgePrefix)
   runBuild(g, config)
 
+proc profilesPortability[T](profiles: openArray[T]): string =
+  ## The cache portability a summary prints for resolved tool profiles, read
+  ## from the profiles themselves: "portable" when every one is, "mixed"
+  ## when some are, "local-only" when none is (or there are none). A Nix
+  ## profile is portable only when its receipt binds every output by NAR
+  ## hash (External-Package-Catalog-Adapters.md §"M21 Nix Profile Slice").
+  var anyLocal = false
+  var anyPortable = false
+  for profile in profiles:
+    if profile.cachePortability == cpPortable:
+      anyPortable = true
+    else:
+      anyLocal = true
+  if anyPortable and not anyLocal: "portable"
+  elif anyPortable and anyLocal: "mixed"
+  else: "local-only"
+
 proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
                         publicCliPath: string;
                         selectDefaultAction = false;
@@ -15873,7 +15890,7 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       logSummary("inspection: " & resolved.inspectionPath)
     let portability =
       if effectiveMode == tpmNix:
-        "portable"
+        profilesPortability(identity.profiles)
       elif effectiveMode == tpmTarball:
         # A use that fell through to its source recipe (4.3) carries a
         # local-only from-source profile.
@@ -15883,21 +15900,8 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
           "portable"
       elif effectiveMode == tpmScoop:
         # Scoop receipts may be cache-portable or cache-local depending on
-        # the practical hardening tier. Read the resolved identity to find
-        # out, defaulting to local-only when no profiles are present.
-        var anyLocal = false
-        var anyPortable = false
-        for profile in identity.profiles:
-          if profile.cachePortability == cpPortable:
-            anyPortable = true
-          else:
-            anyLocal = true
-        if anyPortable and not anyLocal:
-          "portable"
-        elif anyPortable and anyLocal:
-          "mixed"
-        else:
-          "local-only"
+        # the practical hardening tier: read from the resolved profiles.
+        profilesPortability(identity.profiles)
       else:
         "local-only"
     logSummary("cachePortability: " & portability)
@@ -28690,7 +28694,9 @@ proc runCMakeDevelopCommand(target: string; mode: ToolProvisioningMode;
   echo "inspection: " & resolved.inspectionPath
   echo "toolchain: " & toolchainPath
   echo "configureWrapper: " & wrapperPath
-  echo "cachePortability: " & (if mode == tpmNix: "portable" else: "local-only")
+  echo "cachePortability: " &
+    (if mode == tpmNix: profilesPortability(resolved.identity.profiles)
+     else: "local-only")
   echo "binDirs: " & binDirsForDevelop(resolved.identity).join($PathSep)
   for profile in resolved.identity.profiles:
     echo "tool: " & profile.executableName & " " &

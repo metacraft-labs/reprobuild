@@ -22,6 +22,7 @@ import repro_core/nix_wrapper_libc
 export nix_wrapper_libc
 import repro_core/nix_eval
 import repro_core/nix_realise
+import repro_core/nix_receipt
 import repro_core/edge_determinism
 import repro_core/nix_evaluation_policy
 import repro_core/nix_store_identity
@@ -2605,17 +2606,30 @@ proc expandNixProfilePropagatedPaths*(profile: var PathOnlyToolProfile) =
   addNixDarwinSdkLibraryChannels(profile)
   refreshProfileIdentity(profile)
 
-proc readNixReceiptPaths*(receipt: string): seq[string] =
-  ## The store paths a ``"nix"`` provisioning edge's receipt names, one per
-  ## line, the executable-bearing output first (the engine's ``"nix"``
-  ## executor writes it). Empty when the receipt is missing or unreadable.
+proc readNixReceipt*(receipt: string): seq[NixReceiptEntry] =
+  ## The outputs a ``"nix"`` provisioning edge's receipt names, each with
+  ## the NAR hash it states, the executable-bearing output first (the
+  ## engine's ``"nix"`` executor writes it; ``repro_core/nix_receipt`` is the
+  ## format). Empty when the receipt is missing or unreadable.
   try:
-    for line in readFile(extendedPath(receipt)).splitLines():
-      let path = line.strip()
-      if path.len > 0:
-        result.add(path)
+    result = parseNixReceipt(readFile(extendedPath(receipt)))
   except IOError, OSError:
     result = @[]
+
+proc readNixReceiptPaths*(receipt: string): seq[string] =
+  ## The store paths a ``"nix"`` provisioning edge's receipt names, in its
+  ## order. Empty when the receipt is missing or unreadable.
+  for entry in readNixReceipt(receipt):
+    result.add(entry.storePath)
+
+proc nixReceiptPortability*(receipt: string): CachePortability =
+  ## The cache portability of a Nix tool profile backed by ``receipt``:
+  ## ``cpPortable`` only when the receipt names its outputs and binds every
+  ## one by its NAR hash, ``cpLocalOnly`` otherwise (a store path is
+  ## input-addressed; Edge-Derived-Identities.md §10 decision 13 C6). A
+  ## missing receipt binds nothing.
+  if nixReceiptBindsEveryOutput(readNixReceipt(receipt)): cpPortable
+  else: cpLocalOnly
 
 proc nixToolProvisionReceipt(useDef: InterfaceToolUse;
                              storeRoot: string): string
@@ -2936,7 +2950,14 @@ else:
       materializationKey)
     if cached.hit:
       let receipt = nixToolProvisionReceipt(useDef, storeRoot)
-      if nixReceiptNamesProfile(receipt, cached.profile):
+      # Served only when the receipt binds every output by its NAR hash and
+      # the stored profile says so too. A record from before NAR hashes in
+      # receipts (or one whose receipt lost them) is resolved again: the
+      # edge writes this store's hashes, and the profile is built from them
+      # and sealed with the portability they give it.
+      if nixReceiptNamesProfile(receipt, cached.profile) and
+          nixReceiptPortability(receipt) == cpPortable and
+          cached.profile.cachePortability == cpPortable:
         # The record is reusable only because its paths still exist (see
         # ``nixMaterializationProfileMatches``); re-assert their root so they
         # keep existing. Warm, this is one directory listing, one receipt
@@ -3031,7 +3052,10 @@ else:
       pathSearchList: @[selectedStorePath / "bin"],
       resolvedExecutablePath: resolved,
       adapterStrength: asStrong,
-      cachePortability: cpPortable)
+      # Portable only when the receipt binds every output it names by its
+      # NAR hash (External-Package-Catalog-Adapters.md §"M21 Nix Profile
+      # Slice"; Edge-Derived-Identities.md §10 decision 13 C6).
+      cachePortability: nixReceiptPortability(receipt))
 
     for storePath in realized:
       addUniquePath(result.cmakePrefixList, storePath)
@@ -7236,7 +7260,9 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
     eval.argv = @[NixEvalProvisionerName, plan.expressionFile]
     result.actions = @[eval]
 
-const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v1"
+const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v2"
+  ## v2: the receipt carries each output's NAR hash (`repro_core/nix_receipt`).
+  ## A v1 record's receipt names paths only, so it is not served.
 
 proc nixToolProvisionEdgeId(useDef: InterfaceToolUse;
                             plan: NixAcquisitionPlan): string =

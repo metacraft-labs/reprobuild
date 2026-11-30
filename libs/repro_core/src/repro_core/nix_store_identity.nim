@@ -215,6 +215,11 @@ proc sriProblem(narHash: string): string =
     return "'" & narHash & "' is not valid base64"
   ""
 
+proc isSha256Sri*(narHash: string): bool =
+  ## Whether `narHash` is a sha256 hash in SRI form (`sha256-` and the
+  ## base64 of 32 bytes), the one spelling a binding carries.
+  sriProblem(narHash).len == 0
+
 proc storePathName*(path, storeDir: string): NixStorePathName =
   ## The store path basename an access at `path` names, or why it names
   ## none. `path` is absolute, as the monitor reports it; a read deep inside
@@ -266,6 +271,10 @@ proc view*(ids: NixStoreIdentities): NixStoreIdentitiesView =
   ## The pointer another thread uses. Valid while the owner's
   ## `NixStoreIdentities` is alive.
   addr ids[]
+
+proc storeDir*(ids: NixStoreIdentities): string =
+  ## The store directory these answers are about, without a trailing `/`.
+  ids.storeDir
 
 proc storeQueries*(ids: NixStoreIdentitiesView): int =
   ## How many queries were made of the store (batches, not paths).
