@@ -51,10 +51,14 @@ the soft cap is met.
 
 ## Pin protection
 
-The file `recipes/cache/pinned-entries.txt` lists pinned entries (one
-hex per line; `#` comments tolerated; case-insensitive). Pinned
-entries are NEVER evicted, even when they are the oldest unpinned
-blobs in the store. The initial set covers the R4-R9 bootstrap
+The file `recipes/cache/pinned-entries.txt` lists pinned entries by
+binary-cache entry-key hex (one per line; `#` comments tolerated;
+case-insensitive). A pin protects the entry's whole closure: its
+manifest, its payload blobs and, transitively, every entry its
+manifest names in `depReferences`, with their manifests and payloads.
+The daemon resolves the closure when it loads the pin list and again
+after every publish, and an eviction sweep never removes a blob in a
+pinned closure, even when it is the oldest blob in the store. The initial set covers the R4-R9 bootstrap
 chain — re-bootstrapping any of these from scratch is expensive
 (hex0 requires the upstream stage0-posix repository; gcc-15.2.0
 takes ~90 min wall-clock per host variant; kernel + systemd are
@@ -66,10 +70,9 @@ To pin a new entry:
 
   1. Resolve its binary-cache entry-key hex (e.g. via
      `repro-binary-cache-client derive-key`).
-  2. Walk its manifest to extract the CAS payload digests.
-  3. Append each digest (or the entry-key hex; both forms are
-     accepted) to `pinned-entries.txt` with a comment line above.
-  4. Reload the daemon (signal-driven, no restart required —
+  2. Append the entry-key hex to `pinned-entries.txt` with a comment
+     line above.
+  3. Reload the daemon (signal-driven, no restart required —
      TODO: wire `SIGHUP` to the daemon's pin-list reload path).
 
 To unpin an entry: delete its line from `pinned-entries.txt` and
