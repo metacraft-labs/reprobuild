@@ -73,9 +73,11 @@ When `runtime=wine` is set, the following three keys are consulted:
 * `wine_prefix=<absolute-path>` — WINEPREFIX root on the host. Bound
   into the namespace by the manifest's bind lines and exported as
   `$WINEPREFIX` by the launcher. Required.
-* `wine_exec=<path>` — the executable WINE is asked to run. WINE
-  accepts both forward-slash POSIX paths under the prefix and
-  drive-letter form (`C:/path/to.exe`); both are passed verbatim.
+* `wine_exec=<path>` — the executable WINE is asked to run, in
+  drive-letter form (`C:/path/to.exe`), passed verbatim. Wine resolves
+  a drive-letter path through the prefix; a relative Unix path would
+  resolve against the launcher's working directory, so it is not a
+  valid value.
   Required.
 * `wine_bin=<absolute-path>` — the WINE binary. Defaults to
   `/usr/bin/wine` if absent.
