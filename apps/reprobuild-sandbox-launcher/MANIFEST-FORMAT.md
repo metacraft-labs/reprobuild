@@ -49,11 +49,8 @@ The parser accepts the following line forms.
 #### W2 runtime selection keys
 
 The following keys select between the native C3 runtime (default) and
-the WINE runtime added in W2. Older launcher binaries (pre-W2) ignore
-unknown keys per the forward-compatibility contract below, so a W2
-manifest will degrade to a native-style execve(wine_bin), which is
-still well-defined; pre-W2 launchers simply skip the env setup +
-argv-rewrite that the W2 launcher performs.
+the WINE runtime added in W2. A launcher that predates them refuses
+the manifest (see *Forward compatibility* below).
 
 * `runtime=native` — explicit selection of the C3 behaviour
   (equivalent to omitting the key). The launcher exec()s `exec=`.
@@ -85,8 +82,8 @@ When `runtime=wine` is set, the following three keys are consulted:
 #### D2 runtime=darling selection keys
 
 The D2 milestone adds a third runtime alongside `native` and `wine`.
-The shape mirrors the wine triple exactly; pre-D2 launchers ignore
-unknown keys per the forward-compatibility contract below.
+The shape mirrors the wine triple exactly; a launcher that predates
+them refuses the manifest (see *Forward compatibility* below).
 
 * `runtime=darling` — Darling runtime (Mach-O Linux execution). The
   launcher:
@@ -154,14 +151,9 @@ When both keys are **absent** -- the default, per-user shape, and the
 only shape a default install emits -- none of the above executes and the
 launcher behaves exactly as it did before M6.
 
-> **Deployment hazard.** Unknown keys are tolerated (see *Forward
-> compatibility* below). That tolerance means an **older launcher binary
-> will silently ignore `build_uid=`** and run the build with whatever
-> privilege it already holds -- as root, if the caller was root. The
-> launcher binary and the component generating the manifest must
-> therefore be upgraded together. Do not rely on a manifest key alone to
-> enforce a privilege boundary across mixed launcher versions; check the
-> launcher version at deploy time.
+A launcher that predates these keys refuses a manifest that carries
+them (see *Forward compatibility* below), so it never runs the build
+with the caller's privilege in place of the requested build user.
 
 ### Bind-mount lines
 
@@ -281,9 +273,13 @@ order.
 
 ## Forward compatibility
 
-Unknown key=value lines are tolerated (logged at `--verbose`) so older
-launcher binaries can run newer manifests with reduced fidelity instead
-of crashing.
+The launcher refuses a manifest that contains any line it does not
+recognise: it names the line and exits 1 before it creates a namespace
+or executes anything. A line that is neither a comment, a directive nor
+a known key is read as a bind-mount line, and fails as one. A manifest
+that uses a key added after the launcher was built therefore fails on
+that launcher; it never runs with part of its instructions skipped. A
+generator that emits a new key needs a launcher that knows it.
 
 ## Windows behavior
 
