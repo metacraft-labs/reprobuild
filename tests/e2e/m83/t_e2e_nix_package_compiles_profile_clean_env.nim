@@ -77,6 +77,7 @@ from repro_core/paths import extendedPath
 
 import repro_test_support/reasoned_skip
 
+import repro_test_support/binary_cache_route
 import ./nix_package_support
 
 const AlphaName = "gm1l-alpha.txt"
@@ -133,6 +134,11 @@ proc cleanEnv(box: Sandbox): StringTableRef =
   result["REPRO_STORE_ROOT"] = box.storeRoot
   result["REPRO_HOST"] = "gm1l-clean-env"
   result["PATH"] = box.emptyBin
+  # The test chooses its binary-cache route (no cache): a clean environment
+  # carries none of the caller's cache variables, but the client still reads
+  # a `caches.conf` it finds by location, such as the machine's system file,
+  # and would substitute from that cache.
+  result[CacheDisableVar] = "1"
 
 proc defaultStateDir(box: Sandbox): string =
   when defined(macosx):
@@ -219,8 +225,10 @@ else:
       for k, _ in plan.childEnv:
         names.add k
       names.sort()
-      check names == @["HOME", "PATH", "REPRO_HOME_PROFILE_DIR", "REPRO_HOST",
-        "REPRO_STORE_ROOT", "XDG_STATE_HOME"]
+      check names == @["HOME", "PATH", "REPRO_CACHE_DISABLE",
+        "REPRO_HOME_PROFILE_DIR", "REPRO_HOST", "REPRO_STORE_ROOT",
+        "XDG_STATE_HOME"]
+      check plan.childEnv[CacheDisableVar] == "1"
       check ' ' in box.profileDir
       check ' ' in plan.stateDir
 

@@ -48,6 +48,9 @@
 ## ``systemd-analyze verify`` over unit files in a temporary directory; it is
 ## skipped where the host has none.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, sequtils, sets, strutils, tempfiles, unittest]
 
 from repro_core import ReprobuildVersion

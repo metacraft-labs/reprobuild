@@ -15,6 +15,9 @@
 ## Hermetic setup: local bare ``origin``, clone into ``downstream``,
 ## fetch via the M2 action. No network access.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 import git_actions

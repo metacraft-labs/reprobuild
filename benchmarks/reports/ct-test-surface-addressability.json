@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22359,
-      "suite": 5256
+      "case": 22367,
+      "suite": 5258
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26590,
+      "nim-unittest": 26600,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27615,
+    "itemsTotal": 27625,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -173,11 +173,11 @@
       "sites": [
         {
           "file": "tests/e2e/m74/t_integration_scoop_manifest_bin_resolution.nim",
-          "startLine": 103
+          "startLine": 106
         },
         {
           "file": "tests/e2e/m74/t_integration_scoop_manifest_bin_resolution.nim",
-          "startLine": 109
+          "startLine": 112
         }
       ]
     },
@@ -188,11 +188,11 @@
       "sites": [
         {
           "file": "tests/e2e/m75/t_integration_scoop_probe_gui_and_timeout.nim",
-          "startLine": 118
+          "startLine": 121
         },
         {
           "file": "tests/e2e/m75/t_integration_scoop_probe_gui_and_timeout.nim",
-          "startLine": 124
+          "startLine": 127
         }
       ]
     },
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22359,
-    "casesAddressableThroughTheSurface": 21040,
+    "caseItemsInCatalog": 22367,
+    "casesAddressableThroughTheSurface": 21048,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22339,
+    "distinctCaseIdentities": 22347,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3378,
-      "compared": 3387,
+      "agree": 3380,
+      "compared": 3389,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3387,
+    "sourcesAddressableThroughTheSurface": 3389,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3395,
-    "trackedStaticCaseCount": 21456
+    "trackedNimSuiteSources": 3397,
+    "trackedStaticCaseCount": 21464
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "d35b310617445aa7f3a8314d596f8677be83dd614f87c781bd0ec2dbb62e1272"
+    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1678,6 +1678,7 @@
     "libs/repro_system_apply/tests/t_b1_dsl_parse.nim",
     "libs/repro_system_apply/tests/t_b2_pipeline.nim",
     "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
+    "libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim",
     "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
     "libs/repro_test_support/tests/t_home_apply_guard.nim",
     "libs/repro_test_support/tests/t_owned_processes_stop_only_what_the_test_started.nim",
@@ -3743,6 +3744,7 @@
     "tests/unit/t_tarball_refuses_binary_host_cannot_start.nim",
     "tests/unit/t_test_execute_edge_receives_a_usable_path.nim",
     "tests/unit/t_test_execution_extension_is_framework_neutral.nim",
+    "tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim",
     "tests/unit/t_tool_identity_key_resolves_before_it_keys.nim",
     "tests/unit/t_tool_profile_keys_on_resolution_not_search_path.nim",
     "tests/unit/t_tool_provisioning_override_no_fallthrough.nim",

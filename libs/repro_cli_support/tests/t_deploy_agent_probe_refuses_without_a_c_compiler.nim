@@ -15,6 +15,9 @@
 ## *Mocking.* None. The compiler files on ``PATH`` are empty executables:
 ## resolution only finds them, it never runs them.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import repro_core/c_compiler

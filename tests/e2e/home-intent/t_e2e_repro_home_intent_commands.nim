@@ -27,6 +27,9 @@
 ## the seed with the `repro_profile` import the profile compile needs; the
 ## editing cases keep the legacy text seed.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, unittest]
 
 const FixtureRoot = currentSourcePath().parentDir().parentDir().parentDir() /

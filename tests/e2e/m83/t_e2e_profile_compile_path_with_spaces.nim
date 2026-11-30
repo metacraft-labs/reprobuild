@@ -45,6 +45,9 @@
 ## Only HOME / XDG_STATE_HOME / LOCALAPPDATA are redirected, so nothing outside
 ## the scratch directory is read as state or written.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 from repro_core/paths import extendedPath

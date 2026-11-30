@@ -42,6 +42,9 @@
 ## new revisions' as `nix flake prefetch` reports them, so the case needs nix
 ## and SKIPS LOUDLY without it (`nf2RecordingPrerequisites`).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, unittest]
 
 import nf2_flake_lock_fixture

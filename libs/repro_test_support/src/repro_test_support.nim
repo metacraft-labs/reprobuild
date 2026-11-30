@@ -35,6 +35,13 @@ from repro_core/paths import extendedPath, runquotaEndpointPath
 from repro_core/git_separated import gitRunSeparated
 import repro_core/process_env
 
+# A test chooses its own binary-cache route: importing this module removes
+# the caller's cache variables from the process environment and sets
+# `REPRO_CACHE_DISABLE=1`, so every child a fixture starts inherits that
+# route rather than a publisher shell's (`binary_cache_route`).
+import repro_test_support/binary_cache_route
+export binary_cache_route
+
 # The fake-registry-hive seam (`registryRootEnv`), kept in its own module so
 # `home_apply_guard` shares it without importing this one.
 import repro_test_support/registry_isolation

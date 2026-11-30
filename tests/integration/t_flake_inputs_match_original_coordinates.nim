@@ -2,6 +2,9 @@
 ## no mocks. Forge URLs in the workspace lock identify repositories without
 ## contacting a forge: all commands run against already-present local trees.
 ## Different input and node names prevent accidental name-based success.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, strutils, tables, unittest]
 import nf3_override_state_fixture
 from hl11_two_lock_fixture import reproLockText, lockDepEntry

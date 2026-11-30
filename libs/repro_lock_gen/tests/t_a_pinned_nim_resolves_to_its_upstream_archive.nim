@@ -36,6 +36,9 @@
 ## nim-lang.org; `tests/integration/t_a_pinned_nim_is_provisioned_from_a_
 ## cold_store` resolves against nim-lang.org itself.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import repro_lock

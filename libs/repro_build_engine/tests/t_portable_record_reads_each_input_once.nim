@@ -22,6 +22,9 @@
 ## MOCK POLICY: none. The real `runBuild` scheduler and recorders, a real
 ## builtin edge (`bakWriteText`, which reads its declared input), real files.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, tempfiles, unittest]
 
 import repro_build_engine

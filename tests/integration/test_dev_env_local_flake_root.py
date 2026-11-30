@@ -19,6 +19,32 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def without_callers_binary_cache_route(caller):
+    """The caller's environment with the test's own binary-cache route.
+
+    The rule is CONTRIBUTING.md, "Test fixtures: the binary-cache route is
+    the test's own": a caller's shell is often a cache publisher
+    (a cache URL, an operator keypair), and the real `repro` this test runs
+    must not inherit that role. The caller's cache variables go and the cache
+    is switched off, as `scripts/lib/test_binary_cache_route.sh` does for a
+    suite run; a route an enclosing test chose (REPRO_TEST_CACHE_ROUTE_CHOSEN)
+    is kept.
+    """
+    environment = dict(caller)
+    if environment.get("REPRO_TEST_CACHE_ROUTE_CHOSEN"):
+        return environment
+    for name in list(environment):
+        upper = name.upper()
+        if upper.startswith("REPRO_BINARY_CACHE_") or upper in (
+                "REPRO_CACHES_CONFIG", "REPRO_APPLY_PUBLISH"):
+            del environment[name]
+    environment["REPRO_CACHE_DISABLE"] = "1"
+    environment["REPRO_TEST_CACHE_ROUTE_CHOSEN"] = "1"
+    return environment
+
+
 FIXTURE = REPO / "tests/fixtures/nix-daemon-local-flake"
 
 
@@ -69,7 +95,7 @@ package consumer:
   devEnv:
     setEnv("LOCAL_FLAKE_CONSUMER_READY", "yes")
 '''.replace('PROVISIONING', provisioning))
-            environment = os.environ.copy()
+            environment = without_callers_binary_cache_route(os.environ)
             sockets = Path(socket_directory)
             environment["REPROBUILD_NIX_DAEMON_SOCKET_DIR"] = str(sockets)
 

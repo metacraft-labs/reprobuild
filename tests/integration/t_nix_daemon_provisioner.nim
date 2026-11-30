@@ -20,6 +20,9 @@
 ##   * Pure, mock-free integration test running against the Python daemon shim
 ##     and the build engine's socket client logic.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[unittest, os, osproc, streams, strutils, strtabs, tables, json,
   tempfiles, times]
 import repro_core/process_env

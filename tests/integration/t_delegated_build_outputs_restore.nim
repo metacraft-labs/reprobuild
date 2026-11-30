@@ -23,6 +23,9 @@
 ## never published, and only the first build can be checked (see the
 ## comment at the check).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, osproc, sequtils, strutils, tables, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 from repro_core/paths import extendedPath

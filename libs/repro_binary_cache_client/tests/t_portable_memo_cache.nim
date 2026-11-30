@@ -22,6 +22,9 @@
 ## calls into them; querying a real store is the resolver's own job and is
 ## tested with it. Everything else here is real.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, net, options, os, osproc, strutils, times, unittest]
 
 import cbor

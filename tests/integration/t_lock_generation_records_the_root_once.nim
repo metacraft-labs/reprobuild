@@ -2,6 +2,9 @@
 ## authoritative self record. Real temporary Git repositories, real discovery,
 ## real clingo generation and strict v3 writing/reading; no test doubles.
 ## Repository origins are non-network fixture identities, never fetched.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 import repro_cli_support
 import repro_lock

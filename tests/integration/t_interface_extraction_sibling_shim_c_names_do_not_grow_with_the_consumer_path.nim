@@ -34,6 +34,9 @@
 ## control is the build itself: the shim's C file must exist, so the check
 ## cannot pass by finding nothing.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, unittest]
 
 const ProducerName = "shimnameprod"

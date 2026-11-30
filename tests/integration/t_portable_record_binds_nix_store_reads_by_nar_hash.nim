@@ -36,6 +36,9 @@
 ## Everything else is real: the engine, the record, the memo store and the
 ## lookup.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, osproc, streams, strutils, tempfiles, unittest]
 
 import repro_build_engine

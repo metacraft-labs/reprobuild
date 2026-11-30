@@ -51,6 +51,9 @@
 ## in path mode, which reaches the tool through ``$PATH`` on any host while
 ## the use still carries the Nix expression.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, options, os, sequtils, strutils, tempfiles,
   unittest]
 

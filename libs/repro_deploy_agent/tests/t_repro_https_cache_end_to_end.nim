@@ -53,6 +53,9 @@
 ## ``REPRO_BINARY_CACHE_SERVER`` (the ``-d:ssl`` build), falling back to
 ## ``build/test-bin/repro_binary_cache_m6`` for a manual run.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[atomics, httpclient, monotimes, net, os, oserrors, osproc,
             strtabs, strutils, tempfiles, times, unittest]
 
@@ -466,6 +469,11 @@ suite "M7 — repro consumes the HTTPS binary cache end-to-end (M4 + M5 over TLS
         let (certFile, keyFile) = genSelfSignedCert(certDir, "127.0.0.1")
         let wrongDir = tmpRoot / "tls-wrong"; createDir(wrongDir)
         let (wrongCert, _) = genSelfSignedCert(wrongDir, "127.0.0.1")
+
+        # The test runs a cache of its own: the switch the test support set at
+        # import is off while this case uses it (binary_cache_route).
+        let ownCache = useTestOwnedBinaryCache()
+        defer: discard ownCache
 
         # Point BOTH product SSL paths (http_pool + agent) at the real CA so
         # they perform REAL peer verification. Must be set before the first

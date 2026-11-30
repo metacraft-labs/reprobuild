@@ -36,6 +36,9 @@
 ## refused before it is imported, through the real export, `importBundle` and
 ## `restoreBundle`.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, osproc, sequtils, streams, strutils, tempfiles,
             unittest]
 from std/posix import Stat, lstat, umask

@@ -37,6 +37,9 @@
 ##   * Case console/normal: a normal console fixture app still probes
 ##     and verifies as before — realization succeeds, the probe ran.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, tempfiles, times]
 
 import std/unittest
