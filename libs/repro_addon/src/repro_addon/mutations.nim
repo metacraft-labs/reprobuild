@@ -644,6 +644,9 @@
 ##     a retire leaves the generations' requirement drop-ins behind (round 15, decision 195)
 ## ``retire-requirements-first``
 ##     a retire removes the requirements before the marker (round 15, decision 195)
+## ``self-named-link-read-as-alias``
+##     a unit file linked under its own name is read as an alias loop
+##     (round 15, ubuntu-26.04's dracut links)
 ## ``restore-requires-whole-set``
 ##     a restore requires every unit of the set stopped, whatever it is
 ##     about to write (round 15, decision 198)
@@ -2381,6 +2384,7 @@ const
                           "retire-leaves-requirements",
                           "retire-requirements-first",
                           "restore-requires-whole-set",
+                          "self-named-link-read-as-alias",
                           "restore-holds-sysinit",
                           "restore-removes-filled-placeholder",
                           "restore-unbounded",

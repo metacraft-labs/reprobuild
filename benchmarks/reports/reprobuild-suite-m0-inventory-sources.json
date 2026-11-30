@@ -10289,8 +10289,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim",
-      "sourceSuiteCount": 38,
-      "staticCaseCount": 207,
+      "sourceSuiteCount": 39,
+      "staticCaseCount": 211,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -1081,6 +1081,15 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
       seen.incl(cur)
       let nxt = links.getOrDefault(cur, "")
       if nxt.len == 0: break
+      # A link whose target has the link's own name is the unit file itself,
+      # linked into the search path -- dracut's units on ubuntu-26.04
+      # (``dracut-pre-udev.service -> ../../dracut/modules.d/...``), or
+      # ``systemctl link`` -- not an alias: systemd loads it as that unit
+      # (systemd.unit(5), "Unit files that are symlinks"). Read as a link to
+      # itself it looked like an alias loop, and made every unit of the host
+      # an alias that cannot be read (A13 review round 15).
+      when CarriedMutation != "self-named-link-read-as-alias":
+        if nxt == cur: break
       if nxt == unit:
         result.add(name)
         break
