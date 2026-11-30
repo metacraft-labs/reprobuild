@@ -38239,6 +38239,10 @@ type
     evidence: ActionKeyEvidence
     roots: seq[LogicalRoot]
     resolver: IdentityResolver
+    nixStore: NixStoreResolver
+      ## This host's Nix store resolver, the build's (`wirePortableCache`):
+      ## a record's store inputs are checked against this store's NAR hashes,
+      ## as a build's lookup checks them.
 
 proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
                     workRoot, publicCliPath: string): ActionKeyQuery =
@@ -38275,7 +38279,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   let roots = portableInputRoots(
     (if config.portableRoots.len > 0: config.portableRoots
      else: config.filesystemRoots),
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -38343,7 +38347,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
     let resolver = resolverFor(action, upstream)
     let found =
-      try: lookupMemo(memoRoot, roots, result.weakHex, resolver)
+      try: lookupMemo(memoRoot, roots, result.weakHex, resolver,
+        config.portableNixStore)
       except CatchableError: none(PortableMemoRecord)
     if found.isSome:
       records[id] = found.get()
@@ -38351,7 +38356,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         strongHex: found.get().strongHex, inputs: found.get().inputs))
     else:
       let why =
-        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver)
+        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver,
+          config.portableNixStore)
         except CatchableError: ""
       result.recordedNote =
         if why.len > 0: "this host's record of the key does not verify " &
@@ -38365,6 +38371,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     if input.producer.len > 0 and input.producer[0].actionId in records:
       upstream.add(records[input.producer[0].actionId])
   result.resolver = resolverFor(byId[parts.fragment], upstream)
+  result.nixStore = config.portableNixStore
 
 proc loadActionKeyOperand(operand: string; mode: ToolProvisioningMode;
                           workRoot, publicCliPath: string):
@@ -38438,7 +38445,7 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   # portable identity is off, which the procedure answers as "not shared".
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -38549,11 +38556,13 @@ proc runCacheKeyCommands(conf: ReproCommandLineCache;
         if a.evidence.recorded.isSome and b.evidence.recorded.isNone and
             b.roots.len > 0:
           b.evidence.recorded = evaluateRecordAgainst(b.roots,
-            b.evidence.weakHex, a.evidence.recorded.get(), b.resolver)
+            b.evidence.weakHex, a.evidence.recorded.get(), b.resolver,
+            b.nixStore)
         elif b.evidence.recorded.isSome and a.evidence.recorded.isNone and
             a.roots.len > 0:
           a.evidence.recorded = evaluateRecordAgainst(a.roots,
-            a.evidence.weakHex, b.evidence.recorded.get(), a.resolver)
+            a.evidence.weakHex, b.evidence.recorded.get(), a.resolver,
+            a.nixStore)
       let explanation = explainKeyDifference(a.evidence, b.evidence)
       if format == gofJson:
         echo pretty(toJson(explanation, a.evidence, b.evidence))

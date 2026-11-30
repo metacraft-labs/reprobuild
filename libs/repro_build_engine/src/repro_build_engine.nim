@@ -13719,8 +13719,19 @@ proc installedImagesDirOf*(config: BuildEngineConfig): string =
   else:
     ""
 
+proc portableNixStoreBoundDir*(config: BuildEngineConfig): string =
+  ## The Nix store directory this configuration binds store paths in, by NAR
+  ## hash, or "" when it has no resolver (`portableNixStore`).
+  if config.portableNixStore == nil:
+    ""
+  elif config.portableNixStoreDir.len > 0:
+    config.portableNixStoreDir
+  else:
+    DefaultNixStoreDir
+
 proc portableInputRoots*(declared: seq[LogicalRoot];
-                         imagesDir: string): seq[LogicalRoot] =
+                         imagesDir: string;
+                         boundStoreDir = ""): seq[LogicalRoot] =
   ## The roots a portable record names its INPUTS and its static
   ## description by: `declared` plus `reprobuild-images`, the directory of
   ## reprobuild's installed images (Edge-Derived-Identities.md § 3.2,
@@ -13753,9 +13764,26 @@ proc portableInputRoots*(declared: seq[LogicalRoot];
   ##   and makes the record non-portable. An image the build itself
   ##   produces is still known to the lookup by this root's name
   ##   (`notePortableProducer`), so its stale bytes never key a hit.
+  ## * Nothing is added when the directory is inside `boundStoreDir`, the
+  ##   Nix store this run binds paths in by NAR hash
+  ##   (`portableNixStoreBoundDir`; "" when none is bound). It is then inside
+  ##   a store path, so a read there is already that store path's input,
+  ##   bound by the store path's NAR hash (Edge-Derived-Identities.md §3.2,
+  ##   the amendment "the Nix store root": the store is classified before
+  ##   this root's overlap check). A Nix-installed reprobuild is that case.
   result = declared
   if declared.len == 0 or imagesDir.len == 0:
     return
+  if boundStoreDir.len > 0:
+    let store = boundStoreDir.strip(leading = false, chars = {'/'})
+    var spellings = @[absolutePath(imagesDir)]
+    try:
+      spellings.add(expandFilename(imagesDir))
+    except OSError:
+      discard
+    for spelling in spellings:
+      if spelling.startsWith(store & "/"):
+        return
   let images = LogicalRoot(label: InstalledImagesRootLabel,
     path: absolutePath(imagesDir), kind: lrkTracked)
   proc spellings(path: string): seq[string] =
@@ -23119,7 +23147,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # (`portableInputRoots`). Outputs are named by `config.portableRoots`
   # alone, so nothing is restored into the images.
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
 
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false

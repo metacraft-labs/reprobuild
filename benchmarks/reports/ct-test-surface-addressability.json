@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22315,
-      "suite": 5241
+      "case": 22326,
+      "suite": 5244
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26531,
+      "nim-unittest": 26545,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27556,
+    "itemsTotal": 27570,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22315,
-    "casesAddressableThroughTheSurface": 20996,
+    "caseItemsInCatalog": 22326,
+    "casesAddressableThroughTheSurface": 21007,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22295,
+    "distinctCaseIdentities": 22306,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3370,
-      "compared": 3379,
+      "agree": 3372,
+      "compared": 3381,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3379,
+    "sourcesAddressableThroughTheSurface": 3381,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3387,
-    "trackedStaticCaseCount": 21412
+    "trackedNimSuiteSources": 3389,
+    "trackedStaticCaseCount": 21423
   },
   "schemaVersion": 2,
   "surface": {
@@ -1190,6 +1190,7 @@
     "libs/repro_local_store/tests/t_macos_system_reads_bound_by_os_build_identity.nim",
     "libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim",
     "libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim",
+    "libs/repro_local_store/tests/t_nix_store_resolver.nim",
     "libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim",
     "libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim",
     "libs/repro_local_store/tests/t_pattern_scoped_enumeration_names.nim",
@@ -2955,6 +2956,7 @@
     "tests/integration/t_policy_requiring_an_undeclared_name_fails_the_compile.nim",
     "tests/integration/t_policy_snapshot_rejects_unknown_keys_and_mixed_platforms.nim",
     "tests/integration/t_pool_gc_leaves_no_abandoned_pack_temporaries.nim",
+    "tests/integration/t_portable_record_binds_nix_store_reads_by_nar_hash.nim",
     "tests/integration/t_post_commit_cache_push_covers_every_active_project.nim",
     "tests/integration/t_post_commit_cache_push_does_not_hold_callers_pipe.nim",
     "tests/integration/t_post_commit_cache_push_logs_a_failed_ref_write.nim",

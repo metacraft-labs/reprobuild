@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3387,
+    "nimTestBinaries": 3389,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 868,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3451
+    "testEntries": 3453
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1895,7 +1895,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1930,
+      "integration": 1932,
       "platform/destructive": 209,
       "pure unit": 868,
       "unclassified": 413
@@ -2118,9 +2118,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3387,
+    "nimTestBinaryCount": 3389,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3451
+    "testEntryCount": 3453
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18807,7 +18807,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_nix_store_identity.nim",
       "sourceSuiteCount": 3,
-      "staticCaseCount": 29,
+      "staticCaseCount": 30,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -24992,6 +24992,25 @@
       "source": "libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim",
       "sourceSuiteCount": 6,
       "staticCaseCount": 22,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_store_resolver",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_nix_store_resolver.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -56938,6 +56957,28 @@
       "source": "tests/integration/t_pool_gc_leaves_no_abandoned_pack_temporaries.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_portable_record_binds_nix_store_reads_by_nar_hash",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_portable_record_binds_nix_store_reads_by_nar_hash.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

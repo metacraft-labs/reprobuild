@@ -424,6 +424,33 @@ suite "the NAR hash of a store path":
       check q.kind == nsqBound
       check q.narHash == expected
 
+  test "the store asked is the local one, whatever NIX_REMOTE or nix.conf say":
+    if hostNix().len == 0:
+      skip(NoNixReason)
+    else:
+      # The bytes an action reads are this host's `/nix/store`. A store
+      # chosen elsewhere (`NIX_REMOTE`, `store = ...` in the configuration:
+      # a chroot store, an ssh builder) still names its paths
+      # `/nix/store/<base>` and could have registered other bytes there, so
+      # its hash must never bind this host's path. Here that other store is
+      # an empty chroot store, which knows no path.
+      let p = storePathOfProgram("nix")
+      let expected = oracleNarHash(p)
+      let elsewhere = createTempDir("repro-nix-remote-", "")
+      defer: removeDir(elsewhere)
+      for (key, value) in [("NIX_REMOTE", "local?root=" & elsewhere),
+          ("NIX_CONFIG", "store = local?root=" & elsewhere)]:
+        let had = existsEnv(key)
+        let saved = getEnv(key)
+        putEnv(key, value)
+        defer:
+          if had: putEnv(key, saved) else: delEnv(key)
+        checkpoint(key)
+        let ids = newNixStoreIdentities(Store)
+        let q = ids.identityOf(p.extractFilename)
+        check q.kind == nsqBound
+        check q.narHash == expected
+
   test "a store not at /nix/store refuses every path, even a registered one":
     # The basename of a path registered in THIS host's /nix/store, asked of
     # a store said to be elsewhere: the answer must not come from Nix.
