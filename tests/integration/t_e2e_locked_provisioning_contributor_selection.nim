@@ -417,11 +417,18 @@ proc cliRefusal(body: proc ()): string =
 proc hx(d: ContentDigest): string =
   d.bytes.mapIt(it.toHex(2)).join().toLowerAscii()
 
-const UnpinnedKeyV7 =
-  "1d0066b7a2d33226defcdf3fa1d22aef1dd2ad52e0ac43b68428e2ca0c03e6e1"
-  ## ``toolIdentityCacheKey(fixedKeyArtifact(), tpmTarball)`` under the v7
+const UnpinnedKeyV8 =
+  "8d4d769d3cb8c163c364a03cee8066ddb5fbf6f5a8adc857e2f48a27c19950d3"
+  ## ``toolIdentityCacheKey(fixedKeyArtifact(), tpmTarball)`` under the v8
   ## key. A build with no lock-selected pin and no imported contribution
   ## must key exactly so: the pins add nothing to it.
+  ##
+  ## Under v7 it was
+  ## ``1d0066b7a2d33226defcdf3fa1d22aef1dd2ad52e0ac43b68428e2ca0c03e6e1``.
+  ## v8 binds the realised output of a Nix tool evaluated on every build
+  ## instead of a nonce, and moves the tag, which changed every
+  ## tool-identity key once (approved); this fixture has no such tool, so
+  ## this literal changed for the tag only. Measured on nixos-ci-bare-001.
   ##
   ## Until the v5 key this was
   ## ``4dca22f8441755fbf7bf3986f84ad518fbbcb6a4274805fe37f43c67edb7d497``,
@@ -1177,13 +1184,13 @@ suite "e2e_locked_provisioning_contributor_selection":
     check buildProvisioningPins(artifact, "").len == 0
     setCurrentDir(cwd)
     # Nothing consulted the catalogs, and the key is the unpinned one --
-    # byte for byte the pinned literal (``UnpinnedKeyV7``).
+    # byte for byte the pinned literal (``UnpinnedKeyV8``).
     check catalogSourceCalls == 0
     let fixed = fixedKeyArtifact()
-    check toolIdentityCacheKey(fixed, tpmTarball) == UnpinnedKeyV7
+    check toolIdentityCacheKey(fixed, tpmTarball) == UnpinnedKeyV8
     for root in [noLock, plain, otherPlatform, malformed]:
       check toolIdentityCacheKey(fixed, tpmTarball,
-        pins = buildProvisioningPins(fixed, root)) == UnpinnedKeyV7
+        pins = buildProvisioningPins(fixed, root)) == UnpinnedKeyV8
     for root in [noLock, plain, otherPlatform, malformed]:
       check toolIdentityCacheKey(artifact, tpmTarball,
         pins = buildProvisioningPins(artifact, root)) == unpinnedKey

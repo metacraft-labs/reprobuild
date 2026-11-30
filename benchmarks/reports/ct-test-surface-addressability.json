@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22393,
-      "suite": 5265
+      "case": 22395,
+      "suite": 5266
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26633,
+      "nim-unittest": 26636,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27658,
+    "itemsTotal": 27661,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22393,
-    "casesAddressableThroughTheSurface": 21074,
+    "caseItemsInCatalog": 22395,
+    "casesAddressableThroughTheSurface": 21076,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22373,
+    "distinctCaseIdentities": 22375,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3384,
-      "compared": 3393,
+      "agree": 3385,
+      "compared": 3394,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3393,
+    "sourcesAddressableThroughTheSurface": 3394,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3401,
-    "trackedStaticCaseCount": 21490
+    "trackedNimSuiteSources": 3402,
+    "trackedStaticCaseCount": 21492
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "environment",
-    "sha256": "a9a2bc34906bf4e21ac3dc7f045da1048716c91adbb6a4e8e5ac09744e9a00df"
+    "resolvedBy": "PATH:ct-test",
+    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2613,6 +2613,7 @@
     "tests/integration/t_e2e_federated_catalog_discovery_from_published_repositories.nim",
     "tests/integration/t_e2e_local_attestation_emulator_all_protocol_paths.nim",
     "tests/integration/t_e2e_locked_provisioning_contributor_selection.nim",
+    "tests/integration/t_e2e_nix_tool_identity_binds_realised_output.nim",
     "tests/integration/t_e2e_selectable_toolchain_fixture.nim",
     "tests/integration/t_e2e_software_root_attestation_roundtrip.nim",
     "tests/integration/t_e2e_variant_feature_flag_drops_tls.nim",

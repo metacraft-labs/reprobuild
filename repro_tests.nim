@@ -26965,6 +26965,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let Host = currentPlatformId()"),
   TestSpec(
+    source: "tests/integration/t_e2e_nix_tool_identity_binds_realised_output.nim",
+    binary: "build/test-bin/t_e2e_nix_tool_identity_binds_realised_output",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var root, project, outDir, savedDir: string"),
+  TestSpec(
     source: "tests/integration/t_e2e_selectable_toolchain_fixture.nim",
     binary: "build/test-bin/t_e2e_selectable_toolchain_fixture",
     defines: @[],

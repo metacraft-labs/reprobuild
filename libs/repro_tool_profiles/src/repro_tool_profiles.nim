@@ -2108,7 +2108,7 @@ proc nixMaterializationCacheKey*(useDef: InterfaceToolUse;
   ## (the helper request's ``workspaceRoot``): a selector whose text looks
   ## remote is still local when Nix can read it as a path there
   ## (``isMutableLocalNixSelector``).
-  ## Immutable remote selectors retain their existing v3 keys and reuse.
+  ## Immutable remote selectors keep their keys and reuse.
   ## v3 (2026-10-14). A plan with an ``expressionFile`` is uncacheable
   ## (``uncacheableNixExpressionKey``). A selector-only plan binds exactly
   ## the fields v1 bound before the expression-closure scanner existed --
@@ -2116,6 +2116,13 @@ proc nixMaterializationCacheKey*(useDef: InterfaceToolUse;
   ## for such a plan -- under a NEW tag, so no entry written under the
   ## scanner's v2 (or under v1) is ever looked up again. Exported so the
   ## key test drives the real key.
+  ##
+  ## v4 (campaign M19, Edge-Derived-Identities.md §5.2 and §7.1). A plan
+  ## that needs a fresh evaluation still gets a nonce HERE, before anything
+  ## is realised: ``resolveNixTool`` then realises it and keys the record
+  ## by what it realised (``nixRealisedMaterializationKey``). A
+  ## selector-only plan binds the v3 fields under the v4 tag, so no record
+  ## written by an engine that did not check receipts is read.
   ##
   ## What a selector-only key does NOT bind (Edge-Derived-Identities.md
   ## §2.5; campaign M7 open items (iv) and (vii), closed only by M19's
@@ -2130,7 +2137,7 @@ proc nixMaterializationCacheKey*(useDef: InterfaceToolUse;
       workspaceRoot):
     return (cacheable: false, key: uncacheableNixExpressionKey())
   var payload: seq[byte] = @[]
-  payload.writeString("reprobuild.nix.materialization.v3")
+  payload.writeString("reprobuild.nix.materialization.v4")
   payload.writeString(hostOS)
   payload.writeString(hostCPU)
   payload.writeString(useDef.packageSelector)
@@ -2151,6 +2158,66 @@ proc nixMaterializationCacheKey*(useDef: InterfaceToolUse;
     payload.writeByte(byte(ord(probe.kind)))
     payload.writeString(probe.name)
     payload.writeStringSeq(probe.args)
+  (cacheable: true,
+   key: blake3.toHex(blake3.digest(toByteString(payload))))
+
+proc canonicalNixReceipt(receiptText: string):
+    tuple[bound: bool; text: string] =
+  ## The receipt as its format writes it (``repro_core/nix_receipt``), so
+  ## spelling (blank lines, spacing) does not move a key, and whether it
+  ## binds every output it names by its NAR hash.
+  let entries = parseNixReceipt(receiptText)
+  (bound: nixReceiptBindsEveryOutput(entries),
+   text: formatNixReceipt(entries))
+
+proc nixRealisedMaterializationKey*(useDef: InterfaceToolUse;
+                                    plan: NixAcquisitionPlan;
+                                    receiptText: string):
+    NixMaterializationKey =
+  ## The materialization key of a plan that needs a fresh evaluation (an
+  ## ``expressionFile``, or a local flake selector), once it has been
+  ## realised: v4, keyed by the realised output, never by the expression or
+  ## a prediction of what it reads (Edge-Derived-Identities.md §5.2: "the
+  ## provisioning identity a consumer binds is the ``nix-realise`` output:
+  ## store path plus NAR hash").
+  ##
+  ## ``receiptText`` is the receipt the provisioning edge just wrote. The
+  ## evaluation that produced it ran in this build, so it reflects every
+  ## file the expression read now; the realisation it names is addressed by
+  ## the derivation. Two realisations with the same receipt are the same
+  ## bytes at the same paths, and the profile built from one serves the
+  ## other: the probes are not run again.
+  ##
+  ## A receipt that names an output without its NAR hash binds the path
+  ## only, which is input-addressed (§10 decision 13 C6): the key is then a
+  ## nonce, and nothing is kept under it.
+  let receipt = canonicalNixReceipt(receiptText)
+  if not receipt.bound:
+    return (cacheable: false, key: uncacheableNixExpressionKey())
+  var payload: seq[byte] = @[]
+  payload.writeString("reprobuild.nix.materialization.v4.realised")
+  payload.writeString(hostOS)
+  payload.writeString(hostCPU)
+  payload.writeString(useDef.packageSelector)
+  payload.writeString(useDef.executableName)
+  payload.writeString(plan.packageSelector)
+  payload.writeString(plan.packageId)
+  payload.writeString(plan.nixSelector)
+  payload.writeString(plan.declaredExecutablePath)
+  # The expression by path: which file was evaluated is a fact of the
+  # request. What it read is in the receipt, through the derivation.
+  payload.writeString(plan.nixExpressionFile)
+  payload.writeString(plan.nixpkgsRef)
+  payload.writeString(plan.nixpkgsRev)
+  payload.writeString(plan.nixpkgsNarHash)
+  payload.writeString(plan.lockIdentity)
+  let probes = configuredProbes(useDef.packageSelector, useDef.executableName)
+  payload.writeU32Le(uint32(probes.len))
+  for probe in probes:
+    payload.writeByte(byte(ord(probe.kind)))
+    payload.writeString(probe.name)
+    payload.writeStringSeq(probe.args)
+  payload.writeString(receipt.text)
   (cacheable: true,
    key: blake3.toHex(blake3.digest(toByteString(payload))))
 
@@ -2639,7 +2706,7 @@ proc nixToolProvisionReceipt(useDef: InterfaceToolUse;
 proc realizeNixToolPaths(useDef: InterfaceToolUse;
                          storeRoot, workspaceRoot: string;
                          allOutputs: bool):
-    tuple[paths: seq[string]; receipt: string]
+    tuple[paths: seq[string]; receipt: string; receiptText: string]
   ## Forward declaration -- see the definition, after ``resolveTarballTool``.
 
 proc versionFromProbeOutput*(output: string): string =
@@ -2887,6 +2954,21 @@ proc enforcePathToolVersionRange(profile: PathOnlyToolProfile;
   if refusal.len > 0:
     raise newException(UsesVersionOutOfRange, refusal)
 
+proc nixReceiptTextNamesProfile(receiptText: string;
+                                profile: PathOnlyToolProfile): bool =
+  ## ``nixReceiptNamesProfile`` over receipt text already read, so a check
+  ## and what it guards (a key, a binding) see the same bytes even when
+  ## another resolution sharing the store rewrites the file between them.
+  var named: seq[string]
+  for entry in parseNixReceipt(receiptText):
+    named.add(entry.storePath)
+  if named.len == 0 or profile.selectedStorePath notin named:
+    return false
+  for path in named:
+    if path notin profile.realizedStorePaths:
+      return false
+  true
+
 proc nixReceiptNamesProfile(receipt: string;
                             profile: PathOnlyToolProfile): bool =
   ## Whether ``receipt`` currently names the realization ``profile``
@@ -2944,8 +3026,23 @@ else:
     # working directory is the requester's only for an in-process resolve.
     let workspaceRoot =
       if requesterDir.len > 0: requesterDir else: getCurrentDir()
-    let materializationKey = nixMaterializationCacheKey(useDef, plan,
+    var materializationKey = nixMaterializationCacheKey(useDef, plan,
       workspaceRoot)
+    # A plan that needs a fresh evaluation (an ``expressionFile``, a local
+    # flake) has nothing to key until it is realised: its evaluation runs on
+    # every build, and its realisation is the identity (Edge-Derived-
+    # Identities.md §5.2). So it is realised FIRST, and its record keyed by
+    # the receipt (``nixRealisedMaterializationKey``): an unchanged
+    # realisation is then served without probing the tool again. With no
+    # store there is no receipt and no record.
+    var realisedFirst = false
+    var first: tuple[paths: seq[string]; receipt: string; receiptText: string]
+    if not materializationKey.cacheable and storeRoot.len > 0:
+      first = realizeNixToolPaths(useDef, storeRoot, workspaceRoot,
+        allOutputs = false)
+      realisedFirst = true
+      materializationKey = nixRealisedMaterializationKey(useDef, plan,
+        first.receiptText)
     let cached = readCachedNixMaterialization(storeRoot, useDef, plan,
       materializationKey)
     if cached.hit:
@@ -2954,9 +3051,16 @@ else:
       # the stored profile says so too. A record from before NAR hashes in
       # receipts (or one whose receipt lost them) is resolved again: the
       # edge writes this store's hashes, and the profile is built from them
-      # and sealed with the portability they give it.
-      if nixReceiptNamesProfile(receipt, cached.profile) and
-          nixReceiptPortability(receipt) == cpPortable and
+      # and sealed with the portability they give it. Realised first, the
+      # check is over the receipt text this realisation read, the text the
+      # key was computed from.
+      let receiptText =
+        if realisedFirst: first.receiptText
+        else:
+          try: readFile(extendedPath(receipt))
+          except IOError, OSError: ""
+      if nixReceiptTextNamesProfile(receiptText, cached.profile) and
+          nixReceiptBindsEveryOutput(parseNixReceipt(receiptText)) and
           cached.profile.cachePortability == cpPortable:
         # The record is reusable only because its paths still exist (see
         # ``nixMaterializationProfileMatches``); re-assert their root so they
@@ -2986,10 +3090,19 @@ else:
     # recipe's C compiler could not be provisioned ("Failed to connect or
     # spawn reprobuild-nix-daemon"). The engine's resolver tries the staged
     # helper first and refuses a script whose interpreter is missing.
-    let first = realizeNixToolPaths(useDef, storeRoot, workspaceRoot,
-      allOutputs = false)
+    #
+    # Realised above already when the plan needed a fresh evaluation; the
+    # profile below is built from THAT realisation, the one its record is
+    # keyed by. A local flake whose executable is in a non-default output
+    # realises every output next, and the receipt then names them; its
+    # record, keyed by the default outputs' receipt, is not served on the
+    # next build (``nixReceiptNamesProfile``), and it is resolved again.
+    if not realisedFirst:
+      first = realizeNixToolPaths(useDef, storeRoot, workspaceRoot,
+        allOutputs = false)
     var realized = first.paths
     var receipt = first.receipt
+    var receiptText = first.receiptText
 
     var selectedStorePath = ""
     var resolved = ""
@@ -3020,6 +3133,7 @@ else:
         allOutputs = true)
       realized = all.paths
       receipt = all.receipt
+      receiptText = all.receiptText
       selectedStorePath = ""
       resolved = ""
       for storePath in realized:
@@ -3054,8 +3168,12 @@ else:
       adapterStrength: asStrong,
       # Portable only when the receipt binds every output it names by its
       # NAR hash (External-Package-Catalog-Adapters.md §"M21 Nix Profile
-      # Slice"; Edge-Derived-Identities.md §10 decision 13 C6).
-      cachePortability: nixReceiptPortability(receipt))
+      # Slice"; Edge-Derived-Identities.md §10 decision 13 C6). Read from
+      # the text this realisation read, as its paths were.
+      cachePortability:
+        if nixReceiptBindsEveryOutput(parseNixReceipt(receiptText)):
+          cpPortable
+        else: cpLocalOnly)
 
     for storePath in realized:
       addUniquePath(result.cmakePrefixList, storePath)
@@ -7369,9 +7487,9 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
         inputs.add(flakeFile)
   let weakText =
     if realises:
-      # Not the materialization key: for an `expressionFile` that is a
-      # nonce until the tool identity binds the realised output (M19
-      # deliverable 4), and the realisation is keyed by its `drvPath`.
+      # Not the materialization key: before the realisation an
+      # `expressionFile`'s is a nonce, and after it the key binds what this
+      # edge wrote. The realisation is keyed by its `drvPath`.
       NixToolProvisionEdgeSchema & "\0nix-realise\0" & realiseKey & "\0" &
         plan.declaredExecutablePath
     else:
@@ -7434,9 +7552,13 @@ proc raiseNixProvisioningFailure(run: BuildRunResult) =
 proc realizeNixToolPaths(useDef: InterfaceToolUse;
                          storeRoot, workspaceRoot: string;
                          allOutputs: bool):
-    tuple[paths: seq[string]; receipt: string] =
+    tuple[paths: seq[string]; receipt: string; receiptText: string] =
   ## Run ``useDef``'s Nix provisioning edge and return the store paths its
-  ## receipt names, and the receipt (``""`` with no store).
+  ## receipt names, the receipt (``""`` with no store), and the receipt's
+  ## text as this run read it. The paths are parsed from that text: a key
+  ## or check over the receipt uses the text, read once, never the file
+  ## again, which another resolution sharing the store (another pin of the
+  ## tool, another worktree) can rewrite in between.
   if storeRoot.len == 0:
     # No tool store: execute the same edge once against a scratch receipt
     # and discard it (see ``resolveNixTool`` for why there is no receipt).
@@ -7459,7 +7581,12 @@ proc realizeNixToolPaths(useDef: InterfaceToolUse;
       let run = runProvisioningEdges(edges, stateStore,
         forceRebuild = attempt > 0)
       raiseNixProvisioningFailure(run)
-      result.paths = readNixReceiptPaths(edges.rootReceipt)
+      result.receiptText =
+        try: readFile(extendedPath(edges.rootReceipt))
+        except IOError, OSError: ""
+      result.paths = @[]
+      for entry in parseNixReceipt(result.receiptText):
+        result.paths.add(entry.storePath)
       if result.paths.len > 0 and
           result.paths.allIt(dirExists(extendedPath(it))):
         break
@@ -12731,6 +12858,123 @@ proc toolBuildIdentity*(artifact: ProjectInterfaceArtifact;
           provisioningModeName(selection.mode))
     result.profiles.add(profile)
     result.actionIdentities.add(actionIdentityFor(useDef, profile))
+
+proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
+                            identity: PathOnlyBuildIdentity;
+                            realiseAgain: bool;
+                            pins: openArray[ProvisioningPin] = [];
+                            workspaceRoot = getCurrentDir()):
+    tuple[ok: bool; text: string; reason: string] =
+  ## What a cached tool identity's key must bind beyond what is known before
+  ## resolution: the realised output of every Nix tool in ``identity`` whose
+  ## plan needs a fresh evaluation (an ``expressionFile``, a local flake),
+  ## as its receipt names it -- store path plus NAR hash
+  ## (Edge-Derived-Identities.md §5.2; the tool-identity key v8, §7.1).
+  ## Such a tool's evaluation runs on every build, so no key computed
+  ## before it can say which realisation the identity holds.
+  ##
+  ## ``identity`` is one ``toolBuildIdentity`` resolved for ``artifact``
+  ## under ``pins``: its profiles are in the order of the artifact's tool
+  ## uses. Only its Nix profiles are bound, so a use another mode resolved
+  ## (or that from-source mode built without falling through to Nix) costs
+  ## nothing here.
+  ##
+  ## ``realiseAgain`` false: ``identity`` was just resolved, and each
+  ## receipt is read as it stands; it must still name that profile's
+  ## realisation. True: ``identity`` is a previous resolution, and each such
+  ## tool is resolved again first (``resolveNixTool``: the evaluation runs,
+  ## the realisation and the materialization record are normally hits), so
+  ## the text names what this build realises.
+  ##
+  ## ``ok`` is false, with the reason, when something cannot be bound: a
+  ## receipt that is missing, not where its store keeps it, names another
+  ## realisation, or names an output without its NAR hash; or a tool that
+  ## fails to resolve again. The caller then keeps nothing.
+  var uses: seq[InterfaceToolUse]
+  try:
+    uses = applyProvisioningPins(artifact.projectInterface, pins)
+  except CatchableError as err:
+    return (ok: false, text: "", reason: "the pins do not apply: " & err.msg)
+  if uses.len != identity.profiles.len:
+    return (ok: false, text: "", reason: "the identity has " &
+      $identity.profiles.len & " profiles for " & $uses.len & " tool uses")
+  var text = ""
+  proc field(text: var string; value: string) =
+    text.add($value.len & ":" & value & "\n")
+  for index, profile in identity.profiles:
+    let useDef = uses[index]
+    if useDef.packageSelector != profile.packageSelector or
+        useDef.executableName != profile.executableName:
+      return (ok: false, text: "", reason: "profile " & $index & " (" &
+        profile.packageSelector & ") is not the tool use at its place (" &
+        useDef.packageSelector & ")")
+    if useDef.nixProvisioning.len == 0:
+      continue
+    if profile.installMethod != "nix" and profile.kind != "nix":
+      # Another mode resolved it without Nix (path mode never reaches it;
+      # from-source falls through to Nix and then yields a Nix profile).
+      continue
+    var plan: NixAcquisitionPlan
+    try:
+      plan = nixAcquisitionPlan(useDef)
+    except CatchableError as err:
+      if profile.installMethod != "nix":
+        continue
+      return (ok: false, text: "", reason: "no Nix plan for " &
+        useDef.packageSelector & ": " & err.msg)
+    if not requiresFreshNixEvaluation(plan.nixSelector,
+        plan.nixExpressionFile, workspaceRoot):
+      # Keyed in full before resolution: the selector is content-locked.
+      continue
+    if profile.installMethod != "nix":
+      # Nix mode realised this tool and then took another arm (the tarball
+      # a version-range refusal falls back to). That choice was made from
+      # what the evaluation produced, and the profile names none of it, so
+      # nothing here could bind it: keep nothing.
+      return (ok: false, text: "", reason: useDef.packageSelector &
+        " was resolved in Nix mode by its " & profile.installMethod &
+        " arm after its evaluation, which nothing in its profile binds")
+    let receipt = profile.provisioningReceipt
+    if receipt.len == 0:
+      return (ok: false, text: "", reason: useDef.packageSelector &
+        " was realised with no store, so it has no receipt")
+    # <store>/provisioning/receipts/<edge id>.receipt
+    let storeRoot = receipt.parentDir.parentDir.parentDir
+    if os.normalizedPath(absolutePath(nixToolProvisionReceipt(useDef,
+          storeRoot))) != os.normalizedPath(absolutePath(receipt)):
+      return (ok: false, text: "", reason: "the receipt of " &
+        useDef.packageSelector & " is not where its store keeps it: " &
+        receipt)
+    # The profile the receipt must name: this build's resolution when
+    # realising again, the identity's own otherwise. The receipt is read
+    # ONCE and the check and the binding are over the same text: the file is
+    # shared by every resolution of this tool in the store (other pins,
+    # other worktrees) and can be rewritten between two reads.
+    var expected = profile
+    if realiseAgain:
+      try:
+        expected = resolveNixTool(useDef, storeRoot)
+      except CatchableError as err:
+        return (ok: false, text: "", reason: useDef.packageSelector &
+          " did not resolve again: " & err.msg)
+    let receiptText =
+      try: readFile(extendedPath(receipt))
+      except IOError, OSError: ""
+    if not nixReceiptTextNamesProfile(receiptText, expected):
+      return (ok: false, text: "", reason: "the receipt of " &
+        useDef.packageSelector & " names another realisation than the " &
+        (if realiseAgain: "one this build resolved"
+         else: "identity holds"))
+    let canonical = canonicalNixReceipt(receiptText)
+    if not canonical.bound:
+      return (ok: false, text: "", reason: "the receipt of " &
+        useDef.packageSelector & " names an output without its NAR hash " &
+        "(a store path alone is input-addressed): " & receipt)
+    text.field($index)
+    text.field(useDef.packageSelector)
+    text.field(useDef.executableName)
+    text.field(canonical.text)
+  (ok: true, text: text, reason: "")
 
 proc pathOnlyBuildIdentity*(artifact: ProjectInterfaceArtifact;
                             pathValue = getEnv("PATH")):

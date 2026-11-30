@@ -5823,6 +5823,9 @@ type
     loweredGraphDiskReads*: int
     providerSnapshotDiskReads*: int
     toolIdentityResolves*: int
+    toolIdentityFullResolutions*: int
+      ## Tool identities resolved because neither the warm table nor the
+      ## on-disk cache served one (``toolBuildIdentity`` ran).
     inheritedWarmHits*: int
       ## Warm-table hits served from an entry this process did NOT populate —
       ## i.e. one inherited across a fork from the daemon parent. This is the
@@ -8893,16 +8896,34 @@ proc pathModeResolutionSignature(artifact: ProjectInterfaceArtifact;
     payload.addCacheField(signatures[index])
   payload
 
+type
+  ToolIdentityKeyInfo* = tuple[key: string; cacheable: bool; preKey: string;
+                               bound: bool]
+    ## A tool-identity cache key, and how it may be used.
+    ##
+    ## ``cacheable`` false: ``key`` is a nonce (``uncacheableNixExpressionKey``)
+    ## that never equals a stored key, and nothing is written under it.
+    ##
+    ## ``preKey`` empty: ``key`` is complete, as every key was before v8.
+    ##
+    ## ``preKey`` set (v8): the artifact has a Nix tool use whose evaluation
+    ## runs on every build (an ``expressionFile``, a local flake), so the key
+    ## must bind what it realised (``nixRealisationBinding``). ``preKey`` is
+    ## the key of everything known before resolution. ``bound`` says whether
+    ## ``key`` is the complete key -- ``preKey`` plus the realisations
+    ## (``bindToolIdentityKey``) -- and only then is it looked up. Unbound,
+    ## the identity is resolved, and the key is bound to what that
+    ## resolution realised before anything is written.
+
 proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
                                mode: ToolProvisioningMode;
                                pathValue = getEnv("PATH");
                                pins: openArray[ProvisioningPin] = []):
-    tuple[key: string; cacheable: bool] =
-  ## ``toolIdentityCacheKey`` plus whether the key is CACHEABLE: false when
-  ## some tool use carries a Nix ``expressionFile`` (see v7 below and
-  ## ``uncacheableNixExpressionKey``), in which case the key carries a fresh
-  ## nonce -- it never equals a stored key, so every lookup misses -- and
-  ## the callers skip writing keyed cache files nobody can ever read.
+    ToolIdentityKeyInfo =
+  ## ``toolIdentityCacheKey`` plus how it may be used
+  ## (``ToolIdentityKeyInfo``). When some tool use carries a Nix use that is
+  ## evaluated on every build, the key returned is the pre-key, unbound:
+  ## ``boundToolIdentityKeyInfo`` or ``bindToolIdentityKey`` complete it.
   ##
   ## Exported so ``tests/unit/t_tool_identity_key_resolves_before_it_keys.nim``
   ## can assert both directions of the ``$PATH`` contract against the real
@@ -8963,8 +8984,19 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
   ## the key binds what v5 bound. The tag moves forward, so no key written
   ## under v6 (the scanner's) or earlier is ever looked up again. M19's key
   ## binding the realise output is therefore v8, not v7.
+  ##
+  ## v8 (Edge-Derived-Identities.md §5.2 and §7.1; a one-time miss of every
+  ## key, approved). The nonce is gone.
+  ## A tool use whose Nix evaluation runs on every build is bound by what it
+  ## REALISED: its receipt, which names every output by store path and NAR
+  ## hash. That is known only once the evaluation has run, so this key is
+  ## the pre-key, and the complete key is the pre-key plus the receipts
+  ## (``bindToolIdentityKey``). Nothing predicted from the expression is
+  ## bound: which file it is, through the realization digest, and what it
+  ## produced. Without such a use the key binds what v7 bound, under the v8
+  ## tag, so every key changes once.
   var payload = ""
-  payload.addCacheField("reprobuild.toolIdentityCache.v7")
+  payload.addCacheField("reprobuild.toolIdentityCache.v8")
   payload.addCacheField(mode.modeName)
   payload.addCacheField(artifact.projectInterface.projectName)
   payload.addCacheField(artifact.projectInterface.packageName)
@@ -9050,9 +9082,8 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
     payload.addCacheField(toolUseRealizationDigest(useDef))
   # Explicit local flake selectors have the same missing imported-read
   # closure as expression files; neither may reuse a predicted tool identity.
-  # v7: a Nix ``expressionFile`` anywhere makes the key uncacheable (see
-  # above). The nonce is the LAST field, so nothing after it could make two
-  # such keys equal.
+  # v8: either makes this the pre-key (see above), completed by what the
+  # resolution realised.
   #
   # The workspace root a selector is classified against is THIS PROCESS'S
   # WORKING DIRECTORY: the resolution this key guards reaches
@@ -9063,6 +9094,7 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
   # and the one the plan hands Nix (``effectiveNixSelector``, a pinned
   # ``nixpkgs#`` rewritten to its locked URL) are classified.
   result.cacheable = true
+  var bindsRealisations = false
   let nixWorkspaceRoot = getCurrentDir()
   for useDef in artifact.projectInterface.toolUses:
     for entry in useDef.nixProvisioning:
@@ -9070,18 +9102,52 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
             nixWorkspaceRoot) or
           isMutableLocalNixSelector(effectiveNixSelector(entry),
             nixWorkspaceRoot):
-        result.cacheable = false
-  if not result.cacheable:
-    payload.addCacheField("uncacheable-nix-evaluation")
-    payload.addCacheField(uncacheableNixExpressionKey())
+        bindsRealisations = true
+  if bindsRealisations:
+    # Framed apart from every key without such a use.
+    payload.addCacheField("nix-realisations-bound.v1")
   result.key = digestHex(blake3DomainDigest(payload.bytesOf(), hdMetadataEnvelope))
+  if bindsRealisations:
+    result.preKey = result.key
 
 proc toolIdentityCacheKey*(artifact: ProjectInterfaceArtifact;
                            mode: ToolProvisioningMode;
                            pathValue = getEnv("PATH");
                            pins: openArray[ProvisioningPin] = []): string =
-  ## See ``toolIdentityCacheKeyInfo``.
+  ## See ``toolIdentityCacheKeyInfo``: the pre-key, for an artifact whose
+  ## key binds Nix realisations. The lowered-graph key, its one production
+  ## reader, also binds the resolved identity, which names the realisation.
   toolIdentityCacheKeyInfo(artifact, mode, pathValue, pins).key
+
+proc bindToolIdentityKey*(info: ToolIdentityKeyInfo;
+                          artifact: ProjectInterfaceArtifact;
+                          identity: PathOnlyBuildIdentity;
+                          realiseAgain: bool;
+                          pins: openArray[ProvisioningPin] = []):
+    ToolIdentityKeyInfo =
+  ## Complete a v8 pre-key with what ``identity``'s Nix tools realised
+  ## (``nixRealisationBinding``; ``realiseAgain`` as there). A key with no
+  ## pre-key is returned as it is. When a realisation cannot be bound, the
+  ## key is a nonce and not cacheable: nothing is kept, and the identity is
+  ## resolved again next time, as v7 did for every such use.
+  if info.preKey.len == 0:
+    return info
+  result.preKey = info.preKey
+  let binding = nixRealisationBinding(artifact, identity, realiseAgain,
+    pins = pins)
+  if not binding.ok:
+    result.key = uncacheableNixExpressionKey()
+    result.cacheable = false
+    result.bound = false
+    return
+  var payload = ""
+  payload.addCacheField("reprobuild.toolIdentityCache.v8.realised")
+  payload.addCacheField(info.preKey)
+  payload.addCacheField(binding.text)
+  result.key = digestHex(blake3DomainDigest(payload.bytesOf(),
+    hdMetadataEnvelope))
+  result.cacheable = true
+  result.bound = true
 
 proc toolIdentityRealizationsUsable(identity: PathOnlyBuildIdentity): bool =
   # The cache is usable when the artifacts the identity points at are
@@ -9222,13 +9288,16 @@ proc cachedToolIdentity(outDir: string; mode: ToolProvisioningMode;
                         artifact: ProjectInterfaceArtifact;
                         stableIdentityPath,
                         stableInspectionPath: string;
-                        keyInfo: tuple[key: string; cacheable: bool]):
+                        keyInfo: ToolIdentityKeyInfo):
     tuple[hit: bool; identity: PathOnlyBuildIdentity] =
   ## ``keyInfo`` is computed ONCE by the caller, before any resolution, and
   ## the same value keys the write (``writeToolIdentityCache``) and the
   ## ``current-key`` stamp: an input edited while the identity resolves is
   ## then stored under the OLDER key, which the next build misses.
-  if not keyInfo.cacheable:
+  ##
+  ## An unbound v8 key (``ToolIdentityKeyInfo``) is never looked up: it
+  ## does not yet name the realisation the identity must hold.
+  if not keyInfo.cacheable or (keyInfo.preKey.len > 0 and not keyInfo.bound):
     return
   let key = keyInfo.key
   let cacheDir = outDir / "tool-identity-cache"
@@ -9275,12 +9344,66 @@ proc cachedToolIdentity(outDir: string; mode: ToolProvisioningMode;
 proc writeToolIdentityCache(outDir: string; mode: ToolProvisioningMode;
                             artifact: ProjectInterfaceArtifact;
                             identity: PathOnlyBuildIdentity;
-                            keyInfo: tuple[key: string; cacheable: bool]) =
+                            keyInfo: ToolIdentityKeyInfo) =
   ## An uncacheable key (a nonce) is never looked up again, so nothing is
-  ## written under it.
-  if not keyInfo.cacheable:
+  ## written under it, and neither is anything under an unbound one.
+  if not keyInfo.cacheable or (keyInfo.preKey.len > 0 and not keyInfo.bound):
     return
   writeKeyedToolIdentity(outDir, keyInfo.key, identity)
+
+proc realisationIndexPath(outDir, preKey: string): string =
+  ## The identity last resolved under a v8 pre-key. It is not served: it
+  ## says which of the artifact's Nix tools that resolution realised, so
+  ## the next lookup knows which to realise again to bind its key
+  ## (``boundToolIdentityKeyInfo``). Its extension keeps it out of every
+  ## reader of keyed entries (``*.rbtp``).
+  outDir / "tool-identity-cache" / (preKey & ".realisation-index")
+
+proc writeRealisationIndex(outDir: string; keyInfo: ToolIdentityKeyInfo;
+                           identity: PathOnlyBuildIdentity) =
+  ## Best effort: without it the next lookup resolves the identity again.
+  if keyInfo.preKey.len == 0 or not keyInfo.bound:
+    return
+  try:
+    replaceFile(realisationIndexPath(outDir, keyInfo.preKey),
+      proc (staged: string) = writePathOnlyBuildIdentity(staged, identity))
+  except CatchableError as err:
+    stderr.writeLine("repro: warning: could not record which Nix tools " &
+      "the tool identity realised (" & err.msg & "); it will be resolved " &
+      "again next time.")
+
+proc boundToolIdentityKeyInfo*(artifact: ProjectInterfaceArtifact;
+                               mode: ToolProvisioningMode;
+                               outDir: string;
+                               pins: openArray[ProvisioningPin];
+                               keyInfo: ToolIdentityKeyInfo):
+    ToolIdentityKeyInfo =
+  ## The key to look the identity up under. A key with no pre-key is
+  ## complete already. A v8 pre-key is bound to what THIS build realises:
+  ## the Nix tools the last resolution under it realised
+  ## (``realisationIndexPath``) are resolved again -- their evaluation runs,
+  ## as it must on every build, and their realisation is normally a hit --
+  ## and the key binds their receipts (``bindToolIdentityKey``). With no
+  ## record of a previous resolution the key stays unbound: the identity is
+  ## resolved, and its key bound to what that resolution realised.
+  if keyInfo.preKey.len == 0 or keyInfo.bound or not keyInfo.cacheable:
+    return keyInfo
+  let index = realisationIndexPath(outDir, keyInfo.preKey)
+  if not fileExists(extendedPath(index)):
+    return keyInfo
+  var previous: PathOnlyBuildIdentity
+  try:
+    previous = readPathOnlyBuildIdentity(index)
+  except CatchableError:
+    return keyInfo
+  if previous.interfaceFingerprint != artifact.interfaceFingerprint:
+    return keyInfo
+  let bound = bindToolIdentityKey(keyInfo, artifact, previous,
+    realiseAgain = true, pins = pins)
+  if not bound.cacheable:
+    # Something could not be bound again: resolve, as for no record.
+    return keyInfo
+  bound
 
 proc providerSnapshotInputsFresh(snapshot: ProviderGraphSnapshot): bool =
   ## Whether every evaluation input a snapshot's fragments recorded still
@@ -9825,10 +9948,13 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   mode: ToolProvisioningMode;
                                   storeRootOverride: string;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: tuple[key: string;
-                                    cacheable: bool]):
+                                  keyInfo: var ToolIdentityKeyInfo):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
+  ## ``keyInfo``: bound (``boundToolIdentityKeyInfo``) before the call. An
+  ## unbound v8 key is bound here to what the resolution realised, and the
+  ## caller's ``keyInfo`` then names the key the identity was written under.
+  ##
   ## ``pins``: the provisioning pins ``buildProvisioningPins`` resolved from
   ## the committed lock in THIS process (empty when the lock governs no
   ## provisioning). They reach ``toolBuildIdentity`` and are bound into the
@@ -9856,6 +9982,7 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
   if cached.hit:
     return (identity: cached.identity, identityPath: paths.identityPath,
       inspectionPath: paths.inspectionPath)
+  inc warmBuildCacheCounters.toolIdentityFullResolutions
   # Cross-Repo-Source-Consumption SC-3: selectors the producer pre-pass
   # materialized as LIBRARY-channel producers are consumed through the aux
   # channels, not PATH; pass them so ``toolBuildIdentity`` skips the path-mode
@@ -9897,11 +10024,22 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
       ownStore = outDir / "tool-store"))
   writePathOnlyBuildIdentity(paths.identityPath, identity)
   writeInspectionJson(paths.inspectionPath, identity)
+  if keyInfo.preKey.len > 0:
+    # v8: the key binds what THIS resolution realised, read from the
+    # receipts it just wrote, whatever a binding before it found: those are
+    # the realisations the identity holds. The pre-key is still the one
+    # computed before resolution.
+    keyInfo = bindToolIdentityKey((key: keyInfo.preKey, cacheable: true,
+      preKey: keyInfo.preKey, bound: false), artifact, identity,
+      realiseAgain = false, pins = pins)
+    writeRealisationIndex(outDir, keyInfo, identity)
   writeToolIdentityCache(outDir, mode, artifact, identity, keyInfo)
   createDir(extendedPath(outDir / "tool-identity-cache"))
   # The key computed BEFORE resolution (see ``cachedToolIdentity``), not a
   # fresh one: re-deriving it here would stamp an identity resolved from
-  # the old inputs with the key of inputs edited meanwhile.
+  # the old inputs with the key of inputs edited meanwhile. (A v8 key's
+  # realisations are the exception, bound just above: they are outputs of
+  # the resolution, not inputs to it.)
   writeFile(extendedPath(outDir / "tool-identity-cache" /
       (identityModeTag(artifact, mode) & ".current-key")),
     keyInfo.key & "\n")
@@ -9916,26 +10054,32 @@ proc resolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``resolveAndWriteIdentityKeyed`` with the key computed here, once.
+  var keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins,
+    toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
   resolveAndWriteIdentityKeyed(artifact, outDir, mode, storeRootOverride,
-    pins, toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
+    pins, keyInfo)
 
 proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
                                   mode: ToolProvisioningMode;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: tuple[key: string; cacheable: bool];
+                                  keyInfo: var ToolIdentityKeyInfo;
                                   storeRootOverride = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## The warm resolver under a key computed ONCE by the caller (see the
-  ## exported overloads below).
-  let key = keyInfo.key
+  ## exported overloads below). A v8 key is bound here first
+  ## (``boundToolIdentityKeyInfo``), and ``keyInfo`` names the key the
+  ## identity was served or written under.
+  keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins, keyInfo)
+  var key = keyInfo.key
   let tag = identityModeTag(artifact, mode)
   let paths = identityPaths(outDir, mode, activeOverrideDigest(artifact, mode))
-  let tableKey = outDir & "\0" & tag & "\0" & key
+  var tableKey = outDir & "\0" & tag & "\0" & key
   let stableKeyPath = outDir / "tool-identity-cache" /
     (tag & ".current-key")
-  if keyInfo.cacheable and warmToolIdentities.hasKey(tableKey):
+  if keyInfo.cacheable and (keyInfo.preKey.len == 0 or keyInfo.bound) and
+      warmToolIdentities.hasKey(tableKey):
     let warm = warmToolIdentities[tableKey]
     if warm.key == key and warm.identity.interfaceFingerprint ==
         artifact.interfaceFingerprint and
@@ -9961,6 +10105,9 @@ proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
   inc warmBuildCacheCounters.toolIdentityResolves
   result = resolveAndWriteIdentityKeyed(artifact, outDir, mode,
     storeRootOverride, pins, keyInfo)
+  # A v8 key is bound now: the warm entry is kept under the key written.
+  key = keyInfo.key
+  tableKey = outDir & "\0" & tag & "\0" & key
   warmToolIdentities.dropWarmEntriesWithPrefix(
     outDir & "\0" & tag & "\0")
   # An uncacheable key (a nonce) is never looked up again: nothing is kept
@@ -9985,8 +10132,9 @@ proc warmResolveAndWriteIdentity*(artifact: ProjectInterfaceArtifact;
   ## end-to-end test drives THIS cache rather than a stand-in. ``pins`` as
   ## for ``resolveAndWriteIdentity``; the warm table is keyed on the same
   ## key, so it cannot serve an identity resolved under other pins either.
-  warmResolveAndWriteIdentity(artifact, outDir, mode, pins,
-    toolIdentityCacheKeyInfo(artifact, mode, pins = pins), storeRootOverride)
+  var keyInfo = toolIdentityCacheKeyInfo(artifact, mode, pins = pins)
+  warmResolveAndWriteIdentity(artifact, outDir, mode, pins, keyInfo,
+    storeRootOverride)
 
 proc warmResolveAndWriteIdentityKeyed*(artifact: ProjectInterfaceArtifact;
                                        outDir: string;
@@ -9995,12 +10143,13 @@ proc warmResolveAndWriteIdentityKeyed*(artifact: ProjectInterfaceArtifact;
                                        storeRootOverride = ""):
     tuple[resolved: tuple[identity: PathOnlyBuildIdentity;
       identityPath: string; inspectionPath: string];
-      keyInfo: tuple[key: string; cacheable: bool]] =
+      keyInfo: ToolIdentityKeyInfo] =
   ## ``warmResolveAndWriteIdentity``, also returning the key the identity was
-  ## resolved and stored under -- computed ONCE, before resolution -- so a
-  ## caller reporting the keyed entry names the one actually written rather
-  ## than re-deriving a key that may differ (other pins, an input edited
-  ## meanwhile, or the nonce of an uncacheable key).
+  ## resolved and stored under -- computed ONCE, before resolution, and for
+  ## v8 bound to the realisations it holds -- so a caller reporting the
+  ## keyed entry names the one actually written rather than re-deriving a
+  ## key that may differ (other pins, an input edited meanwhile, or the
+  ## nonce of an uncacheable key).
   result.keyInfo = toolIdentityCacheKeyInfo(artifact, mode, pins = pins)
   result.resolved = warmResolveAndWriteIdentity(artifact, outDir, mode, pins,
     result.keyInfo, storeRootOverride)
