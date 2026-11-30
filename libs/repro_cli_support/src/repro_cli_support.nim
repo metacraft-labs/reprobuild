@@ -297,6 +297,7 @@ import repro_cli_support/recipe_constraints
 # for a revision written in `flake.nix` (`flakeRevPinEditRemedy`), which every
 # refusal that sends the operator to `flake.nix` prints.
 import repro_cli_support/lock_consistency
+import repro_cli_support/companion_locks
 export lock_consistency.flakeRevPinEditRemedy, lock_consistency.lockUpdateCommand,
   lock_consistency.remedyPathWord, lock_consistency.remedyProsePath,
   lock_consistency.H1Property,
@@ -66291,6 +66292,24 @@ proc gatherConsistencyInputs(repoRoot: string; source: ConsistencySource;
   if reproLockOverride.isSome:
     result.reproLock.present = true
     result.reproLock.text = reproLockOverride.get()
+  # The other committed solve files, as the commit will record them: when a
+  # planned repro.lock replaces the one read, they are re-pinned onto it, as
+  # ``applyCommittedLockRepin`` / ``executeLockUpdate`` will leave them.
+  let companionPlatform =
+    try: parseLockedDependencies(result.reproLock.text).platform
+    except CatchableError: ""
+  for path in companionSolveFiles(root, companionPlatform):
+    var t = readConsistencyText(root, relativePath(path, root), source,
+      gitBinary)
+    if t.present and reproLockOverride.isSome:
+      try:
+        let planned = planCompanionRepin(path, t.text,
+          parseLockedDependencies(reproLockOverride.get()))
+        if planned.problem.len == 0 and planned.text.len > 0:
+          t.text = planned.text
+      except CatchableError:
+        discard
+    result.companionLocks.add(t)
   result.lockPathBase =
     if result.reproLock.present: committedLockPathBase(root) else: root
   # The check reads `repro.lock` itself; this places each dependency it
@@ -67278,18 +67297,30 @@ proc planCommittedLockRepin(repoRoot: string;
   summarizeCommittedLockRepin(result)
 
 proc applyCommittedLockRepin(plan: CommittedLockRepinPlan):
-    tuple[ok: bool; line: string] =
+    tuple[ok: bool; line: string; companions: seq[string]] =
   ## Write a planned re-pin. The file is opened only when a byte changes, so
   ## most commits — and every `commit --amend` over unmoved siblings — leave
   ## it untouched.
-  if not plan.changed: return (true, plan.line)
+  ##
+  ## The project's other committed solve files (`locks/*.lock` of another
+  ## platform) take the moved revisions too, in the same step
+  ## (``repinCompanionLocks``): a revision is a source fact, so this host
+  ## re-pins them correctly, and leaving them behind is how codetracer's
+  ## `locks/arm64-macosx.lock` came to compile other source than its
+  ## `repro.lock`: four pins drifted within a day of a darwin re-solve.
+  ## ``companions`` names each file written, for the caller to stage.
+  if not plan.changed: return (true, plan.line, @[])
   try:
     writeFile(extendedPath(plan.lockPath),
       splicedCommittedLockDeps(plan.text, plan.originalDeps,
         plan.depsLine))
   except CatchableError as err:
-    return (false, "repro-lock write-failed: " & err.msg)
-  (true, plan.line)
+    return (false, "repro-lock write-failed: " & err.msg, @[])
+  let companions = repinCompanionLocks(parentDir(plan.lockPath),
+    plan.plannedLd)
+  var line = plan.line
+  for c in companions.lines: line.add("; " & c)
+  (true, line, companions.written)
 
 # ---------------------------------------------------------------------------
 # Mutually pinned siblings — the cycle rule BOTH committed-lock gate stages
@@ -67811,8 +67842,13 @@ proc preCommitReproLock(site: CommitTimeWriterSite;
            " (set " & SkipLockRefreshEnv & "=1 on a commit to leave its " &
              "locks alone)"
          else: ""))
-      let staged = stageRefreshedFlakeLock(repoRoot, plan.lockPath,
+      var staged = stageRefreshedFlakeLock(repoRoot, plan.lockPath,
         useHookIndex = site == ctwsPreCommitHook)
+      for companion in applied.companions:
+        if not staged.ok: break
+        staged = stageRefreshedFlakeLock(repoRoot, companion,
+          useHookIndex = site == ctwsPreCommitHook)
+        if staged.ok: outcome.written.add(companion)
       if staged.ok:
         case site
         of ctwsPreCommitHook:
@@ -83010,14 +83046,17 @@ proc executePush(args: PushArgs): PushReport =
         if applied.ok:
           # Each step's ``diagnostic`` is git's merged stdout+stderr, which is
           # what the failure message below quotes.
+          var lockFiles = @[CommittedLockFileName]
+          for companion in applied.companions:
+            lockFiles.add(relativePath(companion, memberAbs))
           let added = gitRunPlainQuery(identity,
-            ["-C", memberAbs, "add", "--", CommittedLockFileName])
+            @["-C", memberAbs, "add", "--"] & lockFiles)
           commitRes =
             if added.code != 0: (code: added.code, output: added.diagnostic)
             else:
-              let c = gitRunPlainQuery(identity, ["-C", memberAbs, "commit",
+              let c = gitRunPlainQuery(identity, @["-C", memberAbs, "commit",
                 "--quiet", "-m", "chore(lock): re-pin " & repinned.join(", ") &
-                " after repro push --sync", "--", CommittedLockFileName])
+                " after repro push --sync", "--"] & lockFiles)
               (code: c.code, output: c.diagnostic)
         if commitRes.code != 0:
           result.syncResults.add(PushSyncResult(name: name,
@@ -110642,8 +110681,11 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         "revision); name the target with --to <rev>; nothing was written")
 
   # ---- (4) snapshot, then plan and apply, all or nothing --------------------
-  let snapshot = takeLockUpdateSnapshot([flakeNixPath, flakeLockPath,
-    reproNimPath, reproLockPath, root / SiblingReposRelPath])
+  # The companion solve files (`locks/*.lock`) are written with repro.lock
+  # (``repinCompanionLocks``), so they go back with it on a refusal.
+  let snapshot = takeLockUpdateSnapshot(@[flakeNixPath, flakeLockPath,
+    reproNimPath, reproLockPath, root / SiblingReposRelPath] &
+    companionSolveFiles(root, ""))
   var flakeLockText = if haveFlake: inputs.flakeLock.text else: ""
   template undoAll(code: int; line: string) =
     let unrestored = restoreLockUpdateSnapshot(snapshot)
@@ -111109,6 +111151,11 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
             "; nothing was written")
         writeFile(extendedPath(reproLockPath), rewritten)
         result.written.add(reproLockPath)
+        # The project's other committed solve files move with it
+        # (``repinCompanionLocks``; see ``applyCommittedLockRepin``).
+        let companions = repinCompanionLocks(parentDir(reproLockPath), ld)
+        for c in companions.written: result.written.add(c)
+        for line in companions.lines: result.report.add(line)
     if reproNimText != inputs.reproNim.text:
       writeFile(extendedPath(reproNimPath), reproNimText)
       result.written.add(reproNimPath)

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3405,
-    "pureUnitConsolidationGroups": 98,
-    "pureUnitTests": 869,
+    "nimTestBinaries": 3408,
+    "pureUnitConsolidationGroups": 99,
+    "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 168,
-    "testEntries": 3469
+    "testEntries": 3472
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -221,6 +221,20 @@
         "libs/repro_cli_support/tests/t_test_counts_line.nim",
         "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
         "libs/repro_cli_support/tests/t_watch_ct_incremental_flags.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "sources": [
+        "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
+        "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1897,8 +1911,8 @@
       "graph-fixture": 32,
       "integration": 1942,
       "platform/destructive": 212,
-      "pure unit": 869,
-      "unclassified": 414
+      "pure unit": 871,
+      "unclassified": 415
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2118,9 +2132,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3405,
+    "nimTestBinaryCount": 3408,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3469
+    "testEntryCount": 3472
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -16212,6 +16226,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_companion_solve_files_follow_the_committed_lock",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_connection_ends_with_its_leaf",
       "class": "unclassified",
       "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
@@ -16600,6 +16632,24 @@
       "source": "libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_h2_reads_every_committed_solve_file",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -17633,6 +17683,25 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_test_counts_line.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_the_lock_writers_move_the_companion_solve_files",
+      "class": "unclassified",
+      "classificationReason": "imports `repro_cli_support {.all.}`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,

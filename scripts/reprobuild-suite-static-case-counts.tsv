@@ -354,6 +354,7 @@ libs/repro_cli_support/tests/t_build_worker_holds_no_daemon_key.nim	nim	1
 libs/repro_cli_support/tests/t_catalog_preparation_anchor.nim	nim	8
 libs/repro_cli_support/tests/t_catalog_publication.nim	nim	13
 libs/repro_cli_support/tests/t_cli_parse_reads_only_declared_env.nim	nim	4
+libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim	nim	5
 libs/repro_cli_support/tests/t_connection_ends_with_its_leaf.nim	nim	3
 libs/repro_cli_support/tests/t_cross_target_flag.nim	nim	8
 libs/repro_cli_support/tests/t_daemon_carried_environment.nim	nim	18
@@ -375,6 +376,7 @@ libs/repro_cli_support/tests/t_every_engine_config_declares_its_filesystem_roots
 libs/repro_cli_support/tests/t_every_refusal_reaches_the_sink.nim	nim	2
 libs/repro_cli_support/tests/t_f5_the_session_minted_record_merges_without_losing_rows.nim	nim	7
 libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim	nim	5
+libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim	nim	4
 libs/repro_cli_support/tests/t_hcr_support_profile_follows_the_host.nim	nim	4
 libs/repro_cli_support/tests/t_home_export_ignores_host_local_lock.nim	nim	2
 libs/repro_cli_support/tests/t_image_identity_is_declared_not_filename.nim	nim	1
@@ -428,6 +430,7 @@ libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim	
 libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim	nim	8
 libs/repro_cli_support/tests/t_sub_tool_link_channels.nim	nim	5
 libs/repro_cli_support/tests/t_test_counts_line.nim	nim	5
+libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim	nim	5
 libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim	nim	3
 libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim	nim	2
 libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim	nim	5
