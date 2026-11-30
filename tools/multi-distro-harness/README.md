@@ -12,6 +12,19 @@ hello-world smoke probe.
 This is the M0 milestone of the campaign. Subsequent milestones (M1-M4)
 build the `repro` binary inside each instance and exercise the recipe model.
 
+## Isolation scope
+
+An instance is disposable for its own filesystem only. WSL2 mounts the
+Windows drives into every instance read-write (`/mnt/c`, `/mnt/d`, ...),
+the bootstraps build from the Windows source tree at
+`/mnt/d/metacraft/reprobuild`, and the runner executes each test as
+`root`. Unregistering an instance does not undo anything written through
+those mounts. The harness therefore runs only this repository's own code
+and fixtures, never an untrusted build, and the scripts that run inside an
+instance write only to guest-local paths
+(`/tmp/reprobuild-bootstrap-<distro>/`, the instance's `$HOME`), never
+under `/mnt/`.
+
 ## What lives here
 
 ```
