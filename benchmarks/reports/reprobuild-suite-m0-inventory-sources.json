@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3397,
+    "nimTestBinaries": 3400,
     "pureUnitConsolidationGroups": 98,
-    "pureUnitTests": 868,
+    "pureUnitTests": 869,
     "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3461
+    "testEntries": 3464
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1895,9 +1895,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1938,
+      "integration": 1940,
       "platform/destructive": 209,
-      "pure unit": 868,
+      "pure unit": 869,
       "unclassified": 414
     },
     "graphOwnedTestArtifacts": [
@@ -2118,9 +2118,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3397,
+    "nimTestBinaryCount": 3400,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3461
+    "testEntryCount": 3464
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18966,6 +18966,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_receipt",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_nix_receipt.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_store_identity",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -32885,6 +32903,23 @@
       "source": "libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_carried_daemon_settings",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_runquota"
+      ],
+      "owner": "libs/repro_runquota",
+      "requiresReproBinary": false,
+      "source": "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -57011,6 +57046,29 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_receipt_and_profile_bind_nar_hash",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_interface_artifacts",
+        "repro_local_store",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_rust_binary_finds_the_store_libraries_it_linked",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -61614,7 +61672,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_runquota_daemon_from_another_build_makes_way.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

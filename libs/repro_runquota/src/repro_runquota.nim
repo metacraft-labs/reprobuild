@@ -1735,6 +1735,171 @@ proc holdRunQuotaDaemon*(): bool =
   holdAdoptedDaemon(client)
   true
 
+# ---------------------------------------------------------------------------
+# The settings a retired daemon hands to its replacement.
+#
+# An operator who caps the per-user daemon without a host file does it with
+# budget flags (`runquotad --memory-bytes …`). The daemon `repro` starts in
+# place of a retired one passes no budget flag by design ("What the auto-spawn
+# passes", RunQuota-Host-Configuration.md), so those flags were lost at every
+# image change, silently: a host capped at 16 GiB that way came back with the
+# daemon's default of 75% of physical memory after another install's `repro`
+# ran.
+# So before a daemon is asked to retire, what it pinned by flag is read from
+# its own `topology` report and turned back into the flags that set it, and
+# the replacement is started with them. A pin that cannot be turned back into
+# a flag keeps the daemon from being asked at all.
+#
+# The flags are left in a file beside the per-user socket, because a busy
+# daemon exits after its last client and a LATER invocation starts its
+# replacement. It holds the pins of the daemon being retired now, or
+# nothing: it is written when that daemon agrees to retire and cleared by
+# every other answer (a daemon that stays, or one not asked), so flags left
+# for a daemon an operator has since stopped or replaced by hand are not
+# applied to a later start. It is read back through an allowlist and removed
+# by the start that applies it, which also drops it if that start fails. The
+# replacement it starts has no idle exit: after one, the next start would
+# have nothing to carry. Only the POSIX per-user start applies it; on
+# Windows a daemon with pinned budget flags is not asked to retire.
+# ---------------------------------------------------------------------------
+
+type
+  RunQuotaCarriedSettings* = object
+    args*: seq[string]
+      ## The `runquotad` flags that reproduce what the daemon pinned by flag.
+    uncarried*: seq[string]
+      ## Pinned keys no flag here can reproduce, or why the pins could not be
+      ## read. Non-empty means the daemon must not be asked to retire.
+
+const carriedSettingsName = "runquotad.carried-flags"
+
+proc carriedSettingsPath*(socket: string): string =
+  ## Where the flags a retired per-user daemon hands on are left: beside its
+  ## socket, in the private endpoint directory.
+  socket.parentDir / carriedSettingsName
+
+proc isPoolName(name: string): bool =
+  name.len > 0 and name.allCharsInSet({'A' .. 'Z', 'a' .. 'z', '0' .. '9',
+    '_', '-', '.'})
+
+proc carriedDaemonSettings*(topology: JsonNode): RunQuotaCarriedSettings =
+  ## The flags that reproduce what a daemon pinned by flag, read from its
+  ## `topology` inspection (`host_config.pinned_by_flags` and the values in
+  ## force). A daemon that does not report its pins cannot have them carried.
+  if topology.isNil or topology.kind != JObject or
+      not topology.hasKey("host_config") or
+      topology["host_config"]{"pinned_by_flags"}.isNil or
+      topology["host_config"]["pinned_by_flags"].kind != JArray:
+    result.uncarried.add("its pinned settings (it does not report them)")
+    return
+  var memory = -1'i64
+  var cpu = -1'i64
+  let machines = topology{"machines"}
+  if not machines.isNil and machines.kind == JArray:
+    for machine in machines:
+      if machine{"id"}.getStr == DefaultMachineId:
+        memory = machine{"memory_bytes"}.getBiggestInt(-1)
+        cpu = machine{"cpu_milli"}.getBiggestInt(-1)
+  let pools = topology{"pools"}
+  for node in topology["host_config"]["pinned_by_flags"]:
+    let key = node.getStr
+    if key == "machine.memory_bytes" and memory > 0:
+      result.args.add(["--memory-bytes", $memory])
+    elif key == "machine.cpu_milli" and cpu > 0:
+      result.args.add(["--cpu-milli", $cpu])
+    elif key.startsWith("pools.") and isPoolName(key["pools.".len .. ^1]):
+      let name = key["pools.".len .. ^1]
+      var units = -1
+      if not pools.isNil and pools.kind == JArray:
+        for pool in pools:
+          if pool{"name"}.getStr == name and pool{"source"}.getStr == "flag":
+            units = pool{"units"}.getInt(-1)
+      if units >= 0:
+        result.args.add(["--pool", name & "=" & $units])
+      else:
+        result.uncarried.add(key)
+    else:
+      result.uncarried.add(key)
+
+proc validCarriedArgs(args: seq[string]): bool =
+  ## Only the three budget flags, each with a value of its own shape.
+  if args.len mod 2 != 0:
+    return false
+  var i = 0
+  while i < args.len:
+    let value = args[i + 1]
+    case args[i]
+    of "--memory-bytes", "--cpu-milli":
+      if value.len == 0 or not value.allCharsInSet(Digits):
+        return false
+    of "--pool":
+      let parts = value.split('=', maxsplit = 1)
+      if parts.len != 2 or not isPoolName(parts[0]) or parts[1].len == 0 or
+          not parts[1].allCharsInSet(Digits):
+        return false
+    else:
+      return false
+    i += 2
+  true
+
+proc writeCarriedSettings*(socket: string; args: seq[string]) =
+  ## Leave `args` for the start that replaces the daemon at `socket`; with
+  ## no args, remove any left before. Owner-only, like the directory.
+  let path = carriedSettingsPath(socket)
+  if args.len == 0:
+    discard tryRemoveFile(path)
+    return
+  writeFile(path, args.join("\n") & "\n")
+  setFilePermissions(path, {fpUserRead, fpUserWrite})
+
+proc readCarriedSettings*(socket: string): tuple[args: seq[string];
+                                                 warning: string] =
+  ## The flags a retired daemon left for its replacement, or none. A file
+  ## that holds anything but the allowlisted budget flags is not applied,
+  ## and the warning says so.
+  let path = carriedSettingsPath(socket)
+  if not fileExists(path):
+    return
+  var args: seq[string]
+  try:
+    for line in readFile(path).splitLines():
+      if line.len > 0:
+        args.add(line)
+  except CatchableError as error:
+    result.warning = "could not read " & path & ": " & error.msg
+    return
+  if not validCarriedArgs(args):
+    result.warning = path & " holds something other than --memory-bytes, " &
+      "--cpu-milli and --pool settings; not applied"
+    return
+  result.args = args
+
+proc clearCarriedSettings*(socket: string) =
+  ## The start that applied the carried flags is done with them.
+  discard tryRemoveFile(carriedSettingsPath(socket))
+
+proc withCarriedSettings*(budgetArgs, carried: seq[string]): seq[string] =
+  ## The budget flags to start a replacement with: `budgetArgs` (the
+  ## auto-spawn's own, at most the explicit `REPROBUILD_RUNQUOTA_MEMORY_BYTES`
+  ## override), and every carried flag `budgetArgs` does not already set. An
+  ## explicit override is a statement for this start, so it wins.
+  result = budgetArgs
+  var i = 0
+  while i + 1 < carried.len:
+    let flag = carried[i]
+    var already = false
+    if flag != "--pool":
+      already = flag in budgetArgs
+    else:
+      let name = carried[i + 1].split('=', maxsplit = 1)[0]
+      for j in 0 ..< budgetArgs.len - 1:
+        if budgetArgs[j] == "--pool" and
+            budgetArgs[j + 1].split('=', maxsplit = 1)[0] == name:
+          already = true
+    if not already:
+      result.add([flag, carried[i + 1]])
+    i += 2
+
 proc decideRunQuotaHandover*(candidate: string;
                              vacateWaitMs = 5_000): RunQuotaHandoverReport =
   ## Ask the ``runquotad`` at the default endpoint to make way for
@@ -1792,6 +1957,35 @@ proc decideRunQuotaHandover*(candidate: string;
       "for " & candidate & "; if it is from a replaced install, stop it " &
       "once no build is running and the next build starts this one's"
     return
+  # WHAT IT PINNED GOES WITH IT, OR IT STAYS (see "The settings a retired
+  # daemon hands to its replacement" above). The daemon's image is known
+  # only from its answer to the request, so a daemon whose pins cannot be
+  # carried is not asked at all: it is adopted and held, whichever image it
+  # runs (for this install's own it changes nothing; it would have stayed).
+  var carried: RunQuotaCarriedSettings
+  try:
+    carried = carriedDaemonSettings(parseJson(
+      client.inspectionJson("topology")))
+  except CatchableError as error:
+    carried.uncarried.add("its pinned settings (they could not be read: " &
+      error.msg & ")")
+  when not defined(posix):
+    # Only the POSIX per-user start applies carried flags: elsewhere a
+    # replacement would be started without them, so a pinned daemon stays.
+    if carried.args.len > 0:
+      carried.uncarried.add("its pinned budget (" & carried.args.join(" ") &
+        "), which a replacement on this platform is not started with")
+  if carried.uncarried.len > 0:
+    # Flags an earlier request left are not this daemon's to hand on.
+    when defined(posix):
+      writeCarriedSettings(endpoint.path, @[])
+    holdAdoptedDaemon(client)
+    result.note = "the running runquotad pins " &
+      carried.uncarried.join(", ") & " by flag, which a replacement could " &
+      "not be given, so it was not asked to make way for " & candidate &
+      "; if it is from another build, stop it and start it again with " &
+      "those flags, or set them in the host file"
+    return
   var answer: DaemonRetirementMessage
   try:
     answer = client.retireDaemon(expectedImageDigest = digest,
@@ -1805,6 +1999,20 @@ proc decideRunQuotaHandover*(candidate: string;
     result.note = "could not ask the running runquotad to make way for " &
       candidate & ": " & error.msg
     return
+  # The file holds the pins of the daemon being retired NOW, or nothing: a
+  # daemon that stays (current, refused, managed) leaves no file behind, so
+  # flags an earlier request left -- for a daemon an operator has since
+  # stopped or replaced by hand -- are never applied to a later start.
+  when defined(posix):
+    try:
+      writeCarriedSettings(endpoint.path,
+        if answer.decision == retirementRetiring: carried.args else: @[])
+    except CatchableError as error:
+      if answer.decision == retirementRetiring and carried.args.len > 0:
+        result.note = "the running runquotad is retiring, but the budget " &
+          "it pinned (" & carried.args.join(" ") & ") could not be left " &
+          "for its replacement (" & error.msg & "); the replacement starts " &
+          "without it"
   case answer.decision
   of retirementManaged:
     # The service manager owns its lifetime; no client can retire it, so

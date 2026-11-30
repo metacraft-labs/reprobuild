@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22367,
-      "suite": 5258
+      "case": 22390,
+      "suite": 5264
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26600,
+      "nim-unittest": 26629,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27625,
+    "itemsTotal": 27654,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22367,
-    "casesAddressableThroughTheSurface": 21048,
+    "caseItemsInCatalog": 22390,
+    "casesAddressableThroughTheSurface": 21071,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22347,
+    "distinctCaseIdentities": 22370,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3380,
-      "compared": 3389,
+      "agree": 3383,
+      "compared": 3392,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3389,
+    "sourcesAddressableThroughTheSurface": 3392,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3397,
-    "trackedStaticCaseCount": 21464
+    "trackedNimSuiteSources": 3400,
+    "trackedStaticCaseCount": 21487
   },
   "schemaVersion": 2,
   "surface": {
@@ -857,6 +857,7 @@
     "libs/repro_core/tests/t_nix_configuration_env.nim",
     "libs/repro_core/tests/t_nix_eval_plan.nim",
     "libs/repro_core/tests/t_nix_realise_policy.nim",
+    "libs/repro_core/tests/t_nix_receipt.nim",
     "libs/repro_core/tests/t_nix_store_identity.nim",
     "libs/repro_core/tests/t_nix_store_references_scan.nim",
     "libs/repro_core/tests/t_nix_store_roots_large_closure.nim",
@@ -1609,6 +1610,7 @@
     "libs/repro_resources/tests/t_rp5b_resource_protocol_marshalling.nim",
     "libs/repro_resources/tests/t_rss_ssz_envelope_roundtrip.nim",
     "libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim",
+    "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
     "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim",
     "libs/repro_selfhost/tests/t_self_store_root_matches_the_store.nim",
     "libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim",
@@ -2935,6 +2937,7 @@
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
     "tests/integration/t_nix_expression_closure_keys.nim",
     "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
+    "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",
     "tests/integration/t_nix_tool_realizations_are_gc_rooted.nim",
     "tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim",

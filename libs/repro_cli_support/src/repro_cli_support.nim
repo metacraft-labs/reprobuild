@@ -29408,8 +29408,30 @@ when not defined(windows):
     let budget = autoRunQuotaBudgetArgs(readHostConfig())
     for warning in budget.warnings:
       stderr.writeLine("repro: warning: " & warning)
-    var args = @["--socket", socket, "--idle-exit-after", $idleSeconds]
-    args.add(budget.args)
+    # THE ONE EXCEPTION TO "NO BUDGET": the replacement of a daemon `repro`
+    # retired keeps what that daemon pinned by flag (`readCarriedSettings`,
+    # left by `decideRunQuotaHandover`). Those flags were an operator's,
+    # for this endpoint; dropping them dropped, say, a memory cap at every
+    # image change, silently.
+    let carried = readCarriedSettings(socket)
+    if carried.warning.len > 0:
+      stderr.writeLine("repro: warning: " & carried.warning)
+      # Said once; a file that cannot be applied is not kept to say it again.
+      clearCarriedSettings(socket)
+    if carried.args.len > 0:
+      stderr.writeLine("repro: note: starting runquotad with the settings " &
+        "the daemon it replaces pinned by flag, and no idle exit: " &
+        carried.args.join(" "))
+    # A replacement that carries pins does not idle out: the file is consumed
+    # by this start, so after an idle exit the next start would have nothing
+    # to carry and the pins would be lost after all, ten minutes later. The
+    # daemon it replaces was started by hand with those flags and stayed up;
+    # this one stays up too, until it is retired in turn (and hands them on)
+    # or stopped.
+    var args = @["--socket", socket]
+    if carried.args.len == 0:
+      args.add(["--idle-exit-after", $idleSeconds])
+    args.add(withCarriedSettings(budget.args, carried.args))
     let logPath = socket.parentDir / userEndpointLogName
     let logFd = openUserDaemonLog(logPath)
     var launch: UserDaemonLaunch
@@ -29421,9 +29443,25 @@ when not defined(windows):
     # still not listening at the ceiling. Returned or raised, the
     # intermediate process that started it has been released and reaped:
     # nothing of the start is left for this process to reap.
-    let pid = waitForUserDaemon(launch, runquotad, socket, logPath,
-      proc (): bool = holdRunQuotaDaemon())
+    let pid =
+      try:
+        waitForUserDaemon(launch, runquotad, socket, logPath,
+          proc (): bool = holdRunQuotaDaemon())
+      except CatchableError as error:
+        if carried.args.len > 0:
+          # A start that fails with the carried flags would fail the same
+          # way every time after: they are dropped, and the error says so.
+          clearCarriedSettings(socket)
+          error.msg.add("\n(it was started with the budget flags the " &
+            "daemon it replaces had pinned: " & carried.args.join(" ") &
+            "; they are dropped, and the next start uses the host " &
+            "configuration)")
+        raise
     result = spawnedDaemonProcess(pid)
+    # Applied: the daemon now holds them, and reports them as its own pins
+    # when it is retired in turn.
+    if carried.args.len > 0:
+      clearCarriedSettings(socket)
     # DA-2 -- DERIVED class-3 IPC trust. We spawned this daemon, so its pid is
     # a fact this process holds rather than a claim anyone made, and
     # `trustDaemonWeSpawned` takes the `Process` precisely so that stays true
