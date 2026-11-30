@@ -684,8 +684,10 @@ The test driver:
 5. Runs `repro home apply` for real (the WSL instance IS the
    disposable sandbox per the M6 brief).
 6. Verifies on-disk materialization: marker file, hello.sh
-   executable + output, PATH contribution managed block, shell-
-   integration managed block (with `repro:home:` sentinels).
+   executable + output, PATH contribution managed block,
+   `env.userVariable` managed block (`export REPRO_M6_HOME_APPLY=...`
+   in the same rc file), shell-integration managed block (with
+   `repro:home:` sentinels). A missing one fails the gate.
 7. Re-runs `repro home apply --plan` and asserts the plan reports
    `plan status: no-op (matches the active generation)` + `0 drift`.
 
@@ -713,16 +715,13 @@ in the SYSTEM scope, which is M7's territory: Debian's
 `/usr/share/bash-completion/` vs Fedora's `/etc/bash_completion.d/`
 etc.).
 
-### Closed finding: `env.userVariable` POSIX arm landed
+### `env.userVariable` on POSIX
 
-Pre-fix: `applyUserVariableCreate` / `applyUserVariableUpdate` /
+`applyUserVariableCreate` / `applyUserVariableUpdate` /
 `applyUserVariableDestroy` in
 `libs/repro_home_resources/src/repro_home_resources/drivers/env_user.nim`
-were gated `when defined(windows):` and were no-ops on POSIX. The
-M6 step 6d soft-warned on the gap so it surfaced in the logs.
-
-The POSIX arm now writes `export <name>='<value>'` into a per-variable
-managed block (`repro-home-env-<name>`) in the same shell rc file the
+write `export <name>='<value>'` into a per-variable managed block
+(`repro-home-env-<name>`) in the same shell rc file the
 `env.userPath` driver owns
 (`defaultUserPathHostFile()`-resolved, overridable via
 `REPRO_HOME_POSIX_PATH_RC` for tests). The destroy direction removes
@@ -731,16 +730,12 @@ content intact. The post-apply digest matches the re-observed
 managed-block bytes so the lifecycle algorithm reports no-op on
 re-apply.
 
-Regression coverage:
+Unit coverage:
 `libs/repro_home_resources/tests/t_smoke_home_resources.nim` →
 `Recipe-Val side-finding: POSIX env.userVariable arm` (6 tests:
 render, escape, block-id stability, create round-trip, destroy
-round-trip, two-var coexistence).
-
-All 5 home-scope primitives (`fs.userFile` x2, `env.userPath`,
-`shell.integration`, `env.userVariable`) now materialize correctly
-on all 5 non-NixOS distros. M6 step 6d can be promoted from
-soft-warn to hard-assert at the next harness pass.
+round-trip, two-var coexistence). M6 step 6 checks the same block on
+each distro, after a real `repro home apply`.
 
 ### Running M6 acceptance
 
