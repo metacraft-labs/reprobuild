@@ -381,6 +381,14 @@ dev-shell-hooks:
 test-run-tests-runquota-endpoint:
     bash ./tests/test_run_tests_runquota_endpoint.sh
 
+# The tests that start a real `runquotad` stop it when they end early on an
+# OS with no /proc (macOS), emulated on Linux by hiding /proc in a user and
+# mount namespace. Needs `runquota`, `runquotad` and, on Linux, unprivileged
+# user namespaces; see
+# tests/test_runquota_daemon_tests_stop_their_daemon_without_proc.sh.
+test-runquota-daemon-tests-stop-their-daemon-without-proc:
+    bash ./tests/test_runquota_daemon_tests_stop_their_daemon_without_proc.sh
+
 # The `nim check` sweep in `just lint` leases each check from RunQuota, and
 # runs at most four at a time where no daemon answers, instead of one per
 # processor. Needs `runquota` and `runquotad`; see
