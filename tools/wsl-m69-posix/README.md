@@ -68,25 +68,30 @@ overall verdict; `DONE` is written last.
 
 ## systemd-in-WSL: scope of the systemd.systemUnit gate
 
-Ubuntu 22.04 WSL supports systemd-as-PID-1 via `/etc/wsl.conf` (`[boot]
-systemd=true`) and a `wsl --terminate` + re-enter cycle. We do **not**
-activate systemd-as-PID-1 in this harness; instead, the
-`systemd.systemUnit` gate is scoped to:
+`systemctl daemon-reload` and `systemctl show` are requests to the
+running system manager: without systemd as PID 1 there is nothing to
+reload or to ask, and `systemctl` either refuses ("System has not been
+booted with systemd as init system") or, where it decides it runs in a
+chroot, skips the verb and exits 0 having checked nothing. So the harness
+boots the throwaway distro with systemd as PID 1. Provisioning writes
+`[boot] systemd=true` to the distro's `/etc/wsl.conf`, runs
+`wsl --terminate <distro>`, and re-enters it before the gate stage, which
+first asserts that PID 1 is `systemd` and fails the run otherwise. The
+`systemd.systemUnit` gate then:
 
-  * write a `.service` unit under `/etc/systemd/system/`;
-  * call `systemctl daemon-reload` (which works without systemd-as-PID-1
-    - it parses the unit file from disk and validates it);
-  * call `systemctl show` (parses from the unit file on disk);
-  * exercise the drift-detection + rollback path on the unit file.
+  * writes a `.service` unit under `/etc/systemd/system/`;
+  * calls `systemctl daemon-reload`, which makes the manager load it;
+  * calls `systemctl show` and asserts the manager reports the unit as
+    loaded from that file;
+  * exercises the drift-detection + rollback path on the unit file.
 
 The fixture sets `enabled = false` in its `systemd.systemUnit { ... }`
 resource, so the driver does **not** call `systemctl enable --now`. The
 real `enable --now` + active-state runtime path is **deferred to a
 Hyper-V / real-Linux VM**, consistent with M69's existing deferrals for
-runtime paths that cannot run inside the M69 Phase C sandbox. This
-trade-off keeps the harness simple and reliable while still genuinely
-exercising the file-on-disk + daemon-reload + drift + rollback contract
-the M69 spec asserts.
+runtime paths that cannot run inside the M69 Phase C sandbox. The
+harness still exercises the file-on-disk + daemon-reload + drift +
+rollback contract against a running manager.
 
 ## Why `wsl --import` from a rootfs tarball
 
