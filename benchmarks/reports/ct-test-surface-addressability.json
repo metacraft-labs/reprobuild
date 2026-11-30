@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22353,
-      "suite": 5253
+      "case": 22359,
+      "suite": 5256
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26581,
+      "nim-unittest": 26590,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27606,
+    "itemsTotal": 27615,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22353,
-    "casesAddressableThroughTheSurface": 21034,
+    "caseItemsInCatalog": 22359,
+    "casesAddressableThroughTheSurface": 21040,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22333,
+    "distinctCaseIdentities": 22339,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3377,
-      "compared": 3386,
+      "agree": 3378,
+      "compared": 3387,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3386,
+    "sourcesAddressableThroughTheSurface": 3387,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3394,
-    "trackedStaticCaseCount": 21450
+    "trackedNimSuiteSources": 3395,
+    "trackedStaticCaseCount": 21456
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a9a2bc34906bf4e21ac3dc7f045da1048716c91adbb6a4e8e5ac09744e9a00df"
+    "sha256": "d35b310617445aa7f3a8314d596f8677be83dd614f87c781bd0ec2dbb62e1272"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -537,6 +537,7 @@
     "libs/repro_binary_cache_server/tests/t_repro_binary_cache_https_publish_authz.nim",
     "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
     "libs/repro_binary_cache_server/tests/t_store_manifest_replaces_atomically.nim",
+    "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
     "libs/repro_build_engine/tests/t_a_portable_hit_restores_stored_outputs.nim",
     "libs/repro_build_engine/tests/t_a_run_records_the_class_of_the_edge_that_ran.nim",
     "libs/repro_build_engine/tests/t_action_cache_output_integrity.nim",

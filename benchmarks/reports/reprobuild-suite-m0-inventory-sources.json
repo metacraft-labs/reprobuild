@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3394,
+    "nimTestBinaries": 3395,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 868,
-    "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3458
+    "staticallyDetectedRuntimeCompilerFlowTests": 167,
+    "testEntries": 3459
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1895,7 +1895,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1936,
+      "integration": 1937,
       "platform/destructive": 209,
       "pure unit": 868,
       "unclassified": 414
@@ -2118,11 +2118,31 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3394,
+    "nimTestBinaryCount": 3395,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3458
+    "testEntryCount": 3459
   },
   "staticallyDetectedRuntimeCompilerFlows": [
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "src"
+          ],
+          "line": 124,
+          "path": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "[getEnv(\"CC\", \"cc\"), \"-O1\", src, \"-o\", dest]))"
+        }
+      ],
+      "source": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim"
+    },
     {
       "class": "graph-fixture",
       "matches": [
@@ -12724,6 +12744,27 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_level1_capture_is_never_published",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {

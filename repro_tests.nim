@@ -2053,6 +2053,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_binary_cache_server_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
+    binary: "build/test-bin/t_a_level1_capture_is_never_published",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_build_engine_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_a_portable_hit_restores_stored_outputs.nim",
     binary: "build/test-bin/t_a_portable_hit_restores_stored_outputs",
     defines: @[],
@@ -2878,7 +2890,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_libs_repro_build_engine_tests_g01",
+    group: "t_group_libs_repro_build_engine_tests_g02",
     singleReason: ""),
   TestSpec(
     source: "libs/repro_build_engine/tests/t_pattern_scoped_enumeration_keys_only_matching_entries.nim",
