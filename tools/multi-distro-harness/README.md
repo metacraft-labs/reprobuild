@@ -1102,13 +1102,23 @@ matching fetcher block (`debian|ubuntu` -> apt; `fedora` -> dnf;
 
 **Per-fetcher dedup verdict (verified):**
 
-- Per-fetcher dedup works as designed. The orchestrators' "if data
-  dir already exists" cache-hit branches (apt_mvp.sh L391, dnf_mvp.sh
-  L586, pacman_mvp.sh L563) short-circuit the second realize of the
-  same upstream sha256.
+- Per-fetcher dedup works as designed: the second realize of the same
+  upstream sha256 is a cache hit on the published prefix.
 - The composed FHS tree is ALSO cached by closure digest, and the
   per-fetcher index file (`Packages.gz` / `primary.xml.gz` / `desc`
   dir) is cached by its own upstream sha256.
+
+**Publication rule.** A prefix or composed tree is a cache hit only once
+it is complete. Each orchestrator fetches and verifies the package, unpacks
+it into a staging directory beside its destination
+(`sha256-<upstream-bytes-sha>-<pkg>.tmp-<pid>/`), and renames the staging
+directory onto `sha256-<upstream-bytes-sha>-<pkg>/` only after the unpack
+succeeds. The composed tree is linked into a staging directory and renamed
+onto `composed-<closure-digest>/` the same way. A realize treats only the
+renamed directory as a hit and ignores leftover staging directories, so an
+interrupted or concurrent realize never publishes, or reads, a partial
+prefix. When two realizes race, the first rename wins and the loser
+discards its staging copy.
 
 **Cross-fetcher dedup verdict (not possible by design):**
 
