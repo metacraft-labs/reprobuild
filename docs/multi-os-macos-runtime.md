@@ -168,7 +168,7 @@ The PoC harvests Darling from the **upstream release page** —
 * **CLI subset** (installed for the PoC): `darling-core`,
   `darling-system`, `darling-cli`, `darling-cli-gui-common`,
   `darling-cli-python2-common`. ~108 MB extracted; this is what's
-  needed for `darling shell --command "<cli-binary>"`.
+  needed for `darling shell <cli-binary>`.
 * **Optional metapackage** (NOT installed): `darling` (pulls in
   `darling-perl`, `darling-ruby`, `darling-python2`, `darling-gui`,
   `darling-pyobjc` → ~70 MB additional, none required by our CLI tool
@@ -220,7 +220,7 @@ path.
 
 ## DPREFIX initialization timing — bake at ISO build
 
-`darling shell --command true` (first invocation) cold-inits the
+`darling shell true` (first invocation) cold-inits the
 DPREFIX: lays out `/System/`, `/Applications/`, `/Library/`,
 `/Users/<uid>/`, `/private/`, etc., extracts bundled macOS framework
 stubs into the prefix overlay, and starts `darlingserver`. Cold init
@@ -415,7 +415,7 @@ post-PoC follow-ups but DO NOT block D1-M2.
 2. **No Cocoa / GUI applications.** Darling's GUI subsystem
    (`darling-gui`, `darling-iokitd`, etc.) is preview-quality; the
    reproos rootfs ships no X11/Wayland anyway. PoC tools are
-   CLI-only by selection. The `darling shell --command "<cli>"`
+   CLI-only by selection. The `darling shell <cli>`
    invocation path doesn't go through the GUI layers.
 3. **No Apple Silicon (arm64) native binaries.** The Darling project's
    prebuilt .debs target x86_64 hosts and execute x86_64 Mach-O
@@ -455,7 +455,7 @@ post-PoC follow-ups but DO NOT block D1-M2.
    service or an `rc.local` hook in the initramfs). D4's wall-clock
    budget allows for one cold start.
 8. **Preview-quality risk on any given tool.** Even
-   `darling shell --command "echo ok"` is documented working; running
+   `darling shell echo ok` is documented working; running
    real CLI tools may surface unimplemented syscall stubs. The D1 P3
    verification gate includes an optional smoke test against the
    tool of choice; D3 can swap tools if needed.
@@ -480,17 +480,18 @@ creates a fresh DPREFIX in a Linux environment. Acceptance:
 * `$DPREFIX/System/` exists post-init.
 * `$DPREFIX/Applications/repro-store/` exists (pre-created by the
   script).
-* `DPREFIX=<path> darling shell --command "echo ok"` prints `ok`.
+* `DPREFIX=<path> darling shell echo ok` prints `ok` and exits 0.
 
 The script unsets X11-related env vars to ensure a headless cold
 init. The verification is documented as having three acceptable
 outcomes:
 
-1. **Best case**: `darling shell --command "echo ok"` prints `ok` +
+1. **Best case**: `darling shell echo ok` prints `ok`, exits 0, and
    the `Applications/` skeleton is fully populated → D1 P3 PASS.
-2. **Acceptable case**: `darling shell` runs but logs
-   `darlingserver`-startup info messages → D1 P3 PASS with
-   documented warnings.
+2. **Acceptable case**: `darling shell echo ok` prints `ok` and exits
+   0, and also logs `darlingserver`-startup info messages → D1 P3 PASS
+   with documented warnings. Startup messages without the `ok` line are
+   a FAIL.
 3. **Failure case**: `darling shell` hangs waiting for
    `darlingserver` or aborts on a missing FUSE mount → D1 P3 FAIL;
    mitigation documented as a path forward.
