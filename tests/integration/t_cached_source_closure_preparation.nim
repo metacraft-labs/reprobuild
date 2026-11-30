@@ -83,7 +83,12 @@ proc runCli(binary, root: string; args: seq[string];
       ("REPROBUILD_NO_RUNQUOTA", "1"),
       ("REPRO_CACHES_CONFIG", root / "no-global-caches.conf"),
       ("REPRO_BINARY_CACHE_URL", ""),
+      # ``0`` leaves every in-process cache path on (Binary-Caches.md
+      # §"Turning the in-process paths off"), the ``repro build``
+      # publisher included, so a keypair that publisher mints must stay
+      # under this test's scratch root, not the operator's home.
       ("REPRO_CACHE_DISABLE", "0"),
+      ("REPRO_BINARY_CACHE_AUTO_CRED_DIR", root / "auto-producer-keypair"),
       ("REPROBUILD_WORK_ROOT", ""),
       ("REPRO_LOCAL_STORE", root / "local-store")]:
     env[key] = value

@@ -12564,13 +12564,15 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_binary_cache_client"
+        "repro_binary_cache_client",
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": false,
       "source": "libs/repro_binary_cache_client/tests/t_r1_caches_config.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 10,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

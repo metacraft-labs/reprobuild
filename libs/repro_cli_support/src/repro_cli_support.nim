@@ -4970,7 +4970,7 @@ proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph):
       stderr: "no tagged materialized binary-cache entries in selected graph"))
 
 proc materializedSubstitutionConfigured(): bool =
-  if getEnv("REPRO_CACHE_DISABLE", "") in ["1", "true", "yes"]:
+  if bcCachesConfig.binaryCacheDisabled():
     return false
   try:
     bcCachesConfig.loadEndpoints().len > 0
