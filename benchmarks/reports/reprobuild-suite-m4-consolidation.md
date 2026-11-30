@@ -23,7 +23,8 @@ constraint on M4 is therefore isolation, not cost.
 Wall-clock is reported where taken but is not the basis of any claim here: the
 host carried other users' load throughout, and a measurement whose timings are
 a function of our own load is not measuring the tree. CPU seconds are stable
-under contention and are what CI is billed for.
+under contention. They measure compile work, not cost: no CI meter or tariff
+was read.
 
 Every binary in this report was compiled fresh against the current toolchain
 pin. No number here is read from a pre-existing binary.
