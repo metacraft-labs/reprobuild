@@ -52,9 +52,10 @@ my-zig-workspace/
   zigcalc/src/main.zig       # `extern fn ziglib_add(a, b: i32) i32`
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

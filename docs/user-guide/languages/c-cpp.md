@@ -58,9 +58,10 @@ my-c-workspace/
 The `calc/src/calc.c` `#include "mathlib/add.h"` line is what the
 scanner reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

@@ -52,9 +52,10 @@ my-d-workspace/
   dcalc/src/main.d           # `extern (C) int dlib_add(int a, int b);`
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

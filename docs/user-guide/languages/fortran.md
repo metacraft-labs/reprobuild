@@ -53,9 +53,10 @@ my-fortran-workspace/
   fortcalc/src/main.f90      # calls into fortlib
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

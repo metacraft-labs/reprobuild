@@ -48,9 +48,10 @@ my-nim-workspace/
     greet.nim                # exports `proc greet*(...)`
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

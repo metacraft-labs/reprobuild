@@ -166,7 +166,9 @@ The `repro.scanned-deps.nim` file is **computer-authored** — generated
 by `repro deps refresh`, with a "DO NOT EDIT" header. Reprobuild walks
 the workspace, reads import lines from your sources, and emits the
 inter-target dependency edges into that file. You commit it; CI checks
-that it's up to date via `repro deps refresh --check`.
+that it's up to date via `repro deps refresh --check`. A new project
+runs `repro deps refresh` once before its first `repro build`: `repro.nim`
+includes the file, so it cannot be compiled until the file exists.
 
 **Use Mode 3 when:**
 - New project, no ecosystem manifest yet.

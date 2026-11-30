@@ -50,9 +50,10 @@ my-go-workspace/
 The `calc/main.go` `import "mathlib"` line is what the scanner reads
 to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
