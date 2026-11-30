@@ -496,6 +496,7 @@ libs/repro_core/tests/t_n51_host_tar_resolution.nim	nim	5
 libs/repro_core/tests/t_nim_dep_scanner.nim	nim	19
 libs/repro_core/tests/t_nix_configuration_env.nim	nim	8
 libs/repro_core/tests/t_nix_eval_plan.nim	nim	28
+libs/repro_core/tests/t_nix_realise_policy.nim	nim	9
 libs/repro_core/tests/t_nix_store_identity.nim	nim	30
 libs/repro_core/tests/t_nix_store_references_scan.nim	nim	15
 libs/repro_core/tests/t_nix_store_roots_large_closure.nim	nim	4
@@ -2358,6 +2359,7 @@ tests/integration/t_hpke_rejects_wrong_recipient.nim	nim	12
 tests/integration/t_hpke_rfc9180_vectors.nim	nim	8
 tests/integration/t_implicit_test_aggregate_is_certificate_producing.nim	nim	1
 tests/integration/t_import_of_a_moved_stdlib_module_names_the_new_home.nim	nim	3
+tests/integration/t_impure_nix_expression_reevaluates_every_build.nim	nim	1
 tests/integration/t_in_package_realization_keys.nim	nim	6
 tests/integration/t_inference_commitment_is_hiding_and_binding.nim	nim	15
 tests/integration/t_infra_apply_cache_hit_preserves_present_outputs.nim	nim	3
@@ -2570,6 +2572,7 @@ tests/integration/t_nix_daemon_ipc.nim	nim	9
 tests/integration/t_nix_daemon_provisioner.nim	nim	12
 tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim	nim	1
 tests/integration/t_nix_expression_closure_keys.nim	nim	8
+tests/integration/t_nix_realise_unsandboxed_not_publishable.nim	nim	3
 tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim	nim	4
 tests/integration/t_nix_tool_realizations_are_gc_rooted.nim	nim	1
 tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim	nim	7

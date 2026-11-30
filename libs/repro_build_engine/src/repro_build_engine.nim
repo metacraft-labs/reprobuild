@@ -22812,8 +22812,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         else: joinUnderCwd(action.cwd, output)
       result.add(absolutePath(path))
 
-  proc nixRecordOutputs(action: BuildAction; absentIsLost: bool) =
-    ## Scan the action's outputs into its manifest and root what they name.
+  proc nixRecordOutputs(action: BuildAction; absentIsLost: bool):
+      seq[string] {.discardable.} =
+    ## Scan the action's outputs into its manifest and root what they name,
+    ## and return the store paths they name that are not in the store.
     ## A failure is a trace event, not a failed build; see the ledger note.
     let key = nixRootsKey(action)
     let recordStart = statStart()
@@ -22821,6 +22823,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       let outcome = recordOutputRoots(nixRootsLedger, key, action.id,
         nixRootsOutputs(action), storeDir = nixRootsStoreDir,
         absentIsLost = absentIsLost)
+      result = outcome.absent
       if outcome.rooted.len > 0 or outcome.absent.len > 0:
         runResult.trace(action.id, "nix-gc-roots",
           "rooted=" & $outcome.rooted.len &
@@ -24971,6 +24974,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # host reuses them (a record installed from a peer was otherwise
     # rejected on every warm build).
     record = cache.refreshRestoredOutputs(record, action.cwd)
+    # The restored bytes may name Nix store paths collected since they were
+    # recorded: a record of drvPath A, then one of B (whose run let A's GC
+    # root go), a collection, and A again. The detection before the lookup
+    # (`nixOutputsLostPaths`) read the manifest of the outputs that were on
+    # disk then, which were B's. So the restored outputs are recorded and
+    # rooted here, the scan completion would otherwise do, and a restore
+    # naming a store path that is gone is declined: the action re-executes
+    # and produces the paths again, which no record can do.
+    if nixRootsApply(action):
+      let absent = nixRecordOutputs(action, absentIsLost = false)
+      if absent.len > 0:
+        return decline("the restored outputs name Nix store paths that are " &
+          "no longer in the store (" & absent.join(", ") & "), so the " &
+          "record cannot stand for them; re-running")
     RestoreOutcome(ok: true, detail: "restored")
 
   # `fileMetadataCache` used to be allocated HERE, empty, immediately after the
@@ -25789,6 +25806,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       (status == asCacheHit and detail notin
         ["outputs-present", "portable-outputs-present", "portable-resolved"])
     if not produced and nixLedgerLookup(action).found:
+      return
+    # A local restore recorded its outputs itself, before it was accepted.
+    if not launched and status == asCacheHit and detail == "restored" and
+        nixRootsKey(action) in nixRecordedThisBuild:
       return
     # Produced bytes: whatever they name that is absent, the producer named
     # absent, and re-executing would not change it. Reused bytes reaching

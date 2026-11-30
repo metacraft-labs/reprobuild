@@ -877,13 +877,14 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
         isAvailableForUse(useDef, hostRealizationTarget()):
       # Use the same acquisition edges as build-time tool resolution. Their
       # metadata binds selector ownership, their checksum inputs invalidate
-      # edited flake files, and expression-file acquisitions stay uncacheable.
+      # edited flake files, and an expression-file acquisition is evaluated
+      # by its `nix-eval` edges and realised by a `nix-realise` edge keyed by
+      # the `drvPath` they write (Edge-Derived-Identities.md §5.2).
       # The foreign edge's cwd is its tool store for GC-root accounting; the
       # provider compilation keeps its separate workDir below.
       let plan = nixAcquisitionPlan(useDef)
-      # Expression-file builders deliberately draw a new nonce per request.
-      # Coalesce equal acquisitions before creating them, while preserving
-      # their uncacheable disposition across separate activations.
+      # Coalesce equal acquisitions before creating them: one set of edges
+      # per selector and expression file.
       let acquisition = selectorRoot & "\0" & plan.nixSelector & "\0" &
         plan.nixExpressionFile
       if acquisition in seen:

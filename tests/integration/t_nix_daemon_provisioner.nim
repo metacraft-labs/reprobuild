@@ -25,6 +25,7 @@ import std/[unittest, os, osproc, streams, strutils, strtabs, tables, json,
 import repro_core/process_env
 import repro_core
 import repro_core/dependency_gathering
+import repro_core/nix_realise
 import repro_build_engine
 import repro_dev_env_engine
 import repro_interface_artifacts
@@ -276,18 +277,24 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       let drvPathFile = parseJson(realise.builtinText)["drvPathFile"].getStr()
       check drvPathFile == expressionActions[0].outputs[0]
       check drvPathFile in realise.inputs
-      check callerRoot / "tool.nix" in realise.inputs
-      check not realise.cacheable
+      # The `nix-realise` edge (M19 deliverable 3): keyed by the `drvPath`,
+      # not the expression, and cacheable as this host's store sandbox
+      # setting allows.
+      check callerRoot / "tool.nix" notin realise.inputs
+      check realise.cacheable ==
+        nixRealisePolicy(hostNixRealiseSetting()).cacheable
 
   when not defined(windows):
     # Nix provisions nothing for a Windows host, so there is no edge to
     # inspect there.
-    test "a provision edge for a Nix expressionFile is never cacheable":
-      # Owner decision, 2026-10-14 (Edge-Derived-Identities.md §7 rider):
-      # until the M19 edges exist, a Nix tool use with an expressionFile is
-      # never served from a cache. This edge is keyed by the selector alone,
-      # so for such a use it must run every time; a selector-only use stays
-      # cacheable.
+    test "a provision edge for a Nix expressionFile realises its drvPath":
+      # Until M19 deliverable 3, by owner decision of 2026-10-14
+      # (Edge-Derived-Identities.md §7 rider), a Nix tool use with an
+      # expressionFile was never served from a cache. Its provision edge is
+      # now the `nix-realise` edge of the `drvPath` its evaluation writes
+      # (§5.2): cacheable as this host's store sandbox setting allows, while
+      # the evaluation in front of it runs every time. A selector-only use
+      # stays cacheable.
       let fixtureRoot = prepareFixtureRoot(findRepoRoot())
       defer: removeDir(fixtureRoot)
       let selectorOnly = InterfaceToolUse(packageSelector: "sh",
@@ -312,7 +319,11 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       check actions.len == 3
       check provisions.len == 2
       check provisions[0].cacheable
-      check not provisions[1].cacheable
+      check provisions[1].cacheable ==
+        nixRealisePolicy(hostNixRealiseSetting()).cacheable
+      for action in actions:
+        if action.argv.len > 0 and action.argv[0] == NixEvalProvisionerName:
+          check not action.cacheable
 
   when defined(posix):
     test "production provisioner rejects non-executable REPROBUILD_NIX_DAEMON_BIN":
