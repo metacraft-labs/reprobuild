@@ -479,6 +479,19 @@ when the installing build no longer exists, for example after a Nix garbage
 collection removed it. Hooks written by older builds still resolve
 `REPROBUILD_REPRO` and then `PATH`, as described above.
 
+Two releases of `repro` often generate exactly the same hook, so neither
+counts the other as a different build. A plain `repro hooks ensure` from
+either one, including the one a dev shell runs on entry, keeps the build the
+hooks already name. The hooks' own repairs after a commit, merge or checkout
+keep it too. While that build still exists, only `--re-anchor` moves the
+hooks to another build. `ensure` reports such hooks as
+`kept-installing-build`, names the build they stay with, and prints the
+command that would move them. If the build they stay with cannot serve the
+checkout (for example, it is too old to read the recipes the pre-push gate
+compiles), the gate refuses and says which build it needs. Re-anchor to that
+build, and the hooks stay with it whichever `repro` your shells resolve
+afterwards.
+
 Relatedly, when a dispatch *does* run and fails, the hook names the binary that
 produced the failure and where it came from. If a refusal surprises you, check
 that line first.

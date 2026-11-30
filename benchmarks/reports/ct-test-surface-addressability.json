@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23003,
-      "suite": 5413
+      "case": 23009,
+      "suite": 5415
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27388,
+      "nim-unittest": 27391,
       "python-pytest": 7,
-      "python-unittest": 1018
+      "python-unittest": 1023
     },
-    "itemsTotal": 28416,
+    "itemsTotal": 28424,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23003,
-    "casesAddressableThroughTheSurface": 21681,
+    "caseItemsInCatalog": 23009,
+    "casesAddressableThroughTheSurface": 21683,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22971,
+    "distinctCaseIdentities": 22977,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3498,
-      "compared": 3507,
+      "agree": 3499,
+      "compared": 3508,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3507,
+    "sourcesAddressableThroughTheSurface": 3508,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3515,
-    "trackedStaticCaseCount": 22097
+    "trackedNimSuiteSources": 3516,
+    "trackedStaticCaseCount": 22099
   },
   "schemaVersion": 2,
   "surface": {
@@ -2960,6 +2960,7 @@
     "tests/integration/t_hooks_ensure_coexists_with_pre_commit_shim.nim",
     "tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim",
     "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
+    "tests/integration/t_hooks_ensure_keeps_the_installing_build_of_a_hook.nim",
     "tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim",
     "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
     "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",

@@ -926,8 +926,9 @@ proc hooksActionFlags(): NimNode {.compileTime.} =
       help = "With `ensure --vcs`: also replace managed hooks that demand a " &
         "contract this build does not generate and no earlier release " &
         "generated (plain `ensure` migrates an earlier release's hooks " &
-        "and leaves these untouched and exits non-zero). Reconcile what " &
-        "supplies repro first"
+        "and leaves these untouched and exits non-zero), and move hooks " &
+        "anchored to another still-working build onto this one (plain " &
+        "`ensure` keeps that anchor). Reconcile what supplies repro first"
     boolFlag shellDirenv is bool,
       help = "The direnv `.envrc` activation block"
     boolFlag shellAutocomplete is bool,

@@ -27737,11 +27737,18 @@ type
       ## root, not cached guard-wide, because two repos of one workspace can
       ## legitimately resolve to different roots (a nested checkout under
       ## ``references/`` is the measured case).
+    buildProbes: Table[string, HookContractServicing]
+      ## ``buildServices``: whether one NAMED build services one contract,
+      ## keyed by path and token. Asked of the installing build an installed
+      ## body names, before ``ensure`` keeps it (CLI/hooks.md §"Plain
+      ## `ensure` keeps the installing build"); a workspace's bodies name a
+      ## handful of builds, so the sweep pays a handful of probes.
 
 proc newHookWriteGuard*(): HookWriteGuard =
   HookWriteGuard(
     probed: initTable[string, HookContractServicing](),
-    recordDirs: initTable[string, string]())
+    recordDirs: initTable[string, string](),
+    buildProbes: initTable[string, HookContractServicing]())
 
 proc interpreter*(guard: HookWriteGuard; repoRoot: string):
     tuple[path, source: string] =
@@ -27770,6 +27777,20 @@ proc servicing*(guard: HookWriteGuard; repoRoot, contract: string):
   guard.probed[contract] = verdict
   verdict
 
+proc buildServices*(guard: HookWriteGuard; build, contract: string): bool =
+  ## Does the build at ``build`` service ``contract``? Memoised per (build,
+  ## token). Unlike ``servicing`` this asks about a NAMED build, not about
+  ## the interpreter this process's environment resolves.
+  if build.len == 0 or contract.len == 0:
+    return false
+  let key = build & "\0" & contract
+  if guard.isNil:
+    return probeHookContractServicing(build, contract).servicing == hcsServices
+  if key notin guard.buildProbes:
+    guard.buildProbes[key] =
+      probeHookContractServicing(build, contract).servicing
+  guard.buildProbes[key] == hcsServices
+
 proc refusalRecordDir*(guard: HookWriteGuard; repoRoot: string): string =
   ## Where a hook installed into ``repoRoot`` may file a contract refusal, or
   ## "" for nowhere. Memoised per repo root; see ``recordDirs``.
@@ -27795,7 +27816,8 @@ proc describeHookInterpreterResolution*(res: HookInterpreterResolution): string 
   res.source & " -> " & describeReproBuild(res.build) & ": " & verdict
 
 proc vcsManagedHookContent(hookName, repoRoot: string;
-                           guard: HookWriteGuard = nil): string =
+                           guard: HookWriteGuard = nil;
+                           keptInstallingBuild = ""): string =
   ## The canonical managed-hook body for ``repoRoot``, carrying the contract
   ## token of THIS build. Drift detection compares the on-disk file to this
   ## exact string. A hook whose body demands this same token but differs
@@ -27807,9 +27829,16 @@ proc vcsManagedHookContent(hookName, repoRoot: string;
   ## This build's own path goes in beside the token, twice: as the escape
   ## hatch the refusal can print, and as the installing build the body
   ## resolves before ``PATH`` (§"Per-install resolution"). Both are part of
-  ## the canonical content, so a hook written by the same build at a
-  ## different path counts as drift and is refreshed on the next ``ensure``
-  ## -- which is what keeps both pointing at a binary that still exists.
+  ## the canonical content, so a hook whose installing build is GONE counts
+  ## as drift and is refreshed on the next ``ensure`` -- which is what keeps
+  ## both pointing at a binary that still exists.
+  ##
+  ## ``keptInstallingBuild`` is the exception (CLI/hooks.md §"Plain `ensure`
+  ## keeps the installing build"): the still-executable installing build of
+  ## the body being replaced, which a plain ``ensure`` bakes in place of this
+  ## build's own path so that the anchor does not move. It is named as the
+  ## author too, because the escape hatch must name the build the hook runs.
+  ## "" (the default) bakes this build.
   ##
   ## ``repoRoot`` is what makes the refusal-record destination (PG-15) a
   ## property of the INSTALL rather than of the generator: the same build
@@ -27821,7 +27850,9 @@ proc vcsManagedHookContent(hookName, repoRoot: string;
   ## one: the refusal prints it as ``REPROBUILD_REPRO=<authorBin> git push``,
   ## and under Nix the hidden image it would otherwise name runs the gate
   ## without the wrapper's variables (see ``thisBuildInstallingPath``).
-  let installing = thisBuildInstallingPath()
+  let installing =
+    if keptInstallingBuild.len > 0: keptInstallingBuild
+    else: thisBuildInstallingPath()
   vcsManagedHookBody(hookName, managedHookContract(hookName),
     ManagedHookSite(
       authorBin: (if installing.len > 0: installing else: publicCliImagePath()),
@@ -27836,6 +27867,19 @@ type
     vheoInstalled ## A fresh install or a missing file was created.
     vheoChainedUserHook ## A pre-existing non-managed hook was preserved as ``<name>.repro-local``.
     vheoRefreshedDrifted ## Sentinel present but body diverged; rewrote canonical content.
+    vheoKeptInstallingBuild
+      ## The body names a DIFFERENT, still-executable installing build that
+      ## generates the same contract as this build, ``--re-anchor`` was not
+      ## given, and nothing else needed changing: the hook stays anchored to
+      ## that build (CLI/hooks.md §"Plain `ensure` keeps the installing
+      ## build"). A success outcome. Ranked just above ``already-up-to-date``,
+      ## so an entry that also needed another repair reports that repair; the
+      ## kept build is still said, by ``keptInstallingBuildLines``.
+      ##
+      ## Before it, the token could not tell two such builds apart (it is
+      ## derived with the site rendered empty), so each counted the other's
+      ## path as drift and baked its own: the hooks flipped to whichever
+      ## build last entered a dev shell or fired a hook.
     vheoRewroteContractlessBody
       ## PG-14 — the managed body that was there demanded NO contract, so it
       ## was written by a build that predates the handshake, and this build
@@ -28149,6 +28193,94 @@ proc removeStaleManagedLocalHook(hooksDir, hookName: string): bool =
     return removeFileIfExists(local)
   false
 
+proc keepableInstallingBuild(body, hookName: string;
+                             guard: HookWriteGuard): string =
+  ## The installing build a plain ``ensure`` keeps when it re-renders
+  ## ``body`` (CLI/hooks.md §"Plain `ensure` keeps the installing build"), or
+  ## "" when it bakes its own.
+  ##
+  ## Kept only when all of these hold, so the rule never strands a hook:
+  ##
+  ## - ``body`` demands the contract this build generates. A foreign token
+  ##   never reaches the writer without ``--re-anchor``, and a contract-less
+  ##   body predates step 2 and names nothing.
+  ## - It names an installing build, and that build is not this one (nothing
+  ##   to keep otherwise; an embedded caller's ``''`` names none).
+  ## - That path is still executable. A gone build is replaced, which is what
+  ##   keeps a body naming a build that exists.
+  ## - That build still services the contract. An in-tree ``build/bin`` path
+  ##   is rebuilt in place, so the file a body names can stop generating the
+  ##   body it wrote; keeping it would leave a hook refusing on every fire.
+  ##
+  ## A body written before the 2026-11-22 amendment can name a Nix build's
+  ## makeWrapper HIDDEN image. The build kept is the same one, named through
+  ## its wrapper when that wrapper ``exec``s the image, exactly as
+  ## ``thisBuildInstallingPath`` names this build: keeping the hidden image
+  ## would keep a gate that compiles without its own sources.
+  if body.len == 0:
+    return ""
+  let contract = managedHookContract(hookName)
+  if managedHookBodyContractDemand(body) != contract:
+    return ""
+  var baked = managedHookInstallingBuild(body)
+  if baked.len == 0:
+    return ""
+  let wrapper = makeWrapperPublicPath(baked)
+  if wrapper.len > 0 and executableFile(wrapper) and
+      wrapperExecsImage(wrapper, baked):
+    baked = wrapper
+  if baked == thisBuildInstallingPath() or not executableFile(baked):
+    return ""
+  if not guard.buildServices(baked, contract):
+    return ""
+  baked
+
+const VcsHookKeptInstallingBuildTag* = "kept-installing-build"
+  ## ``vcsHookOutcomeTag(vheoKeptInstallingBuild)``.
+
+proc keptInstallingBuildOf*(managedPath: string): string =
+  ## The installing build an installed body names when that is a DIFFERENT,
+  ## still-executable build than this one, i.e. the build a plain ``ensure``
+  ## left the hook anchored to; "" otherwise. Read back from the body as
+  ## written, so it holds whatever outcome the hook's entry carries.
+  var body = ""
+  try:
+    body = readFile(extendedPath(managedPath))
+  except CatchableError:
+    return ""
+  let baked = managedHookInstallingBuild(body)
+  if baked.len == 0 or baked == thisBuildInstallingPath() or
+      not executableFile(baked):
+    return ""
+  baked
+
+proc keptInstallingBuildLine*(repoName, repoRoot: string;
+                              kept: openArray[tuple[hook, build: string]]):
+    string =
+  ## ONE line per repository for the hooks ``ensure`` left anchored to
+  ## another build: which build each names and the one command that moves
+  ## them. Empty when there are none. One line, and no ``--version`` probe of
+  ## the kept build, because the dev shell runs ``ensure`` on every entry.
+  if kept.len == 0:
+    return ""
+  var builds: seq[string]
+  var hooks: seq[string]
+  for k in kept:
+    hooks.add(k.hook)
+    if k.build notin builds:
+      builds.add(k.build)
+  let ours = thisBuildInstallingPath()
+  let self =
+    if ours.len > 0: ours
+    else:
+      try: publicCliImagePath() except CatchableError: "repro"
+  "repro hooks: " & repoName & ": " & VcsHookKeptInstallingBuildTag & ": " &
+    hooks.join(", ") & " stay anchored to " & builds.join(", ") &
+    ", the build that installed them, which generates the same body as " &
+    "this one (" & self & "). Plain 'hooks ensure' does not move the " &
+    "anchor. To move it to this build: " & remedyPathWord(self) &
+    " hooks ensure --vcs --re-anchor " & remedyPathWord(repoRoot)
+
 proc ensureVcsHookDetailed(hooksDir, hookName: string;
                            guard: HookWriteGuard = nil;
                            repoRoot = "";
@@ -28165,14 +28297,18 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   ## Outcome priority (the higher-impact change wins when several apply):
   ##   refused-foreign-contract (nothing written)  >  migrated-older-body  >
   ##   reclaimed-shadowed  >  chained-user-hook  >  rewrote-contractless-body
-  ##   >  refreshed-drifted  >  installed  >  already-up-to-date
+  ##   >  refreshed-drifted  >  installed  >  kept-installing-build  >
+  ##   already-up-to-date
   ##
   ## ``reAnchor`` is ``--re-anchor``: without it a managed body that demands a
   ## contract token this build does not generate is replaced only when an
   ## earlier release generated that token (``vheoMigratedOlderBody``) and is
   ## otherwise left alone (``vheoRefusedForeignContract``); with it the
   ## replacement proceeds. Both replacements stay subject to the
-  ## writer-versus-runner guard (3) below.
+  ## writer-versus-runner guard (3) below. Without it, a body that names
+  ## another still-working installing build of this same contract is
+  ## re-rendered with that build kept (``keepableInstallingBuild``,
+  ## ``vheoKeptInstallingBuild``); with it, this build is baked.
   ##
   ## ``guard`` memoises the PG-14 contract probe across the repos of one
   ## ``ensure`` run; pass ``nil`` and one is created for this call alone.
@@ -28299,14 +28435,24 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   # is the workspace this repo belongs to. Same guard object as the contract
   # questions below, so the ancestor walk is paid once per repo and not once
   # per hook.
-  let canonicalManaged =
-    vcsManagedHookContent(hookName, parentDir(parentDir(hooksDir)), guard)
   var existingManaged = ""
   if fileExists(extendedPath(managed)) and
       isReprobuildVcsHook(managed, hookName):
     existingManaged = readFile(extendedPath(managed))
-    if existingManaged != canonicalManaged:
-      refreshedDrift = true
+  # Plain `ensure` keeps the installing build (CLI/hooks.md §"Plain `ensure`
+  # keeps the installing build"). The token is derived with the site rendered
+  # empty, so a DIFFERENT build whose body text is the same demands the same
+  # token and reaches this point; re-baking our own path over its still-
+  # working one is how two builds took a checkout's hooks back and forth.
+  # Only `--re-anchor` moves the anchor.
+  let keptInstalling =
+    if reAnchor: ""
+    else: keepableInstallingBuild(existingManaged, hookName, guard)
+  let canonicalManaged =
+    vcsManagedHookContent(hookName, parentDir(parentDir(hooksDir)), guard,
+      keptInstalling)
+  if existingManaged.len > 0 and existingManaged != canonicalManaged:
+    refreshedDrift = true
 
   # ---- PG-14: what the body about to be written demands, and who can service
   #      it. Three questions, asked before a single byte is written.
@@ -28410,6 +28556,8 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
     return VcsHookEnsureResult(outcome: vheoRefreshedDrifted)
   if anyChange:
     return VcsHookEnsureResult(outcome: vheoInstalled)
+  if keptInstalling.len > 0:
+    return VcsHookEnsureResult(outcome: vheoKeptInstallingBuild)
   VcsHookEnsureResult(outcome: vheoAlreadyUpToDate)
 
 # `ensureVcsHook`, the boolean-returning single-hook wrapper, is gone: its one
@@ -28591,7 +28739,10 @@ proc selfHealManagedHooks*(repoRoot: string): seq[string] =
         if notice.len > 0:
           result.add(notice)
       case outcome
-      of vheoAlreadyUpToDate, vheoChainedUserHook:
+      of vheoAlreadyUpToDate, vheoChainedUserHook, vheoKeptInstallingBuild:
+        # A kept anchor is not a repair, and the self-heal is silent about it
+        # (CLI/hooks.md §"Plain `ensure` keeps the installing build"): it
+        # would repeat on every commit, and nothing is broken.
         discard
       of vheoInstalled:
         result.add("repro hooks: repaired " & hookName & " in " & top &
@@ -28626,8 +28777,9 @@ type
     ## One per (repo, hookName) pair in the M17 JSON report. ``outcome``
     ## is the ``vcsHookOutcomeTag`` of the ``vheo*`` outcome (``installed`` /
     ## ``already-up-to-date`` / ``chained-user-hook`` / ``refreshed-drifted``
-    ## / ``rewrote-contractless-body`` / ``reclaimed-shadowed`` /
-    ## ``migrated-older-body`` / ``refused-foreign-contract``), or
+    ## / ``kept-installing-build`` / ``rewrote-contractless-body`` /
+    ## ``reclaimed-shadowed`` / ``migrated-older-body`` /
+    ## ``refused-foreign-contract``), or
     ## ``refused-checkout-through-link`` (``VcsHookRefusedThroughLinkTag``:
     ## one entry for the repo, ``hook`` empty, ``remedy`` the refusal);
     ## ``hookPath`` and ``managedPath`` are the absolute paths the installer
@@ -28647,6 +28799,10 @@ type
     remedy*: string             ## the re-anchoring command, offered last
     # Filled only for ``migrated-older-body``, and emitted only then.
     migratedFrom*: string       ## the release(s) that wrote the replaced body
+    keptInstallingBuild*: string
+      ## The other build the hook stays anchored to (CLI/hooks.md §"Plain
+      ## `ensure` keeps the installing build"), whatever the outcome; emitted
+      ## in the JSON only when set.
 
   RepoHookWiring* = object
     ## What `ensureRepoVcsHooks` did to one repo. Deliberately not a
@@ -28690,6 +28846,7 @@ proc vcsHookOutcomeTag(outcome: VcsHookEnsureOutcome): string =
   of vheoInstalled: "installed"
   of vheoChainedUserHook: "chained-user-hook"
   of vheoRefreshedDrifted: "refreshed-drifted"
+  of vheoKeptInstallingBuild: VcsHookKeptInstallingBuildTag
   of vheoRewroteContractlessBody: "rewrote-contractless-body"
   of vheoReclaimedShadowed: "reclaimed-shadowed"
   of vheoRefusedForeignContract: "refused-foreign-contract"
@@ -28736,6 +28893,8 @@ proc toJsonNode*(report: HooksEnsureReport): JsonNode =
       obj["remedy"] = %e.remedy
     elif e.outcome == VcsHookMigratedOlderBodyTag:
       obj["migratedFrom"] = %e.migratedFrom
+    if e.keptInstallingBuild.len > 0:
+      obj["keptInstallingBuild"] = %e.keptInstallingBuild
     entriesNode.add(obj)
   for e in report.completion:
     entriesNode.add(e.toJsonNode())
@@ -29025,6 +29184,7 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
     return
   let hooksDir = gitHooksDir(repoPath)
   discard removeObsoleteStoreHooks(repoPath, hooksDir)
+  var kept: seq[tuple[hook, build: string]]
   for hookName in applicableVcsHookNames(repoPath):
     if hookName == "pre-commit":
       # TC-9c: say which certificate gates this repository now has, one
@@ -29086,7 +29246,15 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
         "reload, then the reprobuild pin); only then: " &
         remedyPathWord(self) & " hooks ensure --vcs --re-anchor " &
         remedyPathWord(repoPath)
+    else:
+      entry.keptInstallingBuild = keptInstallingBuildOf(entry.managedPath)
+      if entry.keptInstallingBuild.len > 0:
+        kept.add((hookName, entry.keptInstallingBuild))
     result.entries.add(entry)
+  # stderr, so `--json` keeps stdout one document.
+  let keptLine = keptInstallingBuildLine(repoName, repoPath, kept)
+  if keptLine.len > 0:
+    stderr.writeLine(keptLine)
 
 proc ensureWorkspaceHooks(workspaceRoot: string;
                           reAnchor = false): HooksEnsureReport =
@@ -29094,6 +29262,7 @@ proc ensureWorkspaceHooks(workspaceRoot: string;
   ## repo, installs the four canonical VCS hooks per repo, and returns
   ## a structured report. Exit code follows: 0 when every entry is
   ## ``installed`` / ``already-up-to-date`` / ``refreshed-drifted`` /
+  ## ``kept-installing-build`` /
   ## ``chained-user-hook`` / ``rewrote-contractless-body`` /
   ## ``reclaimed-shadowed``; 1 when any entry is
   ## ``refused-foreign-contract`` (the one classified non-success outcome:
@@ -29223,6 +29392,7 @@ proc runVcsHooksCommand(action: HookActionKind;
   var changed = false
   var contractless: seq[string]
   var refused: seq[string]
+  var kept: seq[tuple[hook, build: string]]
   if action == hakReinstall:
     for hookName in VcsHookNames:
       changed = uninstallVcsHook(hooksDir, hookName,
@@ -29254,8 +29424,11 @@ proc runVcsHooksCommand(action: HookActionKind;
             managedHookPath(hooksDir, hookName)):
           stderr.writeLine(line)
         continue
-      if outcome != vheoAlreadyUpToDate:
+      if outcome notin {vheoAlreadyUpToDate, vheoKeptInstallingBuild}:
         changed = true
+      let keptBuild = keptInstallingBuildOf(managedHookPath(hooksDir, hookName))
+      if keptBuild.len > 0:
+        kept.add((hookName, keptBuild))
       if outcome in {vheoChainedUserHook, vheoReclaimedShadowed}:
         let top = gitTopLevel(resolveHooksTarget(targetPath))
         let notice = chainedShimMissingConfigNotice(lastPathPart(top), top,
@@ -29280,6 +29453,12 @@ proc runVcsHooksCommand(action: HookActionKind;
       " — written by a build that predates the handshake, and rewritten now. " &
       "Reconcile what supplies 'repro' (direnv reload, then the pin); " &
       "otherwise the next run of that build strips it again.")
+  # stderr: the stdout line below is `.envrc`'s activation signal.
+  let keptLine = keptInstallingBuildLine(
+    lastPathPart(resolveHooksTarget(targetPath)),
+    resolveHooksTarget(targetPath), kept)
+  if keptLine.len > 0:
+    stderr.writeLine(keptLine)
   let status = if changed: "updated" else: "already current"
   echo "repro hooks: VCS hooks " & actionName & " " & status & " at " &
     hooksDir
