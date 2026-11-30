@@ -177,8 +177,6 @@ import repro_runquota
 import repro_runquota/stats_query
 import repro_runquota/store_status
 import runquota_daemon/host_config
-from runquota_process/cgroup_placement import CgroupRootEnvVar,
-  currentCgroupRoot
 import runquota_process/enforcement
 import runquota_process/memory_cap_unit
   # The host's RunQuota budget file. The daemon reads it at start; the
@@ -7574,18 +7572,15 @@ proc runQuotaEnforcementRecord*(): EnforcementRecord =
   ## RunQuota's capability record of enforcement below admission on this
   ## host, as RunQuota's own launchers would apply it: the client's
   ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`
-  ## (off when absent), and the host file's memory-cap mode; when the file
+  ## (on by default on Linux, quietly off where the host cannot place; a
+  ## host file that cannot be read leaves it off: `hostPlacementRoot`),
+  ## and the host file's memory-cap mode; when the file
   ## names none, RunQuota's platform default narrowed as a launch with a
   ## command id of its own narrows it (`defaultMemoryCapModeAt`: off on
   ## Linux without placement, advisory below an unsafe systemd unit).
   ## Probing creates no cgroup; the unit check may record its verdict, as
   ## any launch does.
-  var problem = ""
-  let switchOn =
-    if getEnv(CgroupRootEnvVar).strip().len == 0:
-      enforcementCgroupsOn(problem)
-    else: false
-  let root = currentCgroupRoot(switchOn)
+  let root = hostPlacementRoot()
   var modeProblem = ""
   let setting = enforcementMemoryCapSetting(modeProblem)
   let mode =

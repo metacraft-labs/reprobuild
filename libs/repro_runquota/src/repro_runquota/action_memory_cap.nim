@@ -129,6 +129,27 @@ proc memoryCapPolicy*(hostMode: MemoryCapMode; envValue: string;
   result.error = resolveMemoryCap(GrantMemoryCap(known: false), mcmOff,
     result.envValue, nested = false).error
 
+proc hostPlacementRoot*(hostConfig = ""; mayAsk = true): CgroupRoot =
+  ## The cgroup root RunQuota's launchers would place under for this
+  ## process, read the way they read it: `RUNQUOTA_CGROUP_ROOT`, else the
+  ## host file's `[enforcement] cgroups`, on by default on Linux. A default
+  ## places only under `runquota.slice` itself and resolves to off, with the
+  ## reason, where the host cannot (`switchByDefault`); a host file that
+  ## cannot be read or parsed leaves placement off. `hostConfig` names
+  ## another host file than the system's (tests).
+  let path = if hostConfig.len > 0: hostConfig else: hostConfigPath
+  var problem = ""
+  var switchOn = false
+  var byDefault = false
+  if getEnv(CgroupRootEnvVar).strip().len == 0:
+    let setting = enforcementCgroupsSetting(problem, path)
+    if problem.len == 0:
+      switchOn = setting.get(DefaultCgroupsOn)
+      byDefault = setting.isNone
+  result = currentCgroupRoot(switchOn, mayAsk, switchByDefault = byDefault)
+  if problem.len > 0:
+    result.reason = "off: the host file could not be read (" & problem & ")"
+
 proc currentReproMemoryCapPolicy*(hostConfig = ""): ReproMemoryCapPolicy =
   ## The policy of a build run from this process's environment: the host
   ## file's mode, `RUNQUOTA_MEMORY_CAP`, `RUNQUOTA_PARENT_LEASE`, and, only
@@ -154,12 +175,7 @@ proc currentReproMemoryCapPolicy*(hostConfig = ""): ReproMemoryCapPolicy =
   var modeReason = ""
   if not nested:
     when defined(linux):
-      var cgroupsProblem = ""
-      let switchOn =
-        if getEnv(CgroupRootEnvVar).strip().len == 0:
-          enforcementCgroupsOn(cgroupsProblem, path)
-        else: false
-      root = currentCgroupRoot(switchOn)
+      root = hostPlacementRoot(path)
     else:
       root = CgroupRoot(state: crsUnavailable,
         reason: "cgroups exist only on Linux")
