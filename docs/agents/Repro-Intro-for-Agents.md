@@ -112,7 +112,7 @@ reason written beside it or `no reason stated`.
 
 ## Replaced Systems
 
-- **[Build Systems (Bazel, Buck2, BuildXL, Tup)](Replaces/How-Repro-Replaces-Build-Systems-Like-Bazel-Buck2-BuildXL-and-Tup.md)**: Models the workspace as a type-checked DAG. Enforces hermetic builds using a user-space filesystem monitor shim (`librepro_monitor_shim`) and uses a shared-memory action cache daemon for sub-millisecond cache checks.
+- **[Build Systems (Bazel, Buck2, BuildXL, Tup)](Replaces/How-Repro-Replaces-Build-Systems-Like-Bazel-Buck2-BuildXL-and-Tup.md)**: Models the workspace as a type-checked DAG. Enforces hermetic builds using a user-space filesystem monitor shim (`librepro_monitor_shim`) and answers cache checks from a host-wide shared-memory index over a per-edge disk store, with no daemon.
 - **[Environment & Service Managers (Nix, direnv, devenv, Process Compose, Spack, Conan)](Replaces/How-Repro-Replaces-Environment-and-Service-Managers-Like-Nix-Direnv-Devenv-and-Process-Compose.md)**: Automatically overlays locked environment configurations upon directory entry and uses a `clingo` solver to concretize version constraints. Orchestrates project background services (databases, daemons, queues) natively.
 - **[Task Runners (Just, Make)](Replaces/How-Repro-Replaces-Task-Runners-Like-Just-and-Make.md)**: Defines named task scripts within the package DSL that run directly inside the activated dev-env.
 - **[Workspace Managers (repo, Git submodules)](Replaces/How-Repro-Replaces-Workspace-Managers-Like-Repo-and-Git-Submodules.md)**: Integrates multi-repository workspace checkout rules (`repos/*.toml`, `repo-sets/*.toml` and the `repro-workspace.toml` settings) with the build graph.
