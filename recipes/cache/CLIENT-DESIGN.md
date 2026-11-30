@@ -151,12 +151,9 @@ Measured on the user's Windows 11 workstation,
 
 Loopback localhost; one connection; HTTP/1.1 keep-alive. The
 throughput is bandwidth-bound by the CAS file write; no userspace
-bottleneck. The headline goal "wall-clock ≤ Nix" is met because Nix
-on the same fixture would be HTTP receive + decompress + NAR-import
-+ atomic rename, which is the same shape; the comparison-gate
-script under `tests/integration/binary_cache/perf/
-t_a2_5_throughput_gcc_15.sh` is deferred to a Linux follow-up where
-Nix is trivially installable.
+bottleneck. Whether the client meets the headline goal "wall-clock ≤
+Nix" is not measured: see
+[PERFORMANCE-BASELINE.md](PERFORMANCE-BASELINE.md#comparison-against-nix-deferred).
 
 ## Atomicity invariants
 
