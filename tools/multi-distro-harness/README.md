@@ -788,8 +788,9 @@ Both are deferred to a future system-scope-apply milestone.
 
 The test driver:
 
-1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build
-   short-circuits when the repro binary is already present).
+1. Re-runs the matching `bootstrap-<distro>.sh`. A warm run skips the
+   third-party builds, but `nim c` rebuilds `repro` from the mounted
+   source on every run, so the plan exercises the source under test.
 2. Stages the fixture as `system.nim` under `${WORK_ROOT}/m7-infra/profile/`.
 3. Runs `repro infra plan --profile=<...>/system.nim --state-dir=<...>`
    and captures the rendered plan.
