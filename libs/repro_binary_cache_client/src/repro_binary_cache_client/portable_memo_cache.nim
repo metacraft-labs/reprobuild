@@ -382,7 +382,8 @@ proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string):
 
 proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
                        weakHex: string; resolve: IdentityResolver = nil;
-                       nixStore: NixStoreResolver = nil):
+                       nixStore: NixStoreResolver = nil;
+                       nixStorePrefetch: NixStorePrefetch = nil):
     RemoteMemoLookup =
   ## BuildXL's two-phase lookup against the remote plane. For each candidate
   ## path set, compute the strong fingerprint from what is true HERE (the
@@ -390,8 +391,25 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
   ## materialization), fetch the record that computation names, and verify it
   ## names that computation. Metadata only: executes nothing, fetches no
   ## output bytes and places nothing in the checkout.
+  ##
+  ## Before the candidates are evaluated, ``nixStorePrefetch`` is told every
+  ## store-path basename they name, once, so the resolver can ask the store
+  ## about them in one batch rather than once per input.
   var legacy = 0
   let candidates = remoteCandidatePathSets(remote, weakHex, legacy)
+  if nixStore != nil and nixStorePrefetch != nil:
+    var basenames: seq[string] = @[]
+    for pathSet in candidates:
+      for entry in pathSet:
+        # Only reads: a store-path entry of any other access is refused
+        # without asking the store, so a remote record cannot make this host
+        # ask about names it will never resolve.
+        if entry.kind == pikRead and entry.path.startsWith(NixStoreLabel & ":"):
+          let base = entry.path[NixStoreLabel.len + 1 .. ^1]
+          if base notin basenames:
+            basenames.add(base)
+    if basenames.len > 0:
+      nixStorePrefetch(basenames)
   if candidates.len == 0:
     result.reason =
       if legacy > 0:

@@ -2660,7 +2660,8 @@ type
 
   PortableMemoLookup* = proc(roots: seq[LogicalRoot]; weakHex: string;
                              resolve: IdentityResolver;
-                             nixStore: NixStoreResolver):
+                             nixStore: NixStoreResolver;
+                             nixStorePrefetch: NixStorePrefetch):
                             Option[PortableMemoRecord] {.gcsafe, closure.}
     ## Cache-Scope P3.4. Remote half of the lookup-without-materialization
     ## walk: the verified record whose strong fingerprint, computed HERE
@@ -26178,7 +26179,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       try:
         for pathSet in candidatePathSets(portableMemoRoot, weak):
           for entry in pathSet:
-            if entry.path.startsWith(NixStoreLabel & ":"):
+            # Only reads: any other access to a store path is refused
+            # without asking the store.
+            if entry.kind == pikRead and
+                entry.path.startsWith(NixStoreLabel & ":"):
               let base = entry.path[NixStoreLabel.len + 1 .. ^1]
               if base notin basenames:
                 basenames.add(base)
@@ -26195,7 +26199,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       source = "remote"
       try:
         hit = config.portableMemoLookup(portableLookupRoots, weak, resolver,
-          config.portableNixStore)
+          config.portableNixStore, config.portableNixStorePrefetch)
       except CatchableError as err:
         runResult.trace(id, "portable-lookup-failed", err.msg)
       if hit.isSome:
