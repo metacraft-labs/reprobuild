@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22395,
-      "suite": 5266
+      "case": 22414,
+      "suite": 5273
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26636,
+      "nim-unittest": 26662,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27661,
+    "itemsTotal": 27687,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -348,22 +348,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22395,
-    "casesAddressableThroughTheSurface": 21076,
+    "caseCoveragePercent": 98.07,
+    "caseItemsInCatalog": 22414,
+    "casesAddressableThroughTheSurface": 21095,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22375,
+    "distinctCaseIdentities": 22394,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3385,
-      "compared": 3394,
+      "agree": 3388,
+      "compared": 3397,
       "disagree": 9
     },
-    "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3394,
+    "sourceCoveragePercent": 99.77,
+    "sourcesAddressableThroughTheSurface": 3397,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3402,
-    "trackedStaticCaseCount": 21492
+    "trackedNimSuiteSources": 3405,
+    "trackedStaticCaseCount": 21511
   },
   "schemaVersion": 2,
   "surface": {
@@ -641,6 +641,7 @@
     "libs/repro_build_engine/tests/t_whole_graph_prefix_refuses_free_before_statting.nim",
     "libs/repro_build_engine/tests/t_whole_graph_prefix_warm_state_reaches_the_scheduler.nim",
     "libs/repro_build_engine/tests/t_whole_graph_shortcut_matches_per_edge_verdict.nim",
+    "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
     "libs/repro_build_engine/tests/t_workspace_declaring_nothing_unchanged.nim",
     "libs/repro_build_engine/tests/t_zero_evidence_edge_is_not_cacheable.nim",
     "libs/repro_build_engine/tests/t_zero_output_edge_is_cacheable.nim",
@@ -1221,6 +1222,8 @@
     "libs/repro_local_store/tests/t_tar_member_listing.nim",
     "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
     "libs/repro_local_store/tests/t_win_store_hardlink_cap_falls_back_per_file.nim",
+    "libs/repro_local_store/tests/t_windows_host_system_identity_reader.nim",
+    "libs/repro_local_store/tests/t_windows_system_reads_bound_by_os_build_identity.nim",
     "libs/repro_local_store/tests/t_write_sequence_never_falls_behind_a_surviving_record.nim",
     "libs/repro_lock/tests/t_a_lock_value_spread_over_lines_reads_whole.nim",
     "libs/repro_lock/tests/t_a_lock_writes_one_dependency_per_line.nim",

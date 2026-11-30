@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3404,
+    "nimTestBinaries": 3405,
     "pureUnitConsolidationGroups": 98,
     "pureUnitTests": 869,
-    "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3468
+    "staticallyDetectedRuntimeCompilerFlowTests": 168,
+    "testEntries": 3469
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1896,7 +1896,7 @@
     "classificationCounts": {
       "graph-fixture": 32,
       "integration": 1942,
-      "platform/destructive": 211,
+      "platform/destructive": 212,
       "pure unit": 869,
       "unclassified": 414
     },
@@ -2118,9 +2118,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3404,
+    "nimTestBinaryCount": 3405,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3468
+    "testEntryCount": 3469
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -2142,6 +2142,26 @@
         }
       ],
       "source": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim"
+    },
+    {
+      "class": "platform/destructive",
+      "matches": [
+        {
+          "assignedCommandVariable": "res",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "killerBin"
+          ],
+          "line": 173,
+          "path": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
+          "patterns": [
+            "gcc"
+          ],
+          "snippet": "let res = execCmdEx(\"gcc \" & quoteShell(sourcePath) & \" -o \" &"
+        }
+      ],
+      "source": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim"
     },
     {
       "class": "graph-fixture",
@@ -14803,6 +14823,28 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_windows_level1_kill_before_flush_canary",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_cas_store",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {

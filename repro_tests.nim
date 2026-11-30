@@ -3301,6 +3301,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker getAppFilename"),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
+    binary: "build/test-bin/t_windows_level1_kill_before_flush_canary",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath(\"build/test-tmp/\" &"),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_workspace_declaring_nothing_unchanged.nim",
     binary: "build/test-bin/t_workspace_declaring_nothing_unchanged",
     defines: @[],
