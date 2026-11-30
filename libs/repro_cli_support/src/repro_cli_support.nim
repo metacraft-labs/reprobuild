@@ -18708,9 +18708,14 @@ proc runTaskCommand(artifact: DevEnvArtifact; artifactPath: string;
     let bashExe = resolveFromActivatedPath("bash", activation.env,
       activation.workingDirectory)
     let useBash = bashExe.len > 0 and fileExists(extendedPath(bashExe))
+    # The fallback is the caller's command interpreter, found on the
+    # caller's side: `COMSPEC` (normally absolute) or `cmd.exe` on the
+    # caller's PATH, never by `CreateProcessW`'s own search, which would also
+    # reach the engine's and the current directory
+    # (`callerShellExecutable`).
     let shellExe =
       if useBash: bashExe
-      else: getEnv("COMSPEC", "cmd.exe")
+      else: callerShellExecutable(getEnv("COMSPEC", "cmd.exe"))
     let shellArgs =
       if useBash: @["-c", shellLine]
       else: @["/c", shellLine]
@@ -18718,13 +18723,17 @@ proc runTaskCommand(artifact: DevEnvArtifact; artifactPath: string;
       args = shellArgs,
       env = activation.env,
       workingDir = activation.workingDirectory,
-      options = {poUsePath, poParentStreams})
+      options = {poParentStreams})
     result = process.waitForExit()
     process.close()
   else:
     let activation = activatedEnvironment(artifact, artifactPath,
       defaultWorkingDirectory, extraOps, preOps)
-    let shellPath = getEnv("SHELL", "/bin/sh")
+    # The caller's `$SHELL`, found on the caller's side: a bare name handed
+    # to the start's own `execvp` is searched after it has changed into the
+    # project directory, where an empty PATH entry finds a file of that name
+    # (`callerShellExecutable`).
+    let shellPath = callerShellExecutable(getEnv("SHELL", "/bin/sh"))
     let shellLine = task.command & " \"$@\""
     var childArgs = @["-c", shellLine, "--"]
     for arg in forwardedArgs:
@@ -18733,7 +18742,7 @@ proc runTaskCommand(artifact: DevEnvArtifact; artifactPath: string;
       args = childArgs,
       env = activation.env,
       workingDir = activation.workingDirectory,
-      options = {poUsePath, poParentStreams})
+      options = {poParentStreams})
     result = process.waitForExit()
     process.close()
 
@@ -19768,9 +19777,13 @@ proc defaultInteractiveShell(): string =
     let comspec = getEnv("COMSPEC")
     if comspec.len > 0:
       return comspec
-    let pwsh = findExe("pwsh")
+    # On the caller's PATH only (`resolveFromCallerPath`): `findExe` would
+    # also take a `pwsh.exe` from the current directory.
+    let pwsh = resolveFromCallerPath("pwsh")
     if pwsh.len > 0:
       return pwsh
+    # Resolved, like every interactive shell, when it is started
+    # (`spawnActivatedShell`).
     "powershell"
   else:
     getEnv("SHELL", "/bin/sh")

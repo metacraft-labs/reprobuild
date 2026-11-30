@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22347,
-      "suite": 5250
+      "case": 22353,
+      "suite": 5253
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26572,
+      "nim-unittest": 26581,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27597,
+    "itemsTotal": 27606,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22347,
-    "casesAddressableThroughTheSurface": 21028,
+    "caseItemsInCatalog": 22353,
+    "casesAddressableThroughTheSurface": 21034,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22327,
+    "distinctCaseIdentities": 22333,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3376,
-      "compared": 3385,
+      "agree": 3377,
+      "compared": 3386,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3385,
+    "sourcesAddressableThroughTheSurface": 3386,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3393,
-    "trackedStaticCaseCount": 21444
+    "trackedNimSuiteSources": 3394,
+    "trackedStaticCaseCount": 21450
   },
   "schemaVersion": 2,
   "surface": {
@@ -2774,6 +2774,7 @@
     "tests/integration/t_integration_variant_value_accessor.nim",
     "tests/integration/t_integrity_mismatch_surfaces_per_tier.nim",
     "tests/integration/t_integrity_uses_vcs_native_hash_else_own_file_hash_both_multihash.nim",
+    "tests/integration/t_interactive_and_task_shells_are_found_on_the_callers_path.nim",
     "tests/integration/t_interface_extraction_copy_names_its_own_nix_expression_files.nim",
     "tests/integration/t_interface_extraction_follows_the_selected_catalog.nim",
     "tests/integration/t_interface_extraction_is_served_to_a_copy_at_another_path.nim",
