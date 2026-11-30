@@ -107,13 +107,13 @@ emits per-source compile actions tuned to that ecosystem's conventions.
 ```text
 my-rust-crate/
   Cargo.toml                       # ecosystem manifest
-  reprobuild.nim                   # tiny shim — declares the package
+  repro.nim                   # tiny shim — declares the package
   src/
     main.rs
     lib.rs
 ```
 
-The `reprobuild.nim` is a one-line shim — it declares the package
+The `repro.nim` is a one-line shim — it declares the package
 exists and what toolchain it uses. The interesting metadata
 (dependencies, source layout, link order) all lives in the ecosystem
 manifest, where the ecosystem's own tools can read it.
@@ -136,7 +136,9 @@ to Tier 1 with an explicit `build:` block.
 A small `repro.nim` declares packages, their `uses:` constraints, and
 their inter-package dependencies. Everything else — sources, layout,
 member discovery, test discovery, link order — comes from the language
-conventions. You write only what conventions cannot infer.
+conventions. You write only what conventions cannot infer. The project
+file is `repro.nim` in every mode; `reprobuild.nim` is accepted as its
+legacy name, and a directory that holds both is refused.
 
 ```nim
 # repro.nim
@@ -239,7 +241,7 @@ the workspace is unaffected.
 ### Mode 2 → escape hatch (Tier 1)
 
 Add a `build:` block to the package's `repro.nim` (or
-`reprobuild.nim`). The standard provider stops trying to recognize the
+`repro.nim`). The standard provider stops trying to recognize the
 package and the `build:` block runs verbatim. Use this when you need
 a feature the convention doesn't have — custom codegen, non-stock
 compilers, etc. — without abandoning reprobuild entirely.

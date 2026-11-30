@@ -103,12 +103,12 @@ shells out to `go build`:
 
 ```text
 my-go-pkg/
-  reprobuild.nim
+  repro.nim
   go.mod                       # ecosystem manifest
   main.go
 ```
 
-The minimal `reprobuild.nim` shim is:
+The minimal `repro.nim` shim is:
 
 ```nim
 import repro_project_dsl

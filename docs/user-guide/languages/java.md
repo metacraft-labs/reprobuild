@@ -21,7 +21,7 @@ Layout:
 
 ```text
 my-java-pkg/
-  reprobuild.nim
+  repro.nim
   pom.xml
   src/
     main/
@@ -31,7 +31,7 @@ my-java-pkg/
             Hello.java
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl

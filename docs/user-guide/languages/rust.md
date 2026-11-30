@@ -132,13 +132,13 @@ dependencies), the standard provider switches to Mode 2 automatically:
 
 ```text
 my-crate/
-  reprobuild.nim
+  repro.nim
   Cargo.toml                    # ecosystem manifest
   src/
     main.rs
 ```
 
-The minimal `reprobuild.nim` shim is:
+The minimal `repro.nim` shim is:
 
 ```nim
 import repro_project_dsl

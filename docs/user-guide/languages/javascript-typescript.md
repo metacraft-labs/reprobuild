@@ -96,7 +96,7 @@ If you have a `package.json`, the standard provider delegates to npm:
 
 ```text
 my-ts-pkg/
-  reprobuild.nim
+  repro.nim
   package.json                # ecosystem manifest
   tsconfig.json
   src/

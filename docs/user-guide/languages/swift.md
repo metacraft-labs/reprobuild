@@ -17,14 +17,14 @@ Layout:
 
 ```text
 my-swift-pkg/
-  reprobuild.nim
+  repro.nim
   Package.swift
   Sources/
     hello/
       main.swift
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl

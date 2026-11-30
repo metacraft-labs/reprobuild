@@ -18,7 +18,7 @@ Layout:
 
 ```text
 my-kotlin-pkg/
-  reprobuild.nim
+  repro.nim
   settings.gradle.kts
   build.gradle.kts
   src/
@@ -27,7 +27,7 @@ my-kotlin-pkg/
         Hello.kt
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl

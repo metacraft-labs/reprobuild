@@ -99,7 +99,7 @@ next to the `.c` files in `src/`.
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   Makefile
   src/main.c
 ```
@@ -126,7 +126,7 @@ Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   CMakeLists.txt
   src/main.c
 ```
@@ -159,7 +159,7 @@ Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   meson.build
   src/main.c
 ```
@@ -172,7 +172,7 @@ compile`. Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   configure.ac
   Makefile.am
   src/main.c

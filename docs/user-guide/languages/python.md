@@ -92,7 +92,7 @@ delegates to packaging tools:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   pyproject.toml                # ecosystem manifest
   src/
     my_pkg/__init__.py

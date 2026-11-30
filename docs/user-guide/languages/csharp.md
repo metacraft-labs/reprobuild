@@ -18,13 +18,13 @@ Layout:
 
 ```text
 my-csharp-pkg/
-  reprobuild.nim
+  repro.nim
   hello.csproj
   Program.cs
   packages.lock.json           # optional but recommended for offline
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl
