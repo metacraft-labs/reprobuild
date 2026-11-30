@@ -7560,7 +7560,7 @@
             "parts",
             "upstream"
           ],
-          "line": 144,
+          "line": 145,
           "path": "tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim",
           "patterns": [
             "nim-argv"
@@ -7663,7 +7663,7 @@
           "executedVariables": [
             "parts"
           ],
-          "line": 52,
+          "line": 53,
           "path": "tests/integration/t_moved_package_without_catalog_names_where_it_looked.nim",
           "patterns": [
             "nim-argv"
@@ -54767,7 +54767,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -56209,7 +56210,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
