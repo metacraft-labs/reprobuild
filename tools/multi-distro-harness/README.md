@@ -745,15 +745,16 @@ soft-warn to hard-assert at the next harness pass.
 ### Running M6 acceptance
 
 ```bash
-bash scripts/run_multi_distro_tests.sh m6_home_apply --all       # 5/5 expected
+bash scripts/run_multi_distro_tests.sh m6_home_apply arch debian ubuntu fedora alpine   # 5/5
 bash scripts/run_multi_distro_tests.sh m6_home_apply arch        # 1/1
 ```
 
 opensuse is OUT of M6 scope (`opensuse-tumbleweed` is in the M0
 smoke-probe sweep but the M1-M9 milestones explicitly scope to
-arch/debian/ubuntu/fedora/alpine). The harness will report
-`opensuse` as FAIL with the message `unrecognized ID` when invoked
-via `--all`; this is by design.
+arch/debian/ubuntu/fedora/alpine), so the acceptance run names the
+five distros. `--all` also selects opensuse, which the test rejects
+with `unrecognized ID`, so an `--all` run reports 5/6 and exits
+non-zero.
 
 ## M7 — `repro infra plan` on non-NixOS Linux
 
@@ -873,14 +874,13 @@ divergence the M7 brief asks for.
 ### Running M7 acceptance
 
 ```bash
-bash scripts/run_multi_distro_tests.sh m7_infra_plan --all       # 5/5 expected
+bash scripts/run_multi_distro_tests.sh m7_infra_plan arch debian ubuntu fedora alpine   # 5/5
 bash scripts/run_multi_distro_tests.sh m7_infra_plan arch        # 1/1
 ```
 
 opensuse is OUT of M7 scope (consistent with M6 — M1-M9 explicitly
-covers arch/debian/ubuntu/fedora/alpine). The harness reports
-`opensuse` as FAIL with `unrecognized ID` when invoked via `--all`;
-this is by design.
+covers arch/debian/ubuntu/fedora/alpine), so the acceptance run names
+the five distros, as for M6.
 
 ## M9 — Generation switch + rollback demo
 
