@@ -23,7 +23,7 @@ the runtime banner attempts surfacing whatever the open cascades allow.
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
 | Selection model | **Login-time (SDDM greeter UI)** | The PoC milestone spec defines DEM2 as the single-image alternative to DEM1's GRUB-cmdline `repro.de=<name>` model. The runtime hand-off is one extra step further into the boot than DEM1, so it surfaces strictly more of the cascade graph. |
-| Greeter | **SDDM 0.19.0 (jammy)** | Empirical DE-K2 finding: SDDM **works** under cascade G in real boot (validated via Hyper-V boot of DE-K1 ISO during the DE-K2 sub-agent campaign). GDM was tested in DE-G2 + fell over: gdm.service's hard dependencies on accountsservice + the gdm user-bus + the gnome-session pre-stage hit multiple unmet preconditions in the R9 minimal systemd tree. The decision is "use what works": SDDM. |
+| Greeter | **SDDM 0.19.0 (jammy)** | Empirical DE-K2 finding: sddm.service starts cleanly under cascade G in real boot (Hyper-V boot of the DE-K1 ISO during the DE-K2 sub-agent campaign). That image logs in automatically, so the boot did not exercise the greeter. GDM was tested in DE-G2 + fell over: gdm.service's hard dependencies on accountsservice + the gdm user-bus + the gnome-session pre-stage hit multiple unmet preconditions in the R9 minimal systemd tree. The decision is "use what works": SDDM. |
 | Session enumeration | **`/usr/share/wayland-sessions/*.desktop`** | freedesktop canonical path. SDDM scans this directory at greeter-start and lists one entry per `.desktop` file with a valid `[Desktop Entry]` block. The greeter UI surfaces the `Name=` line as the menu label and exec's the `Exec=` line when the user submits the form. |
 | Sessions exposed | 3 (Hyprland / GNOME / Plasma Wayland) | One `.desktop` file per DE; each `Exec=` points at the per-DE `/usr/local/bin/repro-start-<de>.sh` shim the per-DE builder already plants. Total user-visible delta vs DEM1: no GRUB cmdline parsing, no `repro-de-select.service`. |
 | Autologin | **Disabled** | DE-K1's stock `/etc/sddm.conf` carries an `[Autologin]` section that boots straight into Plasma Wayland without surfacing the greeter (this is what DE-K1's ISO ships, intentionally, to keep the Plasma path fast for gosti assertion). DEM2 strips `[Autologin]` -- otherwise the greeter never paints and the user cannot pick. |
@@ -87,9 +87,9 @@ characterised during the DE-G2 + DE-K2 sub-agent campaigns:
 - **SDDM (DE-K2 finding)**. sddm.service runs as a system unit + does
   its own greeter session-bus bring-up (sourced from `/etc/sddm.conf`
   `[Wayland] CompositorCommand=`). DE-K2 boot of the DE-K1 ISO under
-  Hyper-V showed SDDM coming up cleanly, painting the greeter (autologin
-  bypassed the painted greeter -- but the service-start telemetry
-  matched the success criteria).
+  Hyper-V showed sddm.service coming up cleanly, and its service-start
+  telemetry matched the success criteria. That image logs in
+  automatically, so the greeter itself was not exercised.
 
 Conclusion: **use the working greeter**. For DEM2 we want the greeter UI
 to surface, so we strip `[Autologin]` from DE-K1's `/etc/sddm.conf`. The
