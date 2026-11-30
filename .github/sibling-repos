@@ -288,7 +288,10 @@ reprobuild-packages
 # flake.nix and flake.lock: on macOS a hook re-entered from a signal handler
 # while its thread holds a shim lock forwards instead of deadlocking.
 # 1c1aa67 is an ancestor.
-io-mon=b040a04ee00796de6d078a544cf0be616845d43c
+# Moved to 26b630b (2026-11-30), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: no macOS signal handler runs inside the shim's own
+# work, and the shim allocates from its own heap. b040a04 is an ancestor.
+io-mon=26b630bb1e658991abf496f6dc28666de2a2cef5
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
