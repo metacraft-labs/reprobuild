@@ -8,7 +8,7 @@
 # Phase 4 (M14-M19): close the gap between the prototype and the spec for native
 #   targets and ship the user-facing docs. The prototype's native path used a
 #   hand-crafted `native_calltrace.json` and instruction-byte shallow hashing; the
-#   spec (Nim-Parallel-Test-Framework §16.7) calls for runtime dependency discovery
+#   CodeTracer test-runner design calls for runtime dependency discovery
 #   from a REAL native call trace — Intel PT via RR, OR compile-time instrumentation
 #   — and the trace-format spec (codetracer-trace-format-spec/trace-events.md) calls
 #   for splitting the call stream (`calls.dat`) from the line-step stream (`steps.dat`)
@@ -20,8 +20,7 @@
 * Overview
 
   Prototype of the CodeTracer test runner's *runtime-based incremental
-  testing* (codetracer-specs `Planned-Features/Nim-Parallel-Test-Framework.md`
-  §16.7): **skip re-running a test when none of the functions it previously
+  testing*: **skip re-running a test when none of the functions it previously
   executed have changed.** Dependency discovery comes from a CodeTracer trace
   (the exact set of functions a test executed); a per-function *shallow hash*
   is computed from source; the test's *deep hash* is the combination of its
@@ -37,7 +36,7 @@
   - *Code home (prototype, NOW SUPERSEDED):* historically the **reprobuild**
     repo — core engine in `libs/repro_ct_incremental/`, the watch integration in
     `libs/repro_cli_support` (the `repro watch` command). As of the
-    Incremental-Test-Runner campaign (`codetracer-specs`, M0/M0b) the CANONICAL
+    CodeTracer Incremental-Test-Runner work the CANONICAL
     engine moved to **codetracer** (`src/ct_test/incremental`); reprobuild's
     vendored `libs/repro_ct_incremental` was DELETED and `repro watch
     --ct-incremental` now consumes the engine through the engine-free
@@ -699,7 +698,7 @@
 
   Deliverables:
   - [X] A `languageStrategy(lang): LanguageStrategy` table covering the
-    CodeTracer Language-Support-Matrix groups: interpreted (Python, Ruby, JS,
+    CodeTracer language support groups: interpreted (Python, Ruby, JS,
     TypeScript, Lua, WASM ⇒ source path), native (C, C++, Rust, Go, Pascal, D,
     Fortran, Ada, Crystal, Odin, V, plus Lean/Julia/Assembly ⇒ native path), Nim
     (dual). Each entry cites the matrix in `matrixCitation`. Implemented in
@@ -753,8 +752,8 @@
 
 ** The language → strategy table (every language cites the matrix)
 
-   Authoritative language list: `codetracer-specs/Language-Support-Matrix.md`
-   ("Last updated: March 2026"). `detectBackend(traceDir)` is the AUTHORITATIVE
+   Authoritative language list: CodeTracer's language support matrix
+   (as of March 2026). `detectBackend(traceDir)` is the AUTHORITATIVE
    per-trace source of truth; this table is ADVISORY (reporting/validation).
 
    | language    | mechanism          | expected backend(s)                    | discovery / shallow-hash        | matrix citation                                                |
@@ -801,8 +800,7 @@
   - **M12**: consume the **modern CTFS `.ct`** trace format (via
     `codetracer-trace-format-nim`), not the legacy 3-file JSON.
   - **M13**: replace hand-crafted trace fixtures with **live recordings from the
-    real (native) recorders**, built per the codetracer-specs build-siblings
-    strategy. The pure-Ruby recorder is the test-only oracle and is NOT used
+    real (native) recorders**, built from their sibling checkouts. The pure-Ruby recorder is the test-only oracle and is NOT used
     here; the native recorders emit CTFS.
 
 * M11 — Nim symBodyHash optimisation (deep when reported; shallow retained)
@@ -1099,8 +1097,8 @@
 #     (ProcessorTraceDecoder) but is used ONLY for divergence detection, gated
 #     behind the INTEL_PT_DECODING build flag, x86/Linux-only. On arm64-macOS the
 #     MCR has no emulator, so the `.ct` carries no call data (why ct-print showed
-#     only a `path` record). Compile-time instrumentation (the spec's alternative,
-#     MCR-Calltrace-Design §22d shadow stack) is SPECIFIED but UNIMPLEMENTED — and
+#     only a `path` record). Compile-time instrumentation (the design's alternative,
+#     a compiler-inserted shadow stack) is SPECIFIED but UNIMPLEMENTED — and
 #     is the only native call-trace source that works on arm64-macOS.
 #   * The prototype's native path (native_trace.nim) reads a hand-crafted
 #     `native_calltrace.json` projection of the MCR CallTree; native shallow hash
@@ -1125,7 +1123,7 @@
   `buildWithCalltrace` / `runWithCalltrace` + `calltrace/ct_calltrace_sink.c`).
   That facet was never actually created: `ct_instrument` is a tick-instrumentation
   + binary-patching DBI plugin, and NO spec mandates an executed-function-set
-  facet there. The MCR-Calltrace-Design §22c/d `-finstrument-functions` mechanism
+  facet there. MCR's `-finstrument-functions` mechanism
   is a SHADOW STACK read at REPLAY time by the debugserver (for the Call-Trace
   Pane), not a "compile a C source, run it, persist a deduped executed-name log"
   build facet. The intermediate rework therefore left `t_live_native` unable to
@@ -1140,9 +1138,9 @@
   the deduped name log. This is NOT a duplicate of any existing capability: the
   native recorder has no executed-function-set sink, so there is nothing to reuse.
 
-  Goal: implement the spec's "compile-time instrumentation that produces the call
-  trace" alternative (Nim-Parallel-Test-Framework §16.7; MCR-Calltrace-Design §22d
-  shadow stack) for native targets, so native runtime dependency discovery works
+  Goal: implement the design's "compile-time instrumentation that produces the
+  call trace" alternative (a compiler-inserted shadow stack) for native targets,
+  so native runtime dependency discovery works
   WITHOUT Intel PT / RR / the MCR emulator — and is testable on arm64-macOS.
 
   Deliverables:
@@ -1256,7 +1254,7 @@
   up there: reuse the EXISTING RR `ProcessorTraceDecoder` (codetracer-rr,
   behind the `INTEL_PT_DECODING` build flag) rather than a fresh libipt binding;
   capture a real PT trace via `perf record -e intel_pt//` (recorder-independent —
-  no MCR/RR recording required, per Intel-PT-Call-Trace-Research.md); decode →
+  no MCR/RR recording required); decode →
   classify CALL/RET → reconstruct the call tree → resolve PCs to functions via
   DWARF → executed-function set; commit a real captured raw-PT fixture so the
   decode logic is unit-tested everywhere. On arm64-macOS the live native path
@@ -1264,7 +1262,7 @@
 
   Goal: derive the executed-function set from an **Intel PT control-flow trace**,
   decoded into call/return events. CORRECTION (2026-06-21): Intel PT is NOT tied
-  to RR or MCR. Per Intel-PT-Call-Trace-Research.md, raw PT packets come from
+  to RR or MCR. Raw PT packets come from
   **`perf_event` OR an RR recording** and are decoded by **libipt** (Rust bindings
   `libipt-rs`) independently — "no perf dependency", "no MCR infrastructure
   required". Recording is ORTHOGONAL to producing a trace: PT can be captured on
@@ -1742,7 +1740,7 @@
 * M21 — Single source of truth for the incremental engine (de-duplicate the vendor)
   :STATUS: complete — but SUPERSEDED by the Incremental-Test-Runner campaign
 
-  SUPERSEDED (Incremental-Test-Runner M0/M0b, `codetracer-specs`): M21's
+  SUPERSEDED (by CodeTracer's Incremental-Test-Runner work): M21's
   single-source-of-truth design picked reprobuild's `repro_ct_incremental` as the
   CANONICAL copy and codetracer's tree as a GENERATED, drift-guarded copy. The
   Incremental-Test-Runner campaign REVERSED that decision: codetracer's

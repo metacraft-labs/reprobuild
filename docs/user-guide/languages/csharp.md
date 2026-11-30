@@ -102,11 +102,3 @@ first use.
 - **No .NET Framework (Windows-only legacy).** Mode 2 here targets
   .NET 6+ cross-platform only.
 - **No AOT compilation.** Mode 2 emits JIT-friendly assemblies.
-
-## See also
-
-- `Language-Conventions/CSharp-DotNet.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

@@ -136,11 +136,3 @@ deps and ignored — Mode 2 / `package.json` handles those.
   transformer.
 - **Dynamic `import("...")` with computed paths.** The scanner only
   reads literal string arguments.
-
-## See also
-
-- `Language-Conventions/JavaScript-TypeScript.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

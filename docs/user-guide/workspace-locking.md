@@ -12,10 +12,7 @@ this page — locking works out of the box (see
 [Choosing a scheme](#choosing-a-scheme) below). Come back when you add a
 private team repo or a personal side-repo to the mix.
 
-The design rationale behind it is written up in
-`Unified-Locking-And-Hooks.md`, in Reprobuild's non-public specification
-repository. The parts you need in order to use locking are reproduced
-here; `repro locking explain` reports the resolved tier and backend for
+Everything you need in order to use locking is on this page; `repro locking explain` reports the resolved tier and backend for
 every repo, and which configuration layer decided it.
 
 ## The mental model: tiers and backends
@@ -1291,10 +1288,6 @@ fix it.
   repairing the VCS hooks.
 - `repro push` — outgoing-HEAD handling, lock recovery, and partial
   publication semantics, described above.
-
-The design specs behind this page (`Unified-Locking-And-Hooks.md`,
-`CLI/hooks.md`, `CLI/push-hook-publication-protocol.md`) live in
-Reprobuild's non-public specification repository.
 
 ## Restore a project set in a fresh directory
 

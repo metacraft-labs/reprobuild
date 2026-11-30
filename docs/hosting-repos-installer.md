@@ -14,8 +14,7 @@ repository so every later upgrade is the package manager's own business.
 > `.deb` and `.rpm` go into `deb.metacraft-labs.com` and
 > `rpm.metacraft-labs.com`, the repositories every Metacraft product shares,
 > signed with the organisation's key
-> `22F8 0A4A 65B0 8E36 AEA8  9F57 E127 BF3A C4CE 1719`
-> (metacraft-specs `infrastructure/package-distribution.md` §3, §9.1).
+> `22F8 0A4A 65B0 8E36 AEA8  9F57 E127 BF3A C4CE 1719`.
 > `release.yml` builds the packages with `repro-build-packages.sh`, ships them
 > as release assets covered by `SHA256SUMS`, and dispatches
 > `metacraft-labs/metacraft-desktop-packages`, which adds them to both
@@ -191,8 +190,7 @@ every released Metacraft package, on standing branches named after the
 upstream channel each one tracks plus the suffix `-metacraft`
 (`nixos-unstable-metacraft`, `nixpkgs-unstable-metacraft`,
 `nixos-YY.MM-metacraft`, `nixpkgs-YY.MM-darwin-metacraft`), rebased and
-rebuilt daily (metacraft-specs `infrastructure/package-distribution.md`
-§6.4). Until 2026-10-02 the branches had the bare channel names
+rebuilt daily. Until 2026-10-02 the branches had the bare channel names
 (`nixos-26.05`); the fork keeps publishing those until 2026-10-17 and then
 freezes them, so installers released before this change keep working until
 then.

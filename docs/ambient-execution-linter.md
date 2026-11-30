@@ -7,8 +7,7 @@ down.
 
 ## The rule
 
-`reprobuild-specs/Package-Model.md` §"Executables, Libraries, And Package
-Collections" (lines 254-273) defines an executable as "a strongly typed CLI
+Reprobuild's package model defines an executable as "a strongly typed CLI
 interface bound to an execution profile", in exactly three classes:
 
 1. **External executable** — the profile records the installer kind, external
@@ -17,7 +16,7 @@ interface bound to an execution profile", in exactly three classes:
 2. **PATH-only executable** — a typed CLI interface with package provisioning
    *explicitly disabled*. The executable is resolved from `PATH`, and "the
    resulting action identity records the search path, resolved executable path,
-   and configured probes". The spec is blunt about its status: "a weak, usually
+   and configured probes". The model is blunt about its status: "a weak, usually
    local-only profile used to develop the first build engine; it is **not** a
    reproducible package realization."
 3. **Reprobuild-built executable** — a build output whose commands "call other
@@ -260,13 +259,13 @@ should say so at the point of use.
 
 `git grep uncontrolled` enumerates every blessed usage in the tree. That list is
 the audit surface — it should be short, and every entry should be defensible
-against `Package-Model.md:254-273`.
+against the three classes in [The rule](#the-rule).
 
 ### When a hatch is the right answer
 
 - **The class-2 PATH-only bootstrap tier**, which must resolve a tool before the
   store exists. Note that using a hatch does not by itself make a call site
-  class 2 — the spec also requires the action identity to record the search
+  class 2 — the package model also requires the action identity to record the search
   path, resolved executable path and probes. A hatch without that recording is
   still unclassified; it is just honestly labelled.
 - **Probing for host capabilities** where the answer, not the binary, is the
