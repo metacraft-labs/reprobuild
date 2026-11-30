@@ -12,7 +12,11 @@ summarized on each [language page](README.md#languages).
 
 ## Mode 1 — layout-as-manifest
 
-*Supported for Nim, Rust, Go, Python, JS/TS, C/C++, Fortran, Zig, D.*
+*Supported for single-language Rust and Nim workspaces. The loader also
+recognises Go, Python, JS/TS, C/C++, Fortran, Zig and D targets. Fortran,
+Zig and D have no import scanner, so Mode 1 infers no dependency between
+their targets: a workspace whose targets depend on each other needs Mode 3,
+where `depends_on` declares the edge.*
 
 In Mode 1 the directory tree IS the spec. There is no project file at
 all. You drop files into directories whose names match a recognized
@@ -44,8 +48,9 @@ Mode 1 reuses the Mode 3 scanner; the only difference is "do we persist
 the scanner's output to disk?" In Mode 1 the answer is no — the
 inferred dep graph lives only in memory and is recomputed every build.
 
-**Status: M48 (2026-05-29).** Mode 1 ships for the Mode 3 languages:
-Nim, Rust, Go, Python, JS/TS, C/C++, Fortran, Zig, D. Phase 3
+**Status: M48 (2026-05-29).** Mode 1 ships for single-language Rust and
+Nim workspaces; the other Mode 3 languages are recognised as described
+above. Phase 3
 conventions (Java/Maven, Kotlin/Gradle, C#/.NET, Swift/SwiftPM,
 OCaml/Dune) are NOT meaningful in Mode 1 — they require an ecosystem
 manifest by construction. Mixed-language Mode 1 workspaces are

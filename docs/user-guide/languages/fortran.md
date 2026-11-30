@@ -13,7 +13,9 @@ flagship cross-language case.
   **deferred** — no Mode 2 Fortran convention today.
 - **Mode 1**: layout-as-manifest scaffold (M48, 2026-05-29). The
   loader infers Fortran targets from the `.f90` / `.f95` extension
-  census; the Mode 3 Fortran scanner runs in-line. See
+  census. There is no Fortran scanner (see [Scanner](#scanner)), so it
+  infers no dependency between targets; targets that depend on each
+  other need Mode 3. See
   [The Three Modes §Mode 1](../three-modes.md#mode-1--layout-as-manifest).
 
 ## Quickstart (Mode 3)
