@@ -2497,6 +2497,7 @@ tests/integration/t_lock_refresh_and_validate_without_building.nim	nim	6
 tests/integration/t_lock_refresh_folds_uses_sibling_producer_deps.nim	nim	3
 tests/integration/t_lock_refresh_holds_a_pin_flake_lock_also_resolves.nim	nim	1
 tests/integration/t_lock_refresh_keeps_a_foreign_platform_lock.nim	nim	6
+tests/integration/t_lock_refresh_names_a_sibling_it_cannot_pin.nim	nim	1
 tests/integration/t_lock_refresh_never_moves_a_pin_backward.nim	nim	7
 tests/integration/t_lock_refresh_never_names_a_dep_by_a_revision.nim	nim	1
 tests/integration/t_lock_refresh_provider_compile_finds_the_consumers_catalog.nim	nim	5
