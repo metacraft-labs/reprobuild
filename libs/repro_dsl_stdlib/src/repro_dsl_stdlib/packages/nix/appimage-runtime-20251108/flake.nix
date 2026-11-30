@@ -4,7 +4,7 @@
 # (``nixpkgs_pin.CanonicalNixpkgsRev``; the same revision ``../nixpkgs.nix``
 # pins), imported with an explicit empty ``config`` and ``overlays`` so that
 # ``NIXPKGS_CONFIG``, ``~/.config/nixpkgs`` and overlays in the environment
-# cannot reach the evaluation. The four stdlib flakes lock the same input.
+# cannot reach the evaluation. Every stdlib flake locks the same input.
 {
   description = "reprobuild stdlib: the AppImage type-2 runtime 20251108 (the upstream release asset)";
 

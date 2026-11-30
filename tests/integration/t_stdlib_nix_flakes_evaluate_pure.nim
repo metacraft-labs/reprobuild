@@ -55,7 +55,10 @@ import io_mon/[capabilities, types, writer]
 const RepoMarker = "repro.nim"
 const StdlibNixRel = "libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/nix"
 const PureFlakes = ["appimagetool-1.9.1", "appimage-runtime-20251108",
-  "python3-with-modules-1.0.0", "stylus-0.64.0"]
+  "python3-with-modules-1.0.0", "stylus-0.64.0", "go-1.25.4",
+  "python3-opentelemetry-1.34.0", "rust-1.94.0", "rust-1.97.1"]
+  ## Every stdlib expression (the stdlib audit, `t_smoke_catalog_audit_m29`,
+  ## holds that list to the catalog's declarations).
 const NoNixReason = "[host N/A] no nix on PATH; the edge runs the host's Nix"
 const LinuxOnlyReason = "[platform N/A] M19's gates are specified on Linux"
 
