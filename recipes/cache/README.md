@@ -200,9 +200,18 @@ wsl -d repro-cache -e curl -fsS http://localhost:7878/cache-info | xxd | head
 - The `repro-binary-cache-rsync.timer` fires every 5 minutes inside
   the distro.
 - Each fire materialises (or no-ops) the current day's snapshot
-  under `D:/metacraft/repro-binary-cache-backup/<YYYY-MM-DD>/`.
-- The `latest` symlink in the backup root always points at today's
-  snapshot.
+  under `D:/metacraft/repro-binary-cache-backup/<YYYY-MM-DD>/`. It
+  builds the snapshot in a fresh staging directory and copies the
+  metadata before the content: `manifests/`, `index/`, `trust/` and
+  `server-pubkey.hex` first, then `store/`. The store is
+  content-addressed and only grows between eviction sweeps, so every
+  manifest captured has its payloads copied after it.
+- Before the staged copy replaces the day's directory, the helper
+  verifies it: every staged manifest's signature verifies under the
+  staged key, and its payloads and `depReferences` resolve inside the
+  staged copy. A copy that fails verification is discarded.
+- The `latest` symlink in the backup root points at the newest
+  verified snapshot.
 - Daily rotation: the helper script
   `repro-binary-cache-rsync-snapshot.sh` keeps the last 7 daily
   snapshots and unlinks older ones at every fire.
