@@ -1195,9 +1195,15 @@ is the half that does not fail a test.
 
 **Both are now gone, and the warmth is back.** The flag masked a real
 soundness bug — a changed C header left a stale `.o` in place, because
-Nim's object cache had three separate header-blind checks. The pinned
-compiler tracks the header closure, so the flag was deleted rather than
-merely loosened. Measured on this repo's own provider compile, 118 C
+Nim's object cache had three separate header-blind checks. The compiler
+Reprobuild pins for itself tracks the header closure: it writes a
+completed depfile beside every cached C object and recompiles an object
+whose depfile is missing or incomplete. For that compiler the flag was
+deleted rather than merely loosened. A provider compiled by any other
+compiler, including an official release pinned as
+[Pinning the compiler that builds the provider](pinning-reprobuild-itself.md#pinning-the-compiler-that-builds-the-provider)
+describes, is compiled with `--forceBuild:on`, because its object cache
+cannot see a changed header. Measured on this repo's own provider compile, 118 C
 objects, one nimcache per arm:
 
 | arm | cold | warm | objects rebuilt warm |
