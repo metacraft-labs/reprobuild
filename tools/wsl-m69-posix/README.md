@@ -19,7 +19,8 @@ of the M69 Linux destructive gates inside a disposable Ubuntu 22.04 WSL
 distribution - so the gates exercise real `useradd` / `usermod` / `userdel`
 mutations, real `/etc/` file writes, real `/etc/profile.d/` fragment writes,
 and real `/etc/systemd/system/` unit-file writes + `systemctl daemon-reload`
-with **zero risk to the host**.
+without touching the host outside the directories listed under
+"Host-safety guarantees".
 
 This is *test instrumentation*, not a shipped feature. It exists to close
 out M69 by turning the `pending` Linux gates into `passed`:
@@ -169,9 +170,9 @@ binary - they never swallow the call. This is observability, not gating.
 
 ## How the build runs inside the distro
 
-The host repo is reachable from inside the distro at
-`/mnt/d/metacraft/reprobuild`, and the sibling runquota repo at
-`/mnt/d/metacraft/runquota`. The provision script does NOT build in
+Inside the distro, the host repo is mounted read-only at
+`/mnt/d/metacraft/reprobuild` and the sibling runquota repo at
+`/mnt/d/metacraft/runquota` (see "Host-safety guarantees"). The provision script does NOT build in
 place on `/mnt/`: Windows filesystem IO via the 9P bridge is roughly
 10x slower than ext4 inside the distro. Instead it copies both repos
 into `/work/` first, then `cd /work/reprobuild && nim c -r ...` for
@@ -248,14 +249,26 @@ also removed.
   * Every `useradd` / `usermod` / `userdel`, every `/etc/` write, every
     `systemctl daemon-reload` runs inside the throwaway distro - the
     host's filesystem and account database are never touched.
-  * The Windows host's filesystem is only ever modified inside three
-    scoped directories: `D:\metacraft\wsl-m69-posix-cache\` (rootfs +
+  * The distro reaches the host only through mounts the harness makes.
+    Provisioning writes `[automount] enabled = false` and
+    `[interop] enabled = false` with `appendWindowsPath = false` to the
+    distro's `/etc/wsl.conf` before the restart described under
+    "systemd-in-WSL", so no Windows drive is mounted and no Windows
+    executable can be started from inside. After the restart it mounts
+    the two source repos read-only (`drvfs`, `ro`) and the output
+    directory read-write, and the gate stage asserts that `/proc/mounts`
+    holds no other `drvfs` or `9p` mount and that `/proc/sys/fs/binfmt_misc/WSLInterop`
+    is absent before any gate runs.
+  * The Windows host's filesystem is therefore only ever modified inside
+    three scoped directories: `D:\metacraft\wsl-m69-posix-cache\` (rootfs +
     Nim tarball cache), `D:\metacraft\wsl-m69-posix-out\` (results),
     and `D:\metacraft\wsl-m69-posix-state\` (the throwaway distro's VHD).
   * The user's primary WSL distribution (`eli-wsl`) is **never**
     referenced or modified.
   * The distro is unregistered in a `finally` block, so a gate failure
-    leaves no trace.
+    leaves no distro behind. Unregistering does not undo a write to the
+    host; the mount rules above are what keep such writes inside the
+    output directory.
 
 ## Known limitations
 
