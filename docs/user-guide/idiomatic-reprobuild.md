@@ -811,7 +811,12 @@ Without a primitive you can still build it, but you own the parts:
 
 - The probe is an edge whose output is a file, declared `cacheable =
   false` — its whole purpose is to re-observe the host. That is fine; it
-  is cheap.
+  is cheap. It runs on every build because it is uncacheable *and*
+  monitored, as every action is under the default dependency policy.
+  `cacheable = false` alone does not re-run an edge whose outputs are
+  current (§5): an uncacheable edge whose policy neither monitors it nor
+  reads a recognised dependency report is up to date once its output
+  exists, and its old fact file is reused.
 - The probe must **leave its fact file untouched when the fact has not
   changed** — compare, and write only on a difference. Writing the same
   bytes again is not enough: a downstream edge revalidates its recorded
