@@ -43,7 +43,11 @@
 ##
 ## Falsifiers, each of which turns a case red: binding the scratch variable
 ## by its literal path (the consumer of (3) misses); dropping the emptiness
-## check before launch ((4) publishes).
+## check before launch ((4) publishes). The edge declares a second scratch
+## variable, `REPRO_T_TOOL_CACHE`, that is not an OS-essential name: an
+## allowlisted launch never keys an observed read of an OS-essential name
+## such as `HOME`, so without it the first falsifier had nothing to bind
+## (measured: it survived with `HOME` alone).
 ##
 ## MOCK POLICY: NO MOCKS. The real `runBuild` scheduler, the real portable
 ## memo plane and output store, the graph-built io-monitor
@@ -59,6 +63,7 @@ import repro_local_store
 import repro_test_support
 
 const ToolFlag = "--scratch-env-tool"
+const ToolCacheVar = "REPRO_T_TOOL_CACHE"
 
 proc runAsTool(output: string) =
   ## The tool: what an `npm`-like program does with `HOME`.
@@ -73,7 +78,17 @@ proc runAsTool(output: string) =
   createDir(home / ".cache" / "t")
   writeFile(home / ".cache" / "t" / "x", "cached by the tool\n")
   let back = readFile(home / ".cache" / "t" / "x")
-  writeFile(output, "listing=" & listing.join(",") & "\nderived=" & back)
+  # A second scratch variable that is NOT an OS-essential name: an allowlisted
+  # launch never keys an observed read of an OS-essential name (`HOME`), so
+  # only a variable like this one shows whether the keys bind the logical
+  # `scratch:<NAME>` or the directory's physical path.
+  var cached = ""
+  let cacheDir = getEnv(ToolCacheVar)
+  if cacheDir.len > 0:
+    writeFile(cacheDir / "c", "tool cache\n")
+    cached = readFile(cacheDir / "c")
+  writeFile(output, "listing=" & listing.join(",") & "\nderived=" & back &
+    "cached=" & cached)
 
 if paramCount() >= 2 and paramStr(1) == ToolFlag:
   runAsTool(paramStr(2))
@@ -118,7 +133,7 @@ proc toolEdge(project: string; scratch: bool;
     # Monitored, so the record's evidence is the monitor's (Level 0): only
     # such a record has a portable form at all.
     dependencyPolicy = automaticMonitorGatheringPolicy(),
-    scratchEnv = (if scratch: @["HOME"] else: newSeq[string]()),
+    scratchEnv = (if scratch: @["HOME", ToolCacheVar] else: newSeq[string]()),
     envPassthrough = (if passthroughHome: @["HOME"] else: newSeq[string]()))
   result.cacheable = true
   result.actionCachePolicy = ffpHybrid
@@ -207,6 +222,8 @@ suite "t_published_record_scratch_env_is_logical":
     check produced.startsWith("listing=\n")
     check "host-file" notin produced
     check "cached by the tool" in produced
+    # The non-essential scratch variable reached the tool too.
+    check "cached=tool cache" in produced
 
     putEnv("HOME", hostHome("b"))
     let b = newCheckout("b/at/another/depth")
