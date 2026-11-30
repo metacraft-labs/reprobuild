@@ -907,9 +907,8 @@ The test driver:
 8. Runs `repro home gc --dry-run --keep-generations 1`; asserts the
    log says it would drop exactly `${ID_B}` (A is active again and
    always kept) and lists `0 prefix(es) no root would hold` (the M9
-   profile is package-free, so store GC has nothing to collect —
-   the two assertions confirm the gc ran against the right
-   state-dir and store-root).
+   profile is package-free, so store GC has nothing to collect;
+   naming B confirms the gc read the run's state-dir).
 9. Runs `repro store gc`; asserts the `reclaimed: <N>` line is
    present and `repro store roots` still lists `${ID_A}` (the
    active generation MUST stay registered).
@@ -950,8 +949,9 @@ non-debian distros with a clear error message.
   `repro home gc --dry-run --keep-generations 1` deterministically
   proposes dropping B and collecting `0 prefix(es)` on this profile
   shape. Asserting that exact outcome IS the M9 gate for a
-  package-free profile — it confirms the gc runs against the right
-  state-dir + store-root. Package-realization
+  package-free profile — it confirms the gc reads the run's
+  state-dir. An empty store says nothing about which store the gc
+  selected or what it keeps; package-realization
   gc IS exercised by the Nim e2e suite (`t_home_gc.nim`,
   `t_integration_local_store_gc.nim`,
   `t_e2e_repro_home_rollback_round_trip.nim`); that surface uses
