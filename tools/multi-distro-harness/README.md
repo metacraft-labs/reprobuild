@@ -672,7 +672,7 @@ The test driver:
 
 1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build short-circuit).
 2. Stages the fixture as `home.nim` under `${WORK_ROOT}/m6-home/profile/`.
-3. Exports `REPRO_HOME_STATE_DIR`, `REPRO_HOME_STORE_ROOT`,
+3. Exports `REPRO_HOME_STATE_DIR`, `REPRO_STORE_ROOT`,
    `REPRO_HOME_POSIX_PATH_RC`, and `REPRO_HOST=m6-test-host` so the
    apply lands in isolated test paths and the host-table lookup
    resolves to the fixture's `default` activity deterministically
@@ -931,18 +931,14 @@ non-debian distros with a clear error message.
 
 ### Two env-var notes
 
-- **`REPRO_STORE_ROOT`, not `REPRO_HOME_STORE_ROOT`.** The home
-  apply pipeline reads `REPRO_STORE_ROOT` (the canonical M56
-  store-root env var, surfaced by
-  `libs/repro_local_store/src/repro_local_store/store.nim` as
-  `StoreRootEnvVar`). `REPRO_HOME_STORE_ROOT` (which M6's test
-  driver sets) is unused — verified via grep + a side-by-side
-  store-root comparison run. M9 deliberately uses the right env
-  var so the gc step asserts against the same store the apply
-  pipeline wrote to. The M6 pin is benign for the M6 gate (M6
-  never reads the store) but would silently leak realization into
-  the user's real `~/.cache/repro/store` if M6 ever started
-  asserting on store contents. Flagging for a future M6 cleanup.
+- **`REPRO_STORE_ROOT` selects the store.** The home apply pipeline
+  reads `REPRO_STORE_ROOT` (the canonical M56 store-root env var,
+  surfaced by `libs/repro_local_store/src/repro_local_store/store.nim`
+  as `StoreRootEnvVar`); there is no home-specific store variable.
+  M6 and M9 both set it to a per-run store under the run's work
+  root, so neither writes to the user's `~/.cache/repro/store`, and
+  M9's gc step asserts against the same store the apply pipeline
+  wrote to.
 
 - **Package-free profile + `0 prefix(es)` assertion.** The
   M9 fixtures declare a single `fs.userFile` resource with no
