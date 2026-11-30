@@ -978,8 +978,10 @@ test were actually present.
     lease 14 "npm-vendor-geminiCliSource" session 8 state=supervisor_lost cpu=1000m mem=1.5 GiB
   ```
 
-  A lease in `state=supervisor_lost` belongs to a process that died; it
-  keeps its budget until `runquotad` is restarted. The dev-env surfaces
+  A lease in `state=supervisor_lost` belongs to a supervisor that died.
+  It keeps its budget only while the child it started is still running:
+  the next admission decision after that child exits releases it, so a
+  waiting client's own poll reclaims the capacity. The dev-env surfaces
   (`repro exec`/`shell`/`run`/`tasks`) give up after two minutes of that,
   with the same facts and the remedies; `REPRO_RUNQUOTA_QUEUE_TIMEOUT`
   (milliseconds) changes the bound for them and sets one for `repro
