@@ -91,7 +91,10 @@ build-initramfs.sh       FHS skeleton + systemd-install copy + closure-walk
                          /etc/passwd, /etc/group, /etc/shadow, /etc/hostname,
                          /etc/hosts, /etc/nsswitch.conf, /etc/os-release;
                          /etc/pam.d/{login,system-auth} stubs using pam_permit.so;
-                         systemd-firstboot pre-population: /etc/machine-id,
+                         systemd-firstboot pre-population: /etc/machine-id
+                         (a fixed constant, so every boot of this image has the
+                         same machine ID: it is a boot-smoke image, never a
+                         template to clone),
                          /etc/locale.conf, /etc/vconsole.conf, /etc/timezone,
                          /etc/localtime so firstboot doesn't block on console;
                          /etc/systemd/system/serial-getty@ttyS0.service.d/
