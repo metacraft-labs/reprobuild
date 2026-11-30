@@ -281,10 +281,15 @@ overrides both for one build: a mode or a size, `off` to lift the cap
 Linux the cap applies only where RunQuota has a cgroup root (below).
 
 When the host file does not choose a mode, the default is narrowed for
-each build, never widened. On Linux where placement is switched off (no
-`[enforcement] cgroups` and no `RUNQUOTA_CGROUP_ROOT`) it is off, and the
-build header says why; where placement is on but has no usable root, the
-cap stays on and the header says it is not enforced. On Linux below a systemd unit whose policy
+each build, never widened. The cap needs RunQuota's placement on Linux,
+which is on by default there wherever the host can place trees under
+`runquota.slice`; so the default cap is enforced on such a host. Where
+placement is off (the host file's `[enforcement] cgroups = "off"`,
+`RUNQUOTA_CGROUP_ROOT=off`, or a host that cannot place, which a default
+placement quietly accepts) the cap is off too, and the build header says
+why; where the host file or `RUNQUOTA_CGROUP_ROOT` asks for placement that
+has no usable root, the cap stays on and the header says it is not
+enforced. On Linux below a systemd unit whose policy
 could stop the whole unit after one action's cap kill (no `Delegate=yes`,
 or `OOMPolicy=stop` or `kill`, or a policy that cannot be read), it is
 `advisory`: measured and reported, never killed. RunQuota asks systemd
@@ -302,7 +307,8 @@ does not apply to Reprobuild's actions.
 * **Where it is enforced.** Linux: each capped action's process tree
   leaves the build's own cgroup for a cgroup v2 leaf of its own under the
   cgroup root RunQuota's launchers use (`RUNQUOTA_CGROUP_ROOT`, or the host
-  file's `[enforcement] cgroups`): `<root>/memory-capped/cap-<pid>-<n>`.
+  file's `[enforcement] cgroups`, on by default on Linux):
+  `<root>/memory-capped/cap-<pid>-<n>`.
   `memory-capped` is a sibling of RunQuota's session-group directories under
   that root, and Reprobuild writes no CPU setting there (no `cpu.weight`,
   no `cpu.max`), so it competes at the kernel's default weight; actions

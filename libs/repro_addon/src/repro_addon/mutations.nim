@@ -1457,6 +1457,9 @@
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
 ##                                            sink credential (round 28)
+## ``egress-check-filter-without-network-io`` the egress check's syscall filter
+##                                            denies the netlink I/O its trace
+##                                            makes (the CONF-3 trace gate)
 ## ``outbox-listed-by-path``                  the outbox is listed by path,
 ##                                            through a link its dynamic user
 ##                                            planted (decision 181)
@@ -2661,6 +2664,7 @@ const
                           "legacy-move-ignores-confined-lock",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
+                          "egress-check-filter-without-network-io",
                           "outbox-listed-by-path",
                           "confined-output-unescaped",
                           "confined-copy-shared",

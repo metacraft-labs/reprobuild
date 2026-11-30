@@ -177,8 +177,6 @@ import repro_runquota
 import repro_runquota/stats_query
 import repro_runquota/store_status
 import runquota_daemon/host_config
-from runquota_process/cgroup_placement import CgroupRootEnvVar,
-  currentCgroupRoot
 import runquota_process/enforcement
 import runquota_process/memory_cap_unit
   # The host's RunQuota budget file. The daemon reads it at start; the
@@ -3596,6 +3594,11 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
     # preserving pre-M9.R.75 behaviour byte-for-byte.
     result.declaredOutputs = payload.declaredOutputs
     result.scratchDirs = payload.scratchDirs
+    # The scratch-directory variables (Edge-Derived-Identities.md §3.4,
+    # decision 20). Copied on every branch: a branch that dropped them would
+    # hand the edge the host's `HOME`. The payload they came in is keyed, so
+    # the weak fingerprint already binds them.
+    result.scratchEnv = payload.scratchEnv
     result.removeBeforeRun = payload.removeBeforeRun
     result.optionalOutputs = payload.optionalOutputs
     result.readOnlyRoots = payload.readOnlyRoots
@@ -5661,7 +5664,12 @@ const
   # passthrough resolution and the stage-2 census both read this field,
   # and a census that answers differently cold and warm is not a
   # measurement.
-  LoweredGraphCacheVersion = 21'u16
+  LoweredGraphCacheVersion = 22'u16
+    # v22: ``BuildAction.scratchEnv`` (a string list) after
+    # ``isolateHostEnvironment`` (Edge-Derived-Identities.md §3.4, decision
+    # 20). A v21 record decoded without it would hand the edge the host's
+    # `HOME` on the warm path only, while its weak fingerprint (cached)
+    # still bound `scratch:HOME`.
     # v21: ``BuildAction.isolateHostEnvironment`` (a byte) after
     # ``relocationAnchors``. A v20 record decoded without it would launch an
     # isolated edge with the engine's environment on the warm path only.
@@ -7146,6 +7154,7 @@ proc writeBuildAction(outp: var seq[byte]; action: BuildAction) =
   outp.add(if action.relocatable: 1'u8 else: 0'u8)
   outp.writeStringSeq(action.relocationAnchors)
   outp.add(if action.isolateHostEnvironment: 1'u8 else: 0'u8)
+  outp.writeStringSeq(action.scratchEnv)
 
 proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
   result = BuildAction(
@@ -7250,6 +7259,7 @@ proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
     raiseEnvelopeError(eeMalformed,
       "invalid lowered action isolate-host-environment sentinel")
   result.isolateHostEnvironment = isolateByte == 1'u8
+  result.scratchEnv = readStringSeq(bytes, pos)
 
 proc encodeLoweredAction*(action: BuildAction): seq[byte] =
   ## One lowered action as the lowered-graph cache stores it.
@@ -7562,18 +7572,15 @@ proc runQuotaEnforcementRecord*(): EnforcementRecord =
   ## RunQuota's capability record of enforcement below admission on this
   ## host, as RunQuota's own launchers would apply it: the client's
   ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`
-  ## (off when absent), and the host file's memory-cap mode; when the file
+  ## (on by default on Linux, quietly off where the host cannot place; a
+  ## host file that cannot be read leaves it off: `hostPlacementRoot`),
+  ## and the host file's memory-cap mode; when the file
   ## names none, RunQuota's platform default narrowed as a launch with a
   ## command id of its own narrows it (`defaultMemoryCapModeAt`: off on
   ## Linux without placement, advisory below an unsafe systemd unit).
   ## Probing creates no cgroup; the unit check may record its verdict, as
   ## any launch does.
-  var problem = ""
-  let switchOn =
-    if getEnv(CgroupRootEnvVar).strip().len == 0:
-      enforcementCgroupsOn(problem)
-    else: false
-  let root = currentCgroupRoot(switchOn)
+  let root = hostPlacementRoot()
   var modeProblem = ""
   let setting = enforcementMemoryCapSetting(modeProblem)
   let mode =
@@ -38232,6 +38239,10 @@ type
     evidence: ActionKeyEvidence
     roots: seq[LogicalRoot]
     resolver: IdentityResolver
+    nixStore: NixStoreResolver
+      ## This host's Nix store resolver, the build's (`wirePortableCache`):
+      ## a record's store inputs are checked against this store's NAR hashes,
+      ## as a build's lookup checks them.
 
 proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
                     workRoot, publicCliPath: string): ActionKeyQuery =
@@ -38268,7 +38279,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   let roots = portableInputRoots(
     (if config.portableRoots.len > 0: config.portableRoots
      else: config.filesystemRoots),
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -38313,7 +38324,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     result.actionId = id
     result.project = info.projectRoot
     result.description = portableKeyDescriptionOf(roots, action,
-      config.hermeticEnv)
+      config.hermeticEnv, config.portableHostIdentity)
     result.weakHex = portableWeakFingerprint(result.description)
     if config.portableRoots.len == 0:
       result.refusal = "REPRO_PORTABLE_CACHE turns the portable identity off"
@@ -38330,13 +38341,14 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         if producer.actionId in records:
           upstream.add(records[producer.actionId])
       else:
-        let identity = readIdentity(physical)
+        let identity = readIdentity(roots, physical)
         input.identity = if identity == ReadOfAbsent: "" else: identity
       result.inputs.add(input)
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
     let resolver = resolverFor(action, upstream)
     let found =
-      try: lookupMemo(memoRoot, roots, result.weakHex, resolver)
+      try: lookupMemo(memoRoot, roots, result.weakHex, resolver,
+        config.portableNixStore)
       except CatchableError: none(PortableMemoRecord)
     if found.isSome:
       records[id] = found.get()
@@ -38344,7 +38356,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         strongHex: found.get().strongHex, inputs: found.get().inputs))
     else:
       let why =
-        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver)
+        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver,
+          config.portableNixStore)
         except CatchableError: ""
       result.recordedNote =
         if why.len > 0: "this host's record of the key does not verify " &
@@ -38358,6 +38371,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     if input.producer.len > 0 and input.producer[0].actionId in records:
       upstream.add(records[input.producer[0].actionId])
   result.resolver = resolverFor(byId[parts.fragment], upstream)
+  result.nixStore = config.portableNixStore
 
 proc loadActionKeyOperand(operand: string; mode: ToolProvisioningMode;
                           workRoot, publicCliPath: string):
@@ -38431,7 +38445,7 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   # portable identity is off, which the procedure answers as "not shared".
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -38542,11 +38556,13 @@ proc runCacheKeyCommands(conf: ReproCommandLineCache;
         if a.evidence.recorded.isSome and b.evidence.recorded.isNone and
             b.roots.len > 0:
           b.evidence.recorded = evaluateRecordAgainst(b.roots,
-            b.evidence.weakHex, a.evidence.recorded.get(), b.resolver)
+            b.evidence.weakHex, a.evidence.recorded.get(), b.resolver,
+            b.nixStore)
         elif b.evidence.recorded.isSome and a.evidence.recorded.isNone and
             a.roots.len > 0:
           a.evidence.recorded = evaluateRecordAgainst(a.roots,
-            a.evidence.weakHex, b.evidence.recorded.get(), a.resolver)
+            a.evidence.weakHex, b.evidence.recorded.get(), a.resolver,
+            a.nixStore)
       let explanation = explainKeyDifference(a.evidence, b.evidence)
       if format == gofJson:
         echo pretty(toJson(explanation, a.evidence, b.evidence))
@@ -63941,6 +63957,35 @@ proc logCachePushSkipped(workspaceRoot, diagnostic: string) =
   appendPostCommitLog(workspaceRoot,
     cachePushSkippedTraceLine(isoTimestampNow(), diagnostic))
 
+proc logCachePushFailed(workspaceRoot, diagnostic: string) =
+  ## Record a cache push that tried to write its ref and did not, under the
+  ## ``cache-push-failed`` tag, in the same trace and shape as
+  ## ``logCachePushSkipped``. A successful write logs nothing, so the trace
+  ## separates "wrote the ref", "declined before trying" and "tried and
+  ## failed".
+  appendPostCommitLog(workspaceRoot,
+    cachePushFailedTraceLine(isoTimestampNow(), diagnostic))
+
+proc runCachePushMaintenance(gitBin, workspaceRoot, cacheRoot,
+                              bare: string) =
+  ## The maintenance tail of ``runCachePushCommand``, run after the ref step.
+  # Opportunistic, budget-gated shared-bare maintenance (spec:
+  # Workspace-And-Develop-Mode.md §"Cache maintenance: gc / repack"). The
+  # post-commit cache-ref push is exactly what accumulates loose objects in
+  # the shared bare, and this runs inside the already-detached post-commit
+  # process, so a gc/repack + dead-workspace-ref prune here never blocks the
+  # commit. ``maintenanceDue`` bounds the pass to the loose-object / age /
+  # size budget (at most ~weekly on a quiet cache; fires once on a
+  # never-maintained bare, then respects the stamp).
+  if maintenanceDue(gitBin, bare, defaultMaintenanceBudget()):
+    let live = liveWorkspaceNamesForCache(workspaceRoot)
+    discard maintainSharedBare(gitBin, bare, live, defaultMaintenanceBudget())
+  # Then every other due bare in the cache. A bare whose checkouts never
+  # commit is never pushed into, so without this its age bound would never
+  # fire. Each is budget-gated, and this process is already detached.
+  discard maintainOtherSharedBares(gitBin, absolutePath(cacheRoot), [bare],
+    defaultMaintenanceBudget())
+
 proc runCachePushCommand*(repoRoot, workspaceName: string): int =
   ## Internal entry point for the detached post-commit cache push:
   ## ``repro hooks cache-push --repo-root=PATH --workspace-name=NAME``.
@@ -63948,13 +63993,22 @@ proc runCachePushCommand*(repoRoot, workspaceName: string): int =
   ## that URL, and pushes the current branch to
   ## ``refs/cache/<workspace>/<branch>`` via the RA-5 ``pushCacheRef``
   ## mechanism. Best-effort: always exits 0, never raises. Designed to be
-  ## run from a detached background process (it is a no-op if the shared
-  ## bare is absent or the repo is detached).
+  ## run from a detached background process.
+  ##
+  ## Every outcome but a written ref (and the deliberate evidence-only
+  ## exclusion) is reported in the post-commit trace: a decline before the
+  ## push (no shared bare, no clone URL, ...) under ``cache-push-skipped``, a
+  ## push that was attempted and failed or refused (a detached HEAD included:
+  ## ``pushCacheRef`` refuses it) under ``cache-push-failed``, carrying
+  ## ``pushCacheRef``'s diagnostic. The exit status stays 0 either way:
+  ## nobody waits on it.
   if repoRoot.len == 0 or workspaceName.len == 0:
     return 0
+  # Outside the ``try`` so the handler can still log into it.
+  var workspaceRoot = ""
   try:
     let repoAbs = absolutePath(repoRoot)
-    let workspaceRoot = resolvePostCommitWorkspaceRoot(repoAbs, "")
+    workspaceRoot = resolvePostCommitWorkspaceRoot(repoAbs, "")
     if workspaceRoot.len == 0:
       return 0 # no workspace to log into
     let repos = resolveWorkspaceReposForHook(workspaceRoot)
@@ -63998,26 +64052,32 @@ proc runCachePushCommand*(repoRoot, workspaceName: string): int =
       return 0
     let gitBin = findExe("git")
     if gitBin.len == 0:
+      logCachePushSkipped(workspaceRoot, repoAbs &
+        ": git is not on PATH, so nothing was pushed to " & bare)
       return 0
-    discard pushCacheRef(gitBin, repoAbs, bare, workspaceName)
-    # Opportunistic, budget-gated shared-bare maintenance (spec:
-    # Workspace-And-Develop-Mode.md §"Cache maintenance: gc / repack"). The
-    # post-commit cache-ref push is exactly what accumulates loose objects in
-    # the shared bare, and this runs inside the already-detached post-commit
-    # process, so a gc/repack + dead-workspace-ref prune here never blocks the
-    # commit. ``maintenanceDue`` bounds the pass to the loose-object / age /
-    # size budget (at most ~weekly on a quiet cache; fires once on a
-    # never-maintained bare, then respects the stamp).
-    if maintenanceDue(gitBin, bare, defaultMaintenanceBudget()):
-      let live = liveWorkspaceNamesForCache(workspaceRoot)
-      discard maintainSharedBare(gitBin, bare, live, defaultMaintenanceBudget())
-    # Then every other due bare in the cache. A bare whose checkouts never
-    # commit is never pushed into, so without this its age bound would never
-    # fire. Each is budget-gated, and this process is already detached.
-    discard maintainOtherSharedBares(gitBin, absolutePath(cacheRoot), [bare],
-      defaultMaintenanceBudget())
-  except CatchableError:
-    discard
+    # The write itself reports too. This used to be ``discard``, so a push
+    # that was refused or failed left no trace anywhere, indistinguishable
+    # from one that worked.
+    let pushed = pushCacheRef(gitBin, repoAbs, bare, workspaceName)
+    if not pushed.ok:
+      logCachePushFailed(workspaceRoot, repoAbs & ": " & pushed.diagnostic)
+    # The ref step is over, written or reported. What follows is maintenance,
+    # whose results are discarded by design; an exception from it must not
+    # reach the handler below, which would report a ref that WAS written as a
+    # failed push.
+    try:
+      runCachePushMaintenance(gitBin, workspaceRoot, cacheRoot, bare)
+    except CatchableError:
+      discard
+  except CatchableError as err:
+    # Best-effort: never raise out of the detached child, but do not lose the
+    # reason either. The logging itself must not raise.
+    if workspaceRoot.len > 0:
+      try:
+        logCachePushFailed(workspaceRoot, absolutePath(repoRoot) &
+          ": cache push raised " & $err.name & ": " & err.msg)
+      except CatchableError:
+        discard
   0
 
 when defined(windows):
@@ -65279,7 +65339,8 @@ proc runPostCommitLockCommand*(currentRepo: string): int =
 
   # RA-4: fire the detached cache-ref push independently of the lock
   # refresh. It is best-effort and non-blocking — the originating commit
-  # has already landed and a failed/absent shared bare is a silent no-op.
+  # has already landed; a failed push or an absent shared bare never
+  # fails it, and is reported in the post-commit trace instead.
   # We use the post-commit repo (``--current-repo``) as the push source
   # and the workspace directory's basename as the namespace.
   if parsed.currentRepo.len > 0:
@@ -90491,6 +90552,13 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         repoPath = repo.path,
         receiptPath = ".repro" / "workspace" / "receipts" /
           ("switch-prefetch-" & idSeg & ".receipt"),
+        # A fetch that is asked for must actually reach the remote. The
+        # engine cache under ``.repro/workspace/engine-cache`` persists
+        # across runs and the fetch's fingerprint does not cover remote
+        # state, so a cache hit would answer "refreshed" with no round-trip
+        # and the classification below would read a stale ref
+        # (CLI/switch.md §"Fetching").
+        cacheable = false,
         branchName = prefetchBranch)
       action.cwd = parsed.workspaceRoot
       fetchActions.add(action)
@@ -90938,6 +91006,10 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         remoteName = rName,
         repoPath = state.repo.path,
         receiptPath = fetchReceiptRel,
+        # Never answered from the engine cache, for the same reason as the
+        # pre-pass: the branch is created from what this fetch brings back,
+        # so a cache hit would create it at a stale remote tip.
+        cacheable = false,
         # The switch below creates the branch from ``<remote>/<target>``,
         # so that is the ref this fetch must produce.
         branchName = state.target)

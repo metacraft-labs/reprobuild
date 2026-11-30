@@ -567,7 +567,7 @@ engine's four-rung monitoring-failure ladder:
 | Grade | Level | What the engine does |
 |---|---|---|
 | `mesComplete` | 0 | Publishes the action-cache record. |
-| `mesKnownScopeLoss` | 1 | The action **still publishes**; the loss is handled by invalidating a narrow path set for downstream consumers. |
+| `mesKnownScopeLoss` | 1 | The action succeeds, but its own publish is **skipped**; downstream consumers of the paths it produced miss for the rest of the session, and every other action keeps its hits. |
 | `mesUnknownScopeLoss` | 2 | The action succeeds, but the publish is **skipped** and cache hits are disabled for the session. |
 | `mesMonitorUnavailable` | 3 | The action **fails**. |
 
@@ -589,20 +589,24 @@ that class; without one, the classifier defaults to Level 2.
 > to say they were not.** `mesKnownScopeLoss` was annotated *"Level 1
 > (currently treated as Level 2)"* and the `applyMonitorEvidenceStatus`
 > block said Level 1 "currently uses the same Level-2 handling until Gap
-> II's narrow path-set invalidation ships". Gap II shipped in M9.R.73.2
-> and both comments now describe what the code does: Level 1 **publishes**
-> its own record and narrows the consequence to the paths it produced,
-> Level 2 withholds the publish and disables hits session-wide.
+> II's narrow path-set invalidation ships". Gap II shipped in M9.R.73.2.
+> Both levels withhold the affected action's OWN record, because its key
+> lacks the inputs whose reads were lost; they differ in what else they
+> invalidate. Level 1 narrows the consequence to the paths the action
+> produced, Level 2 disables hits session-wide.
 > `registerEvidenceInvalidation` deliberately excludes Level 1 from the
-> session bit.
+> session bit. (Earlier engines stored a Level-1 action's own record, and a
+> later session served it after a lost input changed; the record is no
+> longer stored, and one an earlier engine stored is not served.)
 
 ### The failure mode, stated concretely
 
 **A better-looking grade over an incomplete record set is the failure
 mode, not the goal.** The dangerous shape of a "fix" is one that moves an
 action from Level 2 to Level 1, or from zero observations to one, without
-the evidence actually improving — because both moves flip the engine from
-*refusing to publish* to *publishing*.
+the evidence actually improving — because the second flips the engine from
+*refusing to publish* to *publishing*, and the first stops invalidating every
+other action's hits.
 
 The zero-observation guard is the other half of this, and it is narrow on
 purpose (`repro_build_engine.nim:6225`). An action with **no observation
@@ -1269,7 +1273,7 @@ costs a permanent naming obligation on every edge.
 | Capability facts / probes / skip reasons (§7) | ☐ Not implemented | Pattern only; no DSL vocabulary. `gevHostFact` is a placeholder with no producers or consumers. |
 | Typed per-edge `determinism` (§7) | ☐ Not implemented | Design only; do not write `determinism …` in recipes. |
 | Entropy blessings (§4) | ☐ Source-defined | The source comments in `repro_build_engine` are the authority. |
-| `mesKnownScopeLoss` comments (§5) | ✓ Fixed | Both comments now say what the code does: Level 1 publishes and narrows, Level 2 withholds and disables session-wide. |
+| `mesKnownScopeLoss` comments (§5) | ✓ Fixed | Both comments now say what the code does: both levels withhold the action's own record; Level 1 narrows, Level 2 disables session-wide. |
 | Tool-owned cache placement (§11) | ☐ Not implemented | No DSL vocabulary; conventions each pick a path by hand. |
 | Provider nimcache session token (§11) | ✓ Fixed | Removed with the position-keyed nimcache. The token dodged a collision that correct scoping eliminates, and cost every `repro` run a cold start; the lock survives, now scoped per position, so the residual is two instances of one edge. |
 | `--progress=quiet` vs runquota output (§9) | ✓ Reconciled | The RunQuota queue heartbeat is a deliberate exception to `--progress=quiet` so an unbounded queue wait never appears hung. |

@@ -3,9 +3,12 @@
 ##
 ## The engine grades every monitored execution on the monitor-loss ladder
 ## (Failure-Semantics.md §"Monitoring Failures"; `MonitorEvidenceStatus` in
-## `repro_build_engine`). That grade decides what happens LOCALLY: a Level-1
-## record is stored and serves this host, its downstream narrowing kept in
-## session memory. Whether a record may LEAVE the host is a second question,
+## `repro_build_engine`). That grade decides what happens LOCALLY: no record
+## is stored at Level 1 or above, because a Level-1 record's key lacks the
+## reads the loss took and its downstream narrowing lives in session memory
+## only. Earlier engines did store Level-1 records, and a local cache may
+## still hold one, so the level is still
+## written and read. Whether a record may LEAVE the host is a second question,
 ## and the answer travels with the record, so it needs a spelling that the
 ## layers below the engine can read without linking it: the local store keeps
 ## it beside the record (`InputAccesses`), and the peer cache carries it in
@@ -23,8 +26,8 @@ type
     elComplete = "level-0"
       ## Level 0: no monitor loss.
     elKnownScopeLoss = "level-1"
-      ## Level 1: known-scope loss (kill-before-flush); stored, served
-      ## locally, never published.
+      ## Level 1: known-scope loss (kill-before-flush). No longer stored;
+      ## a record an older engine stored at this level is never published.
     elUnknownScopeLoss = "level-2"
       ## Level 2: never stored, so never published.
     elMonitorUnavailable = "level-3"

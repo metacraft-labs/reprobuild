@@ -16,19 +16,21 @@
 ## publishable.
 
 import repro_core/evidence_level
+import repro_core/nix_eval
 import repro_core/evidence_source
 import repro_core/input_check_policy
 
 const
-  AssignedDeclaredCompleteFormats* = ["nix-pure-flake"]
+  AssignedDeclaredCompleteFormats* = [NixPureFlakeFormatName]
     ## The recognized dependency formats Edge-Derived-Identities.md assigns
     ## to an edge kind as declared-complete evidence (§3.4 item 1, "a
     ## declared-complete format (§5, §6) counts as complete only for the edge
     ## kinds this document assigns it to"): `nix-pure-flake`, for the
     ## `nix-eval` edge of a pure locked flake (§5.3). A record evidenced by
     ## one of these may publish. Binding the format to its edge kind is the
-    ## registration's job (the edge that declares `nix-pure-flake` is the
-    ## pure-flake `nix-eval` edge, M19); nothing declares it yet.
+    ## registration's job: the one edge that declares `nix-pure-flake` is the
+    ## pure-flake `nix-eval` edge (`repro_tool_profiles.nixEvalEdge`), and the
+    ## engine reads its evidence back from the flake tree.
 
 const
   PublishableBuiltinKinds* = ["ensure-dir", "write-text", "stamp"]

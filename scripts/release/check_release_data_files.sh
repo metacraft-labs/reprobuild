@@ -108,7 +108,8 @@ check_file() {
   [[ "$path" == *.nix ]] || return 0
   local dir=${path%/*} rel
   # Comments dropped; `import <relative path>` is the form the stdlib's
-  # expressions use to reach a shared one (nixpkgs.nix, rust-release.nix).
+  # expressions use to reach a sibling one (../nixpkgs.nix, ./package.nix,
+  # ./release.nix).
   while IFS= read -r rel; do
     [[ -n "$rel" ]] || continue
     check_file "$dir/$rel" "imported by ${path#"$share"/}"

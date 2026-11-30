@@ -308,7 +308,22 @@ proc withoutRoles*(pathSet: PeerPathSet): PeerPathSet =
 # Observed identities.
 # ---------------------------------------------------------------------------
 
-proc observedIdentity*(path: string; enumerated = false): string =
+proc peerTargetRender*(ctx: TwoPhaseContext): TargetRenderFn =
+  ## How this action's peer identities write a symbolic link's target text
+  ## (the shared identity function binds a link as such, by its target):
+  ## a relative target verbatim (`rel:<text>`), an absolute one normalized
+  ## as every record name is (`abs:<name>`, `$WORKSPACE`-relative under
+  ## portable caching), so a link into the workspace reads the same on every
+  ## checkout. Tagged so a relative target cannot spell a normalized one.
+  let owned = ctx
+  result = proc (target: string): string {.closure, gcsafe.} =
+    if not isAbsolute(target):
+      return "rel:" & target
+    {.cast(gcsafe).}:
+      "abs:" & normalizeName(target.replace('\\', '/'), owned)
+
+proc observedIdentity*(path: string; enumerated = false;
+                       render: TargetRenderFn = nil): string =
   ## The identity of one observed input on this filesystem, from the SAME
   ## identity functions the portable memo uses (`portable_fingerprint`;
   ## campaign M17 chunk 2: both published records carry one semantics):
@@ -323,15 +338,19 @@ proc observedIdentity*(path: string; enumerated = false): string =
   ## A regular file that cannot be read is `unreadable` (`ReadOfUnreadable`):
   ## the producer refuses to publish such an observation, so it never
   ## matches.
+  ##   * a symbolic link: as a link, by its target text (written by
+  ##     `render`, `peerTargetRender`), plus what it resolves to; the shared
+  ##     identity function's rule (`input_identity`, EDI §3.5 decision 12).
   if enumerated and dirExists(path):
     DirectoryIdentityPrefix & membershipHex(path)
   else:
-    readIdentity(path)
+    readIdentity(path, render)
 
 proc entryIdentity*(entry: string; ctx: TwoPhaseContext): string =
   ## The identity of one tagged PathSet entry, observed through `ctx`.
   let (enumerated, name, _) = splitPathSetEntry(entry)
-  observedIdentity(physicalLocation(name, ctx), enumerated)
+  observedIdentity(physicalLocation(name, ctx), enumerated,
+    peerTargetRender(ctx))
 
 proc identitiesFor*(pathSet: PeerPathSet; ctx: TwoPhaseContext): seq[string] =
   for entry in pathSet:

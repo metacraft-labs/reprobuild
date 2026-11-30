@@ -13,7 +13,7 @@
 ## file``. nixpkgs' own rustc links through the wrapper, and the spec
 ## promises the provisioned rustc links "through ``cc`` from ``PATH``, as
 ## nixpkgs' ``rustc`` did" (Language-Conventions/Rust.md, decision 35(a)).
-## ``packages/nix/rust-release.nix`` therefore wraps ``rustc`` to pass
+## Each release's ``packages/nix/rust-<version>/release.nix`` therefore wraps ``rustc`` to pass
 ## ``-C linker-features=-lld`` for that target. ``rustdoc`` is not wrapped:
 ## it links doctests by running the sysroot's ``bin/rustc``, the wrapper,
 ## and the doctest case checks that this path finds the library too.

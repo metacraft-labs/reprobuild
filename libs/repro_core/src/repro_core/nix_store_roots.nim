@@ -396,6 +396,22 @@ proc scanStoreReferences*(paths: openArray[string];
 # Registering roots with Nix
 # ---------------------------------------------------------------------------
 
+proc hostNixExecutable*(explicit = ""; followSymlinks = true): string =
+  ## The host's `nix`, or "" when there is none: `explicit` when given, else
+  ## the one `REPRO_FOREIGN_ENV_NIX` names (so a test can interpose a counting
+  ## wrapper), else the first `nix` on PATH. With `followSymlinks`, a `nix`
+  ## found on PATH is resolved to the file it links to, which on a Nix host
+  ## is its `/nix/store` path.
+  ##
+  ## Uncontrolled deliberately: this is the developer's own Nix, talking to
+  ## the developer's own store, and no execution profile exists for it.
+  if explicit.len > 0:
+    return explicit
+  let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
+  if fromEnv.len > 0:
+    return fromEnv
+  uncontrolledFindExe("nix", followSymlinks = followSymlinks)
+
 proc resolveNixStoreExe*(explicit = ""): string =
   ## The `nix-store` to register roots with, or "" when the host has none.
   ##

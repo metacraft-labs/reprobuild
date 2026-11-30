@@ -10,6 +10,15 @@
 ## The convention-level case requires ``nim`` on PATH (same condition
 ## the e2e harness expects). When ``nim`` is missing, the convention
 ## case is skipped — the emit-cache helper tests still run.
+##
+## It also requires the graph-built io-monitor shim
+## (``useGraphBuiltMonitorShim``). The convention stores a Phase 1 run for
+## reuse only when the run was monitored (Nim.md §"Cross-module
+## ordering"). Without the shim every emit re-runs ``nim c`` by design, and
+## the reuse case below would report that as an emit-cache defect: the
+## warm emit rewrites the manifest and leaves no sidecar.
+## The helper raises ``MissingTestFixtureError`` naming the edge instead,
+## and naming the shim makes this test's execute edge depend on that edge.
 
 import std/[os, strutils, unittest]
 import repro_test_support
@@ -153,6 +162,7 @@ suite "nim convention M18 — emit-cache short-circuits nim c --compileOnly":
       checkpoint "fixture or nim toolchain missing — skipping"
       skip()
     else:
+      useGraphBuiltMonitorShim(ReprobuildRoot)
       let projectRoot = caseFixtureRoot()
       let conv = nim_convention.nimConvention()
       let request = dummyRequest(projectRoot)
@@ -194,6 +204,7 @@ suite "nim convention M18 — emit-cache short-circuits nim c --compileOnly":
       checkpoint "fixture or nim toolchain missing — skipping"
       skip()
     else:
+      useGraphBuiltMonitorShim(ReprobuildRoot)
       let projectRoot = caseFixtureRoot()
       let conv = nim_convention.nimConvention()
       let request = dummyRequest(projectRoot)

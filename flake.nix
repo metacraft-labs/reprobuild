@@ -491,7 +491,11 @@
       # landing branch and its complete compiler source closure.
       # Bumped 91451f22 -> 84fd76b (2026-10-30, `agents`): the same preallocation
       # for a new ring segment file as nim-shm-gset's shards.
-      url = "github:metacraft-labs/nim-shm-queue/8dff4ad246ff4b15ef63ddf7d65938af3115f844";
+      # Bumped 8dff4ad -> 4ef19fe (2026-11-29, `agents`): no source change
+      # (CI, benchmarks and locks only). runquota pins the same revision in
+      # its repro.lock: move the two pins together, as for nim-cli-spec and
+      # nim-confutils, so one workspace checkout serves both gates.
+      url = "github:metacraft-labs/nim-shm-queue/4ef19fef4ed433a1286b5b7f555dd70293d69191";
       flake = false;
     };
     nim-cli-spec-src = {

@@ -434,19 +434,33 @@ suite "the memory cap on Reprobuild's actions: rules":
         check silent.hostMode == mcmKill
         check silent.active and not silent.hostSet
       elif defined(linux):
+        # THE PLACEMENT ROOT, read as RunQuota's launchers read it: a host
+        # file that cannot be parsed leaves placement off and says why; a
+        # silent one gives RunQuota's default, which is placed or off,
+        # never "unavailable" (a default the host cannot have is quiet).
+        # Mutations: a broken file read as silent (placement by default);
+        # not passing switchByDefault (an unplaceable default reported).
+        let brokenFile = getTempDir() / ("repro-cgroups-broken-" &
+          $getCurrentProcessId() & ".toml")
+        writeFile(brokenFile, "[enforcement]\ncgroups = \"sometimes\"\n")
+        let broken = hostPlacementRoot(brokenFile)
+        removeFile(brokenFile)
+        check broken.state == crsOff
+        check "could not be read" in broken.reason
+        check hostPlacementRoot(noHostFile()).state in {crsDefault, crsOff}
         # Placement off: the default follows it, quietly.
         withEnv("RUNQUOTA_CGROUP_ROOT", "off")
         let quiet = currentReproMemoryCapPolicy(noHostFile())
         check quiet.hostMode == mcmOff and not quiet.active
         check not quiet.hostSet
-        check "[enforcement] cgroups is off" in quiet.modeReason
+        check "turned off by RUNQUOTA_CGROUP_ROOT=off" in quiet.modeReason
         check memoryCapStateText(quiet).startsWith(
-          "off (on by default only where placement is on")
+          "off (it follows placement, which is turned off")
         # `=off` has nothing to lift there, and the header still says why.
         withEnv("RUNQUOTA_MEMORY_CAP", "off")
         let liftedQuiet = currentReproMemoryCapPolicy(noHostFile())
         check memoryCapStateText(liftedQuiet).startsWith(
-          "off (on by default only where placement is on")
+          "off (it follows placement, which is turned off")
         withEnv("RUNQUOTA_MEMORY_CAP", "")
         # A host file that names a mode is applied as is, placement or not.
         let killFile = getTempDir() / ("repro-memcap-kill-" &

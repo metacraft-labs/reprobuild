@@ -64,7 +64,8 @@
 ## used after the owner's ref is gone is a use-after-free; nothing but this
 ## rule prevents that.
 
-import std/[base64, json, locks, os, osproc, sets, streams, strutils, tables]
+import std/[base64, json, locks, os, osproc, sets, streams, strtabs, strutils,
+  tables]
 
 import ./ambient_execution
 import ./nix_store_roots
@@ -341,13 +342,8 @@ proc noteRealisedOutput*(ids: NixStoreIdentitiesView;
 proc resolveNix(explicit: string): string {.raises: [].} =
   ## The `nix` to ask, or "" when there is none (then every path is
   ## unqueryable, `askStore`).
-  if explicit.len > 0:
-    return explicit
-  let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
-  if fromEnv.len > 0:
-    return fromEnv
   try:
-    uncontrolledFindExe("nix", followSymlinks = false)
+    hostNixExecutable(explicit, followSymlinks = false)
   except CatchableError:
     ""
 
@@ -360,7 +356,11 @@ proc runNix(exe: string; args: openArray[string]):
   ##
   ## Uncontrolled deliberately, for the reason `resolveNixStoreExe` gives:
   ## this asks the developer's own Nix about the developer's own store.
-  var p = uncontrolledStartProcess(exe, args = args, env = hostNixEnvironment(),
+  let env = hostNixEnvironment()
+  # The local store is asked (`askBatch`'s `--store auto`); a `NIX_REMOTE`
+  # naming another must not be the one Nix reads first.
+  env.del("NIX_REMOTE")
+  var p = uncontrolledStartProcess(exe, args = args, env = env,
     options = {poStdErrToStdOut})
   try:
     result.output = drainStream(p.outputStream)
@@ -402,9 +402,14 @@ proc askBatch(ids: NixStoreIdentitiesView; exe: string; basenames: seq[string];
     # they could supply it, which is not this question. `--json-format 1` is
     # keyed by full path with SRI hashes; on a Nix that predates the flag (it
     # answers "unrecognised flag"), plain `--json` gives that same shape from
-    # 2.19 on.
+    # 2.19 on. `--store auto`: the LOCAL store, the one whose `/nix/store`
+    # the action read (the daemon's, or the local database), whatever
+    # `NIX_REMOTE` or `store = ...` in a configuration says. Another store (a
+    # chroot store, an ssh builder) still names its paths `/nix/store/<base>`
+    # and may have registered other bytes under them; its hash must not bind
+    # this host's path. `runNix` also drops `NIX_REMOTE`.
     const base = ["--extra-experimental-features", "nix-command",
-                  "path-info", "--offline", "--json"]
+                  "--store", "auto", "path-info", "--offline", "--json"]
     inc starts
     var res = runNix(exe, @base & @["--json-format", "1"] & paths)
     if res.exitCode != 0 and "unrecognised flag '--json-format'" in res.output:

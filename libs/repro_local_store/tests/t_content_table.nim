@@ -35,6 +35,14 @@ proc quiesce(path: string) =
   ## Back-date the modification time past the racy window.
   setLastModificationTime(path, getTime() - initDuration(hours = 1))
 
+proc quiesceVersion() =
+  ## Let the file's VERSION (its change time on POSIX, which no userspace
+  ## call can back-date) leave the racy window too: an entry is trusted only
+  ## when both the mtime and the version are older than `RacyWindowNs`
+  ## before the hash started.
+  when defined(posix):
+    sleep(int(RacyWindowNs div 1_000_000) + 200)
+
 let root = createTempDir("repro-content-table-", "")
 setContentTableRoot(root / "table")
 
@@ -44,6 +52,7 @@ suite "content table":
     let file = root / "tool.bin"
     writeFile(file, "the toolchain's bytes")
     quiesce(file)
+    quiesceVersion()
     let first = observeFile(file, ffpHybrid)
     check first.hasLocalHash
     check first.localHash == freshHash(file).localHash

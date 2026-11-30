@@ -73,10 +73,11 @@ type
       ## The basename asked about, `<hash>-<name>`, unchanged. The consumer
       ## finds the path in its own store by it.
     narHash*: string
-      ## The NAR hash in SRI form, `sha256-<base64>`. The resolver converts
-      ## any other spelling the store reports (`sha256:<nix32>` from older
-      ## Nix), so producer and consumer compare one spelling byte for byte.
-      ## Set only for `nsbBound`.
+      ## The NAR hash in SRI form, `sha256-<base64>`, so producer and consumer
+      ## compare one spelling byte for byte. A resolver whose store reports
+      ## any other spelling (`sha256:<nix32>` from older Nix) does not bind
+      ## the path: it answers `nsbRefused` or `nsbStoreUnqueryable`. Set only
+      ## for `nsbBound`.
     detail*: string
       ## Human-readable context for a refusal, quoted in the non-portable
       ## diagnostic and by `cache explain`. Empty for `nsbBound`.

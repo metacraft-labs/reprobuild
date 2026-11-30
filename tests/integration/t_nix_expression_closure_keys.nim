@@ -39,16 +39,24 @@
 ##     is uncacheable in every layer, and cacheable without that entry; the
 ##     shared corpus ``tests/fixtures/nix-evaluation-policy.json`` carries
 ##     such workspace entries per case.
+##   * the provisioning edges of an ``expressionFile``: its ``nix-eval``
+##     edge is uncacheable, and its ``nix-realise`` edge (M19 deliverable 3,
+##     Edge-Derived-Identities.md §5.2) is keyed by the ``drvPath`` the
+##     evaluation writes, never by the expression or a file it imports, with
+##     no nonce. The tool identity above it keeps its nonce until it binds
+##     the realised output (M19 deliverable 4).
 ##
 ## No Nix realization is run (none is possible on the Windows host this was
 ## written on): the keys are measured directly, and the identity is resolved
 ## in path mode, which reaches the tool through ``$PATH`` on any host while
 ## the use still carries the Nix expression.
 
-import std/[algorithm, json, os, sequtils, strutils, tempfiles, unittest]
+import std/[algorithm, json, options, os, sequtils, strutils, tempfiles,
+  unittest]
 
 import repro_cli_support
 import repro_core/nix_evaluation_policy
+import repro_core/nix_realise
 import repro_interface_artifacts
 import repro_project_dsl
 import repro_tool_profiles
@@ -345,19 +353,44 @@ suite "a Nix expressionFile tool use is never served from a cache":
       check materializationKey("", other, selector).cacheable
 
     # ``nixAcquisitionPlan`` plans Nix only for a host Nix runs on.
-    test "the Nix tool provision edge is never cacheable for an expressionFile":
-      # ``agents``' provisioning edge (``nixToolProvisioningEdges``) declares
-      # the top-level expression and the flake files as its only inputs, and
-      # the evaluation runs in the helper, outside the monitor: a recorded
-      # result would be served after an edit of a file the expression
-      # imports. A remote selector-only use stays cacheable (the control).
+    test "an expressionFile is evaluated every time and realised by drvPath":
+      # The expression (no flake beside it) is evaluated by its own
+      # `nix-eval` edge, which is never cacheable (Edge-Derived-Identities.md
+      # §5.3 mode 2). The provision edge is its `nix-realise` edge (§5.2):
+      # keyed by the `drvPath` the evaluation writes, never by the
+      # expression or a file it imports, and cacheable as the store's
+      # sandbox setting allows. Its key carries no nonce, unlike the tool
+      # identity's (`checkNeverServed`), which binds the realised output
+      # only with M19 deliverable 4. A remote selector-only use stays
+      # cacheable (the control).
       let project = makeProject()
       defer: removeDir(project)
       let store = project / "store"
+      let sandboxed = some(NixRealiseSetting(systemSandbox: nsmTrue,
+        clientSandbox: nsmTrue, daemonVersion: "measured"))
       let withExpression = nixToolProvisioningEdges(
-        exprUse(toolExpr(project)), store, project)
-      check withExpression.actions.len == 1
+        exprUse(toolExpr(project)), store, project,
+        realiseSetting = sandboxed)
+      check withExpression.actions.len == 2
+      check withExpression.actions[0].argv[0] == NixEvalProvisionerName
       check not withExpression.actions[0].cacheable
+      let realise = withExpression.actions[^1]
+      check realise.cacheable
+      check withExpression.actions[0].outputs[0] in realise.inputs
+      check toolExpr(project) notin realise.inputs
+      for imported in [project / "nix" / "nixpkgs.nix",
+                       project / "nix" / "tool" / "package.json"]:
+        check imported notin realise.inputs
+      let again = nixToolProvisioningEdges(
+        exprUse(toolExpr(project)), store, project,
+        realiseSetting = sandboxed)
+      check again.actions[^1].weakFingerprint == realise.weakFingerprint
+      # Under `relaxed` no record is kept.
+      let relaxed = nixToolProvisioningEdges(
+        exprUse(toolExpr(project)), store, project,
+        realiseSetting = some(NixRealiseSetting(systemSandbox: nsmRelaxed,
+          clientSandbox: nsmTrue)))
+      check not relaxed.actions[^1].cacheable
       let selectorOnly = nixToolProvisioningEdges(
         exprUse("", selector = "nixpkgs#hello"), store, project)
       check selectorOnly.actions.len == 1

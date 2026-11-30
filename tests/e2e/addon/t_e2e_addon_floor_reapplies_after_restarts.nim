@@ -124,7 +124,9 @@
 ## (round 19, finding 2), ``revert-refuses-on-floor``,
 ## ``revert-hold-runtime-only`` (the held unit starts at the reboot),
 ## ``revert-holds-any-subject`` (a hold for every service),
-## ``cleared-hold-not-started`` (a held unit stays down after its hold goes),
+## ``cleared-hold-not-started`` (a held unit stays down after its hold goes;
+## the passing apply leaves that unit's text unchanged and it was not
+## running when it was held, so only the cleared hold starts it),
 ## ``same-identity-ignores-btime``, ``listener-below-writable-allowed``,
 ## ``dependency-starts-unrecorded``, ``observation-instance-judged-alone``,
 ## ``template-instances-unjudged`` (the observation instance's record is
@@ -137,7 +139,9 @@
 ## ``listener-writable-own-unit-only`` (the template's and the base
 ## template's links are followed), ``listener-writable-by-spelling`` (the
 ## ``/var/run`` link is followed), ``floored-not-after-reassert`` (the
-## refused unit starts at the reboot), ``hold-written-unchecked`` (the
+## floored unit is not ordered after the re-assertion, read from
+## ``systemctl show -p After``; the boot and revert holds keep the refused
+## unit down at the reboot either way), ``hold-written-unchecked`` (the
 ## revert commits over an empty hold and the unit starts),
 ## ``recreated-bound-from-main-start`` (the trees made before the main
 ## process pass), ``writable-specifier-resolved`` (the instance's link is
@@ -360,6 +364,14 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
                              binary, description = d)
     r = g.applyProfile(repro, "p1", st("p1"))
     step("a floored unit with a StateDirectory applies", r.exitCode == 0, r.stdout & r.stderr)
+    # §13 decision 144: a floored unit is ordered after the boot
+    # re-assertion, read from systemd itself. The boot holds (decision 159)
+    # and the persistent revert holds keep a refused unit down at a reboot
+    # as well, so the reboot steps below cannot show the ordering on its
+    # own; this step does (falsifier ``floored-not-after-reassert``).
+    let after144 = g.exec("systemctl show -p After --value a9r-st.service").stdout
+    step("a floored unit is ordered after the boot re-assertion (§13 decision 144)",
+         "repro-addon-reassert.service" in after144.splitWhitespace(), after144)
     discard g.run("systemctl stop a9r-st.service; rm -rf /var/lib/a9r-st; " &
                   "systemctl start a9r-st.service; systemctl stop a9r-st.service")
     let ev3 = evidence("/var/lib/a9r-st", "a9r-st.service") &
@@ -445,7 +457,13 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.exec("test -e " & stHold).exitCode == 0, afterBoot)
     notPending("the reboot")
     discard g.run("rm -rf /var/lib/a9r-st")
-    r = g.applyProfile(repro, "p4", st("p4"))
+    # The held unit unchanged (the reverted generation's text, ``p2``) and
+    # not running when it was held, so neither its own transition nor the
+    # revert's record of the units it stopped starts it: only the cleared
+    # hold does (§13 decision 133; falsifier ``cleared-hold-not-started``).
+    # Another unit changes, so the switch is not a no-op.
+    r = g.applyProfile(repro, "p4", st("p2") &
+      unitResource("a9r-extra.service", "", binary, description = "p4"))
     step("once the tree is gone the unit applies and starts", r.exitCode == 0 and
          g.exec("systemctl is-active a9r-st.service").stdout.strip() == "active",
          r.stdout & r.stderr)

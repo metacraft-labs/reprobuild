@@ -12,6 +12,19 @@ hello-world smoke probe.
 This is the M0 milestone of the campaign. Subsequent milestones (M1-M4)
 build the `repro` binary inside each instance and exercise the recipe model.
 
+## Isolation scope
+
+An instance is disposable for its own filesystem only. WSL2 mounts the
+Windows drives into every instance read-write (`/mnt/c`, `/mnt/d`, ...),
+the bootstraps build from the Windows source tree at
+`/mnt/d/metacraft/reprobuild`, and the runner executes each test as
+`root`. Unregistering an instance does not undo anything written through
+those mounts. The harness therefore runs only this repository's own code
+and fixtures, never an untrusted build, and the scripts that run inside an
+instance write only to guest-local paths
+(`/tmp/reprobuild-bootstrap-<distro>/`, the instance's `$HOME`), never
+under `/mnt/`.
+
 ## What lives here
 
 ```
@@ -775,8 +788,9 @@ Both are deferred to a future system-scope-apply milestone.
 
 The test driver:
 
-1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build
-   short-circuits when the repro binary is already present).
+1. Re-runs the matching `bootstrap-<distro>.sh`. A warm run skips the
+   third-party builds, but `nim c` rebuilds `repro` from the mounted
+   source on every run, so the plan exercises the source under test.
 2. Stages the fixture as `system.nim` under `${WORK_ROOT}/m7-infra/profile/`.
 3. Runs `repro infra plan --profile=<...>/system.nim --state-dir=<...>`
    and captures the rendered plan.
@@ -1088,13 +1102,23 @@ matching fetcher block (`debian|ubuntu` -> apt; `fedora` -> dnf;
 
 **Per-fetcher dedup verdict (verified):**
 
-- Per-fetcher dedup works as designed. The orchestrators' "if data
-  dir already exists" cache-hit branches (apt_mvp.sh L391, dnf_mvp.sh
-  L586, pacman_mvp.sh L563) short-circuit the second realize of the
-  same upstream sha256.
+- Per-fetcher dedup works as designed: the second realize of the same
+  upstream sha256 is a cache hit on the published prefix.
 - The composed FHS tree is ALSO cached by closure digest, and the
   per-fetcher index file (`Packages.gz` / `primary.xml.gz` / `desc`
   dir) is cached by its own upstream sha256.
+
+**Publication rule.** A prefix or composed tree is a cache hit only once
+it is complete. Each orchestrator fetches and verifies the package, unpacks
+it into a staging directory beside its destination
+(`sha256-<upstream-bytes-sha>-<pkg>.tmp-<pid>/`), and renames the staging
+directory onto `sha256-<upstream-bytes-sha>-<pkg>/` only after the unpack
+succeeds. The composed tree is linked into a staging directory and renamed
+onto `composed-<closure-digest>/` the same way. A realize treats only the
+renamed directory as a hit and ignores leftover staging directories, so an
+interrupted or concurrent realize never publishes, or reads, a partial
+prefix. When two realizes race, the first rename wins and the loser
+discards its staging copy.
 
 **Cross-fetcher dedup verdict (not possible by design):**
 

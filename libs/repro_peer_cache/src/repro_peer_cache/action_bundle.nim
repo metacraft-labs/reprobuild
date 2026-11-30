@@ -333,7 +333,7 @@ proc installTwoPhaseBundle*(cas: var CasStore; cache: var ActionCache;
     let wanted = expected.getOrDefault(entry, "")
     let location = recordedInputLocation(ctx.cwd, input.path)
     let id = observedIdentity(location,
-      membershipTrackedDirectory(input.metadata))
+      membershipTrackedDirectory(input.metadata), peerTargetRender(ctx))
     if id != wanted:
       return (false, "input changed since lookup: " & input.path)
     var fresh =

@@ -285,15 +285,16 @@ suite "M29 Part B — catalog audit":
     # Edge-Derived-Identities.md § 5.3 (campaign M19 deliverable 1). A Nix
     # evaluation is cacheable only as a PURE LOCKED FLAKE: its source tree and
     # its locked inputs are all it can read, so they are its complete
-    # evidence. Every other expression is re-evaluated on every build. The
-    # stdlib's four named expressions are flakes; every stdlib
+    # evidence. Every other expression is re-evaluated on every build. Every
+    # stdlib expression is a flake (the deliverable as widened on
+    # 2026-11-29), and the re-evaluated list is empty; every stdlib
     # `expressionFile` must be in exactly one of the two lists, so a new one
     # cannot arrive unclassified.
     #
     # A flake here must have a `flake.lock` that locks every input it
     # declares by NAR hash, with nixpkgs at the canonical pin (the one
-    # `nixpkgs_pin` declares and `nix/nixpkgs.nix` fetches): the four share
-    # one nixpkgs. Its `flake.nix` imports nixpkgs with an explicit empty
+    # `nixpkgs_pin` declares and `nix/nixpkgs.nix` fetches): all of them
+    # share one nixpkgs. Its `flake.nix` imports nixpkgs with an explicit empty
     # `config` and `overlays` (the channel through which `NIXPKGS_CONFIG`,
     # `~/.config/nixpkgs` and overlays reached the old `import … {}`), and
     # reaches nothing outside its directory: a `path:` flake's source is its
@@ -304,16 +305,15 @@ suite "M29 Part B — catalog audit":
         "appimage-runtime-20251108",
         "python3-with-modules-1.0.0",
         "stylus-0.64.0",
-      ]
-      ReEvaluatedExpressions = [
-        # § 5.3 mode 2: not flakes, re-evaluated on every build; only their
-        # realisation is cached. Added to the stdlib after § 5.3 named the
-        # four above.
         "go-1.25.4",
         "python3-opentelemetry-1.34.0",
         "rust-1.94.0",
         "rust-1.97.1",
       ]
+      # § 5.3 mode 2: not flakes, re-evaluated on every build; only their
+      # realisation is cached. A stdlib expression added here is a
+      # regression of M19 deliverable 1, which emptied the list.
+      ReEvaluatedExpressions: array[0, string] = []
     #
     # These are exact rules on files the stdlib owns, not heuristics: each
     # flake has ONE input, spelled one way, and imports nixpkgs one way. A
@@ -407,9 +407,11 @@ suite "M29 Part B — catalog audit":
       # The flake's own tree, nothing outside it, and not the mode-2 shim
       # (which imports `../nixpkgs.nix`): no `..` in any form, in any Nix
       # file the flake's source carries except `default.nix` itself.
-      for kind, source in walkDir(nixDir / dir):
-        if kind != pcFile or not source.endsWith(".nix") or
-            source.extractFilename == "default.nix":
+      # Recursively: a `.nix` file in a subdirectory is part of the flake's
+      # source too.
+      for source in walkDirRec(nixDir / dir):
+        if not source.endsWith(".nix") or
+            source == nixDir / dir / "default.nix":
           continue
         checkpoint "source: " & source
         let code = nixCode(source)
@@ -439,3 +441,26 @@ suite "M29 Part B — catalog audit":
         check locked{field}.getStr() == want
       check original.len == 4
       check locked{"narHash"}.getStr() == CanonicalNixpkgsNarHash
+
+    # The Rust releases share one builder, and a flake cannot read a file
+    # outside its directory (a relative `path:` input is locked with no NAR
+    # hash and resolves outside the store copy), so each release carries a
+    # copy of it. The copies are one file: a fix made to one copy only would
+    # make the releases' toolchains differ in more than their version.
+    var rustBuilder = ""
+    var rustReleases = 0
+    for dir in PureFlakeExpressions:
+      if not dir.startsWith("rust-"):
+        continue
+      checkpoint "rust builder: " & dir
+      let builder = nixDir / dir / "release.nix"
+      require fileExists(builder)
+      check "import ./release.nix" in nixCode(nixDir / dir / "package.nix")
+      if rustReleases == 0:
+        rustBuilder = readFile(builder)
+      else:
+        check readFile(builder) == rustBuilder
+      inc rustReleases
+    check rustReleases >= 2
+    # No shared builder is left beside the flakes for a copy to drift from.
+    check not fileExists(nixDir / "rust-release.nix")

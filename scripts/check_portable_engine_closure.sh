@@ -56,12 +56,12 @@
 # `5dfbf471d3` called POSIX `realpath` (a C error no codegen reports).
 #
 # THE OTHER WINDOWS APPS. "The others are subsets of its library set" does
-# not hold for the cargo edge: `repro-rustc-wrapper` and `repro-cargo-shim`
-# compile `repro_cargo_edge`'s run and plan modules, which the engine does
-# not import. `4e5e84b4bd` bound a build script's exit status only under
+# not hold for the cargo edge: `repro-rustc-wrapper`, `repro-rustc-launcher`
+# and `repro-cargo-shim` compile `repro_cargo_edge`'s run and plan modules,
+# which the engine does not import. `4e5e84b4bd` bound a build script's exit status only under
 # `when defined(posix)` and read it below the `when`, so the wrapper did
 # not compile for Windows, every Windows build of `agents` failed at
-# `scripts/build_apps.sh`, and this gate stayed green. So those two
+# `scripts/build_apps.sh`, and this gate stayed green. So those
 # apps get a `nim check --os:windows` with their own flags from
 # apps/entrypoints.txt: a Nim-level check (an undeclared name, a missing
 # import), about half a minute for both, not the closure or C stages
@@ -93,7 +93,7 @@ readonly SENTINEL='libs/repro_cli_support/src/repro_cli_support/deploy_agent.nim
 # `repro_cli_support/infra.nim` and `.../deploy_agent.nim` both do.
 # Entry points outside the engine's library set, by their name in
 # apps/entrypoints.txt (see THE OTHER WINDOWS APPS above).
-readonly WINDOWS_CHECKED_APPS=(repro-rustc-wrapper repro-cargo-shim)
+readonly WINDOWS_CHECKED_APPS=(repro-rustc-wrapper repro-rustc-launcher repro-cargo-shim)
 
 readonly LINUX_ONLY_ROOTS=(
   'libs/repro_addon/:ReproOS add-on mode: statfs(2) and the btrfs subvolume ioctls via <sys/vfs.h> (repro_addon/linux_fs.nim), plus the dpkg ownership ledger'

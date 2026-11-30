@@ -81,6 +81,14 @@ type
       ## ``cacheable = false``) and so must the class. See
       ## ``gradeKeyedInputSet`` and ``emptyKeyedInputSetDiagnostic``.
       ##
+      ##
+    cirNixEvalChildProcess = "nix-eval-child-process"
+      ## A `nix-eval` edge of a pure locked flake was monitored, and the
+      ## monitor's process tree shows something other than Nix running in it.
+      ## The edge is keyed by what Nix names, which is complete only when Nix
+      ## runs alone (Edge-Derived-Identities.md §5.3, the amendment "the
+      ## `nix-eval` edge as built", item 7).
+      ##
       ## APPEND NEW MEMBERS HERE. Nothing persists this enum — the set is a
       ## module-private diagnostic field whose only escape is ``$reason`` in
       ## ``traceCacheIneligibility`` — but ordinal order IS the order those
