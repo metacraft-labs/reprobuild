@@ -1053,6 +1053,7 @@ libs/repro_profile_compile/tests/t_infra_apply_substitutes_from_cache.nim	nim	15
 libs/repro_profile_compile/tests/t_profile_compile_links_in_its_own_directory.nim	nim	5
 libs/repro_profile_compile/tests/t_profile_compile_relative_dirs_are_anchored.nim	nim	4
 libs/repro_profile_compile/tests/t_profile_compile_uses_the_installed_nim.nim	nim	6
+libs/repro_profile_compile/tests/t_profile_configuration_above_the_profile_must_be_trusted.nim	nim	6
 libs/repro_profile_compile/tests/t_profile_runtime_stderr.nim	nim	8
 libs/repro_profile_compile/tests/t_smoke_apply_integration.nim	nim	4
 libs/repro_profile_compile/tests/t_smoke_infra_apply_broker_spawn.nim	nim	7

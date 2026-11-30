@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22326,
-      "suite": 5244
+      "case": 22333,
+      "suite": 5245
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26545,
+      "nim-unittest": 26553,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27570,
+    "itemsTotal": 27578,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22326,
-    "casesAddressableThroughTheSurface": 21007,
+    "caseItemsInCatalog": 22333,
+    "casesAddressableThroughTheSurface": 21014,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22306,
+    "distinctCaseIdentities": 22313,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3372,
-      "compared": 3381,
+      "agree": 3373,
+      "compared": 3382,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3381,
+    "sourcesAddressableThroughTheSurface": 3382,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3389,
-    "trackedStaticCaseCount": 21423
+    "trackedNimSuiteSources": 3390,
+    "trackedStaticCaseCount": 21430
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a9f0647060f8367d3594ffe0135e9074dfdd3827b6d3aad69cf4409ab154cc46"
+    "sha256": "a9a2bc34906bf4e21ac3dc7f045da1048716c91adbb6a4e8e5ac09744e9a00df"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1412,6 +1412,7 @@
     "libs/repro_profile_compile/tests/t_profile_compile_links_in_its_own_directory.nim",
     "libs/repro_profile_compile/tests/t_profile_compile_relative_dirs_are_anchored.nim",
     "libs/repro_profile_compile/tests/t_profile_compile_uses_the_installed_nim.nim",
+    "libs/repro_profile_compile/tests/t_profile_configuration_above_the_profile_must_be_trusted.nim",
     "libs/repro_profile_compile/tests/t_profile_runtime_stderr.nim",
     "libs/repro_profile_compile/tests/t_smoke_apply_integration.nim",
     "libs/repro_profile_compile/tests/t_smoke_infra_apply_broker_spawn.nim",
