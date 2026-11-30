@@ -56,9 +56,11 @@ Minimal `Sources/hello/main.swift`:
 print("hello from swift")
 ```
 
-Build:
+The convention builds offline ([Offline mode](#offline-mode)), so prime the
+cache once on a fresh host, then build:
 
 ```text
+swift package resolve
 repro build
 ```
 
@@ -71,8 +73,8 @@ Reference fixture:
 ## Offline mode
 
 The convention passes `--disable-automatic-resolution` to require
-that `Package.resolved` is up-to-date. On a fresh host, prime by
-running `swift package resolve` once.
+that `Package.resolved` is up-to-date, which `swift package resolve`
+ensures once (the quickstart's first command).
 
 ## Toolchain
 
