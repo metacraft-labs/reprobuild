@@ -15464,7 +15464,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cargo_edge/tests/t_build_script_output.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 13,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

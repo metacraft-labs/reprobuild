@@ -313,7 +313,7 @@ libs/repro_build_engine/tests/test_umask_wrap_both_spawn_paths.nim	nim	8
 libs/repro_build_engine/tests/test_wrapped_monitor_evidence_ownership.nim	nim	3
 libs/repro_bundle/tests/t_repro_bundle_halves.nim	nim	43
 libs/repro_cargo_edge/tests/t_build_script_edges.nim	nim	2
-libs/repro_cargo_edge/tests/t_build_script_output.nim	nim	13
+libs/repro_cargo_edge/tests/t_build_script_output.nim	nim	14
 libs/repro_cargo_edge/tests/t_cargo_plan.nim	nim	24
 libs/repro_cargo_edge/tests/t_launcher.nim	nim	9
 libs/repro_cargo_edge/tests/t_plan_run_spawn_environment.nim	nim	4

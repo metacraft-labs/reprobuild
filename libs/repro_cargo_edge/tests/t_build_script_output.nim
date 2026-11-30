@@ -399,3 +399,80 @@ suite "build-script output":
       check rec.outcome == roRefusal
       check rec.refusalClass == RefusalClassUnmodelled
       removeDir(outDir)
+
+  test "links metadata received: DEP_<LINKS>_<KEY> from the provider's record":
+    let base = createTempDir("cg5-bsdep-", "")
+    defer: removeDir(base)
+    let provDirectives = base / "prov" / "directives"
+    createDir(provDirectives)
+    proc writeMeta(dir, run, kind: string; values: seq[string]) =
+      createDir(dir)
+      writeDirectiveRecord(dir / directiveFileName("metadata"),
+        DirectiveRecord(run: run, kind: kind, values: values))
+    writeMeta(provDirectives, "p-1", "metadata", @[
+      "include=${OUT_DIR}/include", "with-dash=${project}/x",
+      "include=${OUT_DIR}/inc2", "cost=$$5", "empty="])
+    let prov = LinksProvider(links: "FOO_BAR", run: "p-1",
+      directives: provDirectives, outDir: "/prov/out")
+    # Printed order, the key spelt as cargo spells it, the values expanded
+    # against the provider's OUT_DIR and the given roots.
+    check linksMetadataEnv([prov], ["project=/ws"]) == @[
+      ("DEP_FOO_BAR_INCLUDE", "/prov/out/include"),
+      ("DEP_FOO_BAR_WITH_DASH", "/ws/x"),
+      ("DEP_FOO_BAR_INCLUDE", "/prov/out/inc2"),
+      ("DEP_FOO_BAR_COST", "$5"),
+      ("DEP_FOO_BAR_EMPTY", "")]
+    check envify("with-dash.x") == "WITH_DASH.X"
+    # A record that is missing, another run's or another kind's, a value
+    # that is not KEY=VALUE, a root the caller does not give, and OUT_DIR
+    # named as a root are errors of the interpreter.
+    for (tag, run, kind, values) in [
+        ("missing", "", "", newSeq[string]()),
+        ("other-run", "p-2", "metadata", @["k=v"]),
+        ("other-kind", "p-1", "warning", @["k=v"]),
+        ("no-equals", "p-1", "metadata", @["novalue"]),
+        ("unknown-root", "p-1", "metadata", @["k=${nowhere}/x"])]:
+      checkpoint tag
+      let dir = base / tag
+      if tag != "missing": writeMeta(dir, run, kind, values)
+      expect BuildScriptRunError:
+        discard linksMetadataEnv([LinksProvider(links: "L", run: "p-1",
+          directives: dir, outDir: "/o")], ["project=/ws"])
+    expect BuildScriptRunError:
+      discard linksMetadataEnv([prov], ["OUT_DIR=/x"])
+
+    # `--dep` on the command line.
+    let tail = @["--package", "a@1", "--run", "r-1", "--out-dir", "/o",
+      "--directives", "/d", "--stdout", "/s", "--tmp", "/t", "--work", "/w"]
+    let parsed = parseBuildScriptRunArgs(tail & @["--dep", "FOO_BAR", "p-1",
+      provDirectives, "/prov/out", "--", "/bin/true"])
+    check parsed.deps == @[prov]
+    check parsed.script == @["/bin/true"]
+    for bad in [@["--dep", "A", "p-1", "/d"],
+                @["--dep", "A", "p-1", "rel", "/o", "--", "/bin/true"],
+                @["--dep", "", "p-1", "/d", "/o", "--", "/bin/true"],
+                @["--dep", "A", "p-1", "/d", "/o", "--dep", "A", "p-2", "/d2",
+                  "/o2", "--", "/bin/true"]]:
+      checkpoint bad.join(" ")
+      expect BuildScriptRunError:
+        discard parseBuildScriptRunArgs(tail & bad)
+
+    # End to end: the script sees the variables, a repeated key with its
+    # last value.
+    let outDir = base / "out" / "r-1" / "out"
+    putEnv("OUT_DIR", outDir)
+    defer: delEnv("OUT_DIR")
+    let sh = base / "dep.sh"
+    writeFile(sh, "#!/bin/sh\nprintf '%s|%s|%s' \"$DEP_FOO_BAR_INCLUDE\" " &
+      "\"$DEP_FOO_BAR_WITH_DASH\" \"$DEP_FOO_BAR_COST\" > \"$OUT_DIR/dep.txt\"\n")
+    setFilePermissions(sh, {fpUserRead, fpUserWrite, fpUserExec})
+    let o = BuildScriptRunOptions(package: "pkg@1.0.0", run: "r-1",
+      outDir: outDir, directives: base / "run" / "d",
+      stdoutFile: base / "run" / "stdout", tmpDir: base / "run" / "tmp",
+      workDir: base / "run" / "work", roots: @["project=/ws"],
+      deps: @[prov], script: @[sh])
+    check runBuildScript(o) == 0
+    check readFile(outDir / "dep.txt") == "/prov/out/inc2|/ws/x|$5"
+    for name in ["DEP_FOO_BAR_INCLUDE", "DEP_FOO_BAR_WITH_DASH",
+                 "DEP_FOO_BAR_COST", "DEP_FOO_BAR_EMPTY"]:
+      delEnv(name)
