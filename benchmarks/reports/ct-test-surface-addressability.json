@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22390,
-      "suite": 5264
+      "case": 22393,
+      "suite": 5265
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26629,
+      "nim-unittest": 26633,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27654,
+    "itemsTotal": 27658,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22390,
-    "casesAddressableThroughTheSurface": 21071,
+    "caseItemsInCatalog": 22393,
+    "casesAddressableThroughTheSurface": 21074,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22370,
+    "distinctCaseIdentities": 22373,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3383,
-      "compared": 3392,
+      "agree": 3384,
+      "compared": 3393,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3392,
+    "sourcesAddressableThroughTheSurface": 3393,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3400,
-    "trackedStaticCaseCount": 21487
+    "trackedNimSuiteSources": 3401,
+    "trackedStaticCaseCount": 21490
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "PATH:ct-test",
-    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
+    "resolvedBy": "environment",
+    "sha256": "a9a2bc34906bf4e21ac3dc7f045da1048716c91adbb6a4e8e5ac09744e9a00df"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1683,6 +1683,7 @@
     "libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim",
     "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
     "libs/repro_test_support/tests/t_home_apply_guard.nim",
+    "libs/repro_test_support/tests/t_output_drain_frees_the_capture_after_the_reader_exits.nim",
     "libs/repro_test_support/tests/t_owned_processes_stop_only_what_the_test_started.nim",
     "libs/repro_test_support/tests/t_passthrough_monitor_parses_the_engine_wrapper_argv.nim",
     "libs/repro_test_support/tests/t_real_file_guard_removes_its_journal_base.nim",
