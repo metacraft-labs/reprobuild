@@ -79,9 +79,10 @@ The cascade-G debug graph (R9 systemd dbus.socket trip) was empirically
 characterised during the DE-G2 + DE-K2 sub-agent campaigns:
 
 - **GDM (DE-G2 finding)**. gdm.service hard-depends on accountsservice +
-  the gdm user-bus + `gnome-session` autostart. The R9 minimal systemd
-  install does not ship accountsservice; backporting it is a separate
-  catalog tier we did not land in DE-G1. GDM's failure was "service
+  the gdm user-bus + `gnome-session` autostart. DE-G1's closure ships the
+  accountsservice daemon ([wayland-de-gnome.md](wayland-de-gnome.md#closure)),
+  so its absence was not the cause; which of gdm's preconditions went
+  unmet in the R9 minimal systemd tree was not isolated. GDM's failure was "service
   starts, never paints greeter, eventually times out into a kernel
   panic". This was a banner failure for DE-G2.
 - **SDDM (DE-K2 finding)**. sddm.service runs as a system unit + does
