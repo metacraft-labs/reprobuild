@@ -434,7 +434,11 @@
       # spawn hook leaves a hybrid ARM64X grandchild (cmd.exe started in x64
       # mode on Windows on Arm) uninjected through the shared machine gate in
       # nim-stackable-hooks ec6b02d, instead of timing out its park.
-      url = "github:metacraft-labs/io-mon/1c1aa6783ff56eb46161b5c30ebc91b430e17200";
+      # Bumped 1c1aa67 -> b040a04 (2026-11-30, io-mon `agents`): on macOS a
+      # signal handler whose hook re-enters the shim while the interrupted
+      # hook holds a shim lock forwards the call and reports the skipped
+      # evidence, instead of waiting on the lock its own thread holds.
+      url = "github:metacraft-labs/io-mon/b040a04ee00796de6d078a544cf0be616845d43c";
       flake = false;
     };
     nim-shm-gset-src = {

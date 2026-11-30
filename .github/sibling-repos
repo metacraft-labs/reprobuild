@@ -284,7 +284,11 @@ reprobuild-packages
 # Moved to 1c1aa67 (2026-11-25), io-mon's `agents` tip, with `io-mon-src` in
 # flake.nix and flake.lock: the spawn hook refuses a hybrid ARM64X grandchild
 # through nim-stackable-hooks' shared machine gate. 02ec1410 is an ancestor.
-io-mon=1c1aa6783ff56eb46161b5c30ebc91b430e17200
+# Moved to b040a04 (2026-11-30), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: on macOS a hook re-entered from a signal handler
+# while its thread holds a shim lock forwards instead of deadlocking.
+# 1c1aa67 is an ancestor.
+io-mon=b040a04ee00796de6d078a544cf0be616845d43c
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
