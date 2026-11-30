@@ -314,7 +314,13 @@ nim-stackable-hooks
 # at start and encodes its tree list so a ':' cannot split it, and a macOS
 # process group member that is a zombie or cannot be read no longer blocks
 # its join. runquota's own locks are unchanged from 772fbf2.
-runquota=93476eff2b5e60261878864d2af9a5ce68260029
+# Moved to 41718e4 (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock. It carries 3036c66: the memory cap on by default on Linux and
+# macOS, narrowed for each launch, `RUNQUOTA_MEMORY_CAP=none`, and the
+# default-mode helpers (`enforcementMemoryCapSetting`,
+# `defaultMemoryCapModeAt`) Reprobuild's per-build policy calls. 41718e4
+# itself changes only runquota's flake inputs; its sources are 3036c66's.
+runquota=41718e4c16418e4e5da1540f3e77fc39e27ce9c2
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops

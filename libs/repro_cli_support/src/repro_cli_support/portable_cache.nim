@@ -180,9 +180,11 @@ proc wirePortableCache*(config: var BuildEngineConfig;
     return
   let target = remote.get()
   config.portableMemoLookup = proc (roots: seq[LogicalRoot]; weakHex: string;
-      resolve: IdentityResolver): Option[PortableMemoRecord] =
+      resolve: IdentityResolver; nixStore: NixStoreResolver):
+      Option[PortableMemoRecord] =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve).hit
+      result = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore).hit
   config.portableMemoRestorer = proc (roots: seq[LogicalRoot];
       record: PortableMemoRecord): string =
     {.cast(gcsafe).}:

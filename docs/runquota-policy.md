@@ -273,15 +273,32 @@ the largest peak a successful run of the same command id reached, a size
 declared with `runquota expect-growth`, or, while no successful run is
 recorded, the memory that was free when the lease was granted. Reprobuild
 applies it to each action it launches under a lease, as `runquota run` does
-for its command. It is off unless the host file sets `[enforcement]
-memoryCap = "advisory"` or `"kill"`, or `RUNQUOTA_MEMORY_CAP` names a mode
-or a size for the run (`off` lifts it).
+for its command. It is on (`kill`) by default on Linux and macOS and off
+by default on Windows. The host file's `[enforcement] memoryCap` (`"off"`,
+`"advisory"` or `"kill"`) chooses otherwise, and `RUNQUOTA_MEMORY_CAP`
+overrides both for one build: a mode or a size, `off` to lift the cap
+(each action still measured), or `none` to run with no cap at all. On
+Linux the cap applies only where RunQuota has a cgroup root (below).
+
+When the host file does not choose a mode, the default is narrowed for
+each build, never widened. On Linux where placement is switched off (no
+`[enforcement] cgroups` and no `RUNQUOTA_CGROUP_ROOT`) it is off, and the
+build header says why; where placement is on but has no usable root, the
+cap stays on and the header says it is not enforced. On Linux below a systemd unit whose policy
+could stop the whole unit after one action's cap kill (no `Delegate=yes`,
+or `OOMPolicy=stop` or `kill`, or a policy that cannot be read), it is
+`advisory`: measured and reported, never killed. RunQuota asks systemd
+about this at most every ten minutes and keeps the answer in between.
+Each action has a command id of its own, so the rule that makes
+`runquota run` advisory for a command id derived from the program name
+does not apply to Reprobuild's actions.
 
 * **Resolved once per build**, from the environment of the process running
   the build (for a build handed to the Reprobuild daemon, the caller's
   environment, which the daemon installs for the request), never from an
   action's own declared environment. With the cap off and the variable
-  unset, launching an action reads no file and touches no cgroup for it.
+  unset, or the variable `none`, launching an action reads no file and
+  touches no cgroup for it.
 * **Where it is enforced.** Linux: each capped action's process tree
   leaves the build's own cgroup for a cgroup v2 leaf of its own under the
   cgroup root RunQuota's launchers use (`RUNQUOTA_CGROUP_ROOT`, or the host

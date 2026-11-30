@@ -862,19 +862,21 @@ proc actionKeyEvidenceFromJson*(text: string): ActionKeyEvidence =
 
 proc evaluateRecordAgainst*(roots: openArray[LogicalRoot]; weakHex: string;
                             record: RecordedKeyEvidence;
-                            resolve: IdentityResolver = nil):
+                            resolve: IdentityResolver = nil;
+                            nixStore: NixStoreResolver = nil):
     Option[RecordedKeyEvidence] =
   ## The record of another action, its path set evaluated against `roots`:
   ## the identity each input it names has HERE, and the strong key those
   ## give. This is the engine's lookup (`strongForPathSet`) before it
   ## decides a hit, so `weak` must be the weak key both actions share.
   ## `none` when an input cannot be identified here (an environment
-  ## variable, which only an execution knows, or a path under no root).
+  ## variable, which only an execution knows, or a path under no root; a
+  ## Nix store path when `nixStore` is nil, as in the engine).
   var inputs: seq[PortableInput] = @[]
   for input in record.inputs:
     let entry = PathSetEntry(kind: input.kind, path: input.path,
       role: input.role)
-    let here = currentIdentity(roots, entry, resolve)
+    let here = currentIdentity(roots, entry, resolve, nixStore)
     if here.isNone:
       return none(RecordedKeyEvidence)
     inputs.add(PortableInput(kind: input.kind, path: input.path,

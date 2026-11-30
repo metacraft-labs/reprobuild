@@ -250,6 +250,7 @@ libs/repro_build_engine/tests/t_pattern_scoped_enumeration_keys_only_matching_en
 libs/repro_build_engine/tests/t_peer_key_binds_builtin_payload.nim	nim	2
 libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim	nim	10
 libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded_content.nim	nim	2
+libs/repro_build_engine/tests/t_portable_nix_store_engine.nim	nim	3
 libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim	nim	5
 libs/repro_build_engine/tests/t_present_outputs_without_a_record_do_not_make_an_action_up_to_date.nim	nim	3
 libs/repro_build_engine/tests/t_preserve_tree_rerun_never_writes_through_links.nim	nim	10
@@ -813,9 +814,11 @@ libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim	n
 libs/repro_local_store/tests/t_content_table.nim	nim	5
 libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim	nim	2
 libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim	nim	12
+libs/repro_local_store/tests/t_host_system_identity.nim	nim	6
 libs/repro_local_store/tests/t_input_access_sidecar.nim	nim	4
 libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim	nim	16
 libs/repro_local_store/tests/t_m8_multi_output_realize.nim	nim	6
+libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim	nim	24
 libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim	nim	2
 libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim	nim	22
 libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim	nim	1
@@ -824,9 +827,11 @@ libs/repro_local_store/tests/t_pattern_scoped_enumeration_names.nim	nim	7
 libs/repro_local_store/tests/t_per_computation_output_dirs.nim	nim	8
 libs/repro_local_store/tests/t_portable_fingerprint.nim	nim	20
 libs/repro_local_store/tests/t_portable_memo.nim	nim	8
+libs/repro_local_store/tests/t_portable_nix_store_root.nim	nim	11
 libs/repro_local_store/tests/t_portable_output_store.nim	nim	6
 libs/repro_local_store/tests/t_prefix_owning_path.nim	nim	4
 libs/repro_local_store/tests/t_published_trace_record.nim	nim	9
+libs/repro_local_store/tests/t_published_trace_record_v3.nim	nim	8
 libs/repro_local_store/tests/t_refresh_restored_outputs.nim	nim	2
 libs/repro_local_store/tests/t_retention_gc.nim	nim	6
 libs/repro_local_store/tests/t_sqlite_smoke.nim	nim	4

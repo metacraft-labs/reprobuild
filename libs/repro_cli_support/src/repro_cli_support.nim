@@ -180,6 +180,7 @@ import runquota_daemon/host_config
 from runquota_process/cgroup_placement import CgroupRootEnvVar,
   currentCgroupRoot
 import runquota_process/enforcement
+import runquota_process/memory_cap_unit
   # The host's RunQuota budget file. The daemon reads it at start; the
   # auto-spawn below reads it only to know which flags NOT to pass, since a
   # flag overrides the file (reprobuild-specs/RunQuota-Host-Configuration.md).
@@ -7561,13 +7562,24 @@ proc runQuotaEnforcementRecord*(): EnforcementRecord =
   ## RunQuota's capability record of enforcement below admission on this
   ## host, as RunQuota's own launchers would apply it: the client's
   ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`
-  ## (off when absent). Probing creates nothing.
+  ## (off when absent), and the host file's memory-cap mode; when the file
+  ## names none, RunQuota's platform default narrowed as a launch with a
+  ## command id of its own narrows it (`defaultMemoryCapModeAt`: off on
+  ## Linux without placement, advisory below an unsafe systemd unit).
+  ## Probing creates no cgroup; the unit check may record its verdict, as
+  ## any launch does.
   var problem = ""
   let switchOn =
     if getEnv(CgroupRootEnvVar).strip().len == 0:
       enforcementCgroupsOn(problem)
     else: false
-  hostEnforcementRecord(currentCgroupRoot(switchOn))
+  let root = currentCgroupRoot(switchOn)
+  var modeProblem = ""
+  let setting = enforcementMemoryCapSetting(modeProblem)
+  let mode =
+    if setting.isSome: setting.get
+    else: defaultMemoryCapModeAt(explicitStatsKey = true, root).mode
+  hostEnforcementRecord(root, memoryCapMode = mode)
 
 proc buildMemoryCapPolicyOf*(buildResult: BuildRunResult):
     ReproMemoryCapPolicy =

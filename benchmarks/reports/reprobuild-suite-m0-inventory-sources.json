@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3367,
+    "nimTestBinaries": 3372,
     "pureUnitConsolidationGroups": 98,
-    "pureUnitTests": 863,
+    "pureUnitTests": 866,
     "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3431
+    "testEntries": 3436
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -603,7 +603,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 4,
+      "count": 6,
       "defines": [],
       "dependencyShape": [
         "repro_local_store"
@@ -611,8 +611,10 @@
       "owner": "libs/repro_local_store",
       "sources": [
         "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
+        "libs/repro_local_store/tests/t_host_system_identity.nim",
         "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
         "libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim",
+        "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
         "libs/repro_local_store/tests/t_store_optimise_dedup.nim"
       ],
       "targetOs": "soAny"
@@ -664,7 +666,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 11,
+      "count": 12,
       "defines": [],
       "dependencyShape": [
         "repro_core",
@@ -676,6 +678,7 @@
         "libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim",
         "libs/repro_local_store/tests/t_portable_fingerprint.nim",
         "libs/repro_local_store/tests/t_portable_memo.nim",
+        "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
         "libs/repro_local_store/tests/t_portable_output_store.nim",
         "libs/repro_local_store/tests/t_prefix_owning_path.nim",
         "libs/repro_local_store/tests/t_sqlite_smoke.nim",
@@ -1890,9 +1893,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 31,
-      "integration": 1922,
-      "platform/destructive": 207,
-      "pure unit": 863,
+      "integration": 1923,
+      "platform/destructive": 208,
+      "pure unit": 866,
       "unclassified": 408
     },
     "graphOwnedTestArtifacts": [
@@ -2113,9 +2116,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3367,
+    "nimTestBinaryCount": 3372,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3431
+    "testEntryCount": 3436
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -14114,6 +14117,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_portable_nix_store_engine",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_portable_nix_store_engine.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_portable_record_from_local_hit",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -24657,6 +24681,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_host_system_identity",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_host_system_identity.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_input_access_sidecar",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -24708,6 +24749,23 @@
       "source": "libs/repro_local_store/tests/t_m8_multi_output_realize.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_macos_host_system_identity_reader",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -24859,6 +24917,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_portable_nix_store_root",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_portable_output_store",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -24909,6 +24985,23 @@
       "source": "libs/repro_local_store/tests/t_published_trace_record.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_published_trace_record_v3",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22150,
-      "suite": 5211
+      "case": 22202,
+      "suite": 5218
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26336,
+      "nim-unittest": 26395,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27361,
+    "itemsTotal": 27420,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -348,29 +348,29 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.04,
-    "caseItemsInCatalog": 22150,
-    "casesAddressableThroughTheSurface": 20835,
+    "caseCoveragePercent": 98.05,
+    "caseItemsInCatalog": 22202,
+    "casesAddressableThroughTheSurface": 20887,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22130,
+    "distinctCaseIdentities": 22182,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3350,
-      "compared": 3359,
+      "agree": 3355,
+      "compared": 3364,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3359,
+    "sourcesAddressableThroughTheSurface": 3364,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3367,
-    "trackedStaticCaseCount": 21251
+    "trackedNimSuiteSources": 3372,
+    "trackedStaticCaseCount": 21303
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a2a4f899b35d97a6671faf00d59731ee21a40893db631dab3d5eec67c8ea8d87"
+    "sha256": "6882610a2fff29b4f2e02f71a6d15f3766798a808306ed98c9c598e14d423373"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -609,6 +609,7 @@
     "libs/repro_build_engine/tests/t_peer_key_binds_builtin_payload.nim",
     "libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim",
     "libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded_content.nim",
+    "libs/repro_build_engine/tests/t_portable_nix_store_engine.nim",
     "libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim",
     "libs/repro_build_engine/tests/t_present_outputs_without_a_record_do_not_make_an_action_up_to_date.nim",
     "libs/repro_build_engine/tests/t_preserve_tree_rerun_never_writes_through_links.nim",
@@ -1172,9 +1173,11 @@
     "libs/repro_local_store/tests/t_content_table.nim",
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
+    "libs/repro_local_store/tests/t_host_system_identity.nim",
     "libs/repro_local_store/tests/t_input_access_sidecar.nim",
     "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
     "libs/repro_local_store/tests/t_m8_multi_output_realize.nim",
+    "libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim",
     "libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim",
     "libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim",
     "libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim",
@@ -1183,9 +1186,11 @@
     "libs/repro_local_store/tests/t_per_computation_output_dirs.nim",
     "libs/repro_local_store/tests/t_portable_fingerprint.nim",
     "libs/repro_local_store/tests/t_portable_memo.nim",
+    "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
     "libs/repro_local_store/tests/t_portable_output_store.nim",
     "libs/repro_local_store/tests/t_prefix_owning_path.nim",
     "libs/repro_local_store/tests/t_published_trace_record.nim",
+    "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
     "libs/repro_local_store/tests/t_refresh_restored_outputs.nim",
     "libs/repro_local_store/tests/t_retention_gc.nim",
     "libs/repro_local_store/tests/t_sqlite_smoke.nim",
