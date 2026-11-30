@@ -159,19 +159,13 @@ A `when` inside a `library` body still sets nothing — the warning reports the
 drop, it does not implement the branch. Supporting it needs the
 store-the-body-in-a-template shape below.
 
-**This no longer blocks per-platform layout**, which is what the `when` was
-wanted for. The setters take expressions now, so the better route works today:
-
-```nim
-import repro_dsl_stdlib/prefix_layout
-
-library clingo:
-  kind: shared
-  exportedPath: runtimeLibDir(plConda)   # "Library/bin"
-```
-
-See "Reusable platform abstractions" below — the vocabulary is implemented in
-`repro_dsl_stdlib/prefix_layout`.
+**This does not block per-platform layout**, which is what the `when` was
+wanted for. A setter takes an expression, so a layout is a call such as
+`runtimeLibDir(plConda)`, and the directory a shared library loads from is
+declared by the package that provides it, with one `runtimeLibrary` per host
+slice (see "How it fits together"). `library` is not that declaration: its
+`exportedPath` is a Nim source path (see "The gap"). The layout vocabulary is
+`repro_dsl_stdlib/prefix_layout` (see "Reusable platform abstractions" below).
 
 ## What the gap costs today
 
@@ -250,8 +244,9 @@ staging stays regardless.
 
 ## Implementation path
 
-*(Historical — all four steps are done. Kept because the reasoning about what
-was struck and why is still the best summary of the design.)*
+*(Steps 1 to 3 are done. Step 4 is per-consumer work; the arrangements it
+retires are listed under "What this does *not* do yet". The reasoning about
+what was struck and why is still the best summary of the design.)*
 
 Step 1 of the original plan — "invent a consumer declaration" — is struck: the
 declaration is `runtimeDeps:`, and inventing a `loads:` block alongside it would
@@ -448,9 +443,9 @@ at every declaration: a shared vocabulary of prefix layouts, now in
 ```nim
 import repro_dsl_stdlib/prefix_layout
 
-library clingo:
-  kind: shared
-  exportedPath: runtimeLibDir(plConda)   # "Library/bin"
+package clingo:
+  runtimeLibrary "clingo", dir = runtimeLibDir(plConda),   # "Library/bin"
+    cpu = "x86_64", os = "windows"
 ```
 
 The axis is the **provisioning source** (conda-forge vs nixpkgs vs a bare zip),
