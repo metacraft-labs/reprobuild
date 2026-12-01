@@ -1019,7 +1019,7 @@
     # is the fork's CI and its own `repro.lock` / `repro.nim` pins, no
     # compiler or stdlib source.
     nim-fork-src = {
-      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=4fda9ccd07644eec855b3e645343b2a23a05c27b";
+      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=1bfa820689c03ec10c4a266a421cb7d46a3d2979";
       flake = false;
     };
     nim-csources-src = {
