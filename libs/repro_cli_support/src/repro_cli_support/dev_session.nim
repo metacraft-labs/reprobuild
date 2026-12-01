@@ -3291,16 +3291,21 @@ proc runTaskCommand(state: var SessionState;
     defaultWorkingDirectory = artifact.projectRoot,
     extraOps = state.producerOps(artifact),
     preOps = selfSeededSourceRootUnsetOps())
+  # The task's shell is found on the caller's side, before the start changes
+  # into the project directory: the start's own lookup would search there
+  # through an empty PATH entry (and, on Windows, the engine's and the
+  # current directory), so a file named `sh` in the project would run the
+  # task (`callerShellExecutable`).
   let command =
     when defined(windows):
-      @["cmd", "/c", task.command]
+      @[callerShellExecutable("cmd"), "/c", task.command]
     else:
-      @["sh", "-c", task.command]
+      @[callerShellExecutable("sh"), "-c", task.command]
   let process = startProcess(command[0],
     args = command[1 .. ^1],
     env = activation.env,
     workingDir = activation.workingDirectory,
-    options = {poUsePath, poParentStreams})
+    options = {poParentStreams})
   let exitCode = process.waitForExit()
   process.close()
   state.emitEvent("watch.task.finished", detail = task.name & ":" & $exitCode,

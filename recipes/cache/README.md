@@ -200,9 +200,18 @@ wsl -d repro-cache -e curl -fsS http://localhost:7878/cache-info | xxd | head
 - The `repro-binary-cache-rsync.timer` fires every 5 minutes inside
   the distro.
 - Each fire materialises (or no-ops) the current day's snapshot
-  under `D:/metacraft/repro-binary-cache-backup/<YYYY-MM-DD>/`.
-- The `latest` symlink in the backup root always points at today's
-  snapshot.
+  under `D:/metacraft/repro-binary-cache-backup/<YYYY-MM-DD>/`. It
+  builds the snapshot in a fresh staging directory and copies the
+  metadata before the content: `manifests/`, `index/`, `trust/` and
+  `server-pubkey.hex` first, then `store/`. The store is
+  content-addressed and only grows between eviction sweeps, so every
+  manifest captured has its payloads copied after it.
+- Before the staged copy replaces the day's directory, the helper
+  verifies it: every staged manifest's signature verifies under the
+  staged key, and its payloads and `depReferences` resolve inside the
+  staged copy. A copy that fails verification is discarded.
+- The `latest` symlink in the backup root points at the newest
+  verified snapshot.
 - Daily rotation: the helper script
   `repro-binary-cache-rsync-snapshot.sh` keeps the last 7 daily
   snapshots and unlinks older ones at every fire.
@@ -256,17 +265,25 @@ D:/metacraft/reprobuild/recipes/cache/restore-from-backup.ps1 `
   -DaemonBinary D:/metacraft-dev-deps/builds/repro_binary_cache-linux
 ```
 
-The script first rejects snapshots missing the private key, certificate, or
-server public key, before it modifies the live distro. It then:
+The script first verifies the snapshot, before it modifies the live
+distro: the private key, certificate and server public key are present
+and are one key pair, every manifest's signature verifies under that
+key, and every manifest's payloads and `depReferences` are in the
+snapshot. A snapshot that fails is rejected and the live distro is left
+as it was. It then:
 
 1. Unregisters the (possibly-broken) `repro-cache` distro.
 2. Re-imports a fresh one.
-3. Re-installs the systemd units + daemon.
+3. Re-installs the systemd units + daemon, with
+   `repro-binary-cache-rsync.timer` left disabled so no backup fire
+   rewrites the snapshot being restored.
 4. Stops the daemon so we can atomically swap state.
-5. Copies `D:/metacraft/repro-binary-cache-backup/latest/{store,manifests,index,trust}/`
+5. Copies `D:/metacraft/repro-binary-cache-backup/<snapshot>/{store,manifests,index,trust}/`
    and `server-pubkey.hex` into `/var/lib/repro-binary-cache/`.
-6. Restarts the daemon and asserts `systemctl is-active` returns
-   `active`.
+6. Restarts the daemon, asserts `systemctl is-active` returns
+   `active`, and substitutes one pinned entry through it with signature
+   verification.
+7. Enables `repro-binary-cache-rsync.timer`.
 
 Because the producer key is copied verbatim, all previously-signed
 manifests remain verifiable. Pass `-SnapshotName <YYYY-MM-DD>` to

@@ -20,6 +20,9 @@
 ## other. A rename on either side breaks this test instead of breaking
 ## injection.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, unittest]
 
 import repro_dsl_stdlib/monitor_shim_artifacts

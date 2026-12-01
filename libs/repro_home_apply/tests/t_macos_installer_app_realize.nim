@@ -54,6 +54,10 @@
 ## installer arguments from the prefix identity fails "the installer's
 ## arguments are part of the prefix identity".
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
+
 when defined(macosx):
   import std/[nativesockets, net, os, osproc, strutils, tempfiles, times,
     unittest]

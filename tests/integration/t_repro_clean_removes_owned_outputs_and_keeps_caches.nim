@@ -23,6 +23,9 @@
 ## for any recipe. No mocks: the binary, the filesystem and the action cache
 ## are the real components under test.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, unittest]
 import repro_test_support/reasoned_skip
 

@@ -38,6 +38,9 @@
 ## compute the node's narHash; without nix it is SKIPPED LOUDLY and arms (1)
 ## and (2) still run.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, strutils, unittest]
 
 import nf3_override_state_fixture

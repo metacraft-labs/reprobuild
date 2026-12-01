@@ -3,6 +3,9 @@
 ## download. The last two suites drive path mode and nix mode end to end
 ## against real executables on a temporary ``$PATH`` and a real archive
 ## realized through the realizer's own ``file://`` arm into a temporary store.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, osproc, strutils, tempfiles, unittest]
 import repro_interface_artifacts
 import repro_tool_profiles

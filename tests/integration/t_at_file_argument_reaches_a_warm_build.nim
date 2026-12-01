@@ -36,6 +36,9 @@
 ## Skip rule: `sh` missing on PATH, or `build/bin/repro` unbuilt -- except in
 ## a gate run (`REPROBUILD_GATE_RUN=1`), where either FAILS the case.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[monotimes, os, osproc, strtabs, strutils, tempfiles, times,
   unittest]
 import repro_core/process_env

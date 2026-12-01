@@ -41,6 +41,9 @@
 ##   * the typed-tool action fingerprint and the lowered-graph key move with
 ##     a rewrite, and do not move for a touch.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, sequtils, strutils, tempfiles, times, unittest]
 
 import repro_cli_support

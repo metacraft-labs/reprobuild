@@ -936,18 +936,21 @@ corruption is not a mere unreachable backend). The diagnostic names the
 tier, the backend, and a machine-readable `cause=` in its evidence.
 The causes below are not repaired the same way.
 
-**`cause=locked-revision-unreachable` — the revision is gone.**
+**`cause=locked-revision-unreachable` — the revision is not in the checkout.**
 
 > `the locked revision 8f0786b5… for '<repo>' is not present in the
 > checkout, so the locked record cannot be verified (tier=team
-> backend=git-checkout location=…). A force-push or history rewrite
-> upstream is the usual cause — the revision is GONE, not changed.
-> Restore it in the team backend, or re-pin at the current revision with
+> backend=git-checkout location=…). Fetch it from the repository's
+> remote (\`git fetch <remote> <rev>\`) and retry. If the remote no
+> longer has it (a force-push or history rewrite), push it back from a
+> clone that still has it, or accept the new history and re-pin with
 > \`repro workspace lock --workspace-root=<root>\``
 
-Nothing was tampered with: the commit the lock pins no longer exists in
-the checkout. Either restore it in the backend (push it back from a
-clone that still has it), or accept the new history and re-pin.
+The checkout is not shallow and does not have the commit the lock pins.
+That alone says nothing about the remote: a clone that has not fetched
+since the lock was refreshed is in the same state. Fetch first. Only if
+the remote no longer has the commit, either push it back from a clone
+that still has it, or accept the new history and re-pin.
 
 **`cause=shallow-checkout` — the revision cannot be seen from here.**
 

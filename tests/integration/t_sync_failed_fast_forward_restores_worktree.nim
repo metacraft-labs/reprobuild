@@ -1,6 +1,9 @@
 ## Real Git and CLI regression for a checkout failure after some paths changed.
 ## No mocks: deleting a freshly fetched loose blob deterministically exercises
 ## Git's partial checkout. Fixtures never share objects with the host cache.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 const UnusualAddition =

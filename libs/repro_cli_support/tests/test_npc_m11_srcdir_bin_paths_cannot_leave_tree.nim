@@ -23,6 +23,9 @@
 ## a mirror, a real index repository, the production lock verbs and build
 ## preparation.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tables, unittest]
 
 import ./nimble_m6_fixtures

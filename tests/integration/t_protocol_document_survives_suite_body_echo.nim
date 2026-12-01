@@ -62,6 +62,9 @@
 ## scratch directory — never into `build/test-bin`, which the inventory
 ## enumerates.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, osproc, strutils, times, unittest]
 
 const RepoMarker = "repro.nim"

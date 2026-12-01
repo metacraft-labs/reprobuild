@@ -19,13 +19,13 @@ Layout:
 
 ```text
 my-ocaml-pkg/
-  reprobuild.nim
+  repro.nim
   dune-project
   dune
   hello.ml
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl

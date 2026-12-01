@@ -30,6 +30,9 @@
 ## issue's options 1 (root the output's references) and 3 (detect the damage
 ## and rebuild).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, times, unittest]
 
 import repro_build_engine

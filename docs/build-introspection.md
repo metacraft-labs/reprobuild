@@ -1,7 +1,8 @@
 # Build Introspection
 
 `repro build` writes a structured build report when `--write-report` is active
-and exposes a non-mutating scheduler/cache walk through `--dry-run`:
+and exposes a scheduler/cache walk that launches no graph action through
+`--dry-run`:
 
 ```sh
 repro build --dry-run --progress=quiet --log=actions
@@ -36,10 +37,14 @@ against the machine's budget, and `repro build --dry-run` therefore works on a
 host where `runquotad` cannot be started — which is where an introspection run
 is most useful. Pass `--runquota` to ask for the daemon handshake anyway.
 
-The one process a dry run does run is the project's own provider compile, when
-no current provider artifact is available, and under that implication it runs
-with no lease. The build header's `runQuota:` line reports the bypass for the
-whole invocation, so a dry run never claims a lease authority it did not use.
+A dry run still prepares the graph it walks. When no current provider artifact
+is available it compiles the project's own provider, and before any recipe is
+compiled it provisions the Nim and C compilers that compile it
+([Bootstrap Compilers](bootstrap-build-graph.md#bootstrap-compilers)), which on
+a cold host can mean downloading them. Under the `--no-runquota`
+implication this preparation runs with no lease. The build header's
+`runQuota:` line reports the bypass for the whole invocation, so a dry run
+never claims a lease authority it did not use.
 
 The same fields are present in normal build reports for actions that do execute
 or are skipped. Normal builds also keep the scheduler `trace` array, which

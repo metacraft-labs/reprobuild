@@ -14,7 +14,9 @@ Zen 5 CPUs.
   `dub` is a sophisticated build system that would need its own
   introspection lift.
 - **Mode 1**: layout-as-manifest scaffold (M48, 2026-05-29). The
-  loader infers D targets from the `.d` extension census. See
+  loader infers D targets from the `.d` extension census. There is no
+  D scanner, so it infers no dependency between targets; targets that
+  depend on each other need Mode 3. See
   [The Three Modes §Mode 1](../three-modes.md#mode-1--layout-as-manifest).
 
 ## Quickstart (Mode 3)
@@ -50,9 +52,10 @@ my-d-workspace/
   dcalc/src/main.d           # `extern (C) int dlib_add(int a, int b);`
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

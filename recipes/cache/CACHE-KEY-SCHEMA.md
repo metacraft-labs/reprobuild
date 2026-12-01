@@ -97,9 +97,17 @@ that every R4-R9 phase shares:
   host toolchain. The R8 caveat "byte stability is conditional on
   host gcc 11.x" lives here — flipping to host gcc 13.x flips the
   cache key.
-- ``--provider-revision``: sha256 of the build script itself. Any
-  change to the script body (env flags, source pinning, build flow)
-  flips the key.
+- ``--provider-revision``: sha256 over the build script and every
+  recipe file it consumes: the patches it applies, the vendored
+  archives it unpacks and the helper scripts it sources. A change to
+  any of them (env flags, source pinning, build flow, a patch) flips
+  the key.
+- every environment value that reaches the build (``CFLAGS``,
+  ``LDFLAGS`` and the like) enters the identity by value, not by name.
+
+A phase that builds on an earlier phase passes that phase's key as
+``--dep``. A missing key file for a declared earlier phase is an
+error, not an omitted dependency.
 
 Platform defaults to the host's ``uname -s`` (linux/darwin/windows)
 with the matching ABI (gnu/empty/msvc); ``REPRO_HOST_OS`` /
@@ -108,8 +116,10 @@ with the matching ABI (gnu/empty/msvc); ``REPRO_HOST_OS`` /
 ## Hard invariants
 
 - **Two entries that are not interchangeable at runtime MUST NOT
-  share one cache key.** Enforced by including every field above in
-  the canonical encoding.
+  share one cache key.** The canonical encoding makes the key a
+  deterministic function of the fields; the determination rules above
+  make the fields complete, by covering every input that reaches the
+  build.
 - **Sort-order invariance.** Options are sorted by name before
   encoding; insertion order does not perturb the derived key.
 - **Determinism.** Identical identity tuples produce byte-identical

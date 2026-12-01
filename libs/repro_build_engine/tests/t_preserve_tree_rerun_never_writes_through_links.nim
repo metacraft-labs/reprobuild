@@ -27,6 +27,9 @@
 ## that need a file symlink or a relative one -- which the source tree's
 ## links are -- are skipped there, with the reason.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, os, strutils, tempfiles, unittest]
 
 import repro_test_support/reasoned_skip

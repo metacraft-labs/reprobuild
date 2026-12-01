@@ -64,6 +64,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 REPO_ROOT="$( cd "${SCRIPT_DIR}/../.." && pwd )"
+# The test owns its binary-cache route: none of the caller's cache variables,
+# and the cache switched off (scripts/lib/test_binary_cache_route.sh).
+# shellcheck source=scripts/lib/test_binary_cache_route.sh
+. "${REPO_ROOT}/scripts/lib/test_binary_cache_route.sh"
+repro_test_own_binary_cache_route
 BUILD_APPS="${REPO_ROOT}/scripts/build_apps.sh"
 SOURCE_PATHS="${REPO_ROOT}/scripts/source_paths.sh"
 # ``build_apps.sh`` sources these two before it does anything, so the sandbox

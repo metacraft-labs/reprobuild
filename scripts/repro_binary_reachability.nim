@@ -795,3 +795,15 @@ proc taintedSymbolsFor*(r: Reachability; rel: string): seq[string] =
   ## binary. Consumed by the generator's ``--explain`` output and by the
   ## tests that hand-verify the classification.
   reachedThrough(r, rel)
+
+proc importsModule*(r: Reachability; rel, module: string): bool =
+  ## Does the module at repo-relative ``rel`` have ``module`` (repo-relative,
+  ## forward slashes) in its transitive in-repo import closure, or is it
+  ## ``module`` itself? Asked of either target's analysis: the closure does
+  ## not depend on the target. ``tests/unit/
+  ## t_tests_that_run_repro_choose_their_binary_cache_route.nim`` uses it to
+  ## require every test that runs the built ``repro`` to reach the module
+  ## that chooses the test's binary-cache route.
+  if rel == module:
+    return true
+  module in r.closure.getOrDefault(rel)

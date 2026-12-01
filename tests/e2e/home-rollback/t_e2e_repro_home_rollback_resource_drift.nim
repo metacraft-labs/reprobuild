@@ -3,6 +3,9 @@
 ## the package-source seam only avoids unrelated package realization, as in
 ## the other home rollback gates. No resource driver is mocked.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 

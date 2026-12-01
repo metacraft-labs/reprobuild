@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22350,
-      "suite": 5251
+      "case": 22370,
+      "suite": 5259
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26576,
+      "nim-unittest": 26604,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27601,
+    "itemsTotal": 27629,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -173,11 +173,11 @@
       "sites": [
         {
           "file": "tests/e2e/m74/t_integration_scoop_manifest_bin_resolution.nim",
-          "startLine": 103
+          "startLine": 106
         },
         {
           "file": "tests/e2e/m74/t_integration_scoop_manifest_bin_resolution.nim",
-          "startLine": 109
+          "startLine": 112
         }
       ]
     },
@@ -188,11 +188,11 @@
       "sites": [
         {
           "file": "tests/e2e/m75/t_integration_scoop_probe_gui_and_timeout.nim",
-          "startLine": 118
+          "startLine": 121
         },
         {
           "file": "tests/e2e/m75/t_integration_scoop_probe_gui_and_timeout.nim",
-          "startLine": 124
+          "startLine": 127
         }
       ]
     },
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22350,
-    "casesAddressableThroughTheSurface": 21031,
+    "caseItemsInCatalog": 22370,
+    "casesAddressableThroughTheSurface": 21051,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22330,
+    "distinctCaseIdentities": 22350,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3377,
-      "compared": 3386,
+      "agree": 3381,
+      "compared": 3390,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3386,
+    "sourcesAddressableThroughTheSurface": 3390,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3394,
-    "trackedStaticCaseCount": 21447
+    "trackedNimSuiteSources": 3398,
+    "trackedStaticCaseCount": 21467
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a9a2bc34906bf4e21ac3dc7f045da1048716c91adbb6a4e8e5ac09744e9a00df"
+    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -537,6 +537,7 @@
     "libs/repro_binary_cache_server/tests/t_repro_binary_cache_https_publish_authz.nim",
     "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
     "libs/repro_binary_cache_server/tests/t_store_manifest_replaces_atomically.nim",
+    "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
     "libs/repro_build_engine/tests/t_a_portable_hit_restores_stored_outputs.nim",
     "libs/repro_build_engine/tests/t_a_run_records_the_class_of_the_edge_that_ran.nim",
     "libs/repro_build_engine/tests/t_action_cache_output_integrity.nim",
@@ -1677,6 +1678,7 @@
     "libs/repro_system_apply/tests/t_b1_dsl_parse.nim",
     "libs/repro_system_apply/tests/t_b2_pipeline.nim",
     "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
+    "libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim",
     "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
     "libs/repro_test_support/tests/t_home_apply_guard.nim",
     "libs/repro_test_support/tests/t_owned_processes_stop_only_what_the_test_started.nim",
@@ -2774,6 +2776,7 @@
     "tests/integration/t_integration_variant_value_accessor.nim",
     "tests/integration/t_integrity_mismatch_surfaces_per_tier.nim",
     "tests/integration/t_integrity_uses_vcs_native_hash_else_own_file_hash_both_multihash.nim",
+    "tests/integration/t_interactive_and_task_shells_are_found_on_the_callers_path.nim",
     "tests/integration/t_interface_extraction_copy_names_its_own_nix_expression_files.nim",
     "tests/integration/t_interface_extraction_follows_the_selected_catalog.nim",
     "tests/integration/t_interface_extraction_is_served_to_a_copy_at_another_path.nim",
@@ -3742,6 +3745,7 @@
     "tests/unit/t_tarball_refuses_binary_host_cannot_start.nim",
     "tests/unit/t_test_execute_edge_receives_a_usable_path.nim",
     "tests/unit/t_test_execution_extension_is_framework_neutral.nim",
+    "tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim",
     "tests/unit/t_tool_identity_key_resolves_before_it_keys.nim",
     "tests/unit/t_tool_profile_keys_on_resolution_not_search_path.nim",
     "tests/unit/t_tool_provisioning_override_no_fallthrough.nim",

@@ -3,6 +3,9 @@
 ## published index) beside the index repository, which nothing uses until it
 ## is committed. Roots restrict an index to their closure.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tempfiles, unittest]
 
 import repro_nimble_generator

@@ -34,6 +34,9 @@
 ## the engine's restore gate is meant to admit, and it needs no toolchain
 ## beyond the provider compile the CLI does for any recipe.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, unittest]
 
 const reproBinary =

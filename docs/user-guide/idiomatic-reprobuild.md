@@ -811,7 +811,12 @@ Without a primitive you can still build it, but you own the parts:
 
 - The probe is an edge whose output is a file, declared `cacheable =
   false` — its whole purpose is to re-observe the host. That is fine; it
-  is cheap.
+  is cheap. It runs on every build because it is uncacheable *and*
+  monitored, as every action is under the default dependency policy.
+  `cacheable = false` alone does not re-run an edge whose outputs are
+  current (§5): an uncacheable edge whose policy neither monitors it nor
+  reads a recognised dependency report is up to date once its output
+  exists, and its old fact file is reused.
 - The probe must **leave its fact file untouched when the fact has not
   changed** — compare, and write only on a difference. Writing the same
   bytes again is not enough: a downstream edge revalidates its recorded
@@ -973,8 +978,10 @@ test were actually present.
     lease 14 "npm-vendor-geminiCliSource" session 8 state=supervisor_lost cpu=1000m mem=1.5 GiB
   ```
 
-  A lease in `state=supervisor_lost` belongs to a process that died; it
-  keeps its budget until `runquotad` is restarted. The dev-env surfaces
+  A lease in `state=supervisor_lost` belongs to a supervisor that died.
+  It keeps its budget only while the child it started is still running:
+  the next admission decision after that child exits releases it, so a
+  waiting client's own poll reclaims the capacity. The dev-env surfaces
   (`repro exec`/`shell`/`run`/`tasks`) give up after two minutes of that,
   with the same facts and the remedies; `REPRO_RUNQUOTA_QUEUE_TIMEOUT`
   (milliseconds) changes the bound for them and sets one for `repro
@@ -1195,9 +1202,15 @@ is the half that does not fail a test.
 
 **Both are now gone, and the warmth is back.** The flag masked a real
 soundness bug — a changed C header left a stale `.o` in place, because
-Nim's object cache had three separate header-blind checks. The pinned
-compiler tracks the header closure, so the flag was deleted rather than
-merely loosened. Measured on this repo's own provider compile, 118 C
+Nim's object cache had three separate header-blind checks. The compiler
+Reprobuild pins for itself tracks the header closure: it writes a
+completed depfile beside every cached C object and recompiles an object
+whose depfile is missing or incomplete. For that compiler the flag was
+deleted rather than merely loosened. A provider compiled by any other
+compiler, including an official release pinned as
+[Pinning the compiler that builds the provider](pinning-reprobuild-itself.md#pinning-the-compiler-that-builds-the-provider)
+describes, is compiled with `--forceBuild:on`, because its object cache
+cannot see a changed header. Measured on this repo's own provider compile, 118 C
 objects, one nimcache per arm:
 
 | arm | cold | warm | objects rebuilt warm |

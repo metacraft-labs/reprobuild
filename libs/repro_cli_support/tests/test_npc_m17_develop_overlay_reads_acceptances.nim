@@ -22,6 +22,9 @@
 ## No mock: a real index repository and shared clone and the production
 ## lock verbs; the overlay's solve runs in process.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, sequtils, strutils, tables, unittest]
 
 import repro_cli_support/nimble_develop

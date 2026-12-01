@@ -52,6 +52,9 @@
 ## loopback registry over real HTTP, driven by real clingo. `nlf_m6_fixture`'s
 ## header states the policy in full.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, options, os, strutils, tables, unittest]
 
 import repro_dsl_stdlib/configurables/develop_sources

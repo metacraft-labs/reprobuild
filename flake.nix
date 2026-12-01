@@ -434,7 +434,15 @@
       # spawn hook leaves a hybrid ARM64X grandchild (cmd.exe started in x64
       # mode on Windows on Arm) uninjected through the shared machine gate in
       # nim-stackable-hooks ec6b02d, instead of timing out its park.
-      url = "github:metacraft-labs/io-mon/1c1aa6783ff56eb46161b5c30ebc91b430e17200";
+      # Bumped 1c1aa67 -> b040a04 (2026-11-30, io-mon `agents`): on macOS a
+      # signal handler whose hook re-enters the shim while the interrupted
+      # hook holds a shim lock forwards the call and reports the skipped
+      # evidence, instead of waiting on the lock its own thread holds.
+      # Bumped b040a04 -> 26b630b (2026-11-30, io-mon `agents`): on macOS no
+      # signal handler runs inside the shim's own work (it holds asynchronous
+      # signals for that work and reports a record a handler abandons), and
+      # the shim allocates only from its own heap, never from libmalloc.
+      url = "github:metacraft-labs/io-mon/26b630bb1e658991abf496f6dc28666de2a2cef5";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -693,7 +701,10 @@
       # propagation applies the same machine gate, so an ARM64X system
       # program started in x64 mode by a monitored x64 process is left
       # uninjected instead of timing out the park.
-      url = "github:metacraft-labs/nim-stackable-hooks/ec6b02d45180735d08611c5cece842d57f941966";
+      # Bumped ec6b02d -> cbcc139 (2026-11-30) with io-mon-src: the SIP
+      # check canonicalises into a buffer it allocated, which the macOS
+      # shim's private heap requires.
+      url = "github:metacraft-labs/nim-stackable-hooks/cbcc1399a25a4b23486dd1bd5eef3079cdefbe1f";
       flake = false;
     };
     reprobuild-ct-test-runner-src = {

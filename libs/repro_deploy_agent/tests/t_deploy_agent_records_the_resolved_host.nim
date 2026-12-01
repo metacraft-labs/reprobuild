@@ -50,6 +50,9 @@
 ## is what records the host. Platforms: every host; the Windows run is not
 ## measured on home-pc (eli-pc runs it with the rest of the suite).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 import repro_core/process_env
 when not defined(windows):

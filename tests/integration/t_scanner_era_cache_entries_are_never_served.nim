@@ -23,6 +23,9 @@
 ## for an input WITH one cannot be reached at all now: its key is a nonce
 ## (``t_nix_expression_closure_keys``).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import blake3

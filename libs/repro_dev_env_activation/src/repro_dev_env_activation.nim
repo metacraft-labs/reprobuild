@@ -412,6 +412,62 @@ proc resolveFromActivatedPath*(command: string; env: StringTableRef;
       return candidate
   command
 
+proc resolveFromCallerPath*(command: string): string =
+  ## The absolute file the CALLER's environment names by ``command``, or ""
+  ## when it names none. This is how the shells that ``repro`` itself chooses
+  ## are found -- the interactive shell of ``repro shell`` and the shell that
+  ## runs a development-environment task -- as opposed to the command a user
+  ## asks to run, which ``resolveFromActivatedPath`` looks up on the
+  ## ACTIVATED ``PATH``. A shell is the caller's choice (``--shell``,
+  ## ``$SHELL``, ``$COMSPEC``), not something the environment provides, so it
+  ## is found where the caller would find it.
+  ##
+  ## The lookup is made here, before the start, and never by the operating
+  ## system. Its own lookup is made after the start has changed into the
+  ## development environment's working directory (``startProcess`` with a
+  ## ``workingDir`` on POSIX), reaches that directory through an empty
+  ## ``PATH`` entry, and on Windows (``CreateProcessW`` without an
+  ## application name) also searches the engine's directory, the current
+  ## directory and the system directories. Each of those can start a file
+  ## that neither ``PATH`` provides, such as one in the project.
+  ##
+  ## - A name written with a directory (``./zsh``, ``bin/zsh``, an absolute
+  ##   path) names a file under the CALLER's current directory.
+  ## - A bare name is looked up on the caller's ``PATH`` only. An empty entry
+  ##   is ignored, so it never stands for the current directory; a relative
+  ##   entry is taken under the caller's current directory. On POSIX only an
+  ##   executable file matches, as ``execvp`` requires. On Windows a name with
+  ##   no extension is tried with ``.exe``, ``.cmd`` and ``.bat`` first.
+  if command.len == 0:
+    return ""
+  if command.containsPathSeparator():
+    return absolutePath(command)
+  let callerDirectory = getCurrentDir()
+  for dir in getEnv("PATH").split(PathSep):
+    if dir.len == 0:
+      continue
+    let candidate = executableCandidate(dir, command, callerDirectory)
+    if candidate.len == 0:
+      continue
+    when defined(posix):
+      if access(candidate.cstring, X_OK) != 0:
+        continue
+    return absolutePath(candidate, callerDirectory)
+  ""
+
+proc callerShellExecutable*(shell: string): string =
+  ## ``resolveFromCallerPath`` for a shell that is about to be started: the
+  ## absolute file, or an ``OSError`` (code 2: ENOENT on POSIX,
+  ## ERROR_FILE_NOT_FOUND on Windows) naming the shell when the caller's
+  ## environment does not provide it. A shell that cannot be found is never
+  ## handed to the operating system's lookup instead.
+  if shell.len == 0:
+    raise newException(ValueError, "dev-env shell path is empty")
+  result = resolveFromCallerPath(shell)
+  if result.len == 0:
+    raiseOSError(OSErrorCode(2), "cannot find the shell '" & shell &
+      "' on the caller's PATH")
+
 proc runActivatedCommand*(artifact: DevEnvArtifact; artifactPath: string;
                           command: openArray[string];
                           defaultWorkingDirectory = "";
@@ -484,13 +540,16 @@ proc spawnActivatedShell*(artifact: DevEnvArtifact; artifactPath,
                           defaultWorkingDirectory = "";
                           extraOps: openArray[DevEnvShellOp] = [];
                           preOps: openArray[DevEnvShellOp] = []): int =
-  if shellPath.len == 0:
-    raise newException(ValueError, "dev-env shell path is empty")
+  ## Start ``shellPath`` interactively in the activated environment and wait
+  ## for it. The shell is the caller's choice, so it is found on the caller's
+  ## side (``callerShellExecutable``) before anything is started; a shell the
+  ## caller's environment does not provide raises ``OSError``.
+  let shellExecutable = callerShellExecutable(shellPath)
   let activation = activatedEnvironment(artifact, artifactPath,
     defaultWorkingDirectory, extraOps, preOps)
-  var process = startProcess(shellPath,
+  var process = startProcess(shellExecutable,
     env = activation.env,
     workingDir = activation.workingDirectory,
-    options = {poUsePath, poParentStreams})
+    options = {poParentStreams})
   result = process.waitForExit()
   process.close()

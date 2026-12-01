@@ -59,6 +59,9 @@
 ## ``resolveAndWriteIdentity`` calls — so the assertions run against the
 ## production construction path rather than a re-implementation of it.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[tables, unittest]
 
 import repro_interface_artifacts

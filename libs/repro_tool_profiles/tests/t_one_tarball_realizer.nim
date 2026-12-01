@@ -2,6 +2,9 @@
 ## extractPath and allowlisted pre-install actions combined with strip, prune
 ## and executable aliases. Real tar, filesystem, digest verifier, action graph
 ## and store; no mocks or network. A malformed digest must leave no prefix.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, json, osproc, strutils, tables, tempfiles, unittest]
 import repro_interface_artifacts
 import repro_dsl_stdlib/packages_schema
