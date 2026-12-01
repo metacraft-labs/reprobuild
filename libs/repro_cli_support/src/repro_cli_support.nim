@@ -39964,6 +39964,22 @@ proc objectFunctionBytes*(objectPath, symbolName: string;
           " (until patch-body relocation is implemented, only a function " &
           "alone in its section and with no relocations can be patched)")
 
+proc hcrTargetSymbolRefsFor*(supportProfile, objectPath, objectSymbol,
+                             targetSymbol: string): seq[HcrSymbolRef] =
+  ## HCR-Overview §4.3: the `SymbolRef` of the patched function, read from the
+  ## recompiled object, so the agent can tell a `static` function from its
+  ## same-named neighbour in another translation unit. ELF only: on Mach-O how
+  ## same-named locals are told apart is not yet specified, so that profile
+  ## still sends the v1 bare-name request (empty result). So does a patch
+  ## whose body is filed under another name than the target's (watch metadata
+  ## may name an `objectSymbol` such as `draw_v2` for target `draw`): that
+  ## symbol's binding and translation unit say nothing about the target's.
+  if hcrProfileIsElf(supportProfile) and
+      objectSymbol == hcrObjectSymbolFor(supportProfile, targetSymbol):
+    @[elfTargetSymbolRef(objectPath, objectSymbol, targetSymbol)]
+  else:
+    @[]
+
 proc hcrUnwindMetadataFor*(supportProfile, objectPath: string): seq[byte] =
   ## The `unwindMetadataPayload` bytes a coordinator sends with a direct patch.
   ##
@@ -40633,7 +40649,10 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
     # document; in inference mode there is nothing to infer them from and the
     # set is empty, which is the honest answer rather than a guess.
     changedFiles = [session.metadata.sourcePath],
-    changedTypes = session.metadata.changedTypes)
+    changedTypes = session.metadata.changedTypes,
+    targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
+      session.newObject, session.metadata.objectSymbol,
+      session.metadata.targetSymbol))
   # Named-Targets M4 §3.4: emit ``hcr/patchCompiling`` for the SSE
   # consumer before the patch is sent to the agent. ``target`` is the
   # per-target label set on the config.
@@ -45769,7 +45788,9 @@ proc runHcrCoordinateCommand(conf: ReproCommandLineHcrCoordinate): int =
     # empty `changedFiles` told every application that nothing changed.
     # `changedTypes` stays empty here because this command has no place for a
     # caller to declare one.
-    changedFiles = [sourcePath])
+    changedFiles = [sourcePath],
+    targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
+      newObject, symbolName, parsed.patchFunction))
   client.sendCoordinatorMessage(connection,
     client.coordinatorPatchRequestMessage(request))
   while client.session.state == hssPatchRequested:

@@ -6,7 +6,7 @@ const SupportProfile = "macos-arm64-direct-hcr-in-codetracer-v1"
 
 proc samplePatchRequest(): HcrPatchRequest =
   HcrPatchRequest(
-    schemaId: HcrPatchRequestSchemaId,
+    schemaId: HcrPatchRequestSchemaIdV1,
     patchId: "patch-0001",
     supportProfile: SupportProfile,
     mode: hpmDirect,
@@ -109,7 +109,7 @@ suite "HCR agent protocol":
     check decoded.transportScope == HcrAgentTransportScope
     check decoded.protocolVersion == HcrAgentProtocolVersion
     check decoded.kind == hmkPatchRequest
-    check decoded.patchRequest.schemaId == HcrPatchRequestSchemaId
+    check decoded.patchRequest.schemaId == HcrPatchRequestSchemaIdV1
     check decoded.patchRequest.patchId == "patch-0001"
     check decoded.patchRequest.supportProfile == SupportProfile
     check decoded.patchRequest.mode == hpmDirect
@@ -149,6 +149,52 @@ suite "HCR agent protocol":
     check decoded.patchApplied.dispatchAddress == "0x104078000"
     check decoded.patchApplied.oldCodeRetained
     check not decoded.patchApplied.sharedLibraryPositivePath
+
+  test "a v2 patch request names its target by SymbolRef and round-trips it":
+    # HCR-Overview §4.3. Regression: the request used to carry bare names
+    # only, so two same-named `static` targets could not be told apart.
+    var request = samplePatchRequest()
+    request.schemaId = HcrPatchRequestSchemaId
+    request.targetSymbols = @["helper"]
+    request.targetSymbolRefs = @[HcrSymbolRef(symbolName: "helper",
+      binding: HcrSymbolBindingLocal, translationUnit: "src/a.c",
+      image: "game", linkValue: 0x401136'u64)]
+    let wire = patchRequestJson(request)
+    check wire["schemaId"].getStr() == HcrPatchRequestSchemaId
+    check wire["targetSymbolRefs"][0]["linkValue"].getStr() == "0x401136"
+    let decoded = parsePatchRequest(parseJson($wire))
+    check decoded.targetSymbolRefs == request.targetSymbolRefs
+
+  test "a v2 patch request is refused when its SymbolRefs cannot name the target":
+    proc refused(edit: proc(r: var HcrPatchRequest)): bool =
+      var request = samplePatchRequest()
+      request.schemaId = HcrPatchRequestSchemaId
+      request.targetSymbols = @["helper"]
+      request.targetSymbolRefs = @[HcrSymbolRef(symbolName: "helper",
+        binding: HcrSymbolBindingLocal, translationUnit: "a.c")]
+      edit(request)
+      try:
+        discard parsePatchRequest(patchRequestJson(request))
+        false
+      except ValueError:
+        true
+    check not refused(proc(r: var HcrPatchRequest) = discard)
+    # No refs at all: v2 never falls back to the bare name.
+    check refused(proc(r: var HcrPatchRequest) = r.targetSymbolRefs = @[])
+    # A local without its translation unit.
+    check refused(proc(r: var HcrPatchRequest) =
+      r.targetSymbolRefs[0].translationUnit = "")
+    # A global attributed to a source file.
+    check refused(proc(r: var HcrPatchRequest) =
+      r.targetSymbolRefs[0].binding = HcrSymbolBindingGlobal)
+    # A ref that names a different symbol than targetSymbols.
+    check refused(proc(r: var HcrPatchRequest) =
+      r.targetSymbolRefs[0].symbolName = "other")
+    check refused(proc(r: var HcrPatchRequest) =
+      r.targetSymbolRefs[0].binding = "static")
+    # v1 cannot smuggle refs it would then ignore.
+    check refused(proc(r: var HcrPatchRequest) =
+      r.schemaId = HcrPatchRequestSchemaIdV1)
 
   test "payload digest mismatches fail closed":
     let request = patchRequestJson(samplePatchRequest())

@@ -21217,6 +21217,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_hcr_linux_unwind_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
+    binary: "build/test-bin/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_prefix_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/hcr-portable-rbhcr/t_hcr_rb_application_abi_contract.nim",
     binary: "build/test-bin/t_hcr_rb_application_abi_contract",
     defines: @[],

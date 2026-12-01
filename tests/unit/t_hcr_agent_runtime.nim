@@ -116,7 +116,7 @@ proc sampleTarget(): FakeTarget =
 
 proc sampleRequest(): HcrPatchRequest =
   HcrPatchRequest(
-    schemaId: HcrPatchRequestSchemaId,
+    schemaId: HcrPatchRequestSchemaIdV1,
     patchId: "patch-0001",
     supportProfile: SupportProfile,
     mode: hpmDirect,
@@ -169,6 +169,36 @@ suite "HCR agent runtime":
     expect ValueError:
       discard applyDirectPatchRequest(
         runtimeOps(target), request, registerDebugUnwind = false)
+
+  test "a v2 local target is never resolved by bare name":
+    # HCR-Overview §4.3.1. Without a qualified resolver the runtime refuses a
+    # local SymbolRef rather than drop its translation unit, and with one a
+    # qualified miss is final: no retry by `changedFunctions[0]`.
+    var target = sampleTarget()
+    var request = sampleRequest()
+    request.schemaId = HcrPatchRequestSchemaId
+    request.targetSymbolRefs = @[HcrSymbolRef(symbolName: TargetSymbol,
+      binding: HcrSymbolBindingLocal, translationUnit: "src/patchable.c")]
+    expect ValueError:
+      discard applyDirectPatchRequest(
+        runtimeOps(target), request, registerDebugUnwind = false)
+    check target.patchBytes.len == 0
+
+    var ops = runtimeOps(target)
+    ops.resolveTargetSymbolRef = proc(ctx: pointer; t: HcrSymbolRef): uint64 =
+      0'u64
+    expect ValueError:
+      discard applyDirectPatchRequest(ops, request, registerDebugUnwind = false)
+    check target.patchBytes.len == 0
+
+    ops.resolveTargetSymbolRef = proc(ctx: pointer; t: HcrSymbolRef): uint64 =
+      if t.translationUnit == "src/patchable.c":
+        cast[ptr FakeTarget](ctx)[].entryAddress
+      else:
+        0'u64
+    let applied = applyDirectPatchRequest(ops, request,
+      registerDebugUnwind = false)
+    check applied.patchApplied.patchId == "patch-0001"
 
   test "runtime validates payload digests before mutating target":
     var target = sampleTarget()

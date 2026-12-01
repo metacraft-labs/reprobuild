@@ -199,7 +199,8 @@ proc agentHello(suffix: string): HcrAgentMessage =
         "direct-patch-injection",
         "debug-object-payloads",
         "unwind-metadata-payloads",
-        "source-generation-metadata"] ))
+        "source-generation-metadata",
+        HcrPatchTargetSymbolRefsCapability] ))
 
 proc lifecycle(patchId, event, suffix: string; sequence: uint64): HcrAgentMessage =
   HcrAgentMessage(
