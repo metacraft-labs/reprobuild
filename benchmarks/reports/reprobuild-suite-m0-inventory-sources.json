@@ -2,7 +2,7 @@
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
     "nimTestBinaries": 3409,
-    "pureUnitConsolidationGroups": 99,
+    "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 167,
     "testEntries": 3473
@@ -1573,7 +1573,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 26,
+      "count": 25,
       "defines": [],
       "dependencyShape": [
         "repro_dsl_stdlib",
@@ -1604,7 +1604,6 @@
         "tests/unit/t_m9r4_library_api_exports.nim",
         "tests/unit/t_m9r6_convention_narrowing_default_synthesis.nim",
         "tests/unit/t_m9r79_constructors_compile.nim",
-        "tests/unit/t_python3_provides_its_own_name.nim",
         "tests/unit/t_shared_mime_info_dev_stub.nim",
         "tests/unit/t_voice_model_packages.nim"
       ],
@@ -1771,6 +1770,22 @@
       "sources": [
         "tests/unit/t_m9r10a_exec_name_audit.nim",
         "tests/unit/t_reasoned_skip_compiles_on_any_unittest.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/unit",
+      "sources": [
+        "tests/unit/t_m9r12_sh_inline_exec_and_typed_tool_fallback.nim",
+        "tests/unit/t_python3_provides_its_own_name.nim"
       ],
       "targetOs": "soAny"
     },
@@ -71108,13 +71123,15 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_python3_provides_its_own_name.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

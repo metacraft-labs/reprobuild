@@ -3352,7 +3352,7 @@ tests/unit/t_provider_graph_snapshot_version_skew.nim	nim	11
 tests/unit/t_provider_response_resolves_shared_resolution_paths.nim	nim	3
 tests/unit/t_provider_snapshot_binary_binding.nim	nim	4
 tests/unit/t_provider_startup_body_containment.nim	nim	14
-tests/unit/t_python3_provides_its_own_name.nim	nim	2
+tests/unit/t_python3_provides_its_own_name.nim	nim	3
 tests/unit/t_reasoned_skip_compiles_on_any_unittest.nim	nim	3
 tests/unit/t_recipe_compile_honours_the_reprobuild_libs_override.nim	nim	6
 tests/unit/t_recipe_constraint_reader.nim	nim	35
