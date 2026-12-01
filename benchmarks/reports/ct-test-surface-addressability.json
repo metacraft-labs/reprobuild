@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22470,
-      "suite": 5285
+      "case": 22476,
+      "suite": 5286
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26730,
+      "nim-unittest": 26737,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27755,
+    "itemsTotal": 27762,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22470,
-    "casesAddressableThroughTheSurface": 21151,
+    "caseItemsInCatalog": 22476,
+    "casesAddressableThroughTheSurface": 21157,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22450,
+    "distinctCaseIdentities": 22456,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3399,
-      "compared": 3408,
+      "agree": 3400,
+      "compared": 3409,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3408,
+    "sourcesAddressableThroughTheSurface": 3409,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3416,
-    "trackedStaticCaseCount": 21567
+    "trackedNimSuiteSources": 3417,
+    "trackedStaticCaseCount": 21573
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "acef21f7ee555e7b444e3a4809aebe670a967d9ec1dc02a4f5d8582bd252969c"
+    "sha256": "7b909c639afffd4809fbdc0baff64304c0b37a9cb185077fc9d2b489ac840f67"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3208,6 +3208,7 @@
     "tests/integration/t_runquota_bypass_is_reported_in_build_header_and_report.nim",
     "tests/integration/t_runquota_close_refusal_names_the_leaked_lease.nim",
     "tests/integration/t_runquota_daemon_from_another_build_makes_way.nim",
+    "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
     "tests/integration/t_runquota_hold_covers_the_whole_invocation.nim",
     "tests/integration/t_runquota_long_temp_rendezvous.nim",
     "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",

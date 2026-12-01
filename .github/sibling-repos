@@ -340,7 +340,13 @@ nim-stackable-hooks
 # quietly off where the host cannot, which `hostPlacementRoot` relies on
 # through `enforcementCgroupsSetting`, `DefaultCgroupsOn` and
 # `switchByDefault`), and the launcher's wait woken at the command's exit.
-runquota=c2fef08f8516c4406955273867616467f1852cb6
+# Moved to 3afd0bb (2026-12-01), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: the launchers, `runquota status` and Reprobuild's build
+# header resolve the cgroups, qos and job-priority switches through one
+# module (`runquota_cli_support/launcher_enforcement`), which
+# `runQuotaEnforcementRecord` and `hostPlacementRoot` call. It also pins
+# nim-shm-lease 61c1b3b (below).
+runquota=3afd0bb8b47cb98c4f91e74a6b121056ba358c89
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
@@ -377,7 +383,9 @@ nim-confutils=7ac80e942f9d63fd58097c356ef5c64fa2987109
 # Moved e3254b7 -> 22e3100 (2026-10-20) with the runquota pin above, whose
 # flake.lock names it; e3254b7 is an ancestor. Moved 22e3100 -> 08a3f50 (2026-11-16)
 # with the runquota pin above, for the same reason; 22e3100 is an ancestor.
-nim-shm-lease=c0ba8f799658d483906db3da82482117ae73ce11
+# Moved c0ba8f7 -> 61c1b3b (2026-12-01) with the runquota pin above;
+# c0ba8f7 is an ancestor.
+nim-shm-lease=61c1b3b12c1e557fe8cb4c86ede591eef906f7ad
 
 # The shared-actions repo, declared here as an ordinary sibling (GitHub
 # materialises a `uses: metacraft-labs/metacraft-github-actions/...@dev`

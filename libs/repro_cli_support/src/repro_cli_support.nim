@@ -176,6 +176,7 @@ import repro_runquota
 # nothing here opens the store's database file.
 import repro_runquota/stats_query
 import repro_runquota/store_status
+import runquota_cli_support/launcher_enforcement
 import runquota_daemon/host_config
 import runquota_process/enforcement
 import runquota_process/memory_cap_unit
@@ -7587,25 +7588,32 @@ proc targetResolutionJson(record: TargetResolutionRecord): JsonNode =
   of trkUnknown:
     result["suggestions"] = jsonStringSeq(record.suggestions)
 
-proc runQuotaEnforcementRecord*(): EnforcementRecord =
+proc runQuotaEnforcementRecord*(hostConfig = ""; os = hostOsName()):
+    EnforcementRecord =
   ## RunQuota's capability record of enforcement below admission on this
-  ## host, as RunQuota's own launchers would apply it: the client's
-  ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`
-  ## (on by default on Linux, quietly off where the host cannot place; a
-  ## host file that cannot be read leaves it off: `hostPlacementRoot`),
-  ## and the host file's memory-cap mode; when the file
-  ## names none, RunQuota's platform default narrowed as a launch with a
-  ## command id of its own narrows it (`defaultMemoryCapModeAt`: off on
-  ## Linux without placement, advisory below an unsafe systemd unit).
-  ## Probing creates no cgroup; the unit check may record its verdict, as
-  ## any launch does.
-  let root = hostPlacementRoot()
+  ## host, as RunQuota's own launchers would apply it, built by the
+  ## launchers' own resolution (`runquota_cli_support/launcher_enforcement`)
+  ## so the build header cannot disagree with them or with `runquota
+  ## status`: the client's `RUNQUOTA_CGROUP_ROOT`, else the host file's
+  ## `[enforcement] cgroups` (on by default on Linux, quietly off where the
+  ## host cannot place; a host file that cannot be read leaves it off); the
+  ## `qos` switch on macOS and the `job-priority` switch on Windows, each
+  ## from `RUNQUOTA_QOS` / `RUNQUOTA_JOB_PRIORITY`, else the host file; and
+  ## the host file's memory-cap mode, or when the file names none,
+  ## RunQuota's platform default narrowed as a launch with a command id of
+  ## its own narrows it (`defaultMemoryCapModeAt`: off on Linux without
+  ## placement, advisory below an unsafe systemd unit). Probing creates no
+  ## cgroup; the unit check may record its verdict, as any launch does.
+  ## `hostConfig` names another host file than the system's and `os`
+  ## another OS's record (tests).
+  let path = if hostConfig.len > 0: hostConfig else: hostConfigPath
+  let root = hostPlacementRoot(path)
   var modeProblem = ""
-  let setting = enforcementMemoryCapSetting(modeProblem)
+  let setting = enforcementMemoryCapSetting(modeProblem, path)
   let mode =
     if setting.isSome: setting.get
     else: defaultMemoryCapModeAt(explicitStatsKey = true, root).mode
-  hostEnforcementRecord(root, memoryCapMode = mode)
+  launcherEnforcementRecord(root, mode, path, os)
 
 proc buildMemoryCapPolicyOf*(buildResult: BuildRunResult):
     ReproMemoryCapPolicy =

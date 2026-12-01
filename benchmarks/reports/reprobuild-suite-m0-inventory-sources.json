@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3416,
+    "nimTestBinaries": 3417,
     "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3480
+    "testEntries": 3481
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1925,7 +1925,7 @@
     "classificationCounts": {
       "graph-fixture": 32,
       "integration": 1947,
-      "platform/destructive": 212,
+      "platform/destructive": 213,
       "pure unit": 871,
       "unclassified": 418
     },
@@ -2147,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3416,
+    "nimTestBinaryCount": 3417,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3480
+    "testEntryCount": 3481
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -62022,6 +62022,24 @@
       "source": "tests/integration/t_runquota_daemon_from_another_build_makes_way.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_runquota_enforcement_record_reads_host_file_switches",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_runquota"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

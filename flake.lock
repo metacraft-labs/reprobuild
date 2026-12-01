@@ -1451,11 +1451,11 @@
     "nim-shm-lease": {
       "flake": false,
       "locked": {
-        "lastModified": 1795258743,
-        "narHash": "sha256-gcWkrDOqvj6SptjDL9zX+B0NxpVgru7nHr0WuuxYvzc=",
+        "lastModified": 1795991632,
+        "narHash": "sha256-fvgD5Jv8mq+EOC0NQXS2M78sn5sefye7FxG1SNMzpTw=",
         "owner": "metacraft-labs",
         "repo": "nim-shm-lease",
-        "rev": "c0ba8f799658d483906db3da82482117ae73ce11",
+        "rev": "61c1b3b12c1e557fe8cb4c86ede591eef906f7ad",
         "type": "github"
       },
       "original": {
@@ -2659,11 +2659,11 @@
         "runquota-package-catalog": "runquota-package-catalog"
       },
       "locked": {
-        "lastModified": 1795995401,
-        "narHash": "sha256-1TU8R4koGsivH6Jm9DsaK5EPM1LwF5KptLuHLENVBj0=",
+        "lastModified": 1796119896,
+        "narHash": "sha256-dlSazXTkuCIZhnYPTV19m0FQLIzeETHU5rYrry9SA/Y=",
         "owner": "metacraft-labs",
         "repo": "runquota",
-        "rev": "c2fef08f8516c4406955273867616467f1852cb6",
+        "rev": "3afd0bb8b47cb98c4f91e74a6b121056ba358c89",
         "type": "github"
       },
       "original": {

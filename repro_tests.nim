@@ -34105,6 +34105,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let repoRoot = getCurrentDir()"),
   TestSpec(
+    source: "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
+    binary: "build/test-bin/t_runquota_enforcement_record_reads_host_file_switches",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level putEnv"),
+  TestSpec(
     source: "tests/integration/t_runquota_hold_covers_the_whole_invocation.nim",
     binary: "build/test-bin/t_runquota_hold_covers_the_whole_invocation",
     defines: @[],
