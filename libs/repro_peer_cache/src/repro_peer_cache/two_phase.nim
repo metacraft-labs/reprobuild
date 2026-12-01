@@ -93,6 +93,13 @@ type
       ## each entry with its role, so a published record keeps declared
       ## inputs apart from observed ones (Edge-Derived-Identities.md §3.1),
       ## exactly as the portable memo's `rbpm-v2` does.
+    unboundNixStoreRoot*: string
+      ## A `/nix/store` root the action's key binds by its path alone, with
+      ## no NAR hash, or "" (the engine's `unboundNixStoreRoots`). Such a
+      ## key can match a record made with other bytes under that path on
+      ## another host, so `publishTwoPhase` does not publish for it and
+      ## `installTwoPhaseBundle` installs nothing for it
+      ## (`unboundNixStoreRootRefusal`).
 
   TwoPhasePublishOutcome* = object
     published*: bool
@@ -521,6 +528,9 @@ proc publishTwoPhase*(store: PeerMemoStore; cas: var CasStore;
   ##     observed input. Checked FIRST,
   ##     before any input is re-observed or hashed: publication never
   ##     computes content identities for such a record after the fact;
+  ##   * a key that binds a `/nix/store` root by its path alone
+  ##     (`TwoPhaseContext.unboundNixStoreRoot`): a consumer elsewhere could
+  ##     match it with other bytes under that path;
   ##   * a record without CAS payloads (nothing a peer could restore);
   ##   * an output blob missing from the CAS;
   ##   * an input that no longer observes as recorded (edited since the
@@ -538,6 +548,9 @@ proc publishTwoPhase*(store: PeerMemoStore; cas: var CasStore;
   let refusal = publicationRefusalOf(record, evidenceLevel, evidenceSource)
   if refusal.len > 0:
     return TwoPhasePublishOutcome(reason: "not published: " & refusal)
+  let storeRefusal = unboundNixStoreRootRefusal(ctx.unboundNixStoreRoot)
+  if storeRefusal.len > 0:
+    return TwoPhasePublishOutcome(reason: "not published: " & storeRefusal)
   if attestor.isNil:
     return TwoPhasePublishOutcome(reason: "no issuer identity to attest " &
       "the entry with (the memoization plane requires tls=1)")

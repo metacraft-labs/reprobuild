@@ -1036,6 +1036,7 @@ libs/repro_peer_cache/tests/t_peer_cache_tls_per_tenant_isolation.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_tls_signed_advertisement_round_trip.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_two_phase_lan_roundtrip.nim	nim	2
 libs/repro_peer_cache/tests/t_poisoned_cache_record.nim	nim	2
+libs/repro_peer_cache/tests/t_publishers_refuse_unbound_nix_store_records.nim	nim	7
 libs/repro_peer_cache/tests/t_sim_tls_smoke_pass_stops_its_peers.nim	nim	1
 libs/repro_peer_cache/tests/t_snapshot_index_lock_fails_closed.nim	nim	3
 libs/repro_peer_cache/tests/t_verifier_walks_agree.nim	nim	4

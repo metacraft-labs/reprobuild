@@ -303,6 +303,13 @@ proc installTwoPhaseBundle*(cas: var CasStore; cache: var ActionCache;
   let ruleRefusal = memoEntryRefusal(entry, normalized)
   if ruleRefusal.len > 0:
     return (false, "refused a record from another host: " & ruleRefusal)
+  # The consumer's own key binds a `/nix/store` root by its path alone
+  # (Edge-Derived-Identities.md §10 decision 13 C6): the producer matched it
+  # with whatever bytes ITS store holds under that path, which nothing here
+  # can check. Refused like a timestamp record: before anything is written.
+  let storeRefusal = unboundNixStoreRootRefusal(ctx.unboundNixStoreRoot)
+  if storeRefusal.len > 0:
+    return (false, "refused a record from another host: " & storeRefusal)
   let pathSet = pathSetOf(normalized, ctx)
   if digestOf(bundle.pathSetBytes) != entry.pathSetDigest:
     return (false, "path set blob does not match the entry's digest")
