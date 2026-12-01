@@ -298,8 +298,7 @@ without re-parsing the source.
 
 ## References
 
-- Campaign spec: `reprobuild-specs/ReproOS-Generations-And-Foreign-Packages.milestones.org`
-  (search for `B1: System-scope configuration DSL`).
-- Home-profile analogue: `reprobuild-specs/Home-Profile-Generations-And-State.md`.
+- Home-profile analogue, the user-scope counterpart of this DSL:
+  [Home profile walkthrough](user-guide/home-profile-walkthrough.md).
 - Sample fixture: `recipes/reproos-sample-config/configuration.nim`.
 - Implementation: `libs/repro_system_apply/`.

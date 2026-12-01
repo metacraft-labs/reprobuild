@@ -102,11 +102,3 @@ and Windows install from `swift.org/download`.
 - **No Swift macros.** Macro packages need macro resolution which
   Mode 2's `swift build` handles, but reprobuild doesn't observe it
   at the action-graph level.
-
-## See also
-
-- `Language-Conventions/Swift.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

@@ -33007,6 +33007,79 @@ proc computeDepIntegrity*(repoAbsPath, headSha: string): string =
     return gitObjectMultihash(gitObjectFormatOf(repoAbsPath), headSha)
   narStyleTreeMultihash(collectTreeEntries(repoAbsPath))
 
+type UnpinnableSiblingError* = object of CatchableError
+  ## A sibling the lock writer OBSERVED resolves to a directory that yields no
+  ## revision or no fetch url: a plain copy of the sibling's tree (no
+  ## ``.git``), a checkout with no commit, or a checkout with no remote
+  ## (Unified-Locking-And-Hooks.md §14.2, "A sibling resolved to a directory
+  ## that cannot be pinned is refused by name"). Its own type so the
+  ## lock-writing doors refuse by name, before the solve.
+  ##
+  ## Before it existed, such an entry reached the lock-generation solve edge
+  ## with empty coordinates and the serializer's last-line guard refused with
+  ## only "refusing to write VCS dependency '<name>' with an empty fetch url",
+  ## naming no directory (issue 2026-11-29-lock-refresh-solve-refuses-nim-acp-
+  ## with-an-empty-fetch-url-though-every-input-records-its-url.md: a linked
+  ## worktree outside the workspace, with an unpacked copy of ``nim-acp``
+  ## beside it, read that copy instead of the workspace checkout).
+
+proc refuseUnpinnableCheckout(name, depAbs, url, revision: string;
+                              root, pathBase: string;
+                              discovered: bool) =
+  ## Raise ``UnpinnableSiblingError`` when the checkout at ``depAbs`` that
+  ## the writer observed for the dependency ``name`` yielded no ``url`` or no
+  ## ``revision``; return otherwise.
+  ##
+  ## The message names the sibling, the directory, which of the three cases
+  ## it is, and the remedy. With ``discovered`` (the directory came from
+  ## ``uses:`` discovery) and ``root`` a linked worktree, discovery from the
+  ## main worktree's frame (``pathBase``, ``committedLockPathBase``) is asked
+  ## too: when it finds a DIFFERENT directory, that is the checkout the stray
+  ## one shadowed, and naming it is what tells the reader why the workspace's
+  ## own checkout, whose url every lock records, was not the one read.
+  ##
+  ## Deliberately NOT done: skipping the directory and looking further, or
+  ## carrying the committed lock's url onto the entry. Every other reader of
+  ## the name (the recipe compile's producer import) resolves it to this same
+  ## directory, so a pin taken from another one, or a committed url paired
+  ## with this tree, would describe a tree the build did not read.
+  let isCheckout = dirExists(extendedPath(depAbs / ".git")) or
+    fileExists(extendedPath(depAbs / ".git"))
+  let problem =
+    if not isCheckout:
+      "is not a git checkout, so it has no commit and no fetch url to record"
+    elif revision.strip().len == 0:
+      "is a git checkout with no commit, so it has no revision to record"
+    elif url.strip().len == 0:
+      "is a git checkout with no remote, so it has no fetch url to record"
+    else: ""
+  if problem.len == 0:
+    return
+  var msg = "refusing to pin sibling '" & name & "': it resolved to " &
+    depAbs & ", which " & problem & "."
+  let rootAbs = os.normalizedPath(absolutePath(root))
+  if discovered and cmpPaths(pathBase, rootAbs) != 0:
+    let fromMain = findSiblingProjectFile(name, pathBase)
+    if fromMain.len > 0:
+      let mainDir = parentDir(fromMain)
+      if cmpPaths(os.normalizedPath(absolutePath(mainDir)),
+          os.normalizedPath(depAbs)) != 0:
+        msg.add(" This is a linked worktree of the checkout at " & pathBase &
+          ", and discovery from there finds '" & name & "' at " & mainDir &
+          "; the directory at " & depAbs & " is nearer to this worktree " &
+          "and shadows it.")
+  let remedy =
+    if not isCheckout:
+      "Move or remove " & depAbs & " (or replace it with a clone of the " &
+        "repository it copies)"
+    elif revision.strip().len == 0:
+      "Commit in " & depAbs & ", or move or remove it"
+    else:
+      "Add the remote it is published at (`git -C " & depAbs &
+        " remote add origin <url>`), or move or remove " & depAbs
+  msg.add(" " & remedy & ", and run the command again.")
+  raise newException(UnpinnableSiblingError, msg)
+
 proc cachedProducerLockedDep(checkoutRoot, consumerRoot, pathBase: string;
                             existingDeps: seq[LockedDep]): Option[LockedDep] =
   ## A fetched checkout is a materialization of a pin, not a new repository
@@ -33069,13 +33142,19 @@ proc usesProducerLockedDep(selector, root, pathBase: string;
     if cached.isSome:
       return cached
     let facts = committedLockRepoFacts(depAbs)
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    # The directory discovery answered with is the one every reader of the
+    # name uses; one that cannot be pinned is refused here, named, rather
+    # than reaching the solve with empty coordinates.
+    refuseUnpinnableCheckout(selector, depAbs, url, facts.headSha, root,
+      pathBase, discovered = true)
     # Discovered from the invoking tree, held relative to the committed
     # lock's frame of reference (``committedLockPathBase``).
     let rel = relativePath(depAbs, pathBase).replace('\\', '/')
     return some(LockedDep(
       name: selector, path: rel,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33254,11 +33333,14 @@ proc catalogLockedDep*(catalogRoot, root: string;
         defaultLockedDepCheckoutPath(depName)
       else:
         relativePath(depAbs, canonTargetBase).replace('\\', '/')
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    refuseUnpinnableCheckout(depName, depAbs, url, facts.headSha, root,
+      targetBase, discovered = false)
     return some(LockedDep(
       name: depName,
       path: depPath,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33796,6 +33878,13 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
   ## recipe is never read and its own dependencies never enter the set; a name
   ## a ``uses:`` edge (or a nested checkout) already records is recorded once,
   ## by that route. A name neither route can place raises ``PinnedSiblingError``.
+  ##
+  ## Every checkout observed by any route above must yield a revision and a
+  ## fetch url. One that does not (a plain copy of a sibling's tree, a
+  ## checkout with no commit or no remote) raises ``UnpinnableSiblingError``
+  ## naming the sibling, the directory and the remedy
+  ## (``refuseUnpinnableCheckout``), so the lock-writing doors refuse before
+  ## the solve instead of the serializer refusing inside it.
   result = @[]
   let root = absolutePath(workspaceRoot)
   # Every ``path`` below — observed here, or derived for an entry of the
@@ -33855,13 +33944,16 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     let depAbs = absolutePath(root / d.path)
     if isRootCheckout(depAbs): continue
     let facts = committedLockRepoFacts(depAbs)
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    refuseUnpinnableCheckout(d.name, depAbs, url, facts.headSha, root,
+      pathBase, discovered = false)
     # ``d.path`` is relative to the INVOKING tree (that is what discovery
     # resolves against); the in-memory path is relative to ``pathBase``.
     let rel = relativePath(depAbs, pathBase).replace('\\', '/')
     siblingDeps.add(LockedDep(
       name: d.name, path: rel,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33920,6 +34012,8 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
             "' in " & (root / CanonicalProjectFileName) & ", but the " &
             "checkout at " & depAbs & " has no commit to pin; commit in it " &
             "(or check out the revision to pin) and run the command again")
+        refuseUnpinnableCheckout(name, depAbs, dep.coordinates.url,
+          dep.coordinates.revision, root, pathBase, discovered = false)
         if observedKey(dep.path) in observedCheckouts: continue
         siblingDeps.add(dep)
         seenNames.add(name)
@@ -33984,10 +34078,13 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
       else: "source-catalog"
     if depName in seenNames:
       continue
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    refuseUnpinnableCheckout(depName, depAbs, url, facts.headSha, root,
+      pathBase, discovered = false)
     siblingDeps.add(LockedDep(
       name: depName, path: rel,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -34090,6 +34187,16 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     # records"). This moves no pin.
     if entry.coordinates.kind == ckVcs:
       entry.coordinates.url = canonicalLockFetchUrl(entry.coordinates.url)
+      # Every observed checkout was refused above (``refuseUnpinnableCheckout``)
+      # when it yielded no url, so an entry still without one was carried
+      # forward from the committed lock. Say so here rather than leave the
+      # solve edge's serializer to name only the dependency.
+      if entry.coordinates.url.strip().len == 0:
+        raise newException(UnpinnableSiblingError, "refusing to pin " &
+          "sibling '" & entry.name & "': no checkout of it was observed, " &
+          "and the pin carried forward from " & existingLockP &
+          " records no fetch url for it. Check the sibling out (or give " &
+          "the committed entry its url) and run the command again.")
     result.add(entry)
   # No sibling is recorded by a directory on this machine: an observed local
   # remote that ``lockFetchUrlOfCheckout`` could not follow to a published
@@ -101998,13 +102105,15 @@ proc buildLockGenerationRequest(projectDir, inputsOverride,
       "` sidecar, or pass --inputs <file>)")
     return 1
   # A ``pinned:`` name no checkout or committed pin can place is refused here,
-  # named, like any other lock-generation error (§14.2 item 4).
+  # named, like any other lock-generation error (§14.2 item 4); so is a
+  # sibling resolved to a directory that yields no revision or fetch url
+  # (``UnpinnableSiblingError``), before the solve rather than inside it.
   let extraDeps =
     try:
       lockedDepsForWorkspace(projectDir, resolved.usesSelectors,
         resolved.sourceRecipeRoots, resolved.catalogRoots, resolved.usesEdges,
         resolved.pinnedSiblings)
-    except PinnedSiblingError, LocalLockUrlError:
+    except PinnedSiblingError, LocalLockUrlError, UnpinnableSiblingError:
       let e = getCurrentException()
       stderr.writeLine("repro lock " & verb & ": " & e.msg)
       return 1

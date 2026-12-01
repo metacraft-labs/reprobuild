@@ -1071,7 +1071,7 @@
     # `--override-input reprobuild-nix-packages-src git+file:<checkout>`.
     # Move the pin when the catalog's records change.
     reprobuild-nix-packages-src = {
-      url = "github:metacraft-labs/reprobuild-nix-packages/d462275c5011669710e0aea2fe5d8b3f9ae8c8a6";
+      url = "github:metacraft-labs/reprobuild-nix-packages/2b3babd872d4679a1a62d50c67136a80952a2ff0";
       flake = false;
     };
 

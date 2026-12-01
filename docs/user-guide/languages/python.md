@@ -136,11 +136,3 @@ edge. Imports that don't are ecosystem-external.
   detected.
 - **`__pycache__` placement is per-stage.** Bytecode lives next to the
   staged sources under `.repro/build/`, not next to the originals.
-
-## See also
-
-- `Language-Conventions/Python.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

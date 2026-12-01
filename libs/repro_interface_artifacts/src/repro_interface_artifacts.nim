@@ -1669,6 +1669,9 @@ const
     ## Opens the pinned-siblings section of a v38 fingerprint payload.
   ToolUseRealizationsTag = "reprobuild.tool-use-realizations.v1"
     ## Domain tag of ``toolUseRealizationDigest``.
+  GemBuildToolRealizationsTag = "reprobuild.gem-build-tool-realizations.v1"
+    ## Frames the gem steps' build-tool digests inside
+    ## ``toolUseRealizationDigest``.
   InterfaceExtractionCacheRecordMagic =
     "reprobuild.interfaceExtractionCache.v2"
   ProviderFreshnessCacheRecordMagic =
@@ -3017,6 +3020,14 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
   ## different. The resolution-time ``provisioningPin`` is not either -- it
   ## is not part of the artifact, and callers that pin bind the pins
   ## themselves.
+  ##
+  ## A tarball record's gem step (v36) names its build tools as tool uses
+  ## of their own (``gemBuildUses``), and a tool use's fingerprint
+  ## projection omits its realizations, so the record's bytes above carry
+  ## each build tool without what it realizes. Those realizations decide
+  ## the bytes the step compiles into the prefix (another pkg-config or C
+  ## library archive builds another extension), so they are bound here
+  ## too, by this same digest of each build tool.
   var payload: seq[byte] = @[]
   payload.writeString(ToolUseRealizationsTag)
   payload.writeU32Le(uint32(useDef.nixProvisioning.len))
@@ -3037,6 +3048,26 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
     for provisioning in useDef.environmentPrefixProvisioning:
       payload.writeEnvironmentPrefixProvisioning(provisioning,
         forFingerprint = true)
+  # The gem steps' build tools, by their own realization digests: for each
+  # tarball entry, in order, whose record declares a step with build tools,
+  # its index and each tool's digest in declaration order. Appended only
+  # when some entry has one, so every other use keeps its digest. Only a
+  # declared step counts (``hasGemClosureStep``): without one, realization
+  # never provisions the build tools, and they realize nothing.
+  var gemBuildTools: seq[(int, seq[string])] = @[]
+  for index, provisioning in useDef.tarballProvisioning:
+    if hasGemClosureStep(provisioning) and
+        provisioning.gemBuildUses.len > 0:
+      var digests: seq[string] = @[]
+      for tool in provisioning.gemBuildUses:
+        digests.add(toolUseRealizationDigest(tool))
+      gemBuildTools.add((index, digests))
+  if gemBuildTools.len > 0:
+    payload.writeString(GemBuildToolRealizationsTag)
+    payload.writeU32Le(uint32(gemBuildTools.len))
+    for (index, digests) in gemBuildTools:
+      payload.writeU32Le(uint32(index))
+      payload.writeStringSeq(digests)
   toHex(blake3DomainDigest(payload, hdMetadataEnvelope).bytes).toLowerAscii()
 
 proc decodeInterfacePayload*(bytes: openArray[byte];

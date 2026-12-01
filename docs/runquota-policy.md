@@ -63,8 +63,10 @@ because the key is pinned. It passes nothing when the value equals the file's.
 When a daemon is already running the variable cannot apply, and reprobuild
 says so, naming the budget in force, unless the two agree. The setting is
 forwarded into daemon-hosted and nested builds so they use the same capacity.
-See `reprobuild-specs/RunQuota-Host-Configuration.md`, *What the auto-spawn
-passes* and *Pools a build declares*.
+A flag given to `runquotad` pins its key: it overrides the host file and
+the built-in default, and a reload applies it again. That is why the
+auto-spawn passes no budget flag, and why this variable, which somebody sets
+on purpose for one daemon, is the one exception.
 
 On an unprovisioned POSIX host (no `runquotad` service running), reprobuild
 uses **one shared daemon per user**. The first invocation that needs RunQuota
@@ -238,9 +240,8 @@ the session close is guarded on its own; when the build is already
 unwinding, the exception that started it stays the one raised and the
 teardown failures are appended to its message. A close the daemon
 refuses is never swallowed: with nothing else in flight it is the
-build's failure, exactly as the daemon worded it. The governing text is
-`RunQuota-Protocol-And-Client-Libraries.md`, "Ownership Across a Batched
-Client Launch"; `tests/integration/t_batched_launch_partial_failure_keeps_ownership.nim`
+build's failure, exactly as the daemon worded it.
+`tests/integration/t_batched_launch_partial_failure_keeps_ownership.nim`
 pins both halves against a real `runquotad`.
 
 ### Static capacity exceeded forever

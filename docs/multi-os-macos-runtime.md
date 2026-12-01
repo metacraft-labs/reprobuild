@@ -656,10 +656,10 @@ Findings:
 
 ### Regression baseline (2026-06-15)
 
-```
-$ bash D:/metacraft/reprobuild-specs/tools/bootstrap-cache/test_chain_walk.sh
-ReproOS R4 AMD64 real-build chain walk: PASS   (23/23 chain steps)
+The maintainers' ReproOS R4 AMD64 real-build chain walk passed on the same
+date (23 of 23 chain steps). The sandbox-manifest suite:
 
+```
 $ nim c -r --threads:on --hints:off --warnings:off libs/repro_local_store/tests/t_c3_sandbox_manifest.nim
 [Suite] C3 sandbox_manifest
   [OK] walkCatalogGraph: minimal three-package transitive set

@@ -197,7 +197,7 @@ rebuild. It has been introduced by agents without approval more than once
 `REPRO_MACOS_DISABLE_ACTION_MONITOR`) and removed each time. See the NOTE in
 `repro_core/dependency_gathering.nim` and `repro_build_engine.nim`. An action
 that genuinely cannot be monitored must FAIL or be NON-CACHEABLE
-(`Monitor-Hook-Shim.md:501`) — never marked complete-on-declared-inputs.
+— never marked complete-on-declared-inputs.
 
 If this signature returns, first sync `io-mon`, stop any running Reprobuild
 daemon, and run `just build` so `build/lib/librepro_monitor_shim.dll` is rebuilt

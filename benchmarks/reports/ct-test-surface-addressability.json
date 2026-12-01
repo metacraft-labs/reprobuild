@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22450,
-      "suite": 5281
+      "case": 22451,
+      "suite": 5282
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26706,
+      "nim-unittest": 26708,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27731,
+    "itemsTotal": 27733,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22450,
-    "casesAddressableThroughTheSurface": 21131,
+    "caseItemsInCatalog": 22451,
+    "casesAddressableThroughTheSurface": 21132,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22430,
+    "distinctCaseIdentities": 22431,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3395,
-      "compared": 3404,
+      "agree": 3396,
+      "compared": 3405,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3404,
+    "sourcesAddressableThroughTheSurface": 3405,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3412,
-    "trackedStaticCaseCount": 21547
+    "trackedNimSuiteSources": 3413,
+    "trackedStaticCaseCount": 21548
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "e5e93bc385d714101dd74ee38fe005080f449098852be815087bb97b25173c79"
+    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2856,6 +2856,7 @@
     "tests/integration/t_lock_refresh_folds_uses_sibling_producer_deps.nim",
     "tests/integration/t_lock_refresh_holds_a_pin_flake_lock_also_resolves.nim",
     "tests/integration/t_lock_refresh_keeps_a_foreign_platform_lock.nim",
+    "tests/integration/t_lock_refresh_names_a_sibling_it_cannot_pin.nim",
     "tests/integration/t_lock_refresh_never_moves_a_pin_backward.nim",
     "tests/integration/t_lock_refresh_never_names_a_dep_by_a_revision.nim",
     "tests/integration/t_lock_refresh_provider_compile_finds_the_consumers_catalog.nim",

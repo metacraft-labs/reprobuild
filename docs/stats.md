@@ -8,8 +8,10 @@ repro build --show=timing
 repro build --show=none
 ```
 
-`--show` is the presentation axis of the measurement model
-(`reprobuild-specs/CLI/README.md` §"Measurement: Collect, Present, Persist").
+`--show` is the presentation axis of the measurement model, which keeps
+three questions apart: what a run collects (`--measure`, the only axis that
+can slow a build down), what it presents (`--show`) and where it writes what
+it collected (the `--write-*` flags, such as `--write-report`).
 `--show=timing` also implies `--measure=timing`: you cannot render what was
 never gathered. The `REPROBUILD_SHOW` environment variable takes the same
 category list and sets the default; an explicit `--show=` flag replaces it.

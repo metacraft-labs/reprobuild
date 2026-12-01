@@ -1,13 +1,10 @@
 # Contributing to Reprobuild
 
 This repository is the public `metacraft-labs/reprobuild` product repository.
-The architecture is specified in a separate, non-public specification
-repository (`reprobuild-specs`); when a change alters behavior described
-there, update the spec together with the code. If you do not have access to
-it, describe the behavior change in your pull request and a maintainer will
-carry it into the spec — the public counterpart of those documents is
-[`docs/`](./docs), which should be updated in the same change whenever it
-covers the behavior you touched.
+When your change alters behavior, describe the change in your pull request,
+so that a maintainer can review it against the intended design. The
+documentation of that behavior is [`docs/`](./docs); update it in the same
+change whenever it covers the behavior you touched.
 
 ## Local Tooling
 

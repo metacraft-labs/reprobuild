@@ -306,13 +306,10 @@ action cache.
 
 There is no specification document for any of this. The authoritative
 prose lives in the source comments and test headers cited below. The
-engine's diagnostics used to send operators to a spec file
-(`Windows-Build-Correctness-Bitness-And-Capabilities.milestones.org`)
-that does not exist anywhere in this workspace; they now cite
-`Failure-Semantics.md` §"General Rules", which does, and name
+engine's diagnostics name
 `repro_core/entropy_blessings.EntropyBlessedTools` as the place the
-blessings themselves live. The missing spec is still missing, and that
-gap is why this section is long.
+blessings themselves live. Because no design document covers them,
+this section is long.
 
 ### 4.1 Bless in the tool's own module, once
 
