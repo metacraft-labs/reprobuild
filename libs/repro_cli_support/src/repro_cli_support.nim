@@ -4913,11 +4913,16 @@ proc restoreMaterializedPrefix(key, prefix: string):
       stderr.writeLine("materialized binary-cache restore: cannot remove " &
         "the staging directory " & stagingRoot & ": " & e.msg)
 
-proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph):
-    BuildRunResult =
+proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph;
+    nixStore: NixStoreResolver = nil): BuildRunResult =
   ## Restore tagged public-interface roots before source auto-recurse builds
   ## their tool dependencies. A miss is represented as a failed action so the
   ## caller can fall back to the unchanged source-build path.
+  ##
+  ## `nixStore` is this host's store resolver: an entry's key binds the
+  ## `/nix/store` roots the action names by the NAR hashes this store holds
+  ## (`deriveActionCacheKeyHex`). An action with a root it cannot bind has
+  ## no key, and is a miss.
   for action in g.actions:
     if not action.publishToBinaryCache or action.cacheEntryIdentity.isNone:
       continue
@@ -4932,7 +4937,17 @@ proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph):
       item.stderr = identityError
       result.results.add(item)
       continue
-    let key = deriveActionCacheKeyHex(action)
+    let entry = actionCacheEntryOf(action, nixStore)
+    let key = entry.keyHex
+    if key.len == 0:
+      # The identity is complete (checked above), so a store root it names
+      # by path is what left it without a key.
+      item.stderr =
+        if entry.unboundRoot.len > 0:
+          unboundNixStoreRootRefusal(entry.unboundRoot)
+        else: "no binary-cache key could be derived for " & action.id
+      result.results.add(item)
+      continue
     let prefix = materializedCachePrefix(action)
     item.reason = "materialized-binary-cache-substitute key=" & key
     if prefix.len == 0:
@@ -14750,10 +14765,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       refuseStepDeclarationsUnderGraphOutputs(pendingStepToolUses,
         graphOutputPaths(scheduledActions))
       if substituteMaterialized:
-        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph)
+        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph,
+          engineConfig.portableNixStore)
       elif publishMaterialized:
         buildResult = publishMaterializedBinaryCacheEntries(
-          scheduledGraph, engineConfig.binaryCachePublisher)
+          scheduledGraph, engineConfig.binaryCachePublisher,
+          engineConfig.portableNixStore)
       else:
         buildResult = runProjectGraph(scheduledGraph, engineConfig)
     except CatchableError:
@@ -16603,10 +16620,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       refuseStepDeclarationsUnderGraphOutputs(pendingStepToolUses,
         graphOutputPaths(scheduledActions))
       if substituteMaterialized:
-        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph)
+        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph,
+          engineConfig.portableNixStore)
       elif publishMaterialized:
         buildResult = publishMaterializedBinaryCacheEntries(
-          scheduledGraph, engineConfig.binaryCachePublisher)
+          scheduledGraph, engineConfig.binaryCachePublisher,
+          engineConfig.portableNixStore)
       else:
         buildResult = runProjectGraph(scheduledGraph, engineConfig)
     except CatchableError:
@@ -35648,10 +35667,20 @@ proc buildPoolsJson(pools: openArray[BuildPool]): JsonNode =
     result.add(buildPoolJson(pool))
 
 proc buildActionJson(action: BuildAction): JsonNode =
-  let identityError = actionCacheIdentityError(action)
-  let binaryCacheKey =
-    if identityError.len == 0: deriveActionCacheKeyHex(action)
-    else: ""
+  var identityError = actionCacheIdentityError(action)
+  var binaryCacheKey = ""
+  if identityError.len == 0 and action.cacheEntryIdentity.isSome:
+    # A key that names a `/nix/store` root binds it by the NAR hash this
+    # host's store holds (`actionCacheEntryOf`). This report does not ask
+    # the store, so it says why there is no key rather than leaving the
+    # field empty with no reason.
+    let unbound = unboundNixStoreRoots(action)
+    if unbound.len > 0:
+      identityError = "the binary-cache key binds the Nix store root " &
+        unbound[0] & " by the NAR hash this host's store holds for it, " &
+        "which this report does not ask the store for"
+    else:
+      binaryCacheKey = deriveActionCacheKeyHex(action)
   %*{
     "id": action.id,
     "kind": $action.kind,
