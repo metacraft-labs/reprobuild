@@ -25574,7 +25574,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 8,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -29176,7 +29176,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_peer_cache/tests/t_verifier_walks_agree.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -24,12 +24,13 @@
 ##     inside a checkout reads the same on every checkout.
 ##
 ## THE IDENTITY TEXT. One grammar for every walk (the portable record codec,
-## `rbpm-v3`, parses exactly these; agreed with its owner 2026-11-29):
+## `rbpm-v4`, parses exactly these; agreed with its owner 2026-11-29, and
+## the probe of an executable file, `exec`, added with `rbpm-v4`):
 ##
 ##   READ    absent | directory | special | unreadable
 ##           | file:<digest> | exec:<digest>
 ##           | symlink:<len>:<target>=><resolved>
-##   PROBE   absent | file | directory | special | symlink:<len>:<target>
+##   PROBE   absent | file | exec | directory | special | symlink:<len>:<target>
 ##
 ## where `<resolved>` is the READ identity of what the link resolves to
 ## (`file:`, `exec:`, `directory`, `special` or `unreadable`), or
@@ -37,7 +38,11 @@
 ## `denied` or `errno-<n>`; see `EntryFacts.unresolvedReason`). `<len>` is
 ## the byte length of the rendered target, so no target text can forge a
 ## field boundary. A PROBE of a link never carries `=>`: a probe observed
-## that something stands at the path and what, not the bytes behind it.
+## that something stands at the path and what, not the bytes behind it. A
+## probe of a regular file states its executable bit (`exec` when set,
+## `file` when clear): a tool that tests a path for execute permission, as
+## a compiler driver searching for a helper program does, branches on the
+## bit without reading the file.
 ##
 ## The rules this owns, each of which used to be spelled by each walk:
 ##   * a symbolic link is identified AS a link, by its target text, and a
@@ -247,7 +252,7 @@ func probeIdentityText*(facts: EntryFacts; renderedTarget: string): string =
   case facts.kind
   of ekSymlink: IdSymlinkPrefix & framedTarget(renderedTarget)
   of ekAbsent: IdAbsent
-  of ekFile: "file"
+  of ekFile: (if facts.executable: "exec" else: "file")
   of ekDirectory: IdDirectory
   of ekSpecial: IdSpecial
 

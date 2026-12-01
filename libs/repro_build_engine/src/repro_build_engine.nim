@@ -26414,7 +26414,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           return some(readIdentityOf(o))
         of pikProbe:
           return some(probeIdentityOf(
-            if o.directory: iekDirectory else: iekFile))
+            if o.directory: iekDirectory else: iekFile,
+            executable = not o.directory and o.executable))
         of pikEnumeration:
           if o.directory:
             return some(membershipHexOfNames(
@@ -26448,10 +26449,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             of pikProbe:
               if at < 0:
                 return some(ProbeAbsent)
+              let dirLike = o.entries[at].kind in {tekDirectory, tekLinkToDir}
               return some(probeIdentityOf(
-                if o.entries[at].kind in {tekDirectory, tekLinkToDir}:
-                  iekDirectory
-                else: iekFile))
+                if dirLike: iekDirectory else: iekFile,
+                executable = not dirLike and o.entries[at].executable))
             of pikEnumeration:
               if at >= 0 and o.entries[at].kind == tekDirectory:
                 return some(membershipHexOfNames(
