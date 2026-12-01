@@ -103655,11 +103655,25 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
           "host deliberately (nothing was written)")
         return 2
       if cmpPaths(lockP, committedLockPath(projectDir)) != 0:
+        # A lock selected with `--lock` is typically one of the project's
+        # companion solve files (`locks/*.lock`), which every writer of the
+        # committed lock re-pins with it (``repinCompanionsOfWrittenLock``).
+        # So the remedy for its revisions is the committed lock's refresh,
+        # and for its solve a host of its own platform.
         stderr.writeLine("repro lock " & verb & ": " & lockP & " is solved " &
           "for " & lockPlatform & " and this host is " & hostPlatform & "; " &
-          "a sibling re-pin maintains the project's committed lock only, " &
-          "not one selected with --lock. Pass --platform=" & hostPlatform &
-          " to re-solve it for this host deliberately (nothing was written)")
+          "a sibling re-pin maintains the project's committed lock " &
+          committedLockPath(projectDir) & ", not one selected with --lock. " &
+          "The companion solve files under " &
+          (projectDir / CompanionLockDir) & " are re-pinned with the " &
+          "committed lock, so to bring this file's revisions up to date run " &
+          "`repro lock refresh " & remedyPathWord(projectDir) & "` instead; " &
+          "a native re-solve of it needs a host whose platform is " &
+          lockPlatform & " (`repro lock refresh " &
+          remedyPathWord(projectDir) & " --lock " & quoteShell(lockP) &
+          " --platform=" & lockPlatform & "` there). Pass --platform=" &
+          hostPlatform & " to re-solve it for this host deliberately " &
+          "(nothing was written)")
         return 2
       let envAllowance = parsePinRegressionAllowance(
         getEnv(PinRegressionAllowEnv))
@@ -103781,6 +103795,19 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
       (gen.repin.len == 0 or gen.reselectProvisioning):
     let inspection = inspectRemovals(request.extraDeps)
     if inspection != 0: return inspection
+  proc repinCompanions(written: string) =
+    # Every writer of the project's committed lock re-pins the companion
+    # solve files (`locks/*.lock` of another platform) onto it: a revision
+    # is a source fact, so this host re-pins them correctly, while leaving
+    # them behind is how codetracer's `locks/arm64-macosx.lock` came to build
+    # other source than its `repro.lock` (Locking-And-Solver.md, "Companion
+    # solve files for other platforms"). A lock written elsewhere with
+    # `--lock`, or not written at all, re-pins nothing.
+    let companions = repinCompanionsOfWrittenLock(projectDir,
+      committedLockPath(projectDir), written)
+    for line in companions.lines:
+      let text = "repro lock " & verb & ": " & line
+      if asJson: stderr.writeLine(text) else: stdout.writeLine(text)
   proc report(generated: LockGenerationResult): int =
     if asJson and entryPoint == lgeLockRefresh:
       var node = siblingRemovalJson(removals, writeTo, "ok")
@@ -103949,6 +103976,7 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
       writeFile(lockP, outcome.document)
       generated.lockDocument = outcome.document
       generated.lockPath = lockP
+      repinCompanions(lockP)
       return report(generated)
     var generated =
       if gen.repin.len > 0:
@@ -103968,6 +103996,9 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
       if writeTo.len > 0:
         landLockDocument(writeTo, generated.lockDocument)
         generated.lockPath = writeTo
+    # `runLockRefresh` / `runLockSolve` landed the document at ``writeTo``
+    # themselves; the `--repin` door landed it just above.
+    repinCompanions(writeTo)
     return report(generated)
   except EUnsatisfiable as e:
     stderr.writeLine("repro lock " & verb & ": solver UNSAT — cannot pin a " &
