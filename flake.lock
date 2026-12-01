@@ -2539,17 +2539,17 @@
     "reprobuild-nix-packages-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795155143,
-        "narHash": "sha256-3LobLQo7iEYR4QP9p0JPW/oLZk/G/u302yN/cRC3DAE=",
+        "lastModified": 1796077978,
+        "narHash": "sha256-WENKWeY+VfjaVjd8dbXO41KJxahQuE/1B2oboAK5f7A=",
         "owner": "metacraft-labs",
         "repo": "reprobuild-nix-packages",
-        "rev": "d462275c5011669710e0aea2fe5d8b3f9ae8c8a6",
+        "rev": "2b3babd872d4679a1a62d50c67136a80952a2ff0",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "reprobuild-nix-packages",
-        "rev": "d462275c5011669710e0aea2fe5d8b3f9ae8c8a6",
+        "rev": "2b3babd872d4679a1a62d50c67136a80952a2ff0",
         "type": "github"
       }
     },
