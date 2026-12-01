@@ -29,6 +29,9 @@
 ## action is executed; the engine's own suite runs one
 ## (`test_tool_identity_env_plumbing`).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tables, tempfiles, unittest]
 
 import repro_build_engine

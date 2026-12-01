@@ -3,9 +3,15 @@
 Each foreign-distro package the operator references via the
 `aptPackage()` / `dnfPackage()` / `pacmanPackage()` DSL produces a
 catalog entry under
-`recipes/catalog/foreign/<distro>/<package>.json`. The file shape is the
-authoritative input the realize pipeline consumes once C2 (the
-harvester) populates the dep closure.
+`recipes/catalog/foreign/<distro>/<package>.json`. The path names a
+distro and a package, not a snapshot or an architecture, so the file
+holds one harvest of that name: harvesting it again at another snapshot
+replaces it. A catalog file is therefore never what a build realizes
+from. A project pins the closure lock `repro-harvest-apt --emit-lock`
+writes ([foreign-package-runtime.md](../../../docs/foreign-package-runtime.md#the-closure-lock)),
+which records the archive state it resolved against (the signed
+`InRelease`), the architecture, and the version, size and sha256 of
+every member, and realization reads that lock.
 
 This document defines the on-disk schema. C2 fills the dep closure
 + vendor key bundle; D1 wires it into the apply pipeline.

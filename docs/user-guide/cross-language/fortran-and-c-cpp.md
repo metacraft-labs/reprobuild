@@ -78,9 +78,10 @@ int main() {
 }
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

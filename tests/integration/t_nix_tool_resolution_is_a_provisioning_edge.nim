@@ -40,11 +40,15 @@
 ## real process -- this test binary, re-entered in its `fixture-consumer`
 ## mode -- that copies its input and writes a Make depfile naming it.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, tempfiles, times, unittest]
 
 import repro_build_engine
 import repro_cli_support
 import repro_core
+import repro_core/host_nix_calls
 import repro_depfile
 import repro_interface_artifacts
 import repro_test_support/owned_processes
@@ -111,18 +115,21 @@ proc findNixDaemon(repoRoot: string): string =
 proc nixStore(args: openArray[string]): tuple[output: string; code: int] =
   ## `followSymlinks = false`: `nix-store` is a symlink to the multi-call
   ## `nix`, which dispatches on `argv[0]`.
+  ##
+  ## Bounded (`host_nix_calls`): on a host below Nix's `min-free`, or while
+  ## another collection holds the GC lock, an unbounded call waited for that
+  ## collection with no report; past the GC-wait bound this fails the case
+  ## with the diagnostic naming the wait.
   let exe = findExe("nix-store", followSymlinks = false)
   doAssert exe.len > 0, "nix-store is not on PATH; this test needs real Nix"
-  var cmd = quoteShell(exe)
-  for arg in args:
-    cmd.add(" " & quoteShell(arg))
-  let (output, code) = execCmdEx(cmd)
-  (output: output, code: code)
+  let r = runHostNixOrRaise(exe, args)
+  (output: r.output, code: r.exitCode)
 
 proc receiptPaths(receipt: string): seq[string] =
-  for line in readFile(receipt).splitLines():
-    if line.strip().len > 0:
-      result.add(line.strip())
+  ## The store paths the receipt names, read as its own reader reads them
+  ## (each line also carries the output's NAR hash).
+  doAssert fileExists(receipt), "no receipt at " & receipt
+  readNixReceiptPaths(receipt)
 
 type Fixture = object
   ## One case's private world: a tool store, a scratch root and, per

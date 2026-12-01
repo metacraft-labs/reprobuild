@@ -46,6 +46,9 @@
 ## disagreement is observable. Skipped when ``git`` is not on PATH (the same
 ## convention as the M9/M11/M17/M19 suites).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, options, os, osproc, sets, strutils, tables,
   tempfiles, unittest]
 

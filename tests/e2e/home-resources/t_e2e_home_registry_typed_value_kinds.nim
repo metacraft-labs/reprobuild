@@ -17,6 +17,9 @@
 ## the real `Reg*` round-trip of every kind is pinned on the scratch
 ## subkey `HKCU\Software\Reprobuild-Tests` by t_registry_root_override.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, times, unittest]
 import repro_test_support/reasoned_skip
 import repro_test_support/registry_isolation

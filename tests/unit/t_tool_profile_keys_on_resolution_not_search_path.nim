@@ -140,6 +140,9 @@
 ## fixture tool is a genuine executable shell script that the resolver
 ## actually spawns for its ``--version`` probe.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tables, tempfiles, unittest]
 
 import repro_build_engine

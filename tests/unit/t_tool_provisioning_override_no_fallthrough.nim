@@ -20,6 +20,9 @@
 ## Resolution runs through `toolBuildIdentity`, the entry point `repro build`
 ## and the activation use.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, sequtils, strutils, tables, tempfiles, unittest]
 
 import repro_interface_artifacts

@@ -65,6 +65,9 @@
 ## No mocks — real git, real lock store, real gate.
 ## Skip: ``git`` missing or ``./build/bin/repro`` absent.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, os, osproc, strutils, tempfiles, unittest]
 
 const reproBinary = "./build/bin/repro"

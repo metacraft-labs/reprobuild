@@ -33,6 +33,9 @@
 ## says so elsewhere instead of passing on another code path. A network test:
 ## it downloads 7zr.exe and PortableGit once into a fresh temporary store.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 

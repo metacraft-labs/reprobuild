@@ -18,6 +18,9 @@
 ## is an ELF header -- the action only prints the variable, so nothing links
 ## it; what is under test is resolution, identity and the cache key.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[monotimes, os, osproc, strtabs, strutils, tempfiles, unittest]
 import repro_core/process_env
 

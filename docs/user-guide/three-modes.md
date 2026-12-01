@@ -12,7 +12,11 @@ summarized on each [language page](README.md#languages).
 
 ## Mode 1 — layout-as-manifest
 
-*Supported for Nim, Rust, Go, Python, JS/TS, C/C++, Fortran, Zig, D.*
+*Supported for single-language Rust and Nim workspaces. The loader also
+recognises Go, Python, JS/TS, C/C++, Fortran, Zig and D targets. Fortran,
+Zig and D have no import scanner, so Mode 1 infers no dependency between
+their targets: a workspace whose targets depend on each other needs Mode 3,
+where `depends_on` declares the edge.*
 
 In Mode 1 the directory tree IS the spec. There is no project file at
 all. You drop files into directories whose names match a recognized
@@ -44,8 +48,9 @@ Mode 1 reuses the Mode 3 scanner; the only difference is "do we persist
 the scanner's output to disk?" In Mode 1 the answer is no — the
 inferred dep graph lives only in memory and is recomputed every build.
 
-**Status: M48 (2026-05-29).** Mode 1 ships for the Mode 3 languages:
-Nim, Rust, Go, Python, JS/TS, C/C++, Fortran, Zig, D. Phase 3
+**Status: M48 (2026-05-29).** Mode 1 ships for single-language Rust and
+Nim workspaces; the other Mode 3 languages are recognised as described
+above. Phase 3
 conventions (Java/Maven, Kotlin/Gradle, C#/.NET, Swift/SwiftPM,
 OCaml/Dune) are NOT meaningful in Mode 1 — they require an ecosystem
 manifest by construction. Mixed-language Mode 1 workspaces are
@@ -102,13 +107,13 @@ emits per-source compile actions tuned to that ecosystem's conventions.
 ```text
 my-rust-crate/
   Cargo.toml                       # ecosystem manifest
-  reprobuild.nim                   # tiny shim — declares the package
+  repro.nim                   # tiny shim — declares the package
   src/
     main.rs
     lib.rs
 ```
 
-The `reprobuild.nim` is a one-line shim — it declares the package
+The `repro.nim` is a one-line shim — it declares the package
 exists and what toolchain it uses. The interesting metadata
 (dependencies, source layout, link order) all lives in the ecosystem
 manifest, where the ecosystem's own tools can read it.
@@ -131,7 +136,9 @@ to Tier 1 with an explicit `build:` block.
 A small `repro.nim` declares packages, their `uses:` constraints, and
 their inter-package dependencies. Everything else — sources, layout,
 member discovery, test discovery, link order — comes from the language
-conventions. You write only what conventions cannot infer.
+conventions. You write only what conventions cannot infer. The project
+file is `repro.nim` in every mode; `reprobuild.nim` is accepted as its
+legacy name, and a directory that holds both is refused.
 
 ```nim
 # repro.nim
@@ -161,7 +168,9 @@ The `repro.scanned-deps.nim` file is **computer-authored** — generated
 by `repro deps refresh`, with a "DO NOT EDIT" header. Reprobuild walks
 the workspace, reads import lines from your sources, and emits the
 inter-target dependency edges into that file. You commit it; CI checks
-that it's up to date via `repro deps refresh --check`.
+that it's up to date via `repro deps refresh --check`. A new project
+runs `repro deps refresh` once before its first `repro build`: `repro.nim`
+includes the file, so it cannot be compiled until the file exists.
 
 **Use Mode 3 when:**
 - New project, no ecosystem manifest yet.
@@ -232,7 +241,7 @@ the workspace is unaffected.
 ### Mode 2 → escape hatch (Tier 1)
 
 Add a `build:` block to the package's `repro.nim` (or
-`reprobuild.nim`). The standard provider stops trying to recognize the
+`repro.nim`). The standard provider stops trying to recognize the
 package and the `build:` block runs verbatim. Use this when you need
 a feature the convention doesn't have — custom codegen, non-stock
 compilers, etc. — without abandoning reprobuild entirely.

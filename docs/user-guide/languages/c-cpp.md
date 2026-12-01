@@ -58,9 +58,10 @@ my-c-workspace/
 The `calc/src/calc.c` `#include "mathlib/add.h"` line is what the
 scanner reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -98,7 +99,7 @@ next to the `.c` files in `src/`.
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   Makefile
   src/main.c
 ```
@@ -125,7 +126,7 @@ Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   CMakeLists.txt
   src/main.c
 ```
@@ -158,7 +159,7 @@ Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   meson.build
   src/main.c
 ```
@@ -171,7 +172,7 @@ compile`. Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   configure.ac
   Makefile.am
   src/main.c

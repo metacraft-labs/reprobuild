@@ -36,6 +36,9 @@
 ## Out-of-band corroboration: "served" is read from the action cache's
 ## directory tree, not from the CLI's own report.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, os, osproc, strtabs, strutils, unittest]
 
 const ProducerName = "locfreeprod"

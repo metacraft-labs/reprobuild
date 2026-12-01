@@ -21,6 +21,8 @@
 import std/[sequtils, strutils, unittest]
 
 import repro_project_dsl
+import repro_interface_artifacts
+import repro_tool_profiles
 
 import repro_dsl_stdlib/packages/python3
 
@@ -32,37 +34,28 @@ proc slices(name: string): seq[TarballProvisioningDef] =
 suite "python3 answers to the name it is declared under":
 
   test "every platform slice provides a `python3` command":
-    # Either the declared executable IS `python3`, or an alias supplies
-    # that name beside it, or -- POSIX only -- the declared file is the
-    # versioned interpreter `python3.<minor>` of a python-build-standalone
-    # archive, which ships `python3` as a symlink beside it in the same
-    # `bin/`. A slice offering none of these realizes a prefix whose
+    # Either the declared executable IS `python3`, or an alias declares that
+    # name beside it. A slice offering neither realizes a prefix whose
     # declared command nobody invokes.
     #
-    # The third arm exists because f7b524b6b had to declare the regular
-    # file: realization refuses a declared executable reached through a
-    # symlink, and in those archives `python/bin/python3` IS the symlink.
-    # The name consumers invoke is still in the directory PATH gets, but
-    # that is a fact about the archive's bytes, which this text-level test
-    # cannot see. `t_stdlib_python_tarball_arms_realize` extracts the
-    # host's arm and asserts `python3` is present there; this arm of the
-    # rule is only as good as that test. The arm is deliberately narrow --
-    # `python3.<digits>` in a `bin/` directory, never on Windows -- so a
-    # slice declaring some other name still fails here.
+    # The POSIX archive arms declare the versioned regular file
+    # `python/bin/python3.12` (realization refuses a declared executable
+    # reached through a symlink, and in those archives `python/bin/python3`
+    # IS the symlink). The archive does ship `python3` beside it, but that is
+    # a fact about bytes no resolver opens: path mode reconciles only the
+    # names a realization DECLARES, and an undeclared `python3` left the
+    # archive arm naming `python3.12` while the Nix arm named `python3`, so
+    # every `uses: "python3"` was refused on Linux x86_64 and macOS aarch64
+    # as naming different programs. So an undeclared archive symlink is not
+    # accepted here: the stable name must be declared, as `executableAlias`.
     for slice in slices("python3"):
       checkpoint(slice.os & "/" & slice.cpu & " -> " &
         slice.executablePath & " alias=" & slice.executableAlias)
-      let parts = slice.executablePath.rsplit('/', 2)
-      let declared = parts[^1]
-      let versionedBeside =
-        slice.os != "windows" and parts.len >= 2 and parts[^2] == "bin" and
-        declared.startsWith("python3.") and declared.len > "python3.".len and
-        declared["python3.".len .. ^1].allCharsInSet({'0'..'9'})
+      let declared = slice.executablePath.rsplit('/', 1)[^1]
       let provides =
         declared == "python3" or declared == "python3.exe" or
         slice.executableAlias == "python3" or
-        slice.executableAlias == "python3.exe" or
-        versionedBeside
+        slice.executableAlias == "python3.exe"
       check provides
 
   test "the Windows slice carries the alias specifically":
@@ -80,3 +73,39 @@ suite "python3 answers to the name it is declared under":
       checkpoint(slice.os & "/" & slice.cpu & " " & slice.packageId)
       check slice.executablePath == "python.exe"
       check slice.executableAlias == "python3.exe"
+
+  test "path mode resolves `uses: \"python3\"` on this host":
+    # The production lift and the production path-mode name: the tool use a
+    # recipe declaring `uses: "python3"` gets, built from the registered
+    # package with all of its realizations, must name one program for this
+    # host. Before the POSIX archive arms declared their alias this refused
+    # with "the realizations of python3 for this host name different
+    # programs (python3, python3.12)", which stopped every build that uses
+    # python3 on Linux x86_64 and macOS aarch64.
+    let iface = toProjectInterface(PackageDef(packageName: "python3Consumer",
+      nativeBuildDeps: @[PackageUseDef(rawConstraint: "python3",
+        packageSelector: "python3", executableName: "python3",
+        depKind: "native")]), registeredPackages())
+    require iface.toolUses.len == 1
+    let useDef = iface.toolUses[0]
+    check pathModeExecutableName(useDef) == "python3"
+
+    # Control: the same tool use with the archive aliases removed is refused
+    # wherever this host has both a Nix arm and an archive arm, so the case
+    # above really reconciled the two rather than seeing only one.
+    var bare = useDef
+    var stripped = 0
+    for arm in bare.tarballProvisioning.mitems:
+      if arm.executableAlias == "python3":
+        arm.executableAlias = ""
+        inc stripped
+    when defined(linux) and defined(amd64) or defined(macosx) and defined(arm64):
+      check stripped == 2  # the Linux x86_64 and macOS aarch64 archive arms
+      try:
+        discard pathModeExecutableName(bare)
+        checkpoint("the alias-less control was not refused")
+        check false
+      except OSError as err:
+        checkpoint(err.msg)
+        check "name different programs" in err.msg
+        check "python3.12" in err.msg

@@ -40,6 +40,9 @@
 ## Out-of-band corroboration: the edge appends a line to its own log on each
 ## execution, so "was re-run" is a fact about the filesystem.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tempfiles, unittest]
 
 import repro_build_engine

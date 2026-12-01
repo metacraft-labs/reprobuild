@@ -36,12 +36,15 @@
 ## Everything else is real: the engine, the record, the memo store and the
 ## lookup.
 
-import std/[options, os, osproc, streams, strutils, tempfiles, unittest]
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
+import std/[options, os, strutils, tempfiles, unittest]
 
 import repro_build_engine
 import repro_cli_support/portable_cache
 import repro_core/nix_store_roots
-import repro_core/process_streams
+import repro_core/host_nix_calls
 import repro_hash
 import repro_local_store
 import repro_local_store/nix_store_binding
@@ -59,13 +62,13 @@ const
 proc run(cmd: string; args: openArray[string]): tuple[output: string;
     code: int] =
   # Not resolved through its link: `nix-store` is a link to the multi-call
-  # `nix`, which decides what it is from the name it was run by.
-  let p = startProcess(findExe(cmd, followSymlinks = false), args = @args,
-    options = {poStdErrToStdOut})
-  let output = drainStream(p.outputStream)
-  let code = p.waitForExit()
-  p.close()
-  (output.strip(), code)
+  # `nix`, which decides what it is from the name it was run by. Bounded
+  # (`host_nix_calls`): on a host below Nix's `min-free`, or while another
+  # collection holds the GC lock, an unbounded call waited for that
+  # collection with no report; past the GC-wait bound this fails the case
+  # with the diagnostic naming the wait.
+  let r = runHostNixOrRaise(findExe(cmd, followSymlinks = false), args)
+  (r.output.strip(), r.exitCode)
 
 proc oracleNarHash(storePath: string): string =
   ## The registered NAR hash in SRI form, by two Nix commands the resolver

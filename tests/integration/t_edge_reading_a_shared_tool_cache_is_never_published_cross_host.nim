@@ -80,6 +80,9 @@
 ## expression). Without either the case is skipped with the reason, unless
 ## `REPRO_GO_CACHE_TRUST_REQUIRED=1`, which makes their absence a failure.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, unittest]
 
 import repro_build_engine

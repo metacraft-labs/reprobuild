@@ -3,6 +3,9 @@
 ## Real filesystem, Git repositories and in-process production dispatch; no
 ## mocks. Two consumers select different revisions of the same package name,
 ## proving cached-channel validation checks the source actually reused.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, sets, strutils, tables, unittest]
 import repro_core/ambient_execution
 import repro_lock

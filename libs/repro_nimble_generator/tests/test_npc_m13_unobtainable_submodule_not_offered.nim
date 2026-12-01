@@ -20,6 +20,9 @@
 ## Falsifying mutation: recording the version with the superproject tree
 ## when a submodule fails offers an incomplete source.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tempfiles, unittest]
 
 import repro_domain_types/nimble_index

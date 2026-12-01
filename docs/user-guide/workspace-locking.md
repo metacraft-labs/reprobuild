@@ -704,8 +704,19 @@ the tree the lock was solved from.
   package you did not name.
 - It needs a committed lock and package names the solve actually has.
   If either is missing it exits 2 and writes nothing.
-- The incomplete-solve refusal (exit 5) and the pin-regression gate
-  (exit 4) apply as they do to a full refresh.
+- The incomplete-solve refusal (exit 5) applies as it does to a full
+  refresh.
+- `--repin` never moves a sibling revision pin, even for a name that is
+  both a package and a sibling: it re-solves that name's `packages` entry
+  and holds its `deps` revision. So the pin-regression gate (exit 4) does
+  not run, and nothing is reported as moved. For each held sibling whose
+  checkout is somewhere else, and each sibling you named, the refresh
+  prints a line saying the pin was held and giving the command that moves
+  it: `repro lock update <sibling> --to=<revision>`, with
+  `--allow-pin-regression=<sibling>` when the checkout is behind or has
+  diverged. `--allow-pin-regression` allows nothing here and is reported as
+  ignored. With `--provisioning` the whole lock is re-solved, and the gate
+  applies as it does to a full refresh.
 
 A full `repro lock refresh` (every version pin and every sibling
 revision pin re-solved) and relaxing the declared constraint are still
@@ -925,18 +936,21 @@ corruption is not a mere unreachable backend). The diagnostic names the
 tier, the backend, and a machine-readable `cause=` in its evidence.
 The causes below are not repaired the same way.
 
-**`cause=locked-revision-unreachable` — the revision is gone.**
+**`cause=locked-revision-unreachable` — the revision is not in the checkout.**
 
 > `the locked revision 8f0786b5… for '<repo>' is not present in the
 > checkout, so the locked record cannot be verified (tier=team
-> backend=git-checkout location=…). A force-push or history rewrite
-> upstream is the usual cause — the revision is GONE, not changed.
-> Restore it in the team backend, or re-pin at the current revision with
+> backend=git-checkout location=…). Fetch it from the repository's
+> remote (\`git fetch <remote> <rev>\`) and retry. If the remote no
+> longer has it (a force-push or history rewrite), push it back from a
+> clone that still has it, or accept the new history and re-pin with
 > \`repro workspace lock --workspace-root=<root>\``
 
-Nothing was tampered with: the commit the lock pins no longer exists in
-the checkout. Either restore it in the backend (push it back from a
-clone that still has it), or accept the new history and re-pin.
+The checkout is not shallow and does not have the commit the lock pins.
+That alone says nothing about the remote: a clone that has not fetched
+since the lock was refreshed is in the same state. Fetch first. Only if
+the remote no longer has the commit, either push it back from a clone
+that still has it, or accept the new history and re-pin.
 
 **`cause=shallow-checkout` — the revision cannot be seen from here.**
 

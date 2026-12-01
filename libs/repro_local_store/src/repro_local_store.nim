@@ -2709,6 +2709,22 @@ proc publicationRefusal*(policy: FileFingerprintPolicy;
       break
   publicationRuleRefusal(policy, unhashed, level, source, observations)
 
+proc unboundNixStoreRootRefusal*(root: string): string =
+  ## Why a record whose key binds the Nix store path `root` by its path
+  ## alone may not leave this host, or "" for no root.
+  ##
+  ## A `/nix/store` path is input-addressed: it names how its content was
+  ## to be built, not the bytes, and another host can hold other bytes under
+  ## the same path. A portable identity is the store path plus its NAR hash
+  ## (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6). So a
+  ## record keyed on the path alone is refused by every cross-host publisher
+  ## and by the consumer it is offered to, and its local key is left as it
+  ## is (decision 13 C5's pattern).
+  if root.len == 0:
+    return ""
+  "its key binds the Nix store path " & root & " by its path alone, " &
+    "with no NAR hash: another host can hold other bytes under that path"
+
 proc publicationRefusal*(record: ActionResultRecord;
                          level: EvidenceLevel;
                          source: EvidenceSource): string =

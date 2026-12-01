@@ -114,6 +114,9 @@
 ## real `git commit`, the real installed `pre-commit` hook and the real `repro`
 ## binary — see the header of `nf2_flake_lock_fixture.nim` for the inventory.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, sequtils, strutils, unittest]
 
 # The NF-2 fixture, plus the published workspace and `gatePrePush` that the two

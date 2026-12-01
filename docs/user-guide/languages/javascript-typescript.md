@@ -52,9 +52,10 @@ my-ts-workspace/
 The `calc/src/main.ts` `import { add } from "mathlib";` line is what
 the scanner reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -95,7 +96,7 @@ If you have a `package.json`, the standard provider delegates to npm:
 
 ```text
 my-ts-pkg/
-  reprobuild.nim
+  repro.nim
   package.json                # ecosystem manifest
   tsconfig.json
   src/

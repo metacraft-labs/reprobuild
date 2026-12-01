@@ -31,6 +31,9 @@
 ## `REPRO_WORKSPACE_CONFIG` are removed from the child environment so the
 ## catalog lookup's own walk is what finds the catalog.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
 
 import repro_project_dsl/reprobuild_packages_catalog

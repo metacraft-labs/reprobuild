@@ -16,6 +16,9 @@
 ##    any other revision is ignored. With no pin: the nearest sibling, else
 ##    the catalog beside the reprobuild checkout.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
 
 const ReprobuildRepoRoot = currentSourcePath().parentDir.parentDir.parentDir

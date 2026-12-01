@@ -12,6 +12,9 @@
 ## the split-ownership disagreement. Keeping the valid pin effective in plan
 ## proves that fixing export did not weaken apply's lock handling.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, strutils, tables, tempfiles, unittest]
 
 import repro_project_dsl

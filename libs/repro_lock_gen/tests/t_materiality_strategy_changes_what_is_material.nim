@@ -42,6 +42,9 @@
 ##
 ## See `nlf_m6_fixture`'s header, which states the policy in full.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[tables, unittest]
 
 import repro_lock_gen

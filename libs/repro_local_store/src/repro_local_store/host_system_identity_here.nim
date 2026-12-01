@@ -11,6 +11,7 @@
 
 import ./host_system_identity
 import ./host_system_identity_macos
+import ./host_system_identity_windows
 
 export host_system_identity
 
@@ -23,5 +24,8 @@ proc hostSystemBindingHere*(): tuple[identity: HostSystemIdentity,
   ## every lookup of that run must use the same one.
   when defined(macosx):
     (readMacosSystemIdentity(), HostSystemPathClassifier(macosSystemPathCovered))
+  elif defined(windows):
+    (readWindowsSystemIdentity(),
+      HostSystemPathClassifier(windowsSystemPathCovered))
   else:
     (HostSystemIdentity(), HostSystemPathClassifier(nil))

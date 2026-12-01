@@ -672,7 +672,7 @@ The test driver:
 
 1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build short-circuit).
 2. Stages the fixture as `home.nim` under `${WORK_ROOT}/m6-home/profile/`.
-3. Exports `REPRO_HOME_STATE_DIR`, `REPRO_HOME_STORE_ROOT`,
+3. Exports `REPRO_HOME_STATE_DIR`, `REPRO_STORE_ROOT`,
    `REPRO_HOME_POSIX_PATH_RC`, and `REPRO_HOST=m6-test-host` so the
    apply lands in isolated test paths and the host-table lookup
    resolves to the fixture's `default` activity deterministically
@@ -684,8 +684,10 @@ The test driver:
 5. Runs `repro home apply` for real (the WSL instance IS the
    disposable sandbox per the M6 brief).
 6. Verifies on-disk materialization: marker file, hello.sh
-   executable + output, PATH contribution managed block, shell-
-   integration managed block (with `repro:home:` sentinels).
+   executable + output, PATH contribution managed block,
+   `env.userVariable` managed block (`export REPRO_M6_HOME_APPLY=...`
+   in the same rc file), shell-integration managed block (with
+   `repro:home:` sentinels). A missing one fails the gate.
 7. Re-runs `repro home apply --plan` and asserts the plan reports
    `plan status: no-op (matches the active generation)` + `0 drift`.
 
@@ -713,16 +715,13 @@ in the SYSTEM scope, which is M7's territory: Debian's
 `/usr/share/bash-completion/` vs Fedora's `/etc/bash_completion.d/`
 etc.).
 
-### Closed finding: `env.userVariable` POSIX arm landed
+### `env.userVariable` on POSIX
 
-Pre-fix: `applyUserVariableCreate` / `applyUserVariableUpdate` /
+`applyUserVariableCreate` / `applyUserVariableUpdate` /
 `applyUserVariableDestroy` in
 `libs/repro_home_resources/src/repro_home_resources/drivers/env_user.nim`
-were gated `when defined(windows):` and were no-ops on POSIX. The
-M6 step 6d soft-warned on the gap so it surfaced in the logs.
-
-The POSIX arm now writes `export <name>='<value>'` into a per-variable
-managed block (`repro-home-env-<name>`) in the same shell rc file the
+write `export <name>='<value>'` into a per-variable managed block
+(`repro-home-env-<name>`) in the same shell rc file the
 `env.userPath` driver owns
 (`defaultUserPathHostFile()`-resolved, overridable via
 `REPRO_HOME_POSIX_PATH_RC` for tests). The destroy direction removes
@@ -731,29 +730,26 @@ content intact. The post-apply digest matches the re-observed
 managed-block bytes so the lifecycle algorithm reports no-op on
 re-apply.
 
-Regression coverage:
+Unit coverage:
 `libs/repro_home_resources/tests/t_smoke_home_resources.nim` →
 `Recipe-Val side-finding: POSIX env.userVariable arm` (6 tests:
 render, escape, block-id stability, create round-trip, destroy
-round-trip, two-var coexistence).
-
-All 5 home-scope primitives (`fs.userFile` x2, `env.userPath`,
-`shell.integration`, `env.userVariable`) now materialize correctly
-on all 5 non-NixOS distros. M6 step 6d can be promoted from
-soft-warn to hard-assert at the next harness pass.
+round-trip, two-var coexistence). M6 step 6 checks the same block on
+each distro, after a real `repro home apply`.
 
 ### Running M6 acceptance
 
 ```bash
-bash scripts/run_multi_distro_tests.sh m6_home_apply --all       # 5/5 expected
+bash scripts/run_multi_distro_tests.sh m6_home_apply arch debian ubuntu fedora alpine   # 5/5
 bash scripts/run_multi_distro_tests.sh m6_home_apply arch        # 1/1
 ```
 
 opensuse is OUT of M6 scope (`opensuse-tumbleweed` is in the M0
 smoke-probe sweep but the M1-M9 milestones explicitly scope to
-arch/debian/ubuntu/fedora/alpine). The harness will report
-`opensuse` as FAIL with the message `unrecognized ID` when invoked
-via `--all`; this is by design.
+arch/debian/ubuntu/fedora/alpine), so the acceptance run names the
+five distros. `--all` also selects opensuse, which the test rejects
+with `unrecognized ID`, so an `--all` run reports 5/6 and exits
+non-zero.
 
 ## M7 — `repro infra plan` on non-NixOS Linux
 
@@ -873,14 +869,13 @@ divergence the M7 brief asks for.
 ### Running M7 acceptance
 
 ```bash
-bash scripts/run_multi_distro_tests.sh m7_infra_plan --all       # 5/5 expected
+bash scripts/run_multi_distro_tests.sh m7_infra_plan arch debian ubuntu fedora alpine   # 5/5
 bash scripts/run_multi_distro_tests.sh m7_infra_plan arch        # 1/1
 ```
 
 opensuse is OUT of M7 scope (consistent with M6 — M1-M9 explicitly
-covers arch/debian/ubuntu/fedora/alpine). The harness reports
-`opensuse` as FAIL with `unrecognized ID` when invoked via `--all`;
-this is by design.
+covers arch/debian/ubuntu/fedora/alpine), so the acceptance run names
+the five distros, as for M6.
 
 ## M9 — Generation switch + rollback demo
 
@@ -912,9 +907,8 @@ The test driver:
 8. Runs `repro home gc --dry-run --keep-generations 1`; asserts the
    log says it would drop exactly `${ID_B}` (A is active again and
    always kept) and lists `0 prefix(es) no root would hold` (the M9
-   profile is package-free, so store GC has nothing to collect —
-   the two assertions confirm the gc ran against the right
-   state-dir and store-root).
+   profile is package-free, so store GC has nothing to collect;
+   naming B confirms the gc read the run's state-dir).
 9. Runs `repro store gc`; asserts the `reclaimed: <N>` line is
    present and `repro store roots` still lists `${ID_A}` (the
    active generation MUST stay registered).
@@ -936,18 +930,14 @@ non-debian distros with a clear error message.
 
 ### Two env-var notes
 
-- **`REPRO_STORE_ROOT`, not `REPRO_HOME_STORE_ROOT`.** The home
-  apply pipeline reads `REPRO_STORE_ROOT` (the canonical M56
-  store-root env var, surfaced by
-  `libs/repro_local_store/src/repro_local_store/store.nim` as
-  `StoreRootEnvVar`). `REPRO_HOME_STORE_ROOT` (which M6's test
-  driver sets) is unused — verified via grep + a side-by-side
-  store-root comparison run. M9 deliberately uses the right env
-  var so the gc step asserts against the same store the apply
-  pipeline wrote to. The M6 pin is benign for the M6 gate (M6
-  never reads the store) but would silently leak realization into
-  the user's real `~/.cache/repro/store` if M6 ever started
-  asserting on store contents. Flagging for a future M6 cleanup.
+- **`REPRO_STORE_ROOT` selects the store.** The home apply pipeline
+  reads `REPRO_STORE_ROOT` (the canonical M56 store-root env var,
+  surfaced by `libs/repro_local_store/src/repro_local_store/store.nim`
+  as `StoreRootEnvVar`); there is no home-specific store variable.
+  M6 and M9 both set it to a per-run store under the run's work
+  root, so neither writes to the user's `~/.cache/repro/store`, and
+  M9's gc step asserts against the same store the apply pipeline
+  wrote to.
 
 - **Package-free profile + `0 prefix(es)` assertion.** The
   M9 fixtures declare a single `fs.userFile` resource with no
@@ -959,8 +949,9 @@ non-debian distros with a clear error message.
   `repro home gc --dry-run --keep-generations 1` deterministically
   proposes dropping B and collecting `0 prefix(es)` on this profile
   shape. Asserting that exact outcome IS the M9 gate for a
-  package-free profile — it confirms the gc runs against the right
-  state-dir + store-root. Package-realization
+  package-free profile — it confirms the gc reads the run's
+  state-dir. An empty store says nothing about which store the gc
+  selected or what it keeps; package-realization
   gc IS exercised by the Nim e2e suite (`t_home_gc.nim`,
   `t_integration_local_store_gc.nim`,
   `t_e2e_repro_home_rollback_round_trip.nim`); that surface uses

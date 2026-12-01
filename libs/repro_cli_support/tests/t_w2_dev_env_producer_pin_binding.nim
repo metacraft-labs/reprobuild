@@ -66,6 +66,9 @@
 ## ten mutations over these nine cases (``M1``-``M10`` in W2's DONE section),
 ## each caught by the case naming the property it broke and by no others.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, unittest]
 
 import repro_cli_support

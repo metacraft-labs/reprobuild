@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22353,
-      "suite": 5253
+      "case": 22450,
+      "suite": 5281
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26581,
+      "nim-unittest": 26706,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27606,
+    "itemsTotal": 27731,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -173,11 +173,11 @@
       "sites": [
         {
           "file": "tests/e2e/m74/t_integration_scoop_manifest_bin_resolution.nim",
-          "startLine": 103
+          "startLine": 106
         },
         {
           "file": "tests/e2e/m74/t_integration_scoop_manifest_bin_resolution.nim",
-          "startLine": 109
+          "startLine": 112
         }
       ]
     },
@@ -188,11 +188,11 @@
       "sites": [
         {
           "file": "tests/e2e/m75/t_integration_scoop_probe_gui_and_timeout.nim",
-          "startLine": 118
+          "startLine": 121
         },
         {
           "file": "tests/e2e/m75/t_integration_scoop_probe_gui_and_timeout.nim",
-          "startLine": 124
+          "startLine": 127
         }
       ]
     },
@@ -348,29 +348,29 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.06,
-    "caseItemsInCatalog": 22353,
-    "casesAddressableThroughTheSurface": 21034,
+    "caseCoveragePercent": 98.07,
+    "caseItemsInCatalog": 22450,
+    "casesAddressableThroughTheSurface": 21131,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22333,
+    "distinctCaseIdentities": 22430,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3377,
-      "compared": 3386,
+      "agree": 3395,
+      "compared": 3404,
       "disagree": 9
     },
-    "sourceCoveragePercent": 99.76,
-    "sourcesAddressableThroughTheSurface": 3386,
+    "sourceCoveragePercent": 99.77,
+    "sourcesAddressableThroughTheSurface": 3404,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3394,
-    "trackedStaticCaseCount": 21450
+    "trackedNimSuiteSources": 3412,
+    "trackedStaticCaseCount": 21547
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "a9a2bc34906bf4e21ac3dc7f045da1048716c91adbb6a4e8e5ac09744e9a00df"
+    "sha256": "e5e93bc385d714101dd74ee38fe005080f449098852be815087bb97b25173c79"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -537,6 +537,7 @@
     "libs/repro_binary_cache_server/tests/t_repro_binary_cache_https_publish_authz.nim",
     "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
     "libs/repro_binary_cache_server/tests/t_store_manifest_replaces_atomically.nim",
+    "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
     "libs/repro_build_engine/tests/t_a_portable_hit_restores_stored_outputs.nim",
     "libs/repro_build_engine/tests/t_a_run_records_the_class_of_the_edge_that_ran.nim",
     "libs/repro_build_engine/tests/t_action_cache_output_integrity.nim",
@@ -640,6 +641,7 @@
     "libs/repro_build_engine/tests/t_whole_graph_prefix_refuses_free_before_statting.nim",
     "libs/repro_build_engine/tests/t_whole_graph_prefix_warm_state_reaches_the_scheduler.nim",
     "libs/repro_build_engine/tests/t_whole_graph_shortcut_matches_per_edge_verdict.nim",
+    "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
     "libs/repro_build_engine/tests/t_workspace_declaring_nothing_unchanged.nim",
     "libs/repro_build_engine/tests/t_zero_evidence_edge_is_not_cacheable.nim",
     "libs/repro_build_engine/tests/t_zero_output_edge_is_cacheable.nim",
@@ -711,6 +713,7 @@
     "libs/repro_cli_support/tests/t_catalog_preparation_anchor.nim",
     "libs/repro_cli_support/tests/t_catalog_publication.nim",
     "libs/repro_cli_support/tests/t_cli_parse_reads_only_declared_env.nim",
+    "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
     "libs/repro_cli_support/tests/t_connection_ends_with_its_leaf.nim",
     "libs/repro_cli_support/tests/t_cross_target_flag.nim",
     "libs/repro_cli_support/tests/t_daemon_carried_environment.nim",
@@ -732,6 +735,7 @@
     "libs/repro_cli_support/tests/t_every_refusal_reaches_the_sink.nim",
     "libs/repro_cli_support/tests/t_f5_the_session_minted_record_merges_without_losing_rows.nim",
     "libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim",
+    "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim",
     "libs/repro_cli_support/tests/t_hcr_support_profile_follows_the_host.nim",
     "libs/repro_cli_support/tests/t_home_export_ignores_host_local_lock.nim",
     "libs/repro_cli_support/tests/t_image_identity_is_declared_not_filename.nim",
@@ -785,6 +789,7 @@
     "libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim",
     "libs/repro_cli_support/tests/t_sub_tool_link_channels.nim",
     "libs/repro_cli_support/tests/t_test_counts_line.nim",
+    "libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim",
     "libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim",
     "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
     "libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim",
@@ -856,6 +861,8 @@
     "libs/repro_core/tests/t_nix_configuration_env.nim",
     "libs/repro_core/tests/t_nix_eval_plan.nim",
     "libs/repro_core/tests/t_nix_realise_policy.nim",
+    "libs/repro_core/tests/t_nix_receipt.nim",
+    "libs/repro_core/tests/t_nix_store_calls_are_bounded_behind_the_gc_lock.nim",
     "libs/repro_core/tests/t_nix_store_identity.nim",
     "libs/repro_core/tests/t_nix_store_references_scan.nim",
     "libs/repro_core/tests/t_nix_store_roots_large_closure.nim",
@@ -1114,6 +1121,7 @@
     "libs/repro_infra/tests/t_system_generations_distinct_within_one_second.nim",
     "libs/repro_infra/tests/t_system_profile_addon_fields.nim",
     "libs/repro_infra/tests/t_two_applies_with_different_state_dirs_never_overlap.nim",
+    "libs/repro_interface_artifacts/tests/t_a_named_package_tree_and_a_newer_sibling_never_mix.nim",
     "libs/repro_interface_artifacts/tests/t_a_slow_compile_that_progresses_is_not_killed.nim",
     "libs/repro_interface_artifacts/tests/t_an_envelope_newer_than_the_engine_names_both_versions.nim",
     "libs/repro_interface_artifacts/tests/t_compiler_crash_is_not_a_compile_error.nim",
@@ -1219,6 +1227,8 @@
     "libs/repro_local_store/tests/t_tar_member_listing.nim",
     "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
     "libs/repro_local_store/tests/t_win_store_hardlink_cap_falls_back_per_file.nim",
+    "libs/repro_local_store/tests/t_windows_host_system_identity_reader.nim",
+    "libs/repro_local_store/tests/t_windows_system_reads_bound_by_os_build_identity.nim",
     "libs/repro_local_store/tests/t_write_sequence_never_falls_behind_a_surviving_record.nim",
     "libs/repro_lock/tests/t_a_lock_value_spread_over_lines_reads_whole.nim",
     "libs/repro_lock/tests/t_a_lock_writes_one_dependency_per_line.nim",
@@ -1387,6 +1397,7 @@
     "libs/repro_peer_cache/tests/t_peer_cache_tls_signed_advertisement_round_trip.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_two_phase_lan_roundtrip.nim",
     "libs/repro_peer_cache/tests/t_poisoned_cache_record.nim",
+    "libs/repro_peer_cache/tests/t_publishers_refuse_unbound_nix_store_records.nim",
     "libs/repro_peer_cache/tests/t_sim_tls_smoke_pass_stops_its_peers.nim",
     "libs/repro_peer_cache/tests/t_snapshot_index_lock_fails_closed.nim",
     "libs/repro_peer_cache/tests/t_verifier_walks_agree.nim",
@@ -1608,6 +1619,7 @@
     "libs/repro_resources/tests/t_rp5b_resource_protocol_marshalling.nim",
     "libs/repro_resources/tests/t_rss_ssz_envelope_roundtrip.nim",
     "libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim",
+    "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
     "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim",
     "libs/repro_selfhost/tests/t_self_store_root_matches_the_store.nim",
     "libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim",
@@ -1677,8 +1689,10 @@
     "libs/repro_system_apply/tests/t_b1_dsl_parse.nim",
     "libs/repro_system_apply/tests/t_b2_pipeline.nim",
     "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
+    "libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim",
     "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
     "libs/repro_test_support/tests/t_home_apply_guard.nim",
+    "libs/repro_test_support/tests/t_output_drain_frees_the_capture_after_the_reader_exits.nim",
     "libs/repro_test_support/tests/t_owned_processes_stop_only_what_the_test_started.nim",
     "libs/repro_test_support/tests/t_passthrough_monitor_parses_the_engine_wrapper_argv.nim",
     "libs/repro_test_support/tests/t_real_file_guard_removes_its_journal_base.nim",
@@ -2608,6 +2622,7 @@
     "tests/integration/t_e2e_federated_catalog_discovery_from_published_repositories.nim",
     "tests/integration/t_e2e_local_attestation_emulator_all_protocol_paths.nim",
     "tests/integration/t_e2e_locked_provisioning_contributor_selection.nim",
+    "tests/integration/t_e2e_nix_tool_identity_binds_realised_output.nim",
     "tests/integration/t_e2e_selectable_toolchain_fixture.nim",
     "tests/integration/t_e2e_software_root_attestation_roundtrip.nim",
     "tests/integration/t_e2e_variant_feature_flag_drops_tls.nim",
@@ -2851,6 +2866,7 @@
     "tests/integration/t_lock_refresh_refuses_a_solve_missing_a_develop_sibling_recipe.nim",
     "tests/integration/t_lock_refresh_refuses_an_unreadable_recipe.nim",
     "tests/integration/t_lock_refresh_repin_clears_a_conflict_from_a_newly_declared_producer.nim",
+    "tests/integration/t_lock_refresh_repin_holds_a_sibling_pin_and_says_so.nim",
     "tests/integration/t_lock_refresh_reuses_monitored_provider_metadata.nim",
     "tests/integration/t_lock_refresh_takes_no_write_flag.nim",
     "tests/integration/t_lock_repin_after_testing_makes_the_commit_uncovered.nim",
@@ -2933,6 +2949,7 @@
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
     "tests/integration/t_nix_expression_closure_keys.nim",
     "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
+    "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",
     "tests/integration/t_nix_tool_realizations_are_gc_rooted.nim",
     "tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim",
@@ -3742,6 +3759,7 @@
     "tests/unit/t_tarball_refuses_binary_host_cannot_start.nim",
     "tests/unit/t_test_execute_edge_receives_a_usable_path.nim",
     "tests/unit/t_test_execution_extension_is_framework_neutral.nim",
+    "tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim",
     "tests/unit/t_tool_identity_key_resolves_before_it_keys.nim",
     "tests/unit/t_tool_profile_keys_on_resolution_not_search_path.nim",
     "tests/unit/t_tool_provisioning_override_no_fallthrough.nim",

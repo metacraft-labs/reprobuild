@@ -18,7 +18,7 @@ Layout:
 
 ```text
 my-kotlin-pkg/
-  reprobuild.nim
+  repro.nim
   settings.gradle.kts
   build.gradle.kts
   src/
@@ -27,7 +27,7 @@ my-kotlin-pkg/
         Hello.kt
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl
@@ -59,9 +59,11 @@ Minimal `settings.gradle.kts`:
 rootProject.name = "hello"
 ```
 
-Build:
+The convention builds offline ([Offline mode](#offline-mode)), so prime the
+cache once on a fresh host, then build:
 
 ```text
+gradle build
 repro build
 ```
 
@@ -74,9 +76,9 @@ Reference fixture:
 ## Offline mode
 
 Gradle is invoked with `--offline`. This requires that the Gradle
-distribution and dependency JARs are already cached. On a fresh host,
-prime the cache once by running `gradle build` without the offline
-flag.
+distribution and dependency JARs are already cached, which a plain
+`gradle build` without the offline flag does once (the quickstart's
+first command).
 
 ## Toolchain
 

@@ -128,6 +128,9 @@
 ## subprocess against this repository's real sources. There is no stand-in for
 ## either side, because a stand-in would be the thing under test.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, options, os, sets, strutils, tables, unittest]
 
 import ct_test_surface

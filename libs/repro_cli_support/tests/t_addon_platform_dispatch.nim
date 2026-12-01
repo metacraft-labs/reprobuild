@@ -13,6 +13,9 @@
 ## `isAddonHost` tests for. (Both paths parse the command line with repro's
 ## generated parser first, so an unknown flag no longer tells them apart.)
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 

@@ -34,6 +34,9 @@
 ##   unchanged".
 ## * Action-Cache-Per-Edge-Store.md §5.3: "Newest-corrupt rejects."
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[monotimes, options, os, osproc, posix, strutils, tempfiles,
             times, unittest]
 

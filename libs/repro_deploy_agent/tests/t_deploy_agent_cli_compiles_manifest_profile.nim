@@ -61,6 +61,9 @@
 ## build-action half — the half this seam feeds — takes the in-process
 ## broker fast path and mutates nothing outside its temp cwd.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, times, unittest]
 

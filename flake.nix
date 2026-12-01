@@ -438,7 +438,11 @@
       # signal handler whose hook re-enters the shim while the interrupted
       # hook holds a shim lock forwards the call and reports the skipped
       # evidence, instead of waiting on the lock its own thread holds.
-      url = "github:metacraft-labs/io-mon/b040a04ee00796de6d078a544cf0be616845d43c";
+      # Bumped b040a04 -> 26b630b (2026-11-30, io-mon `agents`): on macOS no
+      # signal handler runs inside the shim's own work (it holds asynchronous
+      # signals for that work and reports a record a handler abandons), and
+      # the shim allocates only from its own heap, never from libmalloc.
+      url = "github:metacraft-labs/io-mon/26b630bb1e658991abf496f6dc28666de2a2cef5";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -697,7 +701,10 @@
       # propagation applies the same machine gate, so an ARM64X system
       # program started in x64 mode by a monitored x64 process is left
       # uninjected instead of timing out the park.
-      url = "github:metacraft-labs/nim-stackable-hooks/ec6b02d45180735d08611c5cece842d57f941966";
+      # Bumped ec6b02d -> cbcc139 (2026-11-30) with io-mon-src: the SIP
+      # check canonicalises into a buffer it allocated, which the macOS
+      # shim's private heap requires.
+      url = "github:metacraft-labs/nim-stackable-hooks/cbcc1399a25a4b23486dd1bd5eef3079cdefbe1f";
       flake = false;
     };
     reprobuild-ct-test-runner-src = {
@@ -1012,7 +1019,7 @@
     # is the fork's CI and its own `repro.lock` / `repro.nim` pins, no
     # compiler or stdlib source.
     nim-fork-src = {
-      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=4fda9ccd07644eec855b3e645343b2a23a05c27b";
+      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=1bfa820689c03ec10c4a266a421cb7d46a3d2979";
       flake = false;
     };
     nim-csources-src = {
