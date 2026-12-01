@@ -442,7 +442,13 @@
       # signal handler runs inside the shim's own work (it holds asynchronous
       # signals for that work and reports a record a handler abandons), and
       # the shim allocates only from its own heap, never from libmalloc.
-      url = "github:metacraft-labs/io-mon/26b630bb1e658991abf496f6dc28666de2a2cef5";
+      # Bumped 26b630b -> ece52fc (2026-12-01, io-mon `agents`): an agent
+      # harness that wraps the build can name its one daemon connection in
+      # REPRO_MONITOR_BLESSED_DAEMON, and on macOS that connect is no longer a
+      # monitor loss and the harness's own work in the action is elided and
+      # counted. The .iomon format is version 3 (a new record kind), so the
+      # engine must read with this io-mon to read what this shim writes.
+      url = "github:metacraft-labs/io-mon/ece52fcc3a47f5406ad8fdb3a120cafe4579324a";
       flake = false;
     };
     nim-shm-gset-src = {
