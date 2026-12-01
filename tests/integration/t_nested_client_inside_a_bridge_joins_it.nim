@@ -1,0 +1,176 @@
+## `repro build` started inside a `runquota jobserver` bridge takes its width
+## as tokens from that bridge, never as a host lease.
+##
+## WHY. A bridge hands its whole width out as GNU make jobserver tokens and
+## removes `RUNQUOTA_PARENT_LEASE` from its command's environment, so a build
+## in its tree sees no parent. Asking the host instead, it waits behind its
+## own ancestor for ever when the bridge holds the budget, and counts the same
+## slots twice when it does not. A recursive make in the same place takes
+## tokens from the jobserver it inherited, and so does the engine.
+##
+## THE RULE. The engine finds the bridge through `MAKEFLAGS` /
+## `CARGO_MAKEFLAGS` naming the bridge's FIFO. Its minimum is the implicit
+## token its own process holds; it takes further tokens only while they are
+## free, up to its preferred width (its action concurrency) less one, and
+## starts with what it got within a short wait. That width is its action
+## concurrency. The tokens go back when the build ends.
+##
+## WHAT IS GUARDED, with the mutation that breaks it:
+##
+## * joins_the_bridge_with_no_host_lease: an 8-CPU budget is held whole by
+##   `runquota jobserver --width 1:8`, whose command runs `repro build` of a
+##   one-action project. The build finishes from the bridge's tokens; the
+##   bridge's is the only host lease any snapshot shows. Afterwards a
+##   `runquota run --width 1:8` in the same bridge gets width 8, so every
+##   token the build took came back. Mutations: the engine ignores the
+##   bridge (it asks the host, a second host lease appears and the bound
+##   ends it); the engine keeps its tokens (the later run gets less than 8).
+## * action_concurrency_is_the_width_it_got: a bridge of width 3 serves two
+##   tokens; the engine takes both and runs six one-second actions at most
+##   three at a time, and at least two at a time. Mutation: the engine's
+##   concurrency left at its configured 8: six run at once.
+## * the_implicit_token_is_enough: inside a bridge of width 2 whose only
+##   token is held by an enclosing `runquota run` for the whole build, the
+##   engine gets no token, runs at width 1 on its implicit one and finishes.
+##   Mutation: the engine waiting for a token before it starts: it waits for
+##   a token only its own ancestor can return, and the bound ends it.
+##
+## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon,
+## and `/bin/sh` scripts standing in for the build step the bridge runs.
+
+import std/[os, strutils, tempfiles, unittest]
+
+import repro_test_support
+import nested_engine_fixture
+
+const BoundSeconds = 600
+  ## Far above a cold `repro build` of a small recipe on a loaded host. A
+  ## build that waits behind the bridge never finishes; the bound turns that
+  ## into a failure.
+
+type Setup = object
+  repoRoot, reproBin, runquotaCli, scratch, project: string
+
+proc setUp(prefix, actionScript: string; actionCount = 1): Setup =
+  result.repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+  result.reproBin = requireBinary(reproBinaryPath(result.repoRoot),
+    "reprobuild.apps.repro")
+  result.runquotaCli = requireRunQuotaCliBin(result.repoRoot)
+  result.scratch = createTempDir(prefix, "")
+  result.project = result.scratch / "recipe"
+  writeOneActionProject(result.project, actionScript, actionCount)
+
+proc bridgeScript(s: Setup; body: string): string =
+  ## A `/bin/sh` script for the bridge to run; `$REPRO_BUILD` is the build.
+  result = s.scratch / "bridge.sh"
+  writeFile(result, "#!/bin/sh\n" &
+    "RQ=" & quoteShell(s.runquotaCli) & "\n" &
+    "REPRO_BUILD=" & quoteShell(reproBuildArgs(s.reproBin, s.project,
+      s.scratch).quoteShellCommand) & "\n" & body)
+  setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec})
+
+proc report(run: BoundedRun) =
+  checkpoint "exit " & $run.code & (if run.timedOut: " (timed out)" else: "") &
+    (if run.sawExtraHostLease: " (ended: a second host lease)" else: "") &
+    " after " & $run.elapsedMillis & " ms, " & $run.snapshots.len &
+    " snapshots, host lease labels " & $run.hostLeaseLabels &
+    "\n" & run.output
+
+const loggingAction = "#!/bin/sh\n" &
+  "mkdir -p out\n" &
+  "echo \"S $$ $(date +%s%N)\" >> out/log\n" &
+  "sleep 1\n" &
+  "echo \"E $$ $(date +%s%N)\" >> out/log\n" &
+  "touch out/$1.done\n"
+
+suite "repro build inside a jobserver bridge":
+
+  test "joins_the_bridge_with_no_host_lease":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    var daemon = startPrivateDaemon(repoRoot, 8000)
+    defer: daemon.stop()
+    let s = setUp("m26-bridge-",
+      "#!/bin/sh\nmkdir -p out\necho ran > out/$1.done\n")
+    defer: removeDir(s.scratch)
+    let script = s.bridgeScript("""
+echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
+eval "$REPRO_BUILD" || exit 1
+echo "build-done"
+"$RQ" run --width 1:8 -- sh -c 'echo "after-width=$RUNQUOTA_RUN_WIDTH"'
+""")
+    let run = daemon.runBounded(s.runquotaCli,
+      @[s.runquotaCli, "jobserver", "--width", "1:8", "--stats-key", "bridge",
+        "--", script], s.project, BoundSeconds, maxHostLeases = 1)
+    report(run)
+    check not run.sawExtraHostLease
+    check not run.timedOut
+    check run.code == 0
+    # The bridge held the whole budget.
+    check "bridge-width=8" in run.output
+    check "build-done" in run.output
+    check fileExists(s.project / "out" / "0.done")
+    # The bridge's is the only host lease there ever was.
+    check run.maxHostLeases == 1
+    check run.hostLeaseLabels.len == 1
+    # Every token the build took is back.
+    check "after-width=8" in run.output
+
+  test "action_concurrency_is_the_width_it_got":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    var daemon = startPrivateDaemon(repoRoot, 8000)
+    defer: daemon.stop()
+    let s = setUp("m26-width-", loggingAction, actionCount = 6)
+    defer: removeDir(s.scratch)
+    let script = s.bridgeScript("""
+echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
+eval "$REPRO_BUILD" || exit 1
+echo "build-done"
+""")
+    let run = daemon.runBounded(s.runquotaCli,
+      @[s.runquotaCli, "jobserver", "--width", "3", "--stats-key", "bridge",
+        "--", script], s.project, BoundSeconds, maxHostLeases = 1)
+    report(run)
+    check not run.sawExtraHostLease
+    check not run.timedOut
+    check run.code == 0
+    check "bridge-width=3" in run.output
+    let peak = peakConcurrency(s.project / "out" / "log")
+    checkpoint "actions: " & $peak
+    echo "      measured, actions inside a width-3 bridge: ", peak
+    check peak.started == 6
+    check peak.ended == 6
+    # The width it got: two tokens and its implicit one.
+    check peak.peak <= 3
+    check peak.peak >= 2
+
+  test "the_implicit_token_is_enough":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    var daemon = startPrivateDaemon(repoRoot, 8000)
+    defer: daemon.stop()
+    let s = setUp("m26-implicit-", loggingAction, actionCount = 2)
+    defer: removeDir(s.scratch)
+    # The enclosing `run` joins the bridge and takes its one free token; the
+    # build inside it finds none left.
+    let script = s.bridgeScript("""
+echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
+"$RQ" run --width 2:2 -- sh -c 'echo "holder-width=$RUNQUOTA_RUN_WIDTH"; eval "$0"' "$REPRO_BUILD" || exit 1
+echo "build-done"
+""")
+    let run = daemon.runBounded(s.runquotaCli,
+      @[s.runquotaCli, "jobserver", "--width", "2", "--stats-key", "bridge",
+        "--", script], s.project, BoundSeconds, maxHostLeases = 1)
+    report(run)
+    check not run.sawExtraHostLease
+    check not run.timedOut
+    check run.code == 0
+    check "bridge-width=2" in run.output
+    check "holder-width=2" in run.output
+    check "build-done" in run.output
+    let peak = peakConcurrency(s.project / "out" / "log")
+    checkpoint "actions: " & $peak
+    check peak.started == 2
+    # Width 1: the implicit token only.
+    check peak.peak == 1
