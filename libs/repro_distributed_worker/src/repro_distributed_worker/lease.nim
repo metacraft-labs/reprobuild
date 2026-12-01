@@ -107,6 +107,7 @@ when defined(posix):
   import std/posix
 
 import repro_core/ambient_execution
+import repro_core/host_nix_calls
 when defined(posix):
   import repro_core/descriptor_inheritance
 
@@ -1356,10 +1357,23 @@ proc nixClosureOf*(storePaths: seq[string]): tuple[ok: bool;
   if nixStore.len == 0:
     return (false, @[], "nix-store is not on PATH: the closure of " &
       storePaths[0] & " cannot be computed")
-  let res = uncontrolledExecCmdEx(quoteShellCommand(@[nixStore, "-qR"] &
-    storePaths))
+  # Bounded (`host_nix_calls`): `-qR` is a database query, cheap by
+  # contract, and on a host whose store is below Nix's `min-free` or whose
+  # GC lock another collection holds, an unbounded call would stall the
+  # lease with no report. stderr is kept
+  # apart so a Nix notice is never read as a closure member.
+  let res =
+    try:
+      runHostNix(nixStore, @["-qR"] & storePaths, mergeStderr = false,
+        overallLimit = DefaultCheapNixCallLimit)
+    except OSError as e:
+      return (false, @[], "cannot run " & nixStore & ": " & e.msg)
+  if res.tripped != hnbNone:
+    return (false, @[], "the closure of " & storePaths[0] &
+      " cannot be computed: " & boundDiagnostic(res))
   if res.exitCode != 0:
-    return (false, @[], "nix-store -qR failed: " & res.output.strip())
+    return (false, @[], "nix-store -qR failed: " &
+      (res.errorOutput & res.output).strip())
   for line in res.output.splitLines:
     let p = line.strip()
     if p.startsWith(NixStore) and p notin result.paths:

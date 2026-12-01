@@ -27,6 +27,7 @@ import repro_test_support/binary_cache_route
 import std/[options, os, osproc, strutils, tempfiles, unittest]
 
 import repro_build_engine
+import repro_core/host_nix_calls
 import repro_core/nix_eval
 import repro_core/nix_realise
 import repro_core/nix_receipt
@@ -166,10 +167,12 @@ suite "an impure Nix expression re-evaluates every build":
         # is gone: it must not be served. The realisation runs again and
         # produces the path again.
         let firstOut = parseNixReceipt(receiptFirst)[0].storePath
-        let (deleted, code) = execCmdEx("nix-store --delete " &
-          quoteShell(firstOut))
-        checkpoint deleted
-        require code == 0
+        # Bounded: `--delete` takes Nix's GC lock, and waits for any other
+        # collection holding it.
+        let deleted = runHostNixOrRaise(
+          findExe("nix-store", followSymlinks = false), ["--delete", firstOut])
+        checkpoint deleted.output
+        require deleted.exitCode == 0
         require not dirExists(firstOut)
         writeMarker(expression, "first")
         # The provisioning engine as `runProvisioningEdges` configures it,

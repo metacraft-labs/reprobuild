@@ -5953,6 +5953,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_core_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_core/tests/t_nix_store_calls_are_bounded_behind_the_gc_lock.nim",
+    binary: "build/test-bin/t_nix_store_calls_are_bounded_behind_the_gc_lock",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_core_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_core/tests/t_nix_store_identity.nim",
     binary: "build/test-bin/t_nix_store_identity",
     defines: @[],

@@ -38,6 +38,7 @@ import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, times, unittest]
 
 import repro_build_engine
+import repro_core/host_nix_calls
 import repro_interface_artifacts
 import repro_test_support/owned_processes
 import repro_test_support/process_fixtures
@@ -134,22 +135,26 @@ suite "the Nix helper never serves an evaluation an imported edit made stale":
         # The outputs and their derivers (the `.drv` is this process's alone:
         # the marker is in it), in ONE `nix-store --delete`, which is one GC
         # root scan instead of one per path.
+        # Not resolved through its link: `nix-store` is a link to the
+        # multi-call `nix`, which dispatches on the name it was run by.
+        let nixStoreExe = findExe("nix-store", followSymlinks = false)
         var doomed: seq[string] = @[]
         for path in realized:
           if path.len > 0 and dirExists(path) and path notin doomed:
             doomed.add(path)
-            let (drv, drvCode) = execCmdEx("nix-store --query --deriver " &
-              quoteShell(path))
+            let q = runHostNixOrRaise(nixStoreExe, ["--query", "--deriver",
+              path], mergeStderr = false,
+              overallLimit = DefaultCheapNixCallLimit)
+            let (drv, drvCode) = (q.output, q.exitCode)
             if drvCode == 0 and drv.strip().endsWith(".drv") and
                 fileExists(drv.strip()):
               doomed.add(drv.strip())
         if doomed.len > 0:
-          var cmd = "nix-store --delete"
-          for p in doomed:
-            cmd.add(" " & quoteShell(p))
-          let (deleted, code) = execCmdEx(cmd)
-          checkpoint("cleanup: " & deleted.strip())
-          check code == 0
+          # Bounded: `--delete` takes Nix's GC lock, and waits for any other
+          # collection holding it.
+          let r = runHostNixOrRaise(nixStoreExe, @["--delete"] & doomed)
+          checkpoint("cleanup: " & r.output.strip())
+          check r.exitCode == 0
           for p in doomed:
             check not fileExists(p) and not dirExists(p)
         for (name, value) in saved:

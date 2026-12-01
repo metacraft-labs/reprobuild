@@ -503,6 +503,7 @@ libs/repro_core/tests/t_nix_configuration_env.nim	nim	8
 libs/repro_core/tests/t_nix_eval_plan.nim	nim	28
 libs/repro_core/tests/t_nix_realise_policy.nim	nim	9
 libs/repro_core/tests/t_nix_receipt.nim	nim	6
+libs/repro_core/tests/t_nix_store_calls_are_bounded_behind_the_gc_lock.nim	nim	8
 libs/repro_core/tests/t_nix_store_identity.nim	nim	30
 libs/repro_core/tests/t_nix_store_references_scan.nim	nim	15
 libs/repro_core/tests/t_nix_store_roots_large_closure.nim	nim	4
@@ -562,7 +563,7 @@ libs/repro_deploy_agent/tests/t_repro_deploy_agent_unsupported_base_is_operator_
 libs/repro_deploy_agent/tests/t_repro_https_cache_end_to_end.nim	nim	1
 libs/repro_distributed_worker/tests/t_declared_output_read_refuses_a_hard_linked_file.nim	nim	2
 libs/repro_distributed_worker/tests/t_lease_floor_probe_matches_what_a_lease_maps.nim	nim	3
-libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim	nim	10
+libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim	nim	11
 libs/repro_distributed_worker/tests/t_signer_closes_after_its_early_returns.nim	nim	1
 libs/repro_dsl_stdlib/tests/t_addon_apt_closure.nim	nim	50
 libs/repro_dsl_stdlib/tests/t_addon_apt_closure_runs_its_alternatives.nim	nim	1

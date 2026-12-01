@@ -38,6 +38,7 @@
 import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, times, unittest]
 import repro_build_engine
+import repro_core/host_nix_calls
 import repro_interface_artifacts
 import repro_tool_profiles
 import repro_test_support/owned_processes
@@ -80,11 +81,13 @@ proc nixStoreExe(): string =
       "nix-store is not on PATH; this real-Nix test needs the host's Nix")
 
 proc nixStore(args: openArray[string]): tuple[output: string; code: int] =
-  var cmd = quoteShell(nixStoreExe())
-  for arg in args:
-    cmd.add(" " & quoteShell(arg))
-  let (output, code) = execCmdEx(cmd)
-  (output: output, code: code)
+  ## The real `nix-store` with `args`, merged output.
+  ## Bounded (`host_nix_calls`): on a host below Nix's `min-free`, or while
+  ## another collection holds the GC lock, an unbounded call waited for that
+  ## collection with no report; past the GC-wait bound this fails the case
+  ## with the diagnostic naming the wait.
+  let r = runHostNixOrRaise(nixStoreExe(), args)
+  (output: r.output, code: r.exitCode)
 
 proc rootLinksOf(storePath: string): seq[string] =
   let res = nixStore(["--query", "--roots", storePath])

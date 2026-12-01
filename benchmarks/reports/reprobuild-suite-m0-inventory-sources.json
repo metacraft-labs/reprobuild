@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3411,
+    "nimTestBinaries": 3412,
     "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3475
+    "testEntries": 3476
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1924,10 +1924,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1945,
+      "integration": 1943,
       "platform/destructive": 212,
       "pure unit": 871,
-      "unclassified": 415
+      "unclassified": 418
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2147,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3411,
+    "nimTestBinaryCount": 3412,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3475
+    "testEntryCount": 3476
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -19090,6 +19090,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_store_calls_are_bounded_behind_the_gc_lock",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_nix_store_calls_are_bounded_behind_the_gc_lock.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_store_identity",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -19126,8 +19143,8 @@
     },
     {
       "binary": "build/test-bin/t_nix_store_roots_large_closure",
-      "class": "integration",
-      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -20167,11 +20184,12 @@
     },
     {
       "binary": "build/test-bin/t_reach_goal_derivation_and_lease_plumbing",
-      "class": "integration",
-      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_distributed_worker",
         "repro_peer_cache",
         "repro_workspace_snapshot"
@@ -20180,7 +20198,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -57230,6 +57248,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
+        "repro_core",
         "repro_interface_artifacts",
         "repro_test_support",
         "repro_tool_profiles"
@@ -57336,6 +57355,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
+        "repro_core",
         "repro_interface_artifacts",
         "repro_test_support",
         "repro_tool_profiles"

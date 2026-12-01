@@ -33,9 +33,10 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[os, osproc, strutils, tempfiles, times, unittest]
+import std/[os, strutils, tempfiles, times, unittest]
 
 import repro_build_engine
+import repro_core/host_nix_calls
 import repro_core/paths
 import repro_hash
 import repro_local_store
@@ -63,11 +64,16 @@ proc nixStoreExe(): string =
       "nix-store is not on PATH; this real-Nix test needs the host's Nix")
 
 proc nixStore(args: openArray[string]): tuple[output: string; code: int] =
-  var cmd = quoteShell(nixStoreExe())
-  for arg in args:
-    cmd.add(" " & quoteShell(arg))
-  let (output, code) = execCmdEx(cmd)
-  (output: output, code: code)
+  ## The real `nix-store` with `args` (merged output), BOUNDED: every call
+  ## here (`--add` of a small file, `--query --roots`, `--delete` of one
+  ## private path) is cheap by contract, and on a host below Nix's
+  ## `min-free`, or while another collection holds the GC lock, an
+  ## unbounded call waited for that collection with no report. A call that
+  ## waits past the GC-wait bound fails the case with the diagnostic naming
+  ## the wait.
+  let r = runHostNixOrRaise(nixStoreExe(), args,
+    overallLimit = DefaultCheapNixCallLimit)
+  (output: r.output, code: r.exitCode)
 
 proc addPrivateStorePath(scratch, tag: string): string =
   ## A fresh store path nothing else on the host can reference: its bytes

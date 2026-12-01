@@ -32,14 +32,20 @@
 ##     their retention are deleted from the store (`sweepExecutionRecords`),
 ##     and a record listed while a sweep runs survives its index rewrite.
 ##
-## MOCK POLICY — none: pure functions over real bytes; the closure test asks
-## the host's real `nix-store`.
+## MOCK POLICY — pure functions over real bytes; the closure test asks the
+## host's real `nix-store`. ONE fake: the "waits for the GC lock" case puts a
+## `/bin/sh` `nix-store` on PATH that prints Nix's GC-wait lines and then
+## waits, because real GC-lock contention needs a real garbage collection,
+## which deletes every unrooted store path of every user on the host. It
+## checks only that `nixClosureOf` returns within the GC-wait bound with a
+## reason naming the wait.
 
-import std/[os, osproc, sets, strutils, tempfiles, times, unittest]
+import std/[monotimes, os, sets, strutils, tempfiles, times, unittest]
 
 import repro_workspace_snapshot
 import repro_distributed_worker
 import repro_peer_cache/evidence_record
+import repro_core/host_nix_calls
 
 proc localLogText(path: string): string =
   if fileExists(path): readFile(path) else: ""
@@ -323,8 +329,9 @@ suite "repro_distributed_worker: requests, derivation, lease plumbing":
       let entry = nixStoreEntryOf(dir)
       if entry.len == 0 or not dirExists(dir) or nixStore.len == 0:
         continue
-      let valid = execCmdEx(quoteShellCommand([nixStore, "--check-validity",
-        entry]))
+      # Bounded, failing with the GC-lock diagnostic rather than hanging.
+      let valid = runHostNixOrRaise(nixStore, ["--check-validity", entry],
+        overallLimit = DefaultCheapNixCallLimit)
       if valid.exitCode == 0:
         storeDirs.add(dir)
       else:
@@ -349,6 +356,40 @@ suite "repro_distributed_worker: requests, derivation, lease plumbing":
           check nixStoreEntryOf(r) == r
       for d in storeDirs:
         check nixStoreEntryOf(d) in c.roots
+
+  test "a closure query that waits for the GC lock is reported, not hung":
+    # A fake `nix-store` on PATH that prints what Nix 2.34.8 printed before
+    # a blocked store call on a host below `min-free`, then waits. Justified
+    # as in `t_nix_store_calls_are_bounded_behind_the_gc_lock`:
+    # real GC-lock contention needs a real collection, which deletes every
+    # unrooted path of every user on the host.
+    when defined(posix):
+      let dir = createTempDir("m7-closure-gc-wait-", "")
+      defer: removeDir(dir)
+      let fake = dir / "nix-store"
+      writeFile(fake, "#!/bin/sh\n" &
+        "echo 'running auto-GC to free 76000710656 bytes' >&2\n" &
+        "echo 'waiting for the big garbage collector lock...' >&2\n" &
+        "exec sleep 300\n")
+      setFilePermissions(fake, {fpUserRead, fpUserWrite, fpUserExec})
+      let savedPath = getEnv("PATH")
+      let hadLimit = existsEnv(NixGcWaitLimitEnv)
+      let savedLimit = getEnv(NixGcWaitLimitEnv)
+      putEnv("PATH", dir & $PathSep & savedPath)
+      putEnv(NixGcWaitLimitEnv, "2")
+      let start = getMonoTime()
+      var c: tuple[ok: bool; paths: seq[string]; reason: string]
+      try:
+        c = nixClosureOf(@["/nix/store/" & repeat('a', 32) & "-probe"])
+      finally:
+        putEnv("PATH", savedPath)
+        if hadLimit: putEnv(NixGcWaitLimitEnv, savedLimit)
+        else: delEnv(NixGcWaitLimitEnv)
+      checkpoint(c.reason)
+      check getMonoTime() - start < initDuration(seconds = 30)
+      check not c.ok
+      check "waiting for the big garbage collector lock" in c.reason
+      check "min-free" in c.reason
 
   test "a declared impure action's descriptor rules":
     var d0: array[32, byte]

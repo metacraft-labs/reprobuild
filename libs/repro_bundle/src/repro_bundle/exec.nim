@@ -5,8 +5,9 @@
 ## own. Every call goes through `uncontrolled*`, so it stays labelled.
 
 from repro_core/process_streams import drainStream
-import std/[os, osproc, streams, strtabs, strutils, tempfiles]
+import std/[os, osproc, streams, strtabs, strutils, tempfiles, times]
 import repro_core/ambient_execution
+import repro_core/host_nix_calls
 
 type
   BundleError* = object of CatchableError
@@ -67,6 +68,38 @@ proc mustRun*(exe: string; args: openArray[string]; cwd = "";
   if r.code != 0:
     bundleFail("`" & extractFilename(exe) & " " & args.join(" ") &
       "` failed (exit " & $r.code & "):\n" & tail(r.errors))
+  r.output
+
+proc runNixStore*(args: openArray[string]; stdinData = ""; cheap: bool):
+    ToolResult =
+  ## The host's `nix-store` with `args`, bounded (`host_nix_calls`): it may
+  ## wait for Nix's garbage collector only for the GC-wait bound, and a
+  ## `cheap` call (a query: `-qR`, `--check-validity`, `--dump-db`) gets
+  ## `DefaultCheapNixCallLimit` overall. A call that may legitimately take
+  ## long (`--realise` of a download, `--load-db` of a large registration)
+  ## passes `cheap = false` and has only the GC-wait bound. A call a bound
+  ## stopped is a `BundleError` naming the wait and the host condition;
+  ## otherwise stdout and stderr are kept
+  ## apart, as `runTool` keeps them.
+  let r =
+    try:
+      runHostNix(requireExe("nix-store"), args, stdinData = stdinData,
+        mergeStderr = false,
+        overallLimit = (if cheap: DefaultCheapNixCallLimit else: DurationZero))
+    except OSError as e:
+      bundleFail("cannot run nix-store: " & e.msg)
+  if r.tripped != hnbNone:
+    bundleFail(boundDiagnostic(r))
+  ToolResult(output: r.output, errors: r.errorOutput, code: r.exitCode)
+
+proc mustRunNixStore*(args: openArray[string]; stdinData = ""; cheap: bool):
+    string =
+  ## stdout of a `runNixStore` call that must succeed; otherwise a
+  ## BundleError naming the command and the end of its stderr.
+  let r = runNixStore(args, stdinData, cheap)
+  if r.code != 0:
+    bundleFail("`nix-store " & args.join(" ") & "` failed (exit " & $r.code &
+      "):\n" & tail(r.errors))
   r.output
 
 proc mustRunShell*(script: string; what: string; cwd = "";
