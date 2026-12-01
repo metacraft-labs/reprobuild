@@ -5954,7 +5954,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 370,
+          "line": 373,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -5972,7 +5972,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 372,
+          "line": 375,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
