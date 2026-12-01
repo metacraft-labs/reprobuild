@@ -51,6 +51,7 @@ import repro_hash
 
 import git_tool
 import git_fast_forward
+import clone_integrity
 from shared_clones import prepareSharedBare, sharedBareFetchArgs,
   sharedBareSafetyArgs, canonicalRemoteIdentity,
   checkRegisteredLeaves, messages, registerLeafWithPool,
@@ -1283,7 +1284,18 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     let registered = registerLeafWithPool(payload.binaryPath, target,
       payload.referencePath)
     if registered.len > 0 and not registered.startsWith("could not write"):
-      let copied = runGit(payload, ["-C", target, "repack", "-a", "-d", "-q"])
+      # The copy is a repack, so a stale multi-pack-index is rewritten first,
+      # and the repack does not run when it cannot be (a stale index is
+      # rewritten, never trusted). The checkout then keeps borrowing, and
+      # the reset below decides whether it can.
+      let staleIndex = refuseOnStaleMultiPackIndex(payload.binaryPath,
+        target / ".git")
+      let copied =
+        if staleIndex.len > 0: (exitCode: 1, output: staleIndex)
+        else: runGit(payload, ["-C", target, "repack", "-a", "-d", "-q"])
+      if staleIndex.len > 0:
+        notice = target & " could not copy the objects it uses: " &
+          staleIndex
       if copied.exitCode == 0:
         try: removeFile(target / ".git" / "objects" / "info" / "alternates")
         except OSError: discard

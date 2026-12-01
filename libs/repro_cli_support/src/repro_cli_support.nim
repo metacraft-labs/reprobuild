@@ -209,6 +209,7 @@ import git_actions
 import git_fast_forward
 import interrupted_fast_forward
 import shared_clones
+import clone_integrity
 import sibling_ignores
 # Declared-Repository-Renames.md — the git/filesystem half of relocating a
 # checkout a declared rename stranded. The POLICY (candidate choice, refusals,
@@ -85275,6 +85276,7 @@ type
     hfSharedCloneLeaves ## Remove stale remote-tracking refs the shared-clone detector found.
     hfSharedClonePackTemporaries ## Remove git pack temporaries abandoned in shared clone pools.
     hfMigrateStateFile ## Move the old state file / its layers (Workspace-Settings-Files §8 step 2).
+    hfCloneIntegrity  ## Rewrite a multi-pack-index that names a missing pack (never a ref).
 
   HealthCheck* = object
     ## One diagnosed layer. ``remedy`` is the exact command the user (or
@@ -85346,6 +85348,9 @@ type
     packTemporaryPools: seq[string]
       ## ``shared-clone-pack-temporaries``: the pools holding abandoned git
       ## pack temporaries, which ``--fix`` sweeps under each pool's lock.
+    staleIndexCheckouts: seq[tuple[checkout, commonDir: string]]
+      ## ``clone-integrity``: the checkouts whose multi-pack-index names a
+      ## missing pack, with the common directory ``--fix`` rewrites it in.
 
 proc resolveInvokedWorkspaceRoot(explicit: string): string
   ## Forward declaration: `repro health` resolves the workspace it diagnoses
@@ -87712,6 +87717,93 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
           " (then commit)",
         fixKind: hfNone))
 
+  # Clone integrity: a multi-pack-index naming a pack that is not there, and
+  # refs whose object is missing -- the two states a clone is left in when
+  # packs are removed behind git's back. Both were found together in a
+  # workspace clone on 2026-11-24, where they cost a commit that had never
+  # been pushed, and nothing here said so. Every decision is
+  # ``clone_integrity.probeCloneIntegrity``'s, the probe ``repro branch``'s
+  # ``clone_corrupt`` uses too. ``fail`` for a stale index or a lost
+  # commit (neither is legitimate, and a lost commit is data loss); ``warn``
+  # for remote-tracking refs alone, which a fetch restores. ``--fix`` only
+  # rewrites the index; deleting the ref to a lost commit erases the record
+  # of which commit was lost, so the refs stay the operator's.
+  #
+  # It runs BEFORE ``unpublished-heads`` and ``disjoint-local-branches``:
+  # those fetch a repo whose local probe flags it, and a fetch into a
+  # corrupt clone restores remote-tracking refs (or fails over the broken
+  # ones), so a row after them would report the clone as the fetch left it,
+  # not as it was found.
+  parsed.progress.beginRow("clone-integrity")
+  block cloneIntegrityCheck:
+    if not ctx.resolvedOk:
+      checks.add(skippedForUnresolvedManifest("clone-integrity",
+        ctx.manifestRemedy))
+      break cloneIntegrityCheck
+    if not ctx.gitOk:
+      checks.add(HealthCheck(name: "clone-integrity", status: hsWarn,
+        detail: "skipped: no usable git tool", remedy: self & " health",
+        fixKind: hfNone))
+      break cloneIntegrityCheck
+    var examined, corrupt = 0
+    var lost, stale, refetchable, unchecked, remedies: seq[string]
+    var seenCommonDirs = initHashSet[string]()
+    for index, repo in ctx.resolved.repos:
+      parsed.progress.beginItem(repo.path, index + 1, ctx.resolved.repos.len)
+      let abs = parsed.workspaceRoot / repo.path
+      if not dirExists(abs / ".git") and not fileExists(abs / ".git"):
+        continue
+      let report = probeCloneIntegrity(ctx.gitIdentity.binaryPath, abs)
+      # Two checkouts that are worktrees of one clone share its store: it is
+      # examined, reported and repaired once.
+      if report.commonDir.len > 0:
+        if report.commonDir in seenCommonDirs: continue
+        seenCommonDirs.incl(report.commonDir)
+      inc examined
+      for line in report.diagnostics:
+        unchecked.add(repo.path & ": could not be checked: " & line)
+      if not report.hasFindings:
+        continue
+      lost.add(describeLostCommits(report, repo.path))
+      stale.add(describeStaleIndex(report, repo.path))
+      refetchable.add(describeRefetchable(report, repo.path))
+      if report.isCorrupt: inc corrupt
+      if report.index.stale.len > 0:
+        ctx.staleIndexCheckouts.add((checkout: abs,
+          commonDir: report.commonDir))
+      remedies.add("in " & repo.path & ": " & repairCommands(report,
+        remedyPathWord(repo.path), gitRemoteNameFor(repo), self).join("; "))
+    let findings = lost & stale & refetchable
+    if findings.len == 0 and unchecked.len == 0:
+      checks.add(HealthCheck(name: "clone-integrity", status: hsOk,
+        detail: "examined " & $examined & " checkout(s); every " &
+          "multi-pack-index names packs that are present and every ref " &
+          "names an object that is present",
+        remedy: "", fixKind: hfNone))
+      break cloneIntegrityCheck
+    let listed = findings & unchecked
+    let prefix = "examined " & $examined & " checkout(s); " &
+      (if findings.len > 0:
+         $lost.len & " lost commit(s) or ref(s) naming missing objects, " &
+           $stale.len &
+           " stale multi-pack-index file(s), " & $refetchable.len &
+           " checkout(s) with refetchable remote-tracking refs: "
+       else: $unchecked.len & " checkout(s) could not be checked: ")
+    # ``fail`` only for what a fetch cannot restore (a lost commit, a ref
+    # naming a missing object) or a stale index; remote-tracking refs alone
+    # are a ``warn``, the verdict ``shared-clone-leaves`` gives the same
+    # state in a leaf.
+    checks.add(HealthCheck(name: "clone-integrity",
+      status: (if corrupt > 0: hsFail else: hsWarn),
+      detail: prefix & formatFindingList(listed, parsed.verbose),
+      fullDetail: prefix & listed.join("; "),
+      remedy:
+        (if remedies.len > 0: remedies.join(" && ")
+         else: "inspect the checkouts named above and re-run `" & self &
+           " health`"),
+      fixKind: (if ctx.staleIndexCheckouts.len > 0: hfCloneIntegrity
+                else: hfNone)))
+
   # 13. F0.3 — participating checkouts whose HEAD is on no remote.
   #
   #     ``repro check --mode=pre-push`` refuses a push when ANY repo in the
@@ -88299,6 +88391,7 @@ proc healthFixWillAct(c: HealthCheck; ctx: HealthContext): bool =
     return false
   case c.fixKind
   of hfNone, hfMigrateStateFile: false
+  of hfCloneIntegrity: ctx.gitOk and ctx.staleIndexCheckouts.len > 0
   of hfDirenvAllow: resolveDirenvBin().len > 0
   of hfStartDaemon: c.status == hsFail
   of hfCloneSiblings: ctx.gitOk and ctx.missingSiblings.len > 0
@@ -88367,6 +88460,12 @@ proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
     of hfSharedClonePackTemporaries:
       steps.add(c.name & ": remove abandoned git pack temporaries from " &
         $ctx.packTemporaryPools.len & " shared clone pool(s)")
+    of hfCloneIntegrity:
+      var where: seq[string]
+      for entry in ctx.staleIndexCheckouts: where.add(entry.checkout)
+      steps.add(c.name & ": rewrite the stale multi-pack-index (keeping " &
+        "the old one under repro-repairs/) in " &
+        formatFindingList(where, parsed.verbose) & "; no ref is changed")
     of hfWorkspaceErgonomics:
       steps.add(c.name & ": repair the workspace ergonomics files " &
         "(.gitignore, AGENTS.md, workspace-projects.md)")
@@ -88568,6 +88667,31 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
       # Done before the diagnosis (``applyStateFileMigrationFix``); a row
       # still failing here is one the migration refused, already reported.
       discard
+    of hfCloneIntegrity:
+      # Only the index: the rewrite copies the stale files to
+      # ``<common-dir>/repro-repairs/<UTC>/`` first, never touches a ref, and
+      # never runs gc, prune or repack. The re-diagnosis after the fixes is
+      # the re-check.
+      if not ctx.gitOk:
+        emit("fix: cannot rewrite a multi-pack-index (no usable git tool)")
+        continue
+      for entry in ctx.staleIndexCheckouts:
+        emit("fix: rewriting the stale multi-pack-index of " & entry.checkout)
+        var rewrite: MultiPackIndexRewrite
+        withCheckoutVcsLock(entry.checkout,
+            (block: rewrite.diagnostic = "could not lock checkout: " &
+               entry.checkout)):
+          rewrite = rewriteStaleMultiPackIndex(ctx.gitIdentity.binaryPath,
+            entry.commonDir)
+        if rewrite.ok and rewrite.rewritten:
+          emit("fix: rewrote the multi-pack-index of " & entry.checkout &
+            "; the stale one is kept in " & rewrite.evidenceDir)
+        elif rewrite.ok:
+          emit("fix: the multi-pack-index of " & entry.checkout &
+            " is already consistent")
+        else:
+          emit("fix: could NOT rewrite the multi-pack-index of " &
+            entry.checkout & ": " & rewrite.diagnostic)
     of hfWorkspaceErgonomics:
       emit("fix: repairing workspace ergonomics files")
       let gitignoreFile = parsed.workspaceRoot / ".gitignore"
@@ -94122,6 +94246,15 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
       mainlineUndeclared: bool
       mainlineUnresolved: bool
       mainlineFetchFailed: bool
+      cloneCorrupt: bool
+        ## The role fetch failed AND the source clone's probe
+        ## (``clone_integrity.probeCloneIntegrity``) found a stale
+        ## multi-pack-index or refs naming missing objects: reported
+        ## ``clone_corrupt``, never
+        ## ``mainline_fetch_failed``, whose ``--no-fetch`` advice would cut
+        ## the new workspace from the corrupt clone. ``mainlineFetchFailed``
+        ## stays set too, so every guard that skips an unfetched repo still
+        ## skips it.
       mainlineDiagnostic: string
 
   var states: seq[ForkSourceState]
@@ -94376,13 +94509,46 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
             "already on disk"
         else:
           states[idx].mainlineFetchFailed = true
-          states[idx].mainlineDiagnostic = "could not refresh '" &
+          let fetchFailure = "could not refresh '" &
             states[idx].repo.path & "' " &
             roleBranchLabel(states[idx].role, states[idx].roleBranch) &
             " from remote '" &
-            gitRemoteNameFor(states[idx].repo) & "': " & diag &
-            ". Re-run with `--no-fetch` to cut from the role refs " &
-            "already on disk"
+            gitRemoteNameFor(states[idx].repo) & "': " & diag
+          # A failed fetch from a corrupt clone is the clone's failure, not
+          # the remote's: examine it with the probe `repro health`'s
+          # `clone-integrity` row uses, and say what is broken and how to
+          # repair it before the fetch's own error.
+          let integrity = probeCloneIntegrity(identity.binaryPath,
+            states[idx].srcPath)
+          if integrity.isCorrupt:
+            states[idx].cloneCorrupt = true
+            states[idx].mainlineDiagnostic = "the source clone of '" &
+              states[idx].repo.path & "' is corrupt: " &
+              describeFindings(integrity, states[idx].repo.path).join("; ") &
+              ". Cutting from it would carry the corruption into the new " &
+              "workspace. Repair it first: run `repro health` (row " &
+              "`clone-integrity`; `repro health --fix` rewrites a stale " &
+              "multi-pack-index) and follow its remedy (" &
+              repairCommands(integrity, remedyPathWord(states[idx].srcPath),
+                gitRemoteNameFor(states[idx].repo)).join("; ") &
+              "), or leave the repo out with `--except=" &
+              states[idx].repo.path & "`. The fetch reported: " &
+              fetchFailure
+          else:
+            # Remote-tracking refs naming missing objects are restored by
+            # deleting them and fetching; they are named so the operator
+            # can tell whether they caused the failure.
+            let refetchable = describeRefetchable(integrity,
+              states[idx].repo.path)
+            states[idx].mainlineDiagnostic = fetchFailure &
+              (if refetchable.len > 0:
+                 ". Note: " & refetchable.join("; ") & " (" &
+                 repairCommands(integrity,
+                   remedyPathWord(states[idx].srcPath),
+                   gitRemoteNameFor(states[idx].repo)).join("; ") & ")"
+               else: "") &
+              ". Re-run with `--no-fetch` to cut from the role refs " &
+              "already on disk"
 
   if parsed.cutsFromRole:
     # Read the tips. A repo ABSENT from the source has nothing to read yet — it
@@ -94613,6 +94779,7 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
           state.mainlineFetchFailed:
         entry.outcome =
           if state.mainlineUndeclared: "mainline_undeclared"
+          elif state.cloneCorrupt: "clone_corrupt"
           elif state.mainlineFetchFailed: "mainline_fetch_failed"
           else: "mainline_unresolved"
         entry.diagnostic = state.mainlineDiagnostic

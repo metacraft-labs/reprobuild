@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22554,
-      "suite": 5307
+      "case": 22565,
+      "suite": 5311
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26836,
+      "nim-unittest": 26851,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27861,
+    "itemsTotal": 27876,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -379,21 +379,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22554,
-    "casesAddressableThroughTheSurface": 21235,
+    "caseItemsInCatalog": 22565,
+    "casesAddressableThroughTheSurface": 21246,
     "collidingIdentities": 20,
-    "distinctCaseIdentities": 22532,
+    "distinctCaseIdentities": 22543,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3413,
-      "compared": 3422,
+      "agree": 3417,
+      "compared": 3426,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3422,
+    "sourcesAddressableThroughTheSurface": 3426,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3430,
-    "trackedStaticCaseCount": 21651
+    "trackedNimSuiteSources": 3434,
+    "trackedStaticCaseCount": 21662
   },
   "schemaVersion": 2,
   "surface": {
@@ -1760,6 +1760,7 @@
     "libs/repro_tool_profiles/tests/t_zip_extraction_cost_does_not_scale_with_progress_records.nim",
     "libs/repro_workspace_snapshot/tests/t_manifest_validation_and_tree_id.nim",
     "libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim",
+    "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
     "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
@@ -2480,6 +2481,7 @@
     "tests/integration/t_branch_forks_new_workspace_on_feature_branch.nim",
     "tests/integration/t_branch_from_mainlines.nim",
     "tests/integration/t_branch_matching_first_rule_wins_upstream_and_detached.nim",
+    "tests/integration/t_branch_reports_a_corrupt_clone_as_clone_corrupt.nim",
     "tests/integration/t_branch_unpublished_source_head.nim",
     "tests/integration/t_build_action_output_all_passes_action_output_through.nim",
     "tests/integration/t_build_declares_its_pools_to_runquota.nim",
@@ -2744,6 +2746,7 @@
     "tests/integration/t_health_reports_a_refusing_hook_as_not_ok.nim",
     "tests/integration/t_health_reports_a_worktree_unsafe_hooks_path.nim",
     "tests/integration/t_health_reports_certificate_propagation_config.nim",
+    "tests/integration/t_health_reports_clone_integrity.nim",
     "tests/integration/t_health_reports_disjoint_local_branches.nim",
     "tests/integration/t_health_reports_each_layer_status_with_remedy.nim",
     "tests/integration/t_health_reports_forge_repository_renames.nim",
@@ -3019,6 +3022,7 @@
     "tests/integration/t_policy_requiring_an_undeclared_name_fails_the_compile.nim",
     "tests/integration/t_policy_snapshot_rejects_unknown_keys_and_mixed_platforms.nim",
     "tests/integration/t_pool_gc_leaves_no_abandoned_pack_temporaries.nim",
+    "tests/integration/t_pool_gc_rewrites_a_stale_multi_pack_index_first.nim",
     "tests/integration/t_portable_record_binds_nix_store_reads_by_nar_hash.nim",
     "tests/integration/t_post_commit_cache_push_covers_every_active_project.nim",
     "tests/integration/t_post_commit_cache_push_does_not_hold_callers_pipe.nim",

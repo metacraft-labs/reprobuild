@@ -212,7 +212,7 @@ exec "$REAL_GIT" "$@"
         if mode == "text":
           for row in ["manifest", "siblings", "vcs-hooks",
                       "unpublished-heads", "disjoint-local-branches",
-                      "shared-clone-leaves"]:
+                      "clone-integrity", "shared-clone-leaves"]:
             check ("repro health: checking " & row) in progress
           for item in ["repro health: unpublished-heads: lib-a (1/2)",
                        "repro health: unpublished-heads: refs-tree (2/2)",

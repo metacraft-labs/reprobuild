@@ -108,6 +108,7 @@ repro health --json
 | `workspace-ergonomics` | Checks that `workspace-projects.md` exists, is ignored in `.gitignore` and is referenced in `AGENTS.md`. | Yes |
 | `workspace-state-file` | Checks `.repro/workspace-state.toml` for retired filenames or misplaced manifest layers. | Yes (when unskewed) |
 | `local-settings-file` | Reports when per-user `repro-workspace.local.toml` is accidentally tracked by Git. | No |
+| `clone-integrity` | Finds a multi-pack-index that names a missing pack, and refs whose object is missing, naming each lost local commit with its last reflog message. | Yes (rewrites the index; never a ref) |
 | `unpublished-heads` | Warns when participating checkouts sit at local commits that exist on no remote. | No |
 | `disjoint-local-branches` | Warns about unpublished local branches that share no merge-base with the repository's mainline. | No |
 | `shared-clone-leaves` | Inspects checkouts borrowing from shared bare clones for missing pools, broken refetch chains or stale remote refs. | Yes (pools, chains, stale remote refs) |

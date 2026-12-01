@@ -40,6 +40,7 @@ else:
   import std/posix as posix
 
 import git_tool
+import clone_integrity
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
 # of the merged stdout/stderr descriptor. These helpers run inside the build
 # engine's workspace-VCS executor, on the scheduler thread, while the engine's
@@ -2266,10 +2267,8 @@ const
     ## ``fetch.hideRefs`` in every leaf (§3.5).
 
 proc quotePoolShell(value: string): string =
-  ## Git's bundled Windows shell takes POSIX paths and quoting, rather than
-  ## cmd.exe's command syntax or the native process argument quoting.
-  when defined(windows): quoteShellPosix(value.replace('\\', '/'))
-  else: quoteShellPosix(value)
+  ## One word of git's POSIX shell (``git_tool.quoteGitShellWord``).
+  quoteGitShellWord(value)
 
 proc selectedPoolEngine*(): string =
   ## The repro executable this process would serve the transport with, as an
@@ -2309,26 +2308,11 @@ proc leafPoolUploadPackCommand*(pool: string): string =
   quotePoolShell(poolUploadPackLauncherPath(pool))
 
 proc poolTransportShell*(gitBin: string): string =
-  ## The POSIX shell ``gitBin`` runs hooks and ``!`` commands with. Used
-  ## for file redirection: poEvalCommand does not invoke a shell on
-  ## Windows, and cmd.exe cannot safely quote arbitrary paths containing
-  ## percent signs. Git itself already requires this shell. Raises
-  ## ``IOError`` on Windows when it cannot be found.
-  when defined(windows):
-    let declared = runGit(gitBin, ["var", "GIT_SHELL_PATH"])
-    if declared.code == 0 and fileExists(declared.output.strip()):
-      return declared.output.strip()
-    # Older Git versions do not expose GIT_SHELL_PATH. Cover the cmd/, bin/
-    # and mingw64/libexec/git-core/ executable locations in Git for Windows.
-    var directory = absolutePath(gitBin).parentDir
-    for depth in 0 .. 3:
-      for candidate in [directory / "sh.exe", directory / "bin/sh.exe",
-          directory / "usr/bin/sh.exe"]:
-        if fileExists(candidate): return candidate
-      directory = directory.parentDir
-    raise newException(IOError, "could not locate Git's POSIX shell")
-  else:
-    "/bin/sh"
+  ## The POSIX shell ``gitBin`` runs hooks and ``!`` commands with
+  ## (``git_tool.gitPosixShell``, where the lookup lives so modules this one
+  ## imports can redirect git's stdin the same way). Raises ``IOError`` on
+  ## Windows when it cannot be found.
+  gitPosixShell(gitBin)
 
 proc runGitEnv(gitBin: string; args: openArray[string];
                lazyFetch: bool; input = "";
@@ -2367,11 +2351,7 @@ proc runGitEnv(gitBin: string; args: openArray[string];
   var program = gitBin
   var argv = @args
   if inputFile.len > 0:
-    var script = quotePoolShell(gitBin)
-    for arg in args: script.add(" " & quotePoolShell(arg))
-    script.add(" < " & quotePoolShell(inputFile))
-    program = poolTransportShell(gitBin)
-    argv = @["-c", script]
+    (program, argv) = gitInputFileCommand(gitBin, args, inputFile)
   let env = scrubbedGitRepositoryEnv()
   if objectDirectory.len > 0:
     # These are our explicit ingestion store and read-only pool, never the
@@ -5955,6 +5935,17 @@ proc maintainSharedBare*(gitBin, barePath: string;
       result.looseAfter = result.looseBefore
       return
 
+    # A stale multi-pack-index is rewritten, never trusted: an index naming a pack that is gone means packs were removed outside
+    # git, and a gc that reads it compounds that loss instead of reporting
+    # it. When the index cannot be rebuilt, nothing below runs.
+    let staleIndex = refuseOnStaleMultiPackIndex(gitBin, barePath)
+    if staleIndex.len > 0:
+      result.ok = false
+      result.ran = false
+      result.looseAfter = result.looseBefore
+      result.diagnostic = staleIndex
+      return
+
     # The expiry is the POOL's: ``gc.pruneExpire`` and ``gc.recentObjectsHook``
     # from its config (Shared-Clone-Pool-Integrity §3.1, §3.3), so no prune
     # flag is passed. ``--prune=now`` in particular must never appear here:
@@ -6557,6 +6548,12 @@ proc consolidateLeafPool*(gitBin, leaf, canonicalPool: string): SharedCloneResul
         if not recovered:
           result.diagnostic = "consolidation cannot materialize promised object " & id
           return
+    # The repack must not trust a stale multi-pack-index: repacking over one
+    # compounds a loss of packs instead of reporting it.
+    let staleIndex = refuseOnStaleMultiPackIndex(gitBin, commonDir)
+    if staleIndex.len > 0:
+      result.diagnostic = "consolidation " & staleIndex
+      return
     # No --local: objects borrowed from every old pool must be copied. Normal
     # repack retains reflog and linked-worktree roots as well as all refs.
     let packed = runGitEnv(gitBin,
