@@ -17416,6 +17416,36 @@ proc workspaceReportDir*(workspaceRoot: string): string =
   ## hashing is needed.
   workspaceRoot / ".repro" / "build" / "reports"
 
+proc ensureReproStateIgnoredBestEffort*(workspaceRoot: string) =
+  ## Make sure what reprobuild is about to file under
+  ## ``<workspaceRoot>/.repro/`` cannot leave the root's git checkout dirty.
+  ## Call it BEFORE the write, so the state is ignored from the moment it
+  ## exists.
+  ##
+  ## A repository that commits ``repro.lock`` and nothing else of a workspace
+  ## is its own workspace root (MO-2). Its ``.gitignore`` has no reason to
+  ## name ``.repro/``, and the managed ``info/exclude`` block that lists it is
+  ## written only by the workspace verbs, so the first thing to file state
+  ## there (the managed ``post-commit`` hook's report, on the first commit)
+  ## left ``?? .repro/`` behind. The pre-push gate then refused every push of
+  ## that repository as dirty, and every retry the same way, because each
+  ## commit filed the report again. Same rule,
+  ## and same narrow form, as the generated index
+  ## (``prepareGeneratedIndexDestination``): only the state entry is added
+  ## (``ensureReproStateIgnored``), never a full regeneration of the block.
+  ##
+  ## Best-effort: a root that is not a git checkout has no tree to dirty, and
+  ## failing to update the block must never fail the write or the verb.
+  if workspaceRoot.len == 0 or not dirExists(workspaceRoot):
+    return
+  try:
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      return
+    discard ensureReproStateIgnored(gitBin, absolutePath(workspaceRoot))
+  except CatchableError:
+    discard
+
 proc reportDestination*(spec: ReportSpec; workspaceRoot, verb: string): string =
   ## Absolute path the FULL report must be written to, or ``""`` when no
   ## report was requested (in which case the writer is a no-op).
@@ -17425,6 +17455,10 @@ proc reportDestination*(spec: ReportSpec; workspaceRoot, verb: string): string =
     return absolutePath(spec.path)
   if workspaceRoot.len == 0:
     return ""
+  # Every caller writes the report at the path returned here, so the default
+  # location is made safe to write into here, once, rather than at each of
+  # the verbs' writers.
+  ensureReproStateIgnoredBestEffort(workspaceRoot)
   workspaceReportDir(workspaceRoot) / (verb & "-report.json")
 
 proc failureReportDestination*(spec: ReportSpec; workspaceRoot, verb: string;
@@ -17436,6 +17470,9 @@ proc failureReportDestination*(spec: ReportSpec; workspaceRoot, verb: string;
   ## flag at the worst possible moment, and a re-run may not reproduce.
   if spec.suppressed or exitCode == 0 or workspaceRoot.len == 0:
     return ""
+  # A failed gate writes this unasked, so without the ignore its own
+  # post-mortem would be the dirt that refuses the next attempt.
+  ensureReproStateIgnoredBestEffort(workspaceRoot)
   workspaceReportDir(workspaceRoot) / (verb & "-failure-report.json")
 
 const WorkspaceFailureReportSchemaId* = "reprobuild.workspace.failure-report.v1"
@@ -17541,6 +17578,7 @@ proc writePromptCache*(workspaceRoot, verb: string;
       "driftRepos": drift,
     }
     let path = promptCachePath(workspaceRoot)
+    ensureReproStateIgnoredBestEffort(workspaceRoot)
     createDir(parentDir(path))
     writeFile(path, pretty(doc, indent = 2) & "\n")
   except CatchableError:
@@ -56449,6 +56487,13 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     result.report = report
     return
 
+  # Sync files its own state under the root's ``.repro/`` (engine cache,
+  # force-push records) and classifies the root's cleanliness below. In an
+  # MO-2 committed-lock repository nothing may have ignored that directory
+  # yet, and a ``.repro/`` left by an earlier writer would have the root
+  # refused as ``case=dirty``; settle the ignore before either happens.
+  ensureReproStateIgnoredBestEffort(args.workspaceRoot)
+
   # Step 3: resolve the git identity once.
   let identity = ensureGitToolResolvable(
     args.toolProvisioning, getEnv("PATH"))
@@ -63929,6 +63974,12 @@ proc commitHookReportDir(workspaceRoot: string): string =
   ## actually reads. See ``emitPostCommitWarning``.
   if workspaceRoot.len == 0 or not isInitializedWorkspace(workspaceRoot):
     return ""
+  # Every writer files into the directory returned here, so it is made
+  # ignored here, before any of them creates it. In an MO-2 committed-lock
+  # repository this is the FIRST thing that ever writes ``.repro/``, on the
+  # first commit after `repro hooks ensure --vcs`, before any workspace verb
+  # has written the managed ``info/exclude`` block.
+  ensureReproStateIgnoredBestEffort(workspaceRoot)
   workspaceReportDir(workspaceRoot)
 
 proc managedHookRefusalRecordDir(repoRoot: string): string =
@@ -78422,6 +78473,12 @@ proc executeCheckPrePush(parsed: CheckArgs;
   # below, where an evidence-only repo is verified from published evidence and
   # a shared-private repo is an actionable clone-required error.
   var unreadablePrivate: seq[ResolvedRepo]
+  # Reprobuild's own state under the root's ``.repro/`` is never a reason to
+  # refuse a push. The writers ignore it before filing, but a checkout
+  # dirtied by a build that predates them still carries ``?? .repro/``; the
+  # gate is what such a checkout runs next, so it settles the ignore before
+  # it observes the root's cleanliness.
+  ensureReproStateIgnoredBestEffort(parsed.workspaceRoot)
   proc observeCheckout(obs: var RepoObs; remoteName: string) =
     ## The M4 evidence triple (HEAD, clean, published) plus the branch, for a
     ## checkout already known to be a git worktree. ``remoteName`` scopes the

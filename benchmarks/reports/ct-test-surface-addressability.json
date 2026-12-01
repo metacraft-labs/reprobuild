@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22486,
-      "suite": 5287
+      "case": 22490,
+      "suite": 5288
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26748,
+      "nim-unittest": 26753,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27773,
+    "itemsTotal": 27778,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22486,
-    "casesAddressableThroughTheSurface": 21167,
+    "caseItemsInCatalog": 22490,
+    "casesAddressableThroughTheSurface": 21171,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22466,
+    "distinctCaseIdentities": 22470,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3401,
-      "compared": 3410,
+      "agree": 3402,
+      "compared": 3411,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3410,
+    "sourcesAddressableThroughTheSurface": 3411,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3418,
-    "trackedStaticCaseCount": 21583
+    "trackedNimSuiteSources": 3419,
+    "trackedStaticCaseCount": 21587
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "7b909c639afffd4809fbdc0baff64304c0b37a9cb185077fc9d2b489ac840f67"
+    "sha256": "c4b001d5c5b3ac3a7a25875d33cef8d1e874a2a46acd420846b15728c2394455"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3136,6 +3136,7 @@
     "tests/integration/t_repro_push_sync_integrates_upstream_then_publishes.nim",
     "tests/integration/t_repro_reap_verb_is_dispatched.nim",
     "tests/integration/t_repro_runtime_dlopen_without_library_path.nim",
+    "tests/integration/t_repro_state_never_dirties_a_committed_lock_repo.nim",
     "tests/integration/t_repro_test_ends_with_test_counts.nim",
     "tests/integration/t_repro_test_issues_certificate_by_default_in_clean_state.nim",
     "tests/integration/t_repro_test_of_a_project_path_runs_that_projects_tests.nim",

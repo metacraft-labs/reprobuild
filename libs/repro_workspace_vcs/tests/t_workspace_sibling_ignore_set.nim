@@ -31,6 +31,13 @@
 ##     git dir for a linked worktree (not ``.git/worktrees/<name>``), and
 ##     under the root's prefix when the root sits below the top level.
 ##     Asserted through ``git status``, not by reading the file back.
+##   - ``repro_state_is_ignored_before_any_regeneration`` — a root with no
+##     managed block yet (an MO-2 committed-lock repository right after
+##     ``git init``) gets ``/.repro/`` in the real-directory form, so state
+##     filed there afterwards leaves ``git status`` empty. A root that tracks
+##     something under ``.repro/`` gets only ``/.repro/build/``, so a new
+##     durable file beside the tracked one stays visible. A nested root gets
+##     the entry under its prefix, as for the index.
 ##
 ## Skip rule: ``git`` missing on PATH (the convention the workspace suite
 ## already follows).
@@ -334,3 +341,64 @@ suite "workspace sibling ignore set":
       writeFile(nested / "workspace-projects.md", "generated\n")
       check git(gitBin, main, "status", "--porcelain").strip() == ""
       check "/sub/workspace-projects.md" in managedBlock(readFile(excludePath(main)))
+
+  test "repro_state_is_ignored_before_any_regeneration":
+    # `git` missing is a hard failure here, not a skip: a skip reads as a pass.
+    let gitBin = findExe("git")
+    doAssert gitBin.len > 0, "git must be on PATH for this case"
+    block:
+      let scratch = createTempDir("repro-sibling-ignore-state-", "")
+      defer: removeDir(scratch)
+      # No workspace verb has run: there is no managed block at all.
+      let root = scratch / "committed-lock"
+      seedWorkspaceRoot(gitBin, root)
+      check not fileExists(excludePath(root)) or
+        managedBlock(readFile(excludePath(root))).len == 0
+
+      let added = ensureReproStateIgnored(gitBin, root)
+      check added.ok
+      check added.changed
+      check managedBlock(readFile(excludePath(root))).contains(
+        ReproStateDirIgnoreEntry)
+      # What the managed commit hooks file on the first commit.
+      createDir(root / ".repro" / "build" / "reports")
+      writeFile(root / ".repro" / "build" / "reports" / "post-commit-lock.log",
+        "no-lock-failed\n")
+      # PRIMARY: git itself has nothing to report.
+      check git(gitBin, root, "status", "--porcelain").strip() == ""
+      # Idempotent: a second call leaves the file alone.
+      check not ensureReproStateIgnored(gitBin, root).changed
+      # The real-directory form: the entry does not also hide a FILE of
+      # that name elsewhere, and a full regeneration agrees on the spelling.
+      check refreshWorkspaceSiblingIgnores(gitBin, root).entries.contains(
+        ReproStateDirIgnoreEntry)
+
+      # A root that TRACKS something under `.repro/` (the native-root layout
+      # commits its marker there): only the disposable tree is ignored.
+      let native = scratch / "native-root"
+      seedWorkspaceRoot(gitBin, native)
+      createDir(native / ".repro" / "workspace")
+      writeFile(native / ".repro" / "workspace" / "workspace.toml", "x = 1\n")
+      discard git(gitBin, native, "add", ".repro")
+      discard git(gitBin, native, "commit", "-m", "marker")
+      check ensureReproStateIgnored(gitBin, native).ok
+      let nativeBlock = managedBlock(readFile(excludePath(native)))
+      check ReproDisposableTreeIgnoreEntry in nativeBlock
+      check ReproStateDirIgnoreEntry notin nativeBlock
+      createDir(native / ".repro" / "build" / "reports")
+      writeFile(native / ".repro" / "build" / "reports" / "x.log", "x\n")
+      check git(gitBin, native, "status", "--porcelain").strip() == ""
+      # A new durable file beside the tracked marker is still reported.
+      writeFile(native / ".repro" / "workspace" / "signing.key", "k\n")
+      check git(gitBin, native, "status", "--porcelain").strip() ==
+        "?? .repro/workspace/signing.key"
+
+      # A nested root: the entry carries the prefix, as for the index.
+      let nested = native / "sub"
+      createDir(nested)
+      removeFile(native / ".repro" / "workspace" / "signing.key")
+      check ensureReproStateIgnored(gitBin, nested).ok
+      createDir(nested / ".repro" / "build")
+      writeFile(nested / ".repro" / "build" / "y.log", "y\n")
+      check git(gitBin, native, "status", "--porcelain").strip() == ""
+      check "/sub/.repro/" in managedBlock(readFile(excludePath(native)))
