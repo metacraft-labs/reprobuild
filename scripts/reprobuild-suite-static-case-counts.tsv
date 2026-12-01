@@ -761,6 +761,7 @@ libs/repro_infra/tests/t_smoke_repro_infra.nim	nim	231
 libs/repro_infra/tests/t_system_generations_distinct_within_one_second.nim	nim	4
 libs/repro_infra/tests/t_system_profile_addon_fields.nim	nim	7
 libs/repro_infra/tests/t_two_applies_with_different_state_dirs_never_overlap.nim	nim	5
+libs/repro_interface_artifacts/tests/t_a_named_package_tree_and_a_newer_sibling_never_mix.nim	nim	2
 libs/repro_interface_artifacts/tests/t_a_slow_compile_that_progresses_is_not_killed.nim	nim	13
 libs/repro_interface_artifacts/tests/t_an_envelope_newer_than_the_engine_names_both_versions.nim	nim	4
 libs/repro_interface_artifacts/tests/t_compiler_crash_is_not_a_compile_error.nim	nim	12
@@ -3353,7 +3354,7 @@ tests/unit/t_provider_graph_snapshot_version_skew.nim	nim	11
 tests/unit/t_provider_response_resolves_shared_resolution_paths.nim	nim	3
 tests/unit/t_provider_snapshot_binary_binding.nim	nim	4
 tests/unit/t_provider_startup_body_containment.nim	nim	14
-tests/unit/t_python3_provides_its_own_name.nim	nim	2
+tests/unit/t_python3_provides_its_own_name.nim	nim	3
 tests/unit/t_reasoned_skip_compiles_on_any_unittest.nim	nim	3
 tests/unit/t_recipe_compile_honours_the_reprobuild_libs_override.nim	nim	6
 tests/unit/t_recipe_constraint_reader.nim	nim	35

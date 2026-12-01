@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3410,
-    "pureUnitConsolidationGroups": 99,
+    "nimTestBinaries": 3411,
+    "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3474
+    "testEntries": 3475
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1573,7 +1573,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 26,
+      "count": 25,
       "defines": [],
       "dependencyShape": [
         "repro_dsl_stdlib",
@@ -1604,7 +1604,6 @@
         "tests/unit/t_m9r4_library_api_exports.nim",
         "tests/unit/t_m9r6_convention_narrowing_default_synthesis.nim",
         "tests/unit/t_m9r79_constructors_compile.nim",
-        "tests/unit/t_python3_provides_its_own_name.nim",
         "tests/unit/t_shared_mime_info_dev_stub.nim",
         "tests/unit/t_voice_model_packages.nim"
       ],
@@ -1778,6 +1777,22 @@
       "count": 2,
       "defines": [],
       "dependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/unit",
+      "sources": [
+        "tests/unit/t_m9r12_sh_inline_exec_and_typed_tool_fallback.nim",
+        "tests/unit/t_python3_provides_its_own_name.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
         "io_mon"
       ],
       "owner": "tests/unit",
@@ -1909,7 +1924,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1944,
+      "integration": 1945,
       "platform/destructive": 212,
       "pure unit": 871,
       "unclassified": 415
@@ -2132,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3410,
+    "nimTestBinaryCount": 3411,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3474
+    "testEntryCount": 3475
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -23889,6 +23904,23 @@
       "source": "libs/repro_infra/tests/t_two_applies_with_different_state_dirs_never_overlap.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_named_package_tree_and_a_newer_sibling_never_mix",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_a_named_package_tree_and_a_newer_sibling_never_mix.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -71126,13 +71158,15 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_python3_provides_its_own_name.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -1382,17 +1382,17 @@
     "nim-fork-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795845474,
-        "narHash": "sha256-1biEfiiEgAH6bi9s+sXg756WmQfP1f55bSITujIwQn0=",
+        "lastModified": 1796076048,
+        "narHash": "sha256-MFnQUHmi+ZLuwgJk8xvFJJL7gVT3YMd0dGTB9MlMDXs=",
         "ref": "codetracer",
-        "rev": "4fda9ccd07644eec855b3e645343b2a23a05c27b",
-        "revCount": 23199,
+        "rev": "1bfa820689c03ec10c4a266a421cb7d46a3d2979",
+        "revCount": 23202,
         "type": "git",
         "url": "https://github.com/metacraft-labs/nim"
       },
       "original": {
         "ref": "codetracer",
-        "rev": "4fda9ccd07644eec855b3e645343b2a23a05c27b",
+        "rev": "1bfa820689c03ec10c4a266a421cb7d46a3d2979",
         "type": "git",
         "url": "https://github.com/metacraft-labs/nim"
       }

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22438,
-      "suite": 5278
+      "case": 22441,
+      "suite": 5279
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26691,
+      "nim-unittest": 26695,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27716,
+    "itemsTotal": 27720,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22438,
-    "casesAddressableThroughTheSurface": 21119,
+    "caseItemsInCatalog": 22441,
+    "casesAddressableThroughTheSurface": 21122,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22418,
+    "distinctCaseIdentities": 22421,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3393,
-      "compared": 3402,
+      "agree": 3394,
+      "compared": 3403,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3402,
+    "sourcesAddressableThroughTheSurface": 3403,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3410,
-    "trackedStaticCaseCount": 21535
+    "trackedNimSuiteSources": 3411,
+    "trackedStaticCaseCount": 21538
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
+    "sha256": "e5e93bc385d714101dd74ee38fe005080f449098852be815087bb97b25173c79"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1120,6 +1120,7 @@
     "libs/repro_infra/tests/t_system_generations_distinct_within_one_second.nim",
     "libs/repro_infra/tests/t_system_profile_addon_fields.nim",
     "libs/repro_infra/tests/t_two_applies_with_different_state_dirs_never_overlap.nim",
+    "libs/repro_interface_artifacts/tests/t_a_named_package_tree_and_a_newer_sibling_never_mix.nim",
     "libs/repro_interface_artifacts/tests/t_a_slow_compile_that_progresses_is_not_killed.nim",
     "libs/repro_interface_artifacts/tests/t_an_envelope_newer_than_the_engine_names_both_versions.nim",
     "libs/repro_interface_artifacts/tests/t_compiler_crash_is_not_a_compile_error.nim",
