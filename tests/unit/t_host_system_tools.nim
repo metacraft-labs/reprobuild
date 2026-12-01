@@ -10,6 +10,9 @@ package hostCoreutilsConsumer:
   uses:
     "cut"
     "uname"
+    "env"
+    "timeout"
+    "date"
 
 proc findPackage(name: string): PackageDef =
   for pkg in registeredPackages():
@@ -30,8 +33,8 @@ suite "host system tool provisioning":
   test "host Coreutils channels reach consumer tool identities":
     let iface = toProjectInterface(findPackage("hostCoreutilsConsumer"),
       registeredPackages())
-    require iface.toolUses.len == 2
-    for command in ["cut", "uname"]:
+    require iface.toolUses.len == 5
+    for command in ["cut", "uname", "env", "timeout", "date"]:
       let uses = iface.toolUses.filterIt(it.executableName == command)
       require uses.len == 1
       require uses[0].nixProvisioning.len == 1
@@ -64,7 +67,11 @@ suite "host system tool provisioning":
       check pkg.nixProvisioning[0].executablePath == "bin/" & tool
 
   test "staging helpers use the pinned Nix coreutils provider":
-    for tool in ["head", "ln", "sort"]:
+    # `env`, `timeout` and `date` too: reprobuild's own recipe lists them for
+    # its POSIX release-smoke edges, and with no package declaring them a
+    # `--tool-provisioning=nix` build refused before planning ("env ... does
+    # not declare provisioning: nixPackage metadata"), on every POSIX host.
+    for tool in ["head", "ln", "sort", "env", "timeout", "date"]:
       let pkg = findPackage(tool)
       check pkg.nixProvisioning.len == 1
       check pkg.nixProvisioning[0].selector == "nixpkgs#coreutils"
@@ -82,7 +89,8 @@ suite "host system tool provisioning":
       "head": "8.32", "tail": "8.32", "cat": "8.32", "ls": "8.32",
       "od": "8.32", "tr": "8.32", "wc": "8.32", "cut": "8.32",
       "uname": "8.32", "ln": "8.32", "sort": "8.32", "tee": "8.32", "true": "8.32",
-      "mktemp": "8.32", "grep": "3.0", "cmp": "3.12", "diff": "3.12"}
+      "mktemp": "8.32", "env": "8.32", "timeout": "8.32", "date": "8.32",
+      "grep": "3.0", "cmp": "3.12", "diff": "3.12"}
     for (tool, wanted) in expected:
       checkpoint tool
       let pkg = findPackage(tool)
