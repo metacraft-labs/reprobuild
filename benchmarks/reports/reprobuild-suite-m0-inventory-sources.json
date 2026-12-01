@@ -4,7 +4,7 @@
     "nimTestBinaries": 3408,
     "pureUnitConsolidationGroups": 99,
     "pureUnitTests": 871,
-    "staticallyDetectedRuntimeCompilerFlowTests": 168,
+    "staticallyDetectedRuntimeCompilerFlowTests": 167,
     "testEntries": 3472
   },
   "pureUnitConsolidationCandidates": [
@@ -2156,26 +2156,6 @@
         }
       ],
       "source": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim"
-    },
-    {
-      "class": "platform/destructive",
-      "matches": [
-        {
-          "assignedCommandVariable": "res",
-          "commandVariableExecuted": false,
-          "directExecutionLine": true,
-          "executedVariables": [
-            "killerBin"
-          ],
-          "line": 173,
-          "path": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
-          "patterns": [
-            "gcc"
-          ],
-          "snippet": "let res = execCmdEx(\"gcc \" & quoteShell(sourcePath) & \" -o \" &"
-        }
-      ],
-      "source": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim"
     },
     {
       "class": "graph-fixture",
@@ -14858,7 +14838,7 @@
       "source": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 2,
-      "staticallyDetectedRuntimeCompilerFlow": true,
+      "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
     {

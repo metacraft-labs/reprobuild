@@ -203,6 +203,8 @@ const
   installMirrorFixtureRoot = "build/test-fixtures/install-mirror-runtime"
   preloadHostAllocatorFixtureRoot =
     "build/test-fixtures/preload-host-allocator"
+  windowsKillBeforeFlushFixtureRoot =
+    "build/test-fixtures/windows-kill-before-flush"
 
   ctShimProtocolThreeTests = TestGraphArtifact(
     path: ctShimFixtureRoot & "/fixture_protocol_three_tests",
@@ -702,6 +704,22 @@ const
       artifacts: @[nixPackageFixtureArtifact]),
     TestGraphArtifacts(source: nixPackageGateSources[1],
       artifacts: @[nixPackageFixtureArtifact])]
+    else: @[]) & (when defined(windows): @[
+    # Windows only, where the producing edges are declared: the canary's
+    # monitored fixture and its external killer. Spelled with `.exe`, which
+    # the edges write, so the typed input is taken as declared.
+    TestGraphArtifacts(
+      source: "libs/repro_build_engine/tests/" &
+        "t_windows_level1_kill_before_flush_canary.nim",
+      artifacts: @[
+        TestGraphArtifact(
+          path: windowsKillBeforeFlushFixtureRoot & "/fixture.exe",
+          actionId:
+            "reprobuild.test_fixtures.windows_kill_before_flush_fixture"),
+        TestGraphArtifact(
+          path: windowsKillBeforeFlushFixtureRoot & "/killer.exe",
+          actionId:
+            "reprobuild.test_fixtures.windows_kill_before_flush_killer")])]
     else: @[])
 
 # Project-DSL-Composition M6: the generated test-edge table.

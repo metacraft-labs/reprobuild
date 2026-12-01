@@ -80,7 +80,8 @@
 
 import std/[os, osproc, strutils, unittest]
 
-from repro_test_support import testCaseScratchSlug, prepareMonitorTools
+from repro_test_support import testCaseScratchSlug, prepareMonitorTools,
+  requireBinary, graphArtifactPath
 import repro_build_engine
 import repro_local_store
 import repro_core/paths
@@ -95,85 +96,16 @@ type
 let TmpDir = absolutePath("build/test-tmp/" &
   "t_windows_level1_kill_before_flush-" & testCaseScratchSlug())
 
-const FixtureSource = """
-#include <stdio.h>
-#include <windows.h>
-
-/* argv[1]: a pidfile this process writes its own pid to, FIRST, so an
-   outside killer can find it (io-mon's own Windows launcher gives no
-   live handle to the caller: it spawns and waits in one call, so the
-   kill cannot come through it -- it has to come through a pid this
-   process names itself).
-   argv[2]: a throwaway file to open+close, settling the start-up batch.
-   argv[3]: the input to read (the one the canary means to lose).
-   argv[4]: an output path to write, then the fixture waits to be killed. */
-int main(int argc, char** argv) {
-  FILE* p = fopen(argv[1], "w");
-  if (p) {
-    fprintf(p, "%lu", (unsigned long)GetCurrentProcessId());
-    fclose(p);
-  }
-  Sleep(300);
-  FILE* s = fopen(argv[2], "rb");
-  if (s) fclose(s);
-  FILE* f = fopen(argv[3], "rb");
-  char buf[64];
-  if (f) {
-    fread(buf, 1, sizeof(buf), f);
-  }
-  FILE* o = fopen(argv[4], "wb");
-  if (o) {
-    fwrite("done\\n", 1, 5, o);
-    fclose(o);
-  }
-  Sleep(10000);
-  return 0;
-}
-"""
-
-const KillerSource = """
-#include <stdio.h>
-#include <windows.h>
-
-/* argv[1]: the pidfile to poll for (the fixture writes its own pid there,
-   first thing). This process is never monitored and never touches
-   io-mon: it is a second, independent process, so `runMonitored`'s wait
-   for the fixture stays on the test's own main thread exactly as
-   `io_mon.runMonitored` is designed to be called, and the kill itself
-   runs no code inside the fixture at all. */
-int main(int argc, char** argv) {
-  unsigned long pid = 0;
-  for (int tries = 0; tries < 2000 && pid == 0; tries++) {
-    FILE* f = fopen(argv[1], "r");
-    if (f) {
-      fscanf(f, "%lu", &pid);
-      fclose(f);
-    }
-    if (pid == 0) Sleep(5);
-  }
-  if (pid == 0) return 1;
-  /* The fixture sleeps 300 ms before touching anything the monitor would
-     see; 450 ms from here gives its settling call, its target read and
-     its output write time to all have happened, well before its OWN
-     10 s final sleep would let it exit on its own. */
-  Sleep(450);
-  HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-  if (h) {
-    TerminateProcess(h, 137);
-    CloseHandle(h);
-  }
-  return 0;
-}
-"""
-
-proc compileProgram(sourcePath, outputPath: string) =
-  # `cc` is the POSIX name; this host's WinLibs toolchain ships `gcc.exe`
-  # only, no `cc` shim.
-  let res = execCmdEx("gcc " & quoteShell(sourcePath) & " -o " &
-    quoteShell(outputPath))
-  if res.exitCode != 0:
-    echo res.output
-  doAssert res.exitCode == 0, "compile failed for " & sourcePath
+const
+  # The two helper programs are built by the graph, not by this test
+  # (`reprobuild.test_fixtures.windows_kill_before_flush_*` edges in
+  # `repro.nim`, from `tests/fixtures/windows-kill-before-flush/`), and are
+  # typed inputs of this test's execute edge, so editing either source
+  # re-runs it. Windows only, as is the canary.
+  FixtureBinPath = "build/test-fixtures/windows-kill-before-flush/fixture.exe"
+  FixtureEdge = "reprobuild.test_fixtures.windows_kill_before_flush_fixture"
+  KillerBinPath = "build/test-fixtures/windows-kill-before-flush/killer.exe"
+  KillerEdge = "reprobuild.test_fixtures.windows_kill_before_flush_killer"
 
 var shimReady = false
 var shimPath: string
@@ -281,14 +213,10 @@ when defined(windows):
       createDir(TmpDir)
 
     test "the canary: a process killed from outside is Level 1, and withheld":
-      let fixtureSrc = TmpDir / "fixture.c"
-      let fixtureBin = TmpDir / "fixture.exe"
-      writeFile(fixtureSrc, FixtureSource)
-      compileProgram(fixtureSrc, fixtureBin)
-      let killerSrc = TmpDir / "killer.c"
-      let killerBin = TmpDir / "killer.exe"
-      writeFile(killerSrc, KillerSource)
-      compileProgram(killerSrc, killerBin)
+      let fixtureBin = requireBinary(graphArtifactPath(FixtureBinPath),
+        FixtureEdge)
+      let killerBin = requireBinary(graphArtifactPath(KillerBinPath),
+        KillerEdge)
 
       let project = newProject("producer")
 

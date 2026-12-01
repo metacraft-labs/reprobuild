@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22414,
-      "suite": 5273
+      "case": 22428,
+      "suite": 5276
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26662,
+      "nim-unittest": 26679,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27687,
+    "itemsTotal": 27704,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22414,
-    "casesAddressableThroughTheSurface": 21095,
+    "caseItemsInCatalog": 22428,
+    "casesAddressableThroughTheSurface": 21109,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22394,
+    "distinctCaseIdentities": 22408,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3388,
-      "compared": 3397,
+      "agree": 3391,
+      "compared": 3400,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3397,
+    "sourcesAddressableThroughTheSurface": 3400,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3405,
-    "trackedStaticCaseCount": 21511
+    "trackedNimSuiteSources": 3408,
+    "trackedStaticCaseCount": 21525
   },
   "schemaVersion": 2,
   "surface": {
@@ -713,6 +713,7 @@
     "libs/repro_cli_support/tests/t_catalog_preparation_anchor.nim",
     "libs/repro_cli_support/tests/t_catalog_publication.nim",
     "libs/repro_cli_support/tests/t_cli_parse_reads_only_declared_env.nim",
+    "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
     "libs/repro_cli_support/tests/t_connection_ends_with_its_leaf.nim",
     "libs/repro_cli_support/tests/t_cross_target_flag.nim",
     "libs/repro_cli_support/tests/t_daemon_carried_environment.nim",
@@ -734,6 +735,7 @@
     "libs/repro_cli_support/tests/t_every_refusal_reaches_the_sink.nim",
     "libs/repro_cli_support/tests/t_f5_the_session_minted_record_merges_without_losing_rows.nim",
     "libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim",
+    "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim",
     "libs/repro_cli_support/tests/t_hcr_support_profile_follows_the_host.nim",
     "libs/repro_cli_support/tests/t_home_export_ignores_host_local_lock.nim",
     "libs/repro_cli_support/tests/t_image_identity_is_declared_not_filename.nim",
@@ -787,6 +789,7 @@
     "libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim",
     "libs/repro_cli_support/tests/t_sub_tool_link_channels.nim",
     "libs/repro_cli_support/tests/t_test_counts_line.nim",
+    "libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim",
     "libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim",
     "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
     "libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim",
