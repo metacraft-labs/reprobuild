@@ -489,6 +489,22 @@ proc restoreMemoOutputs*(remote: MemoRemote; record: PortableMemoRecord;
 
 # --- publish -----------------------------------------------------------------
 
+proc publishTargetRemote(remote: MemoRemote): MemoRemote =
+  ## `remote` reading only the cache it publishes to. A record is
+  ## discoverable on a cache only when that cache holds a path-set slot
+  ## naming it, so the slot a publish looks for, writes and confirms is read
+  ## there and nowhere else: a matching slot on another trusted cache says
+  ## nothing about what this cache's consumers can find. Lookups keep every
+  ## trusted endpoint. The publish endpoint is matched against the trusted
+  ## endpoints by URL, ignoring a trailing `/`; when none is it, the result
+  ## has no endpoints and no slot can be confirmed.
+  result = remote
+  result.endpoints = @[]
+  let target = remote.publishEndpoint.strip(leading = false, chars = {'/'})
+  for endpoint in remote.endpoints:
+    if endpoint.baseUrl.strip(leading = false, chars = {'/'}) == target:
+      result.endpoints.add(endpoint)
+
 proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
                   record: PortableMemoRecord; withOutputs = true):
     MemoPublishAttempt =
@@ -500,6 +516,17 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
   result.slot = -1
   if not remote.canPublish:
     result.reason = "no publisher keypair"
+    return
+  # The path-set slot that makes a record discoverable is read back from
+  # the cache it is published to, so that cache must be one this host
+  # substitutes from. Checked before anything is uploaded: a record without
+  # a slot is never found.
+  let own = publishTargetRemote(remote)
+  if own.endpoints.len == 0:
+    result.reason = "refusing to publish: the cache it would go to (" &
+      remote.publishEndpoint & ") is not among the configured substitution " &
+      "endpoints, so the path-set slot that makes a record discoverable " &
+      "cannot be read back"
     return
   let psHash = pathSetHash(record.pathSet)
   let recordId = memoRecordIdentity(remote, record.weakHex, psHash,
@@ -528,12 +555,12 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
     if not published.ok:
       result.reason = published.reason
       return
-    # Discoverability.
+    # Discoverability, on the cache the record was published to (`own`).
     removeDir(extendedPath(stage))
     createDir(extendedPath(stage))
     writeBytes(stage / StagedPathSetName, encodePathSet(record.pathSet))
     for slot in 0 ..< MaxPathSetSlots:
-      let held = fetchPathSetSlot(remote, record.weakHex, slot)
+      let held = fetchPathSetSlot(own, record.weakHex, slot)
       if held.state != ssMissing:
         if held.state == ssPresent and pathSetHash(held.pathSet) == psHash:
           result.ok = true
@@ -547,7 +574,7 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
         return
       # Another publisher may have taken the same free slot a moment
       # earlier or later; only a slot that reads back as ours counts.
-      let confirm = fetchPathSetSlot(remote, record.weakHex, slot)
+      let confirm = fetchPathSetSlot(own, record.weakHex, slot)
       if confirm.state == ssPresent and
           pathSetHash(confirm.pathSet) == psHash:
         result.ok = true
