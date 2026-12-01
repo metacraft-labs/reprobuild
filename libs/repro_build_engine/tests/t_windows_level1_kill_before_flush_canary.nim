@@ -1,6 +1,5 @@
-## Windows Level-1 kill-before-flush canary (M17 section 8, V6; spec:
-## reprobuild-pm spec/Test-Designs/M17-Section-8-Gates.md section 6,
-## amendment of 2026-11-30). An edge the monitor
+## Windows Level-1 kill-before-flush canary (M17 section 8, V6, as amended
+## on 2026-11-30). An edge the monitor
 ## cannot observe completely must not publish.
 ##
 ## The canary: a REAL child process writes its own pid to a file FIRST,
@@ -27,9 +26,9 @@
 ## designed to. Second, an earlier version of this file ran `runMonitored`
 ## on a second THREAD instead (so the main thread could discover the pid
 ## and kill independently) and that segfaulted inside `io_mon/encode.nim`'s
-## `dealloc` on the very first call -- a real io-mon defect, filed as
-## reprobuild-pm issues/2026-11-30-io-mon-windows-runmonitored-segfaults-
-## when-driven-off-the-main-thread.md, and NOT worked around here with
+## `dealloc` on the very first call -- a real io-mon defect (`runMonitored`
+## on Windows segfaults when it is driven off the main thread), NOT worked
+## around here with
 ## another `{.cast(gcsafe).}`. The killer process, started before
 ## `runMonitored` is even called, sidesteps both problems: `runMonitored`
 ## runs once, blocking, on this test's only thread, and the kill comes from
