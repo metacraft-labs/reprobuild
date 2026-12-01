@@ -47,6 +47,12 @@ const FixtureRelRoot = "tests/fixtures/nix-daemon-local-flake"
 const FixtureSelector = ".#hello-sh"
 const FixtureExecutable = "bin/reprobuild-nix-daemon-fixture"
 
+proc receiptStorePath(receipt: string): string =
+  ## The first output a receipt names, read as its own reader reads it: a
+  ## line carries the output's NAR hash after its path.
+  let paths = readNixReceiptPaths(receipt)
+  if paths.len > 0: paths[0] else: ""
+
 proc findRepoRoot(): string =
   var dir = currentSourcePath().parentDir
   while dir.len > 0:
@@ -150,7 +156,7 @@ when defined(linux):
       let receipt = workDir / ("receipt-" & tag & "-" & $i)
       let res = executeBuiltinAction(foreignProvisionAction(
         "fake#tool-" & tag & "-" & $i, receipt, workDir))
-      if res.status == asSucceeded and dirExists(readFile(receipt).strip()):
+      if res.status == asSucceeded and dirExists(receiptStorePath(receipt)):
         results.writeLine("OK")
       else:
         results.writeLine("FAIL " & res.stderr.strip().replace("\n", " | "))
@@ -535,7 +541,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
 
     # Verify receipt output contains a valid Nix store path
     check fileExists(receiptFile)
-    let storePath = readFile(receiptFile).strip()
+    let storePath = receiptStorePath(receiptFile)
     check storePath.startsWith("/nix/store/")
     check fileExists(storePath / FixtureExecutable)
     checkpoint("Resolved store path: " & storePath)
@@ -631,7 +637,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       checkpoint(res.stderr)
       require res.status == asSucceeded
       require fileExists(receipt)
-      check fileExists(readFile(receipt).strip() / FixtureExecutable)
+      check fileExists(receiptStorePath(receipt) / FixtureExecutable)
       let reads = res.evidence.provisionerReportedInputs
       checkpoint("Symlink cwd: " & linkedRoot)
       checkpoint("Canonical cwd: " & expandFilename(linkedRoot))
@@ -659,7 +665,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       checkpoint(outside.stderr)
       require outside.status == asSucceeded
       require fileExists(outsideReceipt)
-      check fileExists(readFile(outsideReceipt).strip() / FixtureExecutable)
+      check fileExists(receiptStorePath(outsideReceipt) / FixtureExecutable)
       let outsideReads = outside.evidence.provisionerReportedInputs
       checkpoint("Outside dependencies: " & $outsideReads)
       for name in ["flake.nix", "flake.lock"]:
@@ -688,7 +694,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         receipt, f.root))
       checkpoint(res.stderr)
       check res.status == asSucceeded
-      check dirExists(readFile(receipt).strip())
+      check dirExists(receiptStorePath(receipt))
 
     test "an edge with a relative or empty cwd sends an absolute root":
       # The helper is shared and runs from ``/``, so it refuses a missing or

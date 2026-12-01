@@ -25,32 +25,53 @@
 ## terminated, and always before ``close`` on the process (closing the
 ## stream under a reading thread is undefined).
 
-from repro_core/process_streams import drainStream
-import std/[osproc, streams]
+## The reader thread never holds the output in a Nim string: a string built
+## there belongs to that thread's allocator region, and freeing it after the
+## thread has exited writes into released memory (a crash on Windows; see
+## "WHAT THE READER THREAD READS IS NEVER HELD IN A NIM STRING" in
+## ``repro_core/process_streams``). The bytes wait in C-heap memory, and
+## ``collect`` copies them into a string on the caller's thread after the
+## join -- ``process_streams``' ``BackgroundStreamDrain`` does both.
+
+import repro_core/process_streams
+import std/osproc
+
+when not compileOption("threads"):
+  {.error: "repro_test_support/output_drain needs --threads:on".}
 
 type
   OutputDrainObj = object
-    stream: Stream
-    output: string
-    thread: Thread[ptr OutputDrainObj]
-    joined: bool
+    reader: BackgroundStreamDrain
+      ## The reader thread points into this field, so it lives in the ref
+      ## object below and never moves.
+    finished: bool
+    result: BackgroundDrainResult
   OutputDrain* = ref OutputDrainObj
     ## A child's merged output, being read on a thread of its own.
 
-proc drainLoop(target: ptr OutputDrainObj) {.thread.} =
-  ## The owning thread does not touch ``target`` until it joins this one.
-  {.cast(gcsafe).}:
-    target.output = drainStream(target.stream)
-
 proc startOutputDrain*(process: Process): OutputDrain =
   ## Start reading ``process.outputStream`` to its end in the background.
-  result = OutputDrain(stream: process.outputStream)
-  createThread(result.thread, drainLoop, addr result[])
+  ## If a read fails, the reader kills ``process`` so it cannot stay
+  ## blocked writing to a pipe nobody reads, and ``collect`` raises.
+  result = OutputDrain()
+  result.reader.startBackgroundDrain(process.outputStream, process)
 
 proc collect*(drain: OutputDrain): string =
-  ## Wait for the child's output to end and return all of it. Safe to call
-  ## more than once.
-  if not drain.joined:
-    joinThread(drain.thread)
-    drain.joined = true
-  drain.output
+  ## Wait for the child's output to end and return all of it, as a string
+  ## owned by the calling thread. Safe to call more than once: each call
+  ## returns (or raises) the same thing.
+  ##
+  ## Raises ``IOError`` when the output could not be read whole -- a read
+  ## failed, or the C allocator ran out -- rather than returning a prefix
+  ## as if it were everything.
+  if not drain.finished:
+    drain.result = drain.reader.finishBackgroundDrain()
+    drain.finished = true
+  if drain.result.readFailed:
+    raise newException(IOError, "reading child output: " &
+      (if drain.result.failure.len > 0: drain.result.failure
+       else: "read failed"))
+  if drain.result.outOfMemory:
+    raise newException(IOError, "reading child output: out of memory " &
+      "after " & $drain.result.text.len & " bytes")
+  drain.result.text

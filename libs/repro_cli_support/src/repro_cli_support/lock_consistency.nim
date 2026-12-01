@@ -132,6 +132,11 @@ type
   ConsistencyInputs* = object
     repoRoot*: string
     flakeNix*, flakeLock*, reproNim*, reproLock*: ConsistencyText
+    companionLocks*: seq[ConsistencyText]
+      ## The project's other committed solve files (`locks/*.lock` of another
+      ## platform), as the commit will record them: a caller checking a planned
+      ## `repro.lock` passes them re-pinned onto it, as the write will leave
+      ## them (``repro_cli_support/companion_locks``).
     lockPathBase*: string
       ## The directory the `repro.lock`'s dependency checkouts are located
       ## relative to (each `LockedDep.path`, derived locally — a lock records
@@ -646,6 +651,52 @@ proc checkH2(inputs: ConsistencyInputs; constraints: FlakeRecipeConstraints;
 # The entry point
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# H2 over every committed solve file: the companions name repro.lock's source
+# ---------------------------------------------------------------------------
+
+proc checkCompanionAgreement(inputs: ConsistencyInputs;
+    ld: LockedDependencies; report: var ConsistencyReport) =
+  ## Every other committed solve file must pin the source `repro.lock` pins
+  ## for each dependency they both name. A revision is a source fact, not a
+  ## platform fact, so a companion that names another one makes a build on
+  ## its platform compile other source than every build of this one, and
+  ## exit 0.
+  ## H1 and H2 then hold for each companion as they hold for `repro.lock`.
+  var pins = initTable[string, LockedDep]()
+  for d in ld.deps:
+    if not isSelfLockedDep(d) and d.coordinates.kind == ckVcs:
+      pins[d.name] = d
+  for c in inputs.companionLocks:
+    if not c.present: continue
+    var other: LockedDependencies
+    try:
+      other = parseLockedDependencies(c.text)
+    except CatchableError as err:
+      report.diagnostics.add(c.path & " could not be read as a lock (" &
+        err.msg & "); its agreement with " & inputs.reproLock.path &
+        " was not checked")
+      continue
+    for d in other.deps:
+      if isSelfLockedDep(d) or d.coordinates.kind != ckVcs or
+          d.name notin pins:
+        continue
+      let want = pins[d.name].coordinates.revision
+      let have = d.coordinates.revision
+      if want.len == 0 or have.len == 0 or want == have: continue
+      var v = ConsistencyViolation(rule: crH2, system: "repro",
+        dependency: d.name,
+        repository: canonicalRepositoryUrl(d.coordinates.url),
+        recipeFile: c.path, constraint: want, resolved: have)
+      v.summary = "H2 (the committed solve files agree): '" & d.name &
+        "' is pinned by " & inputs.reproLock.path & " at " & want &
+        " and by " & c.path & " (platform " & other.platform & ") at " & have
+      v.remedies.add("run `" & lockUpdateCommand(d.name, want,
+        inputs.repoRoot) & "`, which moves every committed solve file to it")
+      v.evidence = "rule=H2 kind=companion lock=" & c.path & " dep=" &
+        d.name & " repro.lock=" & want & " companion=" & have
+      report.violations.add(v)
+
 proc checkRecipeLockConsistency*(inputs: ConsistencyInputs): ConsistencyReport =
   ## H1 on each system present, and H2 when both locks are present. A lock
   ## that cannot be parsed is a diagnostic, not a pass and not a violation:
@@ -690,6 +741,8 @@ proc checkRecipeLockConsistency*(inputs: ConsistencyInputs): ConsistencyReport =
     checkReproH1(inputs, decls, ld, result)
   if haveReproLock and haveFlake:
     checkH2(inputs, constraints, resolutions, ld, decls, result)
+  if haveReproLock:
+    checkCompanionAgreement(inputs, ld, result)
   # H1 and H2 both consult an exact `uses:` entry, so an entry neither could
   # evaluate would otherwise be listed twice.
   result.notChecked = deduplicate(result.notChecked)

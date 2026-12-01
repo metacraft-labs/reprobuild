@@ -112,6 +112,7 @@ from repro_core/cli_images import holdsOnlyShippedImages
 import repro_core/nix_store_roots
 import repro_core/nix_eval
 import repro_core/nix_store_identity
+import repro_core/nix_receipt
 import repro_core/child_reaper
 import repro_core/nix_wrapper_libc
 import repro_core/nix_configuration_env
@@ -2555,6 +2556,12 @@ type
       ## (`evidenceSourceOf`: monitored, a recognized format by name, a
       ## builtin), signed into the memo entry with the level
       ## (Edge-Derived-Identities.md §3.1).
+    unboundNixStoreRoot*: string
+      ## The first `/nix/store` root the action's key binds by its path
+      ## alone, with no NAR hash (`unboundNixStoreRoots`), or "". Neither
+      ## end of the peer cache may use such a key across hosts: the
+      ## publisher refuses the record, and the installer refuses a record a
+      ## peer serves for it (Edge-Derived-Identities.md §10 decision 13 C6).
     declaredInputs*: seq[string]
       ## Campaign M17 chunk 2: the action's declared inputs as physical paths
       ## (`materialPath(cwd, input)`), so the published PathSet keeps them
@@ -12985,6 +12992,74 @@ proc toolInputRoots(action: BuildAction): seq[string] =
   for value in action.envValue("NODE_PATH").split(PathSep):
     result.addContentAddressedRoot(value)
 
+proc isProvisioningReceiptPath(path: string): bool =
+  ## A provisioning receipt a consumer declares as an input
+  ## (`<store>/provisioning/receipts/<edge id>.receipt`).
+  let normalized = path.replace('\\', '/')
+  "/provisioning/receipts/" in normalized and normalized.endsWith(".receipt")
+
+proc unboundNixStoreRoots*(action: BuildAction;
+                           absentInputs: openArray[string] = [];
+                           ids: NixStoreIdentities = nil): seq[string] =
+  ## The `/nix/store` roots `action`'s key binds by their PATH alone, with
+  ## no NAR hash, in a stable order without repeats. A record keyed so may
+  ## not cross hosts: another host can hold other bytes under the same
+  ## path (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6).
+  ##
+  ## What binds a root by path:
+  ##   * the image the action executes and its `PATH` / `NODE_PATH` entries
+  ##     (`toolInputRoots`): their roots are in the weak fingerprint by path,
+  ##     and the reads under them are elided from the input set;
+  ##   * a Nix provisioning receipt among the declared inputs that names an
+  ##     output without its NAR hash: the receipt's bytes are in the key,
+  ##     and they name the output by path only;
+  ##   * `absentInputs`: inputs a record notes as absent. Under a store root
+  ##     an absence is answered from the path alone on this host, because
+  ##     the store is immutable (`immutableStoreOutputPath`); on another
+  ##     host the same path can hold that file.
+  ##
+  ## What binds one by its NAR hash: a declared receipt that names it with
+  ## one (`<store path> nar:<SRI>`, `repro_core/nix_receipt`) that THIS
+  ## store holds (`ids`, `nixReceiptContradictions`). The key carries the
+  ## receipt's bytes. A hash this store does not hold, or one that cannot be
+  ## checked (`ids` nil), binds nothing: a receipt-shaped file is not proof
+  ## by its location. So a tool provisioned through Nix, whose actions
+  ## declare its receipt, is bound; the same tool found on `PATH` is not.
+  var bound = initHashSet[string]()
+  var unbound: seq[string] = @[]
+  for input in action.inputs:
+    let path = materialPath(action.cwd, input)
+    if not isProvisioningReceiptPath(path):
+      continue
+    let text =
+      try: readFile(extendedPath(path))
+      except IOError, OSError: ""
+    let entries = parseNixReceipt(text)
+    let contradicted =
+      if ids.isNil: @[]
+      else: nixReceiptContradictions(entries, ids)
+    for entry in entries:
+      let root = nixStoreRoot(entry.storePath.replace('\\', '/'))
+      if root.len == 0:
+        continue
+      if entry.narHash.len > 0 and not ids.isNil and
+          entry.storePath notin contradicted:
+        bound.incl(root)
+      else:
+        unbound.add(root)
+  for root in toolInputRoots(action):
+    if nixStoreRoot(root).len > 0 and root notin bound:
+      unbound.add(root)
+  for input in absentInputs:
+    let root = nixStoreRoot(materialPath(action.cwd, input).replace('\\', '/'))
+    if root.len > 0 and root notin bound:
+      unbound.add(root)
+  var seen = initHashSet[string]()
+  for root in unbound:
+    if root notin seen:
+      seen.incl(root)
+      result.add(root)
+
 proc expandPolicyPath(action: BuildAction; path: string): string =
   result = path
   var start = result.find('$')
@@ -21726,7 +21801,15 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
               outPaths.delete(i)
               outPaths.insert(outPath, 0)
               break
-        publishBuiltinFileOutput(receiptPath, outPaths.join("\n"))
+        # Each output with the NAR hash this host's store registered for it
+        # (`repro_core/nix_receipt`): a store path is input-addressed, and
+        # the receipt is every consumer's input, so the hash is what makes a
+        # consumer's key bind the bytes (Edge-Derived-Identities.md §10
+        # decision 13 C6). One batched `nix path-info` for all outputs. An
+        # output the store states no hash for is named by its path alone,
+        # and the tool's profile is then `local-only`.
+        publishBuiltinFileOutput(receiptPath, formatNixReceipt(
+          nixReceiptEntries(outPaths, newNixStoreIdentities())))
         
         # DA-1f — THE DAEMON'S REPORT IS KEPT AND IS NAMED. It used to be
         # assigned to `monitorReads`, the MONITOR's channel, which is the
@@ -22855,6 +22938,49 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     result = nixLedgerLookup(action)
     finishStat("repro nix store reference check", checkStart)
 
+  # One store-identity cache per build for the receipt check below, so every
+  # Nix tool of the build shares its answers (one `nix path-info` per path
+  # at most).
+  var nixReceiptIds: NixStoreIdentities = nil
+
+  proc nixReceiptContradicted(action: BuildAction): seq[string] =
+    ## For the receipt of a `"nix"` provisioning edge that is on disk: the
+    ## outputs whose stated NAR hash this host's store does not hold
+    ## (`nixReceiptContradictions`). Such a receipt was written by another
+    ## run, perhaps another host's, and serving it would let a consumer's
+    ## key match bytes this store does not have. Empty for any other action,
+    ## and for a receipt that is absent or states no hash.
+    if action.kind != bakForeignProvision or action.argv.len == 0 or
+        action.argv[0] != "nix" or action.outputs.len != 1:
+      return
+    let receipt = action.builtinPath(action.outputs[0])
+    let text =
+      try: readFile(receipt)
+      except CatchableError: return
+    if nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    nixReceiptContradictions(parseNixReceipt(text), nixReceiptIds)
+
+  proc unboundStoreRootsOf(action: BuildAction;
+                           record = none(ActionResultRecord)): seq[string] =
+    ## `unboundNixStoreRoots` with this run's store identities, which check
+    ## a receipt's stated hashes against this store, and with the absences
+    ## `record` notes. Only an action that names a store root at all asks
+    ## the store anything.
+    var absent: seq[string] = @[]
+    if record.isSome:
+      for input in record.get().inputs:
+        if input.metadata.kind == ffkMissing:
+          absent.add(input.path)
+    var needsStore = false
+    for input in action.inputs:
+      if isProvisioningReceiptPath(materialPath(action.cwd, input)):
+        needsStore = true
+    if needsStore and nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    unboundNixStoreRoots(action, absent,
+      if needsStore: nixReceiptIds else: nil)
+
   proc nixOutputsLostPaths(action: BuildAction): seq[string] =
     ## The DETECTION rule in full, for every arm that could otherwise serve
     ## the action without executing it (the scheduler's decision chain and
@@ -23092,6 +23218,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       query.evidenceSource)
     if refusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", refusal)
+      return
+    # Edge-Derived-Identities.md §10 decision 13 C6: a key that binds a
+    # `/nix/store` root by its path alone matches other bytes under that
+    # path on another host. The record keeps serving this one.
+    # The query names what the action's key binds; the record adds the
+    # absences it notes under a store root.
+    var storeRefusal = unboundNixStoreRootRefusal(query.unboundNixStoreRoot)
+    if storeRefusal.len == 0:
+      let fromRecord = unboundStoreRootsOf(action, some(record))
+      if fromRecord.len > 0:
+        storeRefusal = unboundNixStoreRootRefusal(fromRecord[0])
+    if storeRefusal.len > 0:
+      runResult.trace(actionId, "peer-cache-publish-refused", storeRefusal)
       return
     let publishStart = statStart()
     for output in record.outputs:
@@ -23692,6 +23831,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       workspaceRoot: config.peerCacheWorkspaceRoot,
       evidenceSource: evidenceSourceOf(action),
       declaredInputs: portableDeclaredInputsOf(action))
+    let unbound = unboundStoreRootsOf(action)
+    if unbound.len > 0:
+      result.unboundNixStoreRoot = unbound[0]
     if result.portable:
       let hex = portableWeakOf(action)
       if hex.len == 64:
@@ -24363,6 +24505,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     if hostBound.len > 0:
       runResult.trace(action.id, "binary-cache-publish-refused", hostBound)
       return
+    # Edge-Derived-Identities.md §10 decision 13 C6, as for the peer cache:
+    # a key binding a `/nix/store` root by its path alone stays on this host.
+    let unboundStore = unboundStoreRootsOf(action, some(record))
+    if unboundStore.len > 0:
+      runResult.trace(action.id, "binary-cache-publish-refused",
+        unboundNixStoreRootRefusal(unboundStore[0]))
+      return
     let publishStart = statStart()
     var recordOutputs: seq[string] = @[]
     for output in record.outputs:
@@ -24988,6 +25137,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return decline("the restored outputs name Nix store paths that are " &
           "no longer in the store (" & absent.join(", ") & "), so the " &
           "record cannot stand for them; re-running")
+    # A restored Nix receipt states the NAR hashes of the run that recorded
+    # it, perhaps another host's; this store must hold the same bytes.
+    let contradicted = nixReceiptContradicted(action)
+    if contradicted.len > 0:
+      return decline("the restored Nix receipt states NAR hashes this store " &
+        "does not hold for " & contradicted.join(", ") & "; re-running")
     RestoreOutcome(ok: true, detail: "restored")
 
   # `fileMetadataCache` used to be allocated HERE, empty, immediately after the
@@ -27333,6 +27488,23 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               reason
           runResult.trace(id, "cache-skipped", reason)
           cacheInvalidatedByPolicy = true
+        elif (nixLostPaths = nixReceiptContradicted(action);
+              nixLostPaths.len > 0):
+          # A Nix receipt on disk states NAR hashes this store does not hold
+          # (written by another run). Like a lost path, nothing can make it
+          # stand for this store's outputs: the edge realises again and
+          # writes this store's hashes (Edge-Derived-Identities.md §10
+          # decision 13 C6).
+          let reason = "the Nix receipt states NAR hashes this store does " &
+            "not hold for " & nixLostPaths.join(", ") & "; realising again"
+          runResult.results[idToIndex.resultIndex(id)].cacheDecision =
+            if action.cacheable: cdMiss else: cdNotCacheable
+          runResult.results[idToIndex.resultIndex(id)].reason = reason
+          if action.cacheable:
+            runResult.results[idToIndex.resultIndex(id)].cacheMissReason =
+              reason
+          runResult.trace(id, "cache-skipped", reason)
+          cacheInvalidatedByPolicy = true
         elif action.cacheable:
           if config.rebuildMissingOutputsOnCacheHit:
             if not action.declaresNoOutputs():
@@ -27502,7 +27674,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             if peerMiss: action.crossHostRefusal() else: ""
           if peerClassRefusal.len > 0 and action.readsContentKeyedToolCache:
             runResult.trace(id, "peer-cache-fetch-refused", peerClassRefusal)
-          if peerMiss and peerClassRefusal.len == 0:
+          # A key that binds a `/nix/store` root by its path alone is not
+          # asked of peers either: whatever they answered, the installer
+          # would refuse it (Edge-Derived-Identities.md §10 decision 13 C6).
+          let peerStoreRefusal =
+            if peerMiss and peerClassRefusal.len == 0:
+              unboundNixStoreRootRefusal(
+                peerCacheQueryOf(action).unboundNixStoreRoot)
+            else: ""
+          if peerStoreRefusal.len > 0:
+            runResult.trace(id, "peer-cache-fetch-refused", peerStoreRefusal)
+          if peerMiss and peerClassRefusal.len == 0 and
+              peerStoreRefusal.len == 0:
             let peerFetchStart = statStart()
             let peerQuery = peerCacheQueryOf(action)
             let peerReply = config.peerCacheActionFetcher(peerQuery)

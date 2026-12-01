@@ -3122,6 +3122,28 @@ package reprobuild:
         shared = true, pic = true, after = @[preloadAllocatorDir],
         actionId = "reprobuild.test_fixtures.allocating_clock_hook"))
 
+    # ``t_windows_level1_kill_before_flush_canary``'s two helper programs:
+    # the monitored fixture whose read is lost to a kill before its batch
+    # flushes, and the separate, unmonitored killer that ends it from
+    # outside. They are Win32 programs, so the edges exist on Windows only,
+    # where the canary runs. Spelled with ``.exe``: gcc writes exactly the
+    # name it is given, and the test's typed input names the same file.
+    when defined(windows):
+      let killBeforeFlushDir = dslfs.ensureDir(
+        windowsKillBeforeFlushFixtureRoot,
+        actionId = "reprobuild.test_fixtures.windows_kill_before_flush_dir")
+      reprobuildTestFixturesActions.add(killBeforeFlushDir)
+      reprobuildTestFixturesActions.add(gcc(
+        source = "tests/fixtures/windows-kill-before-flush/fixture.c",
+        output = windowsKillBeforeFlushFixtureRoot & "/fixture.exe",
+        after = @[killBeforeFlushDir],
+        actionId = "reprobuild.test_fixtures.windows_kill_before_flush_fixture"))
+      reprobuildTestFixturesActions.add(gcc(
+        source = "tests/fixtures/windows-kill-before-flush/killer.c",
+        output = windowsKillBeforeFlushFixtureRoot & "/killer.exe",
+        after = @[killBeforeFlushDir],
+        actionId = "reprobuild.test_fixtures.windows_kill_before_flush_killer"))
+
     let ctShimFixtureDir = ctShimFixtureRoot
     when defined(linux):
       let mirrorFixtureDir = dslfs.ensureDir(installMirrorFixtureRoot,

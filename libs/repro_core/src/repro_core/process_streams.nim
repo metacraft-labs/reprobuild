@@ -154,9 +154,7 @@ when compileOption("threads"):
       cap: int
 
     StreamDrainState = object
-      ## Shared between the caller and the reader thread through a `ptr` to
-      ## the caller's stack frame, which outlives the thread because the
-      ## caller joins it before returning on every path. The reader writes
+      ## What the reader thread and the caller share. The reader writes
       ## `text`, `readFailed`, `failure` and `outOfMemory`; the caller reads
       ## them only after `joinThread`, which is the synchronisation.
       stream: Stream
@@ -173,6 +171,34 @@ when compileOption("threads"):
         ## message, so a failure is never mistaken for end of input.
       failure: ProcessOwnedText
       outOfMemory: bool
+
+    BackgroundStreamDrain* = object
+      ## One stream being read to its end on a thread of its own, with
+      ## every byte held in C-heap memory until the caller's thread copies
+      ## it out (see the comment above). Start it with
+      ## `startBackgroundDrain` and finish it with `finishBackgroundDrain`
+      ## on every path.
+      ##
+      ## The reader thread holds a pointer INTO this object, so it must not
+      ## move between the two calls: keep it in a local variable of the
+      ## frame that finishes it, or in a `ref` object.
+      state: StreamDrainState
+      reader: Thread[ptr StreamDrainState]
+      running: bool
+
+    BackgroundDrainResult* = object
+      ## What a finished `BackgroundStreamDrain` read, as ordinary strings
+      ## allocated on the thread that called `finishBackgroundDrain`.
+      text*: string
+        ## Every byte read before end of input, or before the failure.
+      readFailed*: bool
+        ## A read raised. The reader stopped the child (`kill`) so its pipes
+        ## close; it did NOT reap it.
+      failure*: string
+        ## The read error's message, when `readFailed`.
+      outOfMemory*: bool
+        ## The C allocator ran out; the reader kept draining and dropped the
+        ## bytes after `text`, so `text` is a prefix of the output.
 
   proc stopChild(p: Process) =
     ## Best-effort SIGKILL / `TerminateProcess`. `kill` rather than
@@ -256,6 +282,38 @@ when compileOption("threads"):
         let what = if err.msg.len > 0: err.msg else: "read failed"
         discard state.failure.append(unsafeAddr what[0], what.len)
 
+  proc startBackgroundDrain*(drain: var BackgroundStreamDrain; stream: Stream;
+                             process: Process) =
+    ## Start reading `stream` to its end on a new thread. `process` is the
+    ## child writing it: the reader `kill`s it if a read fails, so a child
+    ## with more to write cannot stay blocked on a pipe nobody drains.
+    ## Create the stream on the calling thread first (see
+    ## `StreamDrainState.stream`). Raises what `createThread` raises; the
+    ## drain is then not running and needs no finish.
+    doAssert not drain.running, "startBackgroundDrain on a running drain"
+    drain.state = StreamDrainState(stream: stream, process: process)
+    createThread(drain.reader, drainToProcessOwned, addr drain.state)
+    drain.running = true
+
+  proc finishBackgroundDrain*(drain: var BackgroundStreamDrain):
+      BackgroundDrainResult =
+    ## Join the reader -- which returns once every holder of the pipe's
+    ## write end has closed it -- then copy what it read into strings owned
+    ## by THIS thread and free the C-heap bytes. Raises nothing, so it is
+    ## safe on a path where an exception is already in flight. Calling it
+    ## on a drain that is not running returns an empty result.
+    if not drain.running:
+      return
+    joinThread(drain.reader)
+    drain.running = false
+    result.readFailed = drain.state.readFailed
+    result.failure = drain.state.failure.toCallerString()
+    result.outOfMemory = drain.state.outOfMemory
+    result.text = drain.state.text.toCallerString()
+    drain.state.text.release()
+    drain.state.failure.release()
+    drain.state = StreamDrainState()
+
   proc drainStdoutAndStderr*(p: Process): tuple[output, errorOutput: string] =
     ## Read `p`'s stdout and stderr to the end AT THE SAME TIME and return
     ## both, without waiting for the process. Stdout is drained on the
@@ -272,17 +330,14 @@ when compileOption("threads"):
     ## inherited one of the pipes keeps it open past the child's death; that
     ## is outside what killing the child can reach, here as in
     ## `drainStream`.)
-    var state = StreamDrainState(stream: p.errorStream, process: p)
-    var reader: Thread[ptr StreamDrainState]
+    var reader: BackgroundStreamDrain
     try:
-      createThread(reader, drainToProcessOwned, addr state)
+      reader.startBackgroundDrain(p.errorStream, p)
     except CatchableError, Defect:
       stopAndReap(p)
       raise
     var stdoutFailed = false
-    var stderrReadFailed = false
-    var stderrFailure = ""
-    var stderrOutOfMemory = false
+    var stderr: BackgroundDrainResult
     try:
       try:
         result.output = drainStream(p.outputStream)
@@ -294,27 +349,22 @@ when compileOption("threads"):
         stopChild(p)
         raise
     finally:
-      # Join on every path, then copy out and free the C-heap bytes. Nothing
-      # here raises a recoverable error, so an exception already in flight
-      # (the stdout failure above) is the one the caller sees.
-      joinThread(reader)
-      stderrReadFailed = state.readFailed
-      stderrFailure = state.failure.toCallerString()
-      stderrOutOfMemory = state.outOfMemory
-      result.errorOutput = state.text.toCallerString()
-      state.text.release()
-      state.failure.release()
+      # Join on every path. `finishBackgroundDrain` raises nothing, so an
+      # exception already in flight (the stdout failure above) is the one
+      # the caller sees.
+      stderr = reader.finishBackgroundDrain()
+      result.errorOutput = stderr.text
       # Reap on every failure path, and only AFTER the join: until the
       # reader has exited it may still `kill` the child, and on POSIX a
       # child reaped before that could have its pid recycled. An
       # out-of-memory reader kept draining, so that child may still be
       # running; it is stopped too rather than handed back live on an error
       # path.
-      if stdoutFailed or stderrReadFailed or stderrOutOfMemory:
+      if stdoutFailed or stderr.readFailed or stderr.outOfMemory:
         stopAndReap(p)
-    if stderrReadFailed:
+    if stderr.readFailed:
       raise newException(IOError, "reading child stderr: " &
-        (if stderrFailure.len > 0: stderrFailure else: "read failed"))
-    if stderrOutOfMemory:
+        (if stderr.failure.len > 0: stderr.failure else: "read failed"))
+    if stderr.outOfMemory:
       raise newException(IOError, "reading child stderr: out of memory " &
         "after " & $result.errorOutput.len & " bytes")
