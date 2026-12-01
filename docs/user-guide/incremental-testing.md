@@ -116,9 +116,8 @@ can prove the executed functions are unchanged.
   no longer vendors a copy: `repro watch --ct-incremental` reaches the engine
   through CodeTracer's std-only process adapter
   (`codetracer/src/ct_incremental_adapter.nim`), a one-way dependency (reprobuild -> codetracer,
-  never the reverse). See the Incremental-Test-Runner campaign milestones in
-  the `codetracer-specs` repo.
+  never the reverse).
 - Design and milestones:
   [`docs/Trace-Based-Incremental-Testing.milestones.org`](../Trace-Based-Incremental-Testing.milestones.org).
-- The underlying technique is specified in CodeTracer's
-  `Nim-Parallel-Test-Framework` spec (§16.7, runtime-dependency test selection).
+- The underlying technique is runtime-dependency test selection: a test
+  reruns only when code it executed in its last recorded run has changed.

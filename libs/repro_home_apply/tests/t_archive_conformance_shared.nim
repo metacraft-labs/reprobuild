@@ -6,6 +6,9 @@
 ## Real tar, pinned file URLs, store
 ## and probes; no mocks or external network. The primary symlink fixture is
 ## POSIX-only because creating symlinks on Windows requires host privileges.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 import repro_interface_artifacts
 import repro_tool_profiles

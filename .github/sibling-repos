@@ -284,7 +284,17 @@ reprobuild-packages
 # Moved to 1c1aa67 (2026-11-25), io-mon's `agents` tip, with `io-mon-src` in
 # flake.nix and flake.lock: the spawn hook refuses a hybrid ARM64X grandchild
 # through nim-stackable-hooks' shared machine gate. 02ec1410 is an ancestor.
-io-mon=1c1aa6783ff56eb46161b5c30ebc91b430e17200
+# Moved to b040a04 (2026-11-30), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: on macOS a hook re-entered from a signal handler
+# while its thread holds a shim lock forwards instead of deadlocking.
+# 1c1aa67 is an ancestor.
+# Moved to 26b630b (2026-11-30), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: no macOS signal handler runs inside the shim's own
+# work, and the shim allocates from its own heap. b040a04 is an ancestor.
+# Moved to ece52fc (2026-12-01), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: the blessed daemon connection, and the .iomon
+# format at version 3. 26b630b is an ancestor.
+io-mon=ece52fcc3a47f5406ad8fdb3a120cafe4579324a
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
@@ -304,7 +314,33 @@ nim-stackable-hooks
 # cgroup target (`memoryOnlyPlacement`) a capped action's leaf is placed in.
 # Moved to b9b280b (2026-11-28), runquota's `agents` tip, recorded by the
 # lock refresh: benchmark and issue changes only, no daemon or client change.
-runquota=b9b280b142715ef9c935efb0e24ae383eaa4f522
+# Moved to 772fbf2 (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock, the revision the development shell builds and tests against:
+# daemon memory-fit admission and set-aside bounds, the nix build hook's
+# holder and probe fixes (and the hook on macOS), and a client wait that
+# stops when its caller's reason goes.
+# Moved to 93476ef (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: the jobserver bridge does no job control when it is orphaned
+# at start and encodes its tree list so a ':' cannot split it, and a macOS
+# process group member that is a zombie or cannot be read no longer blocks
+# its join. runquota's own locks are unchanged from 772fbf2.
+# Moved to 41718e4 (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock. It carries 3036c66: the memory cap on by default on Linux and
+# macOS, narrowed for each launch, `RUNQUOTA_MEMORY_CAP=none`, and the
+# default-mode helpers (`enforcementMemoryCapSetting`,
+# `defaultMemoryCapModeAt`) Reprobuild's per-build policy calls. 41718e4
+# itself changes only runquota's flake inputs; its sources are 3036c66's.
+# Moved to 4019add (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock. Its repro.lock pins nim-shm-queue 4ef19fe, the revision
+# this repository pins, so the two move together. The rest since 41718e4
+# is benchmark and test changes to the memory-cap overhead gate.
+# Moved to c2fef08 (2026-11-30), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: every placed tree spawned with clone3, placement on by
+# default on Linux (a default places only under runquota.slice itself and is
+# quietly off where the host cannot, which `hostPlacementRoot` relies on
+# through `enforcementCgroupsSetting`, `DefaultCgroupsOn` and
+# `switchByDefault`), and the launcher's wait woken at the command's exit.
+runquota=c2fef08f8516c4406955273867616467f1852cb6
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops

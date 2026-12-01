@@ -61,6 +61,9 @@
 ## which separates presence from value. Drop the named refusal and the
 ## diagnostic assertion goes red while the boolean stays green.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, options, os, strutils, unittest]
 # Agent sockets go in a short directory under /tmp, not under the scratch
 # tree: on a runner whose work directory is long (the persistent benchmark

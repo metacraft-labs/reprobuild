@@ -24,6 +24,14 @@
 ## control (the unchanged state is a hit), so a change that simply stopped
 ## caching these inputs cannot pass.
 ##
+## SINCE THE SHARED IDENTITY FUNCTION (Edge-Derived-Identities.md §3.5,
+## decision 12; `repro_local_store/input_identity.nim`) the collisions above
+## cannot happen at all: a content-keyed hash is taken over the identity
+## TEXT, which names the kind (`absent`, `directory`, `symlink:...`), so two
+## kinds never share a hash. Each case therefore now asserts that the hashes
+## DIFFER where it used to require them to be equal, and still asserts the
+## miss. The kind comparison in `sameContentIdentity` stays, as a second line.
+##
 ## MOCK POLICY: none. Real files, symlinks and directories in a temporary
 ## directory, recorded and looked up through the production
 ## `recordActionResult` / `lookupActionResult`.
@@ -106,11 +114,49 @@ suite "t_content_keyed_comparison_includes_file_kind":
         let now = observeFile(link, policy)
         require now.metadata.kind == ffkRegular
         require now.hasLocalHash and recorded.inputs[0].hasLocalHash
-        require now.localHash == recorded.inputs[0].localHash
+        check now.localHash != recorded.inputs[0].localHash
 
         let after = fx.lookup(weak, policy)
         check after.status == aclMissInputChanged
         check after.changedInputPath == link
+
+  when defined(posix):
+    test "an executable file replaced by a plain file holding its identity text is a miss":
+      # Found by the independent review. A non-executable regular file's
+      # local hash is its content digest; an executable one's is the digest
+      # of its identity TEXT under the local identity domain
+      # (`localInputIdentity`). A plain file whose bytes are exactly that
+      # text therefore hashes equal to the executable file, and both are
+      # `ffkRegular`: compared by kind and hash alone it was a hit. The
+      # executable bit is compared too now. The marker bytes are spelled out
+      # here, for the reason `unresolvedSymlinkMarker` gives.
+      for policy in contentKeyed:
+        checkpoint("policy " & $policy)
+        var fx = newFixture("repro-kind-exec-text-")
+        defer: removeDir(fx.root)
+        let tool = fx.work / "tool"
+        writeFile(tool, "#!/bin/sh\necho tool\n")
+        let plainHash = observeFile(tool, policy).localHash
+        setFilePermissions(tool, getFilePermissions(tool) + {fpUserExec})
+        let weak = weakFor("kind.exec-text." & $policy)
+        let recorded = fx.record(weak, policy, tool)
+        require recorded.inputs[0].metadata.executable
+        check fx.lookup(weak, policy).status == aclHit
+
+        let text = "reprobuild.local-input-identity.v1\0exec:" &
+          $ord(plainHash.algorithm) & ":" & $ord(plainHash.domain) & ":" &
+          $plainHash.value
+        removeFile(tool)
+        writeFile(tool, text)
+        let now = observeFile(tool, policy)
+        require not now.metadata.executable
+        # The collision is real: equal hashes, equal kinds.
+        require now.localHash == recorded.inputs[0].localHash
+        require now.metadata.kind == recorded.inputs[0].metadata.kind
+
+        let after = fx.lookup(weak, policy)
+        check after.status == aclMissInputChanged
+        check after.changedInputPath == tool
 
   test "an absent path that becomes an empty regular file is a miss":
     for policy in contentKeyed:
@@ -125,9 +171,10 @@ suite "t_content_keyed_comparison_includes_file_kind":
       require recorded.inputs[0].metadata.kind == ffkMissing
       check fx.lookup(weak, policy).status == aclHit
 
-      # An empty file hashes the same empty payload an absent path does.
+      # An empty file hashed the same empty payload an absent path did; the
+      # identity text now tells them apart.
       writeFile(probe, "")
-      require observeFile(probe, policy).localHash ==
+      check observeFile(probe, policy).localHash !=
         recorded.inputs[0].localHash
 
       let after = fx.lookup(weak, policy)
@@ -147,7 +194,7 @@ suite "t_content_keyed_comparison_includes_file_kind":
       check fx.lookup(weak, policy).status == aclHit
 
       createDir(probe)
-      require observeFile(probe, policy).localHash ==
+      check observeFile(probe, policy).localHash !=
         recorded.inputs[0].localHash
 
       let after = fx.lookup(weak, policy)
@@ -169,7 +216,7 @@ suite "t_content_keyed_comparison_includes_file_kind":
 
       removeDir(entry)
       writeFile(entry, "")
-      require observeFile(entry, policy).localHash ==
+      check observeFile(entry, policy).localHash !=
         recorded.inputs[0].localHash
 
       let after = fx.lookup(weak, policy)
@@ -220,7 +267,7 @@ suite "t_content_keyed_comparison_includes_file_kind":
 
         removeFile(link)
         createSymlink(fx.work / "generation-2", link)
-        require observeFile(link, policy).localHash ==
+        check observeFile(link, policy).localHash !=
           recorded.inputs[0].localHash
 
         let after = fx.lookup(weak, policy)

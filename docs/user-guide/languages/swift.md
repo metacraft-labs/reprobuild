@@ -17,14 +17,14 @@ Layout:
 
 ```text
 my-swift-pkg/
-  reprobuild.nim
+  repro.nim
   Package.swift
   Sources/
     hello/
       main.swift
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl
@@ -56,9 +56,11 @@ Minimal `Sources/hello/main.swift`:
 print("hello from swift")
 ```
 
-Build:
+The convention builds offline ([Offline mode](#offline-mode)), so prime the
+cache once on a fresh host, then build:
 
 ```text
+swift package resolve
 repro build
 ```
 
@@ -71,8 +73,8 @@ Reference fixture:
 ## Offline mode
 
 The convention passes `--disable-automatic-resolution` to require
-that `Package.resolved` is up-to-date. On a fresh host, prime by
-running `swift package resolve` once.
+that `Package.resolved` is up-to-date, which `swift package resolve`
+ensures once (the quickstart's first command).
 
 ## Toolchain
 
@@ -100,11 +102,3 @@ and Windows install from `swift.org/download`.
 - **No Swift macros.** Macro packages need macro resolution which
   Mode 2's `swift build` handles, but reprobuild doesn't observe it
   at the action-graph level.
-
-## See also
-
-- `Language-Conventions/Swift.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

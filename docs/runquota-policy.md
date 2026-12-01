@@ -63,8 +63,10 @@ because the key is pinned. It passes nothing when the value equals the file's.
 When a daemon is already running the variable cannot apply, and reprobuild
 says so, naming the budget in force, unless the two agree. The setting is
 forwarded into daemon-hosted and nested builds so they use the same capacity.
-See `reprobuild-specs/RunQuota-Host-Configuration.md`, *What the auto-spawn
-passes* and *Pools a build declares*.
+A flag given to `runquotad` pins its key: it overrides the host file and
+the built-in default, and a reload applies it again. That is why the
+auto-spawn passes no budget flag, and why this variable, which somebody sets
+on purpose for one daemon, is the one exception.
 
 On an unprovisioned POSIX host (no `runquotad` service running), reprobuild
 uses **one shared daemon per user**. The first invocation that needs RunQuota
@@ -238,9 +240,8 @@ the session close is guarded on its own; when the build is already
 unwinding, the exception that started it stays the one raised and the
 teardown failures are appended to its message. A close the daemon
 refuses is never swallowed: with nothing else in flight it is the
-build's failure, exactly as the daemon worded it. The governing text is
-`RunQuota-Protocol-And-Client-Libraries.md`, "Ownership Across a Batched
-Client Launch"; `tests/integration/t_batched_launch_partial_failure_keeps_ownership.nim`
+build's failure, exactly as the daemon worded it.
+`tests/integration/t_batched_launch_partial_failure_keeps_ownership.nim`
 pins both halves against a real `runquotad`.
 
 ### Static capacity exceeded forever
@@ -273,19 +274,42 @@ the largest peak a successful run of the same command id reached, a size
 declared with `runquota expect-growth`, or, while no successful run is
 recorded, the memory that was free when the lease was granted. Reprobuild
 applies it to each action it launches under a lease, as `runquota run` does
-for its command. It is off unless the host file sets `[enforcement]
-memoryCap = "advisory"` or `"kill"`, or `RUNQUOTA_MEMORY_CAP` names a mode
-or a size for the run (`off` lifts it).
+for its command. It is on (`kill`) by default on Linux and macOS and off
+by default on Windows. The host file's `[enforcement] memoryCap` (`"off"`,
+`"advisory"` or `"kill"`) chooses otherwise, and `RUNQUOTA_MEMORY_CAP`
+overrides both for one build: a mode or a size, `off` to lift the cap
+(each action still measured), or `none` to run with no cap at all. On
+Linux the cap applies only where RunQuota has a cgroup root (below).
+
+When the host file does not choose a mode, the default is narrowed for
+each build, never widened. The cap needs RunQuota's placement on Linux,
+which is on by default there wherever the host can place trees under
+`runquota.slice`; so the default cap is enforced on such a host. Where
+placement is off (the host file's `[enforcement] cgroups = "off"`,
+`RUNQUOTA_CGROUP_ROOT=off`, or a host that cannot place, which a default
+placement quietly accepts) the cap is off too, and the build header says
+why; where the host file or `RUNQUOTA_CGROUP_ROOT` asks for placement that
+has no usable root, the cap stays on and the header says it is not
+enforced. On Linux below a systemd unit whose policy
+could stop the whole unit after one action's cap kill (no `Delegate=yes`,
+or `OOMPolicy=stop` or `kill`, or a policy that cannot be read), it is
+`advisory`: measured and reported, never killed. RunQuota asks systemd
+about this at most every ten minutes and keeps the answer in between.
+Each action has a command id of its own, so the rule that makes
+`runquota run` advisory for a command id derived from the program name
+does not apply to Reprobuild's actions.
 
 * **Resolved once per build**, from the environment of the process running
   the build (for a build handed to the Reprobuild daemon, the caller's
   environment, which the daemon installs for the request), never from an
   action's own declared environment. With the cap off and the variable
-  unset, launching an action reads no file and touches no cgroup for it.
+  unset, or the variable `none`, launching an action reads no file and
+  touches no cgroup for it.
 * **Where it is enforced.** Linux: each capped action's process tree
   leaves the build's own cgroup for a cgroup v2 leaf of its own under the
   cgroup root RunQuota's launchers use (`RUNQUOTA_CGROUP_ROOT`, or the host
-  file's `[enforcement] cgroups`): `<root>/memory-capped/cap-<pid>-<n>`.
+  file's `[enforcement] cgroups`, on by default on Linux):
+  `<root>/memory-capped/cap-<pid>-<n>`.
   `memory-capped` is a sibling of RunQuota's session-group directories under
   that root, and Reprobuild writes no CPU setting there (no `cpu.weight`,
   no `cpu.max`), so it competes at the kernel's default weight; actions

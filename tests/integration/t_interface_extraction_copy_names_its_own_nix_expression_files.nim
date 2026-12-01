@@ -36,6 +36,9 @@
 ## interface artifact) and in a `provisioningFor` contribution (it reaches
 ## the Nim stub too, which emits contributions only).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 

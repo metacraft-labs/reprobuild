@@ -19,6 +19,9 @@
 ## ``ext-aggregate``) or ERRORED, phase A fails. If presence did NOT
 ## auto-activate (phase B still lacks ``ext-aggregate``), phase B fails.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, unittest]
 
 const ReprobuildRepoRoot = currentSourcePath().parentDir().parentDir().parentDir()

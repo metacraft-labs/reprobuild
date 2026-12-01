@@ -1,13 +1,10 @@
 # Contributing to Reprobuild
 
 This repository is the public `metacraft-labs/reprobuild` product repository.
-The architecture is specified in a separate, non-public specification
-repository (`reprobuild-specs`); when a change alters behavior described
-there, update the spec together with the code. If you do not have access to
-it, describe the behavior change in your pull request and a maintainer will
-carry it into the spec — the public counterpart of those documents is
-[`docs/`](./docs), which should be updated in the same change whenever it
-covers the behavior you touched.
+When your change alters behavior, describe the change in your pull request,
+so that a maintainer can review it against the intended design. The
+documentation of that behavior is [`docs/`](./docs); update it in the same
+change whenever it covers the behavior you touched.
 
 ## Local Tooling
 
@@ -295,6 +292,43 @@ does and fails when anything they created survives; add a file there when it
 acquires fixtures the gate can attribute (under `$TMPDIR`/`$HOME`, or named
 with the pid). `repro_test_support/per_case_runs` is the runner emulation it
 uses.
+
+## Test fixtures: the binary-cache route is the test's own
+
+A developer's, release or CI shell is often a binary-cache publisher: it
+exports `REPRO_BINARY_CACHE_URL`, an operator keypair
+(`REPRO_BINARY_CACHE_KEY_PATH`, `REPRO_BINARY_CACHE_CERT_PATH`) and, for an
+apply, `REPRO_APPLY_PUBLISH`. A `repro` that a test starts must not inherit
+that role, or it can publish what the test realized into a scratch store to
+the shared cache, signed with the operator's key.
+
+- **Importing `repro_test_support` handles it.** Its
+  `binary_cache_route` module runs on import. It removes every
+  `REPRO_BINARY_CACHE_*` variable, `REPRO_CACHES_CONFIG` and
+  `REPRO_APPLY_PUBLISH` from the test process, and sets
+  `REPRO_CACHE_DISABLE=1`. The switch is needed as well, because the client
+  also reads a `caches.conf` it finds by location, such as the system file.
+  Every child that inherits the environment gets the same route.
+- **A test that runs the built `repro` must import it**, either
+  `repro_test_support` or `repro_test_support/binary_cache_route`.
+  `tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim`
+  fails and names each test that does not, so the rule also holds when you
+  run a test binary by hand. A test that runs another build of `repro`, such
+  as a release bundle or a Nix package, imports it too. When it builds the
+  child's environment from nothing, it also sets `REPRO_CACHE_DISABLE=1`
+  there.
+- **`scripts/run_tests.sh` applies the same rule** to the whole suite after
+  its build phases (`scripts/lib/test_binary_cache_route.sh`). A standalone
+  shell gate that runs `repro` sources that file and calls
+  `repro_test_own_binary_cache_route`.
+- **A test that runs a cache of its own opts out.** It holds the result of
+  `useTestOwnedBinaryCache()` (`let ownCache = useTestOwnedBinaryCache()`)
+  while it sets and uses its own variables. The switch comes back when the
+  holder goes out of scope. Or it names
+  `REPRO_CACHE_DISABLE` empty (or `0`) in the environment it builds for its
+  child. All of its cache files live under its scratch root. A test that
+  copies the caller's environment into a table calls
+  `withoutCallerCacheRoute` on that table.
 
 ## Why these refreshes are enforced
 

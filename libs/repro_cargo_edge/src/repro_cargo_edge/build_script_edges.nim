@@ -74,8 +74,12 @@
 ## naming it (`BuildScriptRefusal`):
 ##
 ## - a run that is FED (its dynamic-library path carries another run's
-##   link-search output), or whose compile unit is fed: the fed units and
-##   their launcher come next;
+##   link-search output): a run edge is not filled from another run's output
+##   yet;
+## - a compile unit that is fed (the link-search paths of its
+##   build-dependencies' runs) when no launcher is given
+##   (`PlanUnitsConfig.launcher`); with one, the compile edge runs rustc
+##   through the launcher, as any fed unit of the plan (`plan_units`);
 ## - a run that receives `links` metadata (`DEP_<LINKS>_*`) from a provider:
 ##   its propagation comes after the fed units;
 ## - a build-script compile with no run (a `links` override in cargo's
@@ -111,15 +115,16 @@ import repro_lock/identity
 import repro_local_store
 import repro_cargo_fetch/[crate_compile, crate_rows, crate_store]
 
-import ./[build_script_output, cargo_plan, plan_units, record_mode]
+import ./[build_script_output, cargo_plan, launcher, plan_units,
+          record_mode]
+
+export BuildScriptRunEdgePrefix, RunOutDirName, RunDirectivesDir,
+  buildScriptRunEdgeId
 
 const
   BuildScriptCompileEdgePrefix* = "cargo.build-script-compile/"
-  BuildScriptRunEdgePrefix* = "cargo.build-script-run/"
   BuildScriptCompileStatsId* = "rust.build-script-compile"
   BuildScriptRunStatsId* = "rust.build-script-run"
-  RunOutDirName* = "out"
-  RunDirectivesDir* = "directives"
   RunStdoutFile* = "stdout"
   RunTmpDir* = "tmp"
   RunWorkDir* = "interpreter-tmp"
@@ -166,7 +171,15 @@ type
       ## cargo's command line for the compile, expanded on this host
     compileArgvDifference*: seq[string]
       ## what the compile edge adds: the remap of a registry crate
-    compileEnv*: seq[string]  ## the variables cargo set for the compile
+    compileEnv*: seq[string]
+      ## the variables cargo set for the compile (a path list keeps its slot
+      ## entries)
+    compileLaunched*: bool
+      ## the compile is fed by its build-dependencies' runs (their
+      ## link-search paths), and its process is the launcher
+      ## (`plan_units.PlanUnitEdge.launched`)
+    compileLaunchRecord*: string
+      ## a launched compile's launch record, a declared output ("" otherwise)
     executable*: string
     runDir*, outDir*, directivesDir*, stdoutFile*, tmpDir*, workDir*: string
     runArgv*: seq[string]
@@ -185,10 +198,6 @@ type
 proc buildScriptCompileEdgeId*(u: PlanUnit): string =
   BuildScriptCompileEdgePrefix & u.package & "@" & u.version & "-" &
     u.id[u.id.rfind('-') + 1 .. ^1]
-
-proc buildScriptRunEdgeId*(r: PlanRun): string =
-  BuildScriptRunEdgePrefix & r.package & "@" & r.version & "-" &
-    r.id[r.id.rfind('-') + 1 .. ^1]
 
 proc directivePath*(directivesDir, kind: string): string =
   directivesDir / directiveFileName(kind)
@@ -232,6 +241,10 @@ proc checkConfig(cfg: BuildScriptEdgesConfig) =
       raise newException(ValueError, "the build-script edges need an " &
         "absolute, existing " & what & ", not " & path.escape())
   let bin = cfg.cToolchain.binDir
+  if cfg.units.launcher.len > 0 and (not cfg.units.launcher.isAbsolute or
+      not fileExists(cfg.units.launcher)):
+    raise newException(ValueError, "the launcher must be an absolute, " &
+      "existing file: " & cfg.units.launcher.escape())
   if bin.len == 0 or not bin.isAbsolute or not fileExists(bin / "cc"):
     raise newException(ValueError, "the C toolchain's directory must be " &
       "absolute and hold its cc: " & bin.escape())
@@ -291,11 +304,14 @@ type Prepared = object
   row: CrateRow
   compileArgv, compileOutputs, compileInputs, compileDeps,
     compileScratch, compileLaunchEnv: seq[string]
-  compileCwd, compileOutDir: string
+  compileCwd, compileOutDir, compileDepInfo: string
+  compileFed: bool
+  compileLaunch: FedLaunch
 
 proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
              roots: openArray[RecordRoot];
              byId: Table[string, PlanUnit];
+             runs: Table[string, PlanRun];
              rows: Table[string, CrateRow];
              refused: var seq[(string, string)]): (bool, Prepared) =
   ## Every check of one run and its compile, and everything its edges
@@ -312,8 +328,8 @@ proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
   if r.isFed:
     refused.add (r.id, "is fed by the build-script runs " &
       r.fedBy.join(", ") & " (their link-search output on its " &
-      "dynamic-library path), and a run is filled from another run's " &
-      "output with the fed units, which are not built as edges yet")
+      "dynamic-library path), and a run edge is not filled from another " &
+      "run's output yet")
   if r.providers.len > 0:
     var names: seq[string]
     for pr in r.providers: names.add "DEP_" & pr.links & "_* from " &
@@ -323,11 +339,11 @@ proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
   if not u.buildScriptCompile:
     refused.add (r.id, "runs the unit " & u.id & ", which is not a " &
       "build-script compile")
-  if u.isFed:
+  if u.isFed and cfg.units.launcher.len == 0:
     refused.add (u.id, "is the compile of a build script that takes part " &
       "of its command line or environment from the build-script runs " &
-      u.fedBy.join(", ") & ", and units fed by a build script are not " &
-      "built as edges yet")
+      u.fedBy.join(", ") & ", and units fed by a build script are built " &
+      "as edges only through a launcher, which was not given")
   if "--target" in u.argv or u.argv.anyIt(it.startsWith("--target=")):
     refused.add (u.id, "is a build-script compile for a --target, not a " &
       "host unit")
@@ -356,12 +372,12 @@ proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
   if refused.len > before: return (false, p)
 
   let where = "the build-script compile " & u.id
-  for a in u.argv: p.compileArgv.add expandIn(roots, a, where)
+  for a in u.argv: p.compileArgv.add expandKeepingSlots(roots, a, where)
   p.compileCwd = expandIn(roots, u.cwd, where)
   var named: seq[string]
   for (name, value) in u.env:
     if name in CargoWrapperVariables: continue
-    p.compileEnv.add name & "=" & expandIn(roots, value,
+    p.compileEnv.add name & "=" & expandKeepingSlots(roots, value,
       where & " (" & name & ")")
     named.add name
   for entry in cfg.units.toolchainEnv:
@@ -374,7 +390,8 @@ proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
   p.compileOutDir = cfg.units.outRoot / u.id
   for o in u.outputs:
     let path = expandIn(roots, o, where)
-    if not path.endsWith(".d"): p.compileOutputs.add path
+    if path.endsWith(".d"): p.compileDepInfo = path
+    else: p.compileOutputs.add path
   p.executable = expandIn(roots, u.executable, where)
   # A build script links: the files `--extern` names and the rlib of every
   # other unit of its closure order it.
@@ -388,6 +405,20 @@ proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
   if u.cargoIncrementalDir.len > 0:
     p.compileScratch.add p.compileOutDir / "incremental"
   p.compileCargoArgv = p.compileArgv
+  if u.isFed:
+    # Fed by the runs of its build-dependencies (their link-search paths):
+    # run through the launcher, as any fed unit of the plan.
+    if p.compileDepInfo.len == 0:
+      refused.add (u.id, "is fed by a build script and writes no dep-info " &
+        "file, so the env-dep names of its compile cannot be recorded")
+      return (false, p)
+    let (launch, why) = fedLaunchOf(u, p.compileArgv, p.compileEnv,
+      cfg.units.outRoot, p.compileOutDir, cfg.units.launcher, runs)
+    if why.len > 0:
+      refused.add (u.id, why)
+      return (false, p)
+    p.compileFed = true
+    p.compileLaunch = launch
   if p.registry:
     let prefix = registryPrefix(p.row, cfg.units.storeRoot)
     if prefix.len == 0:
@@ -499,10 +530,24 @@ proc build(p: Prepared; cfg: BuildScriptEdgesConfig): BuildScriptEdge =
     createDir(p.compileOutDir)
     createDir(p.runDir)
   let lock = cfg.units.governingLockIdentity
+  var compileArgv = p.compileArgv & p.compileArgvDifference
+  var compileDeps = p.compileDeps
+  var compileInputs = p.compileInputs
+  var compileOutputs = p.compileOutputs
+  if p.compileFed:
+    let l = p.compileLaunch
+    compileArgv = launcherArgv(cfg.units.launcher, l.record,
+      p.compileDepInfo, l.feeders, l.envSlots, planRoots(cfg.units),
+      compileArgv)
+    for d in l.deps:
+      if d notin compileDeps: compileDeps.add d
+    for i in l.inputs:
+      if i notin compileInputs: compileInputs.add i
+    compileOutputs.add l.record
   let compileSpec = rustcUnitSpec(buildScriptCompileEdgeId(p.compileUnit),
-    p.compileArgv & p.compileArgvDifference, cwd = p.compileCwd,
-    deps = p.compileDeps, inputs = p.compileInputs,
-    outputs = p.compileOutputs, env = p.compileLaunchEnv,
+    compileArgv, cwd = p.compileCwd,
+    deps = compileDeps, inputs = compileInputs,
+    outputs = compileOutputs, env = p.compileLaunchEnv,
     commandStatsId = BuildScriptCompileStatsId,
     isolateHostEnvironment = true, scratchDirs = p.compileScratch)
   let compile = rustcUnitAction(compileSpec, lock)
@@ -523,6 +568,8 @@ proc build(p: Prepared; cfg: BuildScriptEdgesConfig): BuildScriptEdge =
     outDir: p.outDir, directivesDir: p.directivesDir,
     stdoutFile: p.stdoutFile, tmpDir: p.tmpDir, workDir: p.workDir,
     runArgv: p.runArgv, runCwd: p.runCwd, runEnv: p.runEnv,
+    compileLaunched: p.compileFed,
+    compileLaunchRecord: (if p.compileFed: p.compileLaunch.record else: ""),
     compileSpec: compileSpec, runSpec: runSpec,
     runSpecLacks: @["removeBeforeRun"], compile: compile, runAction: run)
 
@@ -539,7 +586,8 @@ proc raiseRefusal(refused: var seq[(string, string)]) {.noreturn.} =
   raise e
 
 proc setup(plan: CargoPlan; cfg: BuildScriptEdgesConfig):
-    (seq[RecordRoot], Table[string, PlanUnit], Table[string, CrateRow]) =
+    (seq[RecordRoot], Table[string, PlanUnit], Table[string, PlanRun],
+     Table[string, CrateRow]) =
   checkConfig(cfg)
   if ($cfg.units.governingLockIdentity).len == 0:
     raise newException(ValueError, "the build-script edges need the " &
@@ -556,9 +604,11 @@ proc setup(plan: CargoPlan; cfg: BuildScriptEdgesConfig):
   validatePlan(plan)
   var byId = initTable[string, PlanUnit]()
   for u in plan.units: byId[u.id] = u
+  var runs = initTable[string, PlanRun]()
+  for r in plan.runs: runs[r.id] = r
   var rows = initTable[string, CrateRow]()
   for row in cfg.units.registryCrates: rows[row.label] = row
-  (planRoots(cfg.units), byId, rows)
+  (planRoots(cfg.units), byId, runs, rows)
 
 proc buildScriptEdgesOf*(plan: CargoPlan; runId: string;
                          cfg: BuildScriptEdgesConfig): BuildScriptEdge =
@@ -568,10 +618,10 @@ proc buildScriptEdgesOf*(plan: CargoPlan; runId: string;
   ## run the plan does not hold; `ValueError` for a configuration the edges
   ## cannot be built from; `CargoPlanError` for a plan naming a root this
   ## host lacks. Creates the compile unit's and the run's directories.
-  let (roots, byId, rows) = setup(plan, cfg)
+  let (roots, byId, runs, rows) = setup(plan, cfg)
   let r = plan.runById(runId)
   var refused: seq[(string, string)]
-  let (ok, p) = prepare(r, cfg, roots, byId, rows, refused)
+  let (ok, p) = prepare(r, cfg, roots, byId, runs, rows, refused)
   if not ok: raiseRefusal(refused)
   build(p, cfg)
 
@@ -581,7 +631,7 @@ proc buildScriptEdges*(plan: CargoPlan; cfg: BuildScriptEdgesConfig):
   ## `BuildScriptRefusal` naming every run and compile unit refused,
   ## including a build-script compile that no run executes (a `links`
   ## override). Nothing is created unless every build script passes.
-  let (roots, byId, rows) = setup(plan, cfg)
+  let (roots, byId, runs, rows) = setup(plan, cfg)
   var refused: seq[(string, string)]
   var ran: seq[string]
   for r in plan.runs: ran.add r.compileUnit
@@ -592,8 +642,45 @@ proc buildScriptEdges*(plan: CargoPlan; cfg: BuildScriptEdgesConfig):
         "not model")
   var prepared: seq[Prepared]
   for r in plan.runs:
-    let (ok, p) = prepare(r, cfg, roots, byId, rows, refused)
+    let (ok, p) = prepare(r, cfg, roots, byId, runs, rows, refused)
     if ok: prepared.add p
   if refused.len > 0: raiseRefusal(refused)
   for p in prepared:
     result.add build(p, cfg)
+
+proc cargoPlanEdges*(plan: CargoPlan; cfg: BuildScriptEdgesConfig):
+    tuple[scripts: seq[BuildScriptEdge], units: seq[PlanUnitEdge]] =
+  ## Every edge of ``plan``: the compile and run edges of each build script
+  ## (`buildScriptEdges`) and the edge of each other unit
+  ## (`plan_units.planUnitEdges`, fed units through the launcher
+  ## `cfg.units.launcher`, which must be given). Raises `PlanUnitsRefusal`
+  ## naming every unit and build script refused, by either, before anything
+  ## is created: a workspace is built wholly by these edges or wholly by
+  ## cargo.
+  if cfg.units.launcher.len == 0:
+    raise newException(ValueError, "the plan's edges need the launcher " &
+      "that runs its fed units")
+  var refused: seq[(string, string)]
+  try:
+    # A dry pass over the units first: both builders check everything
+    # before they create anything, but each creates its own directories.
+    var dry = cfg.units
+    dry.deferOutputDirs = true
+    discard planUnitEdges(plan, dry)
+  except PlanUnitsRefusal as err:
+    refused.add err.refused
+  try:
+    var dry = cfg
+    dry.units.deferOutputDirs = true
+    discard buildScriptEdges(plan, dry)
+  except BuildScriptRefusal as err:
+    refused.add err.refused
+  if refused.len > 0:
+    refused.sort(proc (a, b: (string, string)): int = cmp(a[0], b[0]))
+    var e = newException(PlanUnitsRefusal, "the cargo plan holds units " &
+      "and build scripts these edges do not build, so the workspace is " &
+      "built by cargo as a whole:")
+    for (id, why) in refused: e.msg.add "\n  " & id & " " & why
+    e.refused = refused
+    raise e
+  (buildScriptEdges(plan, cfg), planUnitEdges(plan, cfg.units))

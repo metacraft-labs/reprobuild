@@ -41,6 +41,18 @@
 ##
 ## Its path set is `rbps-v2`: each entry is (role, access, logical path).
 ##
+## ## `rbpm-v3`
+##
+## The current version. It keeps every `rbpm-v2` field and adds: a symbolic
+## link stated as such (`symlink:<len>:<target>`, a read followed by what it
+## found or why the link did not resolve; the input carries the target, the
+## resolved kind and the unresolved reason as fields of their own); a Nix
+## store path as one input bound by its NAR hash (`nar:<hex>`); and the
+## executed tool as an input of its own role, at most one. The path set is
+## `rbps-v3` (the role may now be `tool`). An `rbpm-v2` record and an
+## `rbps-v2` path set are refused as legacy, the same way v1 is: none can
+## state these, so none is read as v3.
+##
 ## `rbpm-v1` / `rbps-v1` are NOT read. Decoding one raises
 ## `LegacyMemoFormatError`, which a lookup reports as a miss naming the
 ## format; the strong fingerprint domain moved with it (`strong.v2`), so no v1
@@ -80,7 +92,7 @@ type
   PathSet* = seq[PathSetEntry]
 
   PortableMemoRecord* = object
-    ## `rbpm-v2`: see the module doc.
+    ## `rbpm-v3`: see the module doc.
     weakHex*: string
     policy*: FileFingerprintPolicy
       ## The input-check policy of the local record this one projects.
@@ -94,6 +106,9 @@ type
       ## Inputs at paths the action declared, every one `irDeclared`.
     observed*: seq[PortableInput]
       ## Every other input, every one `irObserved`.
+    tool*: seq[PortableInput]
+      ## The executed tool (`irTool`), when the writer states it: at most one,
+      ## and a read.
     strongHex*: string
     outputs*: seq[PortableOutput]
 
@@ -108,23 +123,30 @@ type
     ## never read by this build (see the module doc). A miss, not a forgery.
 
 const
-  PathSetTag* = "rbps-v2"
-  MemoTag* = "rbpm-v2"
+  PathSetTag* = "rbps-v3"
+  MemoTag* = "rbpm-v3"
   LegacyPathSetTag* = "rbps-v1"
   LegacyMemoTag* = "rbpm-v1"
+  LegacyV2PathSetTag* = "rbps-v2"
+  LegacyV2MemoTag* = "rbpm-v2"
 
 proc legacyRefusal(tag: string): string =
-  "an " & tag & " record (written before the published-trace record " &
-    "rbpm-v2 of Edge-Derived-Identities.md §3.1): it states no declared/" &
-    "observed split, entry kind, executable bit, evidence source or " &
-    "input-check policy, and its digests carry no published-digest domain, " &
-    "so it is not used across hosts"
+  if tag in [LegacyV2MemoTag, LegacyV2PathSetTag]:
+    "an " & tag & " record (written before rbpm-v3): it cannot state a " &
+      "symbolic link as such, a Nix store path bound by its NAR hash, or " &
+      "the executed tool, so it is not used across hosts"
+  else:
+    "an " & tag & " record (written before the published-trace record " &
+      "rbpm-v2): it states no declared/observed split, entry kind, " &
+      "executable bit, evidence source or input-check policy, and its " &
+      "digests carry no published-digest domain, so it is not used across " &
+      "hosts"
 
 # --- record helpers ----------------------------------------------------------
 
 proc inputs*(record: PortableMemoRecord): seq[PortableInput] =
-  ## Every input, declared first.
-  record.declared & record.observed
+  ## Every input: declared, then observed, then the executed tool.
+  record.declared & record.observed & record.tool
 
 proc newPortableMemoRecord*(weakHex: string; inputs: openArray[PortableInput];
                             strongHex: string;
@@ -139,8 +161,10 @@ proc newPortableMemoRecord*(weakHex: string; inputs: openArray[PortableInput];
     outputs: @outputs, policy: policy, evidenceLevel: evidenceLevel,
     evidenceSource: evidenceSource, fixedOutput: fixedOutput)
   for input in inputs:
-    if input.role == irDeclared: result.declared.add(input)
-    else: result.observed.add(input)
+    case input.role
+    of irDeclared: result.declared.add(input)
+    of irObserved: result.observed.add(input)
+    of irTool: result.tool.add(input)
   let byAccessThenPath = proc (a, b: PortableInput): int =
     result = cmp(ord(a.kind), ord(b.kind))
     if result == 0:
@@ -188,8 +212,9 @@ proc decodePathSet*(bytes: openArray[byte]): PathSet =
   let root = decodeItem(bytes)
   expect(root.kind == ckArray and root.elems.len >= 1, "path-set envelope")
   expect(root.elems[0].kind == ckText, "path-set tag")
-  if root.elems[0].text == LegacyPathSetTag:
-    raise newException(LegacyMemoFormatError, legacyRefusal(LegacyPathSetTag))
+  if root.elems[0].text in [LegacyPathSetTag, LegacyV2PathSetTag]:
+    raise newException(LegacyMemoFormatError,
+      legacyRefusal(root.elems[0].text))
   expect(root.elems[0].text == PathSetTag and root.elems.len == 2,
     "path-set tag")
   let entries = root.elems[1]
@@ -222,18 +247,27 @@ proc encodeInputs(inputs: openArray[PortableInput]): CborItem =
         input.digest & "' of " & $input.kind & " " & input.path)
     items.add(cArray([cUInt(uint64(ord(input.kind))), cText(input.path),
       cUInt(uint64(ord(parts.entryKind))),
-      cUInt(if parts.executable: 1'u64 else: 0'u64), cText(parts.digest)]))
+      cUInt(if parts.executable: 1'u64 else: 0'u64), cText(parts.digest),
+      cText(parts.linkTarget), cUInt(uint64(ord(parts.resolvedKind))),
+      cText(parts.unresolvedReason)]))
   cArray(items)
 
 proc decodeInputs(item: CborItem; role: InputRole): seq[PortableInput] =
   expect(item.kind == ckArray, $role & " inputs")
   for elem in item.elems:
-    expect(elem.kind == ckArray and elem.elems.len == 5, $role & " input")
+    expect(elem.kind == ckArray and elem.elems.len == 8, $role & " input")
     let k = elem.elems[0]
     let p = elem.elems[1]
     let e = elem.elems[2]
     let x = elem.elems[3]
     let d = elem.elems[4]
+    let t = elem.elems[5]
+    let r = elem.elems[6]
+    expect(t.kind == ckText, $role & " input link target")
+    expect(r.kind == ckUInt and r.arg <= uint64(ord(high(InputEntryKind))),
+      $role & " input resolved kind")
+    let u = elem.elems[7]
+    expect(u.kind == ckText, $role & " input unresolved reason")
     expect(k.kind == ckUInt and k.arg <= uint64(ord(high(PortableInputKind))),
       $role & " input access")
     expect(p.kind == ckText, $role & " input path")
@@ -245,7 +279,10 @@ proc decodeInputs(item: CborItem; role: InputRole): seq[PortableInput] =
     var identity = ""
     expect(identityFromParts(access, IdentityParts(
       entryKind: InputEntryKind(e.arg), executable: x.arg == 1,
-      digest: d.text), identity), $role & " input identity of " & p.text)
+      digest: d.text, linkTarget: t.text,
+      resolvedKind: InputEntryKind(r.arg), unresolvedReason: u.text),
+      identity),
+      $role & " input identity of " & p.text)
     result.add(PortableInput(kind: access, path: p.text, digest: identity,
       role: role))
 
@@ -292,12 +329,23 @@ proc decodeOutputs(outs: CborItem): seq[PortableOutput] =
       output.entries.add(entry)
     result.add(output)
 
+proc toolShapeReason(tool: openArray[PortableInput]): string =
+  ## "" when `tool` is a valid executed-tool list: empty, or one read.
+  if tool.len > 1:
+    return "a record states " & $tool.len & " executed tools"
+  for input in tool:
+    if input.kind != pikRead:
+      return "the executed tool " & input.path & " is a " & $input.kind &
+        ", not a read"
+  ""
+
 proc encodeMemo*(record: PortableMemoRecord): seq[byte] =
-  ## `["rbpm-v2", weak, policy, evidenceLevel, evidenceSource, fixedOutput,
-  ##   declared[], observed[], strong, outputs[]]`; an input is
-  ## `[access, logicalPath, entryKind, executable, digest]`, an output
-  ## `[logicalPath, digest, directory, executable, entries[]]`, a tree entry
-  ## `[rel, kind, identity, executable]`. Every list is canonically ordered.
+  ## `["rbpm-v3", weak, policy, evidenceLevel, evidenceSource, fixedOutput,
+  ##   declared[], observed[], tool[], strong, outputs[]]`; an input is
+  ## `[access, logicalPath, entryKind, executable, digest, linkTarget,
+  ## resolvedKind, unresolvedReason]`, an output `[logicalPath, digest, directory, executable,
+  ## entries[]]`, a tree entry `[rel, kind, identity, executable]`. Every
+  ## list is canonically ordered; `tool[]` holds at most one read.
   for input in record.declared:
     if input.role != irDeclared:
       raise newException(MemoCodecError,
@@ -306,24 +354,33 @@ proc encodeMemo*(record: PortableMemoRecord): seq[byte] =
     if input.role != irObserved:
       raise newException(MemoCodecError,
         "an observed input carries the role " & $input.role)
+  for input in record.tool:
+    if input.role != irTool:
+      raise newException(MemoCodecError,
+        "an executed tool carries the role " & $input.role)
+  let toolReason = toolShapeReason(record.tool)
+  if toolReason.len > 0:
+    raise newException(MemoCodecError, toolReason)
   encodeDeterministic(cArray([cText(MemoTag), cText(record.weakHex),
     cText($record.policy),
     cUInt(uint64(evidenceLevelByte(record.evidenceLevel))),
     cText($record.evidenceSource),
     cUInt(if record.fixedOutput: 1'u64 else: 0'u64),
     encodeInputs(record.declared), encodeInputs(record.observed),
+    encodeInputs(record.tool),
     cText(record.strongHex), encodeOutputs(record.outputs)]))
 
 proc decodeMemo*(bytes: openArray[byte]): PortableMemoRecord =
-  ## Raises `LegacyMemoFormatError` for an `rbpm-v1` record and
-  ## `MemoCodecError` for anything else that is not a well-formed `rbpm-v2`
+  ## Raises `LegacyMemoFormatError` for an `rbpm-v1` or `rbpm-v2` record and
+  ## `MemoCodecError` for anything else that is not a well-formed `rbpm-v3`
   ## record.
   let root = decodeItem(bytes)
   expect(root.kind == ckArray and root.elems.len >= 1, "memo envelope")
   expect(root.elems[0].kind == ckText, "memo tag")
-  if root.elems[0].text == LegacyMemoTag:
-    raise newException(LegacyMemoFormatError, legacyRefusal(LegacyMemoTag))
-  expect(root.elems[0].text == MemoTag and root.elems.len == 10,
+  if root.elems[0].text in [LegacyMemoTag, LegacyV2MemoTag]:
+    raise newException(LegacyMemoFormatError,
+      legacyRefusal(root.elems[0].text))
+  expect(root.elems[0].text == MemoTag and root.elems.len == 11,
     "memo tag")
   let e = root.elems
   expect(e[1].kind == ckText, "memo weak fingerprint")
@@ -331,7 +388,7 @@ proc decodeMemo*(bytes: openArray[byte]): PortableMemoRecord =
   expect(e[3].kind == ckUInt and e[3].arg <= 255, "memo evidence level")
   expect(e[4].kind == ckText, "memo evidence source")
   expect(e[5].kind == ckUInt and e[5].arg <= 1, "memo fixed-output flag")
-  expect(e[8].kind == ckText, "memo strong fingerprint")
+  expect(e[9].kind == ckText, "memo strong fingerprint")
   result.weakHex = e[1].text
   var policyKnown = false
   for policy in FileFingerprintPolicy:
@@ -346,8 +403,11 @@ proc decodeMemo*(bytes: openArray[byte]): PortableMemoRecord =
   result.fixedOutput = e[5].arg == 1
   result.declared = decodeInputs(e[6], irDeclared)
   result.observed = decodeInputs(e[7], irObserved)
-  result.strongHex = e[8].text
-  result.outputs = decodeOutputs(e[9])
+  result.tool = decodeInputs(e[8], irTool)
+  let toolReason = toolShapeReason(result.tool)
+  expect(toolReason.len == 0, toolReason)
+  result.strongHex = e[9].text
+  result.outputs = decodeOutputs(e[10])
 
 # --- the publication rule, over an rbpm-v2 record ----------------------------
 
@@ -360,7 +420,10 @@ proc portableRecordRefusal*(record: PortableMemoRecord): string =
   ## producer's version or conformance -- before using it.
   var unhashed = ""
   for input in record.inputs:
-    if input.kind == pikRead and input.digest == ReadOfUnreadable:
+    if input.kind == pikRead and (input.digest == ReadOfUnreadable or
+        input.digest.endsWith(ResolvedSeparator & ReadOfUnreadable)):
+      # A regular file with no content digest, read directly or through a
+      # symbolic link.
       unhashed = input.path
       break
   let count = record.declared.len + record.observed.len
@@ -393,12 +456,48 @@ proc toPhysicalPath*(roots: openArray[LogicalRoot]; logical: string):
       return some(if rel.len == 0: root.path else: root.path / rel)
   none(string)
 
+proc nixStoreBindingHere(entry: PathSetEntry;
+                         nixStore: NixStoreResolver): NixStoreBinding =
+  ## This host's answer for a `nix-store:<basename>` input. A basename the
+  ## recorder could never have written (empty, containing a separator,
+  ## starting with `.`) is refused here, before the resolver sees it.
+  let base = entry.path[NixStoreLabel.len + 1 .. ^1]
+  if base.len == 0 or base[0] == '.' or '/' in base or '\\' in base or
+      '\0' in base:
+    return NixStoreBinding(kind: nsbNotStorePath, basename: base,
+      detail: "not a store path basename")
+  if nixStore == nil:
+    return NixStoreBinding(kind: nsbRefused, basename: base,
+      detail: "no Nix store resolver on this host")
+  if entry.kind != pikRead:
+    return NixStoreBinding(kind: nsbRefused, basename: base,
+      detail: "a store path is bound by a read, not a " & $entry.kind)
+  result = nixStore(base)
+  if result.kind == nsbBound and
+      (result.basename != base or result.narHash.len == 0):
+    result = NixStoreBinding(kind: nsbRefused, basename: base,
+      detail: "the resolver bound another name or no NAR hash")
+
+proc isNixStoreEntry(path: string): bool =
+  path.startsWith(NixStoreLabel & ":")
+
 proc currentIdentity*(roots: openArray[LogicalRoot]; entry: PathSetEntry;
-                      resolve: IdentityResolver = nil): Option[string] =
+                      resolve: IdentityResolver = nil;
+                      nixStore: NixStoreResolver = nil): Option[string] =
   ## An input's identity as it stands now: from `resolve` when it knows (an
   ## upstream record), else from the filesystem. `none` when the input cannot
   ## be located on this host at all. The role does not change how an input is
   ## identified, only where the record lists it.
+  ##
+  ## A `nix-store:<basename>` input is identified by this host's store,
+  ## through `nixStore`: the NAR hash it has registered for the basename. No
+  ## resolver, or a path this store does not bind, is `none`, so the record
+  ## does not verify here.
+  if entry.path.isNixStoreEntry():
+    let binding = nixStoreBindingHere(entry, nixStore)
+    if binding.kind != nsbBound:
+      return none(string)
+    return some(nixStoreRootIdentity(binding.narHash))
   if resolve != nil:
     let known = resolve(entry)
     if known.isSome:
@@ -423,9 +522,9 @@ proc currentIdentity*(roots: openArray[LogicalRoot]; entry: PathSetEntry;
   # otherwise reads as absent, so the same file was "present" under a short
   # checkout path and "absent" under a longer one.
   of pikRead:
-    some(readIdentity(p))
+    some(readIdentity(roots, p))
   of pikProbe:
-    some(probeIdentity(p))
+    some(probeIdentity(roots, p))
   of pikEnumeration:
     if not dirExists(extendedPath(p)):
       return none(string)
@@ -469,13 +568,14 @@ proc outputsOnDiskReason*(roots: openArray[LogicalRoot];
   ""
 
 proc strongForPathSet*(roots: openArray[LogicalRoot]; weakHex: string;
-                       pathSet: PathSet; resolve: IdentityResolver = nil):
+                       pathSet: PathSet; resolve: IdentityResolver = nil;
+                       nixStore: NixStoreResolver = nil):
     Option[string] =
   ## The strong fingerprint this path set WOULD have now — the BuildXL
   ## selector step. `none` if any input cannot be identified.
   var inputs: seq[PortableInput] = @[]
   for entry in pathSet:
-    let identity = currentIdentity(roots, entry, resolve)
+    let identity = currentIdentity(roots, entry, resolve, nixStore)
     if identity.isNone:
       return none(string)
     inputs.add(PortableInput(kind: entry.kind, path: entry.path,
@@ -484,7 +584,8 @@ proc strongForPathSet*(roots: openArray[LogicalRoot]; weakHex: string;
 
 proc differingInput*(roots: openArray[LogicalRoot];
                      record: PortableMemoRecord;
-                     resolve: IdentityResolver = nil): string =
+                     resolve: IdentityResolver = nil;
+                     nixStore: NixStoreResolver = nil): string =
   ## Why `record` does not verify on THIS host, naming the first input whose
   ## identity here differs from the one the record states, and whether it is
   ## a DECLARED or an OBSERVED input (Edge-Derived-Identities.md §3.1:
@@ -493,8 +594,13 @@ proc differingInput*(roots: openArray[LogicalRoot];
   for input in record.inputs:
     let entry = PathSetEntry(kind: input.kind, path: input.path,
       role: input.role)
-    let here = currentIdentity(roots, entry, resolve)
+    let here = currentIdentity(roots, entry, resolve, nixStore)
     if here.isNone:
+      if input.path.isNixStoreEntry():
+        let binding = nixStoreBindingHere(entry, nixStore)
+        return $input.role & " input " & input.path & " is not bound by " &
+          "this host's Nix store (" & $binding.kind &
+          (if binding.detail.len > 0: ": " & binding.detail else: "") & ")"
       return $input.role & " input " & input.path & " (" & $input.kind &
         ") cannot be identified on this host"
     if here.get() != input.digest:
@@ -560,7 +666,7 @@ proc markMemoPublished*(storeRoot: string; record: PortableMemoRecord;
     text.toOpenArrayByte(0, text.high))
 
 proc candidatePathSets*(storeRoot, weakHex: string): seq[PathSet] =
-  ## Every `rbps-v2` path set stored for `weakHex`. A corrupt candidate, and a
+  ## Every `rbps-v3` path set stored for `weakHex`. A corrupt candidate, and a
   ## legacy `rbps-v1` one, is skipped, never trusted.
   let weakDir = storeRoot / weakHex
   if not dirExists(extendedPath(weakDir)):
@@ -585,13 +691,14 @@ proc readStoredMemo(path: string): Option[PortableMemoRecord] =
     none(PortableMemoRecord)
 
 proc lookupMemo*(storeRoot: string; roots: openArray[LogicalRoot];
-                 weakHex: string; resolve: IdentityResolver = nil):
+                 weakHex: string; resolve: IdentityResolver = nil;
+                 nixStore: NixStoreResolver = nil):
     Option[PortableMemoRecord] =
   ## BuildXL's two-phase lookup: for each candidate path set of `weakHex`,
   ## compute its strong fingerprint from what is true now and return the
   ## matching record, if one was stored. Executes nothing.
   for pathSet in candidatePathSets(storeRoot, weakHex):
-    let strong = strongForPathSet(roots, weakHex, pathSet, resolve)
+    let strong = strongForPathSet(roots, weakHex, pathSet, resolve, nixStore)
     if strong.isNone:
       continue
     let memo = storeRoot / weakHex / pathSetHash(pathSet) /
@@ -607,7 +714,8 @@ proc lookupMemo*(storeRoot: string; roots: openArray[LogicalRoot];
   none(PortableMemoRecord)
 
 proc explainMemoMiss*(storeRoot: string; roots: openArray[LogicalRoot];
-                      weakHex: string; resolve: IdentityResolver = nil):
+                      weakHex: string; resolve: IdentityResolver = nil;
+                      nixStore: NixStoreResolver = nil):
     string =
   ## After `lookupMemo` missed: which input of which stored record differs
   ## here (`differingInput`), declared or observed. "" when nothing is stored
@@ -623,7 +731,7 @@ proc explainMemoMiss*(storeRoot: string; roots: openArray[LogicalRoot];
       let record = readStoredMemo(path)
       if record.isNone:
         continue
-      let why = differingInput(roots, record.get(), resolve)
+      let why = differingInput(roots, record.get(), resolve, nixStore)
       if why.len > 0:
         reasons.add(why)
       break   # one record per path set says which of its inputs moved

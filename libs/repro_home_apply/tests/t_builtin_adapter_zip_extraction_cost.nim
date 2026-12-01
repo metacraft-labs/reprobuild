@@ -21,6 +21,9 @@
 ## case catches a regression on any host that has a PowerShell. The budget
 ## is 3,000 entries in 60 s.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, times, unittest]
 import repro_test_support/reasoned_skip
 

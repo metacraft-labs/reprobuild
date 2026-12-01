@@ -23,6 +23,9 @@
 ## seen after the revival like any other record makes the fresh solve
 ## choose 1.1.0.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, osproc, strutils, tables, tempfiles, unittest]
 
 import repro_nimble_generator

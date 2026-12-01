@@ -110,6 +110,9 @@ from repro_core/cli_images import holdsOnlyShippedImages
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
 # note in `runBuild`.
 import repro_core/nix_store_roots
+import repro_core/nix_eval
+import repro_core/nix_store_identity
+import repro_core/nix_receipt
 import repro_core/child_reaper
 import repro_core/nix_wrapper_libc
 import repro_core/nix_configuration_env
@@ -631,6 +634,30 @@ type
       ## Refused (the action fails) when a scratch directory is or contains
       ## the action's cwd, a declared input or a declared output: emptying it
       ## would destroy what the action reads or makes.
+    scratchEnv*: seq[string]
+      ## SCRATCH-DIRECTORY ENVIRONMENT VARIABLES (Edge-Derived-Identities.md
+      ## §3.2 and §3.4, the owner's decision 20 of 2026-10-28; ReproOS M17
+      ## deliverable 12): names such as `HOME` or `TMPDIR` that the action
+      ## uses only as a place for its own disposable files. The engine sets
+      ## each to a fresh directory of its own (`scratchEnvDirs`), emptied
+      ## before the run with `scratchDirs` semantics; the host's value never
+      ## reaches the action, including the value an allowlisted launch would
+      ## pass for an OS-essential name. Every key binds the value as the
+      ## logical root `scratch:<NAME>`, nothing observed under the directory
+      ## is evidence, and a directory that is not empty at launch makes the
+      ## record non-portable (`environmentPublicationRefusal`).
+      ##
+      ## The union of the tool profile's declaration (its `cli:` block) and
+      ## the edge's own. A name also in the edge's `env` or `envPassthrough`
+      ## is refused when the graph is built (`scratchEnvProblem`).
+    scratchEnvDirs*: seq[tuple[name, dir: string]]
+      ## The directory each `scratchEnv` name was given for THIS run, set at
+      ## launch on the engine's copy of the action (as `canonicalWorkDir`).
+      ## Never persisted, never keyed.
+    scratchEnvPreexisting*: string
+      ## Set at launch: "" when every scratch-environment directory was empty
+      ## immediately before the action started, else `<NAME>: <first entry>`.
+      ## Never persisted, never keyed.
     canonicalWorkKey*: string
       ## The key of the action's CANONICAL WORK TREE (reprobuild-pm
       ## `spec/Hermetic-Builds-And-Path-Independence.md` §"Canonical work
@@ -932,6 +959,10 @@ type
     # `<actionCacheRoot>/action-cache` instead of paths under `cacheRoot`.
     # Phase 1 of Provider-Compile-Tiering.md §"Cache Scope".
     actionCacheRoot*: string
+    scratchEnvLaunchSeam*: proc (actionId, name, dir: string) {.closure.}
+      ## TEST SEAM, nil in production: called for each scratch-environment
+      ## directory (`BuildAction.scratchEnv`) after it was emptied and before
+      ## the pre-launch emptiness check (`prepareScratchEnvDirs`).
     runQuotaCliPath*: string
     monitorCliPath*: string
     # Argument vector prepended to ``monitorCliPath`` when wrapping a monitored
@@ -1282,6 +1313,30 @@ type
       ## still needs. Off by default; requires `portableRoots`.
     portableMemoLookup*: PortableMemoLookup
     portableMemoRestorer*: PortableMemoRestorer
+    portableNixStore*: NixStoreResolver
+      ## Binds a Nix store path a portable record reads by its NAR hash
+      ## (`computePortableFingerprint`'s `nixStore`), on the recording side
+      ## and in the portable lookup. Nil keeps every store path outside every
+      ## root, so a record that reads one stays on this host. The engine
+      ## hands it to the remote lookup too (`PortableMemoLookup`'s
+      ## `nixStore`).
+    portableNixStorePrefetch*: NixStorePrefetch
+      ## Called with the store basenames a record or a lookup is about to
+      ## ask `portableNixStore` about, so it can query the store once.
+    portableNixStoreDir*: string
+      ## The store directory; "" is `DefaultNixStoreDir`. Only tests set it.
+    portableHostIdentity*: HostSystemIdentity
+      ## The identity of the operating system this run executes on (the
+      ## sealed system volume's build on macOS), read once per run
+      ## (`hostSystemBindingHere`). A complete one is bound into every
+      ## portable weak fingerprint, on the recording side and the lookup
+      ## side alike, so hosts on different builds never share a key. The
+      ## default is never complete and binds nothing.
+    portableHostClassifier*: HostSystemPathClassifier
+      ## Which reads `portableHostIdentity` covers. A record leaves them out
+      ## when the identity is complete; when it is not, such a read keeps
+      ## the record on this host, naming the field it lacks. Nil covers
+      ## nothing.
     hermeticEnv*: bool
       ## Hermetic-Builds-And-Path-Independence: "environment variables are
       ## allowlisted and normalized". A process action is launched with
@@ -1623,6 +1678,16 @@ type
       ## reported for its own evaluation (class 3 — "a daemon that accounted
       ## for its own" contribution). Derived attribution from a peer, not an
       ## observation this engine made.
+    evcNixPureFlakeTree
+      ## `nix-pure-flake`: the engine READ a pure locked flake's tree from
+      ## disk after a `nix-eval` edge ran (`repro_core/nix_eval.
+      ## nixPureFlakeTree`), every file and every directory's membership. It
+      ## is an observation of the filesystem that IS the evaluation's whole
+      ## input, not of the process: Nix in pure mode can read nothing but
+      ## that tree and the store (Edge-Derived-Identities.md §5.3, the
+      ## amendment "the `nix-eval` edge as built"). Not a list anybody
+      ## wrote, which is what separates it from
+      ## `evcDeclarationDerivedDepfile`.
 
   ObservedPathChannel* = object
     ## DA-1f — one of the FIVE OBSERVED channels of `PathSetEvidence`, which
@@ -1986,15 +2051,15 @@ type
     ## m9r72_phaseB_gap_enumeration.txt Gap I.
     mesComplete            ## Level 0
     mesKnownScopeLoss
-      ## Level 1. NOT the same handling as Level 2, and the difference is
-      ## the one a reader most needs: a Level 1 action PUBLISHES its own
-      ## action-cache record and narrows the consequence to the paths it
-      ## produced (``EvidenceCollection.invalidatedPaths``), while a Level
-      ## 2 action withholds its publish and disables hits session-wide.
-      ## The two were collapsed until M9.R.73.2 shipped Gap II's narrow
-      ## path-set invalidation; a comment still saying so invites the
-      ## conclusion that a Level 1 action is as safe as one that never
-      ## published, which is exactly backwards.
+      ## Level 1. Both Level 1 and Level 2 withhold the affected action's
+      ## OWN record: its key lacks the inputs whose reads were lost, and
+      ## nothing that compensates outlives the session. They differ in
+      ## what ELSE they invalidate: Level 1 narrows the consequence to the
+      ## paths the action produced (``EvidenceCollection.invalidatedPaths``)
+      ## and other actions keep their hits, while Level 2 disables hits
+      ## session-wide. Earlier engines stored a Level 1 action's own record,
+      ## and a later session served it after a lost input changed; it is no
+      ## longer stored, and one an earlier engine stored is not served.
     mesUnknownScopeLoss    ## Level 2
     mesMonitorUnavailable  ## Level 3
 
@@ -2491,6 +2556,12 @@ type
       ## (`evidenceSourceOf`: monitored, a recognized format by name, a
       ## builtin), signed into the memo entry with the level
       ## (Edge-Derived-Identities.md §3.1).
+    unboundNixStoreRoot*: string
+      ## The first `/nix/store` root the action's key binds by its path
+      ## alone, with no NAR hash (`unboundNixStoreRoots`), or "". Neither
+      ## end of the peer cache may use such a key across hosts: the
+      ## publisher refuses the record, and the installer refuses a record a
+      ## peer serves for it (Edge-Derived-Identities.md §10 decision 13 C6).
     declaredInputs*: seq[string]
       ## Campaign M17 chunk 2: the action's declared inputs as physical paths
       ## (`materialPath(cwd, input)`), so the published PathSet keeps them
@@ -2595,7 +2666,9 @@ type
     ## Returns "" on success, otherwise the reason — traced, never fatal.
 
   PortableMemoLookup* = proc(roots: seq[LogicalRoot]; weakHex: string;
-                             resolve: IdentityResolver):
+                             resolve: IdentityResolver;
+                             nixStore: NixStoreResolver;
+                             nixStorePrefetch: NixStorePrefetch):
                             Option[PortableMemoRecord] {.gcsafe, closure.}
     ## Cache-Scope P3.4. Remote half of the lookup-without-materialization
     ## walk: the verified record whose strong fingerprint, computed HERE
@@ -3563,6 +3636,35 @@ proc keyedOnActionEnvironment*(fingerprint: ContentDigest;
   framed.add($text.len & "\x1f" & text & "\x1e")
   blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
 
+proc scratchEnvValue*(name: string): string =
+  ## The logical value every key binds for a scratch-environment variable
+  ## (`BuildAction.scratchEnv`): `scratch:<NAME>`, never the directory the
+  ## engine handed the action, which differs per host and per run
+  ## (Edge-Derived-Identities.md §3.4, decision 20 rider: "The local key
+  ## binds the same logical form, so it does not move when the work area
+  ## moves").
+  "scratch:" & name
+
+proc keyedOnScratchEnv*(fingerprint: ContentDigest;
+                        scratchEnv: openArray[string]): ContentDigest =
+  ## Mix an action's scratch-environment declaration into its weak
+  ## fingerprint: each name, by its logical value (`scratchEnvValue`),
+  ## sorted. The IDENTITY on the empty declaration, so no fingerprint that
+  ## existed before the field moves. An action given `HOME` as scratch runs
+  ## with another `HOME` than one that is not, so the two are different
+  ## actions.
+  if scratchEnv.len == 0:
+    return fingerprint
+  var names = @scratchEnv
+  names.sort()
+  var framed = "action-scratch-env\x1e"
+  let base = toHex(fingerprint.bytes)
+  framed.add($base.len & "\x1f" & base & "\x1e")
+  for name in names:
+    let value = name & "=" & scratchEnvValue(name)
+    framed.add($value.len & "\x1f" & value & "\x1e")
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
+
 proc keyedOnEnvironmentIsolation*(fingerprint: ContentDigest;
                                   isolate: bool): ContentDigest =
   ## The IDENTITY for an inheriting action, so no existing fingerprint moves.
@@ -3938,6 +4040,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
              contentKeyedToolCaches: openArray[string] = [];
              env: openArray[string] = [];
              envPassthrough: openArray[string] = [];
+             scratchEnv: openArray[string] = [];
              requiresElevation = false;
              relocatable = false;
              relocationAnchors: openArray[string] = [];
@@ -3993,6 +4096,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     cwd: cwd,
     env: @env,
     envPassthrough: @envPassthrough,
+    scratchEnv: @scratchEnv,
     pool: pool,
     poolUnits: poolUnits,
     cpuMilli: cpuMilli,
@@ -4031,9 +4135,11 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
       keyedOnRelocation(keyedOnGoverningLock(
         keyedOnContentAddressedToolRoot(
           keyedOnEnvironmentIsolation(
-            keyedOnActionEnvironment(
-              keyedOnArgv(weakFingerprint, keyed.argv, keyed.cwd),
-              env, envPassthrough),
+            keyedOnScratchEnv(
+              keyedOnActionEnvironment(
+                keyedOnArgv(weakFingerprint, keyed.argv, keyed.cwd),
+                env, envPassthrough),
+              scratchEnv),
             isolateHostEnvironment),
           argv),
         governingLockIdentity), relocatable, cwd),
@@ -5043,6 +5149,53 @@ proc allActions*(expansion: WaveExpansion): seq[BuildAction] =
   for wave in expansion.waves:
     for a in wave: result.add(a)
 
+proc envNameKey*(name: string): string
+
+proc scratchEnvProblem*(action: BuildAction): string =
+  ## Why `action`'s scratch-environment declaration (`BuildAction.scratchEnv`)
+  ## cannot be honoured, or "". Refused when the graph is built
+  ## (Edge-Derived-Identities.md §3.4, decision 20 rider): an empty name, or
+  ## `PATH` (a search path, never a place for disposable files), and a name
+  ## the same edge also declares in `env` (a value of its own) or in
+  ## `envPassthrough` (the host's value): the variable cannot be both the
+  ## engine's directory and something else. The diagnostic names both
+  ## declarations. Names compare as the platform compares them
+  ## (`envNameKey`: case-insensitively on Windows).
+  if action.scratchEnv.len == 0:
+    return ""
+  if action.requiresElevation:
+    # An elevated edge is launched by the elevation broker from its declared
+    # environment, before the engine prepares any scratch directory, so it
+    # would run with the broker's `HOME` while its key binds `scratch:HOME`
+    # (found by the independent review of M17 deliverable 12). Refused, as an
+    # elevated edge's canonical work tree is.
+    return "action " & action.id & " declares scratchEnv, which an " &
+      "elevated edge cannot be given"
+  var declared = initHashSet[string]()
+  for name in action.scratchEnv:
+    if name.len == 0 or '=' in name:
+      return "action " & action.id & ": scratchEnv names an invalid " &
+        "variable '" & name & "'"
+    if envNameKey(name) == envNameKey("PATH"):
+      return "action " & action.id & ": scratchEnv may not name PATH, a " &
+        "search path rather than a place for the action's own files"
+    declared.incl(envNameKey(name))
+  for entry in action.env:
+    let eq = entry.find('=')
+    let name = if eq > 0: entry[0 ..< eq] else: entry
+    if envNameKey(name) in declared:
+      return "action " & action.id & ": '" & name & "' is declared both " &
+        "as a scratch-directory variable (scratchEnv) and with a value of " &
+        "its own (env '" & entry & "'); a scratch variable is the engine's " &
+        "directory, so declare it in one place only"
+  for name in action.envPassthrough:
+    if envNameKey(name) in declared:
+      return "action " & action.id & ": '" & name & "' is declared both " &
+        "as a scratch-directory variable (scratchEnv) and as a passthrough " &
+        "(envPassthrough), which hands the action the host's value; " &
+        "declare it in one place only"
+  ""
+
 proc validateGraph(g: BuildGraph) =
   # Named-Lock-Files §7.2 — the second half of the structural check, and the
   # release gate. `{.requiresInit.}` on `BuildAction.governingLockIdentity` is
@@ -5084,6 +5237,9 @@ proc validateGraph(g: BuildGraph) =
     byId[action.id] = action
     if action.kind == bakProcess and action.argv.len == 0 and action.outputs.len == 0 and action.optionalOutputs.len == 0:
       raiseEngine("action has neither command nor outputs: " & action.id)
+    let scratchEnvRefusal = action.scratchEnvProblem()
+    if scratchEnvRefusal.len > 0:
+      raiseEngine(scratchEnvRefusal)
     let managedWriter = action.kind in ManagedFileWriterKinds
     for output in action.outputs & action.optionalOutputs:
       if outputs.hasKey(output):
@@ -5658,6 +5814,28 @@ proc unservableCacheRecordReason*(action: BuildAction;
     "that refuses to, or arrived from a producer that lacks it. Re-running. " &
     "Spec: Failure-Semantics.md:11-12, " &
     "Reprobuild-Development.milestones.org M17."
+
+proc storedLevel1RecordReason(cache: ActionCache; action: BuildAction;
+                               record: ActionResultRecord): string =
+  ## Why a record an EARLIER engine stored at monitor-loss Level 1 must not be
+  ## served, or `""`.
+  ##
+  ## This engine stores no Level-1 record (`applyMonitorEvidenceStatus`): its
+  ## key lacks the reads the loss took, and the narrowing that compensated
+  ## lived only in the session that saw the loss. Earlier engines did store
+  ## one, with the level in its access sidecar (`InputAccesses.evidenceLevel`).
+  ## Such a record would be served after a lost input changed. The check is
+  ## `recordStoredAtKnownScopeLoss`, which also finds the sidecar of a
+  ## metadata-only projection (whose strong fingerprint is zeroed), and which
+  ## the whole-graph metadata scan applies too. A record with no sidecar, or
+  ## one that does not state a level, cannot be told apart from a Level-0
+  ## one and is served as before.
+  if not cache.recordStoredAtKnownScopeLoss(record):
+    return ""
+  "action '" & action.id & "': refusing a cached record stored after a " &
+    "known-scope (Level 1) monitor loss. Its key lacks the inputs whose " &
+    "reads were lost, so it could be served after one of them changed. " &
+    "Re-running."
 
 proc cachedResultReusableInPlace(action: BuildAction;
                                  declaredOutputsPresent: bool): bool =
@@ -6805,6 +6983,14 @@ type
       ## How many `mrProcessExec` records the fold has passed in this capture:
       ## the key into `failedExecAttempts`. Reset with it, per capture.
 
+    processRecords*: seq[MonitorRecord]
+      ## Every process record of the capture (`mrProcessStart`,
+      ## `mrProcessExec`, `mrProcessSpawn`), whatever its path, in capture
+      ## order. Unlike `execImageByPid`, which keeps only what attributes a
+      ## pid to an absolute image, this is the whole process tree, and the
+      ## `nix-eval` edge of a pure locked flake is judged on it
+      ## (`nixEvalProcessStrangers`).
+
 proc monitorProfileEvidenceComplete(detail: string): bool =
   ## Does this `mrBackendProfile` record CLAIM that its capture's evidence is
   ## complete? A record that does not say so has not said so.
@@ -7468,8 +7654,29 @@ type
     name*: string
     contribution*: TrustedDaemonContribution
     source*: string
+    peerUnmappedInUserNamespace*: bool
+      ## The client runs in a user namespace that maps only its own uid, so
+      ## the kernel reports a root acceptor as the overflow uid
+      ## (`/proc/sys/kernel/overflowuid`, 65534 by default) rather than 0.
+      ## Then the overflow uid stands for root on this endpoint only: that
+      ## only root controls the path (`endpointRootOwned`) is what says the
+      ## acceptor is root, and it is checked at declaration and again at
+      ## grading. Set only by the `nix-eval` edge of a pure locked flake,
+      ## whose isolator creates that namespace; never by a declaration.
 
 var endpointTrustedDaemons: seq[TrustedEndpoint]
+
+proc overflowUid(): int =
+  ## The uid the kernel reports for an id with no mapping in the reader's user
+  ## namespace (https://www.kernel.org/doc/html/latest/admin-guide/sysctl/kernel.html#overflowuid).
+  ## -1 where it cannot be read, which matches no peer.
+  when defined(linux):
+    try:
+      parseInt(readFile("/proc/sys/kernel/overflowuid").strip())
+    except CatchableError:
+      -1
+  else:
+    -1
 
 proc trustedEndpointRegistry*(): seq[TrustedEndpoint] =
   endpointTrustedDaemons
@@ -9037,11 +9244,14 @@ proc resolvePeerAttribution(attribution: var MonitorPeerAttribution;
     # connection. io-mon keys the loss per endpoint, so another service behind
     # the same activator pid is a separate loss that no match here reaches.
     var endpointMatch = -1
-    if identity.key.len > 0 and identity.peerUid == 0 and
-        identity.path.len > 0:
+    if identity.key.len > 0 and identity.path.len > 0:
       for i, trusted in attribution.endpoints:
-        if identity.path == trusted.endpoint or
-            identity.path == trusted.canonical:
+        let acceptor =
+          identity.peerUid == 0 or
+          (trusted.peerUnmappedInUserNamespace and
+           identity.peerUid == overflowUid())
+        if acceptor and (identity.path == trusted.endpoint or
+            identity.path == trusted.canonical):
           endpointMatch = i
           break
     if endpointMatch >= 0:
@@ -9049,8 +9259,10 @@ proc resolvePeerAttribution(attribution: var MonitorPeerAttribution;
       inc attribution.attributed
       evidence.diagnostics.add(
         "ipc peer attributed to daemon '" & trusted.name & "' by endpoint " &
-        trusted.endpoint & " (root-owned path, peer uid 0 on this " &
-        "connection; checked at declaration and re-validated at grading " &
+        trusted.endpoint & " (root-owned path, peer uid " &
+        $identity.peerUid & (if identity.peerUid == 0: "" else:
+          ", root seen from a user namespace that does not map it") &
+        " on this connection; checked at declaration and re-validated at grading " &
         "time) — Dependency-Observation-Attribution.md §Class 3 " &
         class3BranchText(trusted.contribution) &
         " (Dev-Env-Warm-Entry.md §3); forgave: " & loss)
@@ -9259,6 +9471,11 @@ proc foldOneMonitorRecord(record: MonitorRecord; cwd: string;
   # ordinary build buffers nothing.
   if record.kind == mrIpcConnect and attribution.trustsAnyPeer():
     attribution.ipcRecords.add(record)
+
+  # The whole process tree, for the rule that judges a `nix-eval` edge on
+  # it. A handful of records per capture, so it costs nothing to keep.
+  if record.kind in {mrProcessStart, mrProcessExec, mrProcessSpawn}:
+    seen.processRecords.add(record)
 
   if record.kind == mrEventLoss or record.observationKind == moEventLoss:
     # M9.R.72.3 — classify the loss instead of collapsing to a bool.
@@ -9830,9 +10047,10 @@ proc gradeCaptureScope(profileRecords: openArray[MonitorRecord];
   # same mistake as grading a deliberate narrowing `mcIncomplete`, which DA-1i
   # already discarded — one rung further up the ladder.
   #
-  # DELIBERATELY NOT LEVEL 1 EITHER. Level 1 publishes the action's own record
-  # and only gates DOWNSTREAM lookups; here it is precisely this action's own
-  # input set that is narrower than this build trusts.
+  # DELIBERATELY NOT LEVEL 1 EITHER. Level 1 also withholds the action's own
+  # record, but it bounds the consequence for OTHER actions to the paths this
+  # one produced; here the dropped observations name paths nobody wrote down,
+  # so there is no such bound to claim.
   #
   # AND THE COST IS NAMED RATHER THAN ELIDED: Level 2 additionally flips the
   # scheduler's session-wide `sessionCacheHitsDisabled`, so one refused
@@ -9971,6 +10189,7 @@ proc foldMonitorDepFileEvidence*(path, cwd: string;
     seen.execImageByPid.clear()
     seen.failedExecAttempts.clear()
     seen.execRecordOrdinal = 0
+    seen.processRecords.setLen(0)
     var pendingExecAttempts: PendingExecAttempts
     var execOrdinal = 0
     for record in streamMonitorDepFileRecords(path,
@@ -10047,6 +10266,7 @@ proc foldMonitorRecordsEvidence*(records: openArray[MonitorRecord];
   seen.execImageByPid.clear()
   seen.failedExecAttempts.clear()
   seen.execRecordOrdinal = 0
+  seen.processRecords.setLen(0)
   var pendingExecAttempts: PendingExecAttempts
   var execOrdinal = 0
   for record in records:
@@ -10180,6 +10400,186 @@ proc addPathSet(evidence: var PathSetEvidence; seen: var EvidenceSeenSets;
         seen.monitorDirectoryEnumerations, enumerated)
   for diagnostic in pathSet.diagnostics:
     evidence.diagnostics.add(diagnostic)
+
+proc addNixPureFlakeTree(evidence: var PathSetEvidence;
+                         seen: var EvidenceSeenSets;
+                         tree: NixPureFlakeTree) =
+  ## Fold a pure locked flake's tree, read back from disk after its
+  ## `nix-eval` edge ran, as that edge's `nix-pure-flake` evidence. Every
+  ## file is an input by content, in the channel a recognized report fills
+  ## (`depfileInputs`). Every directory is an enumeration, in the two
+  ## channels a monitored listing lands in, exactly as `addPathSet` folds a
+  ## converter's enumeration: an existence dependency (`monitorProbes`) and a
+  ## membership dependency (`monitorDirectoryEnumerations`). Membership is
+  ## what makes a file ADDED to the tree miss, because a `path:` flake copies
+  ## its whole directory. All of it is marked `evcNixPureFlakeTree`.
+  evidence.evidenceProvenance.incl evcNixPureFlakeTree
+  for file in tree.files:
+    evidence.depfileInputs.observe(evidence.evidenceProvenance,
+      evcNixPureFlakeTree, seen.depfileInputs, file)
+  for dir in tree.directories:
+    evidence.monitorProbes.observe(evidence.evidenceProvenance,
+      evcNixPureFlakeTree, seen.monitorProbes, dir)
+    evidence.monitorDirectoryEnumerations.observe(
+      evidence.evidenceProvenance, evcNixPureFlakeTree,
+      seen.monitorDirectoryEnumerations, dir)
+
+proc isNixPureFlakeEvalEdge(action: BuildAction; monitorCli = ""): bool =
+  ## Whether `action` IS the `nix-eval` edge of a pure locked flake, judged
+  ## from what it runs and not from what it declares. The flake tree is
+  ## complete evidence only because the process is Nix evaluating that tree
+  ## in pure mode, so a format name alone proves nothing: any action could
+  ## name `nix-pure-flake`. Required, all of:
+  ##
+  ## * a process action with one output, under a monitor-validated
+  ##   recognized policy declared complete, with exactly one report, a
+  ##   `nix-pure-flake` report naming one flake directory;
+  ## * its executed image is the host's network isolator
+  ##   (`hostNixEvalIsolatorPath`), and the Nix it runs is the host's Nix, an
+  ##   absolute `/nix/store` path; it declares both as inputs, by content;
+  ## * from that image on, its argv is EXACTLY
+  ##   `repro_core/nix_eval.nixPureFlakeEvalArgv` for that directory and that
+  ##   output: no network, pure evaluation, the pinned options and the
+  ##   flake's default package, nothing added.
+  ##
+  ## The image index is `executedImageArgvIndex`'s, so the answer is the same
+  ## before and after the monitor wraps the argv. A wrapper is accepted only
+  ## when it is THIS engine's monitor driver (`monitorCli`, the
+  ## configuration's): anything else shaped like one would run first, unseen
+  ## by the rule, and the payload's exactness would prove nothing.
+  if action.kind != bakProcess or action.outputs.len != 1:
+    return false
+  let policy = action.dependencyPolicy
+  if policy.kind != dgRecognizedFormatValidatedByMonitor or
+      policy.completeness != decComplete or
+      policy.recognizedReports.len != 1:
+    return false
+  let report = policy.recognizedReports[0]
+  if report.formatName != DependencyFormatName(NixPureFlakeFormatName) or
+      report.completeness != decComplete or report.outputs.len != 1:
+    return false
+  let image = executedImageArgvIndex(action.argv)
+  if image < 0 or image >= action.argv.len:
+    return false
+  if image > 0 and (monitorCli.len == 0 or action.argv[0] != monitorCli):
+    return false
+  let parts = nixPureFlakeEvalArgvParts(action.argv[image .. ^1])
+  if not parts.ok:
+    return false
+  # Both images are the host's, resolved as the edge's constructor resolves
+  # them, not merely some image in the store.
+  let isolator = hostNixEvalIsolatorPath()
+  if isolator.len == 0 or parts.isolator != isolator or
+      isolator notin action.inputs:
+    return false
+  let nix = parts.nix
+  if not (nix.isAbsolute and nix.startsWith(PortableNixStoreDir & "/")) or
+      nix notin action.inputs or nix != hostNixExecutable():
+    return false
+  if action.argv[image .. ^1] != nixPureFlakeEvalArgv(nix,
+      report.outputs[0].path, action.outputs[0], isolator):
+    return false
+  # Its environment is exactly the Nix edges' own: the user configuration
+  # isolated, the configuration directory and an empty data directory, and
+  # nothing else, nothing passed through. Every configuration file that
+  # directory names is a declared input, and the data directory is the
+  # action's one scratch directory, which the engine empties before the run.
+  if action.envPassthrough.len > 0 or action.env.len != 4 or
+      action.env[0 .. 1] != @NixEvalEnvironment or
+      not action.env[2].startsWith("NIX_CONF_DIR=") or
+      not action.env[3].startsWith("NIX_DATA_HOME="):
+    return false
+  let confDir = action.env[2]["NIX_CONF_DIR=".len .. ^1]
+  let dataHome = action.env[3]["NIX_DATA_HOME=".len .. ^1]
+  if confDir.len == 0 or dataHome.len == 0 or
+      action.scratchDirs != @[dataHome]:
+    return false
+  try:
+    for file in nixConfigFiles(confDir).present:
+      if file notin action.inputs:
+        return false
+  except CatchableError:
+    return false
+  true
+
+proc nixEvalProcessStrangers(records: openArray[MonitorRecord];
+                             isolator, nix: string): seq[string] =
+  ## Everything in a capture's process tree that is not the `nix-eval` edge
+  ## running alone, described; empty when it ran alone. Alone is exactly:
+  ##
+  ## * the monitor's own root spawn (`io-mon-root-spawn`);
+  ## * every `mrProcessStart` and `mrProcessExec` in ONE pid, running the
+  ##   isolator or Nix and nothing else;
+  ## * exactly one successful exec, of Nix, and no failed one.
+  ##
+  ## Measured on a monitored run: the root spawn, a start of `unshare`, a
+  ## start of `nix` and one exec of `nix`, all in the root pid. Any other
+  ## spawn (a relative name, a fork), a second pid, another image or a second
+  ## exec is a stranger: something ran whose inputs Nix does not name.
+  var pid = none(uint64)
+  var execs = 0
+  for record in records:
+    let where = $record.kind & " pid " & $record.osPid &
+      (if record.path.len > 0: " " & record.path else: "")
+    case record.kind
+    of mrProcessSpawn:
+      if not record.detail.contains("io-mon-root-spawn"):
+        result.add(where)
+    of mrProcessStart, mrProcessExec:
+      if pid.isNone:
+        pid = some(record.osPid)
+      if record.osPid != pid.get:
+        result.add(where & " (a second process)")
+        continue
+      if record.kind == mrProcessExec:
+        if record.detail.contains(FailedExecDetailToken):
+          result.add(where & " (a failed exec)")
+          continue
+        inc execs
+        if record.path != nix:
+          result.add(where)
+      elif record.path != isolator and record.path != nix:
+        result.add(where)
+    else:
+      discard
+  # Exactly one: no exec at all means the capture holds no account of the
+  # process tree (a backend that records none, or a root whose records were
+  # lost), which is not evidence that Nix ran alone.
+  if execs > 1:
+    result.add($execs & " execs of nix")
+  elif execs == 0:
+    result.add("no exec of nix in the capture's process tree")
+
+const NixDaemonSocket = "/nix/var/nix/daemon-socket/socket"
+  ## Where the Nix daemon listens on a multi-user install.
+
+proc nixPureFlakeEvalEndpoints(action: BuildAction; monitorCli = ""):
+    seq[TrustedEndpoint] =
+  ## The Nix daemon's socket, as a trusted endpoint for this one action, when
+  ## the action is the `nix-eval` edge of a pure locked flake and only root
+  ## controls the socket (`endpointRootOwned`); otherwise nothing.
+  ##
+  ## Edge-Derived-Identities.md §5.3, the amendment "the `nix-eval` edge as
+  ## built", item 7: the daemon-socket loss does not withhold this edge's
+  ## record. It is §Class 3 branch (b), the branch `ddkNixDaemon` carries,
+  ## and it is measured for this edge. Decoded from the worker-protocol ops a
+  ## pure evaluation sends, the daemon only answers validity queries, adds
+  ## content-addressed paths (the flake source, each new `.drv`) and ensures a
+  ## locked input's source path. It never builds, because the edge pins
+  ## import-from-derivation off. The same endpoint check a machine-declared
+  ## Nix daemon passes is asked here, and asked again when the capture is
+  ## graded (`revalidatedTrustedEndpoints`).
+  if not action.isNixPureFlakeEvalEdge(monitorCli):
+    return
+  let owned = endpointRootOwned(NixDaemonSocket)
+  if owned.ok:
+    result.add(TrustedEndpoint(endpoint: NixDaemonSocket,
+      canonical: owned.canonical, name: daemonKindName(ddkNixDaemon),
+      contribution: class3Contribution(ddkNixDaemon),
+      source: "the nix-eval edge of a pure locked flake",
+      # Its isolator puts Nix in a user namespace mapping only the caller's
+      # uid (measured: the daemon's acceptor read as peeruid=65534).
+      peerUnmappedInUserNamespace: defined(linux)))
 
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
@@ -10454,6 +10854,18 @@ const DepfileObservingContributors: set[EvidenceContributor] = (block:
       # `evcForeignProvisionerReport` lands in
       # `provisionerReportedInputs`, which is not a term of this guard.
       discard
+    of evcNixPureFlakeTree:
+      # The engine read the flake tree from disk after the run. That tree is
+      # the evaluation's complete input, but only because Nix enforces pure
+      # mode, so it is evidence about the tree and not an observation of
+      # what THIS process opened. It is therefore not counted as one: the
+      # side that claims less. Nothing depends on the stronger claim either.
+      # The edge's records do not rely on this guard term, because the tree
+      # also fills the probe and enumeration channels and the edge declares
+      # its inputs. Measured: with this arm counting it as observing, the
+      # pure-flake integration test (`t_stdlib_nix_flakes_evaluate_pure`)
+      # gives the same cache hits and misses.
+      discard
   observing)
 
 proc depfileObservedNothing(col: EvidenceCollection): bool {.inline.} =
@@ -10679,22 +11091,24 @@ proc applyMonitorEvidenceStatus(action: BuildAction;
     # memo). Populate ``invalidatedPaths`` with the materialized
     # output paths and let the scheduler fold them into a
     # session-scoped accumulator that gates DOWNSTREAM cache
-    # lookups. The current action still publishes its own cache
-    # entry — the narrow invalidation covers downstream consumers
-    # of its outputs, not the action itself.
+    # lookups.
     #
-    # That entry is LOCAL. Campaign M17 (Edge-Derived-Identities.md §3.4
-    # item 1): the narrowing lives in this session's memory and travels
-    # with nothing, so neither cross-host publisher offers a Level-1
-    # record. The publish sites pass `evidenceLevelOf(monitorStatus)` on,
-    # and the portable recorder stores it beside the record so a later
-    # local hit does not publish it either.
+    # The action's OWN record is withheld, exactly as at Level 2. It
+    # would be keyed on a read set that lacks the reads the kill lost,
+    # and the narrowing above lives in this session's memory only: a
+    # later session would serve it after one of those lost inputs
+    # changed. Nothing is stored, so nothing is offered to
+    # either cross-host publisher. Both publishers still refuse a record
+    # whose stored level is Level 1, which is what an older engine left
+    # in a local cache (Edge-Derived-Identities.md §3.4 item 1).
     col.evidence.diagnostics.add(
-      "monitor depfile has known-scope loss; downstream cache " &
-      "lookups intersecting this action's outputs will be skipped " &
-      "this session per Failure-Semantics.md §Monitoring Failures " &
-      "and Monitor-Loss-Path-Invalidation.md")
+      "monitor depfile has known-scope loss; this action's cache " &
+      "record is withheld and downstream cache lookups intersecting " &
+      "its outputs will be skipped this session per " &
+      "Failure-Semantics.md §Monitoring Failures and " &
+      "Monitor-Loss-Path-Invalidation.md")
     if action.cacheable:
+      col.refuseCachePublication(cirMonitorLoss)
       for output in action.outputs:
         col.invalidatedPaths.incl(materialPath(action.cwd, output))
   of mesUnknownScopeLoss:
@@ -11001,6 +11415,14 @@ proc scratchRoots*(action: BuildAction): seq[string] =
   if action.canonicalWorkDir.len > 0:
     result.add(scratchKey(materialContainmentPath(action.cwd,
       action.canonicalWorkDir)))
+  # So is every scratch-environment directory (`BuildAction.scratchEnv`) --
+  # unless one held content when the action started. Then the engine cannot
+  # tell a read of what was there from a read of what the action wrote, so
+  # its observations are kept as ordinary ones and the record is
+  # non-portable (Edge-Derived-Identities.md §3.4, decision 20 rider).
+  if action.scratchEnvPreexisting.len == 0:
+    for entry in action.scratchEnvDirs:
+      result.add(scratchKey(materialContainmentPath(action.cwd, entry.dir)))
 
 proc isUnderScratch(key: string; roots: openArray[string]): bool =
   for root in roots:
@@ -11016,14 +11438,35 @@ const PreRunVerdictSidecarRefusal* =
   ## (`InputAccesses.hostBoundUnknown`) is neither derived into a portable
   ## record nor published from a local hit.
 
+const ScratchEnvHostBoundMarker* = "scratch-env-not-empty:"
+  ## Leads the host-bound reason stored with a record (the access sidecar's
+  ## `hostBoundReason`) when one of the action's scratch-environment
+  ## directories held content at launch (`BuildAction.scratchEnvPreexisting`),
+  ## followed by `<NAME>: <entry>`. That fact is the launched action's, and a
+  ## portable record derived from a later local hit sees only the declared
+  ## action, so it travels with the record the way a host-bound input does
+  ## (found by the independent review of M17 deliverable 12).
+
+func scratchEnvContentReason*(preexisting: string): string =
+  ## The diagnostic for a scratch-environment directory that held content
+  ## at launch (`preexisting` is `<NAME>: <entry>`), naming both.
+  "the scratch directory of " & preexisting &
+    " existed before the action started, so what the action read there " &
+    "may be an earlier run's, which no other host has; the record stays " &
+    "on this host (Edge-Derived-Identities.md §3.4, decision 20)"
+
 func hostBoundRefusal*(hostBoundInput: string): string =
   ## The reason every publisher and the portable recorder give for refusing a
   ## record that read `hostBoundInput`, a runtime object under `/run`
   ## (`PathSetEvidence.hostBoundInput`). One text, so a trace and
   ## `repro why` say the same thing whichever refusal fired. "" when
-  ## nothing was read there.
+  ## nothing was read there. A `ScratchEnvHostBoundMarker` reason is the
+  ## scratch-environment refusal instead.
   if hostBoundInput.len == 0:
     return ""
+  if hostBoundInput.startsWith(ScratchEnvHostBoundMarker):
+    return scratchEnvContentReason(
+      hostBoundInput[ScratchEnvHostBoundMarker.len .. ^1])
   "input " & hostBoundInput & " is a runtime object under /run (a socket, " &
     "FIFO or device node) of this host, which no fingerprint can carry, so " &
     "the record is host-bound"
@@ -11087,6 +11530,31 @@ proc dropScratchEvidence*(action: BuildAction; evidence: var PathSetEvidence) =
   keep(evidence.monitorProbes)
   keep(evidence.monitorDirectoryEnumerations)
   keep(evidence.depfileInputs)
+  # An existence PROBE of a proper ancestor of a scratch-environment
+  # directory (`BuildAction.scratchEnv`) is implied by the directory itself,
+  # which the engine created for this run: a tool that resolves `$HOME`
+  # (`realpath`, a `getcwd`-style walk) probes each component on the way,
+  # and those components lie under the engine's cache root, under no logical
+  # root, so keeping them made every such record non-portable (found by the
+  # independent review of M17 deliverable 12). Only probes: an ENUMERATION
+  # of an ancestor observes the host's listing and stays evidence. Not when
+  # a root held content at launch (`scratchEnvPreexisting`): its evidence is
+  # kept whole, as `scratchRoots` keeps it.
+  if action.scratchEnvPreexisting.len == 0 and action.scratchEnvDirs.len > 0:
+    var implied = initHashSet[string]()
+    for entry in action.scratchEnvDirs:
+      var dir = parentDir(materialContainmentPath(action.cwd, entry.dir))
+      while dir.len > 0:
+        implied.incl(scratchKey(dir))
+        let up = parentDir(dir)
+        if up == dir:
+          break
+        dir = up
+    var drop = initHashSet[string]()
+    for path in evidence.monitorProbes:
+      if scratchKey(materialContainmentPath(action.cwd, path)) in implied:
+        drop.incl(path)
+    evidence.monitorProbes.dropObserved(drop)
 
 proc scratchDirProblem*(action: BuildAction): string =
   ## Why emptying the action's scratch directories would be unsafe, or "".
@@ -11323,6 +11791,82 @@ proc resetScratchDirs*(action: BuildAction): string =
       return "cannot empty scratch directory '" & dir & "': " & err.msg
   ""
 
+type ScratchEnvLaunchSeam* = proc (actionId, name, dir: string) {.closure.}
+  ## Test seam: called for each scratch-environment directory after it was
+  ## emptied and before the emptiness check (`prepareScratchEnvDirs`), so a
+  ## test can plant content there and observe the non-portable outcome.
+
+proc scratchEnvDirName(index: int; name: string): string =
+  ## A directory name for variable `name`: its position (names that differ
+  ## only in characters a file name cannot hold stay apart) and the name with
+  ## anything outside `[A-Za-z0-9_]` replaced.
+  result = $index & "-"
+  for ch in name:
+    result.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '_'}: ch else: '_')
+
+proc prepareScratchEnvDirs*(action: var BuildAction; cacheRoot: string;
+                            seam: ScratchEnvLaunchSeam = nil): string =
+  ## Gives each of `action`'s scratch-environment variables
+  ## (`BuildAction.scratchEnv`) an empty directory of its own for this run,
+  ## and records it in `action.scratchEnvDirs`; returns why it could not, or
+  ## "". Edge-Derived-Identities.md §3.4, decision 20 rider: the directory
+  ## follows `scratchDirs` semantics -- emptied before the run, refused if it
+  ## overlaps the cwd, a declared input or a declared output
+  ## (`scratchDirProblem`, over `scratchRoots`).
+  ##
+  ## The directories live under `<cacheRoot>/scratch-env/<edge>/`, where
+  ## `<edge>` digests the action's id and working directory: stable for an
+  ## edge, so a run reuses (and empties) the previous run's directories
+  ## rather than leaving one behind per run, and apart for two checkouts
+  ## sharing a cache root. The path is a host-side fact and is in no key;
+  ## every key binds `scratch:<NAME>` (`scratchEnvValue`).
+  ##
+  ## Immediately before launch, after emptying (and after `seam`, a test's
+  ## chance to plant a file), each directory is checked to be empty; the
+  ## first entry found is recorded in `action.scratchEnvPreexisting`, which
+  ## makes the record non-portable (`environmentPublicationRefusal`) and
+  ## keeps the observations under that root (`scratchRoots`).
+  action.scratchEnvDirs = @[]
+  action.scratchEnvPreexisting = ""
+  if action.scratchEnv.len == 0:
+    return ""
+  let edgeKey = blake3DomainDigest(textBytes(action.id & "\0" &
+    absolutePath(if action.cwd.len > 0: action.cwd else: getCurrentDir())),
+    hdActionFingerprint)
+  let base = cacheRoot / "scratch-env" / toHex(edgeKey.bytes)[0 ..< 32]
+  var names = action.scratchEnv
+  names.sort()
+  for i, name in names:
+    action.scratchEnvDirs.add((name: name, dir: base / scratchEnvDirName(i,
+      name)))
+  let overlap = action.scratchDirProblem()
+  if overlap.len > 0:
+    return overlap
+  for entry in action.scratchEnvDirs:
+    let physical = extendedPath(entry.dir)
+    try:
+      if dirExists(physical) or symlinkExists(physical) or
+          fileExists(physical):
+        removePathNoFollow(physical)
+      createDir(physical)
+    except CatchableError as err:
+      return "cannot empty the scratch directory of " & entry.name & " (" &
+        entry.dir & "): " & err.msg
+  if seam != nil:
+    for entry in action.scratchEnvDirs:
+      seam(action.id, entry.name, entry.dir)
+  for entry in action.scratchEnvDirs:
+    try:
+      for _, found in walkDir(extendedPath(entry.dir), relative = true,
+          checkDir = true):
+        action.scratchEnvPreexisting = entry.name & ": " & found
+        return ""
+    except CatchableError as err:
+      action.scratchEnvPreexisting = entry.name & ": the directory " &
+        "cannot be listed (" & err.msg & ")"
+      return ""
+  ""
+
 proc refuseForeignTargetOutputs(action: BuildAction; triple: string;
                                 result: var EvidenceCollection) =
   ## The object check at the publication boundary. Under ``--target`` an
@@ -11545,6 +12089,9 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # legacy linear ``find`` made the per-action wrap-up the dominant
   # term on the 14-app / ~1044-action collections from B1/B3/B5.
   var seen: EvidenceSeenSets
+  # The monitor driver this configuration wraps actions in: the only wrapper
+  # `isNixPureFlakeEvalEdge` accepts in front of the edge's own argv.
+  let evalMonitorCli = (if config != nil: config[].monitorCliPath else: "")
   # DA-2/DA-4 — the class-3 trust this action's evidence is graded against:
   # every daemon THIS PROCESS SPAWNED (derived, DA-2) plus every daemon a
   # machine declaration named AND a check established the identity of
@@ -11557,7 +12104,7 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # talks to the same daemons as one the engine monitors, and a guard wired at
   # one of two sites is a guard half of production does not execute.
   var attribution = initMonitorPeerAttribution(trustedDaemonRegistry(),
-    trustedEndpointRegistry())
+    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli))
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -11619,6 +12166,29 @@ proc collectEvidence(action: BuildAction; strict: bool;
       "dependency policy requires a recognized report but none is declared")
     result.publishable = false
   for report in reports:
+    if report.formatName == DependencyFormatName(NixPureFlakeFormatName):
+      # A pure locked flake's `nix-eval` edge (Edge-Derived-Identities.md
+      # §5.3 mode 1). The "report" is the flake directory itself: its
+      # evidence is read back from the tree now, after the run, so it is
+      # what the evaluation saw and not a list anybody wrote. A missing
+      # tree fails the edge, as a required report that is missing does.
+      # Only the Nix edge itself may carry this evidence
+      # (`isNixPureFlakeEvalEdge`); any other action naming the format fails.
+      if not action.isNixPureFlakeEvalEdge(evalMonitorCli):
+        result.evidence.diagnostics.add("action '" & action.id & "' " &
+          "declares " & NixPureFlakeFormatName & " evidence, which only " &
+          "the nix-eval edge of a pure locked flake carries: its argv must " &
+          "be exactly that edge's pure evaluation of the flake it names")
+        result.publishable = false
+        continue
+      for output in report.outputs:
+        let dir = action.expectedPath(output)
+        try:
+          result.evidence.addNixPureFlakeTree(seen, nixPureFlakeTree(dir))
+        except NixEvalError, OSError:
+          result.evidence.diagnostics.add(getCurrentExceptionMsg())
+          result.publishable = false
+      continue
     if report.formatName == DependencyFormatName(IomonFormatName):
       # An edge whose command PRODUCES its own ``.iomon`` dependency
       # capture — e.g. ``ct test`` writing the io-mon record set of the
@@ -11835,8 +12405,9 @@ proc collectEvidence(action: BuildAction; strict: bool;
     # M9.R.72.3 — implement the spec's monitor-loss ladder from
     # Failure-Semantics.md §"Monitoring Failures":
     #   Level 0 (mesComplete):        publish action-cache record.
-    #   Level 1 (mesKnownScopeLoss):  the action succeeds AND PUBLISHES
-    #                                 its own action-cache record; the
+    #   Level 1 (mesKnownScopeLoss):  the action succeeds and does NOT
+    #                                 publish its own action-cache record
+    #                                 (its key lacks the lost reads); the
     #                                 consequence is narrowed to the paths
     #                                 the loss can have reached, which for
     #                                 kill-before-flush is this action's
@@ -11897,6 +12468,26 @@ proc collectEvidence(action: BuildAction; strict: bool;
         mesMonitorUnavailable)
       if action.cacheable:
         result.publishable = false
+  # Where the monitor ran the `nix-eval` edge of a pure locked flake, only
+  # its PROCESS TREE decides (Edge-Derived-Identities.md §5.3, the amendment
+  # "the `nix-eval` edge as built", item 7). That edge is keyed by what Nix
+  # names, which is complete only if Nix ran alone. Measured, it does: one
+  # exec of Nix, by the isolator, in the isolator's own pid, and no other
+  # process. Any other exec or spawn the capture records means something else
+  # ran, whose inputs Nix does not name, so no record is kept and the next
+  # build evaluates again. The result is still this build's.
+  if action.monitorEvidenceRequired() and
+      action.isNixPureFlakeEvalEdge(evalMonitorCli):
+    let image = executedImageArgvIndex(action.argv)
+    let parts = nixPureFlakeEvalArgvParts(action.argv[image .. ^1])
+    let strangers = nixEvalProcessStrangers(seen.processRecords,
+      parts.isolator, parts.nix)
+    if strangers.len > 0:
+      result.evidence.diagnostics.add("action '" & action.id & "': the " &
+        "nix-eval edge of a pure locked flake ran more than nix alone (" &
+        strangers.join(", ") & "), so what Nix names is not all it read; " &
+        "the result is used for this build and no record is kept")
+      result.refuseCachePublication(cirNixEvalChildProcess)
   # M9.R.75 — R6 (source-write reject) post-hoc monitor-evidence check.
   # Spec cite: reprobuild-specs Filesystem-Policy-And-Observed-Inputs.md
   # §"Source Rewrites" (lines 264-278): "source rewrites are errors" is
@@ -12400,6 +12991,74 @@ proc toolInputRoots(action: BuildAction): seq[string] =
     result.addContentAddressedRoot(value)
   for value in action.envValue("NODE_PATH").split(PathSep):
     result.addContentAddressedRoot(value)
+
+proc isProvisioningReceiptPath(path: string): bool =
+  ## A provisioning receipt a consumer declares as an input
+  ## (`<store>/provisioning/receipts/<edge id>.receipt`).
+  let normalized = path.replace('\\', '/')
+  "/provisioning/receipts/" in normalized and normalized.endsWith(".receipt")
+
+proc unboundNixStoreRoots*(action: BuildAction;
+                           absentInputs: openArray[string] = [];
+                           ids: NixStoreIdentities = nil): seq[string] =
+  ## The `/nix/store` roots `action`'s key binds by their PATH alone, with
+  ## no NAR hash, in a stable order without repeats. A record keyed so may
+  ## not cross hosts: another host can hold other bytes under the same
+  ## path (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6).
+  ##
+  ## What binds a root by path:
+  ##   * the image the action executes and its `PATH` / `NODE_PATH` entries
+  ##     (`toolInputRoots`): their roots are in the weak fingerprint by path,
+  ##     and the reads under them are elided from the input set;
+  ##   * a Nix provisioning receipt among the declared inputs that names an
+  ##     output without its NAR hash: the receipt's bytes are in the key,
+  ##     and they name the output by path only;
+  ##   * `absentInputs`: inputs a record notes as absent. Under a store root
+  ##     an absence is answered from the path alone on this host, because
+  ##     the store is immutable (`immutableStoreOutputPath`); on another
+  ##     host the same path can hold that file.
+  ##
+  ## What binds one by its NAR hash: a declared receipt that names it with
+  ## one (`<store path> nar:<SRI>`, `repro_core/nix_receipt`) that THIS
+  ## store holds (`ids`, `nixReceiptContradictions`). The key carries the
+  ## receipt's bytes. A hash this store does not hold, or one that cannot be
+  ## checked (`ids` nil), binds nothing: a receipt-shaped file is not proof
+  ## by its location. So a tool provisioned through Nix, whose actions
+  ## declare its receipt, is bound; the same tool found on `PATH` is not.
+  var bound = initHashSet[string]()
+  var unbound: seq[string] = @[]
+  for input in action.inputs:
+    let path = materialPath(action.cwd, input)
+    if not isProvisioningReceiptPath(path):
+      continue
+    let text =
+      try: readFile(extendedPath(path))
+      except IOError, OSError: ""
+    let entries = parseNixReceipt(text)
+    let contradicted =
+      if ids.isNil: @[]
+      else: nixReceiptContradictions(entries, ids)
+    for entry in entries:
+      let root = nixStoreRoot(entry.storePath.replace('\\', '/'))
+      if root.len == 0:
+        continue
+      if entry.narHash.len > 0 and not ids.isNil and
+          entry.storePath notin contradicted:
+        bound.incl(root)
+      else:
+        unbound.add(root)
+  for root in toolInputRoots(action):
+    if nixStoreRoot(root).len > 0 and root notin bound:
+      unbound.add(root)
+  for input in absentInputs:
+    let root = nixStoreRoot(materialPath(action.cwd, input).replace('\\', '/'))
+    if root.len > 0 and root notin bound:
+      unbound.add(root)
+  var seen = initHashSet[string]()
+  for root in unbound:
+    if root notin seen:
+      seen.incl(root)
+      result.add(root)
 
 proc expandPolicyPath(action: BuildAction; path: string): string =
   result = path
@@ -13136,8 +13795,19 @@ proc installedImagesDirOf*(config: BuildEngineConfig): string =
   else:
     ""
 
+proc portableNixStoreBoundDir*(config: BuildEngineConfig): string =
+  ## The Nix store directory this configuration binds store paths in, by NAR
+  ## hash, or "" when it has no resolver (`portableNixStore`).
+  if config.portableNixStore == nil:
+    ""
+  elif config.portableNixStoreDir.len > 0:
+    config.portableNixStoreDir
+  else:
+    DefaultNixStoreDir
+
 proc portableInputRoots*(declared: seq[LogicalRoot];
-                         imagesDir: string): seq[LogicalRoot] =
+                         imagesDir: string;
+                         boundStoreDir = ""): seq[LogicalRoot] =
   ## The roots a portable record names its INPUTS and its static
   ## description by: `declared` plus `reprobuild-images`, the directory of
   ## reprobuild's installed images (Edge-Derived-Identities.md § 3.2,
@@ -13170,9 +13840,26 @@ proc portableInputRoots*(declared: seq[LogicalRoot];
   ##   and makes the record non-portable. An image the build itself
   ##   produces is still known to the lookup by this root's name
   ##   (`notePortableProducer`), so its stale bytes never key a hit.
+  ## * Nothing is added when the directory is inside `boundStoreDir`, the
+  ##   Nix store this run binds paths in by NAR hash
+  ##   (`portableNixStoreBoundDir`; "" when none is bound). It is then inside
+  ##   a store path, so a read there is already that store path's input,
+  ##   bound by the store path's NAR hash (Edge-Derived-Identities.md §3.2,
+  ##   the amendment "the Nix store root": the store is classified before
+  ##   this root's overlap check). A Nix-installed reprobuild is that case.
   result = declared
   if declared.len == 0 or imagesDir.len == 0:
     return
+  if boundStoreDir.len > 0:
+    let store = boundStoreDir.strip(leading = false, chars = {'/'})
+    var spellings = @[absolutePath(imagesDir)]
+    try:
+      spellings.add(expandFilename(imagesDir))
+    except OSError:
+      discard
+    for spelling in spellings:
+      if spelling.startsWith(store & "/"):
+        return
   let images = LogicalRoot(label: InstalledImagesRootLabel,
     path: absolutePath(imagesDir), kind: lrkTracked)
   proc spellings(path: string): seq[string] =
@@ -13804,8 +14491,18 @@ proc actionEnvResolver*(action: BuildAction;
       env.add(action.env)
   else:
     env = action.env
+  # A scratch-environment variable is always the engine's directory for the
+  # run, whatever the snapshot holds (at lookup no directory exists yet, and
+  # the host's value is never the action's): its observed value is the
+  # logical `scratch:<NAME>` on both sides (`scratchEnvValue`).
+  var scratch = initHashSet[string]()
+  if action.kind == bakProcess:
+    for name in action.scratchEnv:
+      scratch.incl(envNameKey(name))
   result = proc(name: string): tuple[present: bool, value: string]
       {.gcsafe, raises: [].} =
+    if envNameKey(name) in scratch:
+      return (true, scratchEnvValue(name))
     # Every key and every lookup reads the environment through here, so a
     # `nix print-dev-env` session directory is spelled the same way on both
     # sides (`repro_core/scratch_env.fingerprintedEnvValue`).
@@ -14979,6 +15676,16 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
     let monitorCli = monitorCliPath(config)
     if monitorCli.len == 0:
       if not action.cacheable:
+        return
+      # A pure locked flake's `nix-eval` edge carries complete evidence of
+      # its own, read back from its tree (`nix-pure-flake`), so it MAY run
+      # without the monitor, and runs under it only where one is wired
+      # (Edge-Derived-Identities.md §5.3 mode 1;
+      # Build-Engine-And-Scheduler.md §"Recognized dependency formats":
+      # "When a wrapper declares the named format complete, Reprobuild MAY
+      # run without runtime monitoring"). Every other monitored edge still
+      # fails here.
+      if action.isNixPureFlakeEvalEdge():
         return
       result.diagnostic =
         "automatic monitor dependency gathering requires an io-monitor driver"
@@ -17033,6 +17740,16 @@ proc launchChildEnv(action: BuildAction;
   # caller's shell happens to hold; these names are what the OS needs.
   if config.hermeticEnv or action.isolateHostEnvironment:
     result.add(hostEssentialEnv())
+  # Each scratch-environment variable (`BuildAction.scratchEnv`) is the
+  # directory the engine gave it for this run (`prepareScratchEnvDirs`),
+  # layered AFTER the OS-essential set so it replaces the host's value for
+  # that name (`HOME`, `TMPDIR`), and over an inherited environment too. A
+  # launch fact like the canonical work tree: the path is in no key, which
+  # binds `scratch:<NAME>` instead (`scratchEnvValue`). `scratchEnvProblem`
+  # keeps a scratch name out of `env` and `envPassthrough`, so nothing below
+  # replaces it.
+  for entry in action.scratchEnvDirs:
+    result.add(entry.name & "=" & actionVisiblePath(entry.dir))
   for entry in action.env:
     result.add(entry)
   # BuildXL `PipEnvironment.GetEffectiveEnvironmentVariables`
@@ -20996,9 +21713,12 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         #     and ``cwd``) keeps ONE manifest per tool request and releases a
         #     superseded realization's GC root, while a ``.#…`` selector
         #     still names the project's flake;
-        #   * ``expressionFile``: the Nix expression file the selector is
-        #     realized from (a ``nixPackage`` declared with
-        #     ``expressionFile``); the helper builds that file instead.
+        #   * ``drvPathFile``: the output of the ``nix-eval`` edge of a
+        #     ``nixPackage`` declared with ``expressionFile``. The helper then
+        #     realises every output of that derivation (``<drvPath>^*``) and
+        #     never sees the expression: evaluation is that edge's alone
+        #     (Edge-Derived-Identities.md §5.3, the amendment "the
+        #     ``nix-eval`` edge as built", item 5).
         # An edge with no text -- the dev-env and extractor edges -- sends
         # the request it always sent.
         #
@@ -21009,6 +21729,7 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         # existed tool resolution resolved it from the project directory.
         var helperRoot =
           if action.cwd.len > 0: absolutePath(action.cwd) else: ""
+        var preferredExecutable = ""
         if action.builtinText.len > 0:
           let spec =
             try: parseJson(action.builtinText)
@@ -21022,9 +21743,20 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
           if workspaceRoot.len > 0:
             helperRoot = absolutePath(workspaceRoot)
             req["workspaceRoot"] = %helperRoot
-          let expressionFile = spec{"expressionFile"}.getStr()
-          if expressionFile.len > 0:
-            req["expressionFile"] = %expressionFile
+          let drvPathFile = spec{"drvPathFile"}.getStr()
+          if drvPathFile.len > 0:
+            let drvPath =
+              try: readFile(drvPathFile).strip()
+              except CatchableError as err:
+                raiseEngine("bakForeignProvision: the nix edge cannot read " &
+                  "the derivation path its nix-eval edge wrote (" & err.msg &
+                  "): " & action.id)
+            if not (drvPath.startsWith("/nix/store/") and
+                drvPath.endsWith(".drv")) or '\n' in drvPath:
+              raiseEngine("bakForeignProvision: " & drvPathFile & " does " &
+                "not hold a derivation path: " & action.id)
+            req["selector"] = %(drvPath & "^*")
+            preferredExecutable = spec{"executable"}.getStr()
         let exchange = requestNixDaemon($req, helperRoot)
         if not exchange.connected:
           raiseEngine("Failed to connect or spawn reprobuild-nix-daemon at " &
@@ -21060,7 +21792,24 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         if outPaths.len == 0:
           raiseEngine("Daemon returned no materialized paths for selector: " &
             selector)
-        publishBuiltinFileOutput(receiptPath, outPaths.join("\n"))
+        # A derivation's outputs come back in the helper's order, which puts
+        # a package's executable first only when it knows the selector. For a
+        # `<drvPath>^*` request the edge names the executable itself.
+        if preferredExecutable.len > 0:
+          for i, outPath in outPaths:
+            if i > 0 and fileExists(outPath / preferredExecutable):
+              outPaths.delete(i)
+              outPaths.insert(outPath, 0)
+              break
+        # Each output with the NAR hash this host's store registered for it
+        # (`repro_core/nix_receipt`): a store path is input-addressed, and
+        # the receipt is every consumer's input, so the hash is what makes a
+        # consumer's key bind the bytes (Edge-Derived-Identities.md §10
+        # decision 13 C6). One batched `nix path-info` for all outputs. An
+        # output the store states no hash for is named by its path alone,
+        # and the tool's profile is then `local-only`.
+        publishBuiltinFileOutput(receiptPath, formatNixReceipt(
+          nixReceiptEntries(outPaths, newNixStoreIdentities())))
         
         # DA-1f — THE DAEMON'S REPORT IS KEPT AND IS NAMED. It used to be
         # assigned to `monitorReads`, the MONITOR's channel, which is the
@@ -21411,16 +22160,186 @@ proc portableStaticFields*(action: BuildAction;
       passthrough.add("passthrough=" & name)
   passthrough.sort()
   result.add(passthrough)
+  # Each scratch-environment variable by its logical value
+  # (`scratchEnvValue`), never the engine's per-run directory. Added only
+  # when declared, so every other action's description is unchanged.
+  var scratch: seq[string] = @[]
+  for name in action.scratchEnv:
+    scratch.add("scratchEnv=" & name & "=" & scratchEnvValue(name))
+  scratch.sort()
+  result.add(scratch)
+
+type
+  LaunchedHostEnvValue* = object
+    ## One variable whose value a process action's launch takes from the
+    ## HOST rather than from the action's declaration.
+    name*: string
+    present*: bool
+    value*: string
+
+proc launchedHostEnvValues*(action: BuildAction;
+                            hermeticEnv: bool): seq[LaunchedHostEnvValue] =
+  ## The variables a process action's launch passes from the host, with the
+  ## host's values now, sorted by name: each passthrough name the action
+  ## does not declare a value for, and -- under an allowlisted environment
+  ## (`hermeticEnv`) or for an isolated action -- each OS-essential name
+  ## (`HostEssentialEnvNames`) it does not declare. The same composition as
+  ## `launchChildEnv`, which hands exactly these over. Empty for a builtin,
+  ## which has no environment.
+  if action.kind != bakProcess:
+    return
+  # EXACTLY the launch's own rules (`launchChildEnv`), so the key binds every
+  # value the launch takes from the host and nothing it does not (found by
+  # the independent review of M17 deliverable 7: the two disagreed on an
+  # entry without `=` and on letter case):
+  #   * a passthrough name is resolved from the host unless the edge
+  #     declares a value for exactly that name (an `env` entry `NAME=...`);
+  #   * the OS-essential set is handed over first and the declared
+  #     environment layered after it, so a declared value replaces the
+  #     host's for that name, as the platform compares names (`envNameKey`).
+  var declaredExact = initHashSet[string]()
+  var declaredKey = initHashSet[string]()
+  for entry in action.env:
+    let eq = entry.find('=')
+    if eq > 0:
+      declaredExact.incl(entry[0 ..< eq])
+      declaredKey.incl(envNameKey(entry[0 ..< eq]))
+  # A scratch-environment variable is the engine's directory, never a host
+  # value (`BuildAction.scratchEnv`): it is bound as `scratch:<NAME>`
+  # instead (`portableStaticFields`). `scratchEnvProblem` keeps it out of
+  # `env` and `envPassthrough`; it replaces an OS-essential name's value.
+  var scratch = initHashSet[string]()
+  for name in action.scratchEnv:
+    scratch.incl(envNameKey(name))
+  var seen = initHashSet[string]()
+  proc take(name: string; essential: bool;
+            into: var seq[LaunchedHostEnvValue]) =
+    let key = envNameKey(name)
+    if name.len == 0 or key in scratch or key in seen:
+      return
+    if essential:
+      if key in declaredKey:
+        return
+    elif name in declaredExact:
+      return
+    seen.incl(key)
+    # Read through `fingerprintedEnvValue`, as every key reads the
+    # environment (`actionEnvResolver`): a `nix print-dev-env` session
+    # directory (`TMPDIR` in a flake shell) is spelled the same in every
+    # shell, instead of making each new shell a portable miss.
+    into.add(LaunchedHostEnvValue(name: name, present: existsEnv(name),
+      value: fingerprintedEnvValue(name, getEnv(name))))
+  for name in action.envPassthrough:
+    take(name, essential = false, result)
+  if hermeticEnv or action.isolateHostEnvironment:
+    for name in HostEssentialEnvNames:
+      take(name, essential = true, result)
+  result.sort(proc (a, b: LaunchedHostEnvValue): int =
+    cmp(envNameKey(a.name), envNameKey(b.name)))
+
+const PassthroughValueEnvPrefix = "passthrough-value:"
+  ## Names a host-taken value in the portable key's environment section,
+  ## apart from a declared variable of the same name.
+
+proc portablePassthroughEnvPairs*(action: BuildAction;
+                                  hermeticEnv: bool): seq[(string, string)] =
+  ## The VALUES a record that crosses checkouts binds for the variables the
+  ## launch takes from the host (`launchedHostEnvValues`):
+  ## Edge-Derived-Identities.md §3.4 item 5, its coordinator rider of
+  ## 2026-10-27 (decision 13, C5) and the owner's decision 20 as ruled on
+  ## 2026-11-29 (A'). `portableKeyDescription` logicalizes each value by the
+  ## roots, so a value inside a checkout reads the same on every checkout;
+  ## any other value is bound literally, and an unset variable as `unset`.
+  ## A consumer whose value differs misses, never substitutes a wrong result.
+  ##
+  ## Only the portable key binds these. The LOCAL action-cache key keeps
+  ## BuildXL's passthrough semantics, the name only (`portableStaticFields`
+  ## names them too), so a local re-run with another value is still a hit.
+  for v in launchedHostEnvValues(action, hermeticEnv):
+    result.add((PassthroughValueEnvPrefix & v.name,
+      if v.present: "=" & v.value else: "unset"))
+
+proc passthroughValuesPeerKey*(action: BuildAction;
+                               hermeticEnv: bool): ContentDigest =
+  ## The key the LAN peer cache agrees on for `action` when it keys peers on
+  ## the LOCAL weak fingerprint (portable caching off): that fingerprint
+  ## mixed with the values the launch takes from the host
+  ## (`portablePassthroughEnvPairs`), and exactly the weak fingerprint when
+  ## it takes none, so no other action's peer key moves.
+  ## Edge-Derived-Identities.md §3.4 item 5, decision 13 C5 and decision 20
+  ## (A'): a PUBLISHED record binds those values. The local key binds the
+  ## names only, so without this a peer with `FEATURE=b` was served a
+  ## `FEATURE=a` result (found by the independent review of M17 deliverable
+  ## 7). Producer and consumer compute it the same way
+  ## (`computePeerCacheQuery`).
+  let pairs = portablePassthroughEnvPairs(action, hermeticEnv)
+  if pairs.len == 0:
+    return action.weakFingerprint
+  var framed = "peer-passthrough-values\x1e"
+  let base = toHex(action.weakFingerprint.bytes)
+  framed.add($base.len & "\x1f" & base & "\x1e")
+  for (name, value) in pairs:
+    let entry = name & "\x1f" & value
+    framed.add($entry.len & "\x1f" & entry & "\x1e")
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
+
+proc scratchEnvContentRefusal*(action: BuildAction): string =
+  ## Why a record of the LAUNCHED `action` is not portable on account of its
+  ## scratch-environment directories, or "": one of them held content when
+  ## the action started (`scratchEnvPreexisting`), naming the variable and
+  ## the first entry (Edge-Derived-Identities.md §3.4, decision 20 rider).
+  if action.scratchEnvPreexisting.len > 0:
+    return scratchEnvContentReason(action.scratchEnvPreexisting)
+  ""
+
+proc environmentPublicationRefusal*(action: BuildAction;
+                                    hermeticEnv: bool): string =
+  ## Why a record of `action` may not cross hosts on account of its
+  ## environment, or "" when it may. `action` is the copy the engine
+  ## LAUNCHED (it carries `scratchEnvPreexisting`). Two reasons:
+  ##
+  ## * Edge-Derived-Identities.md §3.4 item 5, "a trace is publishable only
+  ##   if the edge ran with no inherited environment beyond its declared
+  ##   variables". A process action launched neither under an allowlisted
+  ##   environment (`hermeticEnv`) nor isolated (`isolateHostEnvironment`)
+  ##   inherits the build's whole environment, and a variable it reads
+  ##   through `environ` is in no key. Every value the launch does take from
+  ##   the host is bound in the portable key (`portablePassthroughEnvPairs`)
+  ##   and in the peer cache's key (`passthroughValuesPeerKey`);
+  ##   since the 2026-11-29 rider (A') neither a value outside every root nor
+  ##   an unset OS-essential variable refuses.
+  ## * The owner's decision 20 rider: a scratch-environment directory that
+  ##   was not empty when the action started (`scratchEnvPreexisting`). What
+  ##   the action read there may have been what an earlier run left, which no
+  ##   consumer's empty directory holds; the diagnostic names the variable
+  ##   and the entry.
+  if action.kind != bakProcess:
+    return ""
+  if not hermeticEnv and not action.isolateHostEnvironment:
+    return "the action inherits the build's whole environment (it was " &
+      "launched with neither an allowlisted environment nor isolation), so " &
+      "a variable it reads is in no key; a record crosses hosts only from " &
+      "an edge with a closed environment (Edge-Derived-Identities.md §3.4 " &
+      "item 5)"
+  scratchEnvContentRefusal(action)
 
 proc portableKeyDescriptionOf*(roots: openArray[LogicalRoot];
                                action: BuildAction;
-                               hermeticEnv: bool): PortableKeyDescription =
+                               hermeticEnv: bool;
+                               hostIdentity = HostSystemIdentity()):
+    PortableKeyDescription =
   ## The action's portable static description against `roots`; its digest
   ## (`portableWeakFingerprint`) is the portable weak fingerprint `runBuild`
-  ## looks the action up by under the same roots and `hermeticEnv`.
+  ## looks the action up by under the same roots, `hermeticEnv` and
+  ## `hostIdentity` (`BuildEngineConfig.portableHostIdentity`). Its
+  ## environment section binds the declared variables and, for the
+  ## variables the launch takes from the host, their values
+  ## (`portablePassthroughEnvPairs`).
   portableKeyDescription(roots, action.argv, action.cwd,
-    portableEnvPairs(action), portableDeclaredInputPaths(action),
-    portableStaticFields(action, hermeticEnv))
+    portableEnvPairs(action) & portablePassthroughEnvPairs(action,
+      hermeticEnv),
+    portableDeclaredInputPaths(action),
+    portableStaticFields(action, hermeticEnv), hostIdentity)
 
 proc portableIdentityRefusal*(action: BuildAction;
                               contentCheckedOnly: bool): string =
@@ -21976,8 +22895,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         else: joinUnderCwd(action.cwd, output)
       result.add(absolutePath(path))
 
-  proc nixRecordOutputs(action: BuildAction; absentIsLost: bool) =
-    ## Scan the action's outputs into its manifest and root what they name.
+  proc nixRecordOutputs(action: BuildAction; absentIsLost: bool):
+      seq[string] {.discardable.} =
+    ## Scan the action's outputs into its manifest and root what they name,
+    ## and return the store paths they name that are not in the store.
     ## A failure is a trace event, not a failed build; see the ledger note.
     let key = nixRootsKey(action)
     let recordStart = statStart()
@@ -21985,6 +22906,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       let outcome = recordOutputRoots(nixRootsLedger, key, action.id,
         nixRootsOutputs(action), storeDir = nixRootsStoreDir,
         absentIsLost = absentIsLost)
+      result = outcome.absent
       if outcome.rooted.len > 0 or outcome.absent.len > 0:
         runResult.trace(action.id, "nix-gc-roots",
           "rooted=" & $outcome.rooted.len &
@@ -22015,6 +22937,49 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     let checkStart = statStart()
     result = nixLedgerLookup(action)
     finishStat("repro nix store reference check", checkStart)
+
+  # One store-identity cache per build for the receipt check below, so every
+  # Nix tool of the build shares its answers (one `nix path-info` per path
+  # at most).
+  var nixReceiptIds: NixStoreIdentities = nil
+
+  proc nixReceiptContradicted(action: BuildAction): seq[string] =
+    ## For the receipt of a `"nix"` provisioning edge that is on disk: the
+    ## outputs whose stated NAR hash this host's store does not hold
+    ## (`nixReceiptContradictions`). Such a receipt was written by another
+    ## run, perhaps another host's, and serving it would let a consumer's
+    ## key match bytes this store does not have. Empty for any other action,
+    ## and for a receipt that is absent or states no hash.
+    if action.kind != bakForeignProvision or action.argv.len == 0 or
+        action.argv[0] != "nix" or action.outputs.len != 1:
+      return
+    let receipt = action.builtinPath(action.outputs[0])
+    let text =
+      try: readFile(receipt)
+      except CatchableError: return
+    if nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    nixReceiptContradictions(parseNixReceipt(text), nixReceiptIds)
+
+  proc unboundStoreRootsOf(action: BuildAction;
+                           record = none(ActionResultRecord)): seq[string] =
+    ## `unboundNixStoreRoots` with this run's store identities, which check
+    ## a receipt's stated hashes against this store, and with the absences
+    ## `record` notes. Only an action that names a store root at all asks
+    ## the store anything.
+    var absent: seq[string] = @[]
+    if record.isSome:
+      for input in record.get().inputs:
+        if input.metadata.kind == ffkMissing:
+          absent.add(input.path)
+    var needsStore = false
+    for input in action.inputs:
+      if isProvisioningReceiptPath(materialPath(action.cwd, input)):
+        needsStore = true
+    if needsStore and nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    unboundNixStoreRoots(action, absent,
+      if needsStore: nixReceiptIds else: nil)
 
   proc nixOutputsLostPaths(action: BuildAction): seq[string] =
     ## The DETECTION rule in full, for every arm that could otherwise serve
@@ -22234,6 +23199,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # (Tool-Owned-Caches.md "Trust Boundary"), and it also refuses a record
     # written before the engine derived that class, which carries no sidecar
     # and would pass the record check below.
+    let envRefusal = environmentPublicationRefusal(action, config.hermeticEnv)
+    if envRefusal.len > 0:
+      runResult.trace(actionId, "peer-cache-publish-refused", envRefusal)
+      return
     let classRefusal = action.crossHostRefusal()
     if classRefusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", classRefusal)
@@ -22249,6 +23218,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       query.evidenceSource)
     if refusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", refusal)
+      return
+    # Edge-Derived-Identities.md §10 decision 13 C6: a key that binds a
+    # `/nix/store` root by its path alone matches other bytes under that
+    # path on another host. The record keeps serving this one.
+    # The query names what the action's key binds; the record adds the
+    # absences it notes under a store root.
+    var storeRefusal = unboundNixStoreRootRefusal(query.unboundNixStoreRoot)
+    if storeRefusal.len == 0:
+      let fromRecord = unboundStoreRootsOf(action, some(record))
+      if fromRecord.len > 0:
+        storeRefusal = unboundNixStoreRootRefusal(fromRecord[0])
+    if storeRefusal.len > 0:
+      runResult.trace(actionId, "peer-cache-publish-refused", storeRefusal)
       return
     let publishStart = statStart()
     for output in record.outputs:
@@ -22284,8 +23266,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return true
     false
 
+  # One read for both digests (M17 deliverable 4): the published content
+  # digests the local recorder computed over the bytes it read for ONE
+  # execution (`beginPublishedDigestCapture` / `takePublishedDigestCapture`
+  # around `recordActionResult`), tagged with that action's id. That action's
+  # portable recording takes its input digests from here instead of reading
+  # each file again (`finishPortableRecord`), and clears it; any other
+  # portable recording -- a record derived from a local hit, another action
+  # -- never sees it.
+  var capturedDigests: tuple[id: string, digests: Table[string, string]]
+
   proc portableEnvOf(action: BuildAction): seq[(string, string)] =
-    portableEnvPairs(action)
+    ## The environment section `portableKeyDescriptionOf` binds: the
+    ## recorder and the lookup key the action identically.
+    portableEnvPairs(action) & portablePassthroughEnvPairs(action,
+      config.hermeticEnv)
 
   proc portableDeclaredInputsOf(action: BuildAction): seq[string] =
     portableDeclaredInputPaths(action)
@@ -22295,7 +23290,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # (`portableInputRoots`). Outputs are named by `config.portableRoots`
   # alone, so nothing is restored into the images.
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
 
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false
@@ -22805,7 +23800,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## It is the digest of `portableKeyDescriptionOf`, the description
     ## `repro cache key` prints and `repro cache explain` compares.
     portableWeakFingerprint(portableKeyDescriptionOf(portableInputRootsOfRun,
-      action, config.hermeticEnv))
+      action, config.hermeticEnv, config.portableHostIdentity))
 
   var peerCacheQueries = initTable[string, PeerCacheActionQuery]()
     ## Distributed-Execution M0: the query computed for each action when the
@@ -22836,6 +23831,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       workspaceRoot: config.peerCacheWorkspaceRoot,
       evidenceSource: evidenceSourceOf(action),
       declaredInputs: portableDeclaredInputsOf(action))
+    let unbound = unboundStoreRootsOf(action)
+    if unbound.len > 0:
+      result.unboundNixStoreRoot = unbound[0]
     if result.portable:
       let hex = portableWeakOf(action)
       if hex.len == 64:
@@ -22845,6 +23843,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # A builtin's payload is part of what peers agree on, whatever its
       # constructor keyed (`builtinPayloadPeerKey`).
       result.peerKey = builtinPayloadPeerKey(action).bytes
+    else:
+      # The values a process takes from the host are part of what peers
+      # agree on (the portable fingerprint above binds them already).
+      result.peerKey = passthroughValuesPeerKey(action,
+        config.hermeticEnv).bytes
 
   proc peerCacheQueryOf(action: BuildAction): PeerCacheActionQuery =
     ## The query for `action`: the one recorded when it was scheduled (see
@@ -22948,10 +23951,59 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         runResult.trace(action.id, "portable-memo-publish-refused",
           UnsafePreserveOutputsCrossHostRefusal)
       return
+    # A store path the record reads is bound by its NAR hash through the
+    # configured resolver; tell it the basenames first, so the store is
+    # asked once for the record rather than once per path.
+    let nixStoreDir =
+      if config.portableNixStoreDir.len > 0: config.portableNixStoreDir
+      else: DefaultNixStoreDir
+    if config.portableNixStore != nil and
+        config.portableNixStorePrefetch != nil:
+      let basenames = nixStoreBasenames(reads & probes & enumerations,
+        nixStoreDir)
+      if basenames.len > 0:
+        config.portableNixStorePrefetch(basenames)
+    # The identities the recorder takes from elsewhere than a fresh read of
+    # the disk: a produced output from the graph view (`graphViewIdentifier`)
+    # first, then a READ whose published content digest the local recorder
+    # computed over the same bytes for this execution (`capturedDigests`, one
+    # read for both digests). Only tracked-root accesses consult it; a store
+    # path takes its identity from the store resolver.
+    let viewIdentify = graphViewIdentifier(action)
+    var recordIdentify = viewIdentify
+    if capturedDigests.id == launched.id and capturedDigests.digests.len > 0:
+      let known = capturedDigests.digests
+      let identityRoots = portableRecordRoots()
+      recordIdentify = proc (physical: string;
+                             kind: PortableInputKind): Option[string] =
+        if viewIdentify != nil:
+          let fromView = viewIdentify(physical, kind)
+          if fromView.isSome:
+            return fromView
+        if kind == pikRead and known.hasKey(physical):
+          return some(readIdentity(identityRoots, physical, known))
+        none(string)
+    capturedDigests = ("", initTable[string, string]())
     var fp = computePortableFingerprint(portableRecordRoots(), action.argv,
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
-      observedEnv, graphViewIdentifier(action), changesKnown, changed)
+      observedEnv, recordIdentify, changesKnown, changed,
+      nixStore = config.portableNixStore, nixStoreDir = nixStoreDir,
+      hostIdentity = config.portableHostIdentity,
+      hostClassifier = config.portableHostClassifier,
+      # The executed tool, stated as such (M17 deliverable 2): the image the
+      # launcher resolves for the action's own command, not `argv[0]` as
+      # spelled (a bare name is resolved along the launch `PATH`). A builtin
+      # runs no image, and a FIXED-OUTPUT record states none: its outputs are
+      # fixed by the content hashes it declares and verifies, so which
+      # fetcher produced them does not matter, and binding it (a bare `sh`
+      # resolved outside every root, or one store build of it) would keep a
+      # record that is keyed by what it declares from crossing hosts (found
+      # by the independent review of M17 deliverable 2).
+      executedTool =
+        if launched.kind == bakProcess and not action.fixedOutput:
+          executedToolImagePath(launched, unsafeAddr config)
+        else: "")
     if hostBoundInput.len > 0:
       # HOST-BOUND: the fold dropped a runtime object under `/run` that the
       # action read (a daemon's socket, a FIFO, a device node). Its outputs
@@ -22966,6 +24018,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # the one the trace and `repro why` must name.
       fp.portable = false
       fp.reason = hostBoundRefusal(hostBoundInput)
+      fp.strongHex = ""
+    if launched.scratchEnvPreexisting.len > 0:
+      # A SCRATCH-ENVIRONMENT directory held content when the action started
+      # (`BuildAction.scratchEnv`; Edge-Derived-Identities.md §3.4, decision
+      # 20 rider): what the action read there may be an earlier run's, which
+      # no consumer's empty directory holds, so the record is not portable.
+      # Like the host-bound reason above it REPLACES whatever the fingerprint
+      # gave (the kept observations under the directory are outside every
+      # root, which names a path and not the cause): this is a fact about the
+      # execution, and the diagnostic names the variable and the entry.
+      fp.portable = false
+      fp.reason = scratchEnvContentRefusal(launched)
       fp.strongHex = ""
     if fp.portable:
       # An input the volatile-path fold KEPT under a volatile prefix -- under
@@ -23066,6 +24130,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           evidenceSource, observations)
         if refusal.len == 0:
           refusal = portableRecordRefusal(memo)
+        if refusal.len == 0:
+          # The LAUNCHED copy: it carries what the launch found in its
+          # scratch-environment directories (`scratchEnvPreexisting`).
+          refusal = environmentPublicationRefusal(launched, config.hermeticEnv)
         # Caching-Architecture D6: a record that may be served across
         # checkouts (the publication rule allows it, the edge is not
         # host-bound, and D4 found no embedded root above) also stores the
@@ -23167,6 +24235,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # Stored beside the record with the accesses, so a portable record
     # derived from a later local hit is host-bound exactly as this one is.
     result.hostBoundReason = evidence.hostBoundInput
+    if result.hostBoundReason.len == 0 and
+        action.scratchEnvPreexisting.len > 0:
+      # A scratch-environment directory held content at launch: the record
+      # serves this host only, and a portable record derived from a later
+      # local hit must say so too (`ScratchEnvHostBoundMarker`).
+      result.hostBoundReason = ScratchEnvHostBoundMarker &
+        action.scratchEnvPreexisting
     for path in keyed:
       if path in enumerated or isHostTempListing(path) or
           transient.transientOwnPath(path) or
@@ -23429,6 +24504,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       else: hostBoundRefusal(hostBoundInput)
     if hostBound.len > 0:
       runResult.trace(action.id, "binary-cache-publish-refused", hostBound)
+      return
+    # Edge-Derived-Identities.md §10 decision 13 C6, as for the peer cache:
+    # a key binding a `/nix/store` root by its path alone stays on this host.
+    let unboundStore = unboundStoreRootsOf(action, some(record))
+    if unboundStore.len > 0:
+      runResult.trace(action.id, "binary-cache-publish-refused",
+        unboundNixStoreRootRefusal(unboundStore[0]))
       return
     let publishStart = statStart()
     var recordOutputs: seq[string] = @[]
@@ -23791,6 +24873,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # there, and states the reason once.
       if action.unservableCacheRecordReason(hotRecord.get()).len > 0:
         return none(BuildRunResult)
+      if cache.storedLevel1RecordReason(action, hotRecord.get()).len > 0:
+        return none(BuildRunResult)
       hotRecords.add(hotRecord.get())
       hotRecordEnvResolvers.add(action.actionEnvResolver(unsafeAddr config))
     let lookupStart = statStart()
@@ -24039,6 +25123,26 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # host reuses them (a record installed from a peer was otherwise
     # rejected on every warm build).
     record = cache.refreshRestoredOutputs(record, action.cwd)
+    # The restored bytes may name Nix store paths collected since they were
+    # recorded: a record of drvPath A, then one of B (whose run let A's GC
+    # root go), a collection, and A again. The detection before the lookup
+    # (`nixOutputsLostPaths`) read the manifest of the outputs that were on
+    # disk then, which were B's. So the restored outputs are recorded and
+    # rooted here, the scan completion would otherwise do, and a restore
+    # naming a store path that is gone is declined: the action re-executes
+    # and produces the paths again, which no record can do.
+    if nixRootsApply(action):
+      let absent = nixRecordOutputs(action, absentIsLost = false)
+      if absent.len > 0:
+        return decline("the restored outputs name Nix store paths that are " &
+          "no longer in the store (" & absent.join(", ") & "), so the " &
+          "record cannot stand for them; re-running")
+    # A restored Nix receipt states the NAR hashes of the run that recorded
+    # it, perhaps another host's; this store must hold the same bytes.
+    let contradicted = nixReceiptContradicted(action)
+    if contradicted.len > 0:
+      return decline("the restored Nix receipt states NAR hashes this store " &
+        "does not hold for " & contradicted.join(", ") & "; re-running")
     RestoreOutcome(ok: true, detail: "restored")
 
   # `fileMetadataCache` used to be allocated HERE, empty, immediately after the
@@ -24858,6 +25962,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         ["outputs-present", "portable-outputs-present", "portable-resolved"])
     if not produced and nixLedgerLookup(action).found:
       return
+    # A local restore recorded its outputs itself, before it was accepted.
+    if not launched and status == asCacheHit and detail == "restored" and
+        nixRootsKey(action) in nixRecordedThisBuild:
+      return
     # Produced bytes: whatever they name that is absent, the producer named
     # absent, and re-executing would not change it. Reused bytes reaching
     # here have no manifest; `nixOutputsLostPaths` normally recorded them
@@ -25239,14 +26347,35 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     let resolver = makeResolver(ancestors, action, diskIdentities)
     var hit = none(PortableMemoRecord)
     var source = "local"
+    if config.portableNixStore != nil and
+        config.portableNixStorePrefetch != nil:
+      # The store paths the stored candidates name, asked of the resolver
+      # once for this lookup (`nix-store:<basename>` entries).
+      var basenames: seq[string] = @[]
+      try:
+        for pathSet in candidatePathSets(portableMemoRoot, weak):
+          for entry in pathSet:
+            # Only reads: any other access to a store path is refused
+            # without asking the store.
+            if entry.kind == pikRead and
+                entry.path.startsWith(NixStoreLabel & ":"):
+              let base = entry.path[NixStoreLabel.len + 1 .. ^1]
+              if base notin basenames:
+                basenames.add(base)
+      except CatchableError:
+        discard
+      if basenames.len > 0:
+        config.portableNixStorePrefetch(basenames)
     try:
-      hit = lookupMemo(portableMemoRoot, portableLookupRoots, weak, resolver)
+      hit = lookupMemo(portableMemoRoot, portableLookupRoots, weak, resolver,
+        config.portableNixStore)
     except CatchableError as err:
       runResult.trace(id, "portable-lookup-failed", err.msg)
     if hit.isNone and config.portableMemoLookup != nil:
       source = "remote"
       try:
-        hit = config.portableMemoLookup(portableLookupRoots, weak, resolver)
+        hit = config.portableMemoLookup(portableLookupRoots, weak, resolver,
+          config.portableNixStore, config.portableNixStorePrefetch)
       except CatchableError as err:
         runResult.trace(id, "portable-lookup-failed", err.msg)
       if hit.isSome:
@@ -25257,7 +26386,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # (Edge-Derived-Identities.md §3.1): "" when nothing is stored.
       let why =
         try: explainMemoMiss(portableMemoRoot, portableLookupRoots, weak,
-          resolver)
+          resolver, config.portableNixStore)
         except CatchableError: ""
       runResult.trace(id, "portable-miss", "weak=" & weak &
         (if why.len > 0: "; " & why else: ""))
@@ -25979,6 +27108,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           let storeOutputBlobs =
             storeOutputBlobsFor(plan.action, evidence.evidence)
           let keyed = plan.action.cacheInputPaths(evidence.evidence)
+          beginPublishedDigestCapture()
+          # Ends the capture on every exit, an exception from the recorder
+          # included; after the take below it is an empty no-op.
+          defer: discard takePublishedDigestCapture()
           let record = cache.recordActionResult(cas.inner,
             plan.action.weakFingerprint,
             plan.action.actionCachePolicy,
@@ -25998,6 +27131,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               enumeratedDirectoriesForKey(plan.action, evidence.evidence)),
             determinism = entryDeterminismFor(config, plan.action),
             computationStagingDir = plan.action.computationStagingDir)
+          capturedDigests = (plan.action.id, takePublishedDigestCapture())
           finishStat("repro cache record", recordStart)
           runResult.results[idx].computationOutputDir =
             recordComputationDir(record)
@@ -26354,6 +27488,23 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               reason
           runResult.trace(id, "cache-skipped", reason)
           cacheInvalidatedByPolicy = true
+        elif (nixLostPaths = nixReceiptContradicted(action);
+              nixLostPaths.len > 0):
+          # A Nix receipt on disk states NAR hashes this store does not hold
+          # (written by another run). Like a lost path, nothing can make it
+          # stand for this store's outputs: the edge realises again and
+          # writes this store's hashes (Edge-Derived-Identities.md §10
+          # decision 13 C6).
+          let reason = "the Nix receipt states NAR hashes this store does " &
+            "not hold for " & nixLostPaths.join(", ") & "; realising again"
+          runResult.results[idToIndex.resultIndex(id)].cacheDecision =
+            if action.cacheable: cdMiss else: cdNotCacheable
+          runResult.results[idToIndex.resultIndex(id)].reason = reason
+          if action.cacheable:
+            runResult.results[idToIndex.resultIndex(id)].cacheMissReason =
+              reason
+          runResult.trace(id, "cache-skipped", reason)
+          cacheInvalidatedByPolicy = true
         elif action.cacheable:
           if config.rebuildMissingOutputsOnCacheHit:
             if not action.declaresNoOutputs():
@@ -26523,7 +27674,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             if peerMiss: action.crossHostRefusal() else: ""
           if peerClassRefusal.len > 0 and action.readsContentKeyedToolCache:
             runResult.trace(id, "peer-cache-fetch-refused", peerClassRefusal)
-          if peerMiss and peerClassRefusal.len == 0:
+          # A key that binds a `/nix/store` root by its path alone is not
+          # asked of peers either: whatever they answered, the installer
+          # would refuse it (Edge-Derived-Identities.md §10 decision 13 C6).
+          let peerStoreRefusal =
+            if peerMiss and peerClassRefusal.len == 0:
+              unboundNixStoreRootRefusal(
+                peerCacheQueryOf(action).unboundNixStoreRoot)
+            else: ""
+          if peerStoreRefusal.len > 0:
+            runResult.trace(id, "peer-cache-fetch-refused", peerStoreRefusal)
+          if peerMiss and peerClassRefusal.len == 0 and
+              peerStoreRefusal.len == 0:
             let peerFetchStart = statStart()
             let peerQuery = peerCacheQueryOf(action)
             let peerReply = config.peerCacheActionFetcher(peerQuery)
@@ -26564,7 +27726,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # was already on disk. See `unservableCacheRecordReason` for what it
           # refuses and, just as importantly, what it does not try to.
           if lookup.status in {aclHit, aclHybridCutoff}:
-            let refusal = action.unservableCacheRecordReason(lookup.record)
+            var refusal = action.unservableCacheRecordReason(lookup.record)
+            if refusal.len == 0:
+              refusal = cache.storedLevel1RecordReason(action, lookup.record)
             if refusal.len > 0:
               runResult.trace(id, "cache-record-refused", refusal)
               lookup = ActionCacheLookup(status: aclMissNoRecord,
@@ -27060,6 +28224,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 let storeOutputBlobs =
                   storeOutputBlobsFor(action, evidence.evidence)
                 let keyed = action.cacheInputPaths(evidence.evidence)
+                beginPublishedDigestCapture()
+                defer: discard takePublishedDigestCapture()
                 let record = cache.recordActionResult(cas.inner,
                   action.weakFingerprint,
                   action.actionCachePolicy,
@@ -27082,6 +28248,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                     enumeratedDirectoriesForKey(action, evidence.evidence)),
                   determinism = entryDeterminismFor(config, action),
                   computationStagingDir = action.computationStagingDir)
+                capturedDigests = (action.id, takePublishedDigestCapture())
                 finishStat("repro cache record", recordStart)
                 runResult.results[idx].computationOutputDir =
                   recordComputationDir(record)
@@ -27199,6 +28366,27 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             completed = terminalCount()
             launchedAny = true
             continue
+        if action.scratchEnv.len > 0:
+          # Each scratch-environment variable's own directory, emptied now
+          # that the action will run, and handed to every launch route
+          # through the action (`launchChildEnv`, `scratchRoots`).
+          let scratchEnvProblemNow = action.prepareScratchEnvDirs(
+            config.cacheRoot, config.scratchEnvLaunchSeam)
+          actionsById[id] = action
+          if scratchEnvProblemNow.len > 0:
+            statuses[id] = asFailed
+            let idx = idToIndex.resultIndex(id)
+            runResult.results[idx].status = asFailed
+            runResult.results[idx].stderr = scratchEnvProblemNow
+            runResult.trace(id, "failed", scratchEnvProblemNow)
+            blockClosure(id, id)
+            emitProgress(bpkActionCompleted, id)
+            completed = terminalCount()
+            launchedAny = true
+            continue
+          if action.scratchEnvPreexisting.len > 0:
+            runResult.trace(id, "scratch-env-not-empty",
+              action.scratchEnvPreexisting)
         if action.removeBeforeRun.len > 0 or action.optionalOutputs.len > 0:
           let removeProblem = action.removeOutputsBeforeRun()
           if removeProblem.len > 0:
@@ -28000,6 +29188,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # blob payloads back out of the local CAS.
             let storeOutputBlobs = storeOutputBlobsFor(action, evidence.evidence)
             let keyed = action.cacheInputPaths(evidence.evidence)
+            beginPublishedDigestCapture()
+            defer: discard takePublishedDigestCapture()
             let record = cache.recordActionResult(cas.inner, action.weakFingerprint,
               action.actionCachePolicy,
               action.recordedInputNames(keyed),
@@ -28011,6 +29201,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 enumeratedDirectoriesForKey(action, evidence.evidence)),
               determinism = entryDeterminismFor(config, action),
               computationStagingDir = action.computationStagingDir)
+            capturedDigests = (action.id, takePublishedDigestCapture())
             finishStat("repro cache record", recordStart)
             runResult.results[idx].computationOutputDir =
               recordComputationDir(record)

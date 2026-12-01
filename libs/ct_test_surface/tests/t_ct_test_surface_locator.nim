@@ -27,6 +27,9 @@
 ## ``tests/integration/t_ct_test_surface_case_addressability.nim`` against the
 ## real binary.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tempfiles, unittest]
 
 import ct_test_surface

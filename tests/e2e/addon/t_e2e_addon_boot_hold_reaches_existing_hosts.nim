@@ -16,7 +16,10 @@
 ## 2. one apply by this engine installs the unit, enabled
 ##    (``sysinit.target.requires``), with the bytes this build renders, named in
 ##    the ledger copy with that digest, and adds it to the stored own
-##    profile; nothing else of generation 0 changes on disk;
+##    profile; nothing else of generation 0 changes on disk; and it does not
+##    start the unit, nor the boot-confirm unit: both run only at boot
+##    (§10.1, §13 decision 196), and the switch's own pending marker would
+##    make a start run the boot-time script at run time;
 ## 3. a second apply changes nothing of it (idempotent);
 ## 4. five reboots with nothing pending skip the unit by its condition, and
 ##    their mean takes no longer than the baseline's five (within 25 % plus
@@ -46,7 +49,8 @@
 ## nothing else of generation 0 changed is this gate's half.
 ##
 ## Falsifying builds, red here: ``gen0-not-upgraded`` (step 2: the unit never
-## arrives), ``reassert-not-repointed`` (step 4a: the re-assert unit keeps
+## arrives), ``switch-starts-boot-only-units`` (step 2: the apply starts the
+## unit it adds), ``reassert-not-repointed`` (step 4a: the re-assert unit keeps
 ## the bootstrap engine, which holds the service but not its socket, so the
 ## socket listens after the second reboot), ``repoint-backwards`` (step 4b:
 ## the revert and the rollback point the units back at the previous
@@ -197,6 +201,25 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.exec("test -L " & WantsLink).exitCode == 0 and
          g.exec("grep -c 'name = \"" & Unit & "\"' " & OwnProfile).stdout.strip() == "1",
          r.stdout & r.stderr & "\n" & ledger)
+    # §10.1, §13 decision 196: the apply that adds the unit does not start
+    # it. Its switch wrote the pending marker the unit is conditioned on,
+    # so a start would have run the boot-time script now; systemd records
+    # a main process that ran since the boot in
+    # ``ExecMainStartTimestampMonotonic`` (0 when none did,
+    # org.freedesktop.systemd1(5)). The boot before this apply had nothing
+    # pending, so neither boot-only unit ran then. Red under
+    # ``switch-starts-boot-only-units``.
+    let ranNow = g.exec("systemctl show -p ExecMainStartTimestampMonotonic " &
+      "--value -- " & Unit & " repro-addon-boot-confirm.service; " &
+      "journalctl -b -o cat --no-pager -u " & Unit &
+      " -u repro-addon-boot-confirm.service; true").stdout
+    var ranLines: seq[string]
+    for l in ranNow.splitLines():
+      if l.strip().len > 0: ranLines.add(l.strip())
+    step("the apply that adds it does not start it, nor the boot-confirm unit " &
+         "(§13 decision 196)",
+         ranLines.len >= 2 and ranLines[0] == "0" and ranLines[1] == "0",
+         r.stdout & "\n" & ranNow)
     let after = g.exec(Gen0Sums).stdout
     step("and changes nothing else of generation 0", after == before,
          "before:\n" & before & "after:\n" & after)

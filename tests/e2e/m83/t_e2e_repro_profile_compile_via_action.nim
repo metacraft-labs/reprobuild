@@ -48,6 +48,9 @@
 ## The gate requires `build/bin/repro.exe` (built by `just build` or
 ## the recipe's `scripts/build_apps.sh` prelude).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, tempfiles, times, unittest]
 from repro_core/paths import extendedPath
 

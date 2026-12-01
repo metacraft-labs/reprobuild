@@ -759,6 +759,17 @@ python3 scripts/test_group_fallback.py --root . --bin-dir build/test-bin \
 REPROBUILD_BIN_ABS="$(cd build/bin && pwd)"
 export PATH="${REPROBUILD_BIN_ABS}:${PATH}"
 
+# THE TESTS DO NOT INHERIT THIS SHELL'S BINARY-CACHE ROUTE (CONTRIBUTING.md,
+# "Test fixtures: the binary-cache route is the test's own"): the caller's cache variables go and the cache is switched off, for
+# every test this script runs, shell tests and test binaries that do not
+# import repro_test_support included (scripts/lib/test_binary_cache_route.sh
+# says why both are needed). Done here, after the build phases above, which
+# may use the caller's caches as any build does, and before the first test.
+# A test that runs a cache of its own opts out for itself.
+# shellcheck source=scripts/lib/test_binary_cache_route.sh
+. "${repo_root}/scripts/lib/test_binary_cache_route.sh"
+repro_test_own_binary_cache_route
+
 # Step 4 (B5): run the Nim binaries via ct-test-runner when available or the
 # M3 fallback runner, then the Python tests.
 #

@@ -1,9 +1,20 @@
 # A rust-lang release of the Rust toolchain (``rustc``, ``cargo`` and the
 # host's standard library), realized through the NIX provisioning channel
-# from rust-lang's own release archive. Each ``rust-<version>/default.nix``
-# beside this file names one release (its version and its archive per
-# platform) and calls this function; the build is the same for every
-# release, so it is written once.
+# from rust-lang's own release archive. The ``package.nix`` beside this file
+# names one release (its version and its archive per platform) and calls
+# this function.
+#
+# ## Why each release carries its own copy
+#
+# The build is the same for every release, and every ``rust-<version>/``
+# directory holds this file byte for byte (the stdlib audit,
+# ``t_smoke_catalog_audit_m29``, refuses copies that differ). Each
+# directory is a pure locked flake, whose source is its own directory and
+# nothing outside it, so a file shared from ``..`` cannot be read. Nor can
+# it be a flake input: Nix 2.34 locks ``path:../rust-release.nix`` with no
+# NAR hash, relative to the flake's store copy, and pure evaluation then
+# refuses ``/nix/store/rust-release.nix``; an absolute ``path:`` input would
+# write this checkout's location into the committed lock.
 #
 # ## Why not ``nixpkgs#rustc``
 #
@@ -81,8 +92,8 @@
 # directory built before this change keeps its rust-lld-linked binaries
 # until ``cargo clean``.
 #
-# ``pkgs`` is the caller's: each release's ``default.nix`` defaults it to
-# the stdlib's nixpkgs pin.
+# ``pkgs`` is the caller's: the locked nixpkgs input from ``flake.nix``, or
+# the stdlib's ``nixpkgs.nix`` pin from ``default.nix``.
 #
 # ``version`` is the release (``"1.94.0"``) and ``archives`` maps a Nix
 # system to ``{ triple; sha256; }``, the archive rust-lang publishes for it

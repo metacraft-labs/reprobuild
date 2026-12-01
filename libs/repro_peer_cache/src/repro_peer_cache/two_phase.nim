@@ -93,6 +93,13 @@ type
       ## each entry with its role, so a published record keeps declared
       ## inputs apart from observed ones (Edge-Derived-Identities.md §3.1),
       ## exactly as the portable memo's `rbpm-v2` does.
+    unboundNixStoreRoot*: string
+      ## A `/nix/store` root the action's key binds by its path alone, with
+      ## no NAR hash, or "" (the engine's `unboundNixStoreRoots`). Such a
+      ## key can match a record made with other bytes under that path on
+      ## another host, so `publishTwoPhase` does not publish for it and
+      ## `installTwoPhaseBundle` installs nothing for it
+      ## (`unboundNixStoreRootRefusal`).
 
   TwoPhasePublishOutcome* = object
     published*: bool
@@ -308,7 +315,22 @@ proc withoutRoles*(pathSet: PeerPathSet): PeerPathSet =
 # Observed identities.
 # ---------------------------------------------------------------------------
 
-proc observedIdentity*(path: string; enumerated = false): string =
+proc peerTargetRender*(ctx: TwoPhaseContext): TargetRenderFn =
+  ## How this action's peer identities write a symbolic link's target text
+  ## (the shared identity function binds a link as such, by its target):
+  ## a relative target verbatim (`rel:<text>`), an absolute one normalized
+  ## as every record name is (`abs:<name>`, `$WORKSPACE`-relative under
+  ## portable caching), so a link into the workspace reads the same on every
+  ## checkout. Tagged so a relative target cannot spell a normalized one.
+  let owned = ctx
+  result = proc (target: string): string {.closure, gcsafe.} =
+    if not isAbsolute(target):
+      return "rel:" & target
+    {.cast(gcsafe).}:
+      "abs:" & normalizeName(target.replace('\\', '/'), owned)
+
+proc observedIdentity*(path: string; enumerated = false;
+                       render: TargetRenderFn = nil): string =
   ## The identity of one observed input on this filesystem, from the SAME
   ## identity functions the portable memo uses (`portable_fingerprint`;
   ## campaign M17 chunk 2: both published records carry one semantics):
@@ -323,15 +345,19 @@ proc observedIdentity*(path: string; enumerated = false): string =
   ## A regular file that cannot be read is `unreadable` (`ReadOfUnreadable`):
   ## the producer refuses to publish such an observation, so it never
   ## matches.
+  ##   * a symbolic link: as a link, by its target text (written by
+  ##     `render`, `peerTargetRender`), plus what it resolves to; the shared
+  ##     identity function's rule (`input_identity`, EDI §3.5 decision 12).
   if enumerated and dirExists(path):
     DirectoryIdentityPrefix & membershipHex(path)
   else:
-    readIdentity(path)
+    readIdentity(path, render)
 
 proc entryIdentity*(entry: string; ctx: TwoPhaseContext): string =
   ## The identity of one tagged PathSet entry, observed through `ctx`.
   let (enumerated, name, _) = splitPathSetEntry(entry)
-  observedIdentity(physicalLocation(name, ctx), enumerated)
+  observedIdentity(physicalLocation(name, ctx), enumerated,
+    peerTargetRender(ctx))
 
 proc identitiesFor*(pathSet: PeerPathSet; ctx: TwoPhaseContext): seq[string] =
   for entry in pathSet:
@@ -502,6 +528,9 @@ proc publishTwoPhase*(store: PeerMemoStore; cas: var CasStore;
   ##     observed input. Checked FIRST,
   ##     before any input is re-observed or hashed: publication never
   ##     computes content identities for such a record after the fact;
+  ##   * a key that binds a `/nix/store` root by its path alone
+  ##     (`TwoPhaseContext.unboundNixStoreRoot`): a consumer elsewhere could
+  ##     match it with other bytes under that path;
   ##   * a record without CAS payloads (nothing a peer could restore);
   ##   * an output blob missing from the CAS;
   ##   * an input that no longer observes as recorded (edited since the
@@ -519,6 +548,9 @@ proc publishTwoPhase*(store: PeerMemoStore; cas: var CasStore;
   let refusal = publicationRefusalOf(record, evidenceLevel, evidenceSource)
   if refusal.len > 0:
     return TwoPhasePublishOutcome(reason: "not published: " & refusal)
+  let storeRefusal = unboundNixStoreRootRefusal(ctx.unboundNixStoreRoot)
+  if storeRefusal.len > 0:
+    return TwoPhasePublishOutcome(reason: "not published: " & storeRefusal)
   if attestor.isNil:
     return TwoPhasePublishOutcome(reason: "no issuer identity to attest " &
       "the entry with (the memoization plane requires tls=1)")

@@ -52,6 +52,9 @@
 ## own `nix eval`; see `nix_package_support.nixPackageUnderTest`), the real
 ## wrapped package, the real build engine, a real `nim c` and the real planner.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, strtabs, strutils, tempfiles, unittest]
 import repro_core/process_env
 from repro_core/paths import extendedPath

@@ -10,8 +10,8 @@ store. It builds on:
   than installed into the host's;
 * the sandbox primitives, completed on 2026-06-11: a user-namespace and
   bind-mount launcher that gives such a package that layout;
-* `ReproOS-Generations-And-Foreign-Packages.milestones.org` Phase C
-  (harvesting + realize-time integration).
+* the phase C3 belongs to: harvesting foreign packages and integrating
+  them at realize time.
 
 C3 ships:
 
@@ -147,15 +147,15 @@ tooling (manifest emit + CI smoke) can exercise the parser path.
   the distro's upstream bytes (validated at harvest time via
   `InRelease` GPG), but Reprobuild does not re-verify per-invocation.
   The catalog file itself is consumed on trust at realize time --
-  per-catalog signature verification is deferred (see C2 risk #3 in
-  the campaign spec).
+  per-catalog signature verification is deferred (a known risk
+  carried from C2).
 * The launcher's `--dry-run` lets operators audit the manifest before
   the unshare; combined with `--verbose` it surfaces every bind
   operation.
 
 ## Performance
 
-The C3 spec stipulates sub-100ms launcher overhead. Measured on WSL2
+C3's design target is sub-100ms launcher overhead. Measured on WSL2
 Ubuntu 22.04 (kernel 6.18, x86_64):
 
 | metric              | observed |

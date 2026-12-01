@@ -19,7 +19,8 @@ of the M69 Linux destructive gates inside a disposable Ubuntu 22.04 WSL
 distribution - so the gates exercise real `useradd` / `usermod` / `userdel`
 mutations, real `/etc/` file writes, real `/etc/profile.d/` fragment writes,
 and real `/etc/systemd/system/` unit-file writes + `systemctl daemon-reload`
-with **zero risk to the host**.
+without touching the host outside the directories listed under
+"Host-safety guarantees".
 
 This is *test instrumentation*, not a shipped feature. It exists to close
 out M69 by turning the `pending` Linux gates into `passed`:
@@ -68,25 +69,30 @@ overall verdict; `DONE` is written last.
 
 ## systemd-in-WSL: scope of the systemd.systemUnit gate
 
-Ubuntu 22.04 WSL supports systemd-as-PID-1 via `/etc/wsl.conf` (`[boot]
-systemd=true`) and a `wsl --terminate` + re-enter cycle. We do **not**
-activate systemd-as-PID-1 in this harness; instead, the
-`systemd.systemUnit` gate is scoped to:
+`systemctl daemon-reload` and `systemctl show` are requests to the
+running system manager: without systemd as PID 1 there is nothing to
+reload or to ask, and `systemctl` either refuses ("System has not been
+booted with systemd as init system") or, where it decides it runs in a
+chroot, skips the verb and exits 0 having checked nothing. So the harness
+boots the throwaway distro with systemd as PID 1. Provisioning writes
+`[boot] systemd=true` to the distro's `/etc/wsl.conf`, runs
+`wsl --terminate <distro>`, and re-enters it before the gate stage, which
+first asserts that PID 1 is `systemd` and fails the run otherwise. The
+`systemd.systemUnit` gate then:
 
-  * write a `.service` unit under `/etc/systemd/system/`;
-  * call `systemctl daemon-reload` (which works without systemd-as-PID-1
-    - it parses the unit file from disk and validates it);
-  * call `systemctl show` (parses from the unit file on disk);
-  * exercise the drift-detection + rollback path on the unit file.
+  * writes a `.service` unit under `/etc/systemd/system/`;
+  * calls `systemctl daemon-reload`, which makes the manager load it;
+  * calls `systemctl show` and asserts the manager reports the unit as
+    loaded from that file;
+  * exercises the drift-detection + rollback path on the unit file.
 
 The fixture sets `enabled = false` in its `systemd.systemUnit { ... }`
 resource, so the driver does **not** call `systemctl enable --now`. The
 real `enable --now` + active-state runtime path is **deferred to a
 Hyper-V / real-Linux VM**, consistent with M69's existing deferrals for
-runtime paths that cannot run inside the M69 Phase C sandbox. This
-trade-off keeps the harness simple and reliable while still genuinely
-exercising the file-on-disk + daemon-reload + drift + rollback contract
-the M69 spec asserts.
+runtime paths that cannot run inside the M69 Phase C sandbox. The
+harness still exercises the file-on-disk + daemon-reload + drift +
+rollback contract against a running manager.
 
 ## Why `wsl --import` from a rootfs tarball
 
@@ -164,9 +170,9 @@ binary - they never swallow the call. This is observability, not gating.
 
 ## How the build runs inside the distro
 
-The host repo is reachable from inside the distro at
-`/mnt/d/metacraft/reprobuild`, and the sibling runquota repo at
-`/mnt/d/metacraft/runquota`. The provision script does NOT build in
+Inside the distro, the host repo is mounted read-only at
+`/mnt/d/metacraft/reprobuild` and the sibling runquota repo at
+`/mnt/d/metacraft/runquota` (see "Host-safety guarantees"). The provision script does NOT build in
 place on `/mnt/`: Windows filesystem IO via the 9P bridge is roughly
 10x slower than ext4 inside the distro. Instead it copies both repos
 into `/work/` first, then `cd /work/reprobuild && nim c -r ...` for
@@ -243,14 +249,26 @@ also removed.
   * Every `useradd` / `usermod` / `userdel`, every `/etc/` write, every
     `systemctl daemon-reload` runs inside the throwaway distro - the
     host's filesystem and account database are never touched.
-  * The Windows host's filesystem is only ever modified inside three
-    scoped directories: `D:\metacraft\wsl-m69-posix-cache\` (rootfs +
+  * The distro reaches the host only through mounts the harness makes.
+    Provisioning writes `[automount] enabled = false` and
+    `[interop] enabled = false` with `appendWindowsPath = false` to the
+    distro's `/etc/wsl.conf` before the restart described under
+    "systemd-in-WSL", so no Windows drive is mounted and no Windows
+    executable can be started from inside. After the restart it mounts
+    the two source repos read-only (`drvfs`, `ro`) and the output
+    directory read-write, and the gate stage asserts that `/proc/mounts`
+    holds no other `drvfs` or `9p` mount and that `/proc/sys/fs/binfmt_misc/WSLInterop`
+    is absent before any gate runs.
+  * The Windows host's filesystem is therefore only ever modified inside
+    three scoped directories: `D:\metacraft\wsl-m69-posix-cache\` (rootfs +
     Nim tarball cache), `D:\metacraft\wsl-m69-posix-out\` (results),
     and `D:\metacraft\wsl-m69-posix-state\` (the throwaway distro's VHD).
   * The user's primary WSL distribution (`eli-wsl`) is **never**
     referenced or modified.
   * The distro is unregistered in a `finally` block, so a gate failure
-    leaves no trace.
+    leaves no distro behind. Unregistering does not undo a write to the
+    host; the mount rules above are what keep such writes inside the
+    output directory.
 
 ## Known limitations
 

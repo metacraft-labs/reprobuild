@@ -36,6 +36,9 @@
 ##     nothing here says its outputs are wrong, only that they may not be
 ##     reproducible.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 
@@ -485,13 +488,17 @@ suite "cache-ineligibility trace causes":
     checkCacheSkipTrace(run, "cache-skip-ineligible", ["entropy-observability-unknown"])
 
   test "loss, entropy, and empty evidence keep distinct causes":
-    for loss in ["", "unknown", "known"]:
+    # `loss`: "" observes nothing; "none" observes a read and loses nothing
+    # (the positive control: it alone publishes, when no entropy was read);
+    # "unknown" and "known" observe the read plus a Level 2 / Level 1 loss.
+    for loss in ["", "none", "unknown", "known"]:
       for entropy in [false, true]:
         let scenario = setupScenario("trace-" & loss & "-" & $entropy)
         defer: removeDir(scenario.root)
         var records = observingProfileRecords()
         if loss.len > 0:
           records.add(fileRead(scenario.sourcePath))
+        if loss in ["unknown", "known"]:
           records.add(MonitorRecord(kind: mrEventLoss,
             observationKind: moEventLoss,
             detail: (if loss == "unknown": "unmonitored subtree/peer"
@@ -502,14 +509,17 @@ suite "cache-ineligibility trace causes":
         let act = scenarioAction(scenario, ndpUnblessed)
         let run = runBuild(graph([act]), defaultBuildEngineConfig(scenario.cacheRoot))
         check run.results[0].status == asSucceeded
-        check scenario.published(act) == (loss == "known" and not entropy)
+        # A known-scope (Level 1) loss withholds the record too: its key
+        # lacks the lost reads (Monitor-Loss-Path-Invalidation.md §"The
+        # Affected Action's Own Record").
+        check scenario.published(act) == (loss == "none" and not entropy)
         var reasons: seq[string] = @[]
         if entropy: reasons.add("unblessed-entropy")
         if loss.len == 0: reasons.add("empty-evidence")
-        if loss == "unknown": reasons.add("monitor-loss")
+        if loss in ["unknown", "known"]: reasons.add("monitor-loss")
         if reasons.len > 0:
           checkCacheSkipTrace(run,
-            (if loss == "unknown": "cache-skip-monitor-loss"
+            (if "monitor-loss" in reasons: "cache-skip-monitor-loss"
              else: "cache-skip-ineligible"), reasons)
         else:
           for item in run.trace:

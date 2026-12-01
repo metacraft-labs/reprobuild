@@ -1457,6 +1457,9 @@
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
 ##                                            sink credential (round 28)
+## ``egress-check-filter-without-network-io`` the egress check's syscall filter
+##                                            denies the netlink I/O its trace
+##                                            makes (the CONF-3 trace gate)
 ## ``outbox-listed-by-path``                  the outbox is listed by path,
 ##                                            through a link its dynamic user
 ##                                            planted (decision 181)
@@ -2009,6 +2012,10 @@ const
                           # boot (the boot-hold and boot-confirm units)
                           # at run time (§13 decision 196).
                           "recovery-starts-boot-only-units",
+                          # a switch starts a unit that runs only at boot
+                          # (the boot-hold or boot-confirm unit) when it
+                          # adds or changes it (§13 decision 196).
+                          "switch-starts-boot-only-units",
                           # recovery starts again a run-once oneshot unit
                           # that already succeeded this boot (§13
                           # decision 197).
@@ -2657,6 +2664,7 @@ const
                           "legacy-move-ignores-confined-lock",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
+                          "egress-check-filter-without-network-io",
                           "outbox-listed-by-path",
                           "confined-output-unescaped",
                           "confined-copy-shared",

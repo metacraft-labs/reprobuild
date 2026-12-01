@@ -69,20 +69,20 @@ manifest. The six declared resources:
 - **`env.userPath launcherBin`** — adds `%LOCALAPPDATA%\repro\home\bin`
   (Reprobuild's realized-launcher directory — the M70 launchers are
   now reachable on `PATH`) and `%USERPROFILE%\scoop\apps\git\current\usr\bin`
-  (Git-Bash `usr\bin`, so `direnv` can find `bash` — the equivalent of
-  `home-switch.ps1`'s `Ensure-GitBashInPath`). The entries are written
+  (Git-Bash `usr\bin`, which keeps the POSIX tools reachable — the
+  equivalent of `home-switch.ps1`'s `Ensure-GitBashInPath`). The entries are written
   verbatim to `HKCU\Environment\Path`; the literal `%...%` form is
   host/user-portable and is honoured by Windows expansion when the
   PATH value is `REG_EXPAND_SZ`. The M68 `env.userPath` driver is
   non-destructive — pre-existing PATH entries survive.
 - **`shell.integration powershellProfileDirenv`** — a Reprobuild-managed
   block (`repro:home:repro-home-direnv` sentinels) in the PowerShell 7
-  profile carrying the XDG base-directory setup and the direnv `cd`-hook,
-  ported from `home-switch.ps1`'s `Ensure-PowerShellProfileDirenvHook`.
-  The line-oriented `home.nim` surface constrains `content` to one
-  logical line, so the hook is a `;`-chained PowerShell one-liner; the
-  legacy block's POSIX→Windows PATH-list conversion stays in the legacy
-  `# BEGIN DOTFILES DIRENV` block until the user retires it.
+  profile that runs Reprobuild's own `cd`-hook, `repro shell hook pwsh`,
+  in place of `home-switch.ps1`'s `Ensure-PowerShellProfileDirenvHook`.
+  The hook activates and deactivates the project's dev environment in
+  PowerShell form itself, so it needs neither direnv nor the legacy
+  block's POSIX→Windows PATH-list conversion: the legacy
+  `# BEGIN DOTFILES DIRENV` block holds nothing the managed block lacks.
 - **`env.userVariable` xdgConfigHome / xdgCacheHome / xdgDataHome /
   direnvConfig** — `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`,
   `DIRENV_CONFIG` as persistent `HKCU\Environment` variables
@@ -155,7 +155,8 @@ gains co-residence, not ownership:
    logic is removed the same way.
 4. **Retire the PATH / direnv-hook / XDG sections.** With the M78
    `resources:` block, the `env.userPath` launcher entry, the
-   PowerShell-profile direnv `shell.integration` block, and the four
+   PowerShell-profile `shell.integration` block running
+   `repro shell hook pwsh`, and the four
    XDG `env.userVariable`s are Reprobuild-owned. Once `repro home
    apply` reliably materializes them, the user hand-removes
    `home-switch.ps1`'s `Ensure-GitBashInPath`, its
@@ -179,7 +180,7 @@ gains co-residence, not ownership:
 | `stow/` config tree | Reprobuild-owned | Reprobuild-owned |
 | Launcher dir on `PATH` | **legacy / unmanaged** | **Reprobuild-owned** (`env.userPath`) |
 | Git-Bash `usr\bin` on `PATH` | legacy (`Ensure-GitBashInPath`) | **Reprobuild-owned** (`env.userPath`) |
-| PowerShell direnv hook | legacy (`# BEGIN DOTFILES DIRENV`) | **Reprobuild-owned** (`shell.integration`) co-resident |
+| PowerShell `cd`-hook | legacy direnv hook (`# BEGIN DOTFILES DIRENV`) | **Reprobuild-owned** (`shell.integration`, `repro shell hook pwsh`) co-resident |
 | XDG env vars | legacy (`Ensure-DirenvConfig`) | **Reprobuild-owned** (`env.userVariable` x4) |
 | OpenSSH server + `sshd` | legacy (system scope, M69) | legacy (system scope, M69) |
 | GPG secret decryption | legacy (system scope) | legacy (system scope) |

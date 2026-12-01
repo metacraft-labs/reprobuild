@@ -180,6 +180,38 @@ const
     # Measured 2026-11-27 on ubuntu-24.04: 15437 before a bootstrap, 15436
     # after the uninstall, a boot later.
     (key: "kernel.threads-max", fields: newSeq[int]()),
+    # Every other value a stock base sizes from its memory at boot, found by
+    # comparing a full `sysctl -a` of each base of the matrix (debian-12,
+    # debian-13, ubuntu-24.04, ubuntu-26.04; no add-on) at 2 and 4 GiB on
+    # 2026-11-29: each of these moved with the memory. The kernel documents
+    # them as sized from memory: fs.epoll.max_user_watches ("4% of the
+    # available low memory", admin-guide/sysctl/fs.html), the inotify and
+    # fanotify limits (scaled to RAM since Linux 5.11 and 6.x;
+    # fs/notify/inotify/inotify_user.c, fs/notify/fanotify/fanotify_user.c),
+    # the user-namespace limits (max_threads / 2, kernel/ucount.c),
+    # vm.min_free_kbytes (admin-guide/sysctl/vm.html), and the TCP/UDP hash
+    # and queue sizes (networking/ip-sysctl.html). A change between two
+    # boots of one host at the same memory is rarer for these than for the
+    # tcp_rmem maximum or threads-max, but a memory change moves them all.
+    (key: "fs.epoll.max_user_watches", fields: newSeq[int]()),
+    (key: "fs.fanotify.max_user_marks", fields: newSeq[int]()),
+    (key: "fs.inotify.max_user_watches", fields: newSeq[int]()),
+    (key: "user.max_fanotify_marks", fields: newSeq[int]()),
+    (key: "user.max_inotify_watches", fields: newSeq[int]()),
+    (key: "user.max_cgroup_namespaces", fields: newSeq[int]()),
+    (key: "user.max_ipc_namespaces", fields: newSeq[int]()),
+    (key: "user.max_mnt_namespaces", fields: newSeq[int]()),
+    (key: "user.max_net_namespaces", fields: newSeq[int]()),
+    (key: "user.max_pid_namespaces", fields: newSeq[int]()),
+    (key: "user.max_time_namespaces", fields: newSeq[int]()),
+    (key: "user.max_user_namespaces", fields: newSeq[int]()),
+    (key: "user.max_uts_namespaces", fields: newSeq[int]()),
+    (key: "vm.min_free_kbytes", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_ehash_entries", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_max_orphans", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_max_syn_backlog", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_max_tw_buckets", fields: newSeq[int]()),
+    (key: "net.ipv4.udp_hash_entries", fields: newSeq[int]()),
   ]
 
   VolatileSysctlPrefixes* = [
@@ -474,30 +506,58 @@ proc tmpfsHalfRamSizeOption*(memTotalKb, pageSize: int): string =
   if pages mod 2 == 0: return ""
   "size=" & $(((pages + 1) div 2) * (pageSize div 1024)) & "k"
 
-proc withoutDevtmpfsDefaults*(superOpts: string; memTotalKb, pageSize: int): string =
-  ## ``superOpts`` of a ``devtmpfs`` mount without the ``size=`` and
-  ## ``nr_inodes=`` the kernel gives it by default, which follow the RAM
-  ## pages of this boot: the tmpfs defaults, half the total RAM pages for
-  ## both (``shmem_default_max_blocks`` and ``shmem_default_max_inodes``,
-  ## mm/shmem.c; ``MemTotal`` is the total RAM pages in kB,
-  ## https://docs.kernel.org/filesystems/proc.html#meminfo). devtmpfs
-  ## prints them always, unlike a tmpfs at its default. Measured 2026-11-27
-  ## on ubuntu-24.04: ``size=987968k,nr_inodes=246992`` before a
-  ## bootstrap, ``size=987964k,nr_inodes=246991`` a boot later. A size or
-  ## an inode count set explicitly (systemd's ``size=4m,nr_inodes=1m`` when
-  ## it mounts ``/dev`` itself) differs from the default and is kept; one
-  ## set to exactly half the RAM cannot be told from the default and is
-  ## dropped too.
-  let pages = memTotalKb div (pageSize div 1024)
-  let half = pages div 2
-  let sizeDefault = "size=" & $(half * (pageSize div 1024)) & "k"
-  let inodesDefault = "nr_inodes=" & $half
+const DevMountConfigPaths* = [
+  # Where a host configures the options of the ``/dev`` mount: the
+  # ``dev.mount`` unit (systemd.mount(5): an fstab line becomes it) and
+  # its drop-ins, in systemd's unit search path. ``/etc/fstab`` is read
+  # separately (``fstabMountsDev``). The kernel takes no ``devtmpfs`` size
+  # on its command line (``devtmpfs.mount=`` only says whether it mounts
+  # ``/dev``), so there is nothing to read there.
+  "/etc/systemd/system/dev.mount", "/etc/systemd/system/dev.mount.d",
+  "/run/systemd/system/dev.mount", "/run/systemd/system/dev.mount.d",
+  "/usr/lib/systemd/system/dev.mount", "/usr/lib/systemd/system/dev.mount.d",
+  "/lib/systemd/system/dev.mount", "/lib/systemd/system/dev.mount.d"]
+
+proc fstabMountsDev*(fstab: string): bool =
+  ## Whether an ``/etc/fstab`` text has an entry for ``/dev`` (fstab(5):
+  ## the second field is the mount point; ``#`` starts a comment).
+  for line in fstab.splitLines():
+    let l = line.strip()
+    if l.len == 0 or l.startsWith("#"): continue
+    let f = l.splitWhitespace()
+    if f.len >= 2 and f[1] == "/dev": return true
+  false
+
+proc withoutDevtmpfsDefaults*(superOpts: string): string =
+  ## ``superOpts`` of the ``/dev`` devtmpfs mount without ``size=`` and
+  ## ``nr_inodes=``, for a host that configures neither (no
+  ## ``/etc/fstab`` entry for ``/dev``, no ``dev.mount`` unit or drop-in).
+  ## The kernel then mounts ``/dev`` with the tmpfs defaults, half of the
+  ## RAM pages it counts at that early point of boot (mm/shmem.c), which is
+  ## neither ``MemTotal`` nor the same from one boot to the next. Measured
+  ## 2026-11-27 on ubuntu-24.04: ``size=987968k,nr_inodes=246992`` before a
+  ## bootstrap, ``size=987964k,nr_inodes=246991`` a boot later. Whether a
+  ## limit is the default is decided from that configuration, not from the
+  ## value: the early page count cannot be read back.
   var kept: seq[string]
   for o in superOpts.split(','):
-    if o != sizeDefault and o != inodesDefault: kept.add(o)
+    if not (o.startsWith("size=") or o.startsWith("nr_inodes=")): kept.add(o)
   kept.join(",")
 
-proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096):
+proc devMountConfigured*(root = ""): bool =
+  ## Whether the host configures the ``/dev`` mount's options
+  ## (``DevMountConfigPaths``, ``fstabMountsDev``). Unreadable counts as
+  ## configured, so nothing is dropped on a guess.
+  for p in DevMountConfigPaths:
+    if fileExists(root & p) or dirExists(root & p) or symlinkExists(root & p):
+      return true
+  try:
+    result = fstabMountsDev(readFile(root & "/etc/fstab"))
+  except IOError, OSError:
+    result = fileExists(root & "/etc/fstab")
+
+proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096;
+                     devConfigured = true):
     seq[tuple[key, value: string]] =
   ## ``/proc/self/mountinfo``. Key: the mount point, with ``#<n>`` appended
   ## to the second and later mounts stacked on the same point (in table
@@ -527,8 +587,8 @@ proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096):
     let fstype = post[0]
     let source = unescapeMountField(post[1])
     var superOpts = post[2]
-    if fstype == "devtmpfs" and memTotalKb > 0:
-      superOpts = withoutDevtmpfsDefaults(superOpts, memTotalKb, pageSize)
+    if fstype == "devtmpfs" and mountPoint == "/dev" and not devConfigured:
+      superOpts = withoutDevtmpfsDefaults(superOpts)
     if fstype == "tmpfs" and memTotalKb > 0:
       let half = tmpfsHalfRamSizeOption(memTotalKb, pageSize)
       if half.len > 0:
@@ -804,7 +864,7 @@ proc collectFingerprint*(opts = CollectOptions(root: "/", live: true)):
       discard                    # no normalisation without it
     collectFileComponent(result, fcMounts,
       parseMountinfo(readFile("/proc/self/mountinfo"), memTotalKb,
-                     int(sysconf(SC_PAGESIZE))))
+                     int(sysconf(SC_PAGESIZE)), devMountConfigured()))
     var ephLo, ephHi = 0
     try:
       let r = readFile("/proc/sys/net/ipv4/ip_local_port_range").splitWhitespace()

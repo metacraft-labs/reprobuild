@@ -25,6 +25,9 @@
 ## `test_m10_observed_env_cache_key`), so the observed reads are exactly the
 ## ones each case names; the cache decision is the real `runBuild`'s.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, tempfiles, unittest]
 
 import repro_build_engine

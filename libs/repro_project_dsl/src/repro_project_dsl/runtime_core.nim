@@ -295,7 +295,12 @@ when defined(reproProviderMode):
 const
   BuildActionPayloadMagic = [byte(ord('R')), byte(ord('B')), byte(ord('A')),
     byte(ord('P'))]
-  BuildActionPayloadVersion* = 40'u16
+  BuildActionPayloadVersion* = 41'u16
+    ## v41: ``scratchEnv`` -- the scratch-directory environment variables
+    ## (Edge-Derived-Identities.md §3.4, decision 20; ReproOS M17 deliverable
+    ## 12), a string list appended after ``isolateHostEnvironment``.
+    ## v40-and-earlier payloads decode with the list empty, which is what
+    ## every action declared before it.
     ## v40: ``isolateHostEnvironment`` -- one strict sentinel byte appended
     ## after ``packageToolIdentityRefKinds``. v39-and-earlier payloads
     ## decode as not isolated, which is how every action was launched
@@ -2365,7 +2370,8 @@ proc buildAction*(id: string; call: PublicCliCall;
                   contentKeyedToolCaches: openArray[string] = [];
                   canonicalWorkKey = "";
                   relocatable = false;
-                  isolateHostEnvironment = false):
+                  isolateHostEnvironment = false;
+                  scratchEnv: openArray[string] = []):
     BuildActionDef {.dynOrStatic.} =
   ## ``sizedBy``: the width flag of a command that is not a typed call but
   ## runs a parallel tool (``sized_tools.sizedWidthByFlag``). The edge then
@@ -2510,7 +2516,8 @@ proc buildAction*(id: string; call: PublicCliCall;
     contentKeyedToolCaches: @contentKeyedToolCaches,
     canonicalWorkKey: canonicalWorkKey,
     relocatable: relocatable,
-    isolateHostEnvironment: isolateHostEnvironment)
+    isolateHostEnvironment: isolateHostEnvironment,
+    scratchEnv: @scratchEnv)
   buildActionRegistry.add(result)
 
 proc buildPool*(name: string; capacity: uint32): BuildPoolDef {.discardable, dynOrStatic.} =
@@ -3551,6 +3558,55 @@ proc appendRegisteredActionEnvPassthrough*(action: var BuildActionDef;
   for name in names:
     if name.len > 0 and name notin action.envPassthrough:
       action.envPassthrough.add(name)
+
+proc scratchEnvNameProblem*(name: string): string =
+  ## Why ``name`` cannot be declared a scratch-directory variable
+  ## (``scratchEnv`` in a tool's ``cli:`` block, or ``buildAction``'s
+  ## ``scratchEnv``), or "" when it can: an empty name, a name holding ``=``,
+  ## and ``PATH`` in any letter case (a search path, never a place for an
+  ## action's own files). The engine applies the same rule when the graph is
+  ## built (``scratchEnvProblem``), with the conflicts against ``env`` and
+  ## ``envPassthrough``. Not ``{.dynOrStatic.}``: the ``cli:`` macro
+  ## evaluates it at compile time.
+  if name.len == 0:
+    "scratchEnv cannot name an empty variable"
+  elif '=' in name:
+    "scratchEnv cannot name `" & name & "`: a variable name holds no `=`"
+  elif cmpIgnoreCase(name, "PATH") == 0:
+    "scratchEnv cannot name `" & name & "`: PATH is a search path, not a " &
+      "place for the action's own files"
+  else:
+    ""
+
+proc appendRegisteredActionScratchEnv*(actionId: string;
+                                       names: openArray[string]) {.dynOrStatic.} =
+  ## Name, on an already-registered action, environment variables the engine
+  ## gives a fresh directory of its own (``BuildActionDef.scratchEnv``;
+  ## Edge-Derived-Identities.md §3.4, decision 20). A TOOL declares them
+  ## once, with ``scratchEnv`` in its ``cli:`` block, and the typed wrapper
+  ## the block generates calls this on every edge it records. The union
+  ## applies: names are appended in the given order and deduplicated, so a
+  ## call site adds to its tool's names and can never drop one. No-op when
+  ## the id is absent. Searches from the END, as
+  ## ``appendRegisteredActionEnvPassthrough`` does.
+  for name in names:
+    let problem = scratchEnvNameProblem(name)
+    if problem.len > 0:
+      raise newException(ValueError, "action " & actionId & ": " & problem)
+  for i in countdown(buildActionRegistry.len - 1, 0):
+    if buildActionRegistry[i].id == actionId:
+      for name in names:
+        if name notin buildActionRegistry[i].scratchEnv:
+          buildActionRegistry[i].scratchEnv.add(name)
+      return
+
+proc appendRegisteredActionScratchEnv*(action: var BuildActionDef;
+                                       names: openArray[string]) {.dynOrStatic.} =
+  ## As above, for a constructor holding the handle it was returned.
+  appendRegisteredActionScratchEnv(action.id, names)
+  for name in names:
+    if name notin action.scratchEnv:
+      action.scratchEnv.add(name)
 
 proc classifyRegisteredActionToolIdentityRefs*(
     actionId: string;
@@ -4873,6 +4929,9 @@ proc encodeBuildActionPayloadAtVersion*(action: BuildActionDef;
   # v40: the action is launched from its declared environment alone.
   if version >= 40'u16:
     payload.writeByte(if action.isolateHostEnvironment: 1'u8 else: 0'u8)
+  # v41: the scratch-directory environment variables.
+  if version >= 41'u16:
+    payload.writeStringSeq(action.scratchEnv)
 
   result.add(BuildActionPayloadMagic)
   result.writeU16Le(version)
@@ -5208,6 +5267,12 @@ proc decodeBuildActionPayload*(bytes: openArray[byte]): BuildActionDef {.dynOrSt
     result.isolateHostEnvironment = isolateByte == 1'u8
   else:
     result.isolateHostEnvironment = false
+  if version >= 41'u16:
+    result.scratchEnv = readStringSeq(bytes, pos)
+  else:
+    # An older payload declares no scratch-directory variable: every
+    # variable reaches the action as it always did.
+    result.scratchEnv = @[]
   if pos != bytes.len:
     raisePayload("trailing build action payload bytes")
 

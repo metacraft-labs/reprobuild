@@ -121,6 +121,8 @@ import repro_core/c_compiler_probe
 import repro_core/recipe_compiler_requirement
 export c_compiler_probe.CCompilerProbe, c_compiler_probe.cCompilerUnusableMessage
 import repro_core/nix_store_roots
+import repro_core/nim_configuration_trust
+export nim_configuration_trust
 import repro_core/portable_release_launch
 export portable_release_launch
 import repro_domain_types
@@ -1667,6 +1669,9 @@ const
     ## Opens the pinned-siblings section of a v38 fingerprint payload.
   ToolUseRealizationsTag = "reprobuild.tool-use-realizations.v1"
     ## Domain tag of ``toolUseRealizationDigest``.
+  GemBuildToolRealizationsTag = "reprobuild.gem-build-tool-realizations.v1"
+    ## Frames the gem steps' build-tool digests inside
+    ## ``toolUseRealizationDigest``.
   InterfaceExtractionCacheRecordMagic =
     "reprobuild.interfaceExtractionCache.v2"
   ProviderFreshnessCacheRecordMagic =
@@ -3015,6 +3020,14 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
   ## different. The resolution-time ``provisioningPin`` is not either -- it
   ## is not part of the artifact, and callers that pin bind the pins
   ## themselves.
+  ##
+  ## A tarball record's gem step (v36) names its build tools as tool uses
+  ## of their own (``gemBuildUses``), and a tool use's fingerprint
+  ## projection omits its realizations, so the record's bytes above carry
+  ## each build tool without what it realizes. Those realizations decide
+  ## the bytes the step compiles into the prefix (another pkg-config or C
+  ## library archive builds another extension), so they are bound here
+  ## too, by this same digest of each build tool.
   var payload: seq[byte] = @[]
   payload.writeString(ToolUseRealizationsTag)
   payload.writeU32Le(uint32(useDef.nixProvisioning.len))
@@ -3035,6 +3048,26 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
     for provisioning in useDef.environmentPrefixProvisioning:
       payload.writeEnvironmentPrefixProvisioning(provisioning,
         forFingerprint = true)
+  # The gem steps' build tools, by their own realization digests: for each
+  # tarball entry, in order, whose record declares a step with build tools,
+  # its index and each tool's digest in declaration order. Appended only
+  # when some entry has one, so every other use keeps its digest. Only a
+  # declared step counts (``hasGemClosureStep``): without one, realization
+  # never provisions the build tools, and they realize nothing.
+  var gemBuildTools: seq[(int, seq[string])] = @[]
+  for index, provisioning in useDef.tarballProvisioning:
+    if hasGemClosureStep(provisioning) and
+        provisioning.gemBuildUses.len > 0:
+      var digests: seq[string] = @[]
+      for tool in provisioning.gemBuildUses:
+        digests.add(toolUseRealizationDigest(tool))
+      gemBuildTools.add((index, digests))
+  if gemBuildTools.len > 0:
+    payload.writeString(GemBuildToolRealizationsTag)
+    payload.writeU32Le(uint32(gemBuildTools.len))
+    for (index, digests) in gemBuildTools:
+      payload.writeU32Le(uint32(index))
+      payload.writeStringSeq(digests)
   toHex(blake3DomainDigest(payload, hdMetadataEnvelope).bytes).toLowerAscii()
 
 proc decodeInterfacePayload*(bytes: openArray[byte];
@@ -9665,94 +9698,53 @@ proc isNimPrefixPath*(path, prefix: string): bool =
   root.len > 0 and path.startsWith(root) and
     (path.len == root.len or path[root.len] in {DirSep, AltSep})
 
-# ---------------------------------------------------------------------
-# Trust in the configuration files above a recipe.
-#
-# A compile whose main module is the recipe -- the provider compile, and the
-# extraction's `nim dump` (`recipeConfigSearchPathFlags`) -- makes Nim read
-# `nim.cfg` and evaluate `config.nims` in every ancestor of the recipe's
-# directory (`loadConfigs` in Nim's `compiler/nimconf.nim`), with this user's
-# privileges. A project under `/tmp` has `/tmp` among those ancestors, and
-# any local account can create `/tmp/config.nims`. Such a file -- and one in
-# the recipe's own directory, where the same applies to a recipe written
-# straight into `/tmp` -- is refused before the compiler starts. It is the
-# rule the extraction's nimcache pool follows
-# (`ensureInterfaceNimcacheStoreDir`), applied to configuration files:
-# nothing another account wrote, or can replace, is used with this user's
-# privileges.
-
-type RecipeConfigurationRefusedError* = object of IOError
-  ## A configuration file Nim would evaluate in a recipe compile may be
-  ## replaced or was written by another account. The message names the file,
-  ## its owner and its mode.
-
-const RecipeConfigFileNames* = ["nim.cfg", "config.nims"]
-  ## The files Nim reads in each ancestor of the main module's directory
-  ## (`DefaultConfig` and `DefaultConfigNims` in `compiler/options.nim`).
-
-proc recipeConfigRealModule(modulePath: string): string =
-  ## The recipe as Nim names its main module: absolute, symbolic links
-  ## resolved (`setFromProjectName` in `compiler/options.nim`).
-  let absoluteModule = absolutePath(modulePath)
-  try: expandFilename(absoluteModule)
-  except OSError: absoluteModule
-
-proc recipeConfigProjectDir(modulePath: string): string =
-  ## Nim's project directory for the main module `modulePath`: the real
-  ## file's directory, itself resolved.
-  let moduleDir = parentDir(recipeConfigRealModule(modulePath))
-  try: expandFilename(moduleDir)
-  except OSError: moduleDir
-
-proc recipeConfigAncestorDirs*(modulePath: string): seq[string] =
-  ## The directories whose `RecipeConfigFileNames` Nim reads for a compile
-  ## whose main module is `modulePath`, from `/` down to the parent of the
-  ## module's directory. Nim resolves the main module, and then its
-  ## directory, with `expandFilename` (`setFromProjectName` in
-  ## `compiler/options.nim`), so a symbolic link to the recipe, or on the way
-  ## to it, is followed here as there: the chain is that of the real file's
-  ## directory. The recipe's own directory is not included here; the files
-  ## Nim reads there are `recipeConfigProjectFiles`.
-  let projectDir = recipeConfigProjectDir(modulePath)
-  for dir in parentDirs(projectDir, fromRoot = true, inclusive = false):
-    result.add(dir)
-
-proc recipeConfigProjectFiles*(modulePath: string): seq[string] =
-  ## The configuration files Nim reads in the recipe's own directory for a
-  ## compile whose main module is `modulePath` (`loadConfigs`): `nim.cfg`
-  ## and `config.nims`, the recipe's `<name>.nimcfg` / `<name>.nim.cfg`, and
-  ## its `<name>.nims`, which `nim c` and `nim dump` both evaluate. Named
-  ## after the real file, as Nim names them (`setFromProjectName`).
-  ##
-  ## They are held to the same rule as the files above the recipe. Most
-  ## recipes sit in a directory only their owner can write, where the rule
-  ## admits their own files; but a recipe written straight into a shared
-  ## sticky directory such as `/tmp` would otherwise have its neighbours'
-  ## `/tmp/config.nims` or `/tmp/repro.nims` evaluated without a check.
-  let projectDir = recipeConfigProjectDir(modulePath)
-  let name = splitFile(recipeConfigRealModule(modulePath)).name
-  for file in RecipeConfigFileNames:
-    result.add(projectDir / file)
-  for ext in [".nimcfg", ".nim.cfg", ".nims"]:
-    result.add(projectDir / (name & ext))
+# Trust in the configuration files above a recipe: see
+# `repro_core/nim_configuration_trust`, re-exported from this module.
 
 proc recipeConfigurationWorkspaceRoots*(modulePath: string): seq[string] =
   ## The workspace roots a compile whose main module is ``modulePath``
   ## reaches through the recipe's configuration: the parent of every
   ## directory, the recipe's own and each ancestor, that holds a
-  ## configuration file Nim reads (`RecipeConfigFileNames`), since such a file
+  ## configuration file Nim reads (`recipeConfigCandidateFiles`: the
+  ## `RecipeConfigFileNames`, and in the recipe's own directory also its
+  ## `<name>.nims` / `<name>.nim.cfg` / `<name>.nimcfg`), since such a file
   ## names its siblings as `../<name>` (reprobuild's `config.nims` does).
   if modulePath.len == 0:
     return
-  var dirs = recipeConfigAncestorDirs(modulePath)
-  dirs.add(recipeConfigProjectDir(modulePath))
-  for dir in dirs:
-    for name in RecipeConfigFileNames:
-      if fileExists(extendedPath(dir / name)):
-        let parent = dir.parentDir
-        if parent.len > 0 and parent notin result:
-          result.add(parent)
-        break
+  for path in recipeConfigCandidateFiles(modulePath):
+    if fileExists(extendedPath(path)):
+      let parent = path.parentDir.parentDir
+      if parent.len > 0 and parent notin result:
+        result.add(parent)
+
+type ProviderCompileSourceSelection* = object
+  ## `providerCompileSourceSelection`'s answer.
+  env*: seq[(string, string)]
+    ## the compile child's own variables (`providerCompileSourceEnvironment`)
+  displaced*: seq[string]
+    ## the workspace sibling checkouts the resolver displaced
+    ## (`SiblingPackagePaths.displaced`), found where the recipe's
+    ## configuration looks; no search path of the compile may lie in one
+    ## (`providerCompileLaunchCommand`)
+
+proc providerCompileSourceSelection*(workDir: string; modulePath = ""):
+    ProviderCompileSourceSelection =
+  ## What the provider compile of ``modulePath`` needs from the source
+  ## resolver beyond its command's `--path`s: the child's environment
+  ## (`providerCompileSourceEnvironment`, which documents it) and the sibling
+  ## checkouts the resolver displaced. One resolution answers both.
+  let paths = reproPackagePaths(workDir,
+    recipeConfigurationWorkspaceRoots(modulePath))
+  result.displaced = paths.displaced
+  result.env = paths.displacedRoots
+  var pinned: seq[string]
+  for (envName, _) in paths.displacedRoots:
+    if envName in SiblingFirstPackageEnvNames:
+      pinned.add(envName)
+  if pinned.len > 0:
+    let caller = getEnv(SiblingPinnedPackagesEnvVar).strip()
+    result.env.add((SiblingPinnedPackagesEnvVar,
+      (if caller.len > 0: caller & "," else: "") & pinned.join(",")))
 
 proc providerCompileSourceEnvironment*(workDir: string; modulePath = ""):
     seq[(string, string)] =
@@ -9788,204 +9780,45 @@ proc providerCompileSourceEnvironment*(workDir: string; modulePath = ""):
   ## this process's environment, which the dev env later hands the user's
   ## command, and set by value, so the seeded-root bookkeeping
   ## (`SeededSourceEnvironmentVar`) does not mistake it for a seed.
-  let paths = reproPackagePaths(workDir,
-    recipeConfigurationWorkspaceRoots(modulePath))
-  result = paths.displacedRoots
-  var pinned: seq[string]
-  for (envName, _) in paths.displacedRoots:
-    if envName in SiblingFirstPackageEnvNames:
-      pinned.add(envName)
-  if pinned.len > 0:
-    let caller = getEnv(SiblingPinnedPackagesEnvVar).strip()
-    result.add((SiblingPinnedPackagesEnvVar,
-      (if caller.len > 0: caller & "," else: "") & pinned.join(",")))
+  providerCompileSourceSelection(workDir, modulePath).env
 
-proc recipeConfigEntryRefusal*(fileOwner, fileMode: int;
-                               fileGroupIsOwnPrivate: bool;
-                               dirOwner, dirMode: int;
-                               dirGroupIsOwnPrivate: bool;
-                               me: int): string =
-  ## The reason a configuration file may not be evaluated, or "" when it
-  ## may. A pure decision over `lstat`/`stat` facts, so that the
-  ## other-account cases, which a test cannot create without privilege, are
-  ## tested as directly as the rest.
-  ##
-  ## * The file must be this user's or root's. Anyone else wrote it.
-  ## * It must not be writable by another account: group write is accepted
-  ##   only from this user's private group (login.defs(5) `USERGROUPS_ENAB`).
-  ## * Its directory must be this user's or root's -- a directory's owner can
-  ##   rename any entry in it, sticky or not -- and writable by no other
-  ##   account unless it is sticky (in a sticky directory, such as `/tmp`,
-  ##   only an entry's owner can remove or rename it).
-  proc foreign(owner: int): bool = owner != me and owner != 0
-  proc othersWrite(mode: int; ownPrivateGroup: bool): bool =
-    (mode and 0o002) != 0 or ((mode and 0o020) != 0 and not ownPrivateGroup)
-  if foreign(fileOwner):
-    return "it belongs to another account"
-  if othersWrite(fileMode, fileGroupIsOwnPrivate):
-    return "it is writable by other accounts"
-  if foreign(dirOwner):
-    return "its directory belongs to another account, which can replace it"
-  if (dirMode and 0o1000) == 0 and othersWrite(dirMode, dirGroupIsOwnPrivate):
-    return "its directory is writable by other accounts and not sticky, so " &
-      "another account can replace it"
-  ""
 
-proc recipeConfigInsideStoreObject*(path, storeDir: string): bool =
-  ## Whether the resolved `path` lies inside a Nix store object: below an
-  ## entry of `storeDir`, not directly in it. A store object is immutable
-  ## once registered and written only by the Nix daemon, so its files are
-  ## trusted whatever owner they show -- inside the Nix build sandbox, root
-  ## is not mapped into the user namespace and every store object shows the
-  ## overflow uid (65534) instead. The Nim compiler that would evaluate the
-  ## file is itself a store object, so trusting the store adds no account to
-  ## those the compile already trusts. A file directly in `storeDir` is not
-  ## a store object's content: the build users can create one there, so it
-  ## is held to the rule like any other.
-  let store = storeDir.strip(leading = false, chars = {DirSep, AltSep})
-  if store.len == 0 or not path.startsWith(store & DirSep):
-    return false
-  let rest = path[store.len + 1 .. ^1]
-  let slash = rest.find({DirSep, AltSep})
-  slash > 0 and slash < rest.len - 1
-
-when defined(posix):
-  proc isOwnPrivateGroup(gid: Gid): bool =
-    ## Whether `gid` is this user's private group: the primary group of the
-    ## effective user, named as the user is. That is the per-user group
-    ## convention (`USERGROUPS_ENAB` in login.defs(5)), under which the
-    ## default umask is 002 and a group-writable directory is writable by
-    ## this user alone. A shared group such as `users` is not one.
-    let pw = getpwuid(geteuid())
-    if pw == nil or pw.pw_gid != gid:
-      return false
-    let gr = getgrgid(gid)
-    gr != nil and $gr.gr_name == $pw.pw_name
-
-  proc modeSpelling(mode: int): string = "0" & toOct(mode and 0o7777, 4)
-
-proc requireTrustedRecipeConfiguration*(modulePath: string) =
-  ## Refuse a compile whose main module is `modulePath` when Nim would
-  ## evaluate a configuration file -- above the recipe's directory
-  ## (`recipeConfigAncestorDirs`) or in it (`recipeConfigProjectFiles`) --
-  ## that another account wrote or can replace (`recipeConfigEntryRefusal`).
-  ## Raises `RecipeConfigurationRefusedError` naming the file, its owner and
-  ## its mode, and the directory's when that is the reason. Nothing is repaired
-  ## or removed: the file is someone else's, or someone else may be using it.
-  ##
-  ## A symbolic link in a configuration file's place is followed, as Nim
-  ## follows it: the link must itself be this user's or root's, and the file
-  ## it finally resolves to, and that file's directory, are held to the same
-  ## rule. Further links on the way to that file are not examined: a link
-  ## this user made into a place another account controls is a trust this
-  ## user chose to extend.
-  ##
-  ## A file inside a Nix store object is admitted without examining its
-  ## owner or mode (`recipeConfigInsideStoreObject`).
-  ##
-  ## Called immediately before each such compile starts, not atomically with
-  ## Nim's read. A file another account creates after this check, in a
-  ## directory it can write (a sticky one such as `/tmp`, or one whose
-  ## existing files the rule would refuse), is not seen; and a directory
-  ## that holds no configuration file is not examined at all. The spec
-  ## states that limit.
-  ##
-  ## POSIX only. On Windows ownership is an ACL, and the per-user profile
-  ## and the checkout's own ACLs are what bound who can write there.
-  when defined(posix):
-    let me = int(geteuid())
-    proc refuse(path, why: string; owner, mode: int; extra = "") =
-      raise newException(RecipeConfigurationRefusedError,
-        "refusing to compile the recipe " & absolutePath(modulePath) &
-        ": Nim would evaluate the configuration file " & path &
-        " with this user's privileges, and " & why & " (owned by uid " &
-        $owner & ", mode " & modeSpelling(mode) & ")" & extra &
-        "; remove that file if it is not yours, or move the project out " &
-        "from under its directory, and build again")
-    proc inspect(path: string; st: var Stat; follow: bool): bool =
-      ## false when the entry does not exist (or cannot be reached, in which
-      ## case Nim cannot open it either).
-      let rc = if follow: stat(path.cstring, st) else: lstat(path.cstring, st)
-      if rc == 0:
-        return true
-      let err = errno
-      if err in [ENOENT, ENOTDIR, EACCES, ELOOP]:
-        return false
-      raiseOSError(osLastError(),
-        "cannot inspect the recipe configuration file " & path)
-    proc checkEntry(path, dir: string; st: Stat) =
-      var dirSt: Stat
-      if stat(dir.cstring, dirSt) != 0:
-        raiseOSError(osLastError(),
-          "cannot inspect the directory of the recipe configuration file " &
-          path)
-      let why = recipeConfigEntryRefusal(int(st.st_uid),
-        int(st.st_mode) and 0o7777, isOwnPrivateGroup(st.st_gid),
-        int(dirSt.st_uid), int(dirSt.st_mode) and 0o7777,
-        isOwnPrivateGroup(dirSt.st_gid), me)
-      if why.len > 0:
-        refuse(path, why, int(st.st_uid), int(st.st_mode),
-          if why.startsWith("its directory"):
-            "; the directory " & dir & " is owned by uid " & $dirSt.st_uid &
-              ", mode " & modeSpelling(int(dirSt.st_mode))
-          else: "")
-    let store = nixStoreDir()
-    var candidates: seq[string] = @[]
-    for dir in recipeConfigAncestorDirs(modulePath):
-      for name in RecipeConfigFileNames:
-        candidates.add(dir / name)
-    candidates.add(recipeConfigProjectFiles(modulePath))
-    for path in candidates:
-      let dir = parentDir(path)
-      var st: Stat
-      if not inspect(path, st, follow = false):
-        continue
-      if S_ISLNK(st.st_mode):
-        if recipeConfigInsideStoreObject(path, store):
-          # The link is part of a store object; what it names is not
-          # necessarily, and is examined below.
-          var target: Stat
-          if not inspect(path, target, follow = true) or
-              S_ISDIR(target.st_mode):
-            continue
-          let resolved = expandFilename(path)
-          if not recipeConfigInsideStoreObject(resolved, store):
-            checkEntry(resolved, parentDir(resolved), target)
-          continue
-        let linkOwner = int(st.st_uid)
-        if linkOwner != me and linkOwner != 0:
-          refuse(path, "it is a symbolic link another account owns",
-            linkOwner, int(st.st_mode))
-        # The link sits in `dir`, which must not let another account
-        # replace it either.
-        var dirSt: Stat
-        if stat(dir.cstring, dirSt) != 0:
-          raiseOSError(osLastError(),
-            "cannot inspect the directory of the recipe configuration " &
-            "file " & path)
-        let dirWhy = recipeConfigEntryRefusal(linkOwner, 0, false,
-          int(dirSt.st_uid), int(dirSt.st_mode) and 0o7777,
-          isOwnPrivateGroup(dirSt.st_gid), me)
-        if dirWhy.len > 0:
-          refuse(path, dirWhy, linkOwner, int(st.st_mode),
-            "; the directory " & dir & " is owned by uid " &
-              $dirSt.st_uid & ", mode " & modeSpelling(int(dirSt.st_mode)))
-        var target: Stat
-        if not inspect(path, target, follow = true):
-          continue
-        if S_ISDIR(target.st_mode):
-          continue
-        let resolved = expandFilename(path)
-        if not recipeConfigInsideStoreObject(resolved, store):
-          checkEntry(resolved, parentDir(resolved), target)
-        continue
-      # A directory in a configuration file's place is not read by Nim.
-      if S_ISDIR(st.st_mode):
-        continue
-      if not recipeConfigInsideStoreObject(path, store):
-        checkEntry(path, dir, st)
-  else:
-    discard modulePath
+proc dumpedLibPaths(compiler: string; args: openArray[string]; cwd: string;
+    withoutEnv: openArray[string] = [];
+    withEnv: openArray[(string, string)] = []): seq[string] =
+  ## The search paths of the compile `<compiler> c <args>` as the compiler
+  ## stores them: `<compiler> dump <args>` evaluates the same switches and
+  ## the main module's configuration chain in a child run in ``cwd`` with
+  ## ``withoutEnv`` withdrawn and ``withEnv`` set, and its `lib_paths` are
+  ## the compiler's search-path list verbatim. The standard library's
+  ## directories, which every compile has anyway, are left out. A failed
+  ## evaluation answers nothing; the caller has checked that the chain may
+  ## be evaluated (`requireTrustedRecipeConfiguration`).
+  let execution =
+    try:
+      runCommand(@[compiler, "dump", "--dump.format:json", "--hints:off",
+        "--warnings:off"] & @args, cwd = cwd, raiseOnFailure = false,
+        withoutEnv = withoutEnv, withEnv = withEnv)
+    except CatchableError:
+      return @[]
+  if execution.exitCode != 0:
+    return @[]
+  let first = execution.output.find('{')
+  let last = execution.output.rfind('}')
+  if first < 0 or last <= first:
+    return @[]
+  var dumped: JsonNode
+  try:
+    dumped = parseJson(execution.output[first .. last])
+  except CatchableError:
+    return @[]
+  let prefix = dumped{"prefixdir"}.getStr()
+  for node in dumped{"lib_paths"}.getElems():
+    let path = node.getStr()
+    if path.len == 0 or isNimPrefixPath(path, prefix):
+      continue
+    if path notin result:
+      result.add(path)
 
 proc recipeConfigSearchPathFlags*(modulePath: string; cwd = ""): seq[string] =
   ## `--path:` flags for the search paths the recipe's OWN configuration
@@ -10036,37 +9869,88 @@ proc recipeConfigSearchPathFlags*(modulePath: string; cwd = ""): seq[string] =
   ## They are withdrawn from the child's environment only
   ## (``runCommand``'s ``withoutEnv``), never from this process's.
   requireTrustedRecipeConfiguration(modulePath)
-  # Resolved BEFORE the `try`: a compiler below the recipe-compiler floor
-  # raises `RecipeCompilerTooOldError`, which the `except` below would turn
-  # into an empty answer with no message.
+  # Resolved BEFORE the evaluation: a compiler below the recipe-compiler
+  # floor raises `RecipeCompilerTooOldError`, which a failed evaluation would
+  # otherwise turn into an empty answer with no message.
   let dumpCompiler = nimCompilerPath()
-  let execution =
-    try:
-      runCommand(@[dumpCompiler, "dump", "--dump.format:json",
-        "--hints:off", "--warnings:off", absolutePath(modulePath)],
-        cwd = cwd, raiseOnFailure = false,
-        withoutEnv = seededSourcePackageEnvironmentNames())
-    except CatchableError:
-      return @[]
-  if execution.exitCode != 0:
-    return @[]
-  let first = execution.output.find('{')
-  let last = execution.output.rfind('}')
-  if first < 0 or last <= first:
-    return @[]
-  var dumped: JsonNode
-  try:
-    dumped = parseJson(execution.output[first .. last])
-  except CatchableError:
-    return @[]
-  let prefix = dumped{"prefixdir"}.getStr()
-  for node in dumped{"lib_paths"}.getElems():
-    let path = node.getStr()
-    if path.len == 0 or isNimPrefixPath(path, prefix):
-      continue
+  for path in dumpedLibPaths(dumpCompiler, [absolutePath(modulePath)], cwd,
+      withoutEnv = seededSourcePackageEnvironmentNames()):
     let flag = "--path:" & path
     if flag notin result:
       result.add(flag)
+
+proc providerCompileLaunchCommand*(command: openArray[string];
+    modulePath, workDir, cwd: string): tuple[argv: seq[string];
+    env: seq[(string, string)]] =
+  ## What the provider compile of ``modulePath`` launches: ``command`` (its
+  ## planned compile, `providerCompileCommand`) and the child's own
+  ## variables (`providerCompileSourceSelection`), with an `--excludePath:`
+  ## before the module argument for every search path the recipe's own
+  ## configuration adds inside a sibling checkout the resolver displaced.
+  ##
+  ## The recipe is this compile's main module, so the compiler evaluates the
+  ## recipe's configuration itself and nothing can drop what that file adds
+  ## from the command (the extraction drops it instead,
+  ## `applyRecipeConfigurationSearchPaths`). The environment makes a file
+  ## that picks `$<PKG>_SRC` OR the sibling pick the resolver's root. A file
+  ## that adds BOTH -- codetracer's adds `../io-mon/src` and then
+  ## `$IO_MON_SRC`, so that the variable "overrides" the sibling -- still put
+  ## the sibling on the search path, behind the chosen root: every module
+  ## both trees have came from the chosen root, and every module only the
+  ## sibling has from the sibling: one library from two revisions, which
+  ## fails as soon as a module only the newer one has uses a symbol the
+  ## older one lacks (`cannot export: types.SiteTableServedDetail` when the
+  ## sibling is ahead of the named tree). A recipe compile takes each
+  ## package from one root, the one the resolver chose.
+  ##
+  ## Nim processes the command line, then the configuration files, then the
+  ## command line again (`loadConfigsAndProcessCmdLine`, compiler/
+  ## cmdlinehelper.nim), so an `--excludePath:` on the command removes a root
+  ## a configuration file added. It removes only an entry EQUAL to its
+  ## argument (compiler/commands.nim, "excludepath"), so the roots come from
+  ## the compiler's own evaluation of the same compile: `nim dump` with
+  ## ``command``'s compiler and switches, run in ``cwd`` with the same
+  ## variables, spelled as the compiler stores them. A configuration that
+  ## branches on a define or a path of the command sees what the compile
+  ## sees.
+  ##
+  ## Evaluated only when the resolver displaced a checkout AND Nim would read
+  ## a configuration file for the recipe (`recipeHasConfiguration`: a
+  ## `config.nims` / `nim.cfg` in its directory or above it, or the recipe's
+  ## own `<name>.nims` / `<name>.nim.cfg` / `<name>.nimcfg`): only such a
+  ## file can add a path the command does not name. Otherwise ``command`` is
+  ## launched unchanged, with no second compiler run. A failed evaluation
+  ## excludes nothing, and the compile reports the same failure of the same
+  ## file.
+  let selection = providerCompileSourceSelection(workDir, modulePath)
+  result.env = selection.env
+  result.argv = @command
+  if selection.displaced.len == 0 or command.len < 2 or
+      not recipeHasConfiguration(modulePath):
+    return
+  # `<compiler> c <switches> <module>` (`boundedNimCompileCommand`); a
+  # command of another shape is evaluated by its module alone.
+  let dumpArgs =
+    if command[1] == "c": command[2 .. ^1] else: @[modulePath]
+  var exclusions: seq[string]
+  for path in dumpedLibPaths(command[0], dumpArgs, cwd,
+      withEnv = selection.env):
+    for checkout in selection.displaced:
+      if pathIsWithin(path, checkout):
+        let flag = "--excludePath:" & path
+        if flag notin exclusions: exclusions.add(flag)
+        break
+  if exclusions.len == 0:
+    return
+  # The module argument: ``modulePath``, or its file name in a command
+  # spelled recipe-relative (`recipeRelativeCompileArgs`). Switches after it
+  # would be the program's arguments.
+  var moduleAt = result.argv.find(modulePath)
+  if moduleAt < 0:
+    moduleAt = result.argv.find(extractFilename(modulePath))
+  if moduleAt < 0:
+    return
+  result.argv.insert(exclusions, moduleAt)
 
 when defined(posix):
   const InterfaceNimcacheStoreRole = OwnedDirectoryRole(
@@ -12547,8 +12431,10 @@ proc compileProviderBinary*(modulePath, outputBinaryPath: string;
   # Keep the immutable library lookup root (`workDir`) out of the write path.
   # Nim emits relative linker response files in CWD even though `--nimcache`
   # and `--out` are absolute.
-  let execution = runProviderCompilerCommand(plan.compilerCommand, compilerCwd,
-    providerCompileSourceEnvironment(plan.workDir, absolutePath(modulePath)))
+  let launch = providerCompileLaunchCommand(plan.compilerCommand,
+    absolutePath(modulePath), plan.workDir, compilerCwd)
+  let execution = runProviderCompilerCommand(launch.argv, compilerCwd,
+    launch.env)
   if not fileExists(extendedPath(plan.outputBinaryPath)):
     raise newException(IOError,
       "provider compilation did not write binary: " & plan.outputBinaryPath &

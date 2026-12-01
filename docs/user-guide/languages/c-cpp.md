@@ -58,9 +58,10 @@ my-c-workspace/
 The `calc/src/calc.c` `#include "mathlib/add.h"` line is what the
 scanner reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -98,7 +99,7 @@ next to the `.c` files in `src/`.
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   Makefile
   src/main.c
 ```
@@ -125,7 +126,7 @@ Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   CMakeLists.txt
   src/main.c
 ```
@@ -158,7 +159,7 @@ Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   meson.build
   src/main.c
 ```
@@ -171,7 +172,7 @@ compile`. Reference fixture:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   configure.ac
   Makefile.am
   src/main.c
@@ -229,15 +230,3 @@ as ecosystem-external — system headers, third-party deps).
   optimization-flavor selection. For full control, drop a `build:`
   block.
 - **Single-file objects only.** No unity builds.
-
-## See also
-
-- `Language-Conventions/C-Cpp.md` — Mode 3 `c-cpp-direct` spec.
-- `Language-Conventions/C-Cpp-Make.md`
-- `Language-Conventions/C-Cpp-CMake.md`
-- `Language-Conventions/C-Cpp-Meson.md`
-- `Language-Conventions/C-Cpp-Autotools.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

@@ -210,7 +210,7 @@ const ShippedImageNames* = ["reprobuild", "reprobuild-helper",
   "repro-tests-fragment", "repro-completion-files",
   "repro-cmake-trycompile-provider", "repro-standard-provider",
   "repro-harvest-apt", "attestation-agent", "repro-rustc-wrapper",
-  "repro-cargo-shim", "repro-evidence-sink", "repro"]
+  "repro-rustc-launcher", "repro-cargo-shim", "repro-evidence-sink", "repro"]
   ## Every image a reprobuild build ships: the rows of
   ## `apps/entrypoints.txt`, which `scripts/build_apps.sh` builds and every
   ## package installs, by basename without an extension. A literal rather

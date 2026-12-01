@@ -15,6 +15,9 @@
 ## selects. Both recipes use only builtin actions, so the run needs no host
 ## tool. Nothing is mocked.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, unittest]
 import source_producer_fixture
 

@@ -33,6 +33,12 @@
 ##     fingerprint moves for none of them. Driven by ``fieldPairs``, so a
 ##     field added to a realization type is covered (or fails to compile
 ##     here) without anyone remembering to add it;
+##   * a tarball record's gem step (``gemClosure`` with its inlined
+##     ``gemEntries``, ``gemBuildUses``, ``gemBuildArgs``,
+##     ``gemSubstitutions``): with a step, every field of it -- each gem,
+##     each build argument, each field of a build tool's own realization --
+##     moves every key, and the manifest path, a local detail once the gems
+##     are inlined, moves none; without one, the step-only fields move none;
 ##   * the same through the DSL projection (``toProjectInterface`` over the
 ##     tool package's own ``PackageDef``): the tool package's canonical
 ##     interface fingerprint and the consumer's never move, the key does,
@@ -51,6 +57,9 @@
 ##
 ## Built and run on Windows only (WSL was down); the fixtures are portable.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, sequtils, strutils, tempfiles, unittest]
 
 import repro_cli_support
@@ -80,6 +89,19 @@ const AllModes = [tpmPathOnly, tpmNix, tpmTarball, tpmScoop, tpmFromSource]
 proc hx(d: ContentDigest): string =
   d.bytes.mapIt(it.toHex(2)).join().toLowerAscii()
 
+proc buildToolUse(name: string): InterfaceToolUse =
+  ## A tool a gem step builds native extensions with, as the lift resolves
+  ## it: a tool use carrying the tool's own tarball realization.
+  InterfaceToolUse(rawConstraint: name, packageSelector: name,
+    executableName: name,
+    tarballProvisioning: @[InterfaceTarballProvisioning(packageName: name,
+      url: "https://example.invalid/" & name & ".tar.gz",
+      sha256: repeat('b', 64), archiveType: "tar.gz",
+      executablePath: "bin/" & name, stripComponents: 1,
+      location: SourceLocation(file: "packages/" & name & ".nim",
+        line: 2))],
+    location: SourceLocation(file: "packages/ruby_sdk.nim", line: 9))
+
 proc changed[T](value: T): T =
   ## A different value of the same type. A field of any other type fails to
   ## compile HERE, which is the point: a new kind of realization field must
@@ -101,6 +123,27 @@ proc changed[T](value: T): T =
     value & @[ClosureEntry(path: "changed-entry",
       sha256: repeat('d', 64), url: "https://example.invalid/changed.tgz",
       archiveType: "tar.gz", stripComponents: 1)]
+  elif T is seq[GemClosureEntry]:
+    # The gems a tarball record's gem step installs (``gemEntries``, the
+    # gem manifest inlined at the lift). One more gem here; the dedicated
+    # loop below moves each field of one gem alone.
+    value & @[GemClosureEntry(name: "changed-gem", version: "9.9.9",
+      platform: GemSourcePlatform, sha256: repeat('f', 64),
+      url: "https://example.invalid/changed-gem-9.9.9.gem")]
+  elif T is seq[GemBuildArgs]:
+    # The extconf arguments of the gem step (``gemBuildArgs``). One more
+    # gem's list here; the dedicated loop below moves each field alone.
+    value & @[GemBuildArgs(gem: "changed-gem", args: @["--changed"])]
+  elif T is seq[(string, seq[string])]:
+    # The recipe-side gem build arguments (``TarballProvisioningDef.
+    # gemBuildArgs``, ``@[("<gem>", @[<args>])]``). One more gem's list.
+    value & @[("changed-gem", @["--changed"])]
+  elif T is seq[InterfaceToolUse]:
+    # The tools the gem step builds native extensions with
+    # (``gemBuildUses``), each carrying its own realizations. One more
+    # tool here; the dedicated loop below moves each field of one tool's
+    # realization alone.
+    value & @[buildToolUse("changed-tool")]
   elif T is TarballArchiveDetail:
     # ``agents`` GM4b: the archive-realization detail record. Every one of
     # its fields at once here; the dedicated loop below moves each alone.
@@ -172,6 +215,26 @@ template checkFieldBinding(label, field: string;
     else:
       for i in 0 ..< before.len:
         check after[i] != before[i]
+
+const GemStepOnlyFields = ["gemBuildUses", "gemBuildArgs",
+  "gemSubstitutions"]
+  ## The fields that configure a gem step and do nothing else. A record
+  ## declares a step only with a manifest (``gemClosure``) or inlined gems
+  ## (``gemEntries``): realization runs the step only then
+  ## (``hasGemClosureStep``), and the record's fingerprint projection
+  ## carries the step's block only then. On a record without a step these
+  ## fields realize nothing, so they move no key -- asserted, not assumed.
+  ## With a step, each one moves every key (the gem-step block below).
+
+template checkFieldInert(label, field: string;
+                         base, mutated: ProjectInterfaceArtifact) =
+  ## ``field``, changed alone, moves neither the interface fingerprint nor
+  ## any tool-identity or lowered-graph key, because it realizes nothing
+  ## different.
+  block:
+    checkpoint(label & "." & field & " (inert)")
+    check mutated.interfaceFingerprint == base.interfaceFingerprint
+    check cacheKeys(mutated) == cacheKeys(base)
 
 # ---------------------------------------------------------------------------
 # Real archives
@@ -326,7 +389,11 @@ suite "in-package realization keys":
         for field, slot in pi.toolUses[0].tarballProvisioning[0].fieldPairs:
           when field == name:
             slot = changed(slot)
-        checkFieldBinding("tarball", name, base, artifactFor(pi))
+        when name in GemStepOnlyFields:
+          # ``tarballEntry`` declares no gem step.
+          checkFieldInert("tarball", name, base, artifactFor(pi))
+        else:
+          checkFieldBinding("tarball", name, base, artifactFor(pi))
     block:
       let base = consumerWith(@[], @[], @[scoopEntry()])
       for name, value in scoopEntry().fieldPairs:
@@ -359,6 +426,66 @@ suite "in-package realization keys":
             slot = changed(slot)
         checkFieldBinding("tarball.closureEntries[0]", name, base,
           artifactFor(pi))
+    block:
+      # The gem step (Gem closure installation, interface envelope v36):
+      # each field of one gem, of one gem's build arguments and of one
+      # build tool's own realization, alone. Each decides which bytes the
+      # realized Ruby prefix holds, so each must move the key; the build
+      # tool's source location must not.
+      var withGems = tarballEntry()
+      withGems.gemClosure = "windows-gems.manifest"
+      withGems.gemEntries = @[GemClosureEntry(name: "nokogiri",
+        version: "1.16.0", platform: GemSourcePlatform,
+        sha256: repeat('1', 64),
+        url: "https://example.invalid/nokogiri-1.16.0.gem")]
+      withGems.gemBuildArgs = @[GemBuildArgs(gem: "nokogiri",
+        args: @["--use-system-libraries"])]
+      withGems.gemBuildUses = @[buildToolUse("pkgconf")]
+      let base = consumerWith(@[], @[withGems], @[])
+      for name, value in withGems.fieldPairs:
+        var pi = base.projectInterface
+        for field, slot in pi.toolUses[0].tarballProvisioning[0].fieldPairs:
+          when field == name:
+            slot = changed(slot)
+        when name == "gemClosure":
+          # The manifest PATH is a local detail: with the gems inlined,
+          # realization installs ``gemEntries`` and never opens it, and the
+          # fingerprint projection leaves it out. Moving the file realizes
+          # nothing different.
+          checkFieldInert("tarball+gem-step", name, base, artifactFor(pi))
+        else:
+          checkFieldBinding("tarball+gem-step", name, base,
+            artifactFor(pi))
+      for name, value in withGems.gemEntries[0].fieldPairs:
+        var pi = base.projectInterface
+        for field, slot in pi.toolUses[0].tarballProvisioning[0].
+            gemEntries[0].fieldPairs:
+          when field == name:
+            slot = changed(slot)
+        checkFieldBinding("tarball.gemEntries[0]", name, base,
+          artifactFor(pi))
+      for name, value in withGems.gemBuildArgs[0].fieldPairs:
+        var pi = base.projectInterface
+        for field, slot in pi.toolUses[0].tarballProvisioning[0].
+            gemBuildArgs[0].fieldPairs:
+          when field == name:
+            slot = changed(slot)
+        checkFieldBinding("tarball.gemBuildArgs[0]", name, base,
+          artifactFor(pi))
+      for name, value in withGems.gemBuildUses[0].
+          tarballProvisioning[0].fieldPairs:
+        var pi = base.projectInterface
+        for field, slot in pi.toolUses[0].tarballProvisioning[0].
+            gemBuildUses[0].tarballProvisioning[0].fieldPairs:
+          when field == name:
+            slot = changed(slot)
+        when name in GemStepOnlyFields:
+          # The build tool's own record declares no gem step.
+          checkFieldInert("tarball.gemBuildUses[0].tarballProvisioning[0]",
+            name, base, artifactFor(pi))
+        else:
+          checkFieldBinding("tarball.gemBuildUses[0].tarballProvisioning[0]",
+            name, base, artifactFor(pi))
     # The fields the v4 key's list missed, named, so a reader of a failure
     # sees them without decoding the loop.
     let tarballBase = consumerWith(@[], @[tarballEntry()], @[])
@@ -462,7 +589,10 @@ suite "in-package realization keys":
           when field == name:
             slot = changed(slot)
     for name, value in base[tool].tarballProvisioning[0].fieldPairs:
-      expectEdit("tarball." & name, name in ["sourceFile", "sourceLine"]):
+      # The second argument says the key must NOT move: a location, or a
+      # gem-step-only field on a record that declares no gem step.
+      expectEdit("tarball." & name, name in ["sourceFile", "sourceLine"] or
+          name in GemStepOnlyFields):
         for field, slot in packages[tool].tarballProvisioning[0].fieldPairs:
           when field == name:
             when field == "closureEntries":

@@ -6,8 +6,9 @@
 ## separates them per the soundness memo in
 ## ``reprobuild-specs/Monitor-Loss-Path-Invalidation.md``:
 ##
-##   Level 1 (kill-before-flush) — publish the action's cache entry;
-##     populate ``EvidenceCollection.invalidatedPaths`` with the action's
+##   Level 1 (kill-before-flush) — withhold the action's own cache entry
+##     (its key lacks the lost reads; `t_publishers_refuse_level1_records`
+##     pins that); populate ``EvidenceCollection.invalidatedPaths`` with the action's
 ##     materialized declared outputs. Downstream cache LOOKUPS whose
 ##     declared inputs intersect the session-scoped accumulator are
 ##     skipped. Non-intersecting lookups are served normally.

@@ -30,14 +30,13 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 daemon_pid=""
+# shellcheck source=scripts/lib/owned_process.sh
+. "$repo/scripts/lib/owned_process.sh"
 cleanup() {
 	# Stop only the daemon started here, and only while the PID still names a
-	# runquotad under this test's directory; never by name.
-	if [ -n "$daemon_pid" ] && [ -r "/proc/$daemon_pid/cmdline" ] &&
-		tr '\0' ' ' <"/proc/$daemon_pid/cmdline" | grep -qF -- "$work/"; then
-		kill "$daemon_pid" 2>/dev/null || true
-		wait "$daemon_pid" 2>/dev/null || true
-	fi
+	# runquotad under this test's directory; never by name. Asked of `ps`, so
+	# it holds on macOS, which has no /proc.
+	owned_process_stop "$daemon_pid" "$work/"
 	rm -rf "${work:?}"
 }
 trap cleanup EXIT

@@ -23,7 +23,7 @@ the runtime banner attempts surfacing whatever the open cascades allow.
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
 | Selection model | **Login-time (SDDM greeter UI)** | The PoC milestone spec defines DEM2 as the single-image alternative to DEM1's GRUB-cmdline `repro.de=<name>` model. The runtime hand-off is one extra step further into the boot than DEM1, so it surfaces strictly more of the cascade graph. |
-| Greeter | **SDDM 0.19.0 (jammy)** | Empirical DE-K2 finding: SDDM **works** under cascade G in real boot (validated via Hyper-V boot of DE-K1 ISO during the DE-K2 sub-agent campaign). GDM was tested in DE-G2 + fell over: gdm.service's hard dependencies on accountsservice + the gdm user-bus + the gnome-session pre-stage hit multiple unmet preconditions in the R9 minimal systemd tree. The decision is "use what works": SDDM. |
+| Greeter | **SDDM 0.19.0 (jammy)** | Empirical DE-K2 finding: sddm.service starts cleanly under cascade G in real boot (Hyper-V boot of the DE-K1 ISO during the DE-K2 sub-agent campaign). That image logs in automatically, so the boot did not exercise the greeter. GDM was tested in DE-G2 + fell over: gdm.service's hard dependencies on accountsservice + the gdm user-bus + the gnome-session pre-stage hit multiple unmet preconditions in the R9 minimal systemd tree. The decision is "use what works": SDDM. |
 | Session enumeration | **`/usr/share/wayland-sessions/*.desktop`** | freedesktop canonical path. SDDM scans this directory at greeter-start and lists one entry per `.desktop` file with a valid `[Desktop Entry]` block. The greeter UI surfaces the `Name=` line as the menu label and exec's the `Exec=` line when the user submits the form. |
 | Sessions exposed | 3 (Hyprland / GNOME / Plasma Wayland) | One `.desktop` file per DE; each `Exec=` points at the per-DE `/usr/local/bin/repro-start-<de>.sh` shim the per-DE builder already plants. Total user-visible delta vs DEM1: no GRUB cmdline parsing, no `repro-de-select.service`. |
 | Autologin | **Disabled** | DE-K1's stock `/etc/sddm.conf` carries an `[Autologin]` section that boots straight into Plasma Wayland without surfacing the greeter (this is what DE-K1's ISO ships, intentionally, to keep the Plasma path fast for gosti assertion). DEM2 strips `[Autologin]` -- otherwise the greeter never paints and the user cannot pick. |
@@ -79,17 +79,18 @@ The cascade-G debug graph (R9 systemd dbus.socket trip) was empirically
 characterised during the DE-G2 + DE-K2 sub-agent campaigns:
 
 - **GDM (DE-G2 finding)**. gdm.service hard-depends on accountsservice +
-  the gdm user-bus + `gnome-session` autostart. The R9 minimal systemd
-  install does not ship accountsservice; backporting it is a separate
-  catalog tier we did not land in DE-G1. GDM's failure was "service
+  the gdm user-bus + `gnome-session` autostart. DE-G1's closure ships the
+  accountsservice daemon ([wayland-de-gnome.md](wayland-de-gnome.md#closure)),
+  so its absence was not the cause; which of gdm's preconditions went
+  unmet in the R9 minimal systemd tree was not isolated. GDM's failure was "service
   starts, never paints greeter, eventually times out into a kernel
   panic". This was a banner failure for DE-G2.
 - **SDDM (DE-K2 finding)**. sddm.service runs as a system unit + does
   its own greeter session-bus bring-up (sourced from `/etc/sddm.conf`
   `[Wayland] CompositorCommand=`). DE-K2 boot of the DE-K1 ISO under
-  Hyper-V showed SDDM coming up cleanly, painting the greeter (autologin
-  bypassed the painted greeter -- but the service-start telemetry
-  matched the success criteria).
+  Hyper-V showed sddm.service coming up cleanly, and its service-start
+  telemetry matched the success criteria. That image logs in
+  automatically, so the greeter itself was not exercised.
 
 Conclusion: **use the working greeter**. For DEM2 we want the greeter UI
 to surface, so we strip `[Autologin]` from DE-K1's `/etc/sddm.conf`. The
@@ -192,9 +193,9 @@ disjoint -- no collision. The integration test asserts the absence of
 based on `XDG_CURRENT_DESKTOP`:
 
 - `xdg-desktop-portal-kde` -- DE-K1 catalog tier.
-- `xdg-desktop-portal-gnome` -- (would be in DE-G1; not currently
-  planted -- if a portal call lands in a GNOME session it falls through
-  to the default GTK portal).
+- `xdg-desktop-portal-gnome` -- DE-G1 catalog tier, which also plants
+  `xdg-desktop-portal-gtk` (see the closure in
+  [wayland-de-gnome.md](wayland-de-gnome.md#closure)).
 - `xdg-desktop-portal-hyprland` -- (not currently planted; same
   fall-through).
 

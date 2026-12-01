@@ -2,7 +2,12 @@
 
 ## Status
 
-R9 ACCEPTANCE GATE: PASS (2026-06-13).
+R9 boot-smoke gate: PASS (2026-06-13). The R8 kernel boots systemd as PID 1
+to a serial console that logs root in automatically. That is all the gate
+shows: the image uses the host's glibc, `pam_permit.so` and a masked logind,
+and no rebuild was compared byte for byte (see "Reproducibility hazards" and
+the open items). It does not qualify the image as a reproducible or
+authenticated base.
 
 Boot evidence:
 - `Linux version 6.6.142` (R8 kernel boots through Hyper-V Gen-2 UEFI)
@@ -86,7 +91,10 @@ build-initramfs.sh       FHS skeleton + systemd-install copy + closure-walk
                          /etc/passwd, /etc/group, /etc/shadow, /etc/hostname,
                          /etc/hosts, /etc/nsswitch.conf, /etc/os-release;
                          /etc/pam.d/{login,system-auth} stubs using pam_permit.so;
-                         systemd-firstboot pre-population: /etc/machine-id,
+                         systemd-firstboot pre-population: /etc/machine-id
+                         (a fixed constant, so every boot of this image has the
+                         same machine ID: it is a boot-smoke image, never a
+                         template to clone),
                          /etc/locale.conf, /etc/vconsole.conf, /etc/timezone,
                          /etc/localtime so firstboot doesn't block on console;
                          /etc/systemd/system/serial-getty@ttyS0.service.d/

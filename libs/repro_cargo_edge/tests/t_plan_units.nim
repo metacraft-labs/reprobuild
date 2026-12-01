@@ -18,12 +18,13 @@
 ## dropping the split-debuginfo or prefer-dynamic refusal fails the fourth;
 ## creating a member's directory while checking (before the registry
 ## crate's refusal) fails the fifth; letting a test target through fails
-## the sixth.
+## the sixth; not declaring the feeding run's directive files as inputs
+## fails "a fed unit runs through the launcher".
 
 import std/[os, sequtils, strutils, tempfiles, unittest]
 
 import repro_build_engine
-import repro_cargo_edge/[cargo_plan, plan_units]
+import repro_cargo_edge/[cargo_plan, directive_record, launcher, plan_units]
 import repro_cargo_fetch/crate_rows
 import repro_lock/identity
 
@@ -217,3 +218,89 @@ suite "the edges of a plan's units":
     cfg.outRoot = "relative"
     expect ValueError:
       discard planUnitEdges(CargoPlan(units: @[a]), cfg)
+
+  test "a fed unit runs through the launcher, declaring what it reads":
+    let work = createTempDir("plan-units-fed-", "")
+    defer: removeDir(work)
+    let runId = "f-1.0.0-00000000000000aa"
+    var bs = libUnit("f", "00000000000000cc", types = "bin")
+    bs.buildScriptCompile = true
+    bs.executable = bs.outputs[^1]
+    let run = PlanRun(id: runId, package: "f", version: "1.0.0",
+      compileUnit: bs.id, argv: @[bs.executable], cwd: "${project}",
+      outDir: "${out}/" & runId & "/out")
+    var fed = libUnit("f", "0000000000000005")
+    let cfgSlot = slotToken(PlanSlot(kind: "rustc-cfg", run: runId))
+    let lsSlot = slotToken(PlanSlot(kind: "rustc-link-search-in-out-dir",
+      run: runId))
+    fed.argv.add cfgSlot
+    fed.env.add ("LD_LIBRARY_PATH", "${out}/other:" & lsSlot)
+    fed.env.add ("OUT_DIR", "${out}/" & runId & "/out")
+    fed.envSlots = @[PlanSlot(kind: "rustc-env", run: runId)]
+    fed.fedBy = @[runId]
+    fed.outDirRun = runId
+    let plan = CargoPlan(units: @[fed, bs], runs: @[run])
+    # Without a launcher the unit is refused, as before.
+    check refusedIds(plan, config(work)) == @[fed.id, runId, bs.id]
+    var cfg = config(work)
+    # Any existing file stands for the launcher: nothing is run here, and
+    # the caller names the launcher, which this module never locates.
+    cfg.launcher = work / "repro-rustc-launcher"
+    writeFile(cfg.launcher, "")
+    let edges = planUnitEdgesOf(plan, @[fed.id], cfg)
+    require edges.len == 1
+    let e = edges[0]
+    let o = work / "out"
+    let outDir = o / runId / "out"
+    let directives = o / runId / "directives"
+    check e.launched
+    check e.argvDifference == @["--remap-path-prefix=" & outDir &
+      "=f-1.0.0/out"]
+    check e.rustcArgv == e.cargoArgv & e.argvDifference
+    check cfgSlot in e.cargoArgv
+    let parsed = parseLaunchArgs(e.action.argv[1 .. ^1])
+    check e.action.argv[0] == cfg.launcher
+    check parsed.command == e.rustcArgv
+    check parsed.feeders == @[LaunchFeeder(run: runId,
+      directives: directives, outDir: outDir)]
+    check parsed.envSlots == @[runId]
+    check parsed.depInfo == o / fed.id / "f-0000000000000005.d"
+    check parsed.record == o / fed.id / LaunchRecordFileName
+    check e.launchRecord == parsed.record
+    check e.launchRecord in e.action.outputs
+    check "cargo.build-script-run/f@1.0.0-00000000000000aa" in e.action.deps
+    for path in [cfg.launcher, outDir,
+                 directives / directiveFileName("rustc-cfg"),
+                 directives / directiveFileName("rustc-env"),
+                 directives / directiveFileName(
+                   "rustc-link-search-in-out-dir")]:
+      checkpoint path
+      check path in e.action.inputs
+    # The path list keeps its slot entry, which the launcher fills.
+    check ("LD_LIBRARY_PATH=" & o & "/other:" & lsSlot) in e.action.env
+
+    # A fed unit that writes no dep-info is refused: its env-dep names could
+    # not be recorded.
+    var noDeps = fed
+    noDeps.outputs = noDeps.outputs.filterIt(not it.endsWith(".d"))
+    noDeps.argv = noDeps.argv.mapIt(if it == "--emit=dep-info,metadata,link":
+      "--emit=metadata,link" else: it)
+    try:
+      discard planUnitEdgesOf(CargoPlan(units: @[noDeps, bs], runs: @[run]),
+        @[noDeps.id], cfg)
+      check false
+    except PlanUnitsRefusal as err:
+      check "dep-info" in err.refused[0][1]
+    # A rustc-env slot in the command line has no place there.
+    var envInArgv = fed
+    envInArgv.argv.add slotToken(PlanSlot(kind: "rustc-env", run: runId))
+    try:
+      discard planUnitEdgesOf(CargoPlan(units: @[envInArgv, bs], runs: @[run]),
+        @[envInArgv.id], cfg)
+      check false
+    except PlanUnitsRefusal as err:
+      check "rustc-env slot" in err.refused[0][1]
+    # With a launcher the whole plan's runs are left to build_script_edges.
+    var ids: seq[string]
+    for edge in planUnitEdges(plan, cfg): ids.add edge.unit.id
+    check ids == @[fed.id]

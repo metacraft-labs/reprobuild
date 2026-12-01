@@ -35,6 +35,9 @@
 ## that cannot build", "The entry key is an address"). The digest is not
 ## part of the entry key, so the trust checks are unchanged by it.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, net, random, strutils, tempfiles, times, unittest]
 
 import repro_deploy_agent
@@ -239,6 +242,10 @@ suite "M5 — deploy agent converges from a signed manifest":
       # a key the consumer's caches.conf anchors, and publishes only with a
       # configured keypair. REPRO_CACHES_CONFIG pins the trust config to this
       # test so the host's own /etc/repro/caches.conf cannot leak in.
+      # The test runs a cache of its own: the switch the test support set at
+      # import is off while this case uses it (binary_cache_route).
+      let ownCache = useTestOwnedBinaryCache()
+      defer: discard ownCache
       let autoCredDir = tmpRoot / "cred"
       putEnv("REPRO_BINARY_CACHE_AUTO_CRED_DIR", autoCredDir)
       defer: delEnv("REPRO_BINARY_CACHE_AUTO_CRED_DIR")

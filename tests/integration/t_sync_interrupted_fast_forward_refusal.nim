@@ -1,6 +1,9 @@
 ## Real CLI/Git fixtures model a checkout left behind by an interrupted
 ## process. No mocks: the retained HEAD/index and target-valued partial
 ## worktree are inspected through the same Git queries as ordinary sync.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 proc run(args: seq[string]): tuple[code: int, output: string] =

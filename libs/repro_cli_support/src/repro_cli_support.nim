@@ -177,9 +177,8 @@ import repro_runquota
 import repro_runquota/stats_query
 import repro_runquota/store_status
 import runquota_daemon/host_config
-from runquota_process/cgroup_placement import CgroupRootEnvVar,
-  currentCgroupRoot
 import runquota_process/enforcement
+import runquota_process/memory_cap_unit
   # The host's RunQuota budget file. The daemon reads it at start; the
   # auto-spawn below reads it only to know which flags NOT to pass, since a
   # flag overrides the file (reprobuild-specs/RunQuota-Host-Configuration.md).
@@ -298,6 +297,7 @@ import repro_cli_support/recipe_constraints
 # for a revision written in `flake.nix` (`flakeRevPinEditRemedy`), which every
 # refusal that sends the operator to `flake.nix` prints.
 import repro_cli_support/lock_consistency
+import repro_cli_support/companion_locks
 export lock_consistency.flakeRevPinEditRemedy, lock_consistency.lockUpdateCommand,
   lock_consistency.remedyPathWord, lock_consistency.remedyProsePath,
   lock_consistency.H1Property,
@@ -3595,6 +3595,11 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
     # preserving pre-M9.R.75 behaviour byte-for-byte.
     result.declaredOutputs = payload.declaredOutputs
     result.scratchDirs = payload.scratchDirs
+    # The scratch-directory variables (Edge-Derived-Identities.md §3.4,
+    # decision 20). Copied on every branch: a branch that dropped them would
+    # hand the edge the host's `HOME`. The payload they came in is keyed, so
+    # the weak fingerprint already binds them.
+    result.scratchEnv = payload.scratchEnv
     result.removeBeforeRun = payload.removeBeforeRun
     result.optionalOutputs = payload.optionalOutputs
     result.readOnlyRoots = payload.readOnlyRoots
@@ -4966,7 +4971,7 @@ proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph):
       stderr: "no tagged materialized binary-cache entries in selected graph"))
 
 proc materializedSubstitutionConfigured(): bool =
-  if getEnv("REPRO_CACHE_DISABLE", "") in ["1", "true", "yes"]:
+  if bcCachesConfig.binaryCacheDisabled():
     return false
   try:
     bcCachesConfig.loadEndpoints().len > 0
@@ -5660,7 +5665,12 @@ const
   # passthrough resolution and the stage-2 census both read this field,
   # and a census that answers differently cold and warm is not a
   # measurement.
-  LoweredGraphCacheVersion = 21'u16
+  LoweredGraphCacheVersion = 22'u16
+    # v22: ``BuildAction.scratchEnv`` (a string list) after
+    # ``isolateHostEnvironment`` (Edge-Derived-Identities.md §3.4, decision
+    # 20). A v21 record decoded without it would hand the edge the host's
+    # `HOME` on the warm path only, while its weak fingerprint (cached)
+    # still bound `scratch:HOME`.
     # v21: ``BuildAction.isolateHostEnvironment`` (a byte) after
     # ``relocationAnchors``. A v20 record decoded without it would launch an
     # isolated edge with the engine's environment on the warm path only.
@@ -5814,6 +5824,9 @@ type
     loweredGraphDiskReads*: int
     providerSnapshotDiskReads*: int
     toolIdentityResolves*: int
+    toolIdentityFullResolutions*: int
+      ## Tool identities resolved because neither the warm table nor the
+      ## on-disk cache served one (``toolBuildIdentity`` ran).
     inheritedWarmHits*: int
       ## Warm-table hits served from an entry this process did NOT populate —
       ## i.e. one inherited across a fork from the daemon parent. This is the
@@ -6520,15 +6533,31 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
       fail("fetch failed from " & url & " at pinned revision " & revision &
         ": by revision: " & byRevision & "; all branches and tags: " &
         step.output.strip())
-  step = git(["-C", checkoutRoot, "rev-parse", "--verify", "--quiet",
-    "--end-of-options", revision & "^{commit}"])
-  if step.code != 0:
+  # The object id printed here is PARSED below, so it is read from git's
+  # stdout alone (``gitRunSeparated``): git can warn on stderr while still
+  # exiting 0 with the right answer, and through the merged stream of
+  # ``git`` above that warning would become part of the object id.
+  let resolved = gitRunSeparated(gitBin, ["-C", checkoutRoot, "rev-parse",
+    "--verify", "--quiet", "--end-of-options", revision & "^{commit}"],
+    lockPinnedProducerGitEnv())
+  if resolved.code != 0:
     fail("fetch from " & url & " did not deliver the pinned revision " &
       revision & ": no branch or tag of the remote reaches it. Push the " &
       "commit to the remote, or update the consumer lock to a revision the " &
       "remote has.")
+  # Check out the object id ``rev-parse`` just verified, not the lock's
+  # revision string: a hex object id cannot start with ``-``, so no lock value
+  # reaches ``checkout`` as an option, and the trailing ``--`` ends the
+  # revision so it is never read as a path. ``--end-of-options`` cannot do
+  # this job here: an older git reads it as the first pathspec after
+  # ``--detach`` and refuses ("--detach does not take a path argument");
+  # measured, git 2.40.1 exits 128 and git 2.53.0 exits 0.
+  let commitOid = resolved.output.strip()
+  if commitOid.len notin [40, 64] or not commitOid.allCharsInSet(HexDigits):
+    fail("fetch from " & url & " resolved the pinned revision " & revision &
+      " to \"" & commitOid & "\", which is not a commit object id")
   step = git(["-C", checkoutRoot, "checkout", "--quiet", "--detach",
-    "--end-of-options", revision])
+    commitOid, "--"])
   if step.code != 0:
     fail("fetch succeeded but could not check out the pinned revision " &
       revision & " at " & checkoutRoot & ": " & step.output.strip())
@@ -6557,8 +6586,8 @@ proc materializeLockedRevision*(dep: LockedDep;
   var fromClone = ""
   var cloneWhy = ""
   # The revision is the lock's, which a teammate's commit can carry: only an
-  # object id is handed to git, and after `--end-of-options`, so no lock
-  # value can be read as an option.
+  # object id is handed to git (and to ``fetch`` after `--end-of-options`),
+  # so no lock value can be read as an option.
   let isObjectId = revision.len in [40, 64] and
     revision.allCharsInSet(HexDigits)
   if not isObjectId:
@@ -6589,8 +6618,13 @@ proc materializeLockedRevision*(dep: LockedDep;
             "-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "--quiet",
             "--no-tags", "--end-of-options", placedCheckout, revision])
         if step.code == 0:
+          # ``isObjectId`` has already required hex, so the revision cannot
+          # start with ``-``; the trailing ``--`` keeps it from being read as
+          # a path. Not ``--end-of-options``: an older git reads it as a
+          # pathspec after ``--detach`` and refuses (git 2.40.1 exits 128,
+          # git 2.53.0 exits 0).
           step = git(["-C", checkoutRoot, "checkout", "--quiet", "--detach",
-            "--end-of-options", revision])
+            revision, "--"])
         if step.code == 0:
           fromClone = placedCheckout
         else:
@@ -7124,6 +7158,7 @@ proc writeBuildAction(outp: var seq[byte]; action: BuildAction) =
   outp.add(if action.relocatable: 1'u8 else: 0'u8)
   outp.writeStringSeq(action.relocationAnchors)
   outp.add(if action.isolateHostEnvironment: 1'u8 else: 0'u8)
+  outp.writeStringSeq(action.scratchEnv)
 
 proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
   result = BuildAction(
@@ -7228,6 +7263,7 @@ proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
     raiseEnvelopeError(eeMalformed,
       "invalid lowered action isolate-host-environment sentinel")
   result.isolateHostEnvironment = isolateByte == 1'u8
+  result.scratchEnv = readStringSeq(bytes, pos)
 
 proc encodeLoweredAction*(action: BuildAction): seq[byte] =
   ## One lowered action as the lowered-graph cache stores it.
@@ -7540,13 +7576,21 @@ proc runQuotaEnforcementRecord*(): EnforcementRecord =
   ## RunQuota's capability record of enforcement below admission on this
   ## host, as RunQuota's own launchers would apply it: the client's
   ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`
-  ## (off when absent). Probing creates nothing.
-  var problem = ""
-  let switchOn =
-    if getEnv(CgroupRootEnvVar).strip().len == 0:
-      enforcementCgroupsOn(problem)
-    else: false
-  hostEnforcementRecord(currentCgroupRoot(switchOn))
+  ## (on by default on Linux, quietly off where the host cannot place; a
+  ## host file that cannot be read leaves it off: `hostPlacementRoot`),
+  ## and the host file's memory-cap mode; when the file
+  ## names none, RunQuota's platform default narrowed as a launch with a
+  ## command id of its own narrows it (`defaultMemoryCapModeAt`: off on
+  ## Linux without placement, advisory below an unsafe systemd unit).
+  ## Probing creates no cgroup; the unit check may record its verdict, as
+  ## any launch does.
+  let root = hostPlacementRoot()
+  var modeProblem = ""
+  let setting = enforcementMemoryCapSetting(modeProblem)
+  let mode =
+    if setting.isSome: setting.get
+    else: defaultMemoryCapModeAt(explicitStatsKey = true, root).mode
+  hostEnforcementRecord(root, memoryCapMode = mode)
 
 proc buildMemoryCapPolicyOf*(buildResult: BuildRunResult):
     ReproMemoryCapPolicy =
@@ -8853,16 +8897,34 @@ proc pathModeResolutionSignature(artifact: ProjectInterfaceArtifact;
     payload.addCacheField(signatures[index])
   payload
 
+type
+  ToolIdentityKeyInfo* = tuple[key: string; cacheable: bool; preKey: string;
+                               bound: bool]
+    ## A tool-identity cache key, and how it may be used.
+    ##
+    ## ``cacheable`` false: ``key`` is a nonce (``uncacheableNixExpressionKey``)
+    ## that never equals a stored key, and nothing is written under it.
+    ##
+    ## ``preKey`` empty: ``key`` is complete, as every key was before v8.
+    ##
+    ## ``preKey`` set (v8): the artifact has a Nix tool use whose evaluation
+    ## runs on every build (an ``expressionFile``, a local flake), so the key
+    ## must bind what it realised (``nixRealisationBinding``). ``preKey`` is
+    ## the key of everything known before resolution. ``bound`` says whether
+    ## ``key`` is the complete key -- ``preKey`` plus the realisations
+    ## (``bindToolIdentityKey``) -- and only then is it looked up. Unbound,
+    ## the identity is resolved, and the key is bound to what that
+    ## resolution realised before anything is written.
+
 proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
                                mode: ToolProvisioningMode;
                                pathValue = getEnv("PATH");
                                pins: openArray[ProvisioningPin] = []):
-    tuple[key: string; cacheable: bool] =
-  ## ``toolIdentityCacheKey`` plus whether the key is CACHEABLE: false when
-  ## some tool use carries a Nix ``expressionFile`` (see v7 below and
-  ## ``uncacheableNixExpressionKey``), in which case the key carries a fresh
-  ## nonce -- it never equals a stored key, so every lookup misses -- and
-  ## the callers skip writing keyed cache files nobody can ever read.
+    ToolIdentityKeyInfo =
+  ## ``toolIdentityCacheKey`` plus how it may be used
+  ## (``ToolIdentityKeyInfo``). When some tool use carries a Nix use that is
+  ## evaluated on every build, the key returned is the pre-key, unbound:
+  ## ``boundToolIdentityKeyInfo`` or ``bindToolIdentityKey`` complete it.
   ##
   ## Exported so ``tests/unit/t_tool_identity_key_resolves_before_it_keys.nim``
   ## can assert both directions of the ``$PATH`` contract against the real
@@ -8923,8 +8985,19 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
   ## the key binds what v5 bound. The tag moves forward, so no key written
   ## under v6 (the scanner's) or earlier is ever looked up again. M19's key
   ## binding the realise output is therefore v8, not v7.
+  ##
+  ## v8 (Edge-Derived-Identities.md §5.2 and §7.1; a one-time miss of every
+  ## key, approved). The nonce is gone.
+  ## A tool use whose Nix evaluation runs on every build is bound by what it
+  ## REALISED: its receipt, which names every output by store path and NAR
+  ## hash. That is known only once the evaluation has run, so this key is
+  ## the pre-key, and the complete key is the pre-key plus the receipts
+  ## (``bindToolIdentityKey``). Nothing predicted from the expression is
+  ## bound: which file it is, through the realization digest, and what it
+  ## produced. Without such a use the key binds what v7 bound, under the v8
+  ## tag, so every key changes once.
   var payload = ""
-  payload.addCacheField("reprobuild.toolIdentityCache.v7")
+  payload.addCacheField("reprobuild.toolIdentityCache.v8")
   payload.addCacheField(mode.modeName)
   payload.addCacheField(artifact.projectInterface.projectName)
   payload.addCacheField(artifact.projectInterface.packageName)
@@ -9010,9 +9083,8 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
     payload.addCacheField(toolUseRealizationDigest(useDef))
   # Explicit local flake selectors have the same missing imported-read
   # closure as expression files; neither may reuse a predicted tool identity.
-  # v7: a Nix ``expressionFile`` anywhere makes the key uncacheable (see
-  # above). The nonce is the LAST field, so nothing after it could make two
-  # such keys equal.
+  # v8: either makes this the pre-key (see above), completed by what the
+  # resolution realised.
   #
   # The workspace root a selector is classified against is THIS PROCESS'S
   # WORKING DIRECTORY: the resolution this key guards reaches
@@ -9023,6 +9095,7 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
   # and the one the plan hands Nix (``effectiveNixSelector``, a pinned
   # ``nixpkgs#`` rewritten to its locked URL) are classified.
   result.cacheable = true
+  var bindsRealisations = false
   let nixWorkspaceRoot = getCurrentDir()
   for useDef in artifact.projectInterface.toolUses:
     for entry in useDef.nixProvisioning:
@@ -9030,18 +9103,52 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
             nixWorkspaceRoot) or
           isMutableLocalNixSelector(effectiveNixSelector(entry),
             nixWorkspaceRoot):
-        result.cacheable = false
-  if not result.cacheable:
-    payload.addCacheField("uncacheable-nix-evaluation")
-    payload.addCacheField(uncacheableNixExpressionKey())
+        bindsRealisations = true
+  if bindsRealisations:
+    # Framed apart from every key without such a use.
+    payload.addCacheField("nix-realisations-bound.v1")
   result.key = digestHex(blake3DomainDigest(payload.bytesOf(), hdMetadataEnvelope))
+  if bindsRealisations:
+    result.preKey = result.key
 
 proc toolIdentityCacheKey*(artifact: ProjectInterfaceArtifact;
                            mode: ToolProvisioningMode;
                            pathValue = getEnv("PATH");
                            pins: openArray[ProvisioningPin] = []): string =
-  ## See ``toolIdentityCacheKeyInfo``.
+  ## See ``toolIdentityCacheKeyInfo``: the pre-key, for an artifact whose
+  ## key binds Nix realisations. The lowered-graph key, its one production
+  ## reader, also binds the resolved identity, which names the realisation.
   toolIdentityCacheKeyInfo(artifact, mode, pathValue, pins).key
+
+proc bindToolIdentityKey*(info: ToolIdentityKeyInfo;
+                          artifact: ProjectInterfaceArtifact;
+                          identity: PathOnlyBuildIdentity;
+                          realiseAgain: bool;
+                          pins: openArray[ProvisioningPin] = []):
+    ToolIdentityKeyInfo =
+  ## Complete a v8 pre-key with what ``identity``'s Nix tools realised
+  ## (``nixRealisationBinding``; ``realiseAgain`` as there). A key with no
+  ## pre-key is returned as it is. When a realisation cannot be bound, the
+  ## key is a nonce and not cacheable: nothing is kept, and the identity is
+  ## resolved again next time, as v7 did for every such use.
+  if info.preKey.len == 0:
+    return info
+  result.preKey = info.preKey
+  let binding = nixRealisationBinding(artifact, identity, realiseAgain,
+    pins = pins)
+  if not binding.ok:
+    result.key = uncacheableNixExpressionKey()
+    result.cacheable = false
+    result.bound = false
+    return
+  var payload = ""
+  payload.addCacheField("reprobuild.toolIdentityCache.v8.realised")
+  payload.addCacheField(info.preKey)
+  payload.addCacheField(binding.text)
+  result.key = digestHex(blake3DomainDigest(payload.bytesOf(),
+    hdMetadataEnvelope))
+  result.cacheable = true
+  result.bound = true
 
 proc toolIdentityRealizationsUsable(identity: PathOnlyBuildIdentity): bool =
   # The cache is usable when the artifacts the identity points at are
@@ -9182,13 +9289,16 @@ proc cachedToolIdentity(outDir: string; mode: ToolProvisioningMode;
                         artifact: ProjectInterfaceArtifact;
                         stableIdentityPath,
                         stableInspectionPath: string;
-                        keyInfo: tuple[key: string; cacheable: bool]):
+                        keyInfo: ToolIdentityKeyInfo):
     tuple[hit: bool; identity: PathOnlyBuildIdentity] =
   ## ``keyInfo`` is computed ONCE by the caller, before any resolution, and
   ## the same value keys the write (``writeToolIdentityCache``) and the
   ## ``current-key`` stamp: an input edited while the identity resolves is
   ## then stored under the OLDER key, which the next build misses.
-  if not keyInfo.cacheable:
+  ##
+  ## An unbound v8 key (``ToolIdentityKeyInfo``) is never looked up: it
+  ## does not yet name the realisation the identity must hold.
+  if not keyInfo.cacheable or (keyInfo.preKey.len > 0 and not keyInfo.bound):
     return
   let key = keyInfo.key
   let cacheDir = outDir / "tool-identity-cache"
@@ -9235,12 +9345,66 @@ proc cachedToolIdentity(outDir: string; mode: ToolProvisioningMode;
 proc writeToolIdentityCache(outDir: string; mode: ToolProvisioningMode;
                             artifact: ProjectInterfaceArtifact;
                             identity: PathOnlyBuildIdentity;
-                            keyInfo: tuple[key: string; cacheable: bool]) =
+                            keyInfo: ToolIdentityKeyInfo) =
   ## An uncacheable key (a nonce) is never looked up again, so nothing is
-  ## written under it.
-  if not keyInfo.cacheable:
+  ## written under it, and neither is anything under an unbound one.
+  if not keyInfo.cacheable or (keyInfo.preKey.len > 0 and not keyInfo.bound):
     return
   writeKeyedToolIdentity(outDir, keyInfo.key, identity)
+
+proc realisationIndexPath(outDir, preKey: string): string =
+  ## The identity last resolved under a v8 pre-key. It is not served: it
+  ## says which of the artifact's Nix tools that resolution realised, so
+  ## the next lookup knows which to realise again to bind its key
+  ## (``boundToolIdentityKeyInfo``). Its extension keeps it out of every
+  ## reader of keyed entries (``*.rbtp``).
+  outDir / "tool-identity-cache" / (preKey & ".realisation-index")
+
+proc writeRealisationIndex(outDir: string; keyInfo: ToolIdentityKeyInfo;
+                           identity: PathOnlyBuildIdentity) =
+  ## Best effort: without it the next lookup resolves the identity again.
+  if keyInfo.preKey.len == 0 or not keyInfo.bound:
+    return
+  try:
+    replaceFile(realisationIndexPath(outDir, keyInfo.preKey),
+      proc (staged: string) = writePathOnlyBuildIdentity(staged, identity))
+  except CatchableError as err:
+    stderr.writeLine("repro: warning: could not record which Nix tools " &
+      "the tool identity realised (" & err.msg & "); it will be resolved " &
+      "again next time.")
+
+proc boundToolIdentityKeyInfo*(artifact: ProjectInterfaceArtifact;
+                               mode: ToolProvisioningMode;
+                               outDir: string;
+                               pins: openArray[ProvisioningPin];
+                               keyInfo: ToolIdentityKeyInfo):
+    ToolIdentityKeyInfo =
+  ## The key to look the identity up under. A key with no pre-key is
+  ## complete already. A v8 pre-key is bound to what THIS build realises:
+  ## the Nix tools the last resolution under it realised
+  ## (``realisationIndexPath``) are resolved again -- their evaluation runs,
+  ## as it must on every build, and their realisation is normally a hit --
+  ## and the key binds their receipts (``bindToolIdentityKey``). With no
+  ## record of a previous resolution the key stays unbound: the identity is
+  ## resolved, and its key bound to what that resolution realised.
+  if keyInfo.preKey.len == 0 or keyInfo.bound or not keyInfo.cacheable:
+    return keyInfo
+  let index = realisationIndexPath(outDir, keyInfo.preKey)
+  if not fileExists(extendedPath(index)):
+    return keyInfo
+  var previous: PathOnlyBuildIdentity
+  try:
+    previous = readPathOnlyBuildIdentity(index)
+  except CatchableError:
+    return keyInfo
+  if previous.interfaceFingerprint != artifact.interfaceFingerprint:
+    return keyInfo
+  let bound = bindToolIdentityKey(keyInfo, artifact, previous,
+    realiseAgain = true, pins = pins)
+  if not bound.cacheable:
+    # Something could not be bound again: resolve, as for no record.
+    return keyInfo
+  bound
 
 proc providerSnapshotInputsFresh(snapshot: ProviderGraphSnapshot): bool =
   ## Whether every evaluation input a snapshot's fragments recorded still
@@ -9785,10 +9949,13 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   mode: ToolProvisioningMode;
                                   storeRootOverride: string;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: tuple[key: string;
-                                    cacheable: bool]):
+                                  keyInfo: var ToolIdentityKeyInfo):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
+  ## ``keyInfo``: bound (``boundToolIdentityKeyInfo``) before the call. An
+  ## unbound v8 key is bound here to what the resolution realised, and the
+  ## caller's ``keyInfo`` then names the key the identity was written under.
+  ##
   ## ``pins``: the provisioning pins ``buildProvisioningPins`` resolved from
   ## the committed lock in THIS process (empty when the lock governs no
   ## provisioning). They reach ``toolBuildIdentity`` and are bound into the
@@ -9816,6 +9983,7 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
   if cached.hit:
     return (identity: cached.identity, identityPath: paths.identityPath,
       inspectionPath: paths.inspectionPath)
+  inc warmBuildCacheCounters.toolIdentityFullResolutions
   # Cross-Repo-Source-Consumption SC-3: selectors the producer pre-pass
   # materialized as LIBRARY-channel producers are consumed through the aux
   # channels, not PATH; pass them so ``toolBuildIdentity`` skips the path-mode
@@ -9857,11 +10025,22 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
       ownStore = outDir / "tool-store"))
   writePathOnlyBuildIdentity(paths.identityPath, identity)
   writeInspectionJson(paths.inspectionPath, identity)
+  if keyInfo.preKey.len > 0:
+    # v8: the key binds what THIS resolution realised, read from the
+    # receipts it just wrote, whatever a binding before it found: those are
+    # the realisations the identity holds. The pre-key is still the one
+    # computed before resolution.
+    keyInfo = bindToolIdentityKey((key: keyInfo.preKey, cacheable: true,
+      preKey: keyInfo.preKey, bound: false), artifact, identity,
+      realiseAgain = false, pins = pins)
+    writeRealisationIndex(outDir, keyInfo, identity)
   writeToolIdentityCache(outDir, mode, artifact, identity, keyInfo)
   createDir(extendedPath(outDir / "tool-identity-cache"))
   # The key computed BEFORE resolution (see ``cachedToolIdentity``), not a
   # fresh one: re-deriving it here would stamp an identity resolved from
-  # the old inputs with the key of inputs edited meanwhile.
+  # the old inputs with the key of inputs edited meanwhile. (A v8 key's
+  # realisations are the exception, bound just above: they are outputs of
+  # the resolution, not inputs to it.)
   writeFile(extendedPath(outDir / "tool-identity-cache" /
       (identityModeTag(artifact, mode) & ".current-key")),
     keyInfo.key & "\n")
@@ -9876,26 +10055,32 @@ proc resolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``resolveAndWriteIdentityKeyed`` with the key computed here, once.
+  var keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins,
+    toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
   resolveAndWriteIdentityKeyed(artifact, outDir, mode, storeRootOverride,
-    pins, toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
+    pins, keyInfo)
 
 proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
                                   mode: ToolProvisioningMode;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: tuple[key: string; cacheable: bool];
+                                  keyInfo: var ToolIdentityKeyInfo;
                                   storeRootOverride = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## The warm resolver under a key computed ONCE by the caller (see the
-  ## exported overloads below).
-  let key = keyInfo.key
+  ## exported overloads below). A v8 key is bound here first
+  ## (``boundToolIdentityKeyInfo``), and ``keyInfo`` names the key the
+  ## identity was served or written under.
+  keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins, keyInfo)
+  var key = keyInfo.key
   let tag = identityModeTag(artifact, mode)
   let paths = identityPaths(outDir, mode, activeOverrideDigest(artifact, mode))
-  let tableKey = outDir & "\0" & tag & "\0" & key
+  var tableKey = outDir & "\0" & tag & "\0" & key
   let stableKeyPath = outDir / "tool-identity-cache" /
     (tag & ".current-key")
-  if keyInfo.cacheable and warmToolIdentities.hasKey(tableKey):
+  if keyInfo.cacheable and (keyInfo.preKey.len == 0 or keyInfo.bound) and
+      warmToolIdentities.hasKey(tableKey):
     let warm = warmToolIdentities[tableKey]
     if warm.key == key and warm.identity.interfaceFingerprint ==
         artifact.interfaceFingerprint and
@@ -9921,6 +10106,9 @@ proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
   inc warmBuildCacheCounters.toolIdentityResolves
   result = resolveAndWriteIdentityKeyed(artifact, outDir, mode,
     storeRootOverride, pins, keyInfo)
+  # A v8 key is bound now: the warm entry is kept under the key written.
+  key = keyInfo.key
+  tableKey = outDir & "\0" & tag & "\0" & key
   warmToolIdentities.dropWarmEntriesWithPrefix(
     outDir & "\0" & tag & "\0")
   # An uncacheable key (a nonce) is never looked up again: nothing is kept
@@ -9945,8 +10133,9 @@ proc warmResolveAndWriteIdentity*(artifact: ProjectInterfaceArtifact;
   ## end-to-end test drives THIS cache rather than a stand-in. ``pins`` as
   ## for ``resolveAndWriteIdentity``; the warm table is keyed on the same
   ## key, so it cannot serve an identity resolved under other pins either.
-  warmResolveAndWriteIdentity(artifact, outDir, mode, pins,
-    toolIdentityCacheKeyInfo(artifact, mode, pins = pins), storeRootOverride)
+  var keyInfo = toolIdentityCacheKeyInfo(artifact, mode, pins = pins)
+  warmResolveAndWriteIdentity(artifact, outDir, mode, pins, keyInfo,
+    storeRootOverride)
 
 proc warmResolveAndWriteIdentityKeyed*(artifact: ProjectInterfaceArtifact;
                                        outDir: string;
@@ -9955,12 +10144,13 @@ proc warmResolveAndWriteIdentityKeyed*(artifact: ProjectInterfaceArtifact;
                                        storeRootOverride = ""):
     tuple[resolved: tuple[identity: PathOnlyBuildIdentity;
       identityPath: string; inspectionPath: string];
-      keyInfo: tuple[key: string; cacheable: bool]] =
+      keyInfo: ToolIdentityKeyInfo] =
   ## ``warmResolveAndWriteIdentity``, also returning the key the identity was
-  ## resolved and stored under -- computed ONCE, before resolution -- so a
-  ## caller reporting the keyed entry names the one actually written rather
-  ## than re-deriving a key that may differ (other pins, an input edited
-  ## meanwhile, or the nonce of an uncacheable key).
+  ## resolved and stored under -- computed ONCE, before resolution, and for
+  ## v8 bound to the realisations it holds -- so a caller reporting the
+  ## keyed entry names the one actually written rather than re-deriving a
+  ## key that may differ (other pins, an input edited meanwhile, or the
+  ## nonce of an uncacheable key).
   result.keyInfo = toolIdentityCacheKeyInfo(artifact, mode, pins = pins)
   result.resolved = warmResolveAndWriteIdentity(artifact, outDir, mode, pins,
     result.keyInfo, storeRootOverride)
@@ -13725,6 +13915,23 @@ proc runProjectGraph(g: BuildGraph; config: BuildEngineConfig):
   defer: clearSourceFetchExecutor(CrateFetchEdgePrefix)
   runBuild(g, config)
 
+proc profilesPortability[T](profiles: openArray[T]): string =
+  ## The cache portability a summary prints for resolved tool profiles, read
+  ## from the profiles themselves: "portable" when every one is, "mixed"
+  ## when some are, "local-only" when none is (or there are none). A Nix
+  ## profile is portable only when its receipt binds every output by NAR
+  ## hash (External-Package-Catalog-Adapters.md §"M21 Nix Profile Slice").
+  var anyLocal = false
+  var anyPortable = false
+  for profile in profiles:
+    if profile.cachePortability == cpPortable:
+      anyPortable = true
+    else:
+      anyLocal = true
+  if anyPortable and not anyLocal: "portable"
+  elif anyPortable and anyLocal: "mixed"
+  else: "local-only"
+
 proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
                         publicCliPath: string;
                         selectDefaultAction = false;
@@ -15833,7 +16040,7 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       logSummary("inspection: " & resolved.inspectionPath)
     let portability =
       if effectiveMode == tpmNix:
-        "portable"
+        profilesPortability(identity.profiles)
       elif effectiveMode == tpmTarball:
         # A use that fell through to its source recipe (4.3) carries a
         # local-only from-source profile.
@@ -15843,21 +16050,8 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
           "portable"
       elif effectiveMode == tpmScoop:
         # Scoop receipts may be cache-portable or cache-local depending on
-        # the practical hardening tier. Read the resolved identity to find
-        # out, defaulting to local-only when no profiles are present.
-        var anyLocal = false
-        var anyPortable = false
-        for profile in identity.profiles:
-          if profile.cachePortability == cpPortable:
-            anyPortable = true
-          else:
-            anyLocal = true
-        if anyPortable and not anyLocal:
-          "portable"
-        elif anyPortable and anyLocal:
-          "mixed"
-        else:
-          "local-only"
+        # the practical hardening tier: read from the resolved profiles.
+        profilesPortability(identity.profiles)
       else:
         "local-only"
     logSummary("cachePortability: " & portability)
@@ -18668,9 +18862,14 @@ proc runTaskCommand(artifact: DevEnvArtifact; artifactPath: string;
     let bashExe = resolveFromActivatedPath("bash", activation.env,
       activation.workingDirectory)
     let useBash = bashExe.len > 0 and fileExists(extendedPath(bashExe))
+    # The fallback is the caller's command interpreter, found on the
+    # caller's side: `COMSPEC` (normally absolute) or `cmd.exe` on the
+    # caller's PATH, never by `CreateProcessW`'s own search, which would also
+    # reach the engine's and the current directory
+    # (`callerShellExecutable`).
     let shellExe =
       if useBash: bashExe
-      else: getEnv("COMSPEC", "cmd.exe")
+      else: callerShellExecutable(getEnv("COMSPEC", "cmd.exe"))
     let shellArgs =
       if useBash: @["-c", shellLine]
       else: @["/c", shellLine]
@@ -18678,13 +18877,17 @@ proc runTaskCommand(artifact: DevEnvArtifact; artifactPath: string;
       args = shellArgs,
       env = activation.env,
       workingDir = activation.workingDirectory,
-      options = {poUsePath, poParentStreams})
+      options = {poParentStreams})
     result = process.waitForExit()
     process.close()
   else:
     let activation = activatedEnvironment(artifact, artifactPath,
       defaultWorkingDirectory, extraOps, preOps)
-    let shellPath = getEnv("SHELL", "/bin/sh")
+    # The caller's `$SHELL`, found on the caller's side: a bare name handed
+    # to the start's own `execvp` is searched after it has changed into the
+    # project directory, where an empty PATH entry finds a file of that name
+    # (`callerShellExecutable`).
+    let shellPath = callerShellExecutable(getEnv("SHELL", "/bin/sh"))
     let shellLine = task.command & " \"$@\""
     var childArgs = @["-c", shellLine, "--"]
     for arg in forwardedArgs:
@@ -18693,7 +18896,7 @@ proc runTaskCommand(artifact: DevEnvArtifact; artifactPath: string;
       args = childArgs,
       env = activation.env,
       workingDir = activation.workingDirectory,
-      options = {poUsePath, poParentStreams})
+      options = {poParentStreams})
     result = process.waitForExit()
     process.close()
 
@@ -19728,9 +19931,13 @@ proc defaultInteractiveShell(): string =
     let comspec = getEnv("COMSPEC")
     if comspec.len > 0:
       return comspec
-    let pwsh = findExe("pwsh")
+    # On the caller's PATH only (`resolveFromCallerPath`): `findExe` would
+    # also take a `pwsh.exe` from the current directory.
+    let pwsh = resolveFromCallerPath("pwsh")
     if pwsh.len > 0:
       return pwsh
+    # Resolved, like every interactive shell, when it is started
+    # (`spawnActivatedShell`).
     "powershell"
   else:
     getEnv("SHELL", "/bin/sh")
@@ -28637,7 +28844,9 @@ proc runCMakeDevelopCommand(target: string; mode: ToolProvisioningMode;
   echo "inspection: " & resolved.inspectionPath
   echo "toolchain: " & toolchainPath
   echo "configureWrapper: " & wrapperPath
-  echo "cachePortability: " & (if mode == tpmNix: "portable" else: "local-only")
+  echo "cachePortability: " &
+    (if mode == tpmNix: profilesPortability(resolved.identity.profiles)
+     else: "local-only")
   echo "binDirs: " & binDirsForDevelop(resolved.identity).join($PathSep)
   for profile in resolved.identity.profiles:
     echo "tool: " & profile.executableName & " " &
@@ -29349,8 +29558,30 @@ when not defined(windows):
     let budget = autoRunQuotaBudgetArgs(readHostConfig())
     for warning in budget.warnings:
       stderr.writeLine("repro: warning: " & warning)
-    var args = @["--socket", socket, "--idle-exit-after", $idleSeconds]
-    args.add(budget.args)
+    # THE ONE EXCEPTION TO "NO BUDGET": the replacement of a daemon `repro`
+    # retired keeps what that daemon pinned by flag (`readCarriedSettings`,
+    # left by `decideRunQuotaHandover`). Those flags were an operator's,
+    # for this endpoint; dropping them dropped, say, a memory cap at every
+    # image change, silently.
+    let carried = readCarriedSettings(socket)
+    if carried.warning.len > 0:
+      stderr.writeLine("repro: warning: " & carried.warning)
+      # Said once; a file that cannot be applied is not kept to say it again.
+      clearCarriedSettings(socket)
+    if carried.args.len > 0:
+      stderr.writeLine("repro: note: starting runquotad with the settings " &
+        "the daemon it replaces pinned by flag, and no idle exit: " &
+        carried.args.join(" "))
+    # A replacement that carries pins does not idle out: the file is consumed
+    # by this start, so after an idle exit the next start would have nothing
+    # to carry and the pins would be lost after all, ten minutes later. The
+    # daemon it replaces was started by hand with those flags and stayed up;
+    # this one stays up too, until it is retired in turn (and hands them on)
+    # or stopped.
+    var args = @["--socket", socket]
+    if carried.args.len == 0:
+      args.add(["--idle-exit-after", $idleSeconds])
+    args.add(withCarriedSettings(budget.args, carried.args))
     let logPath = socket.parentDir / userEndpointLogName
     let logFd = openUserDaemonLog(logPath)
     var launch: UserDaemonLaunch
@@ -29362,9 +29593,25 @@ when not defined(windows):
     # still not listening at the ceiling. Returned or raised, the
     # intermediate process that started it has been released and reaped:
     # nothing of the start is left for this process to reap.
-    let pid = waitForUserDaemon(launch, runquotad, socket, logPath,
-      proc (): bool = holdRunQuotaDaemon())
+    let pid =
+      try:
+        waitForUserDaemon(launch, runquotad, socket, logPath,
+          proc (): bool = holdRunQuotaDaemon())
+      except CatchableError as error:
+        if carried.args.len > 0:
+          # A start that fails with the carried flags would fail the same
+          # way every time after: they are dropped, and the error says so.
+          clearCarriedSettings(socket)
+          error.msg.add("\n(it was started with the budget flags the " &
+            "daemon it replaces had pinned: " & carried.args.join(" ") &
+            "; they are dropped, and the next start uses the host " &
+            "configuration)")
+        raise
     result = spawnedDaemonProcess(pid)
+    # Applied: the daemon now holds them, and reports them as its own pins
+    # when it is retired in turn.
+    if carried.args.len > 0:
+      clearCarriedSettings(socket)
     # DA-2 -- DERIVED class-3 IPC trust. We spawned this daemon, so its pid is
     # a fact this process holds rather than a claim anyone made, and
     # `trustDaemonWeSpawned` takes the `Process` precisely so that stays true
@@ -32760,6 +33007,79 @@ proc computeDepIntegrity*(repoAbsPath, headSha: string): string =
     return gitObjectMultihash(gitObjectFormatOf(repoAbsPath), headSha)
   narStyleTreeMultihash(collectTreeEntries(repoAbsPath))
 
+type UnpinnableSiblingError* = object of CatchableError
+  ## A sibling the lock writer OBSERVED resolves to a directory that yields no
+  ## revision or no fetch url: a plain copy of the sibling's tree (no
+  ## ``.git``), a checkout with no commit, or a checkout with no remote
+  ## (Unified-Locking-And-Hooks.md §14.2, "A sibling resolved to a directory
+  ## that cannot be pinned is refused by name"). Its own type so the
+  ## lock-writing doors refuse by name, before the solve.
+  ##
+  ## Before it existed, such an entry reached the lock-generation solve edge
+  ## with empty coordinates and the serializer's last-line guard refused with
+  ## only "refusing to write VCS dependency '<name>' with an empty fetch url",
+  ## naming no directory (issue 2026-11-29-lock-refresh-solve-refuses-nim-acp-
+  ## with-an-empty-fetch-url-though-every-input-records-its-url.md: a linked
+  ## worktree outside the workspace, with an unpacked copy of ``nim-acp``
+  ## beside it, read that copy instead of the workspace checkout).
+
+proc refuseUnpinnableCheckout(name, depAbs, url, revision: string;
+                              root, pathBase: string;
+                              discovered: bool) =
+  ## Raise ``UnpinnableSiblingError`` when the checkout at ``depAbs`` that
+  ## the writer observed for the dependency ``name`` yielded no ``url`` or no
+  ## ``revision``; return otherwise.
+  ##
+  ## The message names the sibling, the directory, which of the three cases
+  ## it is, and the remedy. With ``discovered`` (the directory came from
+  ## ``uses:`` discovery) and ``root`` a linked worktree, discovery from the
+  ## main worktree's frame (``pathBase``, ``committedLockPathBase``) is asked
+  ## too: when it finds a DIFFERENT directory, that is the checkout the stray
+  ## one shadowed, and naming it is what tells the reader why the workspace's
+  ## own checkout, whose url every lock records, was not the one read.
+  ##
+  ## Deliberately NOT done: skipping the directory and looking further, or
+  ## carrying the committed lock's url onto the entry. Every other reader of
+  ## the name (the recipe compile's producer import) resolves it to this same
+  ## directory, so a pin taken from another one, or a committed url paired
+  ## with this tree, would describe a tree the build did not read.
+  let isCheckout = dirExists(extendedPath(depAbs / ".git")) or
+    fileExists(extendedPath(depAbs / ".git"))
+  let problem =
+    if not isCheckout:
+      "is not a git checkout, so it has no commit and no fetch url to record"
+    elif revision.strip().len == 0:
+      "is a git checkout with no commit, so it has no revision to record"
+    elif url.strip().len == 0:
+      "is a git checkout with no remote, so it has no fetch url to record"
+    else: ""
+  if problem.len == 0:
+    return
+  var msg = "refusing to pin sibling '" & name & "': it resolved to " &
+    depAbs & ", which " & problem & "."
+  let rootAbs = os.normalizedPath(absolutePath(root))
+  if discovered and cmpPaths(pathBase, rootAbs) != 0:
+    let fromMain = findSiblingProjectFile(name, pathBase)
+    if fromMain.len > 0:
+      let mainDir = parentDir(fromMain)
+      if cmpPaths(os.normalizedPath(absolutePath(mainDir)),
+          os.normalizedPath(depAbs)) != 0:
+        msg.add(" This is a linked worktree of the checkout at " & pathBase &
+          ", and discovery from there finds '" & name & "' at " & mainDir &
+          "; the directory at " & depAbs & " is nearer to this worktree " &
+          "and shadows it.")
+  let remedy =
+    if not isCheckout:
+      "Move or remove " & depAbs & " (or replace it with a clone of the " &
+        "repository it copies)"
+    elif revision.strip().len == 0:
+      "Commit in " & depAbs & ", or move or remove it"
+    else:
+      "Add the remote it is published at (`git -C " & depAbs &
+        " remote add origin <url>`), or move or remove " & depAbs
+  msg.add(" " & remedy & ", and run the command again.")
+  raise newException(UnpinnableSiblingError, msg)
+
 proc cachedProducerLockedDep(checkoutRoot, consumerRoot, pathBase: string;
                             existingDeps: seq[LockedDep]): Option[LockedDep] =
   ## A fetched checkout is a materialization of a pin, not a new repository
@@ -32822,13 +33142,19 @@ proc usesProducerLockedDep(selector, root, pathBase: string;
     if cached.isSome:
       return cached
     let facts = committedLockRepoFacts(depAbs)
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    # The directory discovery answered with is the one every reader of the
+    # name uses; one that cannot be pinned is refused here, named, rather
+    # than reaching the solve with empty coordinates.
+    refuseUnpinnableCheckout(selector, depAbs, url, facts.headSha, root,
+      pathBase, discovered = true)
     # Discovered from the invoking tree, held relative to the committed
     # lock's frame of reference (``committedLockPathBase``).
     let rel = relativePath(depAbs, pathBase).replace('\\', '/')
     return some(LockedDep(
       name: selector, path: rel,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33007,11 +33333,14 @@ proc catalogLockedDep*(catalogRoot, root: string;
         defaultLockedDepCheckoutPath(depName)
       else:
         relativePath(depAbs, canonTargetBase).replace('\\', '/')
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    refuseUnpinnableCheckout(depName, depAbs, url, facts.headSha, root,
+      targetBase, discovered = false)
     return some(LockedDep(
       name: depName,
       path: depPath,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33549,6 +33878,13 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
   ## recipe is never read and its own dependencies never enter the set; a name
   ## a ``uses:`` edge (or a nested checkout) already records is recorded once,
   ## by that route. A name neither route can place raises ``PinnedSiblingError``.
+  ##
+  ## Every checkout observed by any route above must yield a revision and a
+  ## fetch url. One that does not (a plain copy of a sibling's tree, a
+  ## checkout with no commit or no remote) raises ``UnpinnableSiblingError``
+  ## naming the sibling, the directory and the remedy
+  ## (``refuseUnpinnableCheckout``), so the lock-writing doors refuse before
+  ## the solve instead of the serializer refusing inside it.
   result = @[]
   let root = absolutePath(workspaceRoot)
   # Every ``path`` below — observed here, or derived for an entry of the
@@ -33608,13 +33944,16 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     let depAbs = absolutePath(root / d.path)
     if isRootCheckout(depAbs): continue
     let facts = committedLockRepoFacts(depAbs)
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    refuseUnpinnableCheckout(d.name, depAbs, url, facts.headSha, root,
+      pathBase, discovered = false)
     # ``d.path`` is relative to the INVOKING tree (that is what discovery
     # resolves against); the in-memory path is relative to ``pathBase``.
     let rel = relativePath(depAbs, pathBase).replace('\\', '/')
     siblingDeps.add(LockedDep(
       name: d.name, path: rel,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33673,6 +34012,8 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
             "' in " & (root / CanonicalProjectFileName) & ", but the " &
             "checkout at " & depAbs & " has no commit to pin; commit in it " &
             "(or check out the revision to pin) and run the command again")
+        refuseUnpinnableCheckout(name, depAbs, dep.coordinates.url,
+          dep.coordinates.revision, root, pathBase, discovered = false)
         if observedKey(dep.path) in observedCheckouts: continue
         siblingDeps.add(dep)
         seenNames.add(name)
@@ -33737,10 +34078,13 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
       else: "source-catalog"
     if depName in seenNames:
       continue
+    let url = lockFetchUrlOfCheckout(depAbs, facts.originUrl)
+    refuseUnpinnableCheckout(depName, depAbs, url, facts.headSha, root,
+      pathBase, discovered = false)
     siblingDeps.add(LockedDep(
       name: depName, path: rel,
       coordinates: Coordinates(kind: ckVcs,
-        url: lockFetchUrlOfCheckout(depAbs, facts.originUrl),
+        url: url,
         revision: facts.headSha),
       integrity: computeDepIntegrity(depAbs, facts.headSha),
       version: "", visibility: "public", participation: "",
@@ -33843,6 +34187,16 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     # records"). This moves no pin.
     if entry.coordinates.kind == ckVcs:
       entry.coordinates.url = canonicalLockFetchUrl(entry.coordinates.url)
+      # Every observed checkout was refused above (``refuseUnpinnableCheckout``)
+      # when it yielded no url, so an entry still without one was carried
+      # forward from the committed lock. Say so here rather than leave the
+      # solve edge's serializer to name only the dependency.
+      if entry.coordinates.url.strip().len == 0:
+        raise newException(UnpinnableSiblingError, "refusing to pin " &
+          "sibling '" & entry.name & "': no checkout of it was observed, " &
+          "and the pin carried forward from " & existingLockP &
+          " records no fetch url for it. Check the sibling out (or give " &
+          "the committed entry its url) and run the command again.")
     result.add(entry)
   # No sibling is recorded by a directory on this machine: an observed local
   # remote that ``lockFetchUrlOfCheckout`` could not follow to a published
@@ -38199,6 +38553,10 @@ type
     evidence: ActionKeyEvidence
     roots: seq[LogicalRoot]
     resolver: IdentityResolver
+    nixStore: NixStoreResolver
+      ## This host's Nix store resolver, the build's (`wirePortableCache`):
+      ## a record's store inputs are checked against this store's NAR hashes,
+      ## as a build's lookup checks them.
 
 proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
                     workRoot, publicCliPath: string): ActionKeyQuery =
@@ -38235,7 +38593,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   let roots = portableInputRoots(
     (if config.portableRoots.len > 0: config.portableRoots
      else: config.filesystemRoots),
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -38280,7 +38638,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     result.actionId = id
     result.project = info.projectRoot
     result.description = portableKeyDescriptionOf(roots, action,
-      config.hermeticEnv)
+      config.hermeticEnv, config.portableHostIdentity)
     result.weakHex = portableWeakFingerprint(result.description)
     if config.portableRoots.len == 0:
       result.refusal = "REPRO_PORTABLE_CACHE turns the portable identity off"
@@ -38297,13 +38655,14 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         if producer.actionId in records:
           upstream.add(records[producer.actionId])
       else:
-        let identity = readIdentity(physical)
+        let identity = readIdentity(roots, physical)
         input.identity = if identity == ReadOfAbsent: "" else: identity
       result.inputs.add(input)
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
     let resolver = resolverFor(action, upstream)
     let found =
-      try: lookupMemo(memoRoot, roots, result.weakHex, resolver)
+      try: lookupMemo(memoRoot, roots, result.weakHex, resolver,
+        config.portableNixStore)
       except CatchableError: none(PortableMemoRecord)
     if found.isSome:
       records[id] = found.get()
@@ -38311,7 +38670,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         strongHex: found.get().strongHex, inputs: found.get().inputs))
     else:
       let why =
-        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver)
+        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver,
+          config.portableNixStore)
         except CatchableError: ""
       result.recordedNote =
         if why.len > 0: "this host's record of the key does not verify " &
@@ -38325,6 +38685,7 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     if input.producer.len > 0 and input.producer[0].actionId in records:
       upstream.add(records[input.producer[0].actionId])
   result.resolver = resolverFor(byId[parts.fragment], upstream)
+  result.nixStore = config.portableNixStore
 
 proc loadActionKeyOperand(operand: string; mode: ToolProvisioningMode;
                           workRoot, publicCliPath: string):
@@ -38398,7 +38759,7 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   # portable identity is off, which the procedure answers as "not shared".
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -38509,11 +38870,13 @@ proc runCacheKeyCommands(conf: ReproCommandLineCache;
         if a.evidence.recorded.isSome and b.evidence.recorded.isNone and
             b.roots.len > 0:
           b.evidence.recorded = evaluateRecordAgainst(b.roots,
-            b.evidence.weakHex, a.evidence.recorded.get(), b.resolver)
+            b.evidence.weakHex, a.evidence.recorded.get(), b.resolver,
+            b.nixStore)
         elif b.evidence.recorded.isSome and a.evidence.recorded.isNone and
             a.roots.len > 0:
           a.evidence.recorded = evaluateRecordAgainst(a.roots,
-            a.evidence.weakHex, b.evidence.recorded.get(), a.resolver)
+            a.evidence.weakHex, b.evidence.recorded.get(), a.resolver,
+            a.nixStore)
       let explanation = explainKeyDifference(a.evidence, b.evidence)
       if format == gofJson:
         echo pretty(toJson(explanation, a.evidence, b.evidence))
@@ -63908,6 +64271,35 @@ proc logCachePushSkipped(workspaceRoot, diagnostic: string) =
   appendPostCommitLog(workspaceRoot,
     cachePushSkippedTraceLine(isoTimestampNow(), diagnostic))
 
+proc logCachePushFailed(workspaceRoot, diagnostic: string) =
+  ## Record a cache push that tried to write its ref and did not, under the
+  ## ``cache-push-failed`` tag, in the same trace and shape as
+  ## ``logCachePushSkipped``. A successful write logs nothing, so the trace
+  ## separates "wrote the ref", "declined before trying" and "tried and
+  ## failed".
+  appendPostCommitLog(workspaceRoot,
+    cachePushFailedTraceLine(isoTimestampNow(), diagnostic))
+
+proc runCachePushMaintenance(gitBin, workspaceRoot, cacheRoot,
+                              bare: string) =
+  ## The maintenance tail of ``runCachePushCommand``, run after the ref step.
+  # Opportunistic, budget-gated shared-bare maintenance (spec:
+  # Workspace-And-Develop-Mode.md §"Cache maintenance: gc / repack"). The
+  # post-commit cache-ref push is exactly what accumulates loose objects in
+  # the shared bare, and this runs inside the already-detached post-commit
+  # process, so a gc/repack + dead-workspace-ref prune here never blocks the
+  # commit. ``maintenanceDue`` bounds the pass to the loose-object / age /
+  # size budget (at most ~weekly on a quiet cache; fires once on a
+  # never-maintained bare, then respects the stamp).
+  if maintenanceDue(gitBin, bare, defaultMaintenanceBudget()):
+    let live = liveWorkspaceNamesForCache(workspaceRoot)
+    discard maintainSharedBare(gitBin, bare, live, defaultMaintenanceBudget())
+  # Then every other due bare in the cache. A bare whose checkouts never
+  # commit is never pushed into, so without this its age bound would never
+  # fire. Each is budget-gated, and this process is already detached.
+  discard maintainOtherSharedBares(gitBin, absolutePath(cacheRoot), [bare],
+    defaultMaintenanceBudget())
+
 proc runCachePushCommand*(repoRoot, workspaceName: string): int =
   ## Internal entry point for the detached post-commit cache push:
   ## ``repro hooks cache-push --repo-root=PATH --workspace-name=NAME``.
@@ -63915,13 +64307,22 @@ proc runCachePushCommand*(repoRoot, workspaceName: string): int =
   ## that URL, and pushes the current branch to
   ## ``refs/cache/<workspace>/<branch>`` via the RA-5 ``pushCacheRef``
   ## mechanism. Best-effort: always exits 0, never raises. Designed to be
-  ## run from a detached background process (it is a no-op if the shared
-  ## bare is absent or the repo is detached).
+  ## run from a detached background process.
+  ##
+  ## Every outcome but a written ref (and the deliberate evidence-only
+  ## exclusion) is reported in the post-commit trace: a decline before the
+  ## push (no shared bare, no clone URL, ...) under ``cache-push-skipped``, a
+  ## push that was attempted and failed or refused (a detached HEAD included:
+  ## ``pushCacheRef`` refuses it) under ``cache-push-failed``, carrying
+  ## ``pushCacheRef``'s diagnostic. The exit status stays 0 either way:
+  ## nobody waits on it.
   if repoRoot.len == 0 or workspaceName.len == 0:
     return 0
+  # Outside the ``try`` so the handler can still log into it.
+  var workspaceRoot = ""
   try:
     let repoAbs = absolutePath(repoRoot)
-    let workspaceRoot = resolvePostCommitWorkspaceRoot(repoAbs, "")
+    workspaceRoot = resolvePostCommitWorkspaceRoot(repoAbs, "")
     if workspaceRoot.len == 0:
       return 0 # no workspace to log into
     let repos = resolveWorkspaceReposForHook(workspaceRoot)
@@ -63965,26 +64366,32 @@ proc runCachePushCommand*(repoRoot, workspaceName: string): int =
       return 0
     let gitBin = findExe("git")
     if gitBin.len == 0:
+      logCachePushSkipped(workspaceRoot, repoAbs &
+        ": git is not on PATH, so nothing was pushed to " & bare)
       return 0
-    discard pushCacheRef(gitBin, repoAbs, bare, workspaceName)
-    # Opportunistic, budget-gated shared-bare maintenance (spec:
-    # Workspace-And-Develop-Mode.md §"Cache maintenance: gc / repack"). The
-    # post-commit cache-ref push is exactly what accumulates loose objects in
-    # the shared bare, and this runs inside the already-detached post-commit
-    # process, so a gc/repack + dead-workspace-ref prune here never blocks the
-    # commit. ``maintenanceDue`` bounds the pass to the loose-object / age /
-    # size budget (at most ~weekly on a quiet cache; fires once on a
-    # never-maintained bare, then respects the stamp).
-    if maintenanceDue(gitBin, bare, defaultMaintenanceBudget()):
-      let live = liveWorkspaceNamesForCache(workspaceRoot)
-      discard maintainSharedBare(gitBin, bare, live, defaultMaintenanceBudget())
-    # Then every other due bare in the cache. A bare whose checkouts never
-    # commit is never pushed into, so without this its age bound would never
-    # fire. Each is budget-gated, and this process is already detached.
-    discard maintainOtherSharedBares(gitBin, absolutePath(cacheRoot), [bare],
-      defaultMaintenanceBudget())
-  except CatchableError:
-    discard
+    # The write itself reports too. This used to be ``discard``, so a push
+    # that was refused or failed left no trace anywhere, indistinguishable
+    # from one that worked.
+    let pushed = pushCacheRef(gitBin, repoAbs, bare, workspaceName)
+    if not pushed.ok:
+      logCachePushFailed(workspaceRoot, repoAbs & ": " & pushed.diagnostic)
+    # The ref step is over, written or reported. What follows is maintenance,
+    # whose results are discarded by design; an exception from it must not
+    # reach the handler below, which would report a ref that WAS written as a
+    # failed push.
+    try:
+      runCachePushMaintenance(gitBin, workspaceRoot, cacheRoot, bare)
+    except CatchableError:
+      discard
+  except CatchableError as err:
+    # Best-effort: never raise out of the detached child, but do not lose the
+    # reason either. The logging itself must not raise.
+    if workspaceRoot.len > 0:
+      try:
+        logCachePushFailed(workspaceRoot, absolutePath(repoRoot) &
+          ": cache push raised " & $err.name & ": " & err.msg)
+      except CatchableError:
+        discard
   0
 
 when defined(windows):
@@ -65246,7 +65653,8 @@ proc runPostCommitLockCommand*(currentRepo: string): int =
 
   # RA-4: fire the detached cache-ref push independently of the lock
   # refresh. It is best-effort and non-blocking — the originating commit
-  # has already landed and a failed/absent shared bare is a silent no-op.
+  # has already landed; a failed push or an absent shared bare never
+  # fails it, and is reported in the post-commit trace instead.
   # We use the post-commit repo (``--current-repo``) as the push source
   # and the workspace directory's basename as the namespace.
   if parsed.currentRepo.len > 0:
@@ -65991,6 +66399,24 @@ proc gatherConsistencyInputs(repoRoot: string; source: ConsistencySource;
   if reproLockOverride.isSome:
     result.reproLock.present = true
     result.reproLock.text = reproLockOverride.get()
+  # The other committed solve files, as the commit will record them: when a
+  # planned repro.lock replaces the one read, they are re-pinned onto it, as
+  # ``applyCommittedLockRepin`` / ``executeLockUpdate`` will leave them.
+  let companionPlatform =
+    try: parseLockedDependencies(result.reproLock.text).platform
+    except CatchableError: ""
+  for path in companionSolveFiles(root, companionPlatform):
+    var t = readConsistencyText(root, relativePath(path, root), source,
+      gitBinary)
+    if t.present and reproLockOverride.isSome:
+      try:
+        let planned = planCompanionRepin(path, t.text,
+          parseLockedDependencies(reproLockOverride.get()))
+        if planned.problem.len == 0 and planned.text.len > 0:
+          t.text = planned.text
+      except CatchableError:
+        discard
+    result.companionLocks.add(t)
   result.lockPathBase =
     if result.reproLock.present: committedLockPathBase(root) else: root
   # The check reads `repro.lock` itself; this places each dependency it
@@ -66978,18 +67404,30 @@ proc planCommittedLockRepin(repoRoot: string;
   summarizeCommittedLockRepin(result)
 
 proc applyCommittedLockRepin(plan: CommittedLockRepinPlan):
-    tuple[ok: bool; line: string] =
+    tuple[ok: bool; line: string; companions: seq[string]] =
   ## Write a planned re-pin. The file is opened only when a byte changes, so
   ## most commits — and every `commit --amend` over unmoved siblings — leave
   ## it untouched.
-  if not plan.changed: return (true, plan.line)
+  ##
+  ## The project's other committed solve files (`locks/*.lock` of another
+  ## platform) take the moved revisions too, in the same step
+  ## (``repinCompanionLocks``): a revision is a source fact, so this host
+  ## re-pins them correctly, and leaving them behind is how codetracer's
+  ## `locks/arm64-macosx.lock` came to compile other source than its
+  ## `repro.lock`: four pins drifted within a day of a darwin re-solve.
+  ## ``companions`` names each file written, for the caller to stage.
+  if not plan.changed: return (true, plan.line, @[])
   try:
     writeFile(extendedPath(plan.lockPath),
       splicedCommittedLockDeps(plan.text, plan.originalDeps,
         plan.depsLine))
   except CatchableError as err:
-    return (false, "repro-lock write-failed: " & err.msg)
-  (true, plan.line)
+    return (false, "repro-lock write-failed: " & err.msg, @[])
+  let companions = repinCompanionLocks(parentDir(plan.lockPath),
+    plan.plannedLd)
+  var line = plan.line
+  for c in companions.lines: line.add("; " & c)
+  (true, line, companions.written)
 
 # ---------------------------------------------------------------------------
 # Mutually pinned siblings — the cycle rule BOTH committed-lock gate stages
@@ -67511,8 +67949,13 @@ proc preCommitReproLock(site: CommitTimeWriterSite;
            " (set " & SkipLockRefreshEnv & "=1 on a commit to leave its " &
              "locks alone)"
          else: ""))
-      let staged = stageRefreshedFlakeLock(repoRoot, plan.lockPath,
+      var staged = stageRefreshedFlakeLock(repoRoot, plan.lockPath,
         useHookIndex = site == ctwsPreCommitHook)
+      for companion in applied.companions:
+        if not staged.ok: break
+        staged = stageRefreshedFlakeLock(repoRoot, companion,
+          useHookIndex = site == ctwsPreCommitHook)
+        if staged.ok: outcome.written.add(companion)
       if staged.ok:
         case site
         of ctwsPreCommitHook:
@@ -82710,14 +83153,17 @@ proc executePush(args: PushArgs): PushReport =
         if applied.ok:
           # Each step's ``diagnostic`` is git's merged stdout+stderr, which is
           # what the failure message below quotes.
+          var lockFiles = @[CommittedLockFileName]
+          for companion in applied.companions:
+            lockFiles.add(relativePath(companion, memberAbs))
           let added = gitRunPlainQuery(identity,
-            ["-C", memberAbs, "add", "--", CommittedLockFileName])
+            @["-C", memberAbs, "add", "--"] & lockFiles)
           commitRes =
             if added.code != 0: (code: added.code, output: added.diagnostic)
             else:
-              let c = gitRunPlainQuery(identity, ["-C", memberAbs, "commit",
+              let c = gitRunPlainQuery(identity, @["-C", memberAbs, "commit",
                 "--quiet", "-m", "chore(lock): re-pin " & repinned.join(", ") &
-                " after repro push --sync", "--", CommittedLockFileName])
+                " after repro push --sync", "--"] & lockFiles)
               (code: c.code, output: c.diagnostic)
         if commitRes.code != 0:
           result.syncResults.add(PushSyncResult(name: name,
@@ -90458,6 +90904,13 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         repoPath = repo.path,
         receiptPath = ".repro" / "workspace" / "receipts" /
           ("switch-prefetch-" & idSeg & ".receipt"),
+        # A fetch that is asked for must actually reach the remote. The
+        # engine cache under ``.repro/workspace/engine-cache`` persists
+        # across runs and the fetch's fingerprint does not cover remote
+        # state, so a cache hit would answer "refreshed" with no round-trip
+        # and the classification below would read a stale ref
+        # (CLI/switch.md §"Fetching").
+        cacheable = false,
         branchName = prefetchBranch)
       action.cwd = parsed.workspaceRoot
       fetchActions.add(action)
@@ -90905,6 +91358,10 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
         remoteName = rName,
         repoPath = state.repo.path,
         receiptPath = fetchReceiptRel,
+        # Never answered from the engine cache, for the same reason as the
+        # pre-pass: the branch is created from what this fetch brings back,
+        # so a cache hit would create it at a stale remote tip.
+        cacheable = false,
         # The switch below creates the branch from ``<remote>/<target>``,
         # so that is the ref this fetch must produce.
         branchName = state.target)
@@ -101648,13 +102105,15 @@ proc buildLockGenerationRequest(projectDir, inputsOverride,
       "` sidecar, or pass --inputs <file>)")
     return 1
   # A ``pinned:`` name no checkout or committed pin can place is refused here,
-  # named, like any other lock-generation error (§14.2 item 4).
+  # named, like any other lock-generation error (§14.2 item 4); so is a
+  # sibling resolved to a directory that yields no revision or fetch url
+  # (``UnpinnableSiblingError``), before the solve rather than inside it.
   let extraDeps =
     try:
       lockedDepsForWorkspace(projectDir, resolved.usesSelectors,
         resolved.sourceRecipeRoots, resolved.catalogRoots, resolved.usesEdges,
         resolved.pinnedSiblings)
-    except PinnedSiblingError, LocalLockUrlError:
+    except PinnedSiblingError, LocalLockUrlError, UnpinnableSiblingError:
       let e = getCurrentException()
       stderr.writeLine("repro lock " & verb & ": " & e.msg)
       return 1
@@ -102423,6 +102882,96 @@ proc holdFlakeResolvedPins(projectDir, lockPath: string;
         "` (it re-locks the input's closure through nix, nixpkgs included)")
       break
 
+type
+  RepinHeldSiblings = object
+    ## What `repro lock refresh --repin` says about the sibling revision pins
+    ## it holds (`reportRepinHeldSiblingPins`).
+    lines: seq[string]   ## one sentence per held sibling worth naming
+    held: seq[string]    ## every sibling whose committed pin the re-pin holds
+
+proc reportRepinHeldSiblingPins(projectDir: string;
+    committed: LockedDependencies; observed: openArray[LockedDep];
+    repin, allowRegression: openArray[string]): RepinHeldSiblings =
+  ## Locking-And-Solver.md §"Targeted re-pin": a re-pin carries every sibling
+  ## revision pin (`deps`) the committed lock records forward unchanged
+  ## (`mergeRepinnedLock`), so the pin-regression gate, which judges a pin
+  ## MOVE, has nothing to judge for those siblings and is not run on them.
+  ## Running it reported "allowed pin regression … moved BACKWARD" for moves
+  ## the written lock did not contain, and refused (exit 4) a re-pin over a
+  ## behind checkout that would have moved nothing.
+  ##
+  ## Instead, one sentence per held sibling whose checkout is not at the pin,
+  ## and per sibling named in ``repin`` (a name can be both a package and a
+  ## sibling; `--repin` re-solves only its `packages` entry), saying the pin
+  ## was held and naming `repro lock update`, the writer that moves a sibling
+  ## pin — with `--allow-pin-regression` when the checkout is behind or
+  ## diverged from the pin. A sibling the committed lock does not pin is
+  ## added by the re-pin and is not reported: it has no pin to move.
+  ##
+  ## A held sibling is matched by name or by where this machine has it
+  ## checked out, as `mergeRepinnedLock` matches it. Only VCS entries other
+  ## than the lock's own are siblings.
+  var identity: GitToolIdentity
+  var gitOk = true
+  try:
+    identity = ensureGitToolResolvable(tpmPathOnly, getEnv("PATH"))
+  except CatchableError:
+    gitOk = false
+  let pathBase = committedLockPathBase(projectDir)
+  for e in committed.deps:
+    if isSelfLockedDep(e) or e.coordinates.kind != ckVcs or
+        e.coordinates.revision.len == 0:
+      continue
+    if e.name notin result.held: result.held.add(e.name)
+    var fresh: LockedDep
+    var seen = false
+    for d in observed:
+      if isSelfLockedDep(d) or d.coordinates.kind != ckVcs: continue
+      if d.name == e.name or (d.path.len > 0 and d.path == e.path):
+        fresh = d
+        seen = true
+        break
+    let pinned = e.coordinates.revision
+    let checkout = if seen: fresh.coordinates.revision else: ""
+    let named = e.name in repin
+    let differs = checkout.len > 0 and checkout != pinned
+    if not named and not differs: continue
+    var line = "--repin holds sibling '" & e.name & "' at " & pinned
+    if differs:
+      line.add(" (its checkout is at " & checkout & ")")
+    line.add(": a targeted re-pin re-solves only the named packages' " &
+      "`packages` entries and carries every sibling revision pin (`deps`) " &
+      "forward unchanged")
+    if named:
+      line.add(", so naming '" & e.name & "' in --repin does not move its pin")
+    if differs:
+      var regression = false
+      var relation = ""
+      if gitOk and seen:
+        let depAbs = os.normalizedPath(absolutePath(pathBase / fresh.path))
+        if isGitCheckoutDir(depAbs):
+          let verdict = classifySiblingPin(identity, depAbs, pinned, checkout)
+          regression = verdict.relation.isPinRegression
+          if verdict.relation != sprUnknown:
+            relation = pinRegressionDistance(PinRegression(
+              relation: verdict.relation, aheadBy: verdict.aheadBy,
+              behindBy: verdict.behindBy, pinned: pinned, path: depAbs))
+      if relation.len > 0: line.add("; the checkout is " & relation)
+      if e.name in allowRegression:
+        line.add("; --allow-pin-regression=" & e.name & " allows nothing " &
+          "here, because nothing moves")
+      line.add(". To move the pin to the checkout, run `repro lock update " &
+        pinRegressionShellWord(e.name) & " --to=" & checkout &
+        (if regression:
+           " --allow-pin-regression=" & pinRegressionShellWord(e.name)
+         else: "") &
+        " --repo-root=" & remedyPathWord(projectDir) & "`")
+    else:
+      line.add(". To move the pin, run `repro lock update " &
+        pinRegressionShellWord(e.name) & " --to=<revision> --repo-root=" &
+        remedyPathWord(projectDir) & "`")
+    result.lines.add(line)
+
 proc reportGeneratedLock(verb, lockP: string;
                          generated: LockGenerationResult): int =
   ## Sandbox-And-Monitoring.md §"The Network Dimension" rule 4: the network
@@ -103106,11 +103655,25 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
           "host deliberately (nothing was written)")
         return 2
       if cmpPaths(lockP, committedLockPath(projectDir)) != 0:
+        # A lock selected with `--lock` is typically one of the project's
+        # companion solve files (`locks/*.lock`), which every writer of the
+        # committed lock re-pins with it (``repinCompanionsOfWrittenLock``).
+        # So the remedy for its revisions is the committed lock's refresh,
+        # and for its solve a host of its own platform.
         stderr.writeLine("repro lock " & verb & ": " & lockP & " is solved " &
           "for " & lockPlatform & " and this host is " & hostPlatform & "; " &
-          "a sibling re-pin maintains the project's committed lock only, " &
-          "not one selected with --lock. Pass --platform=" & hostPlatform &
-          " to re-solve it for this host deliberately (nothing was written)")
+          "a sibling re-pin maintains the project's committed lock " &
+          committedLockPath(projectDir) & ", not one selected with --lock. " &
+          "The companion solve files under " &
+          (projectDir / CompanionLockDir) & " are re-pinned with the " &
+          "committed lock, so to bring this file's revisions up to date run " &
+          "`repro lock refresh " & remedyPathWord(projectDir) & "` instead; " &
+          "a native re-solve of it needs a host whose platform is " &
+          lockPlatform & " (`repro lock refresh " &
+          remedyPathWord(projectDir) & " --lock " & quoteShell(lockP) &
+          " --platform=" & lockPlatform & "` there). Pass --platform=" &
+          hostPlatform & " to re-solve it for this host deliberately " &
+          "(nothing was written)")
         return 2
       let envAllowance = parsePinRegressionAllowance(
         getEnv(PinRegressionAllowEnv))
@@ -103232,6 +103795,19 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
       (gen.repin.len == 0 or gen.reselectProvisioning):
     let inspection = inspectRemovals(request.extraDeps)
     if inspection != 0: return inspection
+  proc repinCompanions(written: string) =
+    # Every writer of the project's committed lock re-pins the companion
+    # solve files (`locks/*.lock` of another platform) onto it: a revision
+    # is a source fact, so this host re-pins them correctly, while leaving
+    # them behind is how codetracer's `locks/arm64-macosx.lock` came to build
+    # other source than its `repro.lock` (Locking-And-Solver.md, "Companion
+    # solve files for other platforms"). A lock written elsewhere with
+    # `--lock`, or not written at all, re-pins nothing.
+    let companions = repinCompanionsOfWrittenLock(projectDir,
+      committedLockPath(projectDir), written)
+    for line in companions.lines:
+      let text = "repro lock " & verb & ": " & line
+      if asJson: stderr.writeLine(text) else: stdout.writeLine(text)
   proc report(generated: LockGenerationResult): int =
     if asJson and entryPoint == lgeLockRefresh:
       var node = siblingRemovalJson(removals, writeTo, "ok")
@@ -103260,7 +103836,27 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
     for f in incomplete:
       stderr.writeLine("repro lock " & verb & ": warning: " &
         renderUnreachedDevelopSibling(f))
-  if entryPoint == lgeLockRefresh and writeTo.len > 0:
+  if entryPoint == lgeLockRefresh and gen.repin.len > 0 and
+      not gen.reselectProvisioning:
+    # §"Targeted re-pin": every sibling revision pin the committed lock
+    # records is held, so the regression gate (which judges a MOVE) and the
+    # §16.3 H3 flake hold (which keeps a pin from moving) have nothing to act
+    # on; a sibling the committed lock does not pin is added, with no pin to
+    # regress from. What is said instead is that the pins were held.
+    let envAllowance = parsePinRegressionAllowance(
+      getEnv(PinRegressionAllowEnv))
+    var allowance = PinRegressionAllowance(names: gen.allowRegression,
+      rejected: envAllowance.rejected)
+    for n in envAllowance.names:
+      if n notin allowance.names: allowance.names.add(n)
+    let held = reportRepinHeldSiblingPins(projectDir, committedForRepin,
+      request.extraDeps, gen.repin, allowance.names)
+    for line in held.lines:
+      stderr.writeLine("repro lock " & verb & ": " & line)
+    for note in pinRegressionAllowanceNotes(allowance, [], held.held,
+        action = verb & " --repin"):
+      stderr.writeLine("repro lock " & verb & ": note: " & note)
+  elif entryPoint == lgeLockRefresh and writeTo.len > 0:
     let envAllowance = parsePinRegressionAllowance(
       getEnv(PinRegressionAllowEnv))
     var allowance = PinRegressionAllowance(names: gen.allowRegression,
@@ -103304,8 +103900,9 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
     # Every committed version and variant value except the named packages'
     # becomes a hard pin. A held pin that contradicts a declared range is
     # that pin's `ELockConflict`, reported and not widened. Done after the
-    # incomplete-solve refusal and the pin-regression gate, which apply to a
-    # re-pin exactly as to a full refresh and must not be masked by it.
+    # incomplete-solve refusal, which applies to a re-pin exactly as to a
+    # full refresh and must not be masked by it (the pin-regression gate does
+    # not run on a re-pin: it holds every sibling pin, see above).
     let crossRepo = proc (pkg: string): bool =
       not rootDeclaresAsOwn(rootSites, pkg)
     try:
@@ -103379,6 +103976,7 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
       writeFile(lockP, outcome.document)
       generated.lockDocument = outcome.document
       generated.lockPath = lockP
+      repinCompanions(lockP)
       return report(generated)
     var generated =
       if gen.repin.len > 0:
@@ -103398,6 +103996,9 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
       if writeTo.len > 0:
         landLockDocument(writeTo, generated.lockDocument)
         generated.lockPath = writeTo
+    # `runLockRefresh` / `runLockSolve` landed the document at ``writeTo``
+    # themselves; the `--repin` door landed it just above.
+    repinCompanions(writeTo)
     return report(generated)
   except EUnsatisfiable as e:
     stderr.writeLine("repro lock " & verb & ": solver UNSAT — cannot pin a " &
@@ -110331,8 +110932,11 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         "revision); name the target with --to <rev>; nothing was written")
 
   # ---- (4) snapshot, then plan and apply, all or nothing --------------------
-  let snapshot = takeLockUpdateSnapshot([flakeNixPath, flakeLockPath,
-    reproNimPath, reproLockPath, root / SiblingReposRelPath])
+  # The companion solve files (`locks/*.lock`) are written with repro.lock
+  # (``repinCompanionLocks``), so they go back with it on a refusal.
+  let snapshot = takeLockUpdateSnapshot(@[flakeNixPath, flakeLockPath,
+    reproNimPath, reproLockPath, root / SiblingReposRelPath] &
+    companionSolveFiles(root, ""))
   var flakeLockText = if haveFlake: inputs.flakeLock.text else: ""
   template undoAll(code: int; line: string) =
     let unrestored = restoreLockUpdateSnapshot(snapshot)
@@ -110798,6 +111402,11 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
             "; nothing was written")
         writeFile(extendedPath(reproLockPath), rewritten)
         result.written.add(reproLockPath)
+        # The project's other committed solve files move with it
+        # (``repinCompanionLocks``; see ``applyCommittedLockRepin``).
+        let companions = repinCompanionLocks(parentDir(reproLockPath), ld)
+        for c in companions.written: result.written.add(c)
+        for line in companions.lines: result.report.add(line)
     if reproNimText != inputs.reproNim.text:
       writeFile(extendedPath(reproNimPath), reproNimText)
       result.written.add(reproNimPath)

@@ -19,6 +19,9 @@
 ## stderr text via the shared ``renderAmbiguousTargetDiagnostic``
 ## helper that the M2 e2e suites already exercise end-to-end.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[strutils, unittest]
 
 import repro_build_engine

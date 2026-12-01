@@ -15,8 +15,17 @@
 ## under `ffpChecksum` (they were `ffpTimestamp` until then, whose records
 ## the publisher now refuses), and "a timestamp-policy record is not
 ## published" pins the refusal against this live server.
+##
+## STAND-INS: "a remote lookup asks the store about a record's store paths in
+## one batch" gives the lookup a table-backed Nix store resolver and a
+## recording prefetch. What it pins is the ORDER and COUNT of the lookup's
+## calls into them; querying a real store is the resolver's own job and is
+## tested with it. Everything else here is real.
 
-import std/[net, options, os, osproc, strutils, times, unittest]
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
+import std/[algorithm, net, options, os, osproc, strutils, times, unittest]
 
 import cbor
 
@@ -157,9 +166,12 @@ proc publisherFor(target: MemoRemote): PortableMemoPublisher =
 
 proc lookupFor(target: MemoRemote): PortableMemoLookup =
   result = proc (roots: seq[LogicalRoot]; weakHex: string;
-                 resolve: IdentityResolver): Option[PortableMemoRecord] =
+                 resolve: IdentityResolver; nixStore: NixStoreResolver;
+                 nixStorePrefetch: NixStorePrefetch):
+                 Option[PortableMemoRecord] =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve).hit
+      result = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch).hit
 
 proc restorerFor(target: MemoRemote): PortableMemoRestorer =
   result = proc (roots: seq[LogicalRoot]; record: PortableMemoRecord):
@@ -512,6 +524,52 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     # And republishing finds its slot rather than taking another.
     check publishMemo(r, @[], record, withOutputs = false).slot ==
       published.slot
+
+  test "a remote lookup asks the store about a record's store paths in one batch":
+    # Each store-path input is resolved by asking the store, which costs a
+    # process start per query. The remote lookup tells the resolver every
+    # basename its candidates name first, once, so it can ask in one batch.
+    let weak = repeat('f', 64)
+    let glibc = "0123456789abcdfghijklmnpqrsvwxyz-glibc-2.40"
+    let gcc = "zyxwvsrqpnmlkjihgfdcba9876543210-gcc-lib-14"
+    let inputs = @[
+      PortableInput(kind: pikRead, path: "nix-store:" & glibc,
+        digest: nixStoreRootIdentity("sha256-glibc"), role: irObserved),
+      PortableInput(kind: pikRead, path: "nix-store:" & gcc,
+        digest: nixStoreRootIdentity("sha256-gcc"), role: irObserved)]
+    let record = newPortableMemoRecord(weak, inputs,
+      portableStrongFingerprint(weak, inputs), newSeq[PortableOutput](),
+      ffpChecksum, elComplete, MonitoredEvidence)
+    let published = publishMemo(remote("prefetch"), @[], record,
+      withOutputs = false)
+    checkpoint(published.reason)
+    require published.ok
+    var events: ref seq[string]
+    new(events)
+    let resolver = proc(basename: string): NixStoreBinding {.gcsafe,
+        raises: [].} =
+      {.cast(gcsafe).}:
+        events[].add("ask " & basename)
+      NixStoreBinding(kind: nsbBound, basename: basename,
+        narHash: if basename == glibc: "sha256-glibc" else: "sha256-gcc")
+    let prefetch = proc(basenames: seq[string]) {.gcsafe, raises: [].} =
+      {.cast(gcsafe).}:
+        var sorted = basenames
+        sorted.sort()
+        events[].add("prefetch " & sorted.join(","))
+    let found = lookupRemoteMemo(remote("prefetch-consumer"), @[], weak,
+      nixStore = resolver, nixStorePrefetch = prefetch)
+    checkpoint(found.reason)
+    checkpoint(events[].join("\n"))
+    check found.hit.isSome
+    require events[].len >= 1
+    var both = @[glibc, gcc]
+    both.sort()
+    check events[][0] == "prefetch " & both.join(",")
+    var prefetches = 0
+    for e in events[]:
+      if e.startsWith("prefetch "): inc prefetches
+    check prefetches == 1
 
   test "several path sets for one weak fingerprint are all discoverable":
     let p = project("multi", "int main;\n")

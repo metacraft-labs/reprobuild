@@ -41,7 +41,7 @@
 ##
 ## NO MOCKS. A real daemon, real images, the real client library.
 
-import std/[os, osproc, strutils, unittest]
+import std/[json, os, osproc, strutils, unittest]
 
 import repro_cli_support
 import repro_runquota
@@ -115,6 +115,52 @@ proc stop(fixture: var Fixture) =
   removeDir(fixture.root)
   when not defined(windows):
     removeDir(fixture.socket.parentDir)
+
+proc startOtherBuildDaemon(other, socket, root: string;
+                           extra: seq[string]): Process =
+  ## The other build's daemon on the per-user `socket`, with the budget flags
+  ## an operator started it with (`extra`), once it answers.
+  result = startProcess(other,
+    args = @["--socket", socket,
+      "--host-config", root / "runquotad.toml",
+      "--host-identity-file", root / "host-id",
+      "--no-write-stats", "--ambient-sample-interval-millis", "0",
+      "--memory-pressure-source", "unavailable"] & extra,
+    options = {poParentStreams})
+  when defined(posix):
+    terminateAtProcessExit(processID(result))
+  for _ in 0 ..< 400:
+    if isRunQuotaDaemonReachable():
+      return
+    sleep(25)
+  raise newException(OSError, "the other build's runquotad did not answer")
+
+proc servingTopology(): JsonNode =
+  ## What the daemon now serving the default endpoint reports of its budget.
+  var client = connectDefault()
+  defer: client.close()
+  parseJson(client.inspectionJson("topology"))
+
+proc servingMemoryBytes(topology: JsonNode): uint64 =
+  for machine in topology["machines"]:
+    if machine["id"].getStr == DefaultMachineId:
+      return uint64(machine["memory_bytes"].getBiggestInt)
+
+proc servingCpuMilli(topology: JsonNode): int64 =
+  for machine in topology["machines"]:
+    if machine["id"].getStr == DefaultMachineId:
+      return machine["cpu_milli"].getBiggestInt
+
+proc servingPool(topology: JsonNode; name: string): tuple[units: int;
+                                                          source: string] =
+  if topology.hasKey("pools"):
+    for pool in topology["pools"]:
+      if pool["name"].getStr == name:
+        return (pool["units"].getInt, pool{"source"}.getStr)
+
+proc pinnedByFlags(topology: JsonNode): seq[string] =
+  for key in topology["host_config"]["pinned_by_flags"]:
+    result.add(key.getStr)
 
 proc anotherBuild(image, root: string): string =
   ## A file that is ``image`` plus a trailer: its digest differs, and that is
@@ -301,3 +347,173 @@ suite "a runquotad from another build makes way":
       check getEnv("RUNQUOTA_ENDPOINT_SCOPE") == "private"
       when defined(linux):
         check lifetimeLockHolderPid(isolated.socket) == startedPid
+
+  # THE SETTINGS AN OPERATOR PINNED SURVIVE THE HANDOVER. An operator caps
+  # the per-user daemon by starting it with
+  # budget flags, as the fleet's memory guard asked of bare-001 (16 GiB).
+  # Before this, a `repro` of another install retired it and started its own
+  # with no flags: the cap was gone, silently, at the next image change.
+  # FALSIFIABILITY: start the replacement without the carried flags and the
+  # first two cases fail (the default memory, no pool, nothing pinned);
+  # retire a daemon whose pins cannot be carried and the third fails (the
+  # old daemon exits).
+
+  when defined(posix):
+    proc handoverWorld(name: string): tuple[root, other: string] =
+      result.root = getTempDir() / ("repro-rq-carry-" & name & "-" &
+        $getCurrentProcessId())
+      releaseDirAtProcessExit(result.root)
+      removeDir(result.root)
+      createDir(result.root)
+      result.other = anotherBuild(image, result.root)
+      setFilePermissions(result.other, {fpUserRead, fpUserWrite, fpUserExec})
+
+    test "the replacement of a retired daemon keeps the budget it pinned":
+      let isolated = isolateUserRunQuota()
+      var startedPid = 0
+      let savedBin = getEnv("RUNQUOTAD_BIN")
+      let savedAuto = getEnv("REPROBUILD_AUTO_RUNQUOTA")
+      defer:
+        releaseAdoptedDaemonHold()
+        isolated.release(startedPid)
+        putEnv("RUNQUOTAD_BIN", savedBin)
+        putEnv("REPROBUILD_AUTO_RUNQUOTA", savedAuto)
+      let world = handoverWorld("idle")
+      createDir(isolated.dir)
+      setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
+      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      const Cap = 16'u64 * 1024'u64 * MiB
+      var old = startOtherBuildDaemon(world.other, isolated.socket,
+        world.root, @["--memory-bytes", $Cap, "--cpu-milli", "4000",
+          "--pool", "gpu=2"])
+      let before = servingTopology()
+      require servingMemoryBytes(before) == Cap
+      putEnv("RUNQUOTAD_BIN", image)
+      putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
+      var daemon = startAutoRunQuotaIfNeeded(false)
+      defer: releaseAutoRunQuotaProcess(daemon)
+      check old.waitForExit(15_000) == 0
+      old.close()
+      require daemon != nil
+      startedPid = processID(daemon)
+      # This install's daemon, with the old one's pins.
+      let after = servingTopology()
+      check servingMemoryBytes(after) == Cap
+      check servingCpuMilli(after) == 4000
+      check servingPool(after, "gpu") == (2, "flag")
+      let pinned = pinnedByFlags(after)
+      check "machine.memory_bytes" in pinned
+      check "machine.cpu_milli" in pinned
+      check "pools.gpu" in pinned
+      # The carried settings were consumed by the start that applied them,
+      # and the replacement does not idle out: after an idle exit the next
+      # start would have nothing to carry, and the cap would be lost then.
+      check not fileExists(carriedSettingsPath(isolated.socket))
+      when defined(linux):
+        let cmdline = readFile("/proc/" & $startedPid & "/cmdline")
+        check "--idle-exit-after" notin cmdline
+        check "--memory-bytes" in cmdline
+
+    test "flags left for a daemon that has since gone are not applied":
+      let isolated = isolateUserRunQuota()
+      var startedPid = 0
+      let savedBin = getEnv("RUNQUOTAD_BIN")
+      let savedAuto = getEnv("REPROBUILD_AUTO_RUNQUOTA")
+      defer:
+        releaseAdoptedDaemonHold()
+        isolated.release(startedPid)
+        putEnv("RUNQUOTAD_BIN", savedBin)
+        putEnv("REPROBUILD_AUTO_RUNQUOTA", savedAuto)
+      let world = handoverWorld("stale")
+      createDir(isolated.dir)
+      setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
+      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      # A request once left flags for a daemon an operator then replaced by
+      # hand with this install's, unpinned.
+      writeCarriedSettings(isolated.socket, @["--memory-bytes", "1048576"])
+      var current = startOtherBuildDaemon(image, isolated.socket, world.root,
+        @[])
+      startedPid = processID(current)
+      putEnv("RUNQUOTAD_BIN", image)
+      putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
+      var adopted = startAutoRunQuotaIfNeeded(false)
+      check adopted == nil
+      releaseAutoRunQuotaProcess(adopted)
+      # Adopted as this install's own; the stale flags are gone, so no later
+      # start can apply them.
+      check not fileExists(carriedSettingsPath(isolated.socket))
+      current.close()
+
+    test "a busy daemon's pins survive until the next build starts its " &
+        "replacement":
+      let isolated = isolateUserRunQuota()
+      var startedPid = 0
+      let savedBin = getEnv("RUNQUOTAD_BIN")
+      let savedAuto = getEnv("REPROBUILD_AUTO_RUNQUOTA")
+      defer:
+        releaseAdoptedDaemonHold()
+        isolated.release(startedPid)
+        putEnv("RUNQUOTAD_BIN", savedBin)
+        putEnv("REPROBUILD_AUTO_RUNQUOTA", savedAuto)
+      let world = handoverWorld("busy")
+      createDir(isolated.dir)
+      setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
+      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      const Cap = 12'u64 * 1024'u64 * MiB
+      var old = startOtherBuildDaemon(world.other, isolated.socket,
+        world.root, @["--memory-bytes", $Cap])
+      # Another client keeps the old daemon serving after it agrees to go.
+      var otherClient = connectDefault()
+      putEnv("RUNQUOTAD_BIN", image)
+      putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
+      block firstBuild:
+        var adopted = startAutoRunQuotaIfNeeded(false)
+        # Adopted, not replaced: it still serves its other client.
+        check adopted == nil
+        releaseAutoRunQuotaProcess(adopted)
+      releaseAdoptedDaemonHold()
+      otherClient.close()
+      check old.waitForExit(15_000) == 0
+      old.close()
+      # The next build starts the replacement, with the old daemon's cap.
+      var daemon = startAutoRunQuotaIfNeeded(false)
+      defer: releaseAutoRunQuotaProcess(daemon)
+      require daemon != nil
+      startedPid = processID(daemon)
+      let after = servingTopology()
+      check servingMemoryBytes(after) == Cap
+      check "machine.memory_bytes" in pinnedByFlags(after)
+
+    test "a daemon whose pins cannot be carried is not asked to make way":
+      let isolated = isolateUserRunQuota()
+      let savedBin = getEnv("RUNQUOTAD_BIN")
+      let savedAuto = getEnv("REPROBUILD_AUTO_RUNQUOTA")
+      let world = handoverWorld("uncarried")
+      createDir(isolated.dir)
+      setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
+      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      # An admission wait pinned by flag: nothing reports its value, so a
+      # replacement could not be started with it.
+      var old = startOtherBuildDaemon(world.other, isolated.socket,
+        world.root, @["--admission-max-wait-millis", "45000"])
+      let oldPid = processID(old)
+      defer:
+        releaseAdoptedDaemonHold()
+        isolated.release(oldPid)
+        putEnv("RUNQUOTAD_BIN", savedBin)
+        putEnv("REPROBUILD_AUTO_RUNQUOTA", savedAuto)
+        if old.running:
+          old.terminate()
+          discard old.waitForExit(5000)
+        old.close()
+      putEnv("RUNQUOTAD_BIN", image)
+      putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
+      var adopted = startAutoRunQuotaIfNeeded(false)
+      check adopted == nil
+      releaseAutoRunQuotaProcess(adopted)
+      releaseAdoptedDaemonHold()
+      # It was adopted and left serving: still running after its last
+      # client went.
+      sleep(1500)
+      check old.running
+      check "admission.max-wait" in pinnedByFlags(servingTopology())

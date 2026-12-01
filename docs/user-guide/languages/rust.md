@@ -51,9 +51,10 @@ my-rust-workspace/
 The `calc/src/main.rs` `use mathlib::add;` line is what the scanner
 reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -131,13 +132,13 @@ dependencies), the standard provider switches to Mode 2 automatically:
 
 ```text
 my-crate/
-  reprobuild.nim
+  repro.nim
   Cargo.toml                    # ecosystem manifest
   src/
     main.rs
 ```
 
-The minimal `reprobuild.nim` shim is:
+The minimal `repro.nim` shim is:
 
 ```nim
 import repro_project_dsl
@@ -202,8 +203,3 @@ automatically. Cross-language Rust → C edges are hand-authored in
 ## See also
 
 - [Cross-language Rust ↔ C/C++](../cross-language/rust-and-c-cpp.md)
-- `Language-Conventions/Rust.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

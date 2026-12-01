@@ -109,6 +109,9 @@
 ## borrow). Every presence probe runs with ``GIT_NO_LAZY_FETCH=1`` so it cannot
 ## heal what it checks. Skip rule: ``git`` missing on PATH.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, os, osproc, strutils, tempfiles, unittest]
 when not defined(windows):
   from std/posix import geteuid

@@ -97,6 +97,9 @@
 ## original WSL scenario was supposed to cover is now covered by an
 ## equivalent scenario, mostly more explicitly.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, times]
 
 import std/unittest

@@ -11,6 +11,9 @@
 ## `t_lock_refresh_records_the_catalog_a_package_resolved_from`.) Nothing is
 ## mocked.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, osproc, strutils, tempfiles, unittest]
 
 import repro_interface_artifacts

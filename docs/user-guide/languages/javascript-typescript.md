@@ -52,9 +52,10 @@ my-ts-workspace/
 The `calc/src/main.ts` `import { add } from "mathlib";` line is what
 the scanner reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -95,7 +96,7 @@ If you have a `package.json`, the standard provider delegates to npm:
 
 ```text
 my-ts-pkg/
-  reprobuild.nim
+  repro.nim
   package.json                # ecosystem manifest
   tsconfig.json
   src/
@@ -135,11 +136,3 @@ deps and ignored — Mode 2 / `package.json` handles those.
   transformer.
 - **Dynamic `import("...")` with computed paths.** The scanner only
   reads literal string arguments.
-
-## See also
-
-- `Language-Conventions/JavaScript-TypeScript.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

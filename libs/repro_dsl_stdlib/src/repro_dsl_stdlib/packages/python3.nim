@@ -95,12 +95,17 @@ package python3:
     # The declared executable is `python/bin/python3.12`, the one regular
     # file. `python/bin/python3` (and `python`) are relative symlinks to
     # it, and tarball realization refuses a declared executable reached
-    # through a symlink. `python3` is still on PATH: it sits beside the
-    # declared file in the same `bin/` directory.
+    # through a symlink. The stable name is declared as the alias: the
+    # archive's own `python3` symlink sits beside the declared file, but
+    # tool resolution reconciles only the names a realization declares,
+    # and without the alias this arm named `python3.12` while the Nix arm
+    # named `python3`, so every `uses: "python3"` on this host was refused
+    # as naming two different programs.
     tarball url = "https://github.com/astral-sh/python-build-standalone/releases/download/20260610/cpython-3.12.13+20260610-x86_64-unknown-linux-gnu-install_only.tar.gz",
       sha256 = "c218f50baeb2c06a30c2f03db5986b2bad6ab7c8a52faad2d5a59bda0677b93a",
       archiveType = "tar.gz",
       executablePath = "python/bin/python3.12",
+      executableAlias = "python3",
       packageId = "python@3.12.13+20260610",
       cpu = "x86_64",
       os = "linux",
@@ -109,12 +114,13 @@ package python3:
     # macOS aarch64: same astral-sh/python-build-standalone install_only
     # tarball as the Linux entry (and the one `python_dev.nim` consumes
     # for its macOS aarch64 realization) — native Apple Silicon build, with the
-    # same layout, so the same `python3.12` declaration applies for the
-    # same reason.
+    # same layout, so the same `python3.12` declaration and `python3` alias
+    # apply for the same reasons.
     tarball url = "https://github.com/astral-sh/python-build-standalone/releases/download/20260610/cpython-3.12.13+20260610-aarch64-apple-darwin-install_only.tar.gz",
       sha256 = "e18ddd4c1e8f4a1d6c4590b37f423d76aec734447edc20ed08e93983d95f2132",
       archiveType = "tar.gz",
       executablePath = "python/bin/python3.12",
+      executableAlias = "python3",
       packageId = "python@3.12.13+20260610",
       cpu = "aarch64",
       os = "macos",

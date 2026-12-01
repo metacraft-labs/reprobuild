@@ -1,6 +1,9 @@
 ## Real git checkouts, locks and child processes; no mocks. Both actual fetch
 ## callers contend with another process for the unchanged 120-second default.
 ## Only two contenders run at once; the holder waits on an explicit release.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strutils, tempfiles, unittest]
 from repro_test_support/process_fixtures import releaseDirAtProcessExit

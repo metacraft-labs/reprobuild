@@ -22,9 +22,9 @@
 ## rooted. They are deleted again at the end with `nix-store --delete` (never
 ## a garbage collection, never `--ignore-liveness`).
 
-from repro_core/process_streams import drainStream
-import std/[os, osproc, sets, streams, strutils, tempfiles, times, unittest]
+import std/[os, sets, strutils, tempfiles, times, unittest]
 
+import repro_core/host_nix_calls
 import repro_core/nix_store_roots
 
 const
@@ -45,14 +45,15 @@ proc nixStoreExe(): string =
 
 proc nixStore(args: openArray[string]): tuple[output: string; code: int] =
   ## The real `nix-store`, with `args` as its argv (no shell, so the test's
-  ## own calls are not subject to the limit under test).
-  var p = startProcess(nixStoreExe(), args = args,
-    options = {poStdErrToStdOut})
-  try:
-    result.output = drainStream(p.outputStream)
-    result.code = p.waitForExit()
-  finally:
-    p.close()
+  ## own calls are not subject to the limit under test), merged output.
+  ## Bounded (`host_nix_calls`): `--add` of a hundred small files is cheap by
+  ## contract, and on a host below Nix's `min-free` or while another
+  ## collection holds the GC lock an unbounded call waited for it with no
+  ## report; past the GC-wait bound this fails with the diagnostic naming
+  ## the wait.
+  let r = runHostNixOrRaise(nixStoreExe(), args,
+    overallLimit = DefaultCheapNixCallLimit)
+  (output: r.output, code: r.exitCode)
 
 proc addPrivatePaths(dir, tag: string; count: int): seq[string] =
   ## `count` new store paths with `NameLen`-character names, added with

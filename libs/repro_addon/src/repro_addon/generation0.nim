@@ -135,6 +135,17 @@ const
   BootHoldTimeoutSec* = 60
     ## The boot-hold unit's start timeout: it is on the base's boot path,
     ## and it writes a few files and reloads systemd once.
+  BootOnlyUnits* = [BootHoldUnit, BootConfirmUnit]
+    ## The add-on's units that run only at boot and are never started at run
+    ## time (§10.1, §13 decision 196): the boot-hold unit, which
+    ## ``sysinit.target`` requires and which re-arms a pending switch's holds
+    ## before any trigger starts, and the boot-confirm unit, a boot run of the
+    ## replay with the boot's confirm cap. Both are conditioned on the pending
+    ## marker, which every switch and recovery writes before it starts
+    ## anything, and are inactive once they have run, so neither a switch
+    ## (``transitions.planTransitions``, the ``bootOnly`` fact) nor a recovery
+    ## (``reassert.committedStarts``) may read "enabled and not active" as
+    ## "start it": the start would run the boot-time script at run time.
   PendingMarkerPath* = "/var/lib/repro/system/addon/pending"
     ## The pending-switch marker (``static_tree.pendingMarkerPath`` of the
     ## system state directory), the boot-hold unit's condition.
@@ -417,9 +428,14 @@ const EgressUnitsFloor* =
   ## with no reason given (A11 round 28): ``nft`` and the add-on binary
   ## need no writable-and-executable memory, and both run within the fetch
   ## unit's filter, the policy recipe (``@system-service`` without
-  ## ``@privileged @resources @obsolete``). The VM egress observer gate
-  ## exercises them under it: the table loaded, reloaded and deleted, and
-  ## the check reading its counters.
+  ## ``@privileged @resources @obsolete``). The filter is derived as CONF-3
+  ## derives the others (``PrivilegedSyscallFilter``):
+  ## ``t_e2e_addon_unit_syscall_filters_cover_their_traces`` drives both
+  ## units -- the table loaded, reloaded and deleted, the check reading its
+  ## counters after every fetch -- and under
+  ## ``REPRO_ADDON_SYSCALL_BASELINE=1`` neither made a call outside the
+  ## recipe (Debian 13); by default it runs them under this filter with
+  ## kill and finds no kill.
 
 proc privilegedConfinement*(network: bool): string =
   ## The CONF-1 floor of the add-on's root units -- the apply unit, and the
@@ -1360,6 +1376,11 @@ proc egressCheckUnit*(reproExe: string): string =
   "LockPersonality=yes\n" &
   "SystemCallArchitectures=native\n" &
   EgressUnitsFloor &
+  # Falsifying build of the trace gate: the check's filter without the
+  # netlink I/O it reads the counters with.
+  (when mutated("egress-check-filter-without-network-io"):
+     "SystemCallFilter=~@network-io\n"
+   else: "") &
   # AF_NETLINK alone (§13 decision 181): it reads the table's counters
   # over netlink and needs no Unix socket, so neither the system bus nor
   # PID 1's private socket is reachable from it.

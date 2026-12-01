@@ -8,8 +8,10 @@ repro build --show=timing
 repro build --show=none
 ```
 
-`--show` is the presentation axis of the measurement model
-(`reprobuild-specs/CLI/README.md` §"Measurement: Collect, Present, Persist").
+`--show` is the presentation axis of the measurement model, which keeps
+three questions apart: what a run collects (`--measure`, the only axis that
+can slow a build down), what it presents (`--show`) and where it writes what
+it collected (the `--write-*` flags, such as `--write-report`).
 `--show=timing` also implies `--measure=timing`: you cannot render what was
 never gathered. The `REPROBUILD_SHOW` environment variable takes the same
 category list and sets the default; an explicit `--show=` flag replaces it.
@@ -146,12 +148,16 @@ runner recorded no revision reports `unknown`, never an empty string.
 `new-failures` partitions the current failures into **new** (there is a passing
 execution in the window) and **long-standing** (there is not), which is the
 difference between a regression worth bisecting and a test that was already
-red.
+red. Both are relative to the retained window: a test added already failing,
+and a test whose last pass has aged out of the window, are `long-standing`
+too. Each entry's execution and failure counts say how much history the label
+rests on.
 
 **It reports the partition per host as well as pooled, and names where the two
-disagree.** A test that passes on every machine but one is a host problem, not
-a regression — but pooled across hosts it looks exactly like a regression,
-because the window does contain a pass. The `disagreements` array lists every
+disagree.** A test that passes on every machine but one may be a problem of
+that host or a regression specific to its platform, and the rows do not say
+which. Pooled across hosts it looks like an ordinary regression, because the
+window does contain a pass. The `disagreements` array lists every
 test whose pooled verdict differs from a host's, with which kind:
 
 - `age-differs` — pooled says `new`, the host that is actually failing it says

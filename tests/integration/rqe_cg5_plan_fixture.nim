@@ -20,7 +20,7 @@ import repro_core/process_streams
 import nimcrypto/sha2
 
 import repro_cargo_fetch
-import repro_cargo_edge/plan_run
+import repro_cargo_edge/[cargo_plan, plan_run]
 
 const ArgSeparator* = "\x1f"
 
@@ -34,6 +34,16 @@ type ScriptMode* = enum
     ## environment names, leaves a marker file and panics.
   smReal
     ## Each build script runs and prints directives.
+  smDirectives
+    ## Each build script runs and prints every modelled directive that
+    ## reaches a library's compile, with real values: two of a kind, to
+    ## show their order; `OUT_DIR` paths; a path under the package's own
+    ## directory (the checkout, or a registry crate's store prefix); a host
+    ## path under no root; a `$`; link-search paths inside and outside
+    ## `OUT_DIR` printed interleaved, through `rustc-link-search` and
+    ## `rustc-flags`; a static library it writes into `OUT_DIR` (an empty
+    ## archive, so nothing needs a C compiler); and a `rustc-link-arg`,
+    ## which cargo passes to linked targets only.
 
 proc buildScript(pkg: string; mode: ScriptMode; useHelper = false): string =
   let helper = if useHelper: "  let _ = helper::id();\n  let _ = bdep::id();\n"
@@ -56,6 +66,30 @@ proc buildScript(pkg: string; mode: ScriptMode; useHelper = false): string =
       "  println!(\"cargo:rustc-check-cfg=cfg(built_" & pkg & ")\");\n" &
       "  println!(\"cargo:rustc-env=BUILT_" & pkg.toUpperAscii &
       "=yes\");\n}\n"
+  of smDirectives:
+    let up = pkg.toUpperAscii
+    "fn main() {\n" & helper &
+      "  let out = std::env::var(\"OUT_DIR\").unwrap();\n" &
+      "  let dir = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n" &
+      "  std::fs::create_dir_all(format!(\"{}/lib\", out)).unwrap();\n" &
+      "  std::fs::create_dir_all(format!(\"{}/more\", out)).unwrap();\n" &
+      "  std::fs::write(format!(\"{}/lib/libcg5" & pkg & ".a\", out), " &
+      "b\"!<arch>\\n\").unwrap();\n" &
+      "  println!(\"cargo:rerun-if-changed=build.rs\");\n" &
+      "  println!(\"cargo:rustc-cfg=built_" & pkg & "\");\n" &
+      "  println!(\"cargo:rustc-check-cfg=cfg(built_" & pkg & ")\");\n" &
+      "  println!(\"cargo:rustc-cfg=again_" & pkg & "\");\n" &
+      "  println!(\"cargo:rustc-check-cfg=cfg(again_" & pkg & ")\");\n" &
+      "  println!(\"cargo:rustc-env=BUILT_" & up & "=yes\");\n" &
+      "  println!(\"cargo:rustc-env=GEN_" & up & "={}/gen.rs\", out);\n" &
+      "  println!(\"cargo:rustc-env=DOLLAR_" & up & "=a$b\");\n" &
+      "  println!(\"cargo:rustc-link-search=native={}/lib\", out);\n" &
+      "  println!(\"cargo:rustc-link-search=native={}/native\", dir);\n" &
+      "  println!(\"cargo:rustc-link-search={}/more\", out);\n" &
+      "  println!(\"cargo:rustc-link-search=all=/nonexistent-cg5-outside\");\n" &
+      "  println!(\"cargo:rustc-flags=-L {}/flags -L {}/lib\", dir, out);\n" &
+      "  println!(\"cargo:rustc-link-lib=static=cg5" & pkg & "\");\n" &
+      "  println!(\"cargo:rustc-link-arg=-Wl,--as-needed\");\n}\n"
 
 proc writePlanWorkspace*(root: string; mode: ScriptMode; registry = false) =
   ## A five-package workspace with build scripts, `links`, a
@@ -310,6 +344,22 @@ proc proxyEnv*(l: ref Listener): seq[(string, string)] =
 # ---------------------------------------------------------------------------
 # Registry crates in a store root.
 
+const
+  OutDirCrateBuild* = "fn main() {\n" &
+    "  let out = std::env::var(\"OUT_DIR\").unwrap();\n" &
+    "  std::fs::write(format!(\"{}/gen.rs\", out),\n" &
+    "    \"pub fn generated(i: usize) -> u32 {\\n\" .to_owned() +\n" &
+    "    \"  let xs = [7u32, 8];\\n\" +\n" &
+    "    \"  if i >= xs.len() { panic!(\\\"generated index {} out of " &
+    "range\\\", i) }\\n\" +\n" &
+    "    \"  xs[i]\\n}\\n\").unwrap();\n" &
+    "  println!(\"cargo:rerun-if-changed=build.rs\");\n}\n"
+    ## `regout`'s build script: it writes `gen.rs` into `OUT_DIR`, a
+    ## function that can panic, so its compiled code carries the generated
+    ## file's path as a source location.
+  OutDirCrateLib* = "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n" &
+    "pub fn twice(i: usize) -> u32 { generated(i) * 2 }\n"
+
 type RegistrySetup* = object
   store*: string          ## the store root holding the fetched prefixes
   crates*: seq[CratePrefix]  ## each crate with its prefix
@@ -362,7 +412,8 @@ proc packRegistryCrates(work: string;
       (name & "-0.1.0.crate"))
 
 proc setupRegistry*(work: string; mode: ScriptMode;
-                    withRegmid = false; store = ""): RegistrySetup =
+                    withRegmid = false; withRegout = false;
+                    store = ""): RegistrySetup =
   ## Two crates.io crates in a fresh store root (`store`, else one under
   ## `work`): `regleaf`, a
   ## plain library, and `regbs`, which has a build script and depends on
@@ -370,7 +421,10 @@ proc setupRegistry*(work: string; mode: ScriptMode;
   ## a registry run. With `withRegmid`, a third: `regmid`, a library with
   ## features (`default = ["fast"]`, `fast`, `slow`) that depends on
   ## `regleaf`, so a registry crate has a registry dependency and features
-  ## that only cargo's resolution settles.
+  ## that only cargo's resolution settles. With `withRegout`, `regout`: a
+  ## library whose build script generates a source file into `OUT_DIR`,
+  ## which the library `include!`s (`OutDirCrateLib`), as generated
+  ## bindings are.
   var packages = @[
     ("regleaf", "", @[("src/lib.rs", "pub fn leaf() -> u32 { 5 }\n")]),
     ("regbs", "\n[dependencies]\nregleaf = { path = \"../regleaf\", " &
@@ -384,11 +438,15 @@ proc setupRegistry*(work: string; mode: ScriptMode;
       @[("src/lib.rs", "pub fn mid() -> u32 {\n" &
         "    regleaf::leaf() * 10 + if cfg!(feature = \"fast\") { 1 } " &
         "else { 0 }\n}\n")])
+  if withRegout:
+    packages.add ("regout", "build = \"build.rs\"\n",
+      @[("src/lib.rs", OutDirCrateLib), ("build.rs", OutDirCrateBuild)])
   let packed = packRegistryCrates(work / "pack", packages)
   let mirror = work / "mirror"
   var rows: seq[CrateRow]
   var names = @["regleaf", "regbs"]
   if withRegmid: names.add "regmid"
+  if withRegout: names.add "regout"
   for name in names:
     let bytes = packed[name]
     let row = CrateRow(name: name, version: "0.1.0",
@@ -427,3 +485,32 @@ proc treeSnapshot*(dir: string): seq[string] =
     let info = getFileInfo(path, followSymlink = false)
     result.add path & " " & $info.kind & " " & $info.size & " " &
       $info.permissions & " " & $info.lastWriteTime.toUnixFloat()
+
+proc cargoHomeEnv*(dir: string): seq[(string, string)] =
+  ## A private, empty `CARGO_HOME` and `HOME` under `dir`.
+  createDir(dir / "cargo-home")
+  createDir(dir / "home")
+  @[("CARGO_HOME", dir / "cargo-home"), ("HOME", dir / "home")]
+
+proc recordCargoPlan*(wrapper, cargo, rustc, ws: string; reg: RegistrySetup;
+                      crates: openArray[CratePrefix];
+                      devEnv: seq[(string, string)]; work: string;
+                      cargoArgs: seq[string] = @[];
+                      planDir = ".plan"): CargoPlan =
+  ## Lock the workspace `ws`, then plan it as the graph-production edge does
+  ## (`repro-rustc-wrapper --cargo-plan`), with `crates` served from the
+  ## store root of `reg`, and read the plan.
+  let lock = runClosed(@[cargo] & reg.sourceArgs &
+    @["generate-lockfile", "--offline"], ws,
+    devEnv & cargoHomeEnv(work / "lock"))
+  doAssert lock.code == 0, "cargo generate-lockfile failed:\n" & lock.output
+  let planRel = planDir & "/app.rbsz"
+  var recordArgv = @[wrapper, "--cargo-plan", "--plan", planRel,
+    "--scratch", planDir & "/scratch", "--cargo", cargo, "--rustc", rustc,
+    "--store-root", reg.store]
+  for c in crates: recordArgv.add ["--crate", crateArg(c)]
+  recordArgv.add "--"
+  recordArgv.add cargoArgs
+  let record = runClosed(recordArgv, ws, devEnv)
+  doAssert record.code == 0, "the record run failed:\n" & record.output
+  readCargoPlan(ws / planRel)

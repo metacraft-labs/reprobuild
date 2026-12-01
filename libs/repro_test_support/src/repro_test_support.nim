@@ -35,6 +35,13 @@ from repro_core/paths import extendedPath, runquotaEndpointPath
 from repro_core/git_separated import gitRunSeparated
 import repro_core/process_env
 
+# A test chooses its own binary-cache route: importing this module removes
+# the caller's cache variables from the process environment and sets
+# `REPRO_CACHE_DISABLE=1`, so every child a fixture starts inherits that
+# route rather than a publisher shell's (`binary_cache_route`).
+import repro_test_support/binary_cache_route
+export binary_cache_route
+
 # The fake-registry-hive seam (`registryRootEnv`), kept in its own module so
 # `home_apply_guard` shares it without importing this one.
 import repro_test_support/registry_isolation
@@ -1380,6 +1387,34 @@ proc monitorShimPath*(repoRoot: string): string =
   when defined(linux): libDir / "librepro_monitor_shim.so"
   elif defined(windows): libDir / "librepro_monitor_shim.dll"
   else: libDir / "librepro_monitor_shim.dylib"
+
+proc useGraphBuiltMonitorShim*(repoRoot: string): string {.discardable.} =
+  ## For a test whose OUTCOME depends on the io monitor actually running
+  ## inside its own process: a language convention's emit-time run
+  ## (``repro_standard_provider/conventions/observed_reads``) is stored for
+  ## reuse only when it was monitored, and Go's listing is refused outright
+  ## when it was not. Without the shim such a test does not fail for its
+  ## stated reason. It fails as a cache miss or as an "unobserved listing"
+  ## error, and that looks like a provider defect.
+  ##
+  ## Asserts that the graph-built shim (``monitorShimPath``) is on disk, and
+  ## raises ``MissingTestFixtureError`` naming its edge when it is not.
+  ## Naming it here is also what makes the suite generator
+  ## (``scripts/repro_binary_reachability.nim``, ``rtMonitorShim``) mark
+  ## the caller's execute edge as depending on
+  ## ``reprobuild.test_fixtures.monitor_shim``. io-mon's own discovery in
+  ## the convention is product code, and product code does not seed that
+  ## analysis.
+  ##
+  ## When ``REPRO_MONITOR_SHIM_LIB`` is unset it is pinned to that file, so
+  ## the run uses the shim the edge declared whatever directory the test
+  ## binary was built into. A value already set (the engine seeds one into
+  ## every monitored execute edge, and an operator may pin one) is left
+  ## alone: io-mon honours it or fails.
+  result = requireBinary(monitorShimPath(repoRoot),
+    "reprobuild.test_fixtures.monitor_shim")
+  if getEnv("REPRO_MONITOR_SHIM_LIB").len == 0:
+    putEnv("REPRO_MONITOR_SHIM_LIB", result)
 
 proc prepareMonitorTools*(repoRoot, tempRoot, cacheKey: string): MonitorTools =
   ## Resolve the graph-built ``repro`` monitor driver and monitor shim.

@@ -55,6 +55,9 @@
 ## Mocks: none. The release staging scripts, the real thin client and engine,
 ## the real profile compile, interface extraction and planner.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 import repro_core/process_env
 from repro_core/paths import extendedPath

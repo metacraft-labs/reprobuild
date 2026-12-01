@@ -845,8 +845,10 @@ suite "records written before the trust epoch are refused":
     # version-literal-ok: a deliberate PIN on the version an env-free
     # record is stamped with, and the counterpart to the DERIVED refusal
     # loop below. The pin is supposed to redden on a bump; the loop is
-    # supposed not to.
-    check version == 6'u16
+    # supposed not to. Moved 6 -> 8 by the shared identity function's trust
+    # epoch (`ActionRecordVersionIdentityEpoch`: earlier records state no
+    # executable bit and no special file).
+    check version == 8'u16
     check decodeActionResultRecord(encoded).inputs.len == 1
 
     # Every untrusted version is refused on bytes that are otherwise a valid
@@ -864,6 +866,12 @@ suite "records written before the trust epoch are refused":
     # redden on a bump; this is the probe that must not.
     let refused = actionRecordVersionsThisBuildRefuses()
     check refused.len > 0
+    # version-literal-ok: the shared identity function's epoch
+    # (`ActionRecordVersionIdentityEpoch`) makes 6 and 7 untrusted -- they
+    # state no executable bit and no special file. A pin, because the derived
+    # loop below would not notice them being trusted again.
+    check 6'u16 in refused
+    check 7'u16 in refused
     for stale in refused:
       var patched = encoded
       patched[4] = byte(stale and 0xff'u16)

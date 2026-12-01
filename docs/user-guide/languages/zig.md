@@ -14,7 +14,9 @@ link argv.
   itself Zig code and lifting it would require invoking `zig build`
   blindly without per-member visibility.
 - **Mode 1**: layout-as-manifest scaffold (M48, 2026-05-29). The
-  loader infers Zig targets from the `.zig` extension census. See
+  loader infers Zig targets from the `.zig` extension census. There is
+  no Zig scanner, so it infers no dependency between targets; targets
+  that depend on each other need Mode 3. See
   [The Three Modes §Mode 1](../three-modes.md#mode-1--layout-as-manifest).
 
 ## Quickstart (Mode 3)
@@ -50,9 +52,10 @@ my-zig-workspace/
   zigcalc/src/main.zig       # `extern fn ziglib_add(a, b: i32) i32`
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -122,8 +125,3 @@ No Zig scanner today. All cross-package edges are hand-authored in
 ## See also
 
 - [Cross-language Zig ↔ C/C++](../cross-language/zig-and-c-cpp.md)
-- `Language-Conventions/Zig.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

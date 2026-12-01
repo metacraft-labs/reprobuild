@@ -106,8 +106,9 @@
  *   sandboxed shape -- not one instruction of the build-user path
  *   executes and the launcher behaves exactly as it did before M6.
  *
- *   Empty / comment / unknown-key lines are tolerated for forward
- *   compatibility.
+ *   Empty and comment lines are ignored. Any other line the parser does
+ *   not recognise fails the manifest (see MANIFEST-FORMAT.md, "Forward
+ *   compatibility").
  *
  * CLI surface
  * -----------

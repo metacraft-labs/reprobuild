@@ -40,6 +40,9 @@
 ## ``file://`` arm, realized into a real tool store under a temporary root, and
 ## the ops are the ones ``repro dev-env export`` renders.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, sequtils, strutils, tempfiles, unittest]
 
 import repro_cli_support

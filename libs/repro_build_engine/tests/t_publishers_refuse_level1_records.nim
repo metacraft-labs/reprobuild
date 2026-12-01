@@ -3,12 +3,16 @@
 ## item 1 and its 2026-10-27 rider (§10 decision 13, conflict C3).
 ##
 ## An execution whose monitor evidence is Level 1 (`mesKnownScopeLoss`: a
-## kill-before-flush loss) is stored, and serves THIS host exactly as it did
-## before -- its downstream narrowing lives in the session's memory. That
-## narrowing travels with nothing, so the record must never leave the host:
-## neither cross-host publisher may be offered it. Both publishers are
-## exercised in every case, so removing the Level-1 check from EITHER one
-## turns a case red:
+## kill-before-flush loss) is NOT stored: its record would be keyed on a read
+## set that lacks the lost reads, and the downstream narrowing lives only in
+## the session's memory. It is therefore offered to neither cross-host
+## publisher. A
+## record that an older engine stored with a Level-1 sidecar is refused at
+## the lookup seam (`storedLevel1RecordReason`), so it is neither served nor
+## offered. Both publishers keep their Level-1 check as defence in depth; no
+## case here can reach it any more, and the unstated-level cases below
+## exercise the portable side of the sidecar path. Each case records with
+## both publishers in place:
 ##
 ##   * the portable memo publisher (`finishPortableRecord`), both from the
 ##     live execution and from a later local hit, which is served with no
@@ -102,22 +106,32 @@ type
 
 proc build(project, cacheRoot, capture: string;
            publishers = true; binaryCache = false;
-           extraInputs: seq[string] = @[]): Built =
+           extraInputs: seq[string] = @[];
+           policy = ffpChecksum; metadataOnlyHits = false;
+           skipHitEvidence = false; portable = true): Built =
   ## One build of a builtin whose monitor evidence is `capture`, with a
-  ## recording publisher in each cross-host hook slot.
+  ## recording publisher in each cross-host hook slot. `metadataOnlyHits`
+  ## and `skipHitEvidence` are the CLI's warm-build settings: with a
+  ## metadata-validated `policy` they send a warm build through the
+  ## metadata-only lookup and the whole-graph fast paths.
   var action = builtinAction(bakWriteText, "t-level1-publication",
     cwd = project,
     inputs = @[project / "src" / "main.c"] & extraInputs,
     outputs = [project / "out" / "result.txt"],
     cacheable = true,
-    actionCachePolicy = ffpChecksum,
+    actionCachePolicy = policy,
     text = "built\n",
     governingLockIdentity = lockIdentityOutsideSolvedGraph())
   action.monitorDepfile = capture
   var config = defaultBuildEngineConfig(cacheRoot)
   config.maxParallelism = 1
-  config.portableRoots = @[
-    LogicalRoot(label: "project", path: project, kind: lrkTracked)]
+  config.rebuildMissingOutputsOnCacheHit = metadataOnlyHits
+  config.skipCacheHitEvidence = skipHitEvidence
+  if portable:
+    # Without portable roots the graph is not portable-eligible, which is
+    # what lets a warm build take the whole-graph fast paths.
+    config.portableRoots = @[
+      LogicalRoot(label: "project", path: project, kind: lrkTracked)]
   var portable: ref seq[PortableMemoRecord]
   new(portable)
   var peer: ref seq[PeerOffer]
@@ -179,8 +193,19 @@ suite "M17: neither publisher offers a Level-1 record":
       removeDir(extendedPath(TmpDir))
     createDir(TmpDir)
 
-  test "a Level-1 execution serves locally and is offered to neither publisher":
+  test "a Level-1 execution is not stored, so a later session re-runs it, and is offered to neither publisher":
+    # The record a Level-1 execution would store is keyed on a read set that
+    # lacks the lost reads, and the narrowing that compensates lives in THIS
+    # session's memory. So the record is not stored: a later session, which
+    # has no narrowing, must re-run the action rather than serve it. The
+    # attack: `src/lost.h` is read by the action, but its read is in the
+    # batch the kill lost, so the capture does not name it. Edit it, and a
+    # stored record would be served -- a stale hit on a changed input. (With
+    # the fix the warm run would re-run whether or not the file was edited:
+    # what this case shows is that no record is stored. The edit is what makes
+    # the failure without the fix a stale hit rather than merely a hit.)
     let project = newProject("level1")
+    writeFile(project / "src" / "lost.h", "#define V 1\n")
     let capture = TmpDir / "level1" / "capture.iomon"
     writeCapture(capture, fileRead(project / "src" / "main.c"),
       killBeforeFlush())
@@ -188,34 +213,114 @@ suite "M17: neither publisher offers a Level-1 record":
     let live = build(project, cacheRoot, capture)
     checkpoint(live.trace)
     require live.result.launched
-    # The evidence really is Level 1: the engine said so, and still kept
-    # the record (the next build hits it).
+    # The evidence really is Level 1.
     check "known-scope loss" in live.result.evidence.diagnostics.join("\n")
-    check live.result.portable
+    # Its own record is withheld, with the reason a trace can name.
+    check refusals(live.trace, "cache-skip-monitor-loss").len == 1
+    check "monitor-loss" in live.result.cachePublishSkipReason
+    # Nothing is offered to either cross-host publisher.
     check live.portable.len == 0
     check live.peer.len == 0
-    let portableRefused = refusals(live.trace, "portable-memo-publish-refused")
-    check portableRefused.len == 1
-    check portableRefused.len == 1 and "Level 1" in portableRefused[0]
-    let peerRefused = refusals(live.trace, "peer-cache-publish-refused")
-    check peerRefused.len == 1
-    check peerRefused.len == 1 and "Level 1" in peerRefused[0]
 
-    # Local reuse is unaffected: the record serves this host.
+    # A later session: the lost input changes. No record serves it.
+    writeFile(project / "src" / "lost.h", "#define V 2\n")
     let warm = build(project, cacheRoot, capture)
     checkpoint(warm.trace)
-    check not warm.result.launched
-    check warm.result.status in {asCacheHit, asUpToDate}
-    check readFile(project / "out" / "result.txt") == "built\n"
-    # ...but the portable record a hit derives is the Level-1 record, and is
-    # not offered either. The hit ran no monitor; the level came from the
-    # sidecar the producing run stored.
-    check warm.result.portable
+    check warm.result.launched
+    check warm.result.cacheDecision notin {cdHit}
     check warm.portable.len == 0
     check warm.peer.len == 0
-    let warmRefused = refusals(warm.trace, "portable-memo-publish-refused")
-    check warmRefused.len == 1
-    check warmRefused.len == 1 and "Level 1" in warmRefused[0]
+
+  test "a record an earlier engine stored at Level 1 is not served":
+    # Engines before the fix above stored the Level-1 record, with its level
+    # in the access sidecar. Such a record is still in local caches, and it
+    # would be served after a lost input changed. Planted here as that engine
+    # left it: a Level-0 run's sidecar, rewritten to state Level 1. Falsifier:
+    # removing `storedLevel1RecordReason` from the lookup seam serves it.
+    let project = newProject("stored-level1")
+    let capture = TmpDir / "stored-level1" / "capture.iomon"
+    writeCapture(capture, fileRead(project / "src" / "main.c"))
+    let cacheRoot = TmpDir / "stored-level1" / "cache"
+    let live = build(project, cacheRoot, capture, publishers = false)
+    require live.result.launched
+    let sidecars = accessSidecars(cacheRoot)
+    require sidecars.len == 1
+    let strongHex = extractFilename(sidecars[0]).changeFileExt("")
+    let raw = readFile(extendedPath(sidecars[0]))
+    var stated = decodeInputAccesses(raw.toOpenArrayByte(0, raw.high),
+      strongHex).get()
+    require stated.evidenceLevel == elComplete
+    stated.evidenceLevel = elKnownScopeLoss
+    let planted = encodeInputAccesses(strongHex, stated)
+    var text = newString(planted.len)
+    copyMem(addr text[0], unsafeAddr planted[0], planted.len)
+    writeFile(extendedPath(sidecars[0]), text)
+
+    let warm = build(project, cacheRoot, capture)
+    checkpoint(warm.trace)
+    check warm.result.launched
+    check warm.result.cacheDecision notin {cdHit}
+    check refusals(warm.trace, "cache-record-refused").len == 1
+    check refusals(warm.trace, "cache-record-refused").len == 1 and
+      "known-scope (Level 1)" in refusals(warm.trace, "cache-record-refused")[0]
+
+    # Control: the same record with its sidecar left at Level 0 is served.
+    let control = newProject("stored-level0")
+    let controlCapture = TmpDir / "stored-level0" / "capture.iomon"
+    writeCapture(controlCapture, fileRead(control / "src" / "main.c"))
+    let controlCache = TmpDir / "stored-level0" / "cache"
+    discard build(control, controlCache, controlCapture, publishers = false)
+    let served = build(control, controlCache, controlCapture,
+      publishers = false)
+    check not served.result.launched
+    check refusals(served.trace, "cache-record-refused").len == 0
+
+  test "a record an earlier engine stored at Level 1 is not served on the metadata-only paths":
+    # The warm path a default `repro build` takes for a timestamp-policy
+    # record: a metadata-only projection, whose strong fingerprint is zeroed,
+    # through the per-record arm or (hit evidence skipped) the whole-graph
+    # scan. Each must find the full record's sidecar and refuse it.
+    # Falsifiers: not keeping the projection's source fingerprint, or no
+    # check in the whole-graph scan, serves it.
+    for skip in [false, true]:
+      let tag = if skip: "-scan" else: "-record"
+      let project = newProject("stored-level1-meta" & tag)
+      let capture = TmpDir / ("stored-level1-meta" & tag) / "capture.iomon"
+      writeCapture(capture, fileRead(project / "src" / "main.c"))
+      let cacheRoot = TmpDir / ("stored-level1-meta" & tag) / "cache"
+      let live = build(project, cacheRoot, capture, publishers = false,
+        policy = ffpTimestamp, metadataOnlyHits = true, skipHitEvidence = skip, portable = false)
+      require live.result.launched
+      let sidecars = accessSidecars(cacheRoot)
+      require sidecars.len == 1
+      let strongHex = extractFilename(sidecars[0]).changeFileExt("")
+      let raw = readFile(extendedPath(sidecars[0]))
+      var stated = decodeInputAccesses(raw.toOpenArrayByte(0, raw.high),
+        strongHex).get()
+      stated.evidenceLevel = elKnownScopeLoss
+      let planted = encodeInputAccesses(strongHex, stated)
+      var text = newString(planted.len)
+      copyMem(addr text[0], unsafeAddr planted[0], planted.len)
+      writeFile(extendedPath(sidecars[0]), text)
+      let warm = build(project, cacheRoot, capture, publishers = false,
+        policy = ffpTimestamp, metadataOnlyHits = true, skipHitEvidence = skip, portable = false)
+      checkpoint(tag & "\n" & warm.trace)
+      check warm.result.launched
+      check warm.result.cacheDecision notin {cdHit}
+
+      # Control on the same path: left at Level 0, it is served.
+      let control = newProject("stored-level0-meta" & tag)
+      let controlCapture = TmpDir / ("stored-level0-meta" & tag) /
+        "capture.iomon"
+      writeCapture(controlCapture, fileRead(control / "src" / "main.c"))
+      let controlCache = TmpDir / ("stored-level0-meta" & tag) / "cache"
+      discard build(control, controlCache, controlCapture, publishers = false,
+        policy = ffpTimestamp, metadataOnlyHits = true, skipHitEvidence = skip, portable = false)
+      let served = build(control, controlCache, controlCapture,
+        publishers = false, policy = ffpTimestamp, metadataOnlyHits = true,
+        skipHitEvidence = skip, portable = false)
+      checkpoint(tag & " control\n" & served.trace)
+      check not served.result.launched
 
   test "a Level-0 control is offered to both, stated as Level 0":
     let project = newProject("level0")

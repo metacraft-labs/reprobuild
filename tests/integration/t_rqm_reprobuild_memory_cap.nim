@@ -43,10 +43,26 @@
 ## * The engine reads no host file of the host's: every case names a
 ##   missing one (`memoryCapHostConfig`), so `/etc/runquota/runquotad.toml`
 ##   cannot decide an outcome.
-## * Off costs nothing: with the host mode off and the variable unset, a
-##   build's actions are not placed -- the explicit cgroup root it would use
-##   is never created -- and the policy is inactive. Mutation: placing every
-##   action in the memory-only target whatever the policy says.
+## * Off costs nothing: with the host file's mode off and the variable
+##   unset, or with `RUNQUOTA_MEMORY_CAP=none` whatever the host file says,
+##   a build's actions are not placed -- the explicit cgroup root it would
+##   use is never created -- and the policy is inactive. Mutation: placing
+##   every action in the memory-only target whatever the policy says.
+## * The default: a host file that does not set `[enforcement] memoryCap`
+##   gives RunQuota's platform default (`kill` on Linux and macOS, off on
+##   Windows), narrowed for the build: on Linux it follows placement, so
+##   with placement off the policy is inactive and the header says why, and
+##   with a root of its own (where the units above it are safe) it is `kill`
+##   and active. Actions have ids of their own, so the derived-id rule never
+##   narrows a build. A mode the host file names is never narrowed.
+##   Mutations: reading an absent key as off (macOS, and Linux with a
+##   root, go inactive); the Linux default not following placement (the
+##   placement-off case is then active). The case with a root records the
+##   real unit verdict on the enclosing unit's cgroup, as any launch on the
+##   host does. The policy's word for the helper carries whether the host
+##   file named the mode and why a default was narrowed, and an older word
+##   without them reads as a host-file mode; an unreadable host file is
+##   named in the header.
 ## * The report's wording for each basis (learned, run size, budget,
 ##   advisory, cap reached), and the policy's round trip through the helper's
 ##   command line.
@@ -71,6 +87,7 @@ import repro_core
 import repro_depfile
 import repro_runquota
 import runquota_client
+import runquota_process/memory_cap_unit
 import runquota_process
 
 import repro_test_support
@@ -207,8 +224,15 @@ proc noHostFile(): string =
   getTempDir() / ("repro-memcap-no-host-file-" & $getCurrentProcessId() &
     ".toml")
 
+proc offHostFile(dir: string): string =
+  ## A RunQuota host file that turns the cap off.
+  result = dir / "runquotad-cap-off.toml"
+  writeFile(result, "schema = \"runquota.host-config.v1\"\n" &
+    "[enforcement]\nmemoryCap = \"off\"\n")
+
 proc buildWith(actions: seq[BuildAction]; cacheRoot: string;
-               inline: bool; helper = ""; bypass = false): BuildRunResult =
+               inline: bool; helper = ""; bypass = false;
+               hostConfig = noHostFile()): BuildRunResult =
   runBuild(graph(actions), BuildEngineConfig(
     cacheRoot: cacheRoot,
     runQuotaCliPath: (if helper.len > 0: helper else: getAppFilename()),
@@ -217,7 +241,7 @@ proc buildWith(actions: seq[BuildAction]; cacheRoot: string;
     stderrLimit: 64 * 1024,
     inlineRunQuota: inline,
     bypassRunQuota: bypass,
-    memoryCapHostConfig: noHostFile()))
+    memoryCapHostConfig: hostConfig))
 
 proc ranIn(workRoot, name: string): string =
   ## The cgroup the action `name` ran in, from its output.
@@ -386,6 +410,122 @@ suite "the memory cap on Reprobuild's actions: rules":
     check not off.active
     check encodePolicyArg(off) == ""
     check memoryCapStateText(off).startsWith("off ")
+    # `none` turns the mode off for the build whatever the host file says:
+    # inactive, nothing for the helper, and the header says why. Mutation:
+    # `none` taken as a size or a lift -> active.
+    for mode in [mcmOff, mcmAdvisory, mcmKill]:
+      let none = memoryCapPolicy(mode, "none", false, CgroupRoot(
+        state: crsExplicit, path: "/sys/fs/cgroup/t/r"))
+      check not none.active and none.error.len == 0
+      check encodePolicyArg(none) == ""
+      check memoryCapStateText(none) == "off (" & MemoryCapEnvVar & "=none)"
+      check not memoryCapEnforced(none)
+    # An absent key is RunQuota's platform default, narrowed, not off. The
+    # policy reads the engine's own environment, so the variables that
+    # would change it (a parent lease, a per-run mode, a cgroup root) are
+    # cleared here and restored after, whatever the caller exported.
+    var saved: seq[(string, string, bool)]
+    for name in SavedVariables:
+      saved.add((name, getEnv(name), existsEnv(name)))
+      delEnv(name)
+    try:
+      when defined(macosx):
+        let silent = currentReproMemoryCapPolicy(noHostFile())
+        check silent.hostMode == mcmKill
+        check silent.active and not silent.hostSet
+      elif defined(linux):
+        # THE PLACEMENT ROOT, read as RunQuota's launchers read it: a host
+        # file that cannot be parsed leaves placement off and says why; a
+        # silent one gives RunQuota's default, which is placed or off,
+        # never "unavailable" (a default the host cannot have is quiet).
+        # Mutations: a broken file read as silent (placement by default);
+        # not passing switchByDefault (an unplaceable default reported).
+        let brokenFile = getTempDir() / ("repro-cgroups-broken-" &
+          $getCurrentProcessId() & ".toml")
+        writeFile(brokenFile, "[enforcement]\ncgroups = \"sometimes\"\n")
+        let broken = hostPlacementRoot(brokenFile)
+        removeFile(brokenFile)
+        check broken.state == crsOff
+        check "could not be read" in broken.reason
+        check hostPlacementRoot(noHostFile()).state in {crsDefault, crsOff}
+        # Placement off: the default follows it, quietly.
+        withEnv("RUNQUOTA_CGROUP_ROOT", "off")
+        let quiet = currentReproMemoryCapPolicy(noHostFile())
+        check quiet.hostMode == mcmOff and not quiet.active
+        check not quiet.hostSet
+        check "turned off by RUNQUOTA_CGROUP_ROOT=off" in quiet.modeReason
+        check memoryCapStateText(quiet).startsWith(
+          "off (it follows placement, which is turned off")
+        # `=off` has nothing to lift there, and the header still says why.
+        withEnv("RUNQUOTA_MEMORY_CAP", "off")
+        let liftedQuiet = currentReproMemoryCapPolicy(noHostFile())
+        check memoryCapStateText(liftedQuiet).startsWith(
+          "off (it follows placement, which is turned off")
+        withEnv("RUNQUOTA_MEMORY_CAP", "")
+        # A host file that names a mode is applied as is, placement or not.
+        let killFile = getTempDir() / ("repro-memcap-kill-" &
+          $getCurrentProcessId() & ".toml")
+        writeFile(killFile, "schema = \"runquota.host-config.v1\"\n" &
+          "[enforcement]\nmemoryCap = \"kill\"\n")
+        let named = currentReproMemoryCapPolicy(killFile)
+        removeFile(killFile)
+        check named.hostMode == mcmKill and named.hostSet and named.active
+        check named.modeReason == ""
+        check "kill (host file)" in memoryCapStateText(named)
+        # Placement on, with a root of this test's own. The expected mode is
+        # what a launch would decide for the units above that root (kill
+        # where they are safe, advisory naming why where not), asked the
+        # way RunQuota's launchers ask: this records the real verdict on the
+        # enclosing unit's cgroup, as any launch on this host does.
+        var rootReason = ""
+        let ownRoot = delegatedMemoryRoot(rootReason)
+        if ownRoot.len == 0:
+          echo "  (placement-on default not checked: " & rootReason & ")"
+        else:
+          withEnv("RUNQUOTA_CGROUP_ROOT", ownRoot)
+          let unsafe = memoryCapUnitUnsafeAtLaunch(ownRoot)
+          let placed = currentReproMemoryCapPolicy(noHostFile())
+          checkpoint(placed.modeReason)
+          check placed.active and not placed.hostSet
+          if unsafe.len == 0:
+            check placed.hostMode == mcmKill
+            check placed.modeReason == ""
+            check "kill (default)" in memoryCapStateText(placed)
+          else:
+            check placed.hostMode == mcmAdvisory
+            check unsafe in placed.modeReason
+            check memoryCapStateText(placed).startsWith(
+              "advisory by default: a kill is unsafe")
+          # Nothing was placed: resolving a policy creates no cgroup.
+          check not dirExists(ownRoot)
+    finally:
+      for (name, value, existed) in saved:
+        if existed: putEnv(name, value) else: delEnv(name)
+    # The narrowed policy reaches the helper whole: whether the host file
+    # named the mode, and why a default was narrowed. A policy word from an
+    # engine that predates both fields reads as a host-file mode with no
+    # reason. Mutation: dropping either field from the word.
+    let narrowed = memoryCapPolicy(mcmAdvisory, "", false, CgroupRoot(
+      state: crsExplicit, path: "/sys/fs/cgroup/t/r"), hostSet = false,
+      modeReason = "advisory by default: a kill is unsafe below the unit")
+    var narrowedBack: ReproMemoryCapPolicy
+    var narrowedProblem = ""
+    check decodePolicyArg(encodePolicyArg(narrowed), narrowedBack,
+      narrowedProblem)
+    check narrowedBack.hostMode == mcmAdvisory and not narrowedBack.hostSet
+    check narrowedBack.modeReason == narrowed.modeReason
+    check memoryCapStateText(narrowedBack) == memoryCapStateText(narrowed)
+    var oldBack: ReproMemoryCapPolicy
+    check decodePolicyArg("""{"mode":"kill","env":"","nested":false,""" &
+      """"root":{"state":"off","path":"","reason":"x","holder":"",""" &
+      """"holderLimit":"","holderNote":""}}""", oldBack, narrowedProblem)
+    check oldBack.hostSet and oldBack.modeReason == ""
+    # An unreadable host file falls back to the default and says so.
+    let unreadable = memoryCapPolicy(mcmKill, "", false, CgroupRoot(
+      state: crsExplicit, path: "/sys/fs/cgroup/t/r"),
+      hostProblem = "cannot parse", hostSet = false)
+    check "the host file could not be read: cannot parse" in
+      memoryCapStateText(unreadable)
     # With the host file's mode off there is nothing for `=off` to lift.
     check memoryCapStateText(memoryCapPolicy(mcmOff, "off", false,
       CgroupRoot(state: crsOff))) == "off"
@@ -650,7 +790,7 @@ when defined(linux):
           8, work / "launches")], work / ".repro-cache", inline = true)
       except CatchableError as err:
         refusal = err.msg
-      check "RUNQUOTA_MEMORY_CAP must be off, advisory, kill or a size" in
+      check "RUNQUOTA_MEMORY_CAP must be off, none, advisory, kill or a size" in
         refusal
       check launches(work / "launches") == 0
       # `--no-runquota`: no lease, no grant, no cap; the variable is ignored
@@ -719,16 +859,25 @@ when defined(linux):
         let untouched = testRoot.parentDir / (testRoot.extractFilename &
           "-off.slice")
         withEnv("RUNQUOTA_CGROUP_ROOT", untouched)
-        withEnv("RUNQUOTA_MEMORY_CAP", "")
-        let run = buildWith(@[allocAction(app, work, "plain", "rqm-off", 8,
-          counter)], work / ".repro-cache", inline = true)
-        check run.resultOf("plain").status == asSucceeded
-        check run.memoryCap.resolved
-        check not run.memoryCap.active
-        check not dirExists(untouched)
-        check run.resultOf("plain").memoryCapNote == ""
-        check "their memory cap: off " in runQuotaEnforcementHeaderLine(
-          runQuotaEnforcementRecord(), run.memoryCap)
+        # The host file's mode off with the variable unset, then the
+        # variable `none` with no host file (the platform default, on for
+        # Linux): both inactive, neither touches a cgroup.
+        for (envValue, hostConfig, header) in [
+            ("", offHostFile(work), "their memory cap: off "),
+            ("none", noHostFile(),
+             "their memory cap: off (" & MemoryCapEnvVar & "=none)")]:
+          checkpoint "RUNQUOTA_MEMORY_CAP=" & envValue
+          withEnv("RUNQUOTA_MEMORY_CAP", envValue)
+          let run = buildWith(@[allocAction(app, work, "plain-" & envValue,
+            "rqm-off", 8, counter)], work / ".repro-cache", inline = true,
+            hostConfig = hostConfig)
+          check run.resultOf("plain-" & envValue).status == asSucceeded
+          check run.memoryCap.resolved
+          check not run.memoryCap.active
+          check not dirExists(untouched)
+          check run.resultOf("plain-" & envValue).memoryCapNote == ""
+          check header in runQuotaEnforcementHeaderLine(
+            runQuotaEnforcementRecord(), run.memoryCap)
         if dirExists(untouched):
           discard removeEmptyCgroup(untouched)
 

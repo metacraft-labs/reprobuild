@@ -180,15 +180,17 @@ store-the-body-in-a-template shape described in
 it as a template that each consumption mode instantiates with its own bindings,
 so the compiler resolves the `when` and the macro never sees it.
 
-This is **no longer a blocker for per-platform layout**, and an earlier revision
-of these notes said it was. Since the setters take expressions, the preferred
-route works today: a `func` over a layout enum, called at the point of
-declaration.
+This is **not a blocker for per-platform layout**. Since the setters take
+expressions, the preferred route is a `func` over a layout enum, called at the
+point of declaration. For the directory a shared library loads from, the
+declaration is the providing package's `runtimeLibrary`, one per host slice;
+`library`'s `exportedPath` is a Nim source path and never holds a DLL directory
+(`runtime-library-dependencies.md`, "The gap").
 
 ```nim
-library clingo:
-  kind: shared
-  exportedPath: runtimeLibDir(plConda)   # "Library/bin"
+package clingo:
+  runtimeLibrary "clingo", dir = runtimeLibDir(plConda),   # "Library/bin"
+    cpu = "x86_64", os = "windows"
 ```
 
 `repro_dsl_stdlib/prefix_layout` provides that vocabulary. `when` remains the
