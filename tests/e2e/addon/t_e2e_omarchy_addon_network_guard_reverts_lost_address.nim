@@ -209,21 +209,8 @@ proc runBase(base: BaseImage; record: JsonNode): seq[string] =
     let (repro, sha) = g.installArtefact()
     record["artefactSha256"] = %sha
     let account = accountFor(base)
-    # The base's own snapper-cleanup.timer fires snapper-cleanup.service
-    # ten minutes after EVERY boot (``OnBootSec=10min``), and that unit
-    # pulls in nss-user-lookup.target. This gate reboots the guest several
-    # times and, on a loaded host, runs well past ten minutes after a
-    # boot, so a firing landed between two fingerprints and both units
-    # showed up as changes no switch made (measured at cc302140a9, controls
-    # (r n+i) and (w)). Nothing here depends on the base's own cleanup
-    # (the add-on's snapshots are its own, counted by `addonRows`), so the
-    # timer is masked before the baseline, as the test bed masks the
-    # keyring refresh timer (`arch_testbed`), and the mask is part of every
-    # fingerprint the gate compares.
-    let mask = g.exec("systemctl mask --now snapper-cleanup.timer >/dev/null && " &
-      "[ \"$(systemctl is-enabled snapper-cleanup.timer)\" = masked ]", 60)
-    step("baseline: the base's snapper-cleanup.timer is masked",
-         mask.exitCode == 0, mask.stdout & mask.stderr)
+    # (The base's snapper-cleanup.timer is masked by ``bootNetBed``, before
+    # this baseline.)
     # The baseline after a reboot of its own, so the first boot's one-shot
     # units are behind it, as they are behind every later boot (as the
     # root-snapshot gate does).
