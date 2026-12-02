@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22502,
-      "suite": 5292
+      "case": 22507,
+      "suite": 5294
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26769,
+      "nim-unittest": 26776,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27794,
+    "itemsTotal": 27801,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -364,21 +364,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22502,
-    "casesAddressableThroughTheSurface": 21183,
+    "caseItemsInCatalog": 22507,
+    "casesAddressableThroughTheSurface": 21188,
     "collidingIdentities": 19,
-    "distinctCaseIdentities": 22481,
+    "distinctCaseIdentities": 22486,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3405,
-      "compared": 3414,
+      "agree": 3406,
+      "compared": 3415,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3414,
+    "sourcesAddressableThroughTheSurface": 3415,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3422,
-    "trackedStaticCaseCount": 21599
+    "trackedNimSuiteSources": 3423,
+    "trackedStaticCaseCount": 21604
   },
   "schemaVersion": 2,
   "surface": {
@@ -2150,6 +2150,7 @@
     "tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.nim",
     "tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_jit_symfile_accepted_by_gdb.nim",
     "tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_register_frame_abi_detection.nim",
+    "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
     "tests/e2e/hcr-portable-rbhcr/t_hcr_rb_application_abi_contract.nim",
     "tests/e2e/hcr-watch/t_e2e_hcr_watch_inference.nim",
     "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",

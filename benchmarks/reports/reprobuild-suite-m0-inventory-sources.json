@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3422,
+    "nimTestBinaries": 3423,
     "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
-    "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3486
+    "staticallyDetectedRuntimeCompilerFlowTests": 168,
+    "testEntries": 3487
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1924,7 +1924,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1951,
+      "integration": 1952,
       "platform/destructive": 213,
       "pure unit": 871,
       "unclassified": 419
@@ -2147,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3422,
+    "nimTestBinaryCount": 3423,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3486
+    "testEntryCount": 3487
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -4296,6 +4296,54 @@
         }
       ],
       "source": "tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "PatchableCompileFlags",
+            "PatchableLinkFlags",
+            "alphaSrc",
+            "betaSrc",
+            "caseDir",
+            "patchObj",
+            "repoRoot",
+            "targetBin"
+          ],
+          "line": 141,
+          "path": "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
+          "patterns": [
+            "gcc"
+          ],
+          "snippet": "@[\"gcc\", \"-O2\", \"-g\"] & PatchableCompileFlags &"
+        },
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "PatchableCompileFlags",
+            "PatchableLinkFlags",
+            "alphaSrc",
+            "betaSrc",
+            "caseDir",
+            "patchObj",
+            "repoRoot",
+            "targetBin"
+          ],
+          "line": 160,
+          "path": "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
+          "patterns": [
+            "gcc"
+          ],
+          "snippet": "\"gcc\", \"-c\", \"-O2\", \"-fcf-protection=full\", \"-ffunction-sections\","
+        }
+      ],
+      "source": "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim"
     },
     {
       "class": "integration",
@@ -42479,6 +42527,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_hcr_agent",
+        "repro_hcr_linkgraph",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_hcr_rb_application_abi_contract",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -69000,7 +69069,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_hcr_agent_protocol.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 28,
+      "staticCaseCount": 30,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -69017,7 +69086,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_hcr_agent_runtime.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

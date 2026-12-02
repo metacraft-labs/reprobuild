@@ -40,7 +40,7 @@ proc patchRequest(patchBytes: seq[byte]): HcrAgentMessage =
     messageId: "coordinator-patch-request-1",
     kind: hmkPatchRequest,
     patchRequest: HcrPatchRequest(
-      schemaId: HcrPatchRequestSchemaId,
+      schemaId: HcrPatchRequestSchemaIdV1,
       patchId: "patch-0001",
       supportProfile: SupportProfile,
       mode: hpmDirect,

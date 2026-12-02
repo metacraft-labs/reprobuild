@@ -9,7 +9,26 @@ const
   HcrAgentProtocolSchemaId* = "reprobuild.hcr.agent-protocol.message.v1"
   HcrAgentProtocolVersion* = 1'u32
   HcrAgentTransportScope* = "hcr-agent-protocol"
-  HcrPatchRequestSchemaId* = "reprobuild.hcr.agent-protocol.patch-request.v1"
+  HcrPatchRequestSchemaIdV1* = "reprobuild.hcr.agent-protocol.patch-request.v1"
+    ## The legacy request shape: targets named by bare `targetSymbols` only.
+    ## Still accepted, and still what a producer sends when it cannot read the
+    ## binding of its target from the recompiled object (the Mach-O arm today).
+    ## An agent resolves it by name and refuses an ambiguous match; it can
+    ## never select one of two same-named `static` definitions.
+  HcrPatchRequestSchemaId* = "reprobuild.hcr.agent-protocol.patch-request.v2"
+    ## HCR-Overview §4.3: every target is named by a `SymbolRef`. A v2 request
+    ## carries `targetSymbolRefs`, one per `targetSymbols` entry, and is refused
+    ## without them (`validateTargetSymbolRefs`).
+
+  HcrPatchTargetSymbolRefsCapability* = "patch-target-symbol-refs"
+    ## Advertised in `HcrHello.capabilities` by an agent that reads
+    ## `targetSymbolRefs`. A coordinator refuses to send a v2 request to an
+    ## agent without it: an older agent would ignore the refs, resolve the bare
+    ## name and retry `changedFunctions[0]` (HCR-Overview §4.3.1).
+
+  HcrSymbolBindingGlobal* = "global"
+  HcrSymbolBindingWeak* = "weak"
+  HcrSymbolBindingLocal* = "local"
 
   HcrAgentProtocolVersionSourceReload* = 2'u32
     ## GDH design §4.4. `protocolVersion` 1 is the pre-`sourceChanged` wire;
@@ -231,6 +250,16 @@ type
       ## actionable fact, and the provider reads `PR_GET_MDWE` rather than
       ## guessing which one it is.
 
+  HcrSymbolRef* = object
+    ## The wire spelling of HCR-Overview §4.3's `SymbolRef`, as far as the
+    ## agent's patch-target lookup uses it (Linux-ELF-Provider §7.4). `hidden`
+    ## and `comdatGroup` are not carried yet: no producer can fill them.
+    symbolName*: string
+    binding*: string          ## `global`, `weak` or `local`, as the recompiled object declares it
+    translationUnit*: string  ## governing STT_FILE for a local target; empty otherwise
+    image*: string            ## suffix of the loaded image's path; empty = unspecified
+    linkValue*: uint64        ## link-time st_value of the definition; 0 = absent
+
   HcrPatchRequest* = object
     schemaId*: string
     patchId*: string
@@ -238,6 +267,10 @@ type
     mode*: HcrPatchMode
     changedFunctions*: seq[string]
     targetSymbols*: seq[string]
+    targetSymbolRefs*: seq[HcrSymbolRef]
+      ## v2. One `SymbolRef` per `targetSymbols` entry, naming the same symbol.
+      ## A local target carries its translation unit, so the agent runs a
+      ## qualified lookup and a qualified miss is final.
     directPatchPayload*: HcrProtocolPayload
     debugObjectPayload*: HcrProtocolPayload
     unwindMetadataPayload*: HcrProtocolPayload
@@ -542,15 +575,78 @@ proc helloJson(value: HcrHello): JsonNode =
     if not value.patchingSupported and value.unsupportedReason.len > 0:
       result["unsupportedReason"] = newJString(value.unsupportedReason)
 
+proc symbolRefJson(value: HcrSymbolRef): JsonNode =
+  ## `linkValue` travels as a hex string: a uint64 does not fit a JSON integer
+  ## in every parser, and the C agent reads it with `strtoull`.
+  %*{
+    "symbolName": value.symbolName,
+    "binding": value.binding,
+    "translationUnit": value.translationUnit,
+    "image": value.image,
+    "linkValue": (if value.linkValue == 0: ""
+                  else: "0x" & value.linkValue.toHex.toLowerAscii.strip(
+                    leading = true, trailing = false, chars = {'0'}))
+  }
+
+proc validateTargetSymbolRefs*(request: HcrPatchRequest) =
+  ## HCR-Overview §4.3 for the wire request. A v2 request names every target by
+  ## a `SymbolRef`; a local one without its translation unit is refused rather
+  ## than resolved by name, and a global one attributed to a source file is
+  ## refused because the attribution would be false (Linux-ELF-Provider §7.4).
+  if request.schemaId == HcrPatchRequestSchemaIdV1 or request.schemaId.len == 0:
+    if request.targetSymbolRefs.len > 0:
+      raise newException(ValueError,
+        "patch request " & HcrPatchRequestSchemaIdV1 &
+          " cannot carry targetSymbolRefs; they are " & HcrPatchRequestSchemaId)
+    return
+  if request.schemaId != HcrPatchRequestSchemaId:
+    raise newException(ValueError,
+      "unsupported HCR patch request schema: " & request.schemaId)
+  if request.targetSymbols.len == 0 or
+      request.targetSymbolRefs.len != request.targetSymbols.len:
+    raise newException(ValueError,
+      "patch request " & HcrPatchRequestSchemaId & " must carry one " &
+        "targetSymbolRefs entry per targetSymbols entry (got " &
+        $request.targetSymbolRefs.len & " for " & $request.targetSymbols.len &
+        ")")
+  for i, item in request.targetSymbolRefs:
+    if item.symbolName.len == 0 or item.symbolName != request.targetSymbols[i]:
+      raise newException(ValueError,
+        "targetSymbolRefs[" & $i & "] names '" & item.symbolName &
+          "' but targetSymbols[" & $i & "] is '" & request.targetSymbols[i] & "'")
+    case item.binding
+    of HcrSymbolBindingLocal:
+      if item.translationUnit.len == 0:
+        raise newException(ValueError,
+          "target-ref-unqualified-local: targetSymbolRefs[" & $i & "] '" &
+            item.symbolName & "' is a local symbol with no translationUnit; " &
+            "it is refused rather than resolved by name")
+    of HcrSymbolBindingGlobal, HcrSymbolBindingWeak:
+      if item.translationUnit.len > 0:
+        raise newException(ValueError,
+          "targetSymbolRefs[" & $i & "] '" & item.symbolName & "' is " &
+            item.binding & " but carries translationUnit '" &
+            item.translationUnit & "'; STT_FILE governs local symbols only")
+    else:
+      raise newException(ValueError,
+        "targetSymbolRefs[" & $i & "] has unknown binding '" & item.binding & "'")
+
 proc patchRequestJson*(request: HcrPatchRequest): JsonNode =
   result = newJObject()
   result["schemaId"] = newJString(
-    if request.schemaId.len == 0: HcrPatchRequestSchemaId else: request.schemaId)
+    if request.schemaId.len > 0: request.schemaId
+    elif request.targetSymbolRefs.len > 0: HcrPatchRequestSchemaId
+    else: HcrPatchRequestSchemaIdV1)
   result["patchId"] = newJString(request.patchId)
   result["supportProfile"] = newJString(request.supportProfile)
   result["mode"] = newJString(request.mode.patchModeName)
   result["changedFunctions"] = stringArray(request.changedFunctions)
   result["targetSymbols"] = stringArray(request.targetSymbols)
+  if request.targetSymbolRefs.len > 0:
+    var refs = newJArray()
+    for item in request.targetSymbolRefs:
+      refs.add symbolRefJson(item)
+    result["targetSymbolRefs"] = refs
   result["directPatchPayload"] = payloadJson(request.directPatchPayload)
   result["debugObjectPayload"] = payloadJson(request.debugObjectPayload)
   result["unwindMetadataPayload"] = payloadJson(request.unwindMetadataPayload)
@@ -785,6 +881,33 @@ proc parseHello(node: JsonNode): HcrHello =
     patchingSupportedReported: patchingSupportedPresent,
     unsupportedReason: node.optionalStr("unsupportedReason"))
 
+proc parseSymbolRefs(node: JsonNode): seq[HcrSymbolRef] =
+  if not node.hasKey("targetSymbolRefs"):
+    return @[]
+  let values = node["targetSymbolRefs"]
+  if values.kind != JArray:
+    raise newException(ValueError, "targetSymbolRefs must be an array")
+  for value in values:
+    if value.kind != JObject:
+      raise newException(ValueError, "targetSymbolRefs entry is not an object")
+    if value.hasKey("linkValue") and value["linkValue"].kind notin {JString, JNull}:
+      raise newException(ValueError,
+        "targetSymbolRefs linkValue must be a 0x hex string")
+    let linkText = value.optionalStr("linkValue")
+    var linkValue = 0'u64
+    if linkText.len > 0:
+      if not linkText.startsWith("0x") or linkText.len == 2:
+        raise newException(ValueError,
+          "targetSymbolRefs linkValue is not a 0x-prefixed hex string: " &
+            linkText)
+      linkValue = fromHex[uint64](linkText[2 .. ^1])
+    result.add HcrSymbolRef(
+      symbolName: value.requireStr("symbolName"),
+      binding: value.requireStr("binding"),
+      translationUnit: value.optionalStr("translationUnit"),
+      image: value.optionalStr("image"),
+      linkValue: linkValue)
+
 proc parsePatchRequest*(node: JsonNode): HcrPatchRequest =
   result = HcrPatchRequest(
     schemaId: node.optionalStr("schemaId"),
@@ -793,6 +916,7 @@ proc parsePatchRequest*(node: JsonNode): HcrPatchRequest =
     mode: parsePatchMode(node.requireStr("mode")),
     changedFunctions: node.stringSeq("changedFunctions"),
     targetSymbols: node.stringSeq("targetSymbols"),
+    targetSymbolRefs: node.parseSymbolRefs(),
     directPatchPayload: node.parsePayload("directPatchPayload"),
     debugObjectPayload: node.parsePayload("debugObjectPayload"),
     unwindMetadataPayload: node.parsePayload("unwindMetadataPayload"),
@@ -800,7 +924,9 @@ proc parsePatchRequest*(node: JsonNode): HcrPatchRequest =
     changedFiles: node.optionalStringSeq("changedFiles"),
     changedTypes: node.parseTypeLayoutChanges())
   if result.schemaId.len == 0:
-    result.schemaId = HcrPatchRequestSchemaId
+    # A request without a schema id predates v2: it is the bare-name shape.
+    result.schemaId = HcrPatchRequestSchemaIdV1
+  result.validateTargetSymbolRefs()
 
 proc parseCodePatchEvent(node: JsonNode): HcrCodePatchEvent =
   ## Absent means the agent did not attempt a code-patch event at all (a
