@@ -655,6 +655,107 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     require found.hit.isSome
     check found.hit.get().strongHex == record.strongHex
 
+  test "a slot the cache will not serve is not taken for a free one":
+    # The producer's own entry for its cache trusts only another key, so
+    # every occupied slot it reads back is refused on trust. Slot 0 is
+    # free (the cache says so), so the producer writes it; reading its own
+    # write back is refused, which is not "someone else took it".
+    let p = project("untrusted-own", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "built")
+    let weak = repeat('1', 64)
+    let record = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    var producer = remote("untrusted-own-producer")
+    producer.endpoints[0].trustedSigners = @[peerAuth.generateKeypair().publicKey]
+    producer.endpoints[0].enforceTrust = true
+    let published = publishMemo(producer, rootsOf(p), record)
+    checkpoint(published.reason)
+    check not published.ok
+    check published.slot == -1
+    check "path-set slot 0" in published.reason
+    check "cannot be read" in published.reason
+    check "not trusted" in published.reason
+    check "written but not confirmed" in published.reason
+    check "hold other path sets" notin published.reason
+    # Only slot 0 was written: a consumer that trusts the key finds its
+    # one path set, where every one of the sixteen slots used to be filled.
+    check remoteCandidatePathSets(remote("untrusted-own-check"), weak).len == 1
+
+  test "an occupied slot that cannot be read is not written over":
+    # Slot 0 holds one producer's path set. A second producer, whose
+    # entry for the cache trusts only its own key, cannot read it and must
+    # neither publish over it nor skip past it.
+    let p = project("occupied", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "first")
+    let weak = repeat('2', 64)
+    let first = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    let seeded = publishMemo(remote("occupied-first"), rootsOf(p), first)
+    checkpoint(seeded.reason)
+    require seeded.ok
+    require seeded.slot == 0
+    writeFile(p / "src" / "main.h", "")
+    writeFile(p / "out" / "o.txt", "second")
+    let second = recordFor(p, weak, "out/o.txt",
+      reads = @["src/main.c", "src/main.h"])
+    let otherKp = peerAuth.generateKeypair()
+    var producer = remote("occupied-second")
+    producer.keypair = otherKp
+    producer.endpoints[0].trustedSigners = @[otherKp.publicKey]
+    producer.endpoints[0].enforceTrust = true
+    let published = publishMemo(producer, rootsOf(p), second)
+    checkpoint(published.reason)
+    check not published.ok
+    check "path-set slot 0" in published.reason
+    check "cannot be read" in published.reason
+    # Slot 0 still holds the first path set, and no second one was added.
+    let held = remoteCandidatePathSets(remote("occupied-check"), weak)
+    check held.len == 1
+    if held.len == 1:
+      check pathSetHash(held[0]) == pathSetHash(first.pathSet)
+
+  test "a lookup that cannot read a slot misses naming why, not as unpublished":
+    let p = project("unreadable-lookup", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "built")
+    let weak = repeat('3', 64)
+    let record = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    require publishMemo(remote("unreadable-lookup-pub"), rootsOf(p),
+      record).ok
+    var consumer = remote("unreadable-lookup-consumer")
+    consumer.endpoints[0].trustedSigners =
+      @[peerAuth.generateKeypair().publicKey]
+    consumer.endpoints[0].enforceTrust = true
+    let refused = lookupRemoteMemo(consumer, rootsOf(p), weak)
+    checkpoint(refused.reason)
+    check refused.hit.isNone
+    check "path-set slot 0" in refused.reason
+    check "cannot be read" in refused.reason
+    # A cache that is not there is not a cache without the slot either.
+    let gone = startOtherServer()
+    stopServer(gone.process)
+    var offline = remote("unreadable-lookup-offline")
+    offline.endpoints[0].baseUrl = gone.url
+    let unreachable = lookupRemoteMemo(offline, rootsOf(p), weak)
+    checkpoint(unreachable.reason)
+    check unreachable.hit.isNone
+    check "cannot be read" in unreachable.reason
+    # Free means every cache said so: one that answers "no such key" does
+    # not make the slot free while another cannot be reached.
+    var mixed = remote("unreadable-lookup-mixed")
+    mixed.endpoints = @[SubstituteEndpoint(baseUrl: gone.url,
+      trustedSigners: @[kp.publicKey], priority: 10)] & mixed.endpoints
+    let half = lookupRemoteMemo(mixed, rootsOf(p), repeat('7', 64))
+    checkpoint(half.reason)
+    check half.hit.isNone
+    check "cannot be read" in half.reason
+    # The control: a weak fingerprint nothing was published for is free.
+    let free = lookupRemoteMemo(remote("unreadable-lookup-free"), rootsOf(p),
+      repeat('4', 64))
+    checkpoint(free.reason)
+    check free.hit.isNone
+    check "cannot be read" notin free.reason
+
 suite "Cache-Scope P3.4 — lookup without materialization":
 
   setup:

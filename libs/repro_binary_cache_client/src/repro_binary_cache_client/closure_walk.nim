@@ -52,6 +52,13 @@ type
     ## reading the message; `substituteInProcess` folds it into
     ## `InProcessOutcome.trustRejected` across every endpoint it tried.
 
+  ClosureWalkAbsentError* = object of ClosureWalkError
+    ## The endpoint answered that the ROOT's key does not exist (HTTP 404 for
+    ## its manifest). Only this means "nothing is published there": a
+    ## transport failure, a refusal, a manifest that does not verify, or a
+    ## missing closure member raise another `ClosureWalkError`, so a caller
+    ## that treats a key as free (a path-set slot) can tell the two apart.
+
 proc hexOfDigest(d: Blake3Hash): string =
   bcsKey.digestToHex(d)
 
@@ -60,6 +67,9 @@ proc fetchManifestRaw(pool: HttpPool;
                       entryKeyHex: string): seq[byte] =
   let url = endpoint.baseUrl & "/manifests/" & entryKeyHex
   let (statusCode, body) = pool.getEntireBody(url)
+  if statusCode == 404:
+    raise newException(ClosureWalkAbsentError,
+      "GET " & url & ": no such entry (HTTP 404)")
   if statusCode != 200:
     raise newException(ClosureWalkError,
       "GET " & url & " failed: HTTP " & $statusCode)
@@ -131,7 +141,17 @@ proc planClosure*(ctx: ClientContext;
     workQueue.delete(0)
     if visited.hasKey(key):
       continue
-    let manifest = fetchAndVerifyManifest(ctx, pool, endpoint, key)
+    let manifest =
+      try:
+        fetchAndVerifyManifest(ctx, pool, endpoint, key)
+      except ClosureWalkAbsentError as e:
+        # Only the root's absence is "not published"; a member missing
+        # under a published root is a broken closure.
+        if key == rootEntryKeyHex:
+          raise
+        raise newException(ClosureWalkError,
+          "closure member " & key & " of " & rootEntryKeyHex &
+          " is missing: " & e.msg)
     visited[key] = manifest
     var children: seq[string] = @[]
     for depRef in manifest.depReferences:
