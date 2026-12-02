@@ -2719,11 +2719,14 @@ proc unboundNixStoreRootRefusal*(root: string): string =
   ## (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6). So a
   ## record keyed on the path alone is refused by every cross-host publisher
   ## and by the consumer it is offered to, and its local key is left as it
-  ## is (decision 13 C5's pattern).
+  ## is (decision 13 C5's pattern). A root this host's store holds a NAR
+  ## hash for is bound by it in both cross-host keys and is not refused;
+  ## `root` is one it holds none for (not registered, or no store to ask).
   if root.len == 0:
     return ""
   "its key binds the Nix store path " & root & " by its path alone, " &
-    "with no NAR hash: another host can hold other bytes under that path"
+    "with no NAR hash this host's store holds for it: another host can " &
+    "hold other bytes under that path"
 
 proc publicationRefusal*(record: ActionResultRecord;
                          level: EvidenceLevel;

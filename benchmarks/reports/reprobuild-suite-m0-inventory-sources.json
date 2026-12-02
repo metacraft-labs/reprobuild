@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3415,
+    "nimTestBinaries": 3416,
     "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 167,
-    "testEntries": 3479
+    "testEntries": 3480
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1924,7 +1924,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1946,
+      "integration": 1947,
       "platform/destructive": 212,
       "pure unit": 871,
       "unclassified": 418
@@ -2147,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3415,
+    "nimTestBinaryCount": 3416,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3479
+    "testEntryCount": 3480
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -12505,7 +12505,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 16,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13786,6 +13786,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "io_mon",
         "repro_build_engine",
         "repro_hash",
         "repro_local_store",
@@ -13795,7 +13796,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_build_engine/tests/t_isolated_action_environment.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -17128,7 +17129,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/t_m5_peer_cache_build_wiring.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -25573,7 +25574,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 8,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -29074,6 +29075,32 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_publishers_bind_path_nix_store_roots_by_nar_hash",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_binary_cache_client",
+        "repro_build_engine",
+        "repro_cas_store",
+        "repro_cli_support",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": true,
+      "source": "libs/repro_peer_cache/tests/t_publishers_bind_path_nix_store_roots_by_nar_hash.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_publishers_refuse_unbound_nix_store_records",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -29149,7 +29176,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_peer_cache/tests/t_verifier_walks_agree.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

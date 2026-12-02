@@ -12385,6 +12385,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_peer_cache_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_peer_cache/tests/t_publishers_bind_path_nix_store_roots_by_nar_hash.nim",
+    binary: "build/test-bin/t_publishers_bind_path_nix_store_roots_by_nar_hash",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath(\"build/test-tmp/m19bind-\" & testCa..."),
+  TestSpec(
     source: "libs/repro_peer_cache/tests/t_publishers_refuse_unbound_nix_store_records.nim",
     binary: "build/test-bin/t_publishers_refuse_unbound_nix_store_records",
     defines: @[],

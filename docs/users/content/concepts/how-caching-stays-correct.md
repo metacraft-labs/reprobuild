@@ -10,6 +10,7 @@ verifies:
   tests:
     - tests/integration/t_monitored_zero_output_edge_input_completeness.nim
     - libs/repro_build_engine/tests/t_builtin_kinds_with_undeclared_reads_do_not_publish.nim
+    - libs/repro_cli_support/tests/t_m5_peer_cache_build_wiring.nim
 unverified:
   - claim: "The fingerprint covers the command and its environment, each tool's identity, and the contents and lookup outcomes in the action's evidence."
     reason: "Summarised from the caching design; no test is cited for the composition as a whole."
@@ -115,7 +116,33 @@ Each action that runs, or would run, carries a reason, such as
 
 - Inputs outside the file system. Network responses, the clock and random numbers are not files. An action that depends on them needs to be made deterministic, or declared not cacheable.
 - Tools that bypass the monitor. An action whose tools the monitor cannot observe on your platform has incomplete evidence, and so is not reused.
-- Other machines. This page describes reuse on one machine. Sharing results between machines adds rules about who produced a result and who may trust it.
+- Other machines, beyond the rule below. Sharing results between machines adds rules about who produced a result and who may trust it.
+
+## Sharing results with other machines
+
+A result made on one machine is offered to another only if nothing outside
+its record could have shaped it. The environment is the part people trip
+over: a command that started with your shell's whole environment could have
+read any variable in it, and only the ones it declared are in its
+fingerprint. So reprobuild shares a command's result only when the command
+ran with a closed environment, one that holds just the variables it declared
+and the values those variables had.
+
+Which commands run that way depends on how you build:
+
+- With portable caching on (`REPRO_PORTABLE_CACHE=1`), every command runs
+  with a closed environment, so the environment keeps no result from being
+  shared, through the LAN peer cache (`repro build --peer-cache=lan://…`)
+  or the portable cache. The other conditions still apply: complete
+  evidence, among them.
+- With portable caching off, commands start from the environment `repro`
+  was started with. The LAN peer cache then shares only reprobuild's own
+  built-in steps, which run no command, and commands that a recipe launches
+  in an isolated environment (a Rust build script is one). The trace of any
+  other command says `the action inherits the build's whole environment`.
+  Turning portable caching on shares the rest.
+
+Either way, results are still reused on the machine that made them.
 
 ## Related
 

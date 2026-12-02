@@ -81,9 +81,9 @@ suite "the published-trace record v3":
     check back.tool.len == 1
     check back.tool[0].path == "project:tools/cc"
     check recordConsistencyReason(back) == ""
-    check decodeItem(bytes).elems[0].text == "rbpm-v3"
+    check decodeItem(bytes).elems[0].text == "rbpm-v4"
     check decodePathSet(encodePathSet(back.pathSet)) == back.pathSet
-    check decodeItem(encodePathSet(back.pathSet)).elems[0].text == "rbps-v3"
+    check decodeItem(encodePathSet(back.pathSet)).elems[0].text == "rbps-v4"
 
   test "a link's target and what a read found are fields of their own":
     let root = decodeItem(encodeMemo(v3Record()))
@@ -201,6 +201,25 @@ suite "the published-trace record v3":
       digest: "file", role: irTool)
     expect MemoCodecError:
       discard encodeMemo(v3Record(probeTool))
+
+  test "v3: an rbpm-v3 record or rbps-v3 path set is refused, naming the format":
+    # A v3 record stated every probed file as `file`, the executable ones
+    # too, so it could match a consumer whose probed file is not executable.
+    let legacyMemo = encodeDeterministic(cArray([cText("rbpm-v3"),
+      cText(hex('a'))]))
+    try:
+      discard decodeMemo(legacyMemo)
+      check false
+    except LegacyMemoFormatError as err:
+      check "rbpm-v3" in err.msg
+      check "executable bit" in err.msg
+    let legacyPathSet = encodeDeterministic(cArray([cText("rbps-v3"),
+      cArray([])]))
+    try:
+      discard decodePathSet(legacyPathSet)
+      check false
+    except LegacyMemoFormatError as err:
+      check "rbps-v3" in err.msg
 
   test "v2: an rbpm-v2 record or rbps-v2 path set is refused, naming the format":
     let legacyMemo = encodeDeterministic(cArray([cText("rbpm-v2"),

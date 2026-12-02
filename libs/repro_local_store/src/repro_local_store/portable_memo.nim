@@ -53,6 +53,16 @@
 ## `rbps-v2` path set are refused as legacy, the same way v1 is: none can
 ## state these, so none is read as v3.
 ##
+## ## `rbpm-v4`
+##
+## The current version, field for field `rbpm-v3`. What moved is the identity
+## of a PROBE of a regular file: it states the file's executable bit (`exec`
+## or `file`), where v3 stated every probed file as `file`. A v3 record made
+## while a probed helper was executable says `file` for it, and a consumer
+## whose helper is not executable computes `file` too, so a v3 record could
+## be served to the build it does not describe. `rbpm-v3` and `rbps-v3` are
+## therefore refused as legacy, like v2.
+##
 ## `rbpm-v1` / `rbps-v1` are NOT read. Decoding one raises
 ## `LegacyMemoFormatError`, which a lookup reports as a miss naming the
 ## format; the strong fingerprint domain moved with it (`strong.v2`), so no v1
@@ -123,15 +133,20 @@ type
     ## never read by this build (see the module doc). A miss, not a forgery.
 
 const
-  PathSetTag* = "rbps-v3"
-  MemoTag* = "rbpm-v3"
+  PathSetTag* = "rbps-v4"
+  MemoTag* = "rbpm-v4"
   LegacyPathSetTag* = "rbps-v1"
   LegacyMemoTag* = "rbpm-v1"
   LegacyV2PathSetTag* = "rbps-v2"
   LegacyV2MemoTag* = "rbpm-v2"
+  LegacyV3PathSetTag* = "rbps-v3"
+  LegacyV3MemoTag* = "rbpm-v3"
 
 proc legacyRefusal(tag: string): string =
-  if tag in [LegacyV2MemoTag, LegacyV2PathSetTag]:
+  if tag in [LegacyV3MemoTag, LegacyV3PathSetTag]:
+    "an " & tag & " record (written before rbpm-v4): it states a probed " &
+      "file without its executable bit, so it is not used across hosts"
+  elif tag in [LegacyV2MemoTag, LegacyV2PathSetTag]:
     "an " & tag & " record (written before rbpm-v3): it cannot state a " &
       "symbolic link as such, a Nix store path bound by its NAR hash, or " &
       "the executed tool, so it is not used across hosts"
@@ -212,7 +227,8 @@ proc decodePathSet*(bytes: openArray[byte]): PathSet =
   let root = decodeItem(bytes)
   expect(root.kind == ckArray and root.elems.len >= 1, "path-set envelope")
   expect(root.elems[0].kind == ckText, "path-set tag")
-  if root.elems[0].text in [LegacyPathSetTag, LegacyV2PathSetTag]:
+  if root.elems[0].text in [LegacyPathSetTag, LegacyV2PathSetTag,
+                            LegacyV3PathSetTag]:
     raise newException(LegacyMemoFormatError,
       legacyRefusal(root.elems[0].text))
   expect(root.elems[0].text == PathSetTag and root.elems.len == 2,
@@ -377,7 +393,8 @@ proc decodeMemo*(bytes: openArray[byte]): PortableMemoRecord =
   let root = decodeItem(bytes)
   expect(root.kind == ckArray and root.elems.len >= 1, "memo envelope")
   expect(root.elems[0].kind == ckText, "memo tag")
-  if root.elems[0].text in [LegacyMemoTag, LegacyV2MemoTag]:
+  if root.elems[0].text in [LegacyMemoTag, LegacyV2MemoTag,
+                            LegacyV3MemoTag]:
     raise newException(LegacyMemoFormatError,
       legacyRefusal(root.elems[0].text))
   expect(root.elems[0].text == MemoTag and root.elems.len == 11,
