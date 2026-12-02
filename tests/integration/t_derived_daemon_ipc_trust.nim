@@ -159,6 +159,9 @@
 ## DA-2 for that platform finds every case it has to re-measure.
 
 import std/[os, osproc, sequtils, sets, strutils, tempfiles, unittest]
+when not defined(windows):
+  from std/posix import nil
+  from std/posix import Pid
 
 import io_mon
 import repro_build_engine
@@ -1211,7 +1214,15 @@ suite "derived IPC trust: the daemons this process spawned":
       check daemon != nil
       if daemon != nil:
         checkpoint("inert host, spawned runquotad pid=" & $processID(daemon))
-        check daemon.running
+        when defined(windows):
+          check daemon.running
+        else:
+          # Live, probed without waiting: on POSIX the daemon is not this
+          # process's child (`spawnDetachedUserDaemon` starts it through an
+          # intermediate), so `osproc.running`, which `waitpid`s, fails with
+          # ECHILD on it, as `spawnedDaemonProcess` documents. A signal-0
+          # `kill` answers whether the pid is alive without reaping it.
+          check posix.kill(Pid(processID(daemon)), 0) == 0
         check processStartIdentity(processID(daemon)) == ""
         check not isLiveTrustedPid(processID(daemon))
       check derivedTrustedDaemonRegistry().len == 0

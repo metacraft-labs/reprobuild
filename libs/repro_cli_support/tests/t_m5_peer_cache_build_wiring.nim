@@ -183,6 +183,58 @@ proc consumerConfig(cacheRoot: string;
   result.peerCacheActionFetcher = newFetcher(peer)
   result.peerCacheActionInstaller = newInstaller()
 
+proc privateTools(): string =
+  ## `sh`, `cat` and `cp` copied into a directory of the test's own. A key
+  ## binds the image an action executes and its `PATH` entries by their
+  ## paths, and a record keyed on a `/nix/store` path by its path alone does
+  ## not cross hosts (another host can hold other bytes there). On a Nix
+  ## host every one of these tools is under the store, so the edge runs
+  ## copies outside it. A copy keeps its name, which a multi-call binary
+  ## dispatches on.
+  result = absolutePath(TmpDir / "tools")
+  createDir(result)
+  for tool in ["sh", "cat", "cp"]:
+    let found = findExe(tool)
+    doAssert found.len > 0, tool & " not found on PATH"
+    let copy = result / tool
+    if not fileExists(copy):
+      copyFile(found, copy)   # follows a link (cfSymlinkFollow)
+      setFilePermissions(copy, {fpUserRead, fpUserWrite, fpUserExec})
+
+proc monitoredShellEdge(work, id, command: string;
+                        isolated: bool): BuildAction =
+  ## A MONITORED `sh -c` edge in `work` that reads `input.txt` and writes
+  ## `out/module.dll` (and, optionally, `out/module.lib`). Its monitor
+  ## evidence is an io-mon capture the test writes, handed over as a
+  ## prewired `monitorDepfile` (see the module header).
+  ##
+  ## `isolated` launches it from its declared environment alone, as a cargo
+  ## build-script edge is, with the `PATH` its script needs for `cat` and
+  ## `cp` (`privateTools`). A process edge that inherits the build's whole environment is
+  ## offered to no cross-host publisher, and with portable caching off, as
+  ## in every config here, actions inherit it.
+  let tools = privateTools()
+  result = action(id, @[tools / "sh", "-c", command],
+    cwd = work, inputs = @["input.txt"], outputs = @["out/module.dll"],
+    optionalOutputs = @["out/module.lib"],
+    cacheable = true, actionCachePolicy = ffpHybrid,
+    weakFingerprint = fingerprintForPayload(id),
+    governingLockIdentity = lockIdentityOutsideSolvedGraph())
+  if isolated:
+    result.isolateHostEnvironment = true
+    result.env = @["PATH=" & tools]
+  # The monitor's account of the run: it read its input.
+  let capture = TmpDir / ("capture-" & id & ".iomon")
+  let raw = encodeCanonical(profileRecords(defaultHooksMonitorProfile()) &
+    @[MonitorRecord(kind: mrFileRead, observationKind: moFileRead,
+      osPid: 4242, threadId: 4242, path: work / "input.txt",
+      detail: "")])
+  var text = newString(raw.len)
+  if raw.len > 0:
+    copyMem(addr text[0], unsafeAddr raw[0], raw.len)
+  writeFile(capture, text)
+  result.monitorDepfile = capture
+
 # ---------------------------------------------------------------------------
 # Tests.
 # ---------------------------------------------------------------------------
@@ -199,35 +251,23 @@ suite "LDRV-M5 peer-cache action-bundle build wiring":
     createDir(work)
     createDir(work / "out")
     writeFile(work / "input.txt", "peer product\n")
-    let sh = findExe("sh")
-    require sh.len > 0
+    require findExe("sh").len > 0
+    require findExe("cat").len > 0
     for present in [false, true]:
       let mode = if present: "exported" else: "no-exports"
       let peer: PeerTable = newTable[string, seq[byte]]()
       let command = "cat input.txt > out/module.dll" &
         (if present: "; cp out/module.dll out/module.lib" else: "")
-      var link = action("conditional-" & mode, @[sh, "-c", command],
-        cwd = work, inputs = @["input.txt"], outputs = @["out/module.dll"],
-        optionalOutputs = @["out/module.lib"],
-        cacheable = true, actionCachePolicy = ffpHybrid,
-        weakFingerprint = fingerprintForPayload(mode),
-        governingLockIdentity = lockIdentityOutsideSolvedGraph())
-      # The monitor's account of the run: it read its input.
-      let capture = TmpDir / ("capture-" & mode & ".iomon")
-      let raw = encodeCanonical(profileRecords(defaultHooksMonitorProfile()) &
-        @[MonitorRecord(kind: mrFileRead, observationKind: moFileRead,
-          osPid: 4242, threadId: 4242, path: work / "input.txt",
-          detail: "")])
-      var text = newString(raw.len)
-      if raw.len > 0:
-        copyMem(addr text[0], unsafeAddr raw[0], raw.len)
-      writeFile(capture, text)
-      link.monitorDepfile = capture
+      let link = monitoredShellEdge(work, "conditional-" & mode, command,
+        isolated = true)
       var sourceConfig = producerConfig(TmpDir / ("source-" & mode), peer)
       sourceConfig.bypassRunQuota = true
       sourceConfig.enableCachedOutputRestore()
       let source = runBuild(graph([link]), sourceConfig)
       checkpoint source.results[0].stderr
+      for event in source.trace:
+        if "peer" in event.event or "publish" in event.event:
+          checkpoint event.event & ": " & event.detail
       require source.results[0].status == asSucceeded
       require peer[].len == 1
       removeFile(work / "out/module.dll")
@@ -370,3 +410,32 @@ suite "LDRV-M5 peer-cache action-bundle build wiring":
     let again = runBuild(tsGraph, producerConfig(sourceRoot, peer))
     check not again.results[0].launched
     check peer[].len == 0
+
+  test "a process edge that inherits the build's environment is not offered":
+    # Edge-Derived-Identities.md §3.4 item 5: a record crosses hosts only
+    # from an edge with a closed environment. Without portable caching the
+    # engine launches actions over the inherited environment, so a variable
+    # such an edge reads is in no key, and the LAN peer cache is offered
+    # only builtins and isolated process edges. The same monitored edge as
+    # the first case, not isolated, stays on this host and says why.
+    resetTmp()
+    let work = absolutePath(TmpDir / "work")
+    createDir(work / "out")
+    writeFile(work / "input.txt", "peer product\n")
+    require findExe("sh").len > 0
+    let edge = monitoredShellEdge(work, "inherited", "cat input.txt > out/module.dll",
+      isolated = false)
+    let peer: PeerTable = newTable[string, seq[byte]]()
+    var config = producerConfig(TmpDir / "source", peer)
+    config.bypassRunQuota = true
+    let built = runBuild(graph([edge]), config)
+    checkpoint built.results[0].stderr
+    require built.results[0].status == asSucceeded
+    check peer[].len == 0
+    var refused: seq[string] = @[]
+    for event in built.trace:
+      if event.event == "peer-cache-publish-refused":
+        refused.add(event.detail)
+    check refused.len == 1
+    check refused.len == 1 and
+      "inherits the build's whole environment" in refused[0]

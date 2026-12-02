@@ -64,6 +64,9 @@
 ## unconditionally and the MDWE+anonymous arm goes red while the others stay
 ## green.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[json, os, osproc, streams, strtabs, strutils, unittest]
 # Agent sockets go in a short directory under /tmp, not under the scratch

@@ -69,6 +69,9 @@
 ## Linux only: macOS's ``getpeereid`` path and Windows' named-pipe owner SID
 ## cannot be exercised on a Linux host, and macOS has no user namespaces.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import repro_test_support/reasoned_skip
 import std/[os, osproc, sequtils, strutils, tempfiles, unittest]
 

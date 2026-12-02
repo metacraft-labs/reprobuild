@@ -415,10 +415,10 @@ When DE-G-build-gnome45-from-source builds upstream GNOME 45+:
    present, plant it instead of the jammy gnome-shell 42 .deb.
 3. `/etc/gdm3/custom.conf` is unchanged.
 4. `/etc/wayland-sessions/gnome.desktop` is unchanged.
-5. The compositor swap is **invisible to the rest of the rootfs** — no
-   wayland-session.desktop change, no PAM change, no D-Bus change, no
-   ld.so.conf.d change. Validates that the DE0 foundation is correctly
-   isolated from the compositor identity.
+5. The compositor swap is designed to be **invisible to the rest of
+   the rootfs**: no wayland-session.desktop change, no PAM change, no
+   D-Bus change, no ld.so.conf.d change. The DE-G2 boot test, run on the
+   from-source build with those files unchanged, is what shows that the
+   DE0 foundation is isolated from the compositor identity.
 
-Same architecture-invariance property DE-H1 established for the sway
-→ Hyprland swap.
+DE-H1 relies on the same property for the sway → Hyprland swap.

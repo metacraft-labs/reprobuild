@@ -56,9 +56,10 @@ my-python-workspace/
 The `calc/calc/__main__.py` `from mathlib import add` line is what
 the scanner reads to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -91,7 +92,7 @@ delegates to packaging tools:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   pyproject.toml                # ecosystem manifest
   src/
     my_pkg/__init__.py
@@ -135,11 +136,3 @@ edge. Imports that don't are ecosystem-external.
   detected.
 - **`__pycache__` placement is per-stage.** Bytecode lives next to the
   staged sources under `.repro/build/`, not next to the originals.
-
-## See also
-
-- `Language-Conventions/Python.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

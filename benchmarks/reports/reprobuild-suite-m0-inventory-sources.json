@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3395,
-    "pureUnitConsolidationGroups": 98,
-    "pureUnitTests": 868,
-    "staticallyDetectedRuntimeCompilerFlowTests": 166,
-    "testEntries": 3459
+    "nimTestBinaries": 3420,
+    "pureUnitConsolidationGroups": 100,
+    "pureUnitTests": 871,
+    "staticallyDetectedRuntimeCompilerFlowTests": 167,
+    "testEntries": 3484
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -221,6 +221,20 @@
         "libs/repro_cli_support/tests/t_test_counts_line.nim",
         "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
         "libs/repro_cli_support/tests/t_watch_ct_incremental_flags.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "sources": [
+        "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
+        "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1559,7 +1573,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 26,
+      "count": 25,
       "defines": [],
       "dependencyShape": [
         "repro_dsl_stdlib",
@@ -1590,7 +1604,6 @@
         "tests/unit/t_m9r4_library_api_exports.nim",
         "tests/unit/t_m9r6_convention_narrowing_default_synthesis.nim",
         "tests/unit/t_m9r79_constructors_compile.nim",
-        "tests/unit/t_python3_provides_its_own_name.nim",
         "tests/unit/t_shared_mime_info_dev_stub.nim",
         "tests/unit/t_voice_model_packages.nim"
       ],
@@ -1764,6 +1777,22 @@
       "count": 2,
       "defines": [],
       "dependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/unit",
+      "sources": [
+        "tests/unit/t_m9r12_sh_inline_exec_and_typed_tool_fallback.nim",
+        "tests/unit/t_python3_provides_its_own_name.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
         "io_mon"
       ],
       "owner": "tests/unit",
@@ -1894,11 +1923,11 @@
   ],
   "static": {
     "classificationCounts": {
-      "graph-fixture": 31,
-      "integration": 1936,
-      "platform/destructive": 209,
-      "pure unit": 868,
-      "unclassified": 415
+      "graph-fixture": 32,
+      "integration": 1949,
+      "platform/destructive": 213,
+      "pure unit": 871,
+      "unclassified": 419
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2118,11 +2147,31 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3395,
+    "nimTestBinaryCount": 3420,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3459
+    "testEntryCount": 3484
   },
   "staticallyDetectedRuntimeCompilerFlows": [
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "src"
+          ],
+          "line": 124,
+          "path": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "[getEnv(\"CC\", \"cc\"), \"-O1\", src, \"-o\", dest]))"
+        }
+      ],
+      "source": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim"
+    },
     {
       "class": "graph-fixture",
       "matches": [
@@ -2905,7 +2954,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 580,
+          "line": 583,
           "path": "libs/repro_profile_compile/tests/t_smoke_repro_profile_compile.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -2921,7 +2970,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 596,
+          "line": 599,
           "path": "libs/repro_profile_compile/tests/t_smoke_repro_profile_compile.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -2929,22 +2978,6 @@
           "runtimeCompilerApi": "compileProfileToRbpi",
           "runtimeCompilerApiModule": "repro_profile_compile",
           "snippet": "discard compileProfileToRbpi(stateDir / \"does_not_exist.nim\", opts)"
-        },
-        {
-          "assignedCommandVariable": "",
-          "callableReachable": true,
-          "commandVariableExecuted": false,
-          "directExecutionLine": true,
-          "enclosingCallable": "",
-          "executedVariables": [],
-          "line": 601,
-          "path": "libs/repro_profile_compile/tests/t_smoke_repro_profile_compile.nim",
-          "patterns": [
-            "repro-compile-profile-edge"
-          ],
-          "runtimeCompilerApi": "compileProfileToRbpi",
-          "runtimeCompilerApiModule": "repro_profile_compile",
-          "snippet": "discard compileProfileToRbpi(\"<abs>/home.nim\", opts)"
         },
         {
           "assignedCommandVariable": "",
@@ -2969,7 +3002,23 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 892,
+          "line": 607,
+          "path": "libs/repro_profile_compile/tests/t_smoke_repro_profile_compile.nim",
+          "patterns": [
+            "repro-compile-profile-edge"
+          ],
+          "runtimeCompilerApi": "compileProfileToRbpi",
+          "runtimeCompilerApiModule": "repro_profile_compile",
+          "snippet": "discard compileProfileToRbpi(\"<abs>/home.nim\", opts)"
+        },
+        {
+          "assignedCommandVariable": "",
+          "callableReachable": true,
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "enclosingCallable": "",
+          "executedVariables": [],
+          "line": 895,
           "path": "libs/repro_profile_compile/tests/t_smoke_repro_profile_compile.nim",
           "patterns": [
             "repro-compile-profile-binary"
@@ -2985,7 +3034,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 911,
+          "line": 914,
           "path": "libs/repro_profile_compile/tests/t_smoke_repro_profile_compile.nim",
           "patterns": [
             "repro-compile-profile-binary"
@@ -3488,7 +3537,7 @@
             "src",
             "upstream"
           ],
-          "line": 104,
+          "line": 107,
           "path": "tests/e2e/addon/t_e2e_addon_zero_touch_image_synthesis_boots_converged.nim",
           "patterns": [
             "cc",
@@ -3651,7 +3700,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 264,
+          "line": 267,
           "path": "tests/e2e/gm4c/t_e2e_home_profile_reaches_catalog_apps.nim",
           "patterns": [
             "repro-extract-interface"
@@ -3674,7 +3723,7 @@
             "helper",
             "root"
           ],
-          "line": 288,
+          "line": 292,
           "path": "tests/e2e/gm7/t_e2e_app_vendor_update_and_running_app.nim",
           "patterns": [
             "cc"
@@ -4016,7 +4065,7 @@
             "repro",
             "target"
           ],
-          "line": 189,
+          "line": 192,
           "path": "tests/e2e/hcr-linux-hardening/t_integration_hcr_linux_hardened_host_refuses_at_negotiation.nim",
           "patterns": [
             "gcc"
@@ -4924,7 +4973,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 172,
+          "line": 175,
           "path": "tests/e2e/m83/t_e2e_profile_compile_refuses_noexec_state_dir.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5086,7 +5135,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 188,
+          "line": 191,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5102,7 +5151,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 219,
+          "line": 222,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5118,7 +5167,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 265,
+          "line": 268,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5134,7 +5183,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 319,
+          "line": 322,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5150,7 +5199,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 342,
+          "line": 345,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5166,7 +5215,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 351,
+          "line": 354,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5182,7 +5231,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 372,
+          "line": 375,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5198,7 +5247,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 374,
+          "line": 377,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5214,7 +5263,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 431,
+          "line": 434,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5230,7 +5279,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 441,
+          "line": 444,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5246,7 +5295,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 449,
+          "line": 452,
           "path": "tests/e2e/m83/t_e2e_profile_modules.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5429,7 +5478,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 107,
+          "line": 110,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5445,7 +5494,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 132,
+          "line": 135,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5461,7 +5510,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 149,
+          "line": 152,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5477,7 +5526,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 172,
+          "line": 175,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5493,7 +5542,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 178,
+          "line": 181,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5509,7 +5558,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 197,
+          "line": 200,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5525,7 +5574,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 202,
+          "line": 205,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5541,7 +5590,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 218,
+          "line": 221,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5557,7 +5606,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 247,
+          "line": 250,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5573,7 +5622,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 254,
+          "line": 257,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5589,7 +5638,7 @@
           "directExecutionLine": true,
           "enclosingCallable": "",
           "executedVariables": [],
-          "line": 270,
+          "line": 273,
           "path": "tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim",
           "patterns": [
             "repro-compile-profile-edge"
@@ -5905,7 +5954,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 370,
+          "line": 373,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -5923,7 +5972,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 372,
+          "line": 375,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -7560,7 +7609,7 @@
             "parts",
             "upstream"
           ],
-          "line": 153,
+          "line": 154,
           "path": "tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim",
           "patterns": [
             "nim-argv"
@@ -7663,7 +7712,7 @@
           "executedVariables": [
             "parts"
           ],
-          "line": 52,
+          "line": 53,
           "path": "tests/integration/t_moved_package_without_catalog_names_where_it_looked.nim",
           "patterns": [
             "nim-argv"
@@ -7930,7 +7979,7 @@
             "outPath",
             "runCmd"
           ],
-          "line": 106,
+          "line": 109,
           "path": "tests/integration/t_protocol_document_survives_suite_body_echo.nim",
           "patterns": [
             "nim-variable-argv"
@@ -7949,7 +7998,7 @@
             "outPath",
             "runCmd"
           ],
-          "line": 151,
+          "line": 154,
           "path": "tests/integration/t_protocol_document_survives_suite_body_echo.nim",
           "patterns": [
             "nim-variable-argv"
@@ -8230,7 +8279,7 @@
           "executedVariables": [
             "cmd"
           ],
-          "line": 71,
+          "line": 74,
           "path": "tests/integration/t_repro_test_runner_keys_cases_by_source.nim",
           "patterns": [
             "nim-c"
@@ -8282,7 +8331,7 @@
             "summary",
             "unitConfig"
           ],
-          "line": 592,
+          "line": 595,
           "path": "tests/integration/t_repro_test_runner_process_group_cleanup.nim",
           "patterns": [
             "nim-c"
@@ -8462,7 +8511,7 @@
             "genRoot",
             "nimExe"
           ],
-          "line": 192,
+          "line": 195,
           "path": "tests/integration/t_rp5a_consumer_imports_resource_contract_no_driver.nim",
           "patterns": [
             "nim-compile-verb"
@@ -8521,7 +8570,7 @@
             "c",
             "coldCmd"
           ],
-          "line": 217,
+          "line": 220,
           "path": "tests/integration/t_rp8_lsp_typecheck_and_goto_def.nim",
           "patterns": [
             "nim-compile-verb"
@@ -9894,7 +9943,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "ct_test_surface"
+        "ct_test_surface",
+        "repro_test_support"
       ],
       "owner": "libs/ct_test_surface",
       "requiresReproBinary": true,
@@ -12162,7 +12212,8 @@
         "repro_binary_cache_server",
         "repro_build_engine",
         "repro_local_store",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": true,
@@ -12447,13 +12498,14 @@
         "repro_core",
         "repro_hash",
         "repro_local_store",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": true,
       "source": "libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 16,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -12469,7 +12521,8 @@
         "repro_core",
         "repro_hash",
         "repro_local_store",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": true,
@@ -12727,6 +12780,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_level1_capture_is_never_published",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_portable_hit_restores_stored_outputs",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -12756,7 +12830,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -12775,7 +12850,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -12891,7 +12967,8 @@
       "localDependencyShape": [
         "io_mon",
         "repro_build_engine",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -12912,7 +12989,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -12968,7 +13046,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -12987,7 +13066,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13023,7 +13103,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13076,7 +13157,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13277,7 +13359,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13314,7 +13397,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13487,7 +13571,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13544,7 +13629,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13563,7 +13649,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13602,7 +13689,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13698,6 +13786,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "io_mon",
         "repro_build_engine",
         "repro_hash",
         "repro_local_store",
@@ -13707,7 +13796,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_build_engine/tests/t_isolated_action_environment.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13765,7 +13854,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13861,7 +13951,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_platform"
+        "repro_platform",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13935,7 +14026,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13955,7 +14047,8 @@
         "io_mon",
         "repro_build_engine",
         "repro_core",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -13990,7 +14083,8 @@
         "io_mon",
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14090,7 +14184,8 @@
         "repro_cas_store",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14232,7 +14327,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14253,7 +14349,8 @@
         "repro_core",
         "repro_depfile",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14396,7 +14493,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14525,7 +14623,8 @@
         "repro_build_engine",
         "repro_core",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14665,7 +14764,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14684,7 +14784,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14703,7 +14804,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14729,6 +14831,28 @@
       "requiresReproBinary": true,
       "source": "libs/repro_build_engine/tests/t_whole_graph_shortcut_matches_per_edge_verdict.nim",
       "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_windows_level1_kill_before_flush_canary",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_cas_store",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
+      "sourceSuiteCount": 2,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
@@ -14783,7 +14907,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14843,7 +14968,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14880,7 +15006,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14938,7 +15065,8 @@
         "io_mon",
         "repro_build_engine",
         "repro_core",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14958,7 +15086,8 @@
         "io_mon",
         "repro_build_engine",
         "repro_core",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -14999,7 +15128,8 @@
         "io_mon",
         "repro_build_engine",
         "repro_core",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -15189,7 +15319,8 @@
       "localDependencyShape": [
         "io_mon",
         "repro_build_engine",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -15209,7 +15340,8 @@
         "io_mon",
         "repro_build_engine",
         "repro_core",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
@@ -15517,7 +15649,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cargo_fetch",
       "requiresReproBinary": true,
@@ -15819,6 +15952,7 @@
         "repro_core",
         "repro_lock",
         "repro_selfhost",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -15909,7 +16043,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16001,7 +16136,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_cli_support"
+        "repro_cli_support",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16082,6 +16218,24 @@
       "source": "libs/repro_cli_support/tests/t_cli_parse_reads_only_declared_env.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_companion_solve_files_follow_the_committed_lock",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -16207,7 +16361,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16226,7 +16381,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_core",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16377,7 +16533,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_dev_env_artifacts",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16475,6 +16632,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_h2_reads_every_committed_solve_file",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_hcr_support_profile_follows_the_host",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -16506,6 +16681,7 @@
         "repro_profile",
         "repro_profile_compile",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -16561,7 +16737,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16579,7 +16756,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16601,7 +16779,8 @@
         "repro_cli_support",
         "repro_core",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16778,7 +16957,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_dsl_stdlib",
-        "repro_lock_files"
+        "repro_lock_files",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -16831,6 +17011,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "libs/repro_cli_support",
@@ -16873,6 +17054,7 @@
         "repro_cli_support",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -16894,6 +17076,7 @@
         "repro_cli_support",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -16916,6 +17099,7 @@
         "repro_core",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -16945,7 +17129,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/t_m5_peer_cache_build_wiring.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -16997,7 +17181,8 @@
         "repro_build_engine",
         "repro_cli_support",
         "repro_project_dsl",
-        "repro_provider_runtime"
+        "repro_provider_runtime",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17151,6 +17336,7 @@
         "repro_interface_artifacts",
         "repro_local_store",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -17193,7 +17379,8 @@
         "repro_cli_support",
         "repro_elevation",
         "repro_infra",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17265,7 +17452,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_interface_artifacts",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17445,6 +17633,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "libs/repro_cli_support",
@@ -17463,7 +17652,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_lock_gen"
+        "repro_lock_gen",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17484,6 +17674,7 @@
         "repro_cli_support",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_cli_support",
@@ -17506,6 +17697,25 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_test_counts_line.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_the_lock_writers_move_the_companion_solve_files",
+      "class": "unclassified",
+      "classificationReason": "imports `repro_cli_support {.all.}`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -17576,7 +17786,8 @@
         "repro_dev_env_artifacts",
         "repro_interface_artifacts",
         "repro_lock",
-        "repro_provider_runtime"
+        "repro_provider_runtime",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17745,7 +17956,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_compile_edge_has_no_package_but_locked.nim",
@@ -17763,7 +17976,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17783,7 +17997,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_fetch",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17802,7 +18017,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17821,7 +18037,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_fetch"
+        "repro_nimble_fetch",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17841,7 +18058,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_index",
-        "repro_nimble_reader"
+        "repro_nimble_reader",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17861,7 +18079,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_generator",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17881,7 +18100,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_index",
-        "repro_nimble_reader"
+        "repro_nimble_reader",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17900,7 +18120,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17921,7 +18142,8 @@
       "localDependencyShape": [
         "repro_nimble_index",
         "repro_nimble_reader",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17941,7 +18163,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_generator",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17960,7 +18183,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17979,7 +18203,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_interface_artifacts"
+        "repro_interface_artifacts",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -17998,7 +18223,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18017,7 +18243,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_cli_support"
+        "repro_cli_support",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18036,7 +18263,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18055,7 +18283,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_fetch"
+        "repro_nimble_fetch",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18073,7 +18302,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m6_refresh_rewind_refused.nim",
@@ -18090,7 +18321,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m6_refresh_shows_index_age.nim",
@@ -18107,7 +18340,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m7_build_nim_checked_against_records.nim",
@@ -18124,7 +18359,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m7_cli_build_from_nimble_lock.nim",
@@ -18141,7 +18378,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m7_configured_mirror_tried_before_catalog.nim",
@@ -18158,7 +18397,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m7_hooks_package_refused_as_binary.nim",
@@ -18218,7 +18459,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18238,7 +18480,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18256,7 +18499,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m7_system_nimblepath_canary_never_resolves.nim",
@@ -18295,7 +18540,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_cli_support"
+        "repro_cli_support",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18315,7 +18561,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18333,7 +18580,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m9_develop_overlay_lock.nim",
@@ -18352,7 +18601,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18372,7 +18622,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18392,6 +18643,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "libs/repro_cli_support",
@@ -18411,7 +18663,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18432,7 +18685,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18452,7 +18706,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18470,7 +18725,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_no_nimbledata_written.nim",
@@ -18488,7 +18745,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18507,7 +18765,8 @@
       ],
       "language": "nim",
       "localDependencyShape": [
-        "repro_nimble_fetch"
+        "repro_nimble_fetch",
+        "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
@@ -18832,6 +19091,41 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_receipt",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_nix_receipt.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_store_calls_are_bounded_behind_the_gc_lock",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_nix_store_calls_are_bounded_behind_the_gc_lock.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_store_identity",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -18868,8 +19162,8 @@
     },
     {
       "binary": "build/test-bin/t_nix_store_roots_large_closure",
-      "class": "integration",
-      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -19047,7 +19341,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "libs/repro_core",
       "requiresReproBinary": true,
@@ -19537,7 +19832,8 @@
         "repro_deploy_agent",
         "repro_home_intent",
         "repro_peer_cache",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_deploy_agent",
       "requiresReproBinary": true,
@@ -19593,7 +19889,8 @@
         "repro_deploy_agent",
         "repro_peer_cache",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_deploy_agent",
       "requiresReproBinary": true,
@@ -19857,7 +20154,8 @@
         "repro_elevation",
         "repro_peer_cache",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_deploy_agent",
       "requiresReproBinary": true,
@@ -19905,11 +20203,12 @@
     },
     {
       "binary": "build/test-bin/t_reach_goal_derivation_and_lease_plumbing",
-      "class": "integration",
-      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_distributed_worker",
         "repro_peer_cache",
         "repro_workspace_snapshot"
@@ -19918,7 +20217,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -20353,6 +20652,27 @@
       "source": "libs/repro_dsl_stdlib/tests/t_da6_capture_breadth_dsl_surface.nim",
       "sourceSuiteCount": 4,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_debug_info_choice_reaches_the_image",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_debug_info_choice_reaches_the_image.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -21218,7 +21538,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_dsl_stdlib",
       "requiresReproBinary": true,
@@ -21273,7 +21594,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "libs/repro_dsl_stdlib",
       "requiresReproBinary": true,
@@ -21513,6 +21835,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_dsl_stdlib",
@@ -21570,6 +21893,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_dsl_stdlib",
@@ -21892,7 +22216,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 24,
+      "staticCaseCount": 27,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -21958,7 +22282,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_dsl_stdlib"
+        "repro_dsl_stdlib",
+        "repro_test_support"
       ],
       "owner": "libs/repro_dsl_stdlib",
       "requiresReproBinary": true,
@@ -22057,6 +22382,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_dsl_stdlib",
@@ -22369,6 +22695,7 @@
       "localDependencyShape": [
         "repro_home_apply",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_home_apply",
@@ -23639,6 +23966,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_named_package_tree_and_a_newer_sibling_never_mix",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_a_named_package_tree_and_a_newer_sibling_never_mix.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_slow_compile_that_progresses_is_not_killed",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -24329,7 +24673,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_interface_artifacts"
+        "repro_interface_artifacts",
+        "repro_test_support"
       ],
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": true,
@@ -24348,7 +24693,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_hash",
-        "repro_interface_artifacts"
+        "repro_interface_artifacts",
+        "repro_test_support"
       ],
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": true,
@@ -25246,7 +25592,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 8,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -25543,6 +25889,42 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_windows_host_system_identity_reader",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_windows_host_system_identity_reader.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_windows_system_reads_bound_by_os_build_identity",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_windows_system_reads_bound_by_os_build_identity.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_write_sequence_never_falls_behind_a_surviving_record",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -25638,7 +26020,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock",
       "requiresReproBinary": true,
@@ -25657,7 +26040,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_hash",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock",
       "requiresReproBinary": true,
@@ -25677,7 +26061,8 @@
         "repro_build_engine",
         "repro_hash",
         "repro_lock",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock",
       "requiresReproBinary": true,
@@ -25695,7 +26080,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock",
       "requiresReproBinary": true,
@@ -25816,7 +26202,8 @@
       "localDependencyShape": [
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25832,7 +26219,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
       "source": "libs/repro_lock_gen/tests/t_designation_propagates_to_closure.nim",
@@ -25850,7 +26239,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25870,7 +26260,8 @@
         "repro_build_engine",
         "repro_hash",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25889,7 +26280,8 @@
       "localDependencyShape": [
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25908,7 +26300,8 @@
       "localDependencyShape": [
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25927,7 +26320,8 @@
       "localDependencyShape": [
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25945,7 +26339,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25963,7 +26358,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25981,7 +26377,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -25999,7 +26396,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26017,7 +26415,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26035,7 +26434,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26052,7 +26452,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_lock_gen"
+        "repro_lock_gen",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26069,7 +26470,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_lock_gen"
+        "repro_lock_gen",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26086,7 +26488,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_lock_gen"
+        "repro_lock_gen",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26103,7 +26506,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_lock_gen"
+        "repro_lock_gen",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26123,7 +26527,8 @@
         "repro_build_engine",
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26141,7 +26546,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26159,7 +26565,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26177,7 +26584,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26195,7 +26603,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26213,7 +26622,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26231,7 +26641,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26270,7 +26681,8 @@
         "repro_build_engine",
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "libs/repro_lock_gen",
       "requiresReproBinary": true,
@@ -26307,7 +26719,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_fetch_parallel_no_history.nim",
@@ -26364,7 +26778,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_m10_mirror_cannot_choose_digest.nim",
@@ -26420,7 +26836,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26440,7 +26857,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26461,7 +26879,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_lock",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26481,7 +26900,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26502,7 +26922,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26520,7 +26941,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_m5_archive_entries_cannot_escape_staging.nim",
@@ -26539,7 +26962,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26557,7 +26981,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_m5_origin_fallback_egress_policy.nim",
@@ -26574,7 +27000,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_m5_publish_incomplete_refused.nim",
@@ -26594,7 +27022,8 @@
       "localDependencyShape": [
         "repro_multihash",
         "repro_nimble_fetch",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26615,7 +27044,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_core",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
@@ -26633,7 +27063,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_m5_wrong_bytes_refused_any_transport.nim",
@@ -26650,7 +27082,9 @@
         "ssl"
       ],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "libs/repro_nimble_fetch",
       "requiresReproBinary": true,
       "source": "libs/repro_nimble_fetch/tests/test_npc_store_shared_across_projects.nim",
@@ -26669,7 +27103,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26690,7 +27125,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26748,7 +27184,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26768,7 +27205,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26788,7 +27226,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26809,7 +27248,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26831,7 +27271,8 @@
         "repro_domain_types",
         "repro_nimble_fetch",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26851,7 +27292,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26911,7 +27353,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26931,7 +27374,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26952,7 +27396,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26973,7 +27418,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -26993,7 +27439,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27013,7 +27460,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27033,7 +27481,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27054,7 +27503,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27074,7 +27524,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27095,7 +27546,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27115,7 +27567,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27135,7 +27588,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_domain_types",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27156,7 +27610,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27177,7 +27632,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27198,7 +27654,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27219,7 +27676,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27240,7 +27698,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27261,7 +27720,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27281,7 +27741,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27302,7 +27763,8 @@
       "localDependencyShape": [
         "repro_domain_types",
         "repro_nimble_generator",
-        "repro_nimble_index"
+        "repro_nimble_index",
+        "repro_test_support"
       ],
       "owner": "libs/repro_nimble_generator",
       "requiresReproBinary": true,
@@ -27878,7 +28340,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_peer_cache",
       "requiresReproBinary": true,
@@ -28630,6 +29093,57 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_publishers_bind_path_nix_store_roots_by_nar_hash",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_binary_cache_client",
+        "repro_build_engine",
+        "repro_cas_store",
+        "repro_cli_support",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": true,
+      "source": "libs/repro_peer_cache/tests/t_publishers_bind_path_nix_store_roots_by_nar_hash.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_publishers_refuse_unbound_nix_store_records",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_cas_store",
+        "repro_cli_support",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": true,
+      "source": "libs/repro_peer_cache/tests/t_publishers_refuse_unbound_nix_store_records.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_sim_tls_smoke_pass_stops_its_peers",
       "class": "unclassified",
       "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
@@ -28680,7 +29194,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_peer_cache/tests/t_verifier_walks_agree.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -28800,7 +29314,8 @@
         "repro_elevation",
         "repro_infra",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_profile_compile",
       "requiresReproBinary": true,
@@ -28821,7 +29336,8 @@
         "repro_infra",
         "repro_profile",
         "repro_profile_compile",
-        "repro_profile_intent"
+        "repro_profile_intent",
+        "repro_test_support"
       ],
       "owner": "libs/repro_profile_compile",
       "requiresReproBinary": true,
@@ -29042,7 +29558,8 @@
         "repro_elevation",
         "repro_infra",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_profile_compile",
       "requiresReproBinary": true,
@@ -29199,7 +29716,8 @@
         "repro_elevation",
         "repro_hash",
         "repro_local_store",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_profile_compile",
       "requiresReproBinary": true,
@@ -31726,6 +32244,7 @@
         "repro_cli_support",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_project_dsl",
@@ -32652,6 +33171,23 @@
       "source": "libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_carried_daemon_settings",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_runquota"
+      ],
+      "owner": "libs/repro_runquota",
+      "requiresReproBinary": false,
+      "source": "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34137,6 +34673,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_fixture_child_inherits_no_callers_binary_cache_route",
+      "class": "graph-fixture",
+      "classificationReason": "fixture path or fixture-oriented test",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_test_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_fresh_helper_binary_refuses_a_stale_build",
       "class": "graph-fixture",
       "classificationReason": "test body compiles or links a helper/fixture artifact",
@@ -34167,6 +34721,24 @@
       "source": "libs/repro_test_support/tests/t_home_apply_guard.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_output_drain_frees_the_capture_after_the_reader_exits",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_test_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_test_support/tests/t_output_drain_frees_the_capture_after_the_reader_exits.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34280,6 +34852,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34357,6 +34930,7 @@
       "localDependencyShape": [
         "repro_interface_artifacts",
         "repro_local_store",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34377,6 +34951,7 @@
         "repro_core",
         "repro_interface_artifacts",
         "repro_local_store",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34434,6 +35009,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34513,6 +35089,7 @@
         "repro_interface_artifacts",
         "repro_local_store",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34532,6 +35109,7 @@
       "localDependencyShape": [
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34643,6 +35221,7 @@
       "localDependencyShape": [
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34717,6 +35296,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "libs/repro_tool_profiles",
@@ -34838,7 +35418,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -40025,7 +40605,8 @@
       "localDependencyShape": [
         "repro_agent_backend",
         "repro_agent_protocol",
-        "repro_remix"
+        "repro_remix",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -40044,7 +40625,8 @@
       "localDependencyShape": [
         "repro_agent_backend",
         "repro_agent_protocol",
-        "repro_remix"
+        "repro_remix",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -40063,7 +40645,8 @@
       "localDependencyShape": [
         "repro_agent_backend",
         "repro_agent_protocol",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -40081,7 +40664,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_agent_backend",
-        "repro_agent_protocol"
+        "repro_agent_protocol",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -41144,7 +41728,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_home_apply",
-        "repro_home_intent"
+        "repro_home_intent",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -41211,7 +41796,8 @@
         "repro_home_apply",
         "repro_home_intent",
         "repro_interface_artifacts",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42030,7 +42616,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_home_generations"
+        "repro_home_generations",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42104,7 +42691,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_home_generations",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42160,7 +42748,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_home_generations",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42325,7 +42914,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
       "source": "tests/e2e/home-intent/t_e2e_repro_home_intent_commands.nim",
@@ -42545,7 +43136,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_home_generations",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42582,7 +43174,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_home_generations",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42599,7 +43192,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_home_generations"
+        "repro_home_generations",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42616,7 +43210,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_home_generations"
+        "repro_home_generations",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42634,7 +43229,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42651,7 +43247,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_home_generations"
+        "repro_home_generations",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -42925,6 +43522,7 @@
         "repro_core",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/e2e",
@@ -42948,6 +43546,7 @@
         "repro_cli_support",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/e2e",
@@ -42966,7 +43565,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43006,6 +43606,7 @@
         "repro_cli_support",
         "repro_project_dsl",
         "repro_provider_runtime",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/e2e",
@@ -43044,7 +43645,8 @@
         "repro_home_apply",
         "repro_home_generations",
         "repro_home_intent",
-        "repro_home_resources"
+        "repro_home_resources",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43085,7 +43687,8 @@
         "repro_home_apply",
         "repro_home_generations",
         "repro_home_intent",
-        "repro_home_resources"
+        "repro_home_resources",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43265,7 +43868,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43283,7 +43887,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43481,7 +44086,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43555,7 +44161,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43689,7 +44296,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_home_generations",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -43822,7 +44430,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_home_generations",
-        "repro_local_store"
+        "repro_local_store",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44057,7 +44666,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_home_generations"
+        "repro_home_generations",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44540,7 +45150,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44643,7 +45254,8 @@
         "repro_local_store",
         "repro_profile",
         "repro_profile_compile",
-        "repro_profile_intent"
+        "repro_profile_intent",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44724,7 +45336,8 @@
         "repro_core",
         "repro_profile",
         "repro_profile_compile",
-        "repro_profile_intent"
+        "repro_profile_intent",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44921,7 +45534,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44956,7 +45570,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44974,7 +45589,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -44992,7 +45608,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -45010,7 +45627,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
@@ -45367,7 +45985,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_behind_only_refusal_names_a_pasteable_command.nim",
@@ -45382,7 +46002,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_behind_pin_sibling_is_not_recorded_as_the_new_pin.nim",
@@ -45397,7 +46019,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_behind_pin_skip_names_the_sibling_distance_and_remedy.nim",
@@ -45448,7 +46072,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_clean_workspace_pushes_without_a_diagnostic.nim",
@@ -45463,7 +46089,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_commit_that_moves_no_sibling_does_not_touch_the_lock.nim",
@@ -45550,7 +46178,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_dirty_sibling_leaves_the_lock_alone.nim",
@@ -45565,7 +46195,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_dirty_sibling_outside_the_closure_does_not_block.nim",
@@ -45580,7 +46212,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_flake_pinned_input_is_not_moved_behind_the_flakes_back.nim",
@@ -45613,7 +46247,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_gate_refusal_over_an_unpublished_sibling_names_the_push_first.nim",
@@ -45666,7 +46302,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_linked_worktree_sibling_is_reported_and_gated.nim",
@@ -45737,7 +46375,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_mixed_workspace_records_only_the_ahead_inputs.nim",
@@ -45752,7 +46392,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_mixed_workspace_records_only_the_publishable_inputs.nim",
@@ -45828,7 +46470,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -45862,7 +46505,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_pushed_sibling_is_still_recorded.nim",
@@ -45946,7 +46591,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim",
@@ -45980,7 +46627,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_dsl_stdlib"
+        "repro_dsl_stdlib",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -46014,7 +46662,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_dsl_stdlib"
+        "repro_dsl_stdlib",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -46030,7 +46679,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_sibling_whose_pin_is_not_fetched_is_not_recorded.nim",
@@ -46097,7 +46748,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_worktree_sibling_is_not_invisible_to_the_refresh.nim",
@@ -46362,7 +47015,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -46380,7 +47034,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_profile"
+        "repro_profile",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -46539,7 +47194,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_amend_and_rebase_are_idempotent.nim",
@@ -46554,7 +47211,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_an_ahead_sibling_is_still_recorded.nim",
@@ -46657,7 +47316,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_an_unobservable_sibling_is_not_substituted.nim",
@@ -46672,7 +47333,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_an_unpushed_sibling_revision_is_not_recorded.nim",
@@ -46687,7 +47350,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_an_unresolvable_membership_is_not_read_as_no_overrides.nim",
@@ -47038,7 +47703,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -47163,7 +47829,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -47262,7 +47929,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_b5_repro_test_replaces_run_tests_sh.nim",
@@ -47331,7 +48000,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_behind_pin_is_never_silent.nim",
@@ -47346,7 +48017,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_behind_pin_warns_and_does_not_fail.nim",
@@ -47642,7 +48315,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_build_progress_modes.nim",
@@ -47868,6 +48543,7 @@
         "repro_binary_cache_client",
         "repro_build_engine",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -48435,7 +49111,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_cli_repro_lock_explain.nim",
@@ -48601,7 +49279,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_commit_records_the_sibling_revision_the_shell_actually_used.nim",
@@ -48686,7 +49366,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -48908,6 +49589,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -49032,7 +49714,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -49051,7 +49734,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -49324,7 +50008,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "ct_test_surface"
+        "ct_test_surface",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -50294,6 +50979,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -50310,7 +50996,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_develop_refuses_unreadable_backend_before_membership_degrades.nim",
@@ -50325,7 +51013,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_develop_refuses_unreadable_backend_of_any_kind.nim",
@@ -50679,6 +51369,7 @@
         "repro_interface_artifacts",
         "repro_lock",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -50725,6 +51416,7 @@
         "repro_lock",
         "repro_lock_files",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -50732,6 +51424,28 @@
       "source": "tests/integration/t_e2e_locked_provisioning_contributor_selection.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 23,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_nix_tool_identity_binds_realised_output",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_e2e_nix_tool_identity_binds_realised_output.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -50899,7 +51613,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_emit_refuses_rather_than_guessing_when_the_workspace_is_unreadable.nim",
@@ -50914,7 +51630,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_emitted_overrides_match_the_develop_set.nim",
@@ -50967,7 +51685,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_engine_embeds_the_trees_source_revision.nim",
@@ -51022,7 +51742,8 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_cli_support",
-        "repro_hash"
+        "repro_hash",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -51057,7 +51778,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_envrc_needs_no_override_env_vars.nim",
@@ -51124,7 +51847,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_cli_support"
+        "repro_cli_support",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -51389,7 +52113,8 @@
         "repro_core",
         "repro_interface_artifacts",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -51458,7 +52183,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_flake_inputs_match_original_coordinates.nim",
@@ -51547,6 +52274,7 @@
         "repro_cli_support",
         "repro_lock",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -51566,6 +52294,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -51823,6 +52552,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -52010,7 +52740,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -52369,7 +53100,8 @@
         "repro_core",
         "repro_interface_artifacts",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -52407,6 +53139,7 @@
         "repro_cli_support",
         "repro_home_apply",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -52511,7 +53244,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
@@ -52747,6 +53482,7 @@
         "repro_interface_artifacts",
         "repro_local_store",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -52845,7 +53581,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_core",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -52900,6 +53637,7 @@
         "repro_home_resources",
         "repro_interface_artifacts",
         "repro_peer_cache",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -53713,7 +54451,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_integrity_uses_vcs_native_hash_else_own_file_hash_both_multihash.nim",
@@ -53821,7 +54561,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -53838,7 +54579,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -53855,7 +54597,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -53872,7 +54615,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -54694,7 +55438,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_lock_file_only_workspace_fully_described_from_lock_not_head.nim",
@@ -54748,7 +55494,8 @@
         "repro_cli_support",
         "repro_lock",
         "repro_lock_gen",
-        "repro_solver"
+        "repro_solver",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -54767,6 +55514,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -54785,7 +55533,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -54876,7 +55625,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -54924,6 +55674,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_lock_refresh_names_a_sibling_it_cannot_pin",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_lock_refresh_names_a_sibling_it_cannot_pin.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_lock_refresh_never_moves_a_pin_backward",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -54947,7 +55716,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -54977,13 +55747,32 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_lock_refresh_re_pins_the_companion_solve_files",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_lock_refresh_re_pins_the_companion_solve_files.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_lock_refresh_reads_solver_inputs_from_compiled_provider",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -55018,7 +55807,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -55103,6 +55893,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_lock_refresh_repin_holds_a_sibling_pin_and_says_so",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_lock_refresh_repin_holds_a_sibling_pin_and_says_so.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_lock_refresh_reuses_monitored_provider_metadata",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -55126,7 +55934,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_lock_refresh_takes_no_write_flag.nim",
@@ -55179,7 +55989,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_lock_store"
+        "repro_lock_store",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -55324,7 +56135,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_lock",
-        "repro_multihash"
+        "repro_multihash",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -55341,7 +56153,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -55361,6 +56174,7 @@
         "repro_cli_support",
         "repro_lock",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -55381,7 +56195,8 @@
         "repro_cli_support",
         "repro_interface_artifacts",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -55397,7 +56212,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_locking_explain_reports_resolved_tier_backend_and_layer.nim",
@@ -55814,6 +56631,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -55992,7 +56810,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_membership_repo_push_anchors_no_foreign_lock_record.nim",
@@ -56227,7 +57047,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -56319,6 +57140,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -56355,7 +57177,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -56393,7 +57216,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -56428,7 +57252,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_dsl_stdlib"
+        "repro_dsl_stdlib",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -56528,6 +57353,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
+        "repro_core",
         "repro_interface_artifacts",
         "repro_test_support",
         "repro_tool_profiles"
@@ -56552,6 +57378,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -56585,6 +57412,29 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_receipt_and_profile_bind_nar_hash",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_interface_artifacts",
+        "repro_local_store",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_rust_binary_finds_the_store_libraries_it_linked",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -56603,6 +57453,28 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_selector_tool_is_keyed_by_its_derivation",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_nix_selector_tool_is_keyed_by_its_derivation.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_tool_realizations_are_gc_rooted",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -56610,6 +57482,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",
+        "repro_core",
         "repro_interface_artifacts",
         "repro_test_support",
         "repro_tool_profiles"
@@ -56702,7 +57575,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_only_overridden_nodes_are_rewritten.nim",
@@ -57547,6 +58422,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -58001,7 +58877,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_pre_push_writes_the_lock_record_it_demands.nim",
@@ -58164,7 +59042,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58181,7 +59060,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58199,7 +59079,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58289,7 +59170,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_protocol_document_survives_suite_body_echo.nim",
@@ -58306,7 +59189,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58326,7 +59210,8 @@
         "repro_core",
         "repro_hash",
         "repro_interface_artifacts",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58343,7 +59228,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58519,7 +59405,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -58609,6 +59496,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -58751,7 +59639,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_push_refuses_when_the_lock_disagrees_with_the_siblings.nim",
@@ -58837,7 +59727,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -59378,7 +60269,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_report_classifies_at_ahead_and_behind.nim",
@@ -59479,7 +60372,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_repro_build_test_aggregate_builds_every_test.nim",
@@ -59569,7 +60464,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -59799,13 +60695,31 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_repro_runtime_dlopen_without_library_path.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repro_state_never_dirties_a_committed_lock_repo",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_repro_state_never_dirties_a_committed_lock_repo.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -59984,7 +60898,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_daemon_core"
+        "repro_daemon_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -60435,7 +61350,8 @@
         "repro_cli_support",
         "repro_interface_artifacts",
         "repro_project_dsl",
-        "repro_resources"
+        "repro_resources",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -60456,7 +61372,8 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
-        "repro_resources"
+        "repro_resources",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -60498,7 +61415,8 @@
         "repro_cli_support",
         "repro_interface_artifacts",
         "repro_project_dsl",
-        "repro_resources"
+        "repro_resources",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61160,7 +62078,25 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_runquota_daemon_from_another_build_makes_way.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_runquota_enforcement_record_reads_host_file_switches",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_runquota"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -61271,7 +62207,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_dsl_stdlib"
+        "repro_dsl_stdlib",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61306,7 +62243,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61324,7 +62262,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61344,6 +62283,7 @@
         "repro_build_engine",
         "repro_cli_support",
         "repro_lock",
+        "repro_test_support",
         "repro_tool_profiles",
         "repro_workspace_manifests"
       ],
@@ -61363,7 +62303,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61381,7 +62322,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61400,7 +62342,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61438,7 +62381,8 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61460,6 +62404,7 @@
         "repro_core",
         "repro_hash",
         "repro_lock",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -61479,7 +62424,8 @@
       "localDependencyShape": [
         "repro_dsl_stdlib",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -61517,6 +62463,7 @@
         "repro_core",
         "repro_hash",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -61565,7 +62512,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_selectors_narrow_the_override_state_report.nim",
@@ -61706,7 +62655,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_shell_entry_reports_drift_over_the_applied_overrides.nim",
@@ -61989,7 +62940,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -62041,7 +62993,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -62062,7 +63015,8 @@
         "repro_core",
         "repro_dsl_stdlib",
         "repro_lock",
-        "repro_project_dsl"
+        "repro_project_dsl",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -62250,7 +63204,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -62375,7 +63330,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_status_health_add_remove_use_unified_resolver.nim",
@@ -62394,6 +63351,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -62454,7 +63412,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
-        "repro_lock"
+        "repro_lock",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -62674,7 +63633,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_sync_check_operate_from_committed_lock_without_manifests.nim",
@@ -62741,7 +63702,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_sync_failed_fast_forward_restores_worktree.nim",
@@ -62808,7 +63771,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_sync_interrupted_fast_forward_refusal.nim",
@@ -63017,7 +63982,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_tarball_mode_builds_a_fall_through_source_recipe.nim",
@@ -63294,6 +64261,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -63383,7 +64351,8 @@
       "localDependencyShape": [
         "repro_core",
         "repro_lock",
-        "repro_selfhost"
+        "repro_selfhost",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -63453,7 +64422,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_the_status_report_does_not_call_an_unpublished_row_recordable.nim",
@@ -63468,7 +64439,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_the_unpushed_skip_names_the_push_that_would_make_it_lockable.nim",
@@ -63600,6 +64573,7 @@
       "localDependencyShape": [
         "repro_core",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -63622,6 +64596,7 @@
         "repro_core",
         "repro_depfile",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -63642,6 +64617,7 @@
         "repro_core",
         "repro_interface_artifacts",
         "repro_peer_cache",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -64079,6 +65055,7 @@
         "repro_core",
         "repro_hash",
         "repro_lock",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -64245,6 +65222,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/integration",
@@ -65320,7 +66298,9 @@
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
-      "localDependencyShape": [],
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_workspace_marker_accepts_committed_lock_only_repo.nim",
@@ -65389,6 +66369,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -65782,6 +66763,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_lock_store",
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/integration",
@@ -66109,7 +67091,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -66144,7 +67127,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_build_engine"
+        "repro_build_engine",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
@@ -66879,6 +67863,7 @@
       "localDependencyShape": [
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -66968,6 +67953,7 @@
         "repro_attest",
         "repro_hash",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -66988,6 +67974,7 @@
         "repro_attest",
         "repro_hash",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -67026,6 +68013,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_cmake_trycompile",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -67582,6 +68570,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -68080,7 +69069,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_host_system_tools.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68439,6 +69428,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -68677,6 +69667,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -69713,7 +70704,8 @@
       "localDependencyShape": [
         "repro_cas_store",
         "repro_cli_support",
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": true,
@@ -69867,6 +70859,7 @@
       "localDependencyShape": [
         "repro_cli_support",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -69888,6 +70881,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -70346,13 +71340,15 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_dsl_stdlib",
-        "repro_project_dsl"
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_python3_provides_its_own_name.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -70587,6 +71583,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_test_support",
         "repro_workspace_manifests"
       ],
       "owner": "tests/unit",
@@ -70796,6 +71793,7 @@
       "localDependencyShape": [
         "repro_attest",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -70869,6 +71867,7 @@
         "repro_attest",
         "repro_interface_artifacts",
         "repro_local_store",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -71073,6 +72072,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -71149,6 +72149,7 @@
       "localDependencyShape": [
         "repro_attest",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -71192,6 +72193,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_tests_that_run_repro_choose_their_binary_cache_route",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_reachability",
+        "repro_test_support",
+        "repro_tests"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": true,
+      "source": "tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_tool_identity_key_resolves_before_it_keys",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -71220,6 +72240,7 @@
         "repro_build_engine",
         "repro_cli_support",
         "repro_interface_artifacts",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",
@@ -71282,6 +72303,7 @@
         "repro_dsl_stdlib",
         "repro_interface_artifacts",
         "repro_project_dsl",
+        "repro_test_support",
         "repro_tool_profiles"
       ],
       "owner": "tests/unit",

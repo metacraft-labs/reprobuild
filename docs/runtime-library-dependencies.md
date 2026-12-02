@@ -5,17 +5,17 @@ library", "this executable loads it at runtime" — and the engine should decide
 what platform-specific thing must happen so the loader finds it. Today that
 decision is instead re-made, differently, in five places.
 
-This document records what the specs already define, what is already
+This document records what Reprobuild's design already defines, what is already
 implemented, and the precise gap between them.
 
 ## The model is already specified
 
-`Glossary.md` — **execution profile**: "A package-owned description of how an
+Reprobuild's design defines an **execution profile** as "A package-owned description of how an
 installed program should be executed", which "may specify … **runtime library
 binding rules**". **Launch plan**: the materialized artifact derived from it,
 carrying "**runtime library directories**" and a "projected runtime image".
 
-`Launch-Plans-And-Platform-Launchers.md` specifies the `LaunchPlan` record
+Its launch-plan design specifies the `LaunchPlan` record
 (including `runtimeLibraryDirs`, `projectedRuntimeImage`, `executionProfile`)
 and a per-platform **binding decision algorithm**:
 
@@ -31,8 +31,9 @@ and a per-platform **binding decision algorithm**:
   for binaries that cannot tolerate indirection; projected runtime image is #3.
   "`PATH` mutation is never the primary mechanism."
 
-`Domain-Types.md` even classifies the monitor event: `moLoadLibrary` →
-"Runtime tool/library dependency when required".
+The design also classifies a library load the monitor observes as a runtime
+tool or library dependency, when one is required. No monitor event for it
+exists in the code yet.
 
 ## Most of the machinery is implemented
 
@@ -159,19 +160,13 @@ A `when` inside a `library` body still sets nothing — the warning reports the
 drop, it does not implement the branch. Supporting it needs the
 store-the-body-in-a-template shape below.
 
-**This no longer blocks per-platform layout**, which is what the `when` was
-wanted for. The setters take expressions now, so the better route works today:
-
-```nim
-import repro_dsl_stdlib/prefix_layout
-
-library clingo:
-  kind: shared
-  exportedPath: runtimeLibDir(plConda)   # "Library/bin"
-```
-
-See "Reusable platform abstractions" below — the vocabulary is implemented in
-`repro_dsl_stdlib/prefix_layout`.
+**This does not block per-platform layout**, which is what the `when` was
+wanted for. A setter takes an expression, so a layout is a call such as
+`runtimeLibDir(plConda)`, and the directory a shared library loads from is
+declared by the package that provides it, with one `runtimeLibrary` per host
+slice (see "How it fits together"). `library` is not that declaration: its
+`exportedPath` is a Nim source path (see "The gap"). The layout vocabulary is
+`repro_dsl_stdlib/prefix_layout` (see "Reusable platform abstractions" below).
 
 ## What the gap costs today
 
@@ -187,7 +182,7 @@ See "Reusable platform abstractions" below — the vocabulary is implemented in
 
 Each re-derives the same fact. Three of them are on the ambient-execution
 baseline (`docs/ambient-execution-linter.md`). All five are the "app-local DLL
-layout" strategy — the spec's Windows *fallback #2* — applied because the
+layout" strategy — the design's Windows *fallback #2* — applied because the
 primary strategy is unreachable.
 
 ## How it fits together
@@ -250,8 +245,9 @@ staging stays regardless.
 
 ## Implementation path
 
-*(Historical — all four steps are done. Kept because the reasoning about what
-was struck and why is still the best summary of the design.)*
+*(Steps 1 to 3 are done. Step 4 is per-consumer work; the arrangements it
+retires are listed under "What this does *not* do yet". The reasoning about
+what was struck and why is still the best summary of the design.)*
 
 Step 1 of the original plan — "invent a consumer declaration" — is struck: the
 declaration is `runtimeDeps:`, and inventing a `loads:` block alongside it would
@@ -300,7 +296,7 @@ those answers are the right ones:
 - **Which `runtimeDeps` entries are libraries?** The field is documented as
   carrying "tools/libraries". A tool needs `PATH`; a library needs the loader
   search path. Treating every entry as a library would widen the launcher's
-  search path beyond what the spec permits ("never wider than
+  search path beyond what the design permits ("never wider than
   `runtimeLibraryDirs`").
 - **How does a constraint string map to a realized package id?** `"glib2 >=2.70"`
   has to resolve to whatever `RealizedRecord.packageId` the planner produced.
@@ -448,9 +444,9 @@ at every declaration: a shared vocabulary of prefix layouts, now in
 ```nim
 import repro_dsl_stdlib/prefix_layout
 
-library clingo:
-  kind: shared
-  exportedPath: runtimeLibDir(plConda)   # "Library/bin"
+package clingo:
+  runtimeLibrary "clingo", dir = runtimeLibDir(plConda),   # "Library/bin"
+    cpu = "x86_64", os = "windows"
 ```
 
 The axis is the **provisioning source** (conda-forge vs nixpkgs vs a bare zip),

@@ -112,6 +112,7 @@ from repro_core/cli_images import holdsOnlyShippedImages
 import repro_core/nix_store_roots
 import repro_core/nix_eval
 import repro_core/nix_store_identity
+import repro_core/nix_receipt
 import repro_core/child_reaper
 import repro_core/nix_wrapper_libc
 import repro_core/nix_configuration_env
@@ -147,6 +148,7 @@ import repro_cas_store
 # The former `io_mon/codec` + `io_mon/writer` internal imports (the hand-rolled
 # iomon decoder reached into them) are gone.
 import io_mon
+from io_mon/blessed_daemon import BlessedDaemonEnvVar
 import repro_build_engine/inline_site_tables
 import repro_platform
 import repro_runquota
@@ -2555,6 +2557,12 @@ type
       ## (`evidenceSourceOf`: monitored, a recognized format by name, a
       ## builtin), signed into the memo entry with the level
       ## (Edge-Derived-Identities.md §3.1).
+    unboundNixStoreRoot*: string
+      ## The first `/nix/store` root the action's key binds by its path
+      ## alone, with no NAR hash (`unboundNixStoreRoots`), or "". Neither
+      ## end of the peer cache may use such a key across hosts: the
+      ## publisher refuses the record, and the installer refuses a record a
+      ## peer serves for it (Edge-Derived-Identities.md §10 decision 13 C6).
     declaredInputs*: seq[string]
       ## Campaign M17 chunk 2: the action's declared inputs as physical paths
       ## (`materialPath(cwd, input)`), so the published PathSet keeps them
@@ -3007,25 +3015,6 @@ proc actionCacheIdentityError*(action: BuildAction): string =
     cacheEntryIdentityError(action.cacheEntryIdentity.get())
   else:
     ""
-
-proc deriveActionCacheKeyHex*(action: BuildAction): string =
-  ## DSL-port M9.R.7. Helper that mirrors the publisher hook's
-  ## fold-in: takes the action's ``cacheEntryIdentity`` + folds in
-  ## ``cachePlatformTag`` via ``CachePlatformTagOptionKey``, then
-  ## returns the canonical 64-char lowercase hex of the
-  ## ``CacheEntryKey``. Returns ``""`` when the action carries no
-  ## identity (no cache key to derive).
-  ##
-  ## Tests use this to assert that two ``cachePlatformTag`` values
-  ## produce two distinct hex keys for the same recipe; production
-  ## code goes through the publisher hook which folds the tag in
-  ## via ``applyCachePlatformTag`` before forwarding to the
-  ## ``BinaryCachePublisher`` closure.
-  if action.cacheEntryIdentity.isNone:
-    return ""
-  let folded = applyCachePlatformTag(
-    action.cacheEntryIdentity.get(), action.cachePlatformTag)
-  deriveCacheEntryKeyHex(folded)
 
 proc actionOutputPath(outputRoot, path: string): string =
   if path.isAbsolute or outputRoot.len == 0:
@@ -12985,6 +12974,268 @@ proc toolInputRoots(action: BuildAction): seq[string] =
   for value in action.envValue("NODE_PATH").split(PathSep):
     result.addContentAddressedRoot(value)
 
+proc isProvisioningReceiptPath(path: string): bool =
+  ## A provisioning receipt a consumer declares as an input
+  ## (`<store>/provisioning/receipts/<edge id>.receipt`).
+  let normalized = path.replace('\\', '/')
+  "/provisioning/receipts/" in normalized and normalized.endsWith(".receipt")
+
+type
+  NixStoreRootBinding* = object
+    ## One `/nix/store` root a cross-host key binds by the NAR hash this
+    ## host's store holds for it (`nixStoreRootBindings`).
+    root*: string
+      ## `/nix/store/<hash>-<name>`.
+    narHash*: string
+      ## SRI form (`sha256-<base64>`), as the resolver answered it.
+
+  NixStoreRootBindings* = object
+    ## What `nixStoreRootBindings` found for one action.
+    bound*: seq[NixStoreRootBinding]
+      ## The roots the key names by path that this store binds by NAR hash,
+      ## sorted by root, without repeats. Both cross-host keys carry them
+      ## (`bindNixStoreRootsInPeerKey`, `applyNixStoreRootBindings`).
+    unbound*: seq[string]
+      ## The roots nothing binds by NAR hash, in a stable order without
+      ## repeats. Non-empty: the record may not cross hosts.
+
+proc nixStoreRootBindings*(action: BuildAction;
+                           absentInputs: openArray[string] = [];
+                           ids: NixStoreIdentities = nil;
+                           nixStore: NixStoreResolver = nil):
+                           NixStoreRootBindings =
+  ## The `/nix/store` roots `action`'s key names by their PATH, split into
+  ## those this host's store binds by NAR hash and those nothing binds. A key
+  ## that names a root by its path alone matches other bytes under that path
+  ## on another host, so a record keyed so may not cross hosts
+  ## (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6). A root
+  ## bound here is safe to share once its NAR hash is in the cross-host key:
+  ## a consumer computes the same binding from its own store, and another
+  ## NAR hash under the same path is another key.
+  ##
+  ## What names a root by path:
+  ##   * the image the action executes and its `PATH` / `NODE_PATH` entries
+  ##     (`toolInputRoots`): their roots are in the weak fingerprint by path,
+  ##     and the reads under them are elided from the input set;
+  ##   * a Nix provisioning receipt among the declared inputs that names an
+  ##     output without its NAR hash: the receipt's bytes are in the key,
+  ##     and they name the output by path only;
+  ##   * `absentInputs`: inputs a record notes as absent. Under a store root
+  ##     an absence is answered from the path alone on this host, because
+  ##     the store is immutable (`immutableStoreOutputPath`); on another
+  ##     host the same path can hold that file.
+  ##
+  ## What binds one by its NAR hash: a declared receipt that names it with
+  ## one (`<store path> nar:<SRI>`, `repro_core/nix_receipt`) that THIS
+  ## store holds (`ids`, `nixReceiptContradictions`). The key carries the
+  ## receipt's bytes. A hash this store does not hold, or one that cannot be
+  ## checked (`ids` nil), binds nothing: a receipt-shaped file is not proof
+  ## by its location. Such a root is bound with that hash, as a tool root
+  ## is: the receipt's bytes reach the peer cache's strong fingerprint, but
+  ## not a binary-cache identity.
+  ##
+  ## What binds a tool root (the executed image's, a `PATH` / `NODE_PATH`
+  ## entry's) by NAR hash: `nixStore`, this host's store resolver
+  ## (`BuildEngineConfig.portableNixStore`, `nix_store_resolver`), answering
+  ## `nsbBound` for its basename. Anything else it answers (not registered,
+  ## not a store path, the store unqueryable, another store directory)
+  ## leaves the root unbound; so does a nil `nixStore`.
+  ##
+  ## An absence is bound through its root: only when that root is bound by
+  ## the key, by a receipt or as a tool root. Then a consumer with the same
+  ## key has the same bytes under the root, and so the same absence. An
+  ## absence under any other root is not in the key, and a consumer could
+  ## not compute a binding for it before it asks, so it stays unbound.
+  var bound = initHashSet[string]()
+  var unbound: seq[string] = @[]
+  var receiptHashes = initOrderedTable[string, string]()
+  for input in action.inputs:
+    let path = materialPath(action.cwd, input)
+    if not isProvisioningReceiptPath(path):
+      continue
+    let text =
+      try: readFile(extendedPath(path))
+      except IOError, OSError: ""
+    let entries = parseNixReceipt(text)
+    let contradicted =
+      if ids.isNil: @[]
+      else: nixReceiptContradictions(entries, ids)
+    for entry in entries:
+      let storePath = entry.storePath.replace('\\', '/')
+      let root = nixStoreRoot(storePath)
+      if root.len == 0:
+        continue
+      # The hash is the store path's, so it binds the root only when the
+      # receipt names the root itself; one deeper inside binds nothing.
+      if entry.narHash.len > 0 and not ids.isNil and
+          entry.storePath notin contradicted and storePath == root and
+          isSha256Sri(entry.narHash):
+        if root in receiptHashes and receiptHashes[root] != entry.narHash:
+          unbound.add(root)
+        else:
+          receiptHashes[root] = entry.narHash
+          bound.incl(root)
+      else:
+        unbound.add(root)
+  # A receipt-bound root is in the cross-host keys by its hash too. The
+  # receipt's bytes are in the peer cache's strong fingerprint, but a
+  # binary-cache identity is a declaration with no input check, so without
+  # this two hosts whose stores confirm different hashes for the root would
+  # share one entry.
+  for root, narHash in receiptHashes:
+    result.bound.add(NixStoreRootBinding(root: root, narHash: narHash))
+  var toolRoots: seq[string] = @[]
+  for root in toolInputRoots(action):
+    if nixStoreRoot(root).len > 0 and root notin bound and
+        root notin toolRoots:
+      toolRoots.add(root)
+  var hashes = initTable[string, string]()
+  if nixStore != nil and toolRoots.len > 0:
+    for root in toolRoots:
+      let answer = nixStore(root.extractFilename)
+      # The answer must be about the name asked, in SRI form: the resolver
+      # promises both (`nixStoreBindingOf`), and a key built from anything
+      # else would compare two spellings of one hash.
+      if answer.kind == nsbBound and
+          answer.basename == root.extractFilename and
+          isSha256Sri(answer.narHash):
+        hashes[root] = answer.narHash
+  for root in toolRoots:
+    if root in hashes:
+      bound.incl(root)
+      result.bound.add(NixStoreRootBinding(root: root,
+        narHash: hashes[root]))
+    else:
+      unbound.add(root)
+  for input in absentInputs:
+    let root = nixStoreRoot(materialPath(action.cwd, input).replace('\\', '/'))
+    if root.len > 0 and root notin bound:
+      unbound.add(root)
+  result.bound.sort(proc (a, b: NixStoreRootBinding): int = cmp(a.root, b.root))
+  var seen = initHashSet[string]()
+  for root in unbound:
+    if root notin seen:
+      seen.incl(root)
+      result.unbound.add(root)
+
+proc unboundNixStoreRoots*(action: BuildAction;
+                           absentInputs: openArray[string] = [];
+                           ids: NixStoreIdentities = nil;
+                           nixStore: NixStoreResolver = nil): seq[string] =
+  ## The `/nix/store` roots nothing binds by NAR hash in `action`'s key
+  ## (`nixStoreRootBindings`); without `nixStore`, every tool root.
+  nixStoreRootBindings(action, absentInputs, ids, nixStore).unbound
+
+const NixStoreRootBindingsDomain =
+  "reprobuild.crossHostKey.nixStoreRoots.v1"
+  ## Domain of the text both cross-host keys fold the bindings in by.
+
+proc nixStoreRootBindingsText(bound: openArray[NixStoreRootBinding]): string =
+  ## The canonical text of `bound`: the domain, then one `<root> <narHash>`
+  ## line per root in root order. Each line carries the hash: a key built
+  ## from the roots alone would be the path binding this replaces.
+  result = NixStoreRootBindingsDomain & "\n"
+  for binding in bound:
+    result.add(binding.root & " " & binding.narHash & "\n")
+
+proc bindNixStoreRootsInPeerKey*(peerKey: array[32, byte];
+                                 bound: openArray[NixStoreRootBinding]):
+                                 array[32, byte] =
+  ## The key peers agree on, with the store roots it names by path bound by
+  ## their NAR hashes. Unchanged when `bound` is empty, so an action that
+  ## names no store root keys peers exactly as before.
+  if bound.len == 0:
+    return peerKey
+  var framed = toHex(peerKey) & "\x1e" & nixStoreRootBindingsText(bound)
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint).bytes
+
+const NixStoreRootsOptionKey* = "reprobuild.nix-store-roots"
+  ## The synthetic `selectedOptions` entry a binary-cache identity carries
+  ## the store-root bindings in (`applyNixStoreRootBindings`).
+
+proc applyNixStoreRootBindings*(idy: CacheEntryIdentity;
+                                bound: openArray[NixStoreRootBinding]):
+                                CacheEntryIdentity =
+  ## A copy of `idy` that binds `bound` (the digest of their canonical
+  ## text, under `NixStoreRootsOptionKey`). Unchanged when `bound` is empty.
+  result = idy
+  if bound.len == 0:
+    return
+  # A copy of the table: `selectedOptions` is a `TableRef`, and keying an
+  # action must not rewrite its identity (as in `applyCachePlatformTag`).
+  result.selectedOptions = newTable[string, string]()
+  if not idy.selectedOptions.isNil:
+    for name, value in idy.selectedOptions:
+      result.selectedOptions[name] = value
+  let digest = blake3DomainDigest(
+    nixStoreRootBindingsText(bound).textBytes(), hdActionFingerprint)
+  result.addOption(NixStoreRootsOptionKey, toHex(digest.bytes))
+
+proc receiptStoreIdentities*(action: BuildAction): NixStoreIdentities =
+  ## A store to check `action`'s declared Nix receipts against, or nil when
+  ## it declares none. A receipt binds its roots only with hashes this store
+  ## holds (`nixStoreRootBindings`), so whoever derives a key from one needs
+  ## the store, as the publisher has.
+  for input in action.inputs:
+    if isProvisioningReceiptPath(materialPath(action.cwd, input)):
+      return newNixStoreIdentities()
+  nil
+
+type
+  ActionCacheEntry* = object
+    ## The binary-cache entry an action publishes or substitutes under.
+    identity*: CacheEntryIdentity
+      ## The action's identity with its platform tag and store-root
+      ## bindings folded in.
+    keyHex*: string
+      ## `deriveCacheEntryKeyHex(identity)`, or "" when there is none.
+    unboundRoot*: string
+      ## The first `/nix/store` root nothing binds by NAR hash, which leaves
+      ## the action without a key; "" otherwise.
+
+proc actionCacheEntryOf*(action: BuildAction;
+                         nixStore: NixStoreResolver = nil): ActionCacheEntry =
+  ## The entry for `action`: its `cacheEntryIdentity` with the platform tag
+  ## (`applyCachePlatformTag`) and then the store-root bindings
+  ## (`applyNixStoreRootBindings`) folded in, the order every publisher and
+  ## consumer of the binary cache uses. No key when the action has no
+  ## identity, or names a store root `nixStore` does not bind.
+  if action.cacheEntryIdentity.isNone:
+    return
+  let bindings = nixStoreRootBindings(action,
+    ids = receiptStoreIdentities(action), nixStore = nixStore)
+  if bindings.unbound.len > 0:
+    result.unboundRoot = bindings.unbound[0]
+    return
+  result.identity = applyNixStoreRootBindings(applyCachePlatformTag(
+    action.cacheEntryIdentity.get(), action.cachePlatformTag),
+    bindings.bound)
+  result.keyHex = deriveCacheEntryKeyHex(result.identity)
+
+proc deriveActionCacheKeyHex*(action: BuildAction;
+                              nixStore: NixStoreResolver = nil): string =
+  ## DSL-port M9.R.7. Helper that mirrors the publisher hook's
+  ## fold-in: takes the action's ``cacheEntryIdentity`` + folds in
+  ## ``cachePlatformTag`` via ``CachePlatformTagOptionKey``, then
+  ## returns the canonical 64-char lowercase hex of the
+  ## ``CacheEntryKey``. Returns ``""`` when the action carries no
+  ## identity (no cache key to derive).
+  ##
+  ## The `/nix/store` roots the action names by path are bound by the NAR
+  ## hashes `nixStore` (this host's store) answers for them
+  ## (`applyNixStoreRootBindings`), as the publisher binds them. When a root
+  ## stays unbound there is no key either, and ``""`` is returned: a key
+  ## that named the root by path would match other bytes under it
+  ## (Edge-Derived-Identities.md §10 decision 13 C6). An action that names
+  ## no store root keys exactly as before, with or without `nixStore`.
+  ##
+  ## Tests use this to assert that two ``cachePlatformTag`` values
+  ## produce two distinct hex keys for the same recipe; production
+  ## code goes through the publisher hook which folds the tag in
+  ## via ``applyCachePlatformTag`` before forwarding to the
+  ## ``BinaryCachePublisher`` closure.
+  actionCacheEntryOf(action, nixStore).keyHex
+
 proc expandPolicyPath(action: BuildAction; path: string): string =
   result = path
   var start = result.find('$')
@@ -14465,6 +14716,13 @@ proc cacheEnvInputs*(action: BuildAction; evidence: PathSetEvidence;
     if envNameKey(name) in passthrough:
       continue
     if hermetic and isHostEssentialEnvName(name):
+      continue
+    # Never keyed, not even by name, and whatever the environment mode: a key
+    # that bound the harness's blessing would keep an action built under the
+    # harness from sharing a record with the same action built without it.
+    # Its effect on the evidence (which connect and which participant work
+    # are not losses) is graded by the monitor, not by the key.
+    if envNameKey(name) == envNameKey(BlessedDaemonEnvVar):
       continue
     let resolved = resolve(name)
     result.add(EnvFingerprint(name: name, present: resolved.present,
@@ -17665,6 +17923,14 @@ proc launchChildEnv(action: BuildAction;
   # caller's shell happens to hold; these names are what the OS needs.
   if config.hermeticEnv or action.isolateHostEnvironment:
     result.add(hostEssentialEnv())
+    # An agent harness that wraps the build (Agent Harbor) names its one
+    # daemon connection in this variable, in its sandbox; the action's monitor
+    # reads it in the action and blesses that connect and the harness's own
+    # work there (io-mon `blessed_daemon`). Withheld, every action the harness
+    # wraps is a monitor loss again and nothing it builds is published. It is
+    # handed over by value and is never part of the key (`cacheEnvInputs`).
+    if existsEnv(BlessedDaemonEnvVar):
+      result.add(BlessedDaemonEnvVar & "=" & getEnv(BlessedDaemonEnvVar))
   # Each scratch-environment variable (`BuildAction.scratchEnv`) is the
   # directory the engine gave it for this run (`prepareScratchEnvDirs`),
   # layered AFTER the OS-essential set so it replaces the host's value for
@@ -21639,13 +21905,17 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         #     superseded realization's GC root, while a ``.#…`` selector
         #     still names the project's flake;
         #   * ``drvPathFile``: the output of the ``nix-eval`` edge of a
-        #     ``nixPackage`` declared with ``expressionFile``. The helper then
+        #     ``nixPackage``, whether declared with ``expressionFile`` or by
+        #     a selector (campaign M19 deliverable 5a). The helper then
         #     realises every output of that derivation (``<drvPath>^*``) and
-        #     never sees the expression: evaluation is that edge's alone
-        #     (Edge-Derived-Identities.md §5.3, the amendment "the
-        #     ``nix-eval`` edge as built", item 5).
-        # An edge with no text -- the dev-env and extractor edges -- sends
-        # the request it always sent.
+        #     never sees the expression or the selector: evaluation is that
+        #     edge's alone (Edge-Derived-Identities.md §5.3, the amendment
+        #     "the ``nix-eval`` edge as built", item 5). Every Nix tool edge
+        #     the tool profiles, the dev-env and the extractors build names
+        #     one.
+        # An edge with no text sends the selector request it always sent. No
+        # edge reprobuild builds now lacks one; the arm serves an edge a
+        # caller constructs by hand.
         #
         # The helper itself is resolved against the same directory the
         # selector is (``requestNixDaemon``'s ``cwd`` anchors the candidates
@@ -21680,7 +21950,22 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
                 drvPath.endsWith(".drv")) or '\n' in drvPath:
               raiseEngine("bakForeignProvision: " & drvPathFile & " does " &
                 "not hold a derivation path: " & action.id)
-            req["selector"] = %(drvPath & "^*")
+            # The outputs to realise: a selector's evaluation writes them
+            # (its own `^…`, else the ones `nix build` would realise); an
+            # expression file's realisation takes every output.
+            var outputs = "*"
+            let outputsFile = spec{"outputsFile"}.getStr()
+            if outputsFile.len > 0:
+              outputs =
+                try: readFile(outputsFile).strip()
+                except CatchableError as err:
+                  raiseEngine("bakForeignProvision: the nix edge cannot " &
+                    "read the outputs its nix-eval edge wrote (" & err.msg &
+                    "): " & action.id)
+              if not isNixOutputsSpec(outputs):
+                raiseEngine("bakForeignProvision: " & outputsFile &
+                  " does not hold an output specification: " & action.id)
+            req["selector"] = %(drvPath & "^" & outputs)
             preferredExecutable = spec{"executable"}.getStr()
         let exchange = requestNixDaemon($req, helperRoot)
         if not exchange.connected:
@@ -21726,7 +22011,15 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
               outPaths.delete(i)
               outPaths.insert(outPath, 0)
               break
-        publishBuiltinFileOutput(receiptPath, outPaths.join("\n"))
+        # Each output with the NAR hash this host's store registered for it
+        # (`repro_core/nix_receipt`): a store path is input-addressed, and
+        # the receipt is every consumer's input, so the hash is what makes a
+        # consumer's key bind the bytes (Edge-Derived-Identities.md §10
+        # decision 13 C6). One batched `nix path-info` for all outputs. An
+        # output the store states no hash for is named by its path alone,
+        # and the tool's profile is then `local-only`.
+        publishBuiltinFileOutput(receiptPath, formatNixReceipt(
+          nixReceiptEntries(outPaths, newNixStoreIdentities())))
         
         # DA-1f — THE DAEMON'S REPORT IS KEPT AND IS NAMED. It used to be
         # assigned to `monitorReads`, the MONITOR's channel, which is the
@@ -21819,11 +22112,18 @@ proc warmActionCacheFor(root: string; attachShm = true): WarmActionCache =
   processWarmActionCaches[key] = result
 
 proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
-    publisher: BinaryCachePublisher): BuildRunResult =
+    publisher: BinaryCachePublisher;
+    nixStore: NixStoreResolver = nil): BuildRunResult =
   ## Publish tagged public-interface roots that are already materialized,
   ## without scheduling or launching build actions. This is an explicit
   ## operator backfill path: graph identities still select the cache keys,
   ## while the existing filesystem trees provide the payloads.
+  ##
+  ## `nixStore` is this host's store resolver. The `/nix/store` roots an
+  ## action names by path are bound into its identity by the NAR hashes it
+  ## answers, as `deriveActionCacheKeyHex` binds them on the consumer; an
+  ## action with a root it cannot bind is not published
+  ## (Edge-Derived-Identities.md §10 decision 13 C6).
   for action in g.actions:
     if not action.publishToBinaryCache or action.cacheEntryIdentity.isNone:
       continue
@@ -21838,8 +22138,15 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
       item.stderr = identityError
       result.results.add(item)
       continue
-    item.reason = "materialized-binary-cache-publish key=" &
-      deriveActionCacheKeyHex(action)
+    # One derivation of the entry, for the key reported and the identity
+    # published alike.
+    let entry = actionCacheEntryOf(action, nixStore)
+    if entry.unboundRoot.len > 0:
+      item.reason = "materialized-binary-cache-publish-refused"
+      item.stderr = unboundNixStoreRootRefusal(entry.unboundRoot)
+      result.results.add(item)
+      continue
+    item.reason = "materialized-binary-cache-publish key=" & entry.keyHex
     let prefix =
       if action.declaredOutputs.len == 1:
         action.declaredOutputs[0]
@@ -21867,9 +22174,8 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
     # ``applyCachePlatformTag``, so the identity actually handed to the
     # publisher was built by different code from the one
     # ``deriveActionCacheKeyHex`` keys and reports — and nothing
-    # compared the two.
-    let identity = applyCachePlatformTag(
-      action.cacheEntryIdentity.get(), action.cachePlatformTag)
+    # compared the two. `actionCacheEntryOf` is that one fold.
+    let identity = entry.identity
     let request = BinaryCachePublishRequest(
       actionId: action.id,
       weakFingerprint: action.weakFingerprint,
@@ -21888,7 +22194,7 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
     if publishResult.ok:
       item.status = asUpToDate
       item.reason = "materialized-binary-cache-published key=" &
-        deriveActionCacheKeyHex(action)
+        deriveCacheEntryKeyHex(identity)
     else:
       item.exitCode = publishResult.statusCode
       item.stderr = publishResult.error
@@ -22855,6 +23161,51 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     result = nixLedgerLookup(action)
     finishStat("repro nix store reference check", checkStart)
 
+  # One store-identity cache per build for the receipt check below, so every
+  # Nix tool of the build shares its answers (one `nix path-info` per path
+  # at most).
+  var nixReceiptIds: NixStoreIdentities = nil
+
+  proc nixReceiptContradicted(action: BuildAction): seq[string] =
+    ## For the receipt of a `"nix"` provisioning edge that is on disk: the
+    ## outputs whose stated NAR hash this host's store does not hold
+    ## (`nixReceiptContradictions`). Such a receipt was written by another
+    ## run, perhaps another host's, and serving it would let a consumer's
+    ## key match bytes this store does not have. Empty for any other action,
+    ## and for a receipt that is absent or states no hash.
+    if action.kind != bakForeignProvision or action.argv.len == 0 or
+        action.argv[0] != "nix" or action.outputs.len != 1:
+      return
+    let receipt = action.builtinPath(action.outputs[0])
+    let text =
+      try: readFile(receipt)
+      except CatchableError: return
+    if nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    nixReceiptContradictions(parseNixReceipt(text), nixReceiptIds)
+
+  proc storeRootBindingsOf(action: BuildAction;
+                           record = none(ActionResultRecord)):
+                           NixStoreRootBindings =
+    ## `nixStoreRootBindings` with this run's store identities, which check
+    ## a receipt's stated hashes against this store, this build's store
+    ## resolver (`portableNixStore`), which binds a tool root by its NAR
+    ## hash, and the absences `record` notes. Only an action that names a
+    ## store root at all asks the store anything.
+    var absent: seq[string] = @[]
+    if record.isSome:
+      for input in record.get().inputs:
+        if input.metadata.kind == ffkMissing:
+          absent.add(input.path)
+    var needsStore = false
+    for input in action.inputs:
+      if isProvisioningReceiptPath(materialPath(action.cwd, input)):
+        needsStore = true
+    if needsStore and nixReceiptIds.isNil:
+      nixReceiptIds = newNixStoreIdentities()
+    nixStoreRootBindings(action, absent,
+      if needsStore: nixReceiptIds else: nil, config.portableNixStore)
+
   proc nixOutputsLostPaths(action: BuildAction): seq[string] =
     ## The DETECTION rule in full, for every arm that could otherwise serve
     ## the action without executing it (the scheduler's decision chain and
@@ -23092,6 +23443,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       query.evidenceSource)
     if refusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", refusal)
+      return
+    # Edge-Derived-Identities.md §10 decision 13 C6: a key that binds a
+    # `/nix/store` root by its path alone matches other bytes under that
+    # path on another host. The record keeps serving this one.
+    # The query names what the action's key binds; the record adds the
+    # absences it notes under a store root.
+    var storeRefusal = unboundNixStoreRootRefusal(query.unboundNixStoreRoot)
+    if storeRefusal.len == 0:
+      let fromRecord = storeRootBindingsOf(action, some(record)).unbound
+      if fromRecord.len > 0:
+        storeRefusal = unboundNixStoreRootRefusal(fromRecord[0])
+    if storeRefusal.len > 0:
+      runResult.trace(actionId, "peer-cache-publish-refused", storeRefusal)
       return
     let publishStart = statStart()
     for output in record.outputs:
@@ -23692,6 +24056,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       workspaceRoot: config.peerCacheWorkspaceRoot,
       evidenceSource: evidenceSourceOf(action),
       declaredInputs: portableDeclaredInputsOf(action))
+    let storeRoots = storeRootBindingsOf(action)
+    if storeRoots.unbound.len > 0:
+      result.unboundNixStoreRoot = storeRoots.unbound[0]
     if result.portable:
       let hex = portableWeakOf(action)
       if hex.len == 64:
@@ -23706,6 +24073,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # agree on (the portable fingerprint above binds them already).
       result.peerKey = passthroughValuesPeerKey(action,
         config.hermeticEnv).bytes
+    # Every store root the key names by path and this store binds is bound
+    # by its NAR hash, whichever key peers agree on above: a peer whose store
+    # holds other bytes under the path asks under another key
+    # (Edge-Derived-Identities.md §3.2, §10 decision 13 C6).
+    result.peerKey = bindNixStoreRootsInPeerKey(result.peerKey,
+      storeRoots.bound)
 
   proc peerCacheQueryOf(action: BuildAction): PeerCacheActionQuery =
     ## The query for `action`: the one recorded when it was scheduled (see
@@ -24363,6 +24736,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     if hostBound.len > 0:
       runResult.trace(action.id, "binary-cache-publish-refused", hostBound)
       return
+    # Edge-Derived-Identities.md §10 decision 13 C6, as for the peer cache:
+    # a key binding a `/nix/store` root by its path alone stays on this host.
+    # A root it binds by NAR hash is folded into the entry's identity below.
+    let storeRoots = storeRootBindingsOf(action, some(record))
+    if storeRoots.unbound.len > 0:
+      runResult.trace(action.id, "binary-cache-publish-refused",
+        unboundNixStoreRootRefusal(storeRoots.unbound[0]))
+      return
     let publishStart = statStart()
     var recordOutputs: seq[string] = @[]
     for output in record.outputs:
@@ -24390,6 +24771,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           toolchainName = "intermediate",
           providerRevision = toHex(action.weakFingerprint.bytes))
     folded = applyCachePlatformTag(folded, action.cachePlatformTag)
+    # The store roots the action names by path, by the NAR hashes this store
+    # holds for them: a consumer derives the same identity from its own
+    # store (`deriveActionCacheKeyHex`), and another NAR hash under the same
+    # path is another entry.
+    folded = applyNixStoreRootBindings(folded, storeRoots.bound)
     let req = BinaryCachePublishRequest(
       actionId: action.id,
       weakFingerprint: action.weakFingerprint,
@@ -24988,6 +25374,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return decline("the restored outputs name Nix store paths that are " &
           "no longer in the store (" & absent.join(", ") & "), so the " &
           "record cannot stand for them; re-running")
+    # A restored Nix receipt states the NAR hashes of the run that recorded
+    # it, perhaps another host's; this store must hold the same bytes.
+    let contradicted = nixReceiptContradicted(action)
+    if contradicted.len > 0:
+      return decline("the restored Nix receipt states NAR hashes this store " &
+        "does not hold for " & contradicted.join(", ") & "; re-running")
     RestoreOutcome(ok: true, detail: "restored")
 
   # `fileMetadataCache` used to be allocated HERE, empty, immediately after the
@@ -26041,7 +26433,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           return some(readIdentityOf(o))
         of pikProbe:
           return some(probeIdentityOf(
-            if o.directory: iekDirectory else: iekFile))
+            if o.directory: iekDirectory else: iekFile,
+            executable = not o.directory and o.executable))
         of pikEnumeration:
           if o.directory:
             return some(membershipHexOfNames(
@@ -26075,10 +26468,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             of pikProbe:
               if at < 0:
                 return some(ProbeAbsent)
+              let dirLike = o.entries[at].kind in {tekDirectory, tekLinkToDir}
               return some(probeIdentityOf(
-                if o.entries[at].kind in {tekDirectory, tekLinkToDir}:
-                  iekDirectory
-                else: iekFile))
+                if dirLike: iekDirectory else: iekFile,
+                executable = not dirLike and o.entries[at].executable))
             of pikEnumeration:
               if at >= 0 and o.entries[at].kind == tekDirectory:
                 return some(membershipHexOfNames(
@@ -27333,6 +27726,23 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               reason
           runResult.trace(id, "cache-skipped", reason)
           cacheInvalidatedByPolicy = true
+        elif (nixLostPaths = nixReceiptContradicted(action);
+              nixLostPaths.len > 0):
+          # A Nix receipt on disk states NAR hashes this store does not hold
+          # (written by another run). Like a lost path, nothing can make it
+          # stand for this store's outputs: the edge realises again and
+          # writes this store's hashes (Edge-Derived-Identities.md §10
+          # decision 13 C6).
+          let reason = "the Nix receipt states NAR hashes this store does " &
+            "not hold for " & nixLostPaths.join(", ") & "; realising again"
+          runResult.results[idToIndex.resultIndex(id)].cacheDecision =
+            if action.cacheable: cdMiss else: cdNotCacheable
+          runResult.results[idToIndex.resultIndex(id)].reason = reason
+          if action.cacheable:
+            runResult.results[idToIndex.resultIndex(id)].cacheMissReason =
+              reason
+          runResult.trace(id, "cache-skipped", reason)
+          cacheInvalidatedByPolicy = true
         elif action.cacheable:
           if config.rebuildMissingOutputsOnCacheHit:
             if not action.declaresNoOutputs():
@@ -27502,7 +27912,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             if peerMiss: action.crossHostRefusal() else: ""
           if peerClassRefusal.len > 0 and action.readsContentKeyedToolCache:
             runResult.trace(id, "peer-cache-fetch-refused", peerClassRefusal)
-          if peerMiss and peerClassRefusal.len == 0:
+          # A key that binds a `/nix/store` root by its path alone is not
+          # asked of peers either: whatever they answered, the installer
+          # would refuse it (Edge-Derived-Identities.md §10 decision 13 C6).
+          let peerStoreRefusal =
+            if peerMiss and peerClassRefusal.len == 0:
+              unboundNixStoreRootRefusal(
+                peerCacheQueryOf(action).unboundNixStoreRoot)
+            else: ""
+          if peerStoreRefusal.len > 0:
+            runResult.trace(id, "peer-cache-fetch-refused", peerStoreRefusal)
+          if peerMiss and peerClassRefusal.len == 0 and
+              peerStoreRefusal.len == 0:
             let peerFetchStart = statStart()
             let peerQuery = peerCacheQueryOf(action)
             let peerReply = config.peerCacheActionFetcher(peerQuery)

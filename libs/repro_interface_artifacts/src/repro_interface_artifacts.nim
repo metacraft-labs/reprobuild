@@ -1669,6 +1669,9 @@ const
     ## Opens the pinned-siblings section of a v38 fingerprint payload.
   ToolUseRealizationsTag = "reprobuild.tool-use-realizations.v1"
     ## Domain tag of ``toolUseRealizationDigest``.
+  GemBuildToolRealizationsTag = "reprobuild.gem-build-tool-realizations.v1"
+    ## Frames the gem steps' build-tool digests inside
+    ## ``toolUseRealizationDigest``.
   InterfaceExtractionCacheRecordMagic =
     "reprobuild.interfaceExtractionCache.v2"
   ProviderFreshnessCacheRecordMagic =
@@ -3017,6 +3020,14 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
   ## different. The resolution-time ``provisioningPin`` is not either -- it
   ## is not part of the artifact, and callers that pin bind the pins
   ## themselves.
+  ##
+  ## A tarball record's gem step (v36) names its build tools as tool uses
+  ## of their own (``gemBuildUses``), and a tool use's fingerprint
+  ## projection omits its realizations, so the record's bytes above carry
+  ## each build tool without what it realizes. Those realizations decide
+  ## the bytes the step compiles into the prefix (another pkg-config or C
+  ## library archive builds another extension), so they are bound here
+  ## too, by this same digest of each build tool.
   var payload: seq[byte] = @[]
   payload.writeString(ToolUseRealizationsTag)
   payload.writeU32Le(uint32(useDef.nixProvisioning.len))
@@ -3037,6 +3048,26 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
     for provisioning in useDef.environmentPrefixProvisioning:
       payload.writeEnvironmentPrefixProvisioning(provisioning,
         forFingerprint = true)
+  # The gem steps' build tools, by their own realization digests: for each
+  # tarball entry, in order, whose record declares a step with build tools,
+  # its index and each tool's digest in declaration order. Appended only
+  # when some entry has one, so every other use keeps its digest. Only a
+  # declared step counts (``hasGemClosureStep``): without one, realization
+  # never provisions the build tools, and they realize nothing.
+  var gemBuildTools: seq[(int, seq[string])] = @[]
+  for index, provisioning in useDef.tarballProvisioning:
+    if hasGemClosureStep(provisioning) and
+        provisioning.gemBuildUses.len > 0:
+      var digests: seq[string] = @[]
+      for tool in provisioning.gemBuildUses:
+        digests.add(toolUseRealizationDigest(tool))
+      gemBuildTools.add((index, digests))
+  if gemBuildTools.len > 0:
+    payload.writeString(GemBuildToolRealizationsTag)
+    payload.writeU32Le(uint32(gemBuildTools.len))
+    for (index, digests) in gemBuildTools:
+      payload.writeU32Le(uint32(index))
+      payload.writeStringSeq(digests)
   toHex(blake3DomainDigest(payload, hdMetadataEnvelope).bytes).toLowerAscii()
 
 proc decodeInterfacePayload*(bytes: openArray[byte];
@@ -9674,19 +9705,46 @@ proc recipeConfigurationWorkspaceRoots*(modulePath: string): seq[string] =
   ## The workspace roots a compile whose main module is ``modulePath``
   ## reaches through the recipe's configuration: the parent of every
   ## directory, the recipe's own and each ancestor, that holds a
-  ## configuration file Nim reads (`RecipeConfigFileNames`), since such a file
+  ## configuration file Nim reads (`recipeConfigCandidateFiles`: the
+  ## `RecipeConfigFileNames`, and in the recipe's own directory also its
+  ## `<name>.nims` / `<name>.nim.cfg` / `<name>.nimcfg`), since such a file
   ## names its siblings as `../<name>` (reprobuild's `config.nims` does).
   if modulePath.len == 0:
     return
-  var dirs = recipeConfigAncestorDirs(modulePath)
-  dirs.add(recipeConfigProjectDir(modulePath))
-  for dir in dirs:
-    for name in RecipeConfigFileNames:
-      if fileExists(extendedPath(dir / name)):
-        let parent = dir.parentDir
-        if parent.len > 0 and parent notin result:
-          result.add(parent)
-        break
+  for path in recipeConfigCandidateFiles(modulePath):
+    if fileExists(extendedPath(path)):
+      let parent = path.parentDir.parentDir
+      if parent.len > 0 and parent notin result:
+        result.add(parent)
+
+type ProviderCompileSourceSelection* = object
+  ## `providerCompileSourceSelection`'s answer.
+  env*: seq[(string, string)]
+    ## the compile child's own variables (`providerCompileSourceEnvironment`)
+  displaced*: seq[string]
+    ## the workspace sibling checkouts the resolver displaced
+    ## (`SiblingPackagePaths.displaced`), found where the recipe's
+    ## configuration looks; no search path of the compile may lie in one
+    ## (`providerCompileLaunchCommand`)
+
+proc providerCompileSourceSelection*(workDir: string; modulePath = ""):
+    ProviderCompileSourceSelection =
+  ## What the provider compile of ``modulePath`` needs from the source
+  ## resolver beyond its command's `--path`s: the child's environment
+  ## (`providerCompileSourceEnvironment`, which documents it) and the sibling
+  ## checkouts the resolver displaced. One resolution answers both.
+  let paths = reproPackagePaths(workDir,
+    recipeConfigurationWorkspaceRoots(modulePath))
+  result.displaced = paths.displaced
+  result.env = paths.displacedRoots
+  var pinned: seq[string]
+  for (envName, _) in paths.displacedRoots:
+    if envName in SiblingFirstPackageEnvNames:
+      pinned.add(envName)
+  if pinned.len > 0:
+    let caller = getEnv(SiblingPinnedPackagesEnvVar).strip()
+    result.env.add((SiblingPinnedPackagesEnvVar,
+      (if caller.len > 0: caller & "," else: "") & pinned.join(",")))
 
 proc providerCompileSourceEnvironment*(workDir: string; modulePath = ""):
     seq[(string, string)] =
@@ -9722,17 +9780,45 @@ proc providerCompileSourceEnvironment*(workDir: string; modulePath = ""):
   ## this process's environment, which the dev env later hands the user's
   ## command, and set by value, so the seeded-root bookkeeping
   ## (`SeededSourceEnvironmentVar`) does not mistake it for a seed.
-  let paths = reproPackagePaths(workDir,
-    recipeConfigurationWorkspaceRoots(modulePath))
-  result = paths.displacedRoots
-  var pinned: seq[string]
-  for (envName, _) in paths.displacedRoots:
-    if envName in SiblingFirstPackageEnvNames:
-      pinned.add(envName)
-  if pinned.len > 0:
-    let caller = getEnv(SiblingPinnedPackagesEnvVar).strip()
-    result.add((SiblingPinnedPackagesEnvVar,
-      (if caller.len > 0: caller & "," else: "") & pinned.join(",")))
+  providerCompileSourceSelection(workDir, modulePath).env
+
+
+proc dumpedLibPaths(compiler: string; args: openArray[string]; cwd: string;
+    withoutEnv: openArray[string] = [];
+    withEnv: openArray[(string, string)] = []): seq[string] =
+  ## The search paths of the compile `<compiler> c <args>` as the compiler
+  ## stores them: `<compiler> dump <args>` evaluates the same switches and
+  ## the main module's configuration chain in a child run in ``cwd`` with
+  ## ``withoutEnv`` withdrawn and ``withEnv`` set, and its `lib_paths` are
+  ## the compiler's search-path list verbatim. The standard library's
+  ## directories, which every compile has anyway, are left out. A failed
+  ## evaluation answers nothing; the caller has checked that the chain may
+  ## be evaluated (`requireTrustedRecipeConfiguration`).
+  let execution =
+    try:
+      runCommand(@[compiler, "dump", "--dump.format:json", "--hints:off",
+        "--warnings:off"] & @args, cwd = cwd, raiseOnFailure = false,
+        withoutEnv = withoutEnv, withEnv = withEnv)
+    except CatchableError:
+      return @[]
+  if execution.exitCode != 0:
+    return @[]
+  let first = execution.output.find('{')
+  let last = execution.output.rfind('}')
+  if first < 0 or last <= first:
+    return @[]
+  var dumped: JsonNode
+  try:
+    dumped = parseJson(execution.output[first .. last])
+  except CatchableError:
+    return @[]
+  let prefix = dumped{"prefixdir"}.getStr()
+  for node in dumped{"lib_paths"}.getElems():
+    let path = node.getStr()
+    if path.len == 0 or isNimPrefixPath(path, prefix):
+      continue
+    if path notin result:
+      result.add(path)
 
 proc recipeConfigSearchPathFlags*(modulePath: string; cwd = ""): seq[string] =
   ## `--path:` flags for the search paths the recipe's OWN configuration
@@ -9783,37 +9869,88 @@ proc recipeConfigSearchPathFlags*(modulePath: string; cwd = ""): seq[string] =
   ## They are withdrawn from the child's environment only
   ## (``runCommand``'s ``withoutEnv``), never from this process's.
   requireTrustedRecipeConfiguration(modulePath)
-  # Resolved BEFORE the `try`: a compiler below the recipe-compiler floor
-  # raises `RecipeCompilerTooOldError`, which the `except` below would turn
-  # into an empty answer with no message.
+  # Resolved BEFORE the evaluation: a compiler below the recipe-compiler
+  # floor raises `RecipeCompilerTooOldError`, which a failed evaluation would
+  # otherwise turn into an empty answer with no message.
   let dumpCompiler = nimCompilerPath()
-  let execution =
-    try:
-      runCommand(@[dumpCompiler, "dump", "--dump.format:json",
-        "--hints:off", "--warnings:off", absolutePath(modulePath)],
-        cwd = cwd, raiseOnFailure = false,
-        withoutEnv = seededSourcePackageEnvironmentNames())
-    except CatchableError:
-      return @[]
-  if execution.exitCode != 0:
-    return @[]
-  let first = execution.output.find('{')
-  let last = execution.output.rfind('}')
-  if first < 0 or last <= first:
-    return @[]
-  var dumped: JsonNode
-  try:
-    dumped = parseJson(execution.output[first .. last])
-  except CatchableError:
-    return @[]
-  let prefix = dumped{"prefixdir"}.getStr()
-  for node in dumped{"lib_paths"}.getElems():
-    let path = node.getStr()
-    if path.len == 0 or isNimPrefixPath(path, prefix):
-      continue
+  for path in dumpedLibPaths(dumpCompiler, [absolutePath(modulePath)], cwd,
+      withoutEnv = seededSourcePackageEnvironmentNames()):
     let flag = "--path:" & path
     if flag notin result:
       result.add(flag)
+
+proc providerCompileLaunchCommand*(command: openArray[string];
+    modulePath, workDir, cwd: string): tuple[argv: seq[string];
+    env: seq[(string, string)]] =
+  ## What the provider compile of ``modulePath`` launches: ``command`` (its
+  ## planned compile, `providerCompileCommand`) and the child's own
+  ## variables (`providerCompileSourceSelection`), with an `--excludePath:`
+  ## before the module argument for every search path the recipe's own
+  ## configuration adds inside a sibling checkout the resolver displaced.
+  ##
+  ## The recipe is this compile's main module, so the compiler evaluates the
+  ## recipe's configuration itself and nothing can drop what that file adds
+  ## from the command (the extraction drops it instead,
+  ## `applyRecipeConfigurationSearchPaths`). The environment makes a file
+  ## that picks `$<PKG>_SRC` OR the sibling pick the resolver's root. A file
+  ## that adds BOTH -- codetracer's adds `../io-mon/src` and then
+  ## `$IO_MON_SRC`, so that the variable "overrides" the sibling -- still put
+  ## the sibling on the search path, behind the chosen root: every module
+  ## both trees have came from the chosen root, and every module only the
+  ## sibling has from the sibling: one library from two revisions, which
+  ## fails as soon as a module only the newer one has uses a symbol the
+  ## older one lacks (`cannot export: types.SiteTableServedDetail` when the
+  ## sibling is ahead of the named tree). A recipe compile takes each
+  ## package from one root, the one the resolver chose.
+  ##
+  ## Nim processes the command line, then the configuration files, then the
+  ## command line again (`loadConfigsAndProcessCmdLine`, compiler/
+  ## cmdlinehelper.nim), so an `--excludePath:` on the command removes a root
+  ## a configuration file added. It removes only an entry EQUAL to its
+  ## argument (compiler/commands.nim, "excludepath"), so the roots come from
+  ## the compiler's own evaluation of the same compile: `nim dump` with
+  ## ``command``'s compiler and switches, run in ``cwd`` with the same
+  ## variables, spelled as the compiler stores them. A configuration that
+  ## branches on a define or a path of the command sees what the compile
+  ## sees.
+  ##
+  ## Evaluated only when the resolver displaced a checkout AND Nim would read
+  ## a configuration file for the recipe (`recipeHasConfiguration`: a
+  ## `config.nims` / `nim.cfg` in its directory or above it, or the recipe's
+  ## own `<name>.nims` / `<name>.nim.cfg` / `<name>.nimcfg`): only such a
+  ## file can add a path the command does not name. Otherwise ``command`` is
+  ## launched unchanged, with no second compiler run. A failed evaluation
+  ## excludes nothing, and the compile reports the same failure of the same
+  ## file.
+  let selection = providerCompileSourceSelection(workDir, modulePath)
+  result.env = selection.env
+  result.argv = @command
+  if selection.displaced.len == 0 or command.len < 2 or
+      not recipeHasConfiguration(modulePath):
+    return
+  # `<compiler> c <switches> <module>` (`boundedNimCompileCommand`); a
+  # command of another shape is evaluated by its module alone.
+  let dumpArgs =
+    if command[1] == "c": command[2 .. ^1] else: @[modulePath]
+  var exclusions: seq[string]
+  for path in dumpedLibPaths(command[0], dumpArgs, cwd,
+      withEnv = selection.env):
+    for checkout in selection.displaced:
+      if pathIsWithin(path, checkout):
+        let flag = "--excludePath:" & path
+        if flag notin exclusions: exclusions.add(flag)
+        break
+  if exclusions.len == 0:
+    return
+  # The module argument: ``modulePath``, or its file name in a command
+  # spelled recipe-relative (`recipeRelativeCompileArgs`). Switches after it
+  # would be the program's arguments.
+  var moduleAt = result.argv.find(modulePath)
+  if moduleAt < 0:
+    moduleAt = result.argv.find(extractFilename(modulePath))
+  if moduleAt < 0:
+    return
+  result.argv.insert(exclusions, moduleAt)
 
 when defined(posix):
   const InterfaceNimcacheStoreRole = OwnedDirectoryRole(
@@ -12294,8 +12431,10 @@ proc compileProviderBinary*(modulePath, outputBinaryPath: string;
   # Keep the immutable library lookup root (`workDir`) out of the write path.
   # Nim emits relative linker response files in CWD even though `--nimcache`
   # and `--out` are absolute.
-  let execution = runProviderCompilerCommand(plan.compilerCommand, compilerCwd,
-    providerCompileSourceEnvironment(plan.workDir, absolutePath(modulePath)))
+  let launch = providerCompileLaunchCommand(plan.compilerCommand,
+    absolutePath(modulePath), plan.workDir, compilerCwd)
+  let execution = runProviderCompilerCommand(launch.argv, compilerCwd,
+    launch.env)
   if not fileExists(extendedPath(plan.outputBinaryPath)):
     raise newException(IOError,
       "provider compilation did not write binary: " & plan.outputBinaryPath &

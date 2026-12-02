@@ -17,6 +17,9 @@
 ## answer a version probe, because the resolver probes what it finds; whether
 ## the file is ELF or a script is not what the check keys on.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import repro_interface_artifacts

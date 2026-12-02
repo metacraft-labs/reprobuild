@@ -36,6 +36,9 @@
 ## binary itself is not run. The test does not capture stdout; the printed
 ## text is the exported builders' output, asserted directly.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, options, os, sequtils, strutils, tempfiles, unittest]
 
 import repro_cli_support

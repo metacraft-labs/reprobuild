@@ -20,6 +20,9 @@
 ##   * Pure, mock-free integration test running against the Python daemon shim
 ##     and the build engine's socket client logic.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[unittest, os, osproc, streams, strutils, strtabs, tables, json,
   tempfiles, times]
 import repro_core/process_env
@@ -43,6 +46,12 @@ const RepoMarker = "repro.nim"
 const FixtureRelRoot = "tests/fixtures/nix-daemon-local-flake"
 const FixtureSelector = ".#hello-sh"
 const FixtureExecutable = "bin/reprobuild-nix-daemon-fixture"
+
+proc receiptStorePath(receipt: string): string =
+  ## The first output a receipt names, read as its own reader reads it: a
+  ## line carries the output's NAR hash after its path.
+  let paths = readNixReceiptPaths(receipt)
+  if paths.len > 0: paths[0] else: ""
 
 proc findRepoRoot(): string =
   var dir = currentSourcePath().parentDir
@@ -147,7 +156,7 @@ when defined(linux):
       let receipt = workDir / ("receipt-" & tag & "-" & $i)
       let res = executeBuiltinAction(foreignProvisionAction(
         "fake#tool-" & tag & "-" & $i, receipt, workDir))
-      if res.status == asSucceeded and dirExists(readFile(receipt).strip()):
+      if res.status == asSucceeded and dirExists(receiptStorePath(receipt)):
         results.writeLine("OK")
       else:
         results.writeLine("FAIL " & res.stderr.strip().replace("\n", " | "))
@@ -225,16 +234,26 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
     var other = useDef
     other.nixProvisioning = @[InterfaceNixProvisioning(
       selector: ".#different-sh", executablePath: FixtureExecutable)]
+    # Each acquisition is its selector's `nix-eval` edge and the `nix-realise`
+    # edge of the `drvPath` it writes (campaign M19 deliverable 5a): two
+    # acquisitions, four edges; the repeated use adds none.
+    proc realisations(actions: seq[BuildAction]): seq[BuildAction] =
+      for action in actions:
+        if action.argv.len > 0 and action.argv[0] == "nix":
+          result.add(action)
     let actions = devEnvNixProvisioningActions([useDef, useDef, other],
       tpmNix, fixtureRoot, fixtureRoot)
-    check actions.len == 2
-    check actions[0].id != actions[1].id
-    check actions[0].outputs != actions[1].outputs
-    check actions[0].argv == @["nix", FixtureSelector]
+    check actions.len == 4
+    let realised = realisations(actions)
+    check realised.len == 2
+    check realised[0].id != realised[1].id
+    check realised[0].outputs != realised[1].outputs
+    check realised[0].argv == @["nix", FixtureSelector]
     let repeated = devEnvNixProvisioningActions([useDef, useDef],
       tpmNix, fixtureRoot, fixtureRoot)
-    check repeated.len == 1
-    check repeated[0].id == actions[0].id
+    check repeated.len == 2
+    check realisations(repeated).len == 1
+    check realisations(repeated)[0].id == realised[0].id
     check devEnvNixProvisioningActions([useDef], tpmPathOnly,
       fixtureRoot, fixtureRoot).len == 0
 
@@ -248,17 +267,31 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
           selector: FixtureSelector, executablePath: FixtureExecutable)])
       let actions = devEnvNixProvisioningActions([useDef], tpmNix,
         callerRoot / "state", compilerRoot, callerRoot)
-      check actions.len == 1
-      check actions[0].cwd == callerRoot / "state" / "tool-store"
-      check actions[0].cwd != compilerRoot
-      check actions[0].actionCachePolicy == ffpChecksum
-      check callerRoot / "flake.nix" in actions[0].inputs
-      check callerRoot / "flake.lock" in actions[0].inputs
-      check parseJson(actions[0].builtinText)["workspaceRoot"].getStr() == callerRoot
+      # The selector's evaluation, then its realisation (campaign M19
+      # deliverable 5a).
+      check actions.len == 2
+      let evaluation = actions[0]
+      let realisation = actions[^1]
+      check evaluation.argv[0] == NixEvalProvisionerName
+      check realisation.argv[0] == "nix"
+      for action in actions:
+        check action.cwd == callerRoot / "state" / "tool-store"
+        check action.cwd != compilerRoot
+        check action.actionCachePolicy == ffpChecksum
+      # The selector is evaluated from the caller's project, not from the
+      # compiler's directory: `.#…` names the caller's flake. It is not
+      # keyed by that flake's files: an unlocked selector is evaluated on
+      # every build, and its realisation is keyed by the `drvPath`.
+      check parseJson(evaluation.builtinText)["workspaceRoot"].getStr() ==
+        callerRoot
+      check not evaluation.cacheable
+      check parseJson(realisation.builtinText)["drvPathFile"].getStr() ==
+        evaluation.outputs[0]
       let other = devEnvNixProvisioningActions([useDef], tpmNix,
         callerRoot / "other-state", compilerRoot, compilerRoot)
-      check actions[0].id != other[0].id
-      check actions[0].weakFingerprint != other[0].weakFingerprint
+      check evaluation.id != other[0].id
+      check evaluation.weakFingerprint != other[0].weakFingerprint
+      check realisation.id != other[^1].id
       writeFile(callerRoot / "tool.nix", "{}")
       var expressionUse = useDef
       expressionUse.nixProvisioning[0].expressionFile = callerRoot / "tool.nix"
@@ -294,7 +327,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       # now the `nix-realise` edge of the `drvPath` its evaluation writes
       # (§5.2): cacheable as this host's store sandbox setting allows, while
       # the evaluation in front of it runs every time. A selector-only use
-      # stays cacheable.
+      # takes the same pair since campaign M19 deliverable 5a.
       let fixtureRoot = prepareFixtureRoot(findRepoRoot())
       defer: removeDir(fixtureRoot)
       let selectorOnly = InterfaceToolUse(packageSelector: "sh",
@@ -308,19 +341,19 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         expressionFile: fixtureRoot / "default.nix")]
       let actions = devEnvNixProvisioningActions(
         [selectorOnly, withExpression, withExpression], tpmNix, fixtureRoot, fixtureRoot)
-      # One provision edge per acquisition, the repeated one coalesced; the
-      # expression's evaluation edge comes with it, once. Its tool store is
-      # inside the fixture's flake, so it is re-evaluated (one edge), not a
-      # pure flake.
+      # One provision edge per acquisition, the repeated one coalesced, each
+      # with its evaluation edge, once: the selector's, and the expression's.
+      # The expression's tool store is inside the fixture's flake, so it is
+      # re-evaluated (one edge), not a pure flake.
       var provisions: seq[BuildAction]
       for action in actions:
         if action.argv.len > 0 and action.argv[0] == "nix":
           provisions.add(action)
-      check actions.len == 3
+      check actions.len == 4
       check provisions.len == 2
-      check provisions[0].cacheable
-      check provisions[1].cacheable ==
-        nixRealisePolicy(hostNixRealiseSetting()).cacheable
+      for provision in provisions:
+        check provision.cacheable ==
+          nixRealisePolicy(hostNixRealiseSetting()).cacheable
       for action in actions:
         if action.argv.len > 0 and action.argv[0] == NixEvalProvisionerName:
           check not action.cacheable
@@ -532,7 +565,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
 
     # Verify receipt output contains a valid Nix store path
     check fileExists(receiptFile)
-    let storePath = readFile(receiptFile).strip()
+    let storePath = receiptStorePath(receiptFile)
     check storePath.startsWith("/nix/store/")
     check fileExists(storePath / FixtureExecutable)
     checkpoint("Resolved store path: " & storePath)
@@ -628,7 +661,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       checkpoint(res.stderr)
       require res.status == asSucceeded
       require fileExists(receipt)
-      check fileExists(readFile(receipt).strip() / FixtureExecutable)
+      check fileExists(receiptStorePath(receipt) / FixtureExecutable)
       let reads = res.evidence.provisionerReportedInputs
       checkpoint("Symlink cwd: " & linkedRoot)
       checkpoint("Canonical cwd: " & expandFilename(linkedRoot))
@@ -656,7 +689,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       checkpoint(outside.stderr)
       require outside.status == asSucceeded
       require fileExists(outsideReceipt)
-      check fileExists(readFile(outsideReceipt).strip() / FixtureExecutable)
+      check fileExists(receiptStorePath(outsideReceipt) / FixtureExecutable)
       let outsideReads = outside.evidence.provisionerReportedInputs
       checkpoint("Outside dependencies: " & $outsideReads)
       for name in ["flake.nix", "flake.lock"]:
@@ -685,7 +718,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         receipt, f.root))
       checkpoint(res.stderr)
       check res.status == asSucceeded
-      check dirExists(readFile(receipt).strip())
+      check dirExists(receiptStorePath(receipt))
 
     test "an edge with a relative or empty cwd sends an absolute root":
       # The helper is shared and runs from ``/``, so it refuses a missing or

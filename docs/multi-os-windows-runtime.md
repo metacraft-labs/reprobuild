@@ -203,8 +203,8 @@ W2 can implement against a stable contract.
 
 ### W2 manifest format additions
 
-New key/value lines (forward-compatible — older launcher binaries
-ignore unknown keys per `MANIFEST-FORMAT.md`):
+New key/value lines (a launcher that predates them refuses the
+manifest, per `MANIFEST-FORMAT.md` "Forward compatibility"):
 
 ```manifest
 # C3 base manifest (Linux closure dep bind set unchanged)

@@ -61,9 +61,14 @@ switch("define", "reproEvalMode")
 # * `reproBuiltCCompiler=` (empty): the C compiler this image was built with
 #   is a build-host path that means nothing on the target
 #   (`repro_core/c_compiler`).
-# * `--strip-debug` at link: debug info names every source directory, and
-#   zig compiles its own start-up objects with none of the cross wrapper's
-#   path maps, so a shipped image carries no DWARF at all.
+# * No debug-information switch here. Debug info names every source
+#   directory, but whether an image has any is the build's `debugInfo`
+#   choice, which `nim.c` applies by flags for every target alike: by
+#   default none (`-g0` on the compiles and `-Wl,-S` at the link, which also
+#   keeps out the DWARF zig compiles into its own start-up objects), and full
+#   when the build asks for it (`--variant debugInfo=full`). A link strip
+#   here would override that request, and the prefix's assembly strips any
+#   debug section an image does carry before the builder-path gate reads it.
 # * the vendored blake3 / xxhash (`useSystemHashLibs` below): the dev shell
 #   exports REPROBUILD_USE_SYSTEM_HASH_LIBS=1, and what a prefix image links
 #   must not depend on the shell it was built from. Under it the providers
@@ -80,7 +85,6 @@ when defined(reproZigTarget):
   switch("typeHashPathMap", reproRepoRoot & "/=/reprobuild/")
   switch("typeHashPathMap", reproRepoRoot.parentDir & "/=/workspace/")
   switch("filenames", "canonical")
-  switch("passL", "-Wl,--strip-debug")
   switch("define", "reproInstalledPrefix")
   switch("define", "reproBuiltCCompiler=")
 

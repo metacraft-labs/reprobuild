@@ -26,6 +26,9 @@
 ## No mocks: a real temp tree, a real `/bin/sh` fork, the real engine, the
 ## real dispatcher closure.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, tempfiles, unittest]
 
 import repro_elevation

@@ -25,6 +25,7 @@ when defined(posix):
   import std/posix
 
 from ./nix_store_roots import nixStoreDir
+from ./paths import extendedPath
 
 # Trust in the configuration files above a recipe.
 #
@@ -95,6 +96,27 @@ proc recipeConfigProjectFiles*(modulePath: string): seq[string] =
     result.add(projectDir / file)
   for ext in [".nimcfg", ".nim.cfg", ".nims"]:
     result.add(projectDir / (name & ext))
+
+proc recipeConfigCandidateFiles*(modulePath: string): seq[string] =
+  ## Every configuration file Nim would read for a compile whose main module
+  ## is `modulePath`, whether or not it exists: `RecipeConfigFileNames` in
+  ## each directory above the recipe's (`recipeConfigAncestorDirs`), then
+  ## the files of the recipe's own directory (`recipeConfigProjectFiles`).
+  ## The one list both the trust check (`requireTrustedRecipeConfiguration`)
+  ## and the provider launch (`providerCompileLaunchCommand`) consult, so a
+  ## file one of them knows about the other cannot miss.
+  for dir in recipeConfigAncestorDirs(modulePath):
+    for name in RecipeConfigFileNames:
+      result.add(dir / name)
+  result.add(recipeConfigProjectFiles(modulePath))
+
+proc recipeHasConfiguration*(modulePath: string): bool =
+  ## Whether Nim would read any configuration file for a compile whose main
+  ## module is `modulePath` (`recipeConfigCandidateFiles`).
+  for path in recipeConfigCandidateFiles(modulePath):
+    if fileExists(extendedPath(path)):
+      return true
+  false
 
 proc recipeConfigEntryRefusal*(fileOwner, fileMode: int;
                                fileGroupIsOwnPrivate: bool;
@@ -231,12 +253,7 @@ proc requireTrustedRecipeConfiguration*(modulePath: string;
               ", mode " & modeSpelling(int(dirSt.st_mode))
           else: "")
     let store = nixStoreDir()
-    var candidates: seq[string] = @[]
-    for dir in recipeConfigAncestorDirs(modulePath):
-      for name in RecipeConfigFileNames:
-        candidates.add(dir / name)
-    candidates.add(recipeConfigProjectFiles(modulePath))
-    for path in candidates:
+    for path in recipeConfigCandidateFiles(modulePath):
       let dir = parentDir(path)
       var st: Stat
       if not inspect(path, st, follow = false):

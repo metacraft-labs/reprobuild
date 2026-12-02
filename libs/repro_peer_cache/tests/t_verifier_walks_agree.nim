@@ -329,6 +329,45 @@ suite "t_verifier_walks_agree":
       relink("b.txt", dir / "link")
       check probeOf(dir, dir / "link") != before
 
+    test "a PROBE of a regular file binds its executable bit":
+      # A compiler driver searching for a helper (`gcc -B dir/` probing
+      # `dir/as`) tests execute permission and runs the helper only when
+      # the bit is set, without reading it. Setting the bit therefore
+      # changes what the action does, and the probe's identity must move.
+      proc probeOf(dir: string): string =
+        let roots = [LogicalRoot(label: "project", path: dir,
+          kind: lrkTracked)]
+        let entry = PathSetEntry(kind: pikProbe, path: "project:as",
+          role: irObserved)
+        currentIdentity(roots, entry).get()
+      let dir = createTempDir("repro-walks-probe-exec-", "")
+      defer: removeDir(dir)
+      writeFile(dir / "as", "#!/bin/sh\nexit 1\n")
+      setFilePermissions(dir / "as", {fpUserRead, fpUserWrite})
+      let plain = probeOf(dir)
+      check plain == "file"
+      setFilePermissions(dir / "as", {fpUserRead, fpUserWrite, fpUserExec})
+      let executable = probeOf(dir)
+      check executable == "exec"
+      # The codec's parser and its inverse take the new form, and nothing
+      # else: a probe still carries no digest.
+      for identity in [plain, executable]:
+        checkpoint(identity)
+        var parts: IdentityParts
+        require identityParts(pikProbe, identity, parts)
+        check parts.entryKind == iekFile
+        check parts.executable == (identity == "exec")
+        var back = ""
+        require identityFromParts(pikProbe, parts, back)
+        check back == identity
+      var withDigest = IdentityParts(entryKind: iekFile, executable: true,
+        digest: repeat('a', 64))
+      var refused = ""
+      check not identityFromParts(pikProbe, withDigest, refused)
+      # Only a regular file has an executable form.
+      check not identityFromParts(pikProbe,
+        IdentityParts(entryKind: iekDirectory, executable: true), refused)
+
     test "the local walk sees a link to a special file retargeted, under every policy":
       # Found by the independent review: a link that resolves to a device is
       # `ffkOther`, whose size and mtime are zeroed, so the LINK's own size

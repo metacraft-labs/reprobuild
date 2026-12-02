@@ -48,9 +48,10 @@ my-nim-workspace/
     greet.nim                # exports `proc greet*(...)`
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -99,13 +100,13 @@ Reference fixture:
 ## Mode 2 escape hatch
 
 If you have an existing `<pkg>.nimble` file, drop it next to your
-`reprobuild.nim` and the standard provider will recognize the
+`repro.nim` and the standard provider will recognize the
 package, read the `.nimble`'s `bin`, `srcDir`, `requires`, etc., and
 build accordingly:
 
 ```text
 my-pkg/
-  reprobuild.nim
+  repro.nim
   mypkg.nimble                 # ecosystem manifest
   src/
     mypkg.nim
@@ -166,8 +167,3 @@ Run `repro deps refresh` to regenerate `repro.scanned-deps.nim`. Run
   walkthrough.
 - [Cross-language Nim ↔ C/C++](../cross-language/nim-and-c-cpp.md)
 - [Cross-language Nim ↔ Rust](../cross-language/nim-and-rust.md)
-- `Language-Conventions/Nim.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

@@ -46,11 +46,7 @@ type
       ## `nsbRefused`. A configuration installs no resolver then
       ## (`wirePortableCache`), so nothing treats `/nix/store` as bound.
 
-proc isSriSha256(narHash: string): bool =
-  ## `sha256-` followed by the 44-character base64 of a 32-byte digest.
-  const B64 = {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '+', '/', '='}
-  narHash.startsWith("sha256-") and narHash.len == "sha256-".len + 44 and
-    narHash["sha256-".len .. ^1].allCharsInSet(B64)
+template isSriSha256(narHash: string): bool = isSha256Sri(narHash)
 
 proc nixStoreBindingOf*(query: NixStoreQuery): NixStoreBinding =
   ## The binding a portable record writes for one store answer.

@@ -31,10 +31,12 @@ of 2.5 s — within noise.
 
 ### Verdict
 
-The 4-worker workload scales LINEARLY against the
-single-worker baseline (10 s sequential vs. 5 s parallel at 4×).
-Sub-linear scaling would have manifested as wall-clock approaching
-or exceeding the sequential time; that did not happen.
+The 4-worker run took 5 s against 10 s sequential and an ideal of
+2.5 s: an effective parallelism of 2.0× at 4 workers. The ~3 s
+attributed above to daemon startup and sentinel round-trips was not
+measured separately, so this run does not show linear scaling. It
+shows that wall-clock stayed well below the sequential time, which is
+what the P5 workload needs.
 
 **HTTP/1.1 keep-alive is sufficient for the A4 P5 workload.** No
 HTTP/2 + libcurl follow-up needed.

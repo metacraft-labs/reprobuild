@@ -163,7 +163,7 @@ proc collectShells(members: seq[BundleMember]; system: string;
 proc closureOf(roots: seq[string]): seq[string] =
   if roots.len == 0: return
   var seen = initHashSet[string]()
-  for line in mustRun(requireExe("nix-store"), @["-qR"] & roots).splitLines():
+  for line in mustRunNixStore(@["-qR"] & roots, cheap = true).splitLines():
     let p = line.strip()
     if p.len > 0 and p notin seen:
       seen.incl(p)
@@ -235,9 +235,13 @@ proc packNixHalf*(paths: seq[string]; partial: string; level: int;
   for p in paths: list.add(p[1 .. ^1] & "\n")
   writeFile(listPath, list)
   let zstdExe = requireExe("zstd")
-  discard mustRunShell("nix-store --dump-db $(cat " & quoteShell(listPath) &
-    " | sed 's|^|/|') | " & zstdCompressCommand(zstdExe, 19, 0) & " > " &
-    quoteShell(partial / "registration"), "nix-store --dump-db")
+  # `--dump-db` run directly and bounded (`mustRunNixStore`), then
+  # compressed: through `$(…)` in a shell it was unbounded, and its argv is
+  # the same list either way.
+  let db = mustRunNixStore(@["--dump-db"] & paths, cheap = true)
+  discard mustRunShell(zstdCompressCommand(zstdExe, 19, 0) & " > " &
+    quoteShell(partial / "registration"), "compressing the registration",
+    stdinData = db)
   let regBytes = readFile(partial / "registration")
   result.registration = BundlePart(file: "registration", bytes: regBytes.len,
     sha256: sha256Hex(regBytes))
@@ -323,8 +327,8 @@ proc storeArgs(root: string): seq[string] =
   if root.len > 0 and root != "/": @["--store", root] else: @[]
 
 proc nixHalfPresent*(h: NixHalf; root = "/"): bool =
-  let r = runTool(requireExe("nix-store"), storeArgs(root) &
-    @["--check-validity"] & h.shellRoots)
+  let r = runNixStore(storeArgs(root) & @["--check-validity"] & h.shellRoots,
+    cheap = true)
   r.code == 0
 
 proc zstdForRestore*(h: NixHalf): string =
@@ -333,7 +337,8 @@ proc zstdForRestore*(h: NixHalf): string =
   result = uncontrolledFindExe("zstd")
   if result.len > 0: return
   if not fileExists(h.zstd / "bin" / "zstd"):
-    discard mustRun(requireExe("nix-store"), ["--realise", h.zstd])
+    # A download: not cheap, so only the GC-wait bound applies.
+    discard mustRunNixStore(["--realise", h.zstd], cheap = false)
   result = h.zstd / "bin" / "zstd"
 
 type RegisteredPath* = object
@@ -385,8 +390,9 @@ proc invalidPaths(paths: seq[string]; root: string): seq[string] =
   var i = 0
   while i < paths.len:
     let batch = paths[i ..< min(i + Chunk, paths.len)]
-    for line in mustRun(requireExe("nix-store"), storeArgs(root) &
-        @["--check-validity", "--print-invalid"] & batch).splitLines():
+    for line in mustRunNixStore(storeArgs(root) &
+        @["--check-validity", "--print-invalid"] & batch,
+        cheap = true).splitLines():
       if line.strip().len > 0: result.add(line.strip())
     i += Chunk
 
@@ -615,8 +621,9 @@ proc restoreLockedPaths(h: NixHalf; partsDir, scratch, root, target,
   var db = ""
   for r in restored: db.add(r.entry)
   if db.len > 0:
-    discard mustRun(requireExe("nix-store"), storeArgs(root) & @["--load-db"],
-      stdinData = db)
+    # Registration of a whole half: not cheap, GC-wait bound only.
+    discard mustRunNixStore(storeArgs(root) & @["--load-db"], stdinData = db,
+      cheap = false)
 
 proc restoreNixHalf*(h: NixHalf; partsDir: string; root = "/") =
   ## §7 step 3. Before anything is locked, written or removed, the archive

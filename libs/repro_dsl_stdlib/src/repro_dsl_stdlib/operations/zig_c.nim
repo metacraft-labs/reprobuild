@@ -104,6 +104,10 @@ proc zigCompile*(opts: CompileOptions; ct: CrossTarget): BuildActionDef =
     for d in libraryDefines(api): defs.add(d)
   for d in opts.defines: defs.add(d)
   let bt = currentCompileFlags()
+  # The build's ``debugInfo`` choice (``buildtype.currentDebugInfo``), the
+  # same one a native ``compile`` of this edge gets. zig cc writes debug
+  # information unless told otherwise, so ``none`` has to say ``-g0``.
+  let di = currentDebugInfo()
   zig_module.zig.cc(
     targetArgs = ct.cFlags,
     sources = @[opts.source],
@@ -114,7 +118,8 @@ proc zigCompile*(opts: CompileOptions; ct: CrossTarget): BuildActionDef =
     defines = defs,
     standard = opts.standard,
     optimization = bt.optimization,
-    debug3 = bt.debugInfo,
+    debug3 = di == diFull,
+    noDebugInfo = di == diNone,
     extra = opts.extra)
 
 proc zigArchive*(opts: ArchiveOptions): BuildActionDef =
@@ -220,6 +225,11 @@ proc zigLink*(opts: LinkOptions; ct: CrossTarget): BuildActionDef =
     soname = (if opts.kind == lokShared: opts.soname else: ""),
     libs = libs,
     libDirs = libDirs,
+    # ``debugInfo = none``: zig compiles the target's start-up objects and
+    # libc components with debug information no compile flag reaches; the
+    # link's ``-S`` is what keeps it out of the image
+    # (``buildtype.NoDebugInfoLinkFlag``).
+    linkNoDebugInfo = currentDebugInfo() == diNone,
     extra = extra,
     after = after)
 

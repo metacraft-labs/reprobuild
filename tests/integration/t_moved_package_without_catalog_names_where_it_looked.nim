@@ -20,6 +20,7 @@ import std/[compilesettings, os, osproc, strtabs, strutils, tempfiles,
   unittest]
 
 import repro_project_dsl
+from repro_test_support import ReproEvalModeFlag
 
 const CompileSearchPaths = querySettingSeq(MultipleValueSetting.searchPaths)
   ## The module search paths this test was compiled with, which are exactly
@@ -53,6 +54,10 @@ proc nimCheck(consumer, catalogRoot: string): tuple[output: string,
     "--warnings:off", ("--nimcache:" & consumer.parentDir / "nimcache").quoteShell]
   for path in CompileSearchPaths:
     parts.add(("--path:" & path).quoteShell)
+  # The consumer lives in a temp dir, outside every `config.nims` that would
+  # define the DSL's mode, so without the flag `import repro_project_dsl` is
+  # the thin mode: `uses:` is never examined and the catalog never consulted.
+  parts.add(ReproEvalModeFlag)
   parts.add(consumer.quoteShell)
   var env = newStringTable(modeCaseSensitive)
   for key, value in envPairs():

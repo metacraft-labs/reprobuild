@@ -49,19 +49,19 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Measure | Value |
 |---|---|
-| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `a9a2bc34906b…` |
+| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `c4b001d5c5b3…` |
 | Surface provenance | not declared ($CT_TEST_PROVENANCE was empty when this was measured) |
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 27,616 — 22,360 cases, 5,256 suites |
+| Items returned | 27,783 — 22,493 cases, 5,290 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,395 |
-| …addressable through the surface | **3,387 (99.76%)** |
-| Tracked static case count | 21,457 |
-| …addressable through the surface | **21,041 (98.06%)** |
-| Per-source case-count agreement | 3,378 of 3,387 agree with the independent scanner |
-| Distinct case identities vs case items | 22,339 distinct for 22,360 items — **19** colliding identities |
+| Tracked Nim suite sources | 3,420 |
+| …addressable through the surface | **3,412 (99.77%)** |
+| Tracked static case count | 21,590 |
+| …addressable through the surface | **21,174 (98.07%)** |
+| Per-source case-count agreement | 3,403 of 3,412 agree with the independent scanner |
+| Distinct case identities vs case items | 22,472 distinct for 22,493 items — **19** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -93,7 +93,7 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | `tests/e2e/m68/t_e2e_repro_home_depends_on_topological.nim` | 5 | 4 |
 | `tests/integration/t_stdlib_python_tarball_arms_realize.nim` | 1 | 0 |
 | `tests/integration/t_windows_sh_leaves_path_unchanged.nim` | 4 | 1 |
-| `tests/unit/t_host_system_tools.nim` | 7 | 6 |
+| `tests/unit/t_host_system_tools.nim` | 9 | 8 |
 
 The reason and detail on every row, and the sites of every colliding identity, are in the JSON.
 

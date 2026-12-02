@@ -3122,6 +3122,28 @@ package reprobuild:
         shared = true, pic = true, after = @[preloadAllocatorDir],
         actionId = "reprobuild.test_fixtures.allocating_clock_hook"))
 
+    # ``t_windows_level1_kill_before_flush_canary``'s two helper programs:
+    # the monitored fixture whose read is lost to a kill before its batch
+    # flushes, and the separate, unmonitored killer that ends it from
+    # outside. They are Win32 programs, so the edges exist on Windows only,
+    # where the canary runs. Spelled with ``.exe``: gcc writes exactly the
+    # name it is given, and the test's typed input names the same file.
+    when defined(windows):
+      let killBeforeFlushDir = dslfs.ensureDir(
+        windowsKillBeforeFlushFixtureRoot,
+        actionId = "reprobuild.test_fixtures.windows_kill_before_flush_dir")
+      reprobuildTestFixturesActions.add(killBeforeFlushDir)
+      reprobuildTestFixturesActions.add(gcc(
+        source = "tests/fixtures/windows-kill-before-flush/fixture.c",
+        output = windowsKillBeforeFlushFixtureRoot & "/fixture.exe",
+        after = @[killBeforeFlushDir],
+        actionId = "reprobuild.test_fixtures.windows_kill_before_flush_fixture"))
+      reprobuildTestFixturesActions.add(gcc(
+        source = "tests/fixtures/windows-kill-before-flush/killer.c",
+        output = windowsKillBeforeFlushFixtureRoot & "/killer.exe",
+        after = @[killBeforeFlushDir],
+        actionId = "reprobuild.test_fixtures.windows_kill_before_flush_killer"))
+
     let ctShimFixtureDir = ctShimFixtureRoot
     when defined(linux):
       let mirrorFixtureDir = dslfs.ensureDir(installMirrorFixtureRoot,
@@ -3587,12 +3609,16 @@ package reprobuild:
         appLib = true,
         threadsOn = true,
         paths = @[ioMonSrc, stackableHooksSrc, shmGsetSrc],
-        # Under a zig target the shim ships in an installed prefix: no debug
-        # info, whose directory names are build-host paths (this edge reads
-        # no `config.nims`, which says the same for every other image).
-        # A soname, too: a shared library with a version script and none
-        # names its base version definition after the `-o` path, which is
-        # a path of this build host (lld; measured, one `.dynstr` entry).
+        # No debug-information flag here: whether the shim carries any is
+        # the build's `debugInfo` choice, which `nim.c` applies to this edge
+        # as to every other, natively and under a target alike (by default
+        # none: `-g0` and `-Wl,-S`). A strip flag of this edge's own would
+        # override a build that asks for it.
+        #
+        # Under a zig target, a soname: a shared library with a version
+        # script and none names its base version definition after the `-o`
+        # path, which is a path of this build host (lld; measured, one
+        # `.dynstr` entry).
         #
         # No `-Wl,--as-needed` / `-static-libgcc` here, though io-mon's
         # builder links with both: they come from io-mon's
@@ -3607,7 +3633,7 @@ package reprobuild:
         # replays this edge and checks its DT_NEEDED and that case.
         passL = @["-Wl,--version-script=" & linuxShimVersionScript] &
           (if shimZigTarget != nil:
-             @["-Wl,--strip-debug", "-Wl,-soname,librepro_monitor_shim.so"]
+             @["-Wl,-soname,librepro_monitor_shim.so"]
            else: @[]),
         extraInputs = (if shimVersionScriptEdge.len > 0:
           @[linuxShimVersionScript] else: @[]),

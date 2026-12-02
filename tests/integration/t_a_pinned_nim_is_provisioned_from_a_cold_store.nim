@@ -42,6 +42,9 @@
 ## No mocks. A network test: it downloads nim 2.2.8 (and, for the control,
 ## the bootstrap's nim 2.2.10) from nim-lang.org into its temporary store.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, times,
             unittest]
 import repro_test_support/reasoned_skip

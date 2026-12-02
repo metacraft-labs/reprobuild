@@ -73,9 +73,10 @@ pub fn main() void {
 int add(int a, int b) { return a + b; }
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

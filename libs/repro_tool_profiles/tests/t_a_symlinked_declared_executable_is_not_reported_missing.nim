@@ -41,6 +41,9 @@
 ## <path>" (the behaviour before this) and the first case fails on the
 ## substring it requires, while the negative control still passes.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 import repro_interface_artifacts

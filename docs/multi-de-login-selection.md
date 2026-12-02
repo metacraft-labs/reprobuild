@@ -193,9 +193,9 @@ disjoint -- no collision. The integration test asserts the absence of
 based on `XDG_CURRENT_DESKTOP`:
 
 - `xdg-desktop-portal-kde` -- DE-K1 catalog tier.
-- `xdg-desktop-portal-gnome` -- (would be in DE-G1; not currently
-  planted -- if a portal call lands in a GNOME session it falls through
-  to the default GTK portal).
+- `xdg-desktop-portal-gnome` -- DE-G1 catalog tier, which also plants
+  `xdg-desktop-portal-gtk` (see the closure in
+  [wayland-de-gnome.md](wayland-de-gnome.md#closure)).
 - `xdg-desktop-portal-hyprland` -- (not currently planted; same
   fall-through).
 

@@ -21,11 +21,16 @@
 ## Nix daemon. A private helper is started for this test (its socket is keyed
 ## by `USER`) and stopped through its socket at the end, never by pattern.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, osproc, strutils, tempfiles, unittest]
 
 import repro_build_engine
+import repro_core/host_nix_calls
 import repro_core/nix_eval
 import repro_core/nix_realise
+import repro_core/nix_receipt
 import repro_interface_artifacts
 import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
@@ -152,7 +157,8 @@ suite "an impure Nix expression re-evaluates every build":
         check realiseThird.cacheDecision == cdMiss
         let receiptThird = readFile(realise.outputs[0])
         check receiptThird != receiptFirst
-        let executable = receiptThird.splitLines()[0] / "bin" / "t"
+        let executable = readNixReceiptPaths(realise.outputs[0])[0] / "bin" /
+          "t"
         check execProcess(executable).strip().startsWith("second-")
 
         # The first output, no longer rooted by this edge (its record now
@@ -160,11 +166,13 @@ suite "an impure Nix expression re-evaluates every build":
         # first `drvPath`'s record is found, and it names a store path that
         # is gone: it must not be served. The realisation runs again and
         # produces the path again.
-        let firstOut = receiptFirst.splitLines()[0]
-        let (deleted, code) = execCmdEx("nix-store --delete " &
-          quoteShell(firstOut))
-        checkpoint deleted
-        require code == 0
+        let firstOut = parseNixReceipt(receiptFirst)[0].storePath
+        # Bounded: `--delete` takes Nix's GC lock, and waits for any other
+        # collection holding it.
+        let deleted = runHostNixOrRaise(
+          findExe("nix-store", followSymlinks = false), ["--delete", firstOut])
+        checkpoint deleted.output
+        require deleted.exitCode == 0
         require not dirExists(firstOut)
         writeMarker(expression, "first")
         # The provisioning engine as `runProvisioningEdges` configures it,

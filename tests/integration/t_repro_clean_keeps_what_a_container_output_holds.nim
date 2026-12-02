@@ -39,6 +39,9 @@
 ## filesystem are the real components under test. Built-in ``fs`` actions
 ## need no toolchain beyond the provider compile the CLI does for any recipe.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import repro_test_support/reasoned_skip
 import std/[os, osproc, strutils, unittest]
 

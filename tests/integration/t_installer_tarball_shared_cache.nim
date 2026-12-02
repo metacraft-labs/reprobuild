@@ -2,6 +2,9 @@
 ## than a second home-only store. A local server, real tar archive and two
 ## independent stores prove publication and substitution after upstream goes
 ## away. No mocks; the server is the normal app built by the suite app edges.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, net, os, osproc, tempfiles, unittest]
 import repro_interface_artifacts
 import repro_peer_cache/auth

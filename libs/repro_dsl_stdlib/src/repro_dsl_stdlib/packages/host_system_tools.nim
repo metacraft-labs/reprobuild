@@ -786,6 +786,70 @@ package `tee`:
       os = "windows",
       lockIdentity = "tarball:git@2.54.0:sha256:bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311"
 
+package `env`:
+  provisioning:
+    nixPackage "nixpkgs#coreutils", executablePath = "bin/env",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+    # `env`, `timeout` and `date` were declared by no package, so a recipe
+    # that `uses:` them (reprobuild's own POSIX release-smoke edges do) was
+    # refused in nix mode ("does not declare provisioning: nixPackage
+    # metadata") and realized by no other mode either. Windows: the same two
+    # channels as `tee`; the pinned archive carries `usr/bin/env.exe`,
+    # `timeout.exe` and `date.exe`, each embedding GNU coreutils 8.32 (read
+    # from the archive's bytes, as `etc/package-versions.txt` lists
+    # `coreutils 8.32-5`).
+    scoopApp(bucket = "main", app = "git",
+      preferredVersion = ">=2", executablePath = "usr/bin/env.exe",
+      requiresExecutionProfileChecksum = false)
+    tarball url = "https://github.com/git-for-windows/git/releases/download/v2.54.0.windows.1/PortableGit-2.54.0-64-bit.7z.exe",
+      sha256 = "bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311",
+      archiveType = "7z.exe",
+      executablePath = "usr/bin/env.exe",
+      version = "8.32",
+      packageId = "git@2.54.0",
+      cpu = "x86_64",
+      os = "windows",
+      lockIdentity = "tarball:git@2.54.0:sha256:bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311"
+
+package `timeout`:
+  provisioning:
+    nixPackage "nixpkgs#coreutils", executablePath = "bin/timeout",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+    # Windows: as `env` above.
+    scoopApp(bucket = "main", app = "git",
+      preferredVersion = ">=2", executablePath = "usr/bin/timeout.exe",
+      requiresExecutionProfileChecksum = false)
+    tarball url = "https://github.com/git-for-windows/git/releases/download/v2.54.0.windows.1/PortableGit-2.54.0-64-bit.7z.exe",
+      sha256 = "bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311",
+      archiveType = "7z.exe",
+      executablePath = "usr/bin/timeout.exe",
+      version = "8.32",
+      packageId = "git@2.54.0",
+      cpu = "x86_64",
+      os = "windows",
+      lockIdentity = "tarball:git@2.54.0:sha256:bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311"
+
+package `date`:
+  provisioning:
+    nixPackage "nixpkgs#coreutils", executablePath = "bin/date",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+    # Windows: as `env` above.
+    scoopApp(bucket = "main", app = "git",
+      preferredVersion = ">=2", executablePath = "usr/bin/date.exe",
+      requiresExecutionProfileChecksum = false)
+    tarball url = "https://github.com/git-for-windows/git/releases/download/v2.54.0.windows.1/PortableGit-2.54.0-64-bit.7z.exe",
+      sha256 = "bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311",
+      archiveType = "7z.exe",
+      executablePath = "usr/bin/date.exe",
+      version = "8.32",
+      packageId = "git@2.54.0",
+      cpu = "x86_64",
+      os = "windows",
+      lockIdentity = "tarball:git@2.54.0:sha256:bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311"
+
 package `true`:
   provisioning:
     nixPackage "nixpkgs#coreutils", executablePath = "bin/true",
@@ -868,3 +932,38 @@ package `printf`:
       cpu = "x86_64",
       os = "windows",
       lockIdentity = "tarball:git@2.54.0:sha256:bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311"
+
+# util-linux's namespace and file-lock commands. A test that creates user,
+# mount or pid namespaces (`unshare`, `nsenter`, `setpriv`), or locks a file
+# from a shell (`flock`), runs under `repro test` with only the tools its
+# recipe declares on PATH, and no package declared these four, so a recipe
+# could not declare them ("does not declare provisioning: nixPackage
+# metadata"). They are Linux tools: nixpkgs builds them only for Linux, and
+# there is no macOS or Windows realization to declare, so a recipe declares
+# them under `when defined(linux)`. The selector names the `bin` output, the
+# one of util-linux's outputs that holds the commands (at the canonical pin,
+# util-linux 2.41.2). `newuidmap` / `newgidmap` are deliberately absent: they
+# work only as the host's set-user-id binaries, which no store path can be.
+package `unshare`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/unshare",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+
+package `nsenter`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/nsenter",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+
+package `setpriv`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/setpriv",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+
+package `flock`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/flock",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash

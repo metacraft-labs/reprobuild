@@ -20,6 +20,9 @@
 ##   6. Malformed hex + missing subcommand + unknown flag all return
 ##      exit code 2 (usage error).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 from repro_core/paths import extendedPath

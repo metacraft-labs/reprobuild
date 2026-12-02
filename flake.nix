@@ -434,7 +434,29 @@
       # spawn hook leaves a hybrid ARM64X grandchild (cmd.exe started in x64
       # mode on Windows on Arm) uninjected through the shared machine gate in
       # nim-stackable-hooks ec6b02d, instead of timing out its park.
-      url = "github:metacraft-labs/io-mon/1c1aa6783ff56eb46161b5c30ebc91b430e17200";
+      # Bumped 1c1aa67 -> b040a04 (2026-11-30, io-mon `agents`): on macOS a
+      # signal handler whose hook re-enters the shim while the interrupted
+      # hook holds a shim lock forwards the call and reports the skipped
+      # evidence, instead of waiting on the lock its own thread holds.
+      # Bumped b040a04 -> 26b630b (2026-11-30, io-mon `agents`): on macOS no
+      # signal handler runs inside the shim's own work (it holds asynchronous
+      # signals for that work and reports a record a handler abandons), and
+      # the shim allocates only from its own heap, never from libmalloc.
+      # Bumped 26b630b -> ece52fc (2026-12-01, io-mon `agents`): an agent
+      # harness that wraps the build can name its one daemon connection in
+      # REPRO_MONITOR_BLESSED_DAEMON, and on macOS that connect is no longer a
+      # monitor loss and the harness's own work in the action is elided and
+      # counted. The .iomon format is version 3 (a new record kind), so the
+      # engine must read with this io-mon to read what this shim writes.
+      # Bumped ece52fc -> 24ac1b8 (2026-12-02, io-mon `agents`): two soundness
+      # fixes. While the harness's library was busy, ece52fc also elided its
+      # connects and library loads, so a library it loaded first hid the
+      # program's own later load of it (narrowed in 7d120f3). And the shim
+      # obeyed REPRO_MONITOR_BLESSED_DAEMON as found in the environment, where
+      # any build step can set it for its own children: until a pin written by
+      # the monitor's host proves the value is the action's, a variable that
+      # parses now blesses nothing on macOS or Linux (blessed=refused-unpinned).
+      url = "github:metacraft-labs/io-mon/24ac1b82de84a807d3f2ead719a18f5cf1fe91f7";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -693,7 +715,10 @@
       # propagation applies the same machine gate, so an ARM64X system
       # program started in x64 mode by a monitored x64 process is left
       # uninjected instead of timing out the park.
-      url = "github:metacraft-labs/nim-stackable-hooks/ec6b02d45180735d08611c5cece842d57f941966";
+      # Bumped ec6b02d -> cbcc139 (2026-11-30) with io-mon-src: the SIP
+      # check canonicalises into a buffer it allocated, which the macOS
+      # shim's private heap requires.
+      url = "github:metacraft-labs/nim-stackable-hooks/cbcc1399a25a4b23486dd1bd5eef3079cdefbe1f";
       flake = false;
     };
     reprobuild-ct-test-runner-src = {
@@ -1008,7 +1033,7 @@
     # is the fork's CI and its own `repro.lock` / `repro.nim` pins, no
     # compiler or stdlib source.
     nim-fork-src = {
-      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=4fda9ccd07644eec855b3e645343b2a23a05c27b";
+      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=1bfa820689c03ec10c4a266a421cb7d46a3d2979";
       flake = false;
     };
     nim-csources-src = {
@@ -1060,7 +1085,7 @@
     # `--override-input reprobuild-nix-packages-src git+file:<checkout>`.
     # Move the pin when the catalog's records change.
     reprobuild-nix-packages-src = {
-      url = "github:metacraft-labs/reprobuild-nix-packages/d462275c5011669710e0aea2fe5d8b3f9ae8c8a6";
+      url = "github:metacraft-labs/reprobuild-nix-packages/2b3babd872d4679a1a62d50c67136a80952a2ff0";
       flake = false;
     };
 

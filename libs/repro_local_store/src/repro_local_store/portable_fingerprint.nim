@@ -221,7 +221,8 @@ const
   ProbeAbsent* = "absent"
     ## The identity of a PROBE whose target does not exist. A probe whose
     ## target exists is identified by the KIND it found (`probeIdentity`):
-    ## `file`, `directory` or `special`. (Until `rbpm-v2` every present target
+    ## `file` or `exec` (a regular file, by its executable bit, since
+    ## `rbpm-v4`), `directory`, `special` or a link. (Until `rbpm-v2` every present target
     ## was `present`, so a file replaced by a directory at a probed path went
     ## unseen on the portable walk, while the local walk compared the kind.)
 
@@ -550,11 +551,12 @@ func fileIdentity*(digest: string; executable: bool): string =
   elif executable: "exec:" & digest
   else: "file:" & digest
 
-func probeIdentityOf*(kind: InputEntryKind): string =
-  ## The identity text of a PROBE that found `kind`.
+func probeIdentityOf*(kind: InputEntryKind; executable = false): string =
+  ## The identity text of a PROBE that found `kind`; for a regular file, by
+  ## its executable bit (`exec` or `file`).
   case kind
   of iekAbsent: ProbeAbsent
-  of iekFile: "file"
+  of iekFile: (if executable: "exec" else: "file")
   of iekDirectory: "directory"
   of iekSymlink: "symlink"
   of iekSpecial: "special"
@@ -810,6 +812,7 @@ func identityParts*(access: PortableInputKind; identity: string;
     case identity
     of ProbeAbsent: parts.entryKind = iekAbsent
     of "file": parts.entryKind = iekFile
+    of "exec": parts = IdentityParts(entryKind: iekFile, executable: true)
     of "directory": parts.entryKind = iekDirectory
     of "special": parts.entryKind = iekSpecial
     else: return false
@@ -866,7 +869,8 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
       return false
     identity = NarPrefix & parts.digest
     return true
-  if parts.executable and (access != pikRead or parts.entryKind != iekFile):
+  if parts.executable and
+      (access notin {pikRead, pikProbe} or parts.entryKind != iekFile):
     return false
   case access
   of pikRead:
@@ -886,7 +890,7 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
     if parts.digest.len != 0 or
         parts.entryKind notin {iekAbsent, iekFile, iekDirectory, iekSpecial}:
       return false
-    identity = probeIdentityOf(parts.entryKind)
+    identity = probeIdentityOf(parts.entryKind, parts.executable)
   of pikEnumeration:
     if parts.entryKind != iekDirectory or not isHexDigest(parts.digest):
       return false

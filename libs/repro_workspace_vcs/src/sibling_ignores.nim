@@ -93,6 +93,22 @@ const
     ## Every non-sibling root FILE the managed block lists. Files, so no
     ## trailing slash, and the walk below only considers directories, so no
     ## sibling can produce one of these entries.
+  ReproStateDirIgnoreEntry* = "/.repro/"
+    ## Reprobuild's per-root state directory. The full regeneration already
+    ## lists it (it is an untracked top-level directory like any sibling);
+    ## it is named here for the writers that file state into it BEFORE any
+    ## regeneration has run: a repository that commits ``repro.lock`` is its
+    ## own workspace root (MO-2), the managed commit hooks file their report
+    ## there on the first commit, and the root's ``.gitignore`` has no reason
+    ## to name a reprobuild directory. Left unignored, ``?? .repro/`` made the
+    ## pre-push gate refuse every push of that repository as dirty.
+  ReproDisposableTreeIgnoreEntry* = "/.repro/build/"
+    ## The fallback for a root whose git repository TRACKS something under
+    ## ``.repro/`` (the native-root layout commits its workspace marker
+    ## there). Ignoring the whole directory would not hide the tracked files,
+    ## but it would hide a new durable file a human means to commit beside
+    ## them, so only the disposable ``build/`` tree, where reports and logs
+    ## live, is ignored there.
 
 type
   SiblingIgnoreResult* = object
@@ -351,6 +367,9 @@ proc ensureRootFileIgnored*(gitBin, workspaceRoot, entry: string):
   ## A root nested below its repository's top level gets the entry under its
   ## prefix (``/sub/workspace-projects.md``), since the block is anchored at
   ## the top level.
+  ##
+  ## A DIRECTORY entry (``ReproStateDirIgnoreEntry``, trailing ``/``) keeps
+  ## its trailing slash, the real-directory form property (2) prescribes.
   result.ok = false
   if not resolveExcludeFile(gitBin, workspaceRoot, result):
     return
@@ -359,7 +378,8 @@ proc ensureRootFileIgnored*(gitBin, workspaceRoot, entry: string):
     if gitTracksPath(gitBin, workspaceRoot, relPath):
       result.ok = true
       return
-    let anchored = "/" & repoRelativePrefix(gitBin, workspaceRoot) & relPath
+    let anchored = "/" & repoRelativePrefix(gitBin, workspaceRoot) & relPath &
+      (if entry.endsWith("/"): "/" else: "")
     let previous =
       if fileExists(result.excludeFile): readFile(result.excludeFile) else: ""
     result.entries = managedEntriesIn(previous)
@@ -373,3 +393,23 @@ proc ensureRootFileIgnored*(gitBin, workspaceRoot, entry: string):
       err.msg
     return
   writeManagedBlock(result)
+
+proc ensureReproStateIgnored*(gitBin, workspaceRoot: string):
+    SiblingIgnoreResult =
+  ## Make sure reprobuild's own state under ``<workspaceRoot>/.repro/`` can
+  ## never give ``git status`` anything to report: the narrow
+  ## (``ensureRootFileIgnored``) form, for a writer about to file state
+  ## there.
+  ##
+  ## ``/.repro/`` when git tracks nothing beneath it, which is every root
+  ## but the native-root layout. Where git does track something there, the
+  ## tracked files stay visible either way, so only the disposable tree
+  ## (``ReproDisposableTreeIgnoreEntry``) is ignored, under the same
+  ## tracked-probe rule. Best-effort like every other update of the block.
+  let entry =
+    if gitBin.len > 0 and dirExists(workspaceRoot) and
+        gitTracksPath(gitBin, workspaceRoot, ".repro"):
+      ReproDisposableTreeIgnoreEntry
+    else:
+      ReproStateDirIgnoreEntry
+  ensureRootFileIgnored(gitBin, workspaceRoot, entry)

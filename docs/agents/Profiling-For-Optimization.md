@@ -150,8 +150,11 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 Run the workload in a background loop while that records. `--launch` profiles
 only the launching shell, not its children. `--all-processes` captures the whole
-machine, so filter by process name when parsing. A single build step is far too
-short to sample — loop it.
+machine, so attribute samples by process ID, not by name: record the PIDs of the
+loop's `repro` processes and their children (the loop can print `$!`), and keep
+only samples whose process or an ancestor is one of them. A name filter also
+keeps another `repro` on the machine, such as a second build or the shared
+daemon. A single build step is far too short to sample — loop it.
 
 **Parsing.** Export the `time-profile` table with `xctrace export --xpath`. The
 XML is **reference-compressed**: a value appears once with `fmt="…"` and later

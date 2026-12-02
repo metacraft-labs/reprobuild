@@ -22,6 +22,9 @@
 ## calls into them; querying a real store is the resolver's own job and is
 ## tested with it. Everything else here is real.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, net, options, os, osproc, strutils, times, unittest]
 
 import cbor
@@ -194,6 +197,20 @@ proc ensureServer() =
     options = {poStdErrToStdOut})
   doAssert waitForListener(srvProc, port), "binary cache server did not start"
   baseUrl = "http://127.0.0.1:" & $port
+
+proc startOtherServer(): tuple[process: Process, url: string] =
+  ## A second cache server with a root of its own, for the cases where a
+  ## producer trusts more than one cache.
+  ensureServer()
+  let port = pickPort()
+  result.process = startProcess(absolutePath(ServerBinary),
+    args = @["--root=" & TmpDir / ("other-server-" & $port),
+             "--listen=127.0.0.1:" & $port],
+    options = {poStdErrToStdOut})
+  if not waitForListener(result.process, port):
+    stopServer(result.process)
+    doAssert false, "second binary cache server did not start"
+  result.url = "http://127.0.0.1:" & $port
 
 type ChainRun = object
   compile, link: ActionResult
@@ -602,6 +619,41 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     let without = lookupRemoteMemo(remote("multi-c2"), rootsOf(p), weak)
     require without.hit.isSome
     check without.hit.get().strongHex == first.strongHex
+
+  test "a slot on another trusted cache does not make a record discoverable on the one it was published to":
+    # A producer publishes to one cache and trusts a second one, which
+    # already holds this record's path-set slot (another producer put it
+    # there). The record is discoverable on the cache it was published to
+    # only if that cache holds a slot naming it, so a consumer that trusts
+    # only that cache finds it.
+    let other = startOtherServer()
+    defer: stopServer(other.process)
+    let p = project("two-caches", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "built")
+    let weak = repeat('d', 64)
+    let record = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    var onOther = remote("two-caches-other")
+    onOther.endpoints = @[SubstituteEndpoint(baseUrl: other.url,
+      trustedSigners: @[kp.publicKey], priority: 30)]
+    onOther.publishEndpoint = other.url
+    let seeded = publishMemo(onOther, rootsOf(p), record)
+    checkpoint(seeded.reason)
+    require seeded.ok
+    # The producer: publishes to the suite's server, and trusts the other
+    # cache first.
+    var producer = remote("two-caches-producer")
+    producer.endpoints = @[SubstituteEndpoint(baseUrl: other.url,
+      trustedSigners: @[kp.publicKey], priority: 10)] & producer.endpoints
+    let published = publishMemo(producer, rootsOf(p), record)
+    checkpoint(published.reason)
+    check published.ok
+    check remoteCandidatePathSets(remote("two-caches-own"), weak).len == 1
+    let found = lookupRemoteMemo(remote("two-caches-consumer"), rootsOf(p),
+      weak)
+    checkpoint(found.reason)
+    require found.hit.isSome
+    check found.hit.get().strongHex == record.strongHex
 
 suite "Cache-Scope P3.4 — lookup without materialization":
 

@@ -38,6 +38,9 @@
 ## actions from the engine's real `action` / `builtinAction`; execution by the
 ## real `runBuild`.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, sets, strutils, tempfiles, unittest]
 
 import repro_build_engine

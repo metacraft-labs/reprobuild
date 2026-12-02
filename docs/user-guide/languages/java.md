@@ -21,7 +21,7 @@ Layout:
 
 ```text
 my-java-pkg/
-  reprobuild.nim
+  repro.nim
   pom.xml
   src/
     main/
@@ -31,7 +31,7 @@ my-java-pkg/
             Hello.java
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl
@@ -60,9 +60,11 @@ Minimal `pom.xml`:
 </project>
 ```
 
-Build:
+The convention builds offline ([Offline mode](#offline-mode)), so prime the
+cache once on a fresh host, then build:
 
 ```text
+mvn dependency:go-offline -f pom.xml
 repro build
 ```
 
@@ -75,13 +77,8 @@ Reference fixture:
 ## Offline mode
 
 The convention invokes Maven with `-o` (offline). This requires that
-the Maven plugin jars are already cached in `~/.m2/repository/`. On a
-fresh host, prime the cache once with:
-
-```text
-mvn dependency:go-offline -f pom.xml
-```
-
+the Maven plugin jars are already cached in `~/.m2/repository/`, which
+`mvn dependency:go-offline` does once (the quickstart's first command).
 After that, every reprobuild invocation runs fully offline. The
 intent is reproducible builds without surprise network access.
 
@@ -125,9 +122,4 @@ use. Be aware before adding Java to your reprobuild workflow.
 
 ## See also
 
-- `Language-Conventions/Java.md`
 - [kotlin.md](kotlin.md) — Kotlin + Gradle, also Java-capable.
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

@@ -21,6 +21,9 @@
 ## MOCK POLICY -- none. The real `build/bin/repro` resolves a real develop
 ## override and extracts the real producer recipe.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 proc repoRoot(): string =

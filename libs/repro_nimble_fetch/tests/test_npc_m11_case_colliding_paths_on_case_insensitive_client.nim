@@ -23,6 +23,9 @@
 ## (`FS_CASEFOLD_FL`, as `chattr +F` does), then fetches into it. The mirror
 ## is a directory outside that mount; nothing is fetched over a network.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 import ./fetch_fixtures

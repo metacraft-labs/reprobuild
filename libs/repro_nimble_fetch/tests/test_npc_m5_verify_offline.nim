@@ -14,6 +14,9 @@
 ## No mock: a real fetch over the shared HTTPS fixture, a real lock written
 ## by the lock writer, a real network namespace.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[net, os, osproc, streams, strutils, tempfiles, unittest]
 

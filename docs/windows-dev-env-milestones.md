@@ -294,12 +294,18 @@ prebuilt Windows/ARM tools instead of building them locally.
   `BinaryCachePublishResult` doc ~626: "the engine logs the diagnostic into stats
   but does NOT abort the build").
 
-### Coverage matrix (os × arch → runner → publishes now?)
-| os × arch      | runner label(s)                       | workflow leg                      | runs `repro build`? | publishes now? |
+### Coverage matrix (os × arch → runner → publish wired?)
+
+VERIFIED here means the wiring passed review. No release run has shown an
+entry published from any platform: that is the post-CI verification plan
+below, and until its step 3 finds each platform's entry, "wired" is all a row
+claims.
+
+| os × arch      | runner label(s)                       | workflow leg                      | runs `repro build`? | publish wired? |
 |----------------|---------------------------------------|-----------------------------------|---------------------|----------------|
-| linux x64      | `eph-linux-x64`                       | release.yml (build_apps) + ci.yml (ct on Linux bare-metal) | yes | **YES** |
-| macos arm64    | `eph-macos-arm64`                     | release.yml (build_apps)          | yes                 | **YES** |
-| windows x64    | `[eph-win-x64, eph-win-arm64]`        | release.yml (build_apps)          | yes                 | **YES** |
+| linux x64      | `eph-linux-x64`                       | release.yml (build_apps) + ci.yml (ct on Linux bare-metal) | yes | wired |
+| macos arm64    | `eph-macos-arm64`                     | release.yml (build_apps)          | yes                 | wired |
+| windows x64    | `[eph-win-x64, eph-win-arm64]`        | release.yml (build_apps)          | yes                 | wired |
 | linux arm64    | — (no runner class)                   | —                                 | no                  | **MISSING runner** |
 | macos x64      | — (no runner class)                   | —                                 | no                  | **MISSING runner** |
 | windows arm64  | — (no dedicated matrix row/runner)    | —                                 | no                  | **MISSING runner** |

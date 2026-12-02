@@ -43,6 +43,10 @@
 # carries no protocol marker, and the suite inventory records it as
 # `no-protocol-support` -- an entry that contributes zero cases and is
 # visible as such, rather than coverage silently imputed from a source scan.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
+
 when defined(windows):
   import std/[os, strutils, tempfiles, unittest]
 
