@@ -216,7 +216,7 @@ template checkNeverServed(expr, workspace: string;
 
 suite "a Nix expressionFile tool use is served only under what it realised":
 
-  test "local selectors share the helper policy and never reuse predicted keys":
+  test "local selectors share the helper policy, and no unlocked selector reuses a predicted key":
     let corpus = currentSourcePath().parentDir.parentDir / "fixtures" /
       "nix-evaluation-policy.json"
     var withEntries = 0
@@ -241,10 +241,12 @@ suite "a Nix expressionFile tool use is served only under what it realised":
       populateWorkspace(workspace, scratch / "outside", entries)
       check isMutableLocalNixSelector(selector, workspace) ==
         item["local"].getBool()
-      if item["local"].getBool():
-        checkNeverServed("", workspace, selector)
-      else:
+      # Local or not, only a content-locked selector keeps a predicted key
+      # (campaign M19 deliverable 5a).
+      if isContentLockedNixSelector(selector):
         check materializationKey("", workspace, selector).cacheable
+      else:
+        checkNeverServed("", workspace, selector)
     when not defined(windows):
       check withEntries > 0
 
@@ -307,16 +309,28 @@ suite "a Nix expressionFile tool use is served only under what it realised":
     check not fileExists(outDir / "tool-identity-cache" /
       (pre.key & ".rbtp"))
 
-  test "a remote selector-only use stays cacheable, keyed by what it names":
-    # The control: without an expressionFile the key is complete before
-    # resolution, so the pre-key above is the expressionFile's doing, not
-    # the fixture's.
+  test "a content-locked selector-only use stays cacheable, keyed by what it names":
+    # The control: a selector whose flake reference carries a `narHash`
+    # names its content, so the key is complete before resolution, and the
+    # pre-key above is the expressionFile's doing, not the fixture's. An
+    # unlocked remote selector is not (campaign M19 deliverable 5a): it
+    # resolves through the flake registry, or to a branch tip, so it is keyed
+    # by its realisation, like an expressionFile.
+    const
+      lockedHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      locked = "github:NixOS/nixpkgs/" & "0123456789abcdef0123456789abcdef01234567" &
+        "?narHash=" & lockedHash & "#hello"
+      lockedOther = "github:NixOS/nixpkgs/" &
+        "0123456789abcdef0123456789abcdef01234567" &
+        "?narHash=" & lockedHash & "#other"
     let workspace = emptyWorkspace()
     defer: removeDir(workspace)
     let savedDir = getCurrentDir()
     setCurrentDir(workspace)
     defer: setCurrentDir(savedDir)
-    let artifact = consumer("")
+    check isContentLockedNixSelector(locked)
+    check not requiresFreshNixEvaluation(locked, "", workspace)
+    let artifact = consumer("", selector = locked)
     for mode in AllModes:
       checkpoint("mode " & $mode)
       let first = toolIdentityCacheKeyInfo(artifact, mode, pathValue = "")
@@ -326,16 +340,22 @@ suite "a Nix expressionFile tool use is served only under what it realised":
         pathValue = "").key
     check loweredGraphCacheKey(artifact, tpmNix, "p", "", "") ==
       loweredGraphCacheKey(artifact, tpmNix, "p", "", "")
-    let m1 = materializationKey("", workspace)
+    let m1 = materializationKey("", workspace, selector = locked)
     check m1.cacheable
-    check m1.key == materializationKey("", workspace).key
+    check m1.key == materializationKey("", workspace, selector = locked).key
     check materializationKey("", workspace,
-      selector = "nixpkgs#other").key != m1.key
-    check materializationKey("", workspace,
+      selector = lockedOther).key != m1.key
+    check materializationKey("", workspace, selector = locked,
       nixpkgsRev = repeat('a', 40)).key != m1.key
-    check toolIdentityCacheKey(consumer("", selector = "nixpkgs#other"),
+    check toolIdentityCacheKey(consumer("", selector = lockedOther),
       tpmNix, pathValue = "") != toolIdentityCacheKey(artifact, tpmNix,
         pathValue = "")
+    # Unlocked: a registry name, and a URL with a revision but no `narHash`.
+    for unlocked in ["nixpkgs#hello",
+        "github:NixOS/nixpkgs/0123456789abcdef0123456789abcdef01234567#hello"]:
+      checkpoint(unlocked)
+      check not isContentLockedNixSelector(unlocked)
+      checkNeverServed("", workspace, unlocked)
 
   when not defined(windows):
     test "a selector Nix reads as a workspace path is never served from a predicted key":
@@ -348,6 +368,14 @@ suite "a Nix expressionFile tool use is served only under what it realised":
       # every cache layer must re-evaluate; without it they stay cacheable.
       # Measured by the helper against real Nix in
       # tests/integration/test_nix_daemon_cache.py.
+      #
+      # Since campaign M19 deliverable 5a no unlocked selector is keyed by
+      # its text, so the fallback no longer decides caching: the selector is
+      # evaluated on every build with or without the entry, from the
+      # workspace it is resolved against, and only its realisation is served
+      # (`t_nix_selector_tool_is_keyed_by_its_derivation`). What remains to
+      # pin here is that the classification still sees the fallback, and
+      # that neither workspace serves a predicted key.
       const selector = "github:o#packages.x86_64-linux.default"
       let workspace = emptyWorkspace()
       defer: removeDir(workspace)
@@ -357,32 +385,34 @@ suite "a Nix expressionFile tool use is served only under what it realised":
       let useDef = exprUse("", selector = selector)
       let store = workspace / ".store"
 
-      # The control: an empty workspace, so nothing Nix could fall back to.
+      # An empty workspace: nothing Nix could fall back to, and still not
+      # keyed by its text, since the selector is not content-locked.
       check isMutableLocalNixSelectorText(selector) == false
-      check not requiresFreshNixEvaluation(selector, "", workspace)
-      check materializationKey("", workspace, selector).cacheable
-      check toolIdentityCacheKeyInfo(consumer("", selector), tpmNix,
-        pathValue = "").cacheable
+      check not isMutableLocalNixSelector(selector, workspace)
+      check requiresFreshNixEvaluation(selector, "", workspace)
+      checkNeverServed("", workspace, selector)
       let remoteEdges = nixToolProvisioningEdges(useDef, store, workspace,
         allOutputs = true)
-      check remoteEdges.actions.len == 1
-      check remoteEdges.actions[0].cacheable
+      check remoteEdges.actions.len == 2
+      check not remoteEdges.actions[0].cacheable
 
       createDir(workspace / "github:o")
       writeFile(workspace / "github:o" / "flake.nix", "{ outputs = _: {}; }\n")
+      check isMutableLocalNixSelector(selector, workspace)
       check requiresFreshNixEvaluation(selector, "", workspace)
       checkNeverServed("", workspace, selector)
-      # The edge appends ``^*`` for every output; still the same fallback.
+      # The edge appends ``^*`` for every output; the evaluation drops it.
       let localEdges = nixToolProvisioningEdges(useDef, store, workspace,
         allOutputs = true)
-      check localEdges.actions.len == 1
+      check localEdges.actions.len == 2
       check not localEdges.actions[0].cacheable
-      # The same entry under ANOTHER root is irrelevant: the classification
-      # is against the root the request names.
+      # An unlocked selector's evaluation is identified with the workspace
+      # it is resolved against, so the two workspaces never share one.
       let other = emptyWorkspace()
       defer: removeDir(other)
-      check not requiresFreshNixEvaluation(selector, "", other)
-      check materializationKey("", other, selector).cacheable
+      let otherEdges = nixToolProvisioningEdges(useDef, store, other,
+        allOutputs = true)
+      check otherEdges.actions[0].id != localEdges.actions[0].id
 
     # ``nixAcquisitionPlan`` plans Nix only for a host Nix runs on.
     test "an expressionFile is evaluated every time and realised by drvPath":
@@ -393,8 +423,8 @@ suite "a Nix expressionFile tool use is served only under what it realised":
       # expression or a file it imports, and cacheable as the store's
       # sandbox setting allows. Its key carries no nonce; the tool identity
       # and the materialization record above it are keyed by the receipt it
-      # writes (`t_e2e_nix_tool_identity_binds_realised_output`). A remote
-      # selector-only use stays cacheable (the control).
+      # writes (`t_e2e_nix_tool_identity_binds_realised_output`). A selector
+      # is evaluated and realised the same way (below).
       let project = makeProject()
       defer: removeDir(project)
       let store = project / "store"
@@ -423,10 +453,24 @@ suite "a Nix expressionFile tool use is served only under what it realised":
         realiseSetting = some(NixRealiseSetting(systemSandbox: nsmRelaxed,
           clientSandbox: nsmTrue)))
       check not relaxed.actions[^1].cacheable
+      # A selector takes the same pair (campaign M19 deliverable 5a): its own
+      # `nix-eval` edge, never cacheable for an unlocked selector, and the
+      # `nix-realise` edge of the `drvPath` it writes, as cacheable as the
+      # expression's.
       let selectorOnly = nixToolProvisioningEdges(
-        exprUse("", selector = "nixpkgs#hello"), store, project)
-      check selectorOnly.actions.len == 1
-      check selectorOnly.actions[0].cacheable
+        exprUse("", selector = "nixpkgs#hello"), store, project,
+        realiseSetting = sandboxed)
+      check selectorOnly.actions.len == 2
+      check selectorOnly.actions[0].argv[0] == NixEvalProvisionerName
+      check not selectorOnly.actions[0].cacheable
+      check selectorOnly.actions[0].outputs[0] in
+        selectorOnly.actions[^1].inputs
+      check selectorOnly.actions[^1].cacheable
+      # Each evaluation's realisation is its own record: a record found by
+      # this fingerprint is judged on the files IT lists, so two evaluations
+      # sharing one would answer each other.
+      check selectorOnly.actions[^1].weakFingerprint !=
+        realise.weakFingerprint
 
 suite "every workspace expressionFile is keyed only by its realisation":
 

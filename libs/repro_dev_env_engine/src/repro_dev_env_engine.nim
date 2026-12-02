@@ -12,6 +12,7 @@ export devEnvCacheKey.PromptWatchEntry, devEnvCacheKey.promptWatchManifestPathFo
 import repro_hash
 import repro_interface_artifacts
 import repro_local_store/pattern_scoped_enumeration
+from repro_local_store import digestHex
 import repro_runquota
 import repro_tool_profiles
 import repro_dev_env_engine/tool_provisioning
@@ -875,11 +876,12 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
         # own resolution refuses it by reason, per tool, as the activation
         # degrades for any other unresolvable tool.
         isAvailableForUse(useDef, hostRealizationTarget()):
-      # Use the same acquisition edges as build-time tool resolution. Their
-      # metadata binds selector ownership, their checksum inputs invalidate
-      # edited flake files, and an expression-file acquisition is evaluated
-      # by its `nix-eval` edges and realised by a `nix-realise` edge keyed by
-      # the `drvPath` they write (Edge-Derived-Identities.md §5.2).
+      # Use the same acquisition edges as build-time tool resolution: every
+      # acquisition, an expression file or a selector, is evaluated by its
+      # `nix-eval` edges and realised by a `nix-realise` edge keyed by the
+      # `drvPath` they write (Edge-Derived-Identities.md §5.2). This is what
+      # retired the selector-keyed provision edge of campaign M7 item (vii):
+      # the identity below names the realisation's receipt, and keys nothing.
       # The foreign edge's cwd is its tool store for GC-root accounting; the
       # provider compilation keeps its separate workDir below.
       let plan = nixAcquisitionPlan(useDef)
@@ -898,10 +900,10 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
       # namespace while sharing the builder's execution and cache contract.
       let identity = hexDigest(fingerprintText([
         "reprobuild.dev-env.nix-provision.v3", acquisition]))
-      # An expression file's `nix-eval` edges come first, then the one
-      # foreign edge that realises what they evaluated. Two acquisitions of
-      # one expression file share its evaluation, so each of those edges is
-      # added once.
+      # The `nix-eval` edges come first, then the one foreign edge that
+      # realises what they evaluated. Two acquisitions of one expression file
+      # or one selector share its evaluation, so each of those edges is added
+      # once.
       for i in 0 ..< provision.actions.len - 1:
         let evaluation = provision.actions[i]
         if evaluation.id notin evaluationIds:
@@ -911,6 +913,11 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
       edge.id = "nix-provision." & identity
       edge.outputs = @[outDir / "tool-store" / "nix-provision" /
         (identity & ".receipt")]
+      # Its own record: build-time resolution realises the same derivation
+      # under another id and writes another receipt, so the two must not
+      # answer for each other.
+      edge.weakFingerprint = weakFingerprintFromText(
+        digestHex(provision.actions[^1].weakFingerprint) & "\0" & edge.id)
       result.add(edge)
 
 

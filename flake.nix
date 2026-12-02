@@ -448,7 +448,15 @@
       # monitor loss and the harness's own work in the action is elided and
       # counted. The .iomon format is version 3 (a new record kind), so the
       # engine must read with this io-mon to read what this shim writes.
-      url = "github:metacraft-labs/io-mon/ece52fcc3a47f5406ad8fdb3a120cafe4579324a";
+      # Bumped ece52fc -> 24ac1b8 (2026-12-02, io-mon `agents`): two soundness
+      # fixes. While the harness's library was busy, ece52fc also elided its
+      # connects and library loads, so a library it loaded first hid the
+      # program's own later load of it (narrowed in 7d120f3). And the shim
+      # obeyed REPRO_MONITOR_BLESSED_DAEMON as found in the environment, where
+      # any build step can set it for its own children: until a pin written by
+      # the monitor's host proves the value is the action's, a variable that
+      # parses now blesses nothing on macOS or Linux (blessed=refused-unpinned).
+      url = "github:metacraft-labs/io-mon/24ac1b82de84a807d3f2ead719a18f5cf1fe91f7";
       flake = false;
     };
     nim-shm-gset-src = {

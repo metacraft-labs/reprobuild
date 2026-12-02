@@ -234,16 +234,26 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
     var other = useDef
     other.nixProvisioning = @[InterfaceNixProvisioning(
       selector: ".#different-sh", executablePath: FixtureExecutable)]
+    # Each acquisition is its selector's `nix-eval` edge and the `nix-realise`
+    # edge of the `drvPath` it writes (campaign M19 deliverable 5a): two
+    # acquisitions, four edges; the repeated use adds none.
+    proc realisations(actions: seq[BuildAction]): seq[BuildAction] =
+      for action in actions:
+        if action.argv.len > 0 and action.argv[0] == "nix":
+          result.add(action)
     let actions = devEnvNixProvisioningActions([useDef, useDef, other],
       tpmNix, fixtureRoot, fixtureRoot)
-    check actions.len == 2
-    check actions[0].id != actions[1].id
-    check actions[0].outputs != actions[1].outputs
-    check actions[0].argv == @["nix", FixtureSelector]
+    check actions.len == 4
+    let realised = realisations(actions)
+    check realised.len == 2
+    check realised[0].id != realised[1].id
+    check realised[0].outputs != realised[1].outputs
+    check realised[0].argv == @["nix", FixtureSelector]
     let repeated = devEnvNixProvisioningActions([useDef, useDef],
       tpmNix, fixtureRoot, fixtureRoot)
-    check repeated.len == 1
-    check repeated[0].id == actions[0].id
+    check repeated.len == 2
+    check realisations(repeated).len == 1
+    check realisations(repeated)[0].id == realised[0].id
     check devEnvNixProvisioningActions([useDef], tpmPathOnly,
       fixtureRoot, fixtureRoot).len == 0
 
@@ -257,17 +267,31 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
           selector: FixtureSelector, executablePath: FixtureExecutable)])
       let actions = devEnvNixProvisioningActions([useDef], tpmNix,
         callerRoot / "state", compilerRoot, callerRoot)
-      check actions.len == 1
-      check actions[0].cwd == callerRoot / "state" / "tool-store"
-      check actions[0].cwd != compilerRoot
-      check actions[0].actionCachePolicy == ffpChecksum
-      check callerRoot / "flake.nix" in actions[0].inputs
-      check callerRoot / "flake.lock" in actions[0].inputs
-      check parseJson(actions[0].builtinText)["workspaceRoot"].getStr() == callerRoot
+      # The selector's evaluation, then its realisation (campaign M19
+      # deliverable 5a).
+      check actions.len == 2
+      let evaluation = actions[0]
+      let realisation = actions[^1]
+      check evaluation.argv[0] == NixEvalProvisionerName
+      check realisation.argv[0] == "nix"
+      for action in actions:
+        check action.cwd == callerRoot / "state" / "tool-store"
+        check action.cwd != compilerRoot
+        check action.actionCachePolicy == ffpChecksum
+      # The selector is evaluated from the caller's project, not from the
+      # compiler's directory: `.#…` names the caller's flake. It is not
+      # keyed by that flake's files: an unlocked selector is evaluated on
+      # every build, and its realisation is keyed by the `drvPath`.
+      check parseJson(evaluation.builtinText)["workspaceRoot"].getStr() ==
+        callerRoot
+      check not evaluation.cacheable
+      check parseJson(realisation.builtinText)["drvPathFile"].getStr() ==
+        evaluation.outputs[0]
       let other = devEnvNixProvisioningActions([useDef], tpmNix,
         callerRoot / "other-state", compilerRoot, compilerRoot)
-      check actions[0].id != other[0].id
-      check actions[0].weakFingerprint != other[0].weakFingerprint
+      check evaluation.id != other[0].id
+      check evaluation.weakFingerprint != other[0].weakFingerprint
+      check realisation.id != other[^1].id
       writeFile(callerRoot / "tool.nix", "{}")
       var expressionUse = useDef
       expressionUse.nixProvisioning[0].expressionFile = callerRoot / "tool.nix"
@@ -303,7 +327,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       # now the `nix-realise` edge of the `drvPath` its evaluation writes
       # (§5.2): cacheable as this host's store sandbox setting allows, while
       # the evaluation in front of it runs every time. A selector-only use
-      # stays cacheable.
+      # takes the same pair since campaign M19 deliverable 5a.
       let fixtureRoot = prepareFixtureRoot(findRepoRoot())
       defer: removeDir(fixtureRoot)
       let selectorOnly = InterfaceToolUse(packageSelector: "sh",
@@ -317,19 +341,19 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         expressionFile: fixtureRoot / "default.nix")]
       let actions = devEnvNixProvisioningActions(
         [selectorOnly, withExpression, withExpression], tpmNix, fixtureRoot, fixtureRoot)
-      # One provision edge per acquisition, the repeated one coalesced; the
-      # expression's evaluation edge comes with it, once. Its tool store is
-      # inside the fixture's flake, so it is re-evaluated (one edge), not a
-      # pure flake.
+      # One provision edge per acquisition, the repeated one coalesced, each
+      # with its evaluation edge, once: the selector's, and the expression's.
+      # The expression's tool store is inside the fixture's flake, so it is
+      # re-evaluated (one edge), not a pure flake.
       var provisions: seq[BuildAction]
       for action in actions:
         if action.argv.len > 0 and action.argv[0] == "nix":
           provisions.add(action)
-      check actions.len == 3
+      check actions.len == 4
       check provisions.len == 2
-      check provisions[0].cacheable
-      check provisions[1].cacheable ==
-        nixRealisePolicy(hostNixRealiseSetting()).cacheable
+      for provision in provisions:
+        check provision.cacheable ==
+          nixRealisePolicy(hostNixRealiseSetting()).cacheable
       for action in actions:
         if action.argv.len > 0 and action.argv[0] == NixEvalProvisionerName:
           check not action.cacheable

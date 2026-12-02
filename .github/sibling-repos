@@ -294,7 +294,10 @@ reprobuild-packages
 # Moved to ece52fc (2026-12-01), io-mon's `agents` tip, with `io-mon-src` in
 # flake.nix and flake.lock: the blessed daemon connection, and the .iomon
 # format at version 3. 26b630b is an ancestor.
-io-mon=ece52fcc3a47f5406ad8fdb3a120cafe4579324a
+# Moved to 24ac1b8 (2026-12-02), io-mon's `agents` tip: the participant
+# elision is narrowed, and a blessed-daemon variable nothing pins to the
+# action is refused (both soundness fixes). ece52fc is an ancestor.
+io-mon=24ac1b82de84a807d3f2ead719a18f5cf1fe91f7
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at

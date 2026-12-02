@@ -218,7 +218,64 @@ proc isMutableLocalNixSelector*(selector, workspaceRoot: string): bool =
       return true
   false
 
+const NixpkgsReferences = [
+  "github:NixOS/nixpkgs",
+  "https://github.com/NixOS/nixpkgs",
+  "tarball+https://github.com/NixOS/nixpkgs"]
+  ## The nixpkgs repository as a pinned reference names it, before an
+  ## optional `/<rev or path>` and the query (``lockedNixpkgsRef`` keeps the
+  ## base reference it is given and adds the ``narHash``).
+
+proc isContentLockedNixSelector*(selector: string): bool =
+  ## Whether everything ``selector`` evaluates is fixed by its text, so that
+  ## a key may be predicted from it. Only a pinned nixpkgs reference
+  ## qualifies, as ``effectiveNixSelector`` spells one: the nixpkgs
+  ## repository at a revision, with the ``narHash`` Nix checks the fetched
+  ## tree against
+  ## (https://nix.dev/manual/nix/2.34/command-ref/new-cli/nix3-flake.html,
+  ## "Flake reference attributes"). nixpkgs's flake declares no inputs, so
+  ## that tree is all it evaluates.
+  ##
+  ## Not any reference with a ``narHash``: it fixes the flake's own tree, but
+  ## the flake can declare an input its lock does not pin, which Nix resolves
+  ## through the registry on every evaluation. Not an indirect reference
+  ## (``nixpkgs?narHash=…``): the registry resolves it, and the hash is not
+  ## what is checked. Not a ``rev`` without a ``narHash``: its content is
+  ## trusted to the fetcher.
+  let hashAt = selector.find('#')
+  let reference = if hashAt < 0: selector else: selector[0 ..< hashAt]
+  let queryAt = reference.find('?')
+  if queryAt < 0:
+    return false
+  let base = reference[0 ..< queryAt]
+  var nixpkgs = false
+  for repository in NixpkgsReferences:
+    if base == repository or base.startsWith(repository & "/"):
+      nixpkgs = true
+  if not nixpkgs:
+    return false
+  for attribute in reference[queryAt + 1 .. ^1].split('&'):
+    if attribute.startsWith("narHash=") and attribute.len > "narHash=".len:
+      return true
+  false
+
 proc requiresFreshNixEvaluation*(selector, expressionFile,
                                  workspaceRoot: string): bool =
-  ## ``workspaceRoot``: as for ``isMutableLocalNixSelector``.
-  expressionFile.len > 0 or isMutableLocalNixSelector(selector, workspaceRoot)
+  ## Whether what ``selector`` (or ``expressionFile``) names can only be
+  ## known by evaluating it on this build, so that nothing predicted from
+  ## its text may key a cache. ``workspaceRoot``: as for
+  ## ``isMutableLocalNixSelector``.
+  ##
+  ## Every selector that is not content-locked (campaign M19 deliverable 5a,
+  ## Edge-Derived-Identities.md §5.3). A mutable local one reads source
+  ## nothing here names (``isMutableLocalNixSelector``). So does an unlocked
+  ## remote one: its reference resolves through the flake registry, or to a
+  ## branch tip, and the flake it reaches, with its inputs, is not in its
+  ## text. Such a tool is keyed by what its evaluation and realisation
+  ## produced, its receipt. Only a pinned nixpkgs selector's text is a
+  ## complete key (``isContentLockedNixSelector``). (``workspaceRoot`` no
+  ## longer decides anything: every mutable local selector is unlocked. It is
+  ## kept so that callers keep naming the directory the selector resolves
+  ## against.)
+  discard workspaceRoot
+  expressionFile.len > 0 or not isContentLockedNixSelector(selector)

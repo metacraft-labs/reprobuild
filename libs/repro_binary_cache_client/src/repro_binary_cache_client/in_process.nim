@@ -66,6 +66,12 @@ type
       ## across every endpoint tried, so a trust refusal on a higher-priority
       ## cache followed by a plain miss on a lower one is still reported as a
       ## trust refusal; `reason` alone keeps only the last endpoint's text.
+    rootAbsent*: bool
+      ## Every endpoint tried answered that the root's key does not exist
+      ## (`ClosureWalkAbsentError`). False on success and whenever any
+      ## endpoint failed in another way (transport, trust, verification, a
+      ## broken closure), so a miss that is not known to be an absence is
+      ## never read as one.
 
   PublishInProcessRequest* = object
     ## M9.L.4-refactor Step A. Self-contained request carrying every
@@ -790,6 +796,7 @@ proc substituteInProcess*(rootEntryKeyHex: string;
   defer: pool.close()
   let idx = openClientIndex(storeRoot)
 
+  var absentEverywhere = true
   for endpoint in endpoints:
     try:
       let plan = planClosure(ctx, pool, endpoint, rootEntryKeyHex)
@@ -813,6 +820,7 @@ proc substituteInProcess*(rootEntryKeyHex: string;
         try: idx.flush() except CatchableError: discard
         return
       else:
+        absentEverywhere = false
         result.outcomes = outcomes
         # Name the substitute that failed and why: "failed" alone leaves an
         # operator nothing to act on.
@@ -820,13 +828,19 @@ proc substituteInProcess*(rootEntryKeyHex: string;
           (if outcomes.len > 0 and outcomes[^1].reason.len > 0:
              ": " & outcomes[^1].reason else: "")
     except ClosureWalkTrustError as e:
+      absentEverywhere = false
       result.trustRejected = true
       result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
       continue
+    except ClosureWalkAbsentError as e:
+      result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
+      continue
     except CatchableError as e:
+      absentEverywhere = false
       result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
       continue
   # Fall-through: every endpoint failed.
+  result.rootAbsent = absentEverywhere
   if result.reason.len == 0:
     result.reason = "no endpoint produced a usable manifest"
 

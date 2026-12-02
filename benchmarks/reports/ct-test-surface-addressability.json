@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22484,
-      "suite": 5287
+      "case": 22497,
+      "suite": 5289
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26746,
+      "nim-unittest": 26761,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27771,
+    "itemsTotal": 27786,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22484,
-    "casesAddressableThroughTheSurface": 21165,
+    "caseItemsInCatalog": 22497,
+    "casesAddressableThroughTheSurface": 21178,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22464,
+    "distinctCaseIdentities": 22477,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3401,
-      "compared": 3410,
+      "agree": 3403,
+      "compared": 3412,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3410,
+    "sourcesAddressableThroughTheSurface": 3412,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3418,
-    "trackedStaticCaseCount": 21581
+    "trackedNimSuiteSources": 3420,
+    "trackedStaticCaseCount": 21594
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "7b909c639afffd4809fbdc0baff64304c0b37a9cb185077fc9d2b489ac840f67"
+    "sha256": "c4b001d5c5b3ac3a7a25875d33cef8d1e874a2a46acd420846b15728c2394455"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2955,6 +2955,7 @@
     "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
     "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",
+    "tests/integration/t_nix_selector_tool_is_keyed_by_its_derivation.nim",
     "tests/integration/t_nix_tool_realizations_are_gc_rooted.nim",
     "tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim",
     "tests/integration/t_no_project_set_errors_name_the_remedy.nim",
@@ -3135,6 +3136,7 @@
     "tests/integration/t_repro_push_sync_integrates_upstream_then_publishes.nim",
     "tests/integration/t_repro_reap_verb_is_dispatched.nim",
     "tests/integration/t_repro_runtime_dlopen_without_library_path.nim",
+    "tests/integration/t_repro_state_never_dirties_a_committed_lock_repo.nim",
     "tests/integration/t_repro_test_ends_with_test_counts.nim",
     "tests/integration/t_repro_test_issues_certificate_by_default_in_clean_state.nim",
     "tests/integration/t_repro_test_of_a_project_path_runs_that_projects_tests.nim",
