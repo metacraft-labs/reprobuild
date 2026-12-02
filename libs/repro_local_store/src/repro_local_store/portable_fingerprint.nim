@@ -1202,6 +1202,9 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
   for input in declaredInputs:
     declaredKeys.add(normalizeForCompare(input))
   var seen: seq[string] = @[]
+  var storeDirProbe = ""
+    ## The first probe of the store directory itself, implied only when the
+    ## record binds a store path (checked once every input is classified).
   var changedKeys: seq[string] = @[]
   for path in changed:
     var key = normalizeForCompare(path)
@@ -1265,8 +1268,17 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
     block:
       let base = storeBasenameOf(spelled).get()
       if base.len == 0:
-        markNonPortable("observed " & $inputKind &
-          " of the Nix store directory itself: " & spelled)
+        # A probe of the store directory itself (an existence `stat`, a
+        # `readlink`: every compiler that canonicalizes a store path walks
+        # its components) is implied by any store path the record binds,
+        # whose consumer has the directory too, so it names no input.
+        # Edge-Derived-Identities.md §3.2, the Nix store root amendment,
+        # item 5 refuses a READ or a LISTING of it, which is host state.
+        if inputKind != pikProbe:
+          markNonPortable("observed " & $inputKind &
+            " of the Nix store directory itself: " & spelled)
+        elif storeDirProbe.len == 0:
+          storeDirProbe = spelled
       elif base.startsWith("."):
         markNonPortable("observed " & $inputKind &
           " of the store-internal entry " & base & ": " & spelled)
@@ -1474,6 +1486,20 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       of lpkOutside:
         markNonPortable("the executed tool " & executedTool &
           " is outside every logical root")
+  # A probe of the store directory itself is implied only by a store path
+  # the record binds: a consumer that verifies one has the directory. With
+  # none, the probe may have been a tool asking whether this host has a Nix
+  # store at all, which no input of the record answers.
+  if storeDirProbe.len > 0:
+    var bindsStorePath = false
+    for input in result.inputs:
+      if input.path.startsWith(NixStoreLabel & ":"):
+        bindsStorePath = true
+        break
+    if not bindsStorePath:
+      markNonPortable("observed pikProbe of the Nix store directory " &
+        "itself, and the record binds no store path that implies it: " &
+        storeDirProbe)
   if result.portable:
     result.strongHex = portableStrongFingerprint(result.weakHex,
       result.inputs)
