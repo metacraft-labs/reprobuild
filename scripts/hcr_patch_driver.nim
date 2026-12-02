@@ -246,6 +246,22 @@ when defined(linux) and defined(amd64):
       result.add(%*{"function": sf.function, "reason": sf.reason,
                     "holder": sf.holder, "windowAddress": sf.windowAddress})
 
+  proc targetRefsFor(patchObject, patchSymbol, targetSymbol: string):
+      seq[HcrSymbolRef] =
+    ## HCR-Overview §4.3: name the target by its `SymbolRef`, read from the
+    ## recompiled object, so a `static` is told apart from its same-named
+    ## neighbour in another translation unit. Only when the object defines the
+    ## target itself (`--patch-symbol` == `--target-symbol`): a body compiled
+    ## under another name says nothing about the target's own binding or
+    ## translation unit, so that request stays the v1 bare-name shape.
+    if patchSymbol != targetSymbol:
+      return @[]
+    try:
+      @[elfTargetSymbolRef(patchObject, patchSymbol, targetSymbol)]
+    except CatchableError as exc:
+      raise newException(PatchLoadError,
+        "cannot name target " & targetSymbol & " by its SymbolRef: " & exc.msg)
+
   proc main() =
     var
       socketPath = ""
@@ -315,12 +331,13 @@ when defined(linux) and defined(amd64):
     # driver sends is what the provider's own pipeline would have produced.
     # In session mode each request names its own object, so this is deferred.
     var patchBytes: seq[byte] = @[]
+    var targetRefs: seq[HcrSymbolRef] = @[]
     if not sessionMode:
-      patchBytes =
-        try:
-          loadPatchBytes(patchObject, patchSymbol, allowRelocations)
-        except PatchLoadError as exc:
-          die(exc.msg)
+      try:
+        patchBytes = loadPatchBytes(patchObject, patchSymbol, allowRelocations)
+        targetRefs = targetRefsFor(patchObject, patchSymbol, targetSymbol)
+      except PatchLoadError as exc:
+        die(exc.msg)
 
     # --- 2. listen, and let the target connect out ---------------------------
     removeFile(socketPath)
@@ -462,11 +479,13 @@ when defined(linux) and defined(amd64):
         # beside applied and refused. Folding it into "refused" would credit
         # the agent with declining an edit it was never shown.
         var bytes: seq[byte]
+        var reqRefs: seq[HcrSymbolRef]
         try:
           if reqObject.len == 0 or reqSymbol.len == 0:
             raise newException(PatchLoadError,
               "request must name both patchObject and patchSymbol")
           bytes = loadPatchBytes(reqObject, reqSymbol, allowRelocations)
+          reqRefs = targetRefsFor(reqObject, reqSymbol, targetSymbol)
         except PatchLoadError as exc:
           rejected.inc
           stderr.writeLine("hcr_patch_driver: REJECTED request " & $served &
@@ -493,7 +512,8 @@ when defined(linux) and defined(amd64):
               unwindMetadataBytes = [],
               sourceGenerationMap = [],
               changedFiles = changedFiles,
-              changedTypes = changedTypes))
+              changedTypes = changedTypes,
+              targetSymbolRefs = reqRefs))
         except CatchableError as exc:
           # The connection died mid-session. This is fatal for the session and
           # must be said in those words: there is no second dial-out, so no
@@ -593,7 +613,8 @@ when defined(linux) and defined(amd64):
       unwindMetadataBytes = [],
       sourceGenerationMap = [],
       changedFiles = changedFiles,
-      changedTypes = changedTypes)
+      changedTypes = changedTypes,
+      targetSymbolRefs = targetRefs)
     let sentAt = epochTime()
     let delivery = client.deliverPatchRequest(connection, request)
     let settledAt = epochTime()

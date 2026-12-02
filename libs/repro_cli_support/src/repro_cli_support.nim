@@ -24964,7 +24964,8 @@ type
       ## workspace whose ``repro`` it has just established it cannot trust.
 
 proc vcsManagedHookBody(hookName, hookContract: string;
-                        site: ManagedHookSite): string =
+                        site: ManagedHookSite;
+                        windowsHost = defined(windows)): string =
   ## Canonical managed-hook body. M17 wires the dispatch path as
   ## ``repro hooks dispatch <name>`` (no-op until later milestones
   ## register a body). Drift detection compares the on-disk file to
@@ -24983,6 +24984,22 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   ## path and the directory a refusal may record itself in — for the same
   ## reason the token is threaded in and excluded from the digest for a
   ## different one. See ``ManagedHookSite``.
+  ##
+  ## ``windowsHost`` only decides how ``site.authorBin`` is spelled (see
+  ## ``author`` below); it defaults to the host and is a parameter so the
+  ## Windows spelling can be rendered, and held, on any host.
+  #
+  # The author path is printed as a remedy (`REPROBUILD_REPRO=<author> git
+  # push`), so it is spelled the way every remedy spells a path
+  # (Unified-Locking-And-Hooks.md §"The named command must RUN where the
+  # message is printed", rule 3): `/` separators on Windows, one POSIX word.
+  # Every line that bakes the author uses this ONE spelling, because
+  # `managedHookBodyIsCurrent` reads the path back from the echo line and
+  # re-renders the whole body from it byte for byte: a `-x` test or record
+  # line keeping the backslashes would make every body this build writes on
+  # Windows read as "old or partially upgraded". `sh` (Git's own on Windows)
+  # and the Windows process loader both accept `C:/...` for `C:\...`.
+  let author = remedyProsePath(site.authorBin, windowsHost)
   result = "#!/usr/bin/env sh\n"
   if hookName == "pre-push":
     result.add("# " & V2ManagedMarker & "\n")
@@ -25195,7 +25212,7 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   result.add("    printf '  \"hookContract\": \"%s\",\\n' " &
     "\"$(repro_json_string " & quoteShellPosix(hookContract) & ")\"\n")
   result.add("    printf '  \"hookAuthorBin\": \"%s\",\\n' " &
-    "\"$(repro_json_string " & quoteShellPosix(site.authorBin) & ")\"\n")
+    "\"$(repro_json_string " & quoteShellPosix(author) & ")\"\n")
   result.add("    printf '  \"probeExit\": %s,\\n' \"$REPRO_RECORD_EXIT\"\n")
   # Deliverable 3's other half: the probe's own output, kept rather than
   # discarded, so the diagnostic survives the terminal that was not there.
@@ -25347,11 +25364,11 @@ proc vcsManagedHookBody(hookName, hookContract: string;
     # only runnable remedy in the refusal -- was never printed on Windows.
     # The echoed command is quoted for the same reason: typed into Git Bash
     # as printed, an unquoted Windows path loses its separators.
-    result.add("    if [ -x " & quoteShellPosix(site.authorBin) & " ]; then\n")
+    result.add("    if [ -x " & quoteShellPosix(author) & " ]; then\n")
     result.add("      echo \"repro hooks:   3. To push right now with the " &
       "build that installed this hook:\" >&2\n")
     result.add("      echo " & quoteShellPosix("repro hooks:        " &
-      "REPROBUILD_REPRO=" & quoteShellPosix(site.authorBin) & " git push") &
+      "REPROBUILD_REPRO=" & quoteShellPosix(author) & " git push") &
       " >&2\n")
     result.add("    fi\n")
   result.add("  fi\n")
@@ -25742,7 +25759,13 @@ const
   #       echo <quoteShellPosix("repro hooks: ... REPROBUILD_REPRO=" &
   #                             quoteShellPosix(author) & " git push")> >&2
   #     The message always contains spaces, so its quoting is always the
-  #     single-quoted form.
+  #     single-quoted form. Since 2026-12-02 the path inside is spelled
+  #     with `/` on Windows (`remedyProsePath`), like every remedy path. The
+  #     line's prefix and suffix did not change, so that needed no new
+  #     entry: the reader returns the path as written, and a body written
+  #     with backslashes by an earlier build re-renders with `/`, differs,
+  #     and is refreshed by the next plain `hooks ensure` (the contract
+  #     token renders an empty site, so it did not move).
   #
   # The list only grows: a change to how the line is written ADDS an entry
   # and removes none. Widening it is safe because the value read only proposes
@@ -39941,6 +39964,22 @@ proc objectFunctionBytes*(objectPath, symbolName: string;
           " (until patch-body relocation is implemented, only a function " &
           "alone in its section and with no relocations can be patched)")
 
+proc hcrTargetSymbolRefsFor*(supportProfile, objectPath, objectSymbol,
+                             targetSymbol: string): seq[HcrSymbolRef] =
+  ## HCR-Overview §4.3: the `SymbolRef` of the patched function, read from the
+  ## recompiled object, so the agent can tell a `static` function from its
+  ## same-named neighbour in another translation unit. ELF only: on Mach-O how
+  ## same-named locals are told apart is not yet specified, so that profile
+  ## still sends the v1 bare-name request (empty result). So does a patch
+  ## whose body is filed under another name than the target's (watch metadata
+  ## may name an `objectSymbol` such as `draw_v2` for target `draw`): that
+  ## symbol's binding and translation unit say nothing about the target's.
+  if hcrProfileIsElf(supportProfile) and
+      objectSymbol == hcrObjectSymbolFor(supportProfile, targetSymbol):
+    @[elfTargetSymbolRef(objectPath, objectSymbol, targetSymbol)]
+  else:
+    @[]
+
 proc hcrUnwindMetadataFor*(supportProfile, objectPath: string): seq[byte] =
   ## The `unwindMetadataPayload` bytes a coordinator sends with a direct patch.
   ##
@@ -40610,7 +40649,10 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
     # document; in inference mode there is nothing to infer them from and the
     # set is empty, which is the honest answer rather than a guess.
     changedFiles = [session.metadata.sourcePath],
-    changedTypes = session.metadata.changedTypes)
+    changedTypes = session.metadata.changedTypes,
+    targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
+      session.newObject, session.metadata.objectSymbol,
+      session.metadata.targetSymbol))
   # Named-Targets M4 §3.4: emit ``hcr/patchCompiling`` for the SSE
   # consumer before the patch is sent to the agent. ``target`` is the
   # per-target label set on the config.
@@ -45746,7 +45788,9 @@ proc runHcrCoordinateCommand(conf: ReproCommandLineHcrCoordinate): int =
     # empty `changedFiles` told every application that nothing changed.
     # `changedTypes` stays empty here because this command has no place for a
     # caller to declare one.
-    changedFiles = [sourcePath])
+    changedFiles = [sourcePath],
+    targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
+      newObject, symbolName, parsed.patchFunction))
   client.sendCoordinatorMessage(connection,
     client.coordinatorPatchRequestMessage(request))
   while client.session.state == hssPatchRequested:
@@ -61093,6 +61137,17 @@ proc managedHookBodyIsCurrent(hookName, body: string): bool =
   if site.authorBin.len == 0:
     return false
   body == vcsManagedHookBody(hookName, managedHookContract(hookName), site)
+
+proc managedHookBodyWrittenBy*(hookName, authorBin: string;
+                               windowsHost = defined(windows)): string =
+  ## The managed body this build writes for ``hookName`` when ``authorBin``
+  ## generated it, with no installing build and no refusal-record directory,
+  ## spelled for a Windows host when ``windowsHost`` is set. The re-render
+  ## ``managedHookBodyIsCurrent`` performs, exposed so a test can hold its
+  ## fixed point (render, read the author back, render again: same bytes) and
+  ## the escape hatch's spelling for either host on any host.
+  vcsManagedHookBody(hookName, managedHookContract(hookName),
+    ManagedHookSite(authorBin: authorBin), windowsHost)
 
 proc effectivePrePushHook(identity: GitToolIdentity; repoRoot: string):
     tuple[kind: EffectivePrePushHookKind; hookPath: string;
@@ -81415,9 +81470,9 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
         " hit a conflict: " & m.output.strip()
       result.remediation = "resolve the conflict in " &
         remedyProsePath(repo.path) &
-        " (git -C " & remedyPathWord(repo.path) & " merge " &
+        " (`git -C " & remedyPathWord(repo.path) & " merge " &
         quoteShellPosix(rName & "/" & branch) &
-        "), commit, then re-run 'repro push'"
+        "`), commit, then re-run 'repro push'"
       return
     result.action = "merge"
     result.integrated = true
@@ -81436,9 +81491,9 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
         " hit a conflict: " & r.output.strip()
       result.remediation = "resolve the conflict in " &
         remedyProsePath(repo.path) &
-        " (git -C " & remedyPathWord(repo.path) & " rebase " &
+        " (`git -C " & remedyPathWord(repo.path) & " rebase " &
         quoteShellPosix(rName & "/" & branch) &
-        "), then re-run 'repro push'"
+        "`), then re-run 'repro push'"
       return
     result.action = "rebase"
     result.integrated = true
@@ -83561,8 +83616,8 @@ proc executePush(args: PushArgs): PushReport =
       entry.diagnostic = "HEAD " & entry.headSha &
         " is unpublished but the checkout is on a detached HEAD"
       entry.remediation = "attach " & remedyProsePath(repo.path) &
-        " to a branch (git -C " & remedyPathWord(repo.path) &
-        " switch -c <branch>) then re-run 'repro push'"
+        " to a branch (`git -C " & remedyPathWord(repo.path) &
+        " switch -c <branch>`) then re-run 'repro push'"
       result.repos.add(entry)
       result.exitCode = 2
       return
@@ -87950,6 +88005,16 @@ proc healthFixWillAct(c: HealthCheck; ctx: HealthContext): bool =
   of hfSharedClonePackTemporaries: ctx.packTemporaryPools.len > 0
   of hfEnsureVcsHooks, hfWorkspaceErgonomics: true
 
+proc direnvAllowPlanStep*(checkName, workspaceRoot: string;
+                          windowsHost = defined(windows)): string =
+  ## The ``--fix`` plan's step for the direnv row. The root is PROSE beside
+  ## the command, not part of it, so it is not quoted; it is spelled with the
+  ## separators every remedy path gets (`remedyProsePath`), so one plan spells
+  ## a path one way on Windows (Unified-Locking-And-Hooks.md §"The named
+  ## command must RUN where the message is printed", rule 3).
+  checkName & ": run `direnv allow` in " &
+    remedyProsePath(workspaceRoot, windowsHost)
+
 proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
                          ctx: HealthContext): seq[string] =
   ## The plan ``repro health --fix`` prints before its first action
@@ -87966,7 +88031,7 @@ proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
     case c.fixKind
     of hfNone, hfMigrateStateFile: discard
     of hfDirenvAllow:
-      steps.add(c.name & ": run `direnv allow` in " & parsed.workspaceRoot)
+      steps.add(direnvAllowPlanStep(c.name, parsed.workspaceRoot))
     of hfStartDaemon:
       steps.add(c.name & ": start the user store daemon")
     of hfCloneSiblings:
@@ -92855,6 +92920,15 @@ proc findProjectRecipe*(start: string): string =
       return ""
     dir = parent
 
+proc workspaceRootFlagWord*(root: string;
+                            windowsHost = defined(windows)): string =
+  ## ``--workspace-root=<root>`` as the `repro ws add|remove` tip that
+  ## ``refuseWorkspaceFlags`` prints carries it, before that tip quotes each
+  ## word with ``quoteShellPosix``: the root spelled with `/` on Windows, so
+  ## the quoted word is the one rule 3 of Unified-Locking-And-Hooks.md
+  ## §"The named command must RUN where the message is printed" asks for.
+  "--workspace-root=" & remedyProsePath(root, windowsHost)
+
 proc refusedWordsOf(c: ReproCommandLineAdd): tuple[flags, words: seq[string]] =
   ## The workspace-repository flags given to `repro add` (`flags`, as their
   ## names) and the same flags as `repro ws add` takes them (`words`).
@@ -92878,7 +92952,7 @@ proc refusedWordsOf(c: ReproCommandLineAdd): tuple[flags, words: seq[string]] =
     result.words.add("--depends-of=" & c.dependsOf.get())
   if c.workspaceRoot.len > 0:
     result.flags.add("--workspace-root")
-    result.words.add("--workspace-root=" & c.workspaceRoot)
+    result.words.add(workspaceRootFlagWord(c.workspaceRoot))
   if c.toolProvisioning.len > 0:
     result.flags.add("--tool-provisioning")
     result.words.add("--tool-provisioning=" & c.toolProvisioning)
@@ -92894,7 +92968,7 @@ proc refusedWordsOf(c: ReproCommandLineRemove): tuple[flags,
     result.words.add("--force")
   if c.workspaceRoot.len > 0:
     result.flags.add("--workspace-root")
-    result.words.add("--workspace-root=" & c.workspaceRoot)
+    result.words.add(workspaceRootFlagWord(c.workspaceRoot))
   if c.toolProvisioning.len > 0:
     result.flags.add("--tool-provisioning")
     result.words.add("--tool-provisioning=" & c.toolProvisioning)
@@ -103891,14 +103965,16 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
         stderr.writeLine("repro lock " & verb & ": " & lockP & " is solved " &
           "for " & lockPlatform & " and this host is " & hostPlatform & "; " &
           "a sibling re-pin maintains the project's committed lock " &
-          committedLockPath(projectDir) & ", not one selected with --lock. " &
+          remedyProsePath(committedLockPath(projectDir)) &
+          ", not one selected with --lock. " &
           "The companion solve files under " &
-          (projectDir / CompanionLockDir) & " are re-pinned with the " &
+          remedyProsePath(projectDir / CompanionLockDir) &
+          " are re-pinned with the " &
           "committed lock, so to bring this file's revisions up to date run " &
           "`repro lock refresh " & remedyPathWord(projectDir) & "` instead; " &
           "a native re-solve of it needs a host whose platform is " &
           lockPlatform & " (`repro lock refresh " &
-          remedyPathWord(projectDir) & " --lock " & quoteShell(lockP) &
+          remedyPathWord(projectDir) & " --lock " & remedyPathWord(lockP) &
           " --platform=" & lockPlatform & "` there). Pass --platform=" &
           hostPlatform & " to re-solve it for this host deliberately " &
           "(nothing was written)")

@@ -106,6 +106,14 @@ proc stubState(name, value: string): ResourceRef =
 proc stubConsumer(name, value: string; consumes: seq[LeasedDep]): ResourceRef =
   resource("l3.stub", name, StubAttrs(value: value), consumes = consumes)
 
+proc rootWord(root: string): string =
+  ## A store root as a remedy spells it (Unified-Locking-And-Hooks.md §"The
+  ## named command must RUN where the message is printed", rule 3): one POSIX
+  ## word, `/`-separated on Windows. Spelled here with std/os rather than by
+  ## importing `repro_core/remedy_words`, so this pure unit test keeps the
+  ## dependency shape it is consolidated under.
+  quoteShellPosix(when defined(windows): root.replace('\\', '/') else: root)
+
 proc scratchStore(sub: string): StateStore =
   let root = getHomeDir() / ".cache" /
     ("repro-l3-" & $getCurrentProcessId() & "-" & sub)
@@ -1387,7 +1395,8 @@ suite "L3: crash-safe reaper":
     check not reason.contains("names no provider artifact")
     check not reason.contains("which records the artifact in the record")
     # The by-hand route is still offered, carrying this store's root.
-    check reason.contains("repro reap --once --state-root=" & store.root)
+    check reason.contains("repro reap --once --state-root=" &
+      rootWord(store.root))
 
     # ...and the OTHER state still gets the other remedy, so this is a genuine
     # split rather than one message replacing the other. Same store, a record
@@ -1550,3 +1559,44 @@ suite "L3: crash-safe reaper":
       binaryPath: binA, providerArtifactId: "")
     check mergeProviderArtifacts(@[(typeId: "t.a", artifact: noId)], @[]).len == 0
     check mergeProviderArtifacts(@[], @[(typeId: "t.a", artifact: noId)]).len == 0
+
+  test "(27) the by-hand sweep names the store root as ONE word of the hook shell":
+    ## Unified-Locking-And-Hooks.md §"The named command must RUN where the
+    ## message is printed", rule 3: each path in a remedy is one word of a
+    ## POSIX `sh`, spelled with `/` on Windows. The reaper's by-hand route
+    ## (`repro reap --once --state-root=<root> <address>`) printed the root
+    ## bare, so a root with a space pasted as two arguments and the sweep
+    ## addressed a different store.
+    ##
+    ## The command is asserted as printed, between its backticks, against
+    ## `quoteShellPosix` (std/os) — the POSIX quoting the rule names — rather
+    ## than by running `sh`, so this file stays a pure unit test;
+    ## `t_remedies_quote_paths_for_the_hook_shell` runs the real `sh` over
+    ## `remedyPathWord`'s output.
+    let store = scratchStore("spaced root")
+    defer: removeDir(store.root)
+    check ' ' in store.root
+    let t0 = fromUnix(1_700_000_000)
+    writeStateRecord(store, ResourceStateRecord(
+      address: "spaced",
+      typeId: "l3.unregistered",
+      determinism: rdVolatile,
+      attrsTypeId: "l3.unregistered",
+      attrsJson: "\x01\x00\x00\x00\x00\x00",
+      dependsOn: @[],
+      identity: "stub:spaced",
+      present: true,
+      holders: initTable[string, Time](),
+      keepHolders: @[],
+      keepHoldersKnown: true,
+      effectiveDeadline: some(t0),
+      lastRenewed: t0))
+    let report = reapOnce(store, now = t0 + initDuration(minutes = 11))
+    check report.failed.len == 1
+    if report.failed.len == 1:
+      let reason = report.failed[0].reason
+      checkpoint("reason: " & reason)
+      check ("`repro reap --once --state-root=" & rootWord(store.root) &
+        " spaced`") in reason
+      # The bare spelling — two words in `sh` — is gone.
+      check ("--state-root=" & store.root & " ") notin reason

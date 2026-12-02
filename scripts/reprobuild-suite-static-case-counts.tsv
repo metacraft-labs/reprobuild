@@ -1250,7 +1250,7 @@ libs/repro_resources/tests/t_dss73_the_instance_attribute_is_durable_and_replace
 libs/repro_resources/tests/t_f5_the_durable_row_carries_its_provenance.nim	nim	7
 libs/repro_resources/tests/t_l1_state_store.nim	nim	7
 libs/repro_resources/tests/t_l2_lease_edge.nim	nim	13
-libs/repro_resources/tests/t_l3_reaper.nim	nim	27
+libs/repro_resources/tests/t_l3_reaper.nim	nim	28
 libs/repro_resources/tests/t_l4_service_instance_identity_and_state.nim	nim	45
 libs/repro_resources/tests/t_l5_environment_is_in_the_instance_key.nim	nim	16
 libs/repro_resources/tests/t_l6_attach_decision_has_three_outcomes.nim	nim	42
@@ -1775,6 +1775,7 @@ tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_backtrace_through_patched_function.ni
 tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.nim	nim	2
 tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_jit_symfile_accepted_by_gdb.nim	nim	2
 tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_register_frame_abi_detection.nim	nim	2
+tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim	nim	2
 tests/e2e/hcr-portable-rbhcr/t_hcr_rb_application_abi_contract.nim	nim	7
 tests/e2e/hcr-watch/t_e2e_hcr_watch_inference.nim	nim	1
 tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim	nim	1
@@ -3233,8 +3234,8 @@ tests/unit/t_hcr_agent_coordinator.nim	nim	1
 tests/unit/t_hcr_agent_endpoint.nim	nim	6
 tests/unit/t_hcr_agent_ipc.nim	nim	5
 tests/unit/t_hcr_agent_process_target.nim	nim	2
-tests/unit/t_hcr_agent_protocol.nim	nim	28
-tests/unit/t_hcr_agent_runtime.nim	nim	4
+tests/unit/t_hcr_agent_protocol.nim	nim	30
+tests/unit/t_hcr_agent_runtime.nim	nim	5
 tests/unit/t_hcr_dispatch_c_smoke.nim	nim	1
 tests/unit/t_hcr_gnu_dwarf_attributes.nim	nim	6
 tests/unit/t_hcr_watch_inference.nim	nim	1
