@@ -3,7 +3,7 @@
 ## inside a `runquota jobserver` bridge.
 ##
 ## NOTHING HERE IS A MOCK. The daemon is the real `runquotad` on an endpoint
-## the case owns (`rqe_m15_width_fixture.startPrivateDaemon`), the outer
+## the case owns (`startLoggedDaemon`), the outer
 ## supervisor is the shipped `runquota` CLI, and the build is the real
 ## `repro` binary building a recipe written by the case.
 ##
@@ -28,12 +28,90 @@
 ## (`scrubInheritedSupervisor`). The suite is normally run under
 ## `runquota run`, so without that the cases would measure their runner.
 
-import std/[json, monotimes, os, osproc, streams, strutils, times]
+import std/[json, monotimes, os, osproc, strutils, times]
 
 import repro_test_support
 import rqe_m15_width_fixture
 
-export rqe_m15_width_fixture
+export rqe_m15_width_fixture.peakConcurrency
+
+proc logged(args: openArray[string]; logPath: string): seq[string] =
+  ## `args` run through `/bin/sh` with stdout and stderr appended to
+  ## `logPath`, the shell replaced by the program (`exec`), so the pid is the
+  ## program's. A pipe nobody reads fills: the daemon, which logs every
+  ## connection the poller makes, and the build would both block on it.
+  @["/bin/sh", "-c", "exec \"$0\" \"$@\" >> " & quoteShell(logPath) &
+    " 2>&1"] & @args
+
+type
+  LoggedDaemon* = ref object
+    ## A private `runquotad` this case started, and whether it is stopped.
+    process: Process
+    socket*: string
+    stopped: bool
+
+proc stop*(daemon: LoggedDaemon) =
+  ## Ends the daemon this case started (its own process handle, never a
+  ## lookup by name). SIGTERM first; a daemon that still has clients waiting
+  ## on it may not leave on that alone, so after five seconds it is killed.
+  ## Idempotent.
+  if daemon.stopped:
+    return
+  daemon.stopped = true
+  try:
+    daemon.process.terminate()
+  except OSError:
+    discard
+  for _ in 0 ..< 100:
+    if not daemon.process.running:
+      break
+    sleep(50)
+  if daemon.process.running:
+    try:
+      daemon.process.kill()
+    except OSError:
+      discard
+  discard daemon.process.waitForExit()
+  daemon.process.close()
+  delEnv("RUNQUOTA_SOCKET")
+  delEnv("RUNQUOTA_ENDPOINT_SCOPE")
+  try:
+    removeFile(daemon.socket)
+  except OSError:
+    discard
+
+proc startLoggedDaemon*(repoRoot: string; cpuMilli: int): LoggedDaemon =
+  ## `rqe_m15_width_fixture.startPrivateDaemon`'s daemon (same flags, same
+  ## endpoint rules), with its
+  ## output in a log file under the temporary directory instead of a pipe
+  ## this process would never drain.
+  let daemonBin = requireRunQuotaDaemonBin(repoRoot)
+  let socketPath = runquotaSocketEndpoint(
+    "repro-m26-rq-" & $getCurrentProcessId())
+  # Not beside the socket: the daemon creates that directory itself, after
+  # the shell has opened the log.
+  let logPath = getTempDir() / ("repro-m26-rq-" & $getCurrentProcessId() &
+    ".log")
+  putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
+  let args = logged([daemonBin, "--socket", socketPath,
+    "--cpu-milli", $cpuMilli, "--memory-bytes", "34359738368",
+    "--no-write-stats"], logPath)
+  let daemon = startProcess(args[0], args = args[1 .. ^1], options = {})
+  putEnv("RUNQUOTA_SOCKET", socketPath)
+  for _ in 0 ..< 1200:
+    try:
+      discard getFileInfo(socketPath, followSymlink = false)
+      return LoggedDaemon(process: daemon, socket: socketPath)
+    except OSError:
+      discard
+    if not daemon.running:
+      break
+    sleep(25)
+  daemon.terminate()
+  discard daemon.waitForExit()
+  daemon.close()
+  raise newException(OSError, "runquotad socket did not appear: " &
+    socketPath & "\n" & (try: readFile(logPath) except IOError: ""))
 
 const InheritedSupervisorKeys* = ["RUNQUOTA_PARENT_LEASE",
   "RUNQUOTA_PARENT_CPU_MILLI", "RUNQUOTA_BRIDGE_LEASE",
@@ -102,7 +180,7 @@ proc leaseById*(snapshot: JsonNode; id: int64): JsonNode =
       return lease
   nil
 
-proc runBounded*(daemon: var PrivateDaemon; runquotaCli: string;
+proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
                  args: openArray[string]; cwd: string;
                  seconds: int; maxHostLeases = -1): BoundedRun =
   ## `args` (argv) with stderr merged into stdout, polling the daemon's
@@ -113,10 +191,11 @@ proc runBounded*(daemon: var PrivateDaemon; runquotaCli: string;
   ## already failed, and a client queued behind its parent would only wait
   ## out the bound.
   let started = getMonoTime()
-  var process = startProcess(args[0], workingDir = cwd,
-    args = args[1 .. ^1], options = {poStdErrToStdOut, poUsePath})
-  # Drained by a reader thread would be tidier; the outputs here are small
-  # and the pipe buffer holds them until the process ends.
+  let outputPath = cwd / ".." / "outer-output.log"
+  writeFile(outputPath, "")
+  let argv = logged(args, outputPath)
+  var process = startProcess(argv[0], workingDir = cwd,
+    args = argv[1 .. ^1], options = {})
   let deadline = started + initDuration(seconds = seconds)
   while process.running and getMonoTime() < deadline:
     let snapshot = leasesNow(runquotaCli)
@@ -129,9 +208,20 @@ proc runBounded*(daemon: var PrivateDaemon; runquotaCli: string;
   result.timedOut = process.running and not result.sawExtraHostLease
   if process.running:
     daemon.stop()
-  result.output = process.outputStream.readAll()
-  result.code = process.waitForExit(60_000)
+  # A client whose daemon is gone ends on its own; one that does not is
+  # ended here, so the case reports instead of hanging.
+  for _ in 0 ..< 1200:
+    if not process.running:
+      break
+    sleep(50)
+  if process.running:
+    try:
+      process.kill()
+    except OSError:
+      discard
+  result.code = process.waitForExit()
   process.close()
+  result.output = readFile(outputPath)
   result.elapsedMillis = inMilliseconds(getMonoTime() - started)
 
 proc writeOneActionProject*(project, actionScript: string;

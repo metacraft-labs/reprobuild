@@ -89,7 +89,7 @@ proc readSnapshot(project: string): JsonNode =
 type Setup = object
   repoRoot, reproBin, runquotaCli, scratch, project: string
 
-proc setUp(prefix: string; daemon: PrivateDaemon): Setup =
+proc setUp(prefix: string; daemon: LoggedDaemon): Setup =
   result.repoRoot = currentSourcePath().parentDir.parentDir.parentDir
   result.reproBin = requireBinary(reproBinaryPath(result.repoRoot),
     "reprobuild.apps.repro")
@@ -111,7 +111,7 @@ suite "repro build inside a RunQuota lease":
   test "sub_leases_under_run and the_action_names_its_own_lease_and_width":
     scrubInheritedSupervisor()
     let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-    var daemon = startPrivateDaemon(repoRoot, 1000)
+    let daemon = startLoggedDaemon(repoRoot, 1000)
     defer: daemon.stop()
     let s = setUp("m26-run-", daemon)
     defer: removeDir(s.scratch)
@@ -128,17 +128,22 @@ suite "repro build inside a RunQuota lease":
     check run.maxHostLeases == 1
 
     let snapshot = readSnapshot(s.project)
-    checkpoint "action snapshot: " & $snapshot
-    require not snapshot.isNil
+    checkpoint "action snapshot: " &
+      (if snapshot.isNil: "none" else: $snapshot)
+    check not snapshot.isNil
+    if snapshot.isNil: return
     let hosts = snapshot.hostLeases
-    require hosts.len == 1
+    check hosts.len == 1
+    if not (hosts.len == 1): return
     let outer = hosts[0]
     check outer{"command_stats_id"}.getStr() == "outer-run"
     let env = readEnv(s.project)
     checkpoint "action env: " & $env
-    require env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    check env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    if not (env.lease.allCharsInSet(Digits) and env.lease.len > 0): return
     let mine = snapshot.leaseById(parseBiggestInt(env.lease))
-    require not mine.isNil
+    check not mine.isNil
+    if mine.isNil: return
     # Its own lease, a sub-lease of the run's.
     check mine{"id"}.getBiggestInt() != outer{"id"}.getBiggestInt()
     check mine{"parent_lease_id"}.getBiggestInt() ==
@@ -152,7 +157,7 @@ suite "repro build inside a RunQuota lease":
   test "minimum_clamped_to_the_parent":
     scrubInheritedSupervisor()
     let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-    var daemon = startPrivateDaemon(repoRoot, 1000)
+    let daemon = startLoggedDaemon(repoRoot, 1000)
     defer: daemon.stop()
     let s = setUp("m26-clamp-", daemon)
     defer: removeDir(s.scratch)
@@ -168,15 +173,20 @@ suite "repro build inside a RunQuota lease":
     check run.maxHostLeases == 1
 
     let snapshot = readSnapshot(s.project)
-    checkpoint "action snapshot: " & $snapshot
-    require not snapshot.isNil
+    checkpoint "action snapshot: " &
+      (if snapshot.isNil: "none" else: $snapshot)
+    check not snapshot.isNil
+    if snapshot.isNil: return
     let env = readEnv(s.project)
     checkpoint "action env: " & $env
-    require env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    check env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    if not (env.lease.allCharsInSet(Digits) and env.lease.len > 0): return
     let mine = snapshot.leaseById(parseBiggestInt(env.lease))
-    require not mine.isNil
+    check not mine.isNil
+    if mine.isNil: return
     let outer = snapshot.hostLeases
-    require outer.len == 1
+    check outer.len == 1
+    if not (outer.len == 1): return
     check mine{"parent_lease_id"}.getBiggestInt() ==
       outer[0]{"id"}.getBiggestInt()
     # The one-slot minimum, clamped to the half slot the parent holds.
@@ -186,7 +196,7 @@ suite "repro build inside a RunQuota lease":
   test "a_denied_sub_lease_fails_the_build":
     scrubInheritedSupervisor()
     let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-    var daemon = startPrivateDaemon(repoRoot, 1000)
+    let daemon = startLoggedDaemon(repoRoot, 1000)
     defer: daemon.stop()
     let s = setUp("m26-denied-", daemon)
     defer: removeDir(s.scratch)

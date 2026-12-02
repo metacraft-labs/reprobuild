@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22455,
-      "suite": 5283
+      "case": 22462,
+      "suite": 5285
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26713,
+      "nim-unittest": 26722,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27738,
+    "itemsTotal": 27747,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22455,
-    "casesAddressableThroughTheSurface": 21136,
+    "caseItemsInCatalog": 22462,
+    "casesAddressableThroughTheSurface": 21143,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22435,
+    "distinctCaseIdentities": 22442,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3397,
-      "compared": 3406,
+      "agree": 3399,
+      "compared": 3408,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3406,
+    "sourcesAddressableThroughTheSurface": 3408,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3414,
-    "trackedStaticCaseCount": 21552
+    "trackedNimSuiteSources": 3416,
+    "trackedStaticCaseCount": 21559
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "e5e93bc385d714101dd74ee38fe005080f449098852be815087bb97b25173c79"
+    "sha256": "b1350c46577cfe88ac441dea892dcf6b579ab48585b648d970ab3acda71324a2"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2938,6 +2938,7 @@
     "tests/integration/t_named_pool_capacity_enforced_once_via_runquota_not_double_counted.nim",
     "tests/integration/t_negative_chain_fixtures.nim",
     "tests/integration/t_nested_bootstrap_runtime_closure.nim",
+    "tests/integration/t_nested_client_inside_a_bridge_joins_it.nim",
     "tests/integration/t_nested_lock_push_capability_security.nim",
     "tests/integration/t_nested_topology_full_pipeline_without_org_root_repo.nim",
     "tests/integration/t_nf4_foreign_env_contract.nim",
@@ -3114,6 +3115,7 @@
     "tests/integration/t_repos_add_records_project_membership_by_key.nim",
     "tests/integration/t_repos_add_reuses_remotes_and_inherits_revision.nim",
     "tests/integration/t_repro_add_package_vs_ws_add_repo.nim",
+    "tests/integration/t_repro_build_inside_a_lease_sub_leases.nim",
     "tests/integration/t_repro_build_test_aggregate_builds_every_test.nim",
     "tests/integration/t_repro_certify_runs_the_required_set_in_workspace_mode.nim",
     "tests/integration/t_repro_clean_keeps_what_a_container_output_holds.nim",

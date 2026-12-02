@@ -21,8 +21,9 @@
 ##   `runquota jobserver --width 1:8`, whose command runs `repro build` of a
 ##   one-action project. The build finishes from the bridge's tokens; the
 ##   bridge's is the only host lease any snapshot shows. Afterwards a
-##   `runquota run --width 1:8` in the same bridge gets width 8, so every
-##   token the build took came back. Mutations: the engine ignores the
+##   `runquota run --width 1:8` in the same bridge, whose command takes the
+##   width as a flag (a stand-in `nim`), gets width 8, so every token the
+##   build took came back. Mutations: the engine ignores the
 ##   bridge (it asks the host, a second host lease appears and the bound
 ##   ends it); the engine keeps its tokens (the later run gets less than 8).
 ## * action_concurrency_is_the_width_it_got: a bridge of width 3 serves two
@@ -60,11 +61,39 @@ proc setUp(prefix, actionScript: string; actionCount = 1): Setup =
   result.project = result.scratch / "recipe"
   writeOneActionProject(result.project, actionScript, actionCount)
 
+proc writeScript(path, body: string) =
+  writeFile(path, "#!/bin/sh\n" & body)
+  setFilePermissions(path, {fpUserRead, fpUserWrite, fpUserExec})
+
+proc writeFakeNim(s: Setup): string =
+  ## A stand-in `nim` that `runquota run`'s `nim` adapter recognises, so the
+  ## width reaches it explicitly as `--parallelBuild:N`: a client inside a
+  ## bridge takes tokens beyond its implicit one only for a command it gives
+  ## the width to. It prints `TAG width=<RUNQUOTA_RUN_WIDTH> parallelBuild=N`
+  ## and then runs the script given after TAG, if any.
+  ##
+  ## JUSTIFIED STAND-IN: what is observed is the width a `runquota run` in
+  ## the bridge can take, which tells whether the build returned its tokens
+  ## and whether an enclosing client holds the bridge's only token; a real
+  ## compile would add minutes and nothing else.
+  createDir(s.scratch / "bin")
+  result = s.scratch / "bin" / "nim"
+  writeScript(result, "[ \"$1\" = c ] && shift\n" &
+    "pb=none\n" &
+    "case \"$1\" in --parallelBuild:*) pb=${1#--parallelBuild:}; shift ;; esac\n" &
+    "tag=$1; shift\n" &
+    "echo \"$tag width=$RUNQUOTA_RUN_WIDTH parallelBuild=$pb\"\n" &
+    "if [ $# -gt 0 ]; then exec sh \"$@\"; fi\n")
+
 proc bridgeScript(s: Setup; body: string): string =
-  ## A `/bin/sh` script for the bridge to run; `$REPRO_BUILD` is the build.
+  ## A `/bin/sh` script for the bridge to run; `$REPRO_BUILD` is the build,
+  ## `$NIM` the stand-in `nim` (`writeFakeNim`), `$DIR` the scratch
+  ## directory.
   result = s.scratch / "bridge.sh"
   writeFile(result, "#!/bin/sh\n" &
     "RQ=" & quoteShell(s.runquotaCli) & "\n" &
+    "NIM=" & quoteShell(writeFakeNim(s)) & "\n" &
+    "DIR=" & quoteShell(s.scratch) & "\n" &
     "REPRO_BUILD=" & quoteShell(reproBuildArgs(s.reproBin, s.project,
       s.scratch).quoteShellCommand) & "\n" & body)
   setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec})
@@ -88,7 +117,7 @@ suite "repro build inside a jobserver bridge":
   test "joins_the_bridge_with_no_host_lease":
     scrubInheritedSupervisor()
     let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-    var daemon = startPrivateDaemon(repoRoot, 8000)
+    let daemon = startLoggedDaemon(repoRoot, 8000)
     defer: daemon.stop()
     let s = setUp("m26-bridge-",
       "#!/bin/sh\nmkdir -p out\necho ran > out/$1.done\n")
@@ -97,7 +126,7 @@ suite "repro build inside a jobserver bridge":
 echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
 eval "$REPRO_BUILD" || exit 1
 echo "build-done"
-"$RQ" run --width 1:8 -- sh -c 'echo "after-width=$RUNQUOTA_RUN_WIDTH"'
+"$RQ" run --width 1:8 -- "$NIM" c after
 """)
     let run = daemon.runBounded(s.runquotaCli,
       @[s.runquotaCli, "jobserver", "--width", "1:8", "--stats-key", "bridge",
@@ -114,12 +143,12 @@ echo "build-done"
     check run.maxHostLeases == 1
     check run.hostLeaseLabels.len == 1
     # Every token the build took is back.
-    check "after-width=8" in run.output
+    check "after width=8 parallelBuild=8" in run.output
 
   test "action_concurrency_is_the_width_it_got":
     scrubInheritedSupervisor()
     let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-    var daemon = startPrivateDaemon(repoRoot, 8000)
+    let daemon = startLoggedDaemon(repoRoot, 8000)
     defer: daemon.stop()
     let s = setUp("m26-width-", loggingAction, actionCount = 6)
     defer: removeDir(s.scratch)
@@ -148,15 +177,19 @@ echo "build-done"
   test "the_implicit_token_is_enough":
     scrubInheritedSupervisor()
     let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-    var daemon = startPrivateDaemon(repoRoot, 8000)
+    let daemon = startLoggedDaemon(repoRoot, 8000)
     defer: daemon.stop()
     let s = setUp("m26-implicit-", loggingAction, actionCount = 2)
     defer: removeDir(s.scratch)
-    # The enclosing `run` joins the bridge and takes its one free token; the
-    # build inside it finds none left.
+    # The enclosing `run` joins the bridge and takes its one free token (its
+    # command takes the width explicitly); the build inside it finds none
+    # left.
+    writeScript(s.scratch / "build.sh", "eval " &
+      quoteShell(reproBuildArgs(s.reproBin, s.project,
+        s.scratch).quoteShellCommand) & "\n")
     let script = s.bridgeScript("""
 echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
-"$RQ" run --width 2:2 -- sh -c 'echo "holder-width=$RUNQUOTA_RUN_WIDTH"; eval "$0"' "$REPRO_BUILD" || exit 1
+"$RQ" run --width 2:2 -- "$NIM" c holder "$DIR/build.sh" || exit 1
 echo "build-done"
 """)
     let run = daemon.runBounded(s.runquotaCli,
@@ -167,7 +200,7 @@ echo "build-done"
     check not run.timedOut
     check run.code == 0
     check "bridge-width=2" in run.output
-    check "holder-width=2" in run.output
+    check "holder width=2 parallelBuild=2" in run.output
     check "build-done" in run.output
     let peak = peakConcurrency(s.project / "out" / "log")
     checkpoint "actions: " & $peak
