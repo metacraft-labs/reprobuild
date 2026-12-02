@@ -30405,6 +30405,75 @@ proc releaseAutoRunQuotaProcess*(process: var owned(Process)) =
     discard
   process = nil
 
+# ---------------------------------------------------------------------------
+# The launcher, installed into `repro_runquota` for the build's own session.
+#
+# `startAutoRunQuotaIfNeeded` adopts or starts the daemon before a command
+# runs, but the build engine opens its session later, through
+# `repro_runquota.openRunQuotaSession`, which cannot import this module. A
+# shared per-user daemon can idle out between the two, or be exiting in the
+# very instant the session connects: the connection is then closed before its
+# `HelloOk`. The session hands that failure to `recoverUserRunQuotaEndpoint`,
+# which runs the same adopt-or-start as the auto-start -- adopt a daemon that
+# answers, wait for one that holds the lifetime lock and does not answer
+# (case 3), start this install's when none is alive -- and the session then
+# connects once more. The daemon cannot close that instant by itself: a
+# client whose `connect(2)` completes after it has decided to go, and before
+# its listener is closed, is closed unserved, so the client must be the one
+# that treats it as a daemon that is going away.
+#
+# THE HOLD. The adopt-or-start takes this thread's hold on the daemon it
+# adopted or started, exactly as for the auto-start. The started `Process` is
+# closed here (it owns no stream; the daemon is never this process's child)
+# and the hold is left for the caller: when this thread already held one,
+# the outer `startAutoRunQuotaIfNeeded` / `releaseAutoRunQuotaProcess` pair
+# releases it at the end of the step; when it held none, the session releases
+# it on every path out of the recovery, whether its own connection opened or
+# not (`repro_runquota.connectSessionClient`).
+#
+# Installed at module initialisation, so it is in place before any entry
+# point that links this module -- the engine, the graph helper, the build
+# daemon -- opens a session.
+# ---------------------------------------------------------------------------
+
+proc locateRunQuotaDaemonForDiagnostics(): string {.nimcall, gcsafe.} =
+  ## The `runquotad` this invocation's auto-start would start, or "".
+  {.cast(gcsafe).}:
+    try:
+      invocationRunQuotaDaemonBinFor(findRunQuotaDaemonBin())
+    except CatchableError:
+      ""
+
+when not defined(windows):
+  proc recoverUserRunQuotaEndpoint(): bool {.nimcall, gcsafe.} =
+    ## The per-user adopt-or-start, for a build session whose connection to
+    ## the per-user socket failed before its `Hello` completed. `false` when
+    ## this invocation may not start a daemon (auto-start off, RunQuota
+    ## bypassed) or none answers afterwards (no `runquotad` to start).
+    ## Raises the adopt-or-start's own error, which names the socket and the
+    ## lifetime lock.
+    {.cast(gcsafe).}:
+      if not autoRunQuotaEnabled() or runQuotaBypassedByEnv():
+        return false
+      let runquotad = invocationRunQuotaDaemonBinFor(
+        try: findRunQuotaDaemonBin()
+        except OSError: "")
+      var started = adoptOrStartUserRunQuota(runquotad)
+      if started != nil:
+        try:
+          started.close()
+        except CatchableError:
+          discard
+      isRunQuotaDaemonReachable()
+
+  installRunQuotaLauncherHooks(recoverUserRunQuotaEndpoint,
+    locateRunQuotaDaemonForDiagnostics)
+else:
+  # Windows has no per-user socket to recover: its daemon serves the shared
+  # per-user pipe and is never idled out by this mechanism. The locator still
+  # keeps the engine's diagnostic honest.
+  installRunQuotaLauncherHooks(nil, locateRunQuotaDaemonForDiagnostics)
+
 proc runCatalogPublishCommand*(rootFlag: string; modules: seq[string];
                               checkOnly: bool): int =
   ## ``repro catalog publish`` -- the publisher of Federated-Catalog-Imports.md
