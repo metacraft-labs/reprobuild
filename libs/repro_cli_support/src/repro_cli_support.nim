@@ -38696,6 +38696,10 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     BuildGraph(actions: info.actions, pools: info.pools), resolverForKeys)
   for action in keyedGraph.actions.mitems:
     action = withArgFilesExpanded(action)
+    # As `runBuild` keys it: a closed launch's temporary directory is the
+    # action's scratch directory (Edge-Derived-Identities.md §3.4,
+    # decision 24).
+    action = action.withImplicitScratchEnv(config.hermeticEnv)
   # The roots a build keys by; with `REPRO_PORTABLE_CACHE=0` there are none,
   # and the description is still the one the declared roots give. A build
   # also names its inputs by reprobuild's installed images, beside the

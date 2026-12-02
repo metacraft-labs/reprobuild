@@ -1342,9 +1342,11 @@ type
       ## Hermetic-Builds-And-Path-Independence: "environment variables are
       ## allowlisted and normalized". A process action is launched with
       ## EXACTLY the environment the engine composes for it -- its declared
-      ## entries, its passthrough names resolved from the host, and the
-      ## host's OS-essential set (`HostEssentialEnvNames`) -- instead of that
-      ## composition layered over whatever the invoking shell carries.
+      ## entries, its passthrough names resolved from the host, the pinned
+      ## OS-essential values (`PinnedEssentialEnv`), a scratch temporary
+      ## directory, and on Windows the host's system set
+      ## (`HostEssentialEnvNames`) -- instead of that composition layered
+      ## over whatever the invoking shell carries.
       ##
       ## Why it matters for a key: an action is keyed on the variables it
       ## was observed reading. `node` and `npm` read ALL of them (342 on the
@@ -14608,35 +14610,115 @@ proc lookupEnv(env: openArray[string]; name: string):
         return (true, item.substr(prefix.len))
   (false, "")
 
-# What a process needs from the host merely to run on it, handed to every
-# action launched with an allowlisted environment
-# (`BuildEngineConfig.hermeticEnv`). Keyed by NAME, never by value, like a
-# passthrough: `TEMP` differs between any two hosts, and a key that bound it
-# would never be shared.
-const HostEssentialEnvNames* =
+# A CLOSED launch -- an allowlisted environment (`BuildEngineConfig.
+# hermeticEnv`) or an isolated action (`isolateHostEnvironment`) -- hands the
+# action three kinds of OS-essential variable, and none of them is a value
+# that names the user running the build. Edge-Derived-Identities.md §3.4,
+# the owner's decision 24 (2026-12-02, "variables need to be pinned by the
+# builds") and its implementing rider:
+#
+#   * `HostEssentialEnvNames`: what a process needs from the HOST merely to
+#     start, and which names no user. Only Windows has such a set (a process
+#     with no `SystemRoot` cannot even create a socket). Its values are the
+#     host's, and a published record binds them by value
+#     (`launchedHostEnvValues`).
+#   * `PinnedEssentialEnv`: the account, its home, the locale, the time zone
+#     and the terminal, set to the same values on every host and for every
+#     user, as Nix sets `HOME=/homeless-shelter` for its builders. The home
+#     does not exist: a tool that needs one declares it (`scratchEnv` or
+#     `envPassthrough`).
+#   * `ScratchEssentialEnvNames`: the temporary directory, which is a scratch
+#     directory of the action's own (`withImplicitScratchEnv`), bound as
+#     `scratch:<NAME>`.
+#
+# A name the action declares in `env` replaces any of them, as before.
+const HostEssentialEnvNames*: seq[string] =
   when defined(windows):
-    ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT",
-     "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
-     "PROCESSOR_IDENTIFIER", "OS", "ProgramData", "ProgramFiles",
-     "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
-     "CommonProgramFiles(x86)", "CommonProgramW6432", "USERPROFILE",
-     "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "USERNAME"]
+    @["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT",
+      "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+      "PROCESSOR_IDENTIFIER", "OS", "ProgramData", "ProgramFiles",
+      "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+      "CommonProgramFiles(x86)", "CommonProgramW6432"]
   else:
-    ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TZ", "TERM",
-     "SSL_CERT_FILE", "NIX_SSL_CERT_FILE"]
+    @[]
+
+# The home directory a closed launch names. It does not exist, so a tool that
+# writes under `$HOME` fails loudly instead of reaching the user's.
+const PinnedHome* =
+  when defined(windows): r"C:\homeless-shelter"
+  else: "/homeless-shelter"
+
+const PinnedEssentialEnv*: seq[tuple[name, value: string]] =
+  when defined(windows):
+    @[("USERPROFILE", PinnedHome), ("HOMEDRIVE", "C:"),
+      ("HOMEPATH", r"\homeless-shelter"),
+      ("APPDATA", PinnedHome & r"\AppData\Roaming"),
+      ("LOCALAPPDATA", PinnedHome & r"\AppData\Local"),
+      ("USERNAME", "reprobuild")]
+  else:
+    @[("HOME", PinnedHome), ("USER", "reprobuild"), ("LOGNAME", "reprobuild"),
+      ("LANG", "C.UTF-8"), ("TZ", "UTC"), ("TERM", "dumb")]
+
+const ScratchEssentialEnvNames*: seq[string] =
+  when defined(windows): @["TEMP", "TMP"]
+  else: @["TMPDIR"]
 
 proc isHostEssentialEnvName*(name: string): bool =
+  ## Whether a closed launch takes `name`'s value from the host
+  ## (`HostEssentialEnvNames`), as the platform compares names.
+  let key = envNameKey(name)
   for essential in HostEssentialEnvNames:
-    when defined(windows):
-      if cmpIgnoreCase(essential, name) == 0: return true
-    else:
-      if essential == name: return true
+    if envNameKey(essential) == key: return true
   false
 
 proc hostEssentialEnv(): seq[string] =
   for name in HostEssentialEnvNames:
     if existsEnv(name):
       result.add(name & "=" & getEnv(name))
+
+proc pinnedEssentialEnv*(): seq[string] =
+  ## `NAME=VALUE` for every `PinnedEssentialEnv` entry: what a closed launch
+  ## hands the action in place of the host's values.
+  for (name, value) in PinnedEssentialEnv:
+    result.add(name & "=" & value)
+
+proc pinnedEssentialEnvFor*(action: BuildAction): seq[string] =
+  ## `pinnedEssentialEnv` without the names `action` declares itself, in
+  ## `env` or as a passthrough: a declared value replaces the pinned one.
+  ## Left out rather than overridden, so that no launched environment holds
+  ## a name twice (glibc's `getenv` returns the FIRST entry of a name).
+  var declared = initHashSet[string]()
+  for entry in action.env:
+    let eq = entry.find('=')
+    if eq > 0:
+      declared.incl(envNameKey(entry[0 ..< eq]))
+  for name in action.envPassthrough:
+    declared.incl(envNameKey(name))
+  for (name, value) in PinnedEssentialEnv:
+    if envNameKey(name) notin declared:
+      result.add(name & "=" & value)
+
+proc withImplicitScratchEnv*(action: BuildAction;
+                             hermeticEnv: bool): BuildAction =
+  ## `action` with each `ScratchEssentialEnvNames` entry added to its
+  ## scratch-environment variables when its launch is closed (`hermeticEnv`
+  ## or `isolateHostEnvironment`) and the edge does not declare that name in
+  ## `env`, `envPassthrough` or `scratchEnv`. A builtin has no environment,
+  ## and an elevated edge is launched by the elevation broker before any
+  ## scratch directory exists (`scratchEnvProblem`), so neither changes.
+  result = action
+  if action.kind != bakProcess or action.requiresElevation or
+      not (hermeticEnv or action.isolateHostEnvironment):
+    return
+  var declared = initHashSet[string]()
+  for entry in action.env:
+    let eq = entry.find('=')
+    declared.incl(envNameKey(if eq > 0: entry[0 ..< eq] else: entry))
+  for name in action.envPassthrough & action.scratchEnv:
+    declared.incl(envNameKey(name))
+  for name in ScratchEssentialEnvNames:
+    if envNameKey(name) notin declared:
+      result.scratchEnv.add(name)
 
 proc actionEnvLookup*(action: BuildAction; name: string):
     tuple[present: bool, value: string] =
@@ -17910,9 +17992,12 @@ proc launchChildEnv(action: BuildAction;
   # selection. (io-mon keeps DEBUG-only per-mechanism diagnostic toggles, but
   # those are for local A/B diagnosis, not something the engine seeds.)
   #
-  # Under an allowlisted environment nothing is inherited, so the host's
-  # OS-essential set is handed over here -- before `action.env`, so a value
-  # the action declares (a hermetic `USERPROFILE`, say) still wins.
+  # Under an allowlisted environment nothing is inherited, so the OS-essential
+  # set is handed over here -- the host's system set and the pinned values
+  # (`PinnedEssentialEnv`, never the host's account, home or locale) --
+  # before `action.env`, so a value the action declares (a hermetic
+  # `USERPROFILE`, say) still wins. The temporary directory is the action's
+  # scratch directory, layered below (`withImplicitScratchEnv`).
   #
   # An ISOLATED action inherits nothing either, so it needs the same set, for
   # the same reason. Without it the provider-compile edge (the first isolated
@@ -17923,6 +18008,7 @@ proc launchChildEnv(action: BuildAction;
   # caller's shell happens to hold; these names are what the OS needs.
   if config.hermeticEnv or action.isolateHostEnvironment:
     result.add(hostEssentialEnv())
+    result.add(action.pinnedEssentialEnvFor())
     # An agent harness that wraps the build (Agent Harbor) names its one
     # daemon connection in this variable, in its sandbox; the action's monitor
     # reads it in the action and blesses that connect and the harness's own
@@ -22383,6 +22469,14 @@ proc portableStaticFields*(action: BuildAction;
       passthrough.add("passthrough=" & name)
   passthrough.sort()
   result.add(passthrough)
+  # The values a closed launch pins (`PinnedEssentialEnv`), so a change to
+  # the table re-keys every record that crosses hosts. Constants: they are
+  # the same on every host and for every user (Edge-Derived-Identities.md
+  # §3.4, decision 24).
+  if action.kind == bakProcess and
+      (hermeticEnv or action.isolateHostEnvironment):
+    for (name, value) in PinnedEssentialEnv:
+      result.add("pinned=" & name & "=" & value)
   # Each scratch-environment variable by its logical value
   # (`scratchEnvValue`), never the engine's per-run directory. Added only
   # when declared, so every other action's description is unchanged.
@@ -22405,10 +22499,13 @@ proc launchedHostEnvValues*(action: BuildAction;
   ## The variables a process action's launch passes from the host, with the
   ## host's values now, sorted by name: each passthrough name the action
   ## does not declare a value for, and -- under an allowlisted environment
-  ## (`hermeticEnv`) or for an isolated action -- each OS-essential name
-  ## (`HostEssentialEnvNames`) it does not declare. The same composition as
-  ## `launchChildEnv`, which hands exactly these over. Empty for a builtin,
-  ## which has no environment.
+  ## (`hermeticEnv`) or for an isolated action -- each name of the host's
+  ## system set (`HostEssentialEnvNames`, Windows only) it does not declare.
+  ## The same composition as `launchChildEnv`, which hands exactly these
+  ## over. The pinned values (`PinnedEssentialEnv`) and the scratch
+  ## temporary directory are not taken from the host, so they are not here:
+  ## the host's `HOME` or `USER` is in no key (Edge-Derived-Identities.md
+  ## §3.4, decision 24). Empty for a builtin, which has no environment.
   if action.kind != bakProcess:
     return
   # EXACTLY the launch's own rules (`launchChildEnv`), so the key binds every
@@ -22470,7 +22567,9 @@ proc portablePassthroughEnvPairs*(action: BuildAction;
   ## launch takes from the host (`launchedHostEnvValues`):
   ## Edge-Derived-Identities.md §3.4 item 5, its coordinator rider of
   ## 2026-10-27 (decision 13, C5) and the owner's decision 20 as ruled on
-  ## 2026-11-29 (A'). `portableKeyDescription` logicalizes each value by the
+  ## 2026-11-29 (A'), which decision 24 (2026-12-02) leaves governing only
+  ## declared passthroughs and, on Windows, the host's system set: a closed
+  ## launch pins the rest. `portableKeyDescription` logicalizes each value by the
   ## roots, so a value inside a checkout reads the same on every checkout;
   ## any other value is bound literally, and an unset variable as `unset`.
   ## A consumer whose value differs misses, never substitutes a wrong result.
@@ -22657,6 +22756,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # so that its release, the last deferred step, runs after the teardown.
   acquireTerminationGuard()
   defer: releaseTerminationGuard()
+  # A closed launch's temporary directory is the action's own scratch
+  # directory (`withImplicitScratchEnv`, Edge-Derived-Identities.md §3.4
+  # decision 24). Applied before any key, lookup or launch reads an action,
+  # so that the producer and every consumer agree on it.
+  var g = g
+  for action in g.actions.mitems:
+    action = action.withImplicitScratchEnv(config.hermeticEnv)
   # Process-global accumulators; zero them so this build reports its own cost
   # rather than its own plus every earlier build in this process.
   resetOutputStateCheckStats()

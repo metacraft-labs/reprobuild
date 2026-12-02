@@ -25609,6 +25609,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g03",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_closed_launch_pins_its_environment.nim",
+    binary: "build/test-bin/t_closed_launch_pins_its_environment",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath("),
+  TestSpec(
     source: "tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim",
     binary: "build/test-bin/t_cloud_adapter_launches_nothing_in_ci",
     defines: @[],
