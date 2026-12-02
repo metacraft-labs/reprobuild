@@ -82,6 +82,25 @@ proc bootNetBed*(nb: NetBed; step: StepFn) =
   nb.om.boot()
   nb.helper.prepareArchGuest()
   nb.om.prepareArchGuest()
+  # Omarchy's own snapper-cleanup.timer starts snapper-cleanup.service ten
+  # minutes after EVERY boot (``OnBootSec=10min``), and that unit pulls in
+  # nss-user-lookup.target. The network gates reboot the Omarchy VM and, on
+  # a loaded host, run well past ten minutes after a boot, so a firing
+  # landed between two fingerprints and both units showed up as changes no
+  # switch made (measured at cc302140a9 and 716bc8cf3f; issue
+  # 2026-11-27-the-omarchy-guard-gate-sees-the-bases-snapper-cleanup-after-
+  # each-reboot). No network gate depends on the base's own cleanup, so the
+  # timer is masked here, before any gate's baseline, as the test bed masks
+  # the keyring refresh timer (``arch_testbed``); the mask lives in /etc,
+  # holds across the gates' reboots and is part of every fingerprint.
+  let mask = nb.om.exec("systemctl mask --now snapper-cleanup.timer " &
+    ">/dev/null && [ \"$(systemctl is-enabled snapper-cleanup.timer)\" = " &
+    "masked ]", timeoutSec = 60)
+  step("test LAN: the Omarchy VM's snapper-cleanup.timer is masked",
+       mask.exitCode == 0, mask.stdout & mask.stderr)
+  if mask.exitCode != 0:
+    raise newException(TestBedError, "cannot mask snapper-cleanup.timer: " &
+      mask.stdout & mask.stderr)
   discard nb.helper.run("cat > /etc/systemd/network/05-repro-gate-lan.network <<'EOF'\n" &
     helperNetworkd(nb.helper.lanMac()) & "EOF\nnetworkctl reload")
   nb.parentMac = nb.om.lanMac()
