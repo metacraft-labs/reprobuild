@@ -456,7 +456,12 @@
       # any build step can set it for its own children: until a pin written by
       # the monitor's host proves the value is the action's, a variable that
       # parses now blesses nothing on macOS or Linux (blessed=refused-unpinned).
-      url = "github:metacraft-labs/io-mon/24ac1b82de84a807d3f2ead719a18f5cf1fe91f7";
+      # Bumped 24ac1b8 -> 3171885 (2026-12-02, io-mon `agents`): 24ac1b8's
+      # Linux shim does not compile with GCC (the busy-object client list was
+      # passed as a const pointer); 3171885 fixes it. Between them the
+      # blessing pin moved into the shared-memory set, which needs
+      # nim-shm-gset-src fbb5cf9.
+      url = "github:metacraft-labs/io-mon/3171885a99286a1e17f916c39c1956ffef73d351";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -495,7 +500,10 @@
       # remembers a shard index it found retired and no longer stats it on
       # every walk, so a lookup by an engine that attached after a flatten
       # performs no syscall once warm.
-      url = "github:metacraft-labs/nim-shm-gset/803a4faa23f985ad9697437603436f2f784072be";
+      # Bumped 803a4fa -> fbb5cf9 (2026-12-02, `agents`) with io-mon-src
+      # 3171885: a producer can read a policy control word, which io-mon uses
+      # to carry the blessing pin.
+      url = "github:metacraft-labs/nim-shm-gset/fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7";
       flake = false;
     };
     nim-shm-queue-src = {

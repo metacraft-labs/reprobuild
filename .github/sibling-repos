@@ -297,7 +297,12 @@ reprobuild-packages
 # Moved to 24ac1b8 (2026-12-02), io-mon's `agents` tip: the participant
 # elision is narrowed, and a blessed-daemon variable nothing pins to the
 # action is refused (both soundness fixes). ece52fc is an ancestor.
-io-mon=24ac1b82de84a807d3f2ead719a18f5cf1fe91f7
+# Moved to 3171885 (2026-12-02), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: the Linux shim compiles again with GCC (the
+# busy-object client list is passed as char**), and the blessing pin travels
+# in the shared-memory set, which needs nim-shm-gset fbb5cf9 (below).
+# 24ac1b8 is an ancestor.
+io-mon=3171885a99286a1e17f916c39c1956ffef73d351
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
@@ -355,7 +360,11 @@ nim-shm-queue
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the
 # shard inserts target, `insertShardIndex`) is an ancestor.
-nim-shm-gset=803a4faa23f985ad9697437603436f2f784072be
+# Moved to fbb5cf9 (2026-12-02), nim-shm-gset's `agents` tip, with
+# `nim-shm-gset-src` in flake.nix and flake.lock: a producer can read a policy
+# control word, which io-mon 3171885 uses for the blessing pin. 803a4fa is an
+# ancestor.
+nim-shm-gset=fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7
 # clispec, the `cli:` language and typed CLI model repro_project_dsl builds
 # on. Cloned at repro.lock's revision, like nim-shm-queue.
 # Moved to 4b25b3f (2026-11-26), nim-cli-spec's `agents` tip, with
