@@ -311,6 +311,17 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let dir = createTempDir(\"repro-apt-hook-\", \"\")"),
   TestSpec(
+    source: "libs/repro_addon/tests/t_addon_arch_acceptance.nim",
+    binary: "build/test-bin/t_addon_arch_acceptance",
+    defines: @[],
+    requiresReproBinary: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_addon_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_addon/tests/t_addon_arch_base.nim",
     binary: "build/test-bin/t_addon_arch_base",
     defines: @[],
