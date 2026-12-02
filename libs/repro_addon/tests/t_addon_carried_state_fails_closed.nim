@@ -3637,3 +3637,77 @@ suite "a unit file linked under its own name is not an alias (round 15)":
     let r = essentialRequirementRefusal(parseSystemProfile(text), d, root, host)
     checkpoint $r
     check r.len == 0
+
+suite "a unit that is itself a link is read as the unit it loads (F1b)":
+  # ``systemctl set-default multi-user.target`` makes default.target a link
+  # to multi-user.target. systemd loads multi-user.target under both names
+  # and reads the dependency directories and drop-ins of each
+  # (``unit_file_find_fragment()``, src/shared/unit-file.c); read only as
+  # default.target, the boot closure missed multi-user.target.wants/ and
+  # stopped short of what the boot starts. Falsifier: unit-own-link-unfollowed.
+  proc networkdHost(root, default: string) =
+    ## The units of the decision-192 case below, with default.target a link
+    ## to ``default``.
+    hostFile(root, "/usr/lib/systemd/system/graphical.target",
+             "[Unit]\nDescription=Graphical\nRequires=multi-user.target\n")
+    hostFile(root, "/usr/lib/systemd/system/multi-user.target",
+             "[Unit]\nDescription=Multi-User\n")
+    createDir(root / "etc/systemd/system")
+    # Relative, as the fixture root is not ``/`` (``systemctl set-default``
+    # writes the absolute /usr/lib/systemd/system/<target>).
+    createSymlink("../../../usr/lib/systemd/system/" & default,
+                  root / "etc/systemd/system/default.target")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd.service",
+             "[Unit]\nWants=network-online.target\n\n[Service]\nExecStart=/bin/true\n")
+    # Enabled as the distributions enable it: a link in /etc.
+    createDir(root / "etc/systemd/system/multi-user.target.wants")
+    createSymlink("../../../../usr/lib/systemd/system/systemd-networkd.service",
+      root / "etc/systemd/system/multi-user.target.wants/systemd-networkd.service")
+    hostFile(root, "/usr/lib/systemd/system/network-online.target",
+             "[Unit]\nDescription=Network is Online\n")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd-wait-online.service",
+             "[Service]\nType=oneshot\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/network-online.target.wants")
+    createSymlink("../systemd-networkd-wait-online.service",
+      root / "usr/lib/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service")
+  const Dyn = "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nExecStart=/bin/true\n"
+  let waiter = unit("a13y.service", "[Unit]\nWants=network-online.target\n" &
+    "After=network-online.target\n\n" & Dyn)
+  let host = LiveHost(show: proc (u: string): Table[string, string] =
+    {"Id": u}.toTable)
+  proc wanting(name, wanted: string): string =
+    ## ``confinedNnp`` with a ``Wants=`` (its ``extra`` lands in [Service]).
+    unit(name, "[Unit]\nWants=" & wanted & "\n\n[Service]\n" &
+      "ProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\nExecStart=/bin/true\n")
+
+  test "control: default.target -> graphical.target reaches multi-user.target's links":
+    let (root, d) = installed15("f1b-graphical")
+    networkdHost(root, "graphical.target")
+    let r = essentialRequirementRefusal(parseSystemProfile(waiter), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+  test "decision 192: default.target -> multi-user.target is read as multi-user.target, and no essential unit is pulled in":
+    let (root, d) = installed15("f1b-multiuser")
+    networkdHost(root, "multi-user.target")
+    let r = essentialRequirementRefusal(parseSystemProfile(waiter), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+  test "a host link to a distribution unit brings that unit's dependency directories":
+    # The sibling route of decision 60: a profile unit starts a host link
+    # (lnk8.service -> real8.service); systemd reads real8.service.wants/,
+    # so the unit it names gets the requirement too.
+    let (root, d) = installed15("f1b-hostlink")
+    let starter = wanting("c8.service", "lnk8.service")
+    hostFile(root, "/usr/lib/systemd/system/real8.service",
+             "[Service]\nExecStart=/bin/true\n")
+    createDir(root / "etc/systemd/system")
+    createSymlink("../../../usr/lib/systemd/system/real8.service",
+                  root / "etc/systemd/system/lnk8.service")
+    createDir(root / "usr/lib/systemd/system/real8.service.wants")
+    createSymlink("../dist8.service",
+      root / "usr/lib/systemd/system/real8.service.wants/dist8.service")
+    check requiresRestore(starter, "lnk8.service", d, root)
+    check requiresRestore(starter, "dist8.service", d, root)
+

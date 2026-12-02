@@ -1065,6 +1065,31 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
         links[e] = target.extractFilename
   let dot = unit.rfind('.')
   let typ = if dot >= 0: unit[dot .. ^1] else: ""
+  # ``unit`` may itself be a link -- ``default.target -> multi-user.target``
+  # after ``systemctl set-default``, or a host link naming a distribution
+  # unit. systemd then loads the unit the chain ends at, under that unit's
+  # name and every name whose chain ends there, and reads the drop-ins and
+  # dependency directories of each (``unit_ids_map_get()``,
+  # ``unit_file_find_fragment()`` in src/shared/unit-file.c). Read only by
+  # its own name, ``default.target`` lost ``multi-user.target.wants/``, the
+  # boot closure stopped short and an essential unit could be given the
+  # restore requirement (A13 F1b; §13 decision 53).
+  var canon = unit
+  when CarriedMutation != "unit-own-link-unfollowed":
+    var hops = 0
+    var seen = initHashSet[string]()
+    while true:
+      let nxt = links.getOrDefault(canon, "")
+      # No link, a unit file linked under its own name, or a masked unit
+      # (a link to /dev/null, which loads nothing).
+      if nxt.len == 0 or nxt == canon or nxt == "null": break
+      if canon in seen or hops > AliasFollowMax:
+        result.add("<unparsed alias chain from " & unit & ">")
+        return
+      seen.incl(canon)
+      canon = nxt
+      inc hops
+    if canon != unit: result.add(canon)
   for name in links.keys:
     if name in result: continue
     var cur = name
@@ -1090,7 +1115,7 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
       # an alias that cannot be read (A13 review round 15).
       when CarriedMutation != "self-named-link-read-as-alias":
         if nxt == cur: break
-      if nxt == unit:
+      if nxt == unit or nxt == canon:
         result.add(name)
         break
       cur = nxt
