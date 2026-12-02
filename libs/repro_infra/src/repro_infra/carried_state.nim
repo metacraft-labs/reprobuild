@@ -136,6 +136,12 @@ const
   CarriedRestoreUnit* = "repro-state-restore.service"
     ## The first-boot unit that restores carried state (``repro_addon/
     ## adoption_cli.installRestoreUnit`` installs it).
+  RestoreFailureName* = "restore-failed.txt"
+    ## Beside the manifest: why the last restore failed, written by the
+    ## ``restore`` verb when it fails and removed when one succeeds, so a
+    ## full apply whose starts fail on the restore can name the reason
+    ## (§13 decision 198). A diagnostic, never an authority: nothing
+    ## decides anything on it.
   RestoreRequiredDropIn* = "80-repro-state-restore.conf"
     ## The drop-in ``install-unit`` writes for each unit its manifest names.
   RequirementDropInName* = "state-restore"
@@ -1059,6 +1065,31 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
         links[e] = target.extractFilename
   let dot = unit.rfind('.')
   let typ = if dot >= 0: unit[dot .. ^1] else: ""
+  # ``unit`` may itself be a link -- ``default.target -> multi-user.target``
+  # after ``systemctl set-default``, or a host link naming a distribution
+  # unit. systemd then loads the unit the chain ends at, under that unit's
+  # name and every name whose chain ends there, and reads the drop-ins and
+  # dependency directories of each (``unit_ids_map_get()``,
+  # ``unit_file_find_fragment()`` in src/shared/unit-file.c). Read only by
+  # its own name, ``default.target`` lost ``multi-user.target.wants/``, the
+  # boot closure stopped short and an essential unit could be given the
+  # restore requirement (A13 F1b; §13 decision 53).
+  var canon = unit
+  when CarriedMutation != "unit-own-link-unfollowed":
+    var hops = 0
+    var seen = initHashSet[string]()
+    while true:
+      let nxt = links.getOrDefault(canon, "")
+      # No link, a unit file linked under its own name, or a masked unit
+      # (a link to /dev/null, which loads nothing).
+      if nxt.len == 0 or nxt == canon or nxt == "null": break
+      if canon in seen or hops > AliasFollowMax:
+        result.add("<unparsed alias chain from " & unit & ">")
+        return
+      seen.incl(canon)
+      canon = nxt
+      inc hops
+    if canon != unit: result.add(canon)
   for name in links.keys:
     if name in result: continue
     var cur = name
@@ -1075,7 +1106,16 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
       seen.incl(cur)
       let nxt = links.getOrDefault(cur, "")
       if nxt.len == 0: break
-      if nxt == unit:
+      # A link whose target has the link's own name is the unit file itself,
+      # linked into the search path -- dracut's units on ubuntu-26.04
+      # (``dracut-pre-udev.service -> ../../dracut/modules.d/...``), or
+      # ``systemctl link`` -- not an alias: systemd loads it as that unit
+      # (systemd.unit(5), "Unit files that are symlinks"). Read as a link to
+      # itself it looked like an alias loop, and made every unit of the host
+      # an alias that cannot be read (A13 review round 15).
+      when CarriedMutation != "self-named-link-read-as-alias":
+        if nxt == cur: break
+      if nxt == unit or nxt == canon:
         result.add(name)
         break
       cur = nxt

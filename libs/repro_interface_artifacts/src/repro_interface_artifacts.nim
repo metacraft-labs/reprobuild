@@ -246,7 +246,6 @@ proc builtSourcePackageRoot(envName: string): string =
   for entry in BuiltSourcePackageRoots:
     if entry[0] == envName:
       return entry[1]
-
 # ``SeededSourceEnvironmentVar`` and the reader of what it records live in
 # ``repro_core/source_root``, because the build engine, which sits below this
 # module, withholds the seeded roots from the actions it launches.
@@ -5554,15 +5553,29 @@ const ReprobuildLibsOverrideEnvVars* = ["REPROBUILD_LIBS_DIR",
   ## crosses has to carry them: an isolated launch, and the dev-env cache key
   ## that decides whether a previous extraction may be reused.
 
-proc providerCompileNimcacheRoot*(): string =
-  ## Stable, per-user derived state, independent of a caller's disposable
-  ## temp directory and of the content-keyed scratch of an individual action.
+const ProviderNimcacheDirName = "repro-nimcache-provider"
+  ## The provider nimcache's directory under its cache base
+  ## (`providerCompileNimcacheRoot`).
+
+proc providerCompileNimcacheRoot*(cacheHome = ""): string =
+  ## Stable derived state, independent of a caller's disposable temp
+  ## directory and of the content-keyed scratch of an individual action.
   ## Windows' LOCALAPPDATA cache root is shorter than the previous Temp root.
+  ##
+  ## Under `cacheHome` when one is given: the recipe-relative provider
+  ## compile keeps it under reprobuild's own action-cache root, so that no
+  ## per-user directory is named in that edge's key
+  ## (Edge-Derived-Identities.md §3.2 and §3.4, decision 24). Otherwise
+  ## under the user cache directory, which is also what the compile helper
+  ## resolves INSIDE the edge, where its launch sets the cache variable to
+  ## the edge's base (`providerCompileLaunchEnv`).
+  if cacheHome.len > 0:
+    return absolutePath(cacheHome) / ProviderNimcacheDirName
   let cache = getCacheDir()
   if cache.len == 0:
     raise newException(ValueError,
       "cannot resolve the user cache directory for the provider nimcache")
-  absolutePath(cache) / "repro-nimcache-provider"
+  absolutePath(cache) / ProviderNimcacheDirName
 
 proc recipeCompileToolPath*(modulePath, nim, cc: string): string =
   ## The `PATH` a recipe compile declares: the directories of the Nim
@@ -5628,7 +5641,8 @@ proc recipeCompilePathEnvForModule*(modulePath = ""): seq[string] =
   ## (`recipeCompileToolPath(modulePath)`).
   recipeCompilePathEnv(recipeCompileToolPath(modulePath))
 
-proc providerCompileLaunchEnv*(homeDir: string; modulePath = ""): seq[string] =
+proc providerCompileLaunchEnv*(homeDir: string; modulePath = "";
+                               cacheHome = ""): seq[string] =
   ## The environment values the provider-compile edge DECLARES, so that the
   ## caller's shell stops deciding what the edge is.
   ##
@@ -5709,14 +5723,18 @@ proc providerCompileLaunchEnv*(homeDir: string; modulePath = ""): seq[string] =
   # fixed child in providerCompileNimcacheRoot. An arbitrary full-root
   # override would also let the caller exempt semantic source directories
   # through providerCompileIgnoredInputPrefixes.
+  # `cacheHome`, when given, is that base: the recipe-relative edge keeps it
+  # under the action-cache root, so its key names no per-user directory
+  # (Edge-Derived-Identities.md §3.2 and §3.4, decision 24).
   let cacheHomeEnv = when defined(windows): "LOCALAPPDATA" else: "XDG_CACHE_HOME"
-  result.add(cacheHomeEnv & "=" & parentDir(providerCompileNimcacheRoot()))
+  let nimcacheRoot = providerCompileNimcacheRoot(cacheHome)
+  result.add(cacheHomeEnv & "=" & parentDir(nimcacheRoot))
   # Created here, before the edge's cache lookup, so the directories above
   # the nimcache exist whenever the lookup compares the record: the compile
   # probes them on its way to the nimcache, and a fresh machine restoring a
   # bundle (or a fresh HOME) would otherwise miss on "absent" for a
   # directory the edge creates for itself.
-  createDir(extendedPath(providerCompileNimcacheRoot()))
+  createDir(extendedPath(nimcacheRoot))
   if homeDir.len > 0:
     createDir(extendedPath(homeDir))
     result.add("HOME=" & homeDir)
@@ -11472,7 +11490,8 @@ proc normalizedProviderOutputPath*(outputBinaryPath: string): string =
   else:
     outputBinaryPath
 
-proc providerCompileIgnoredInputPrefixes*(scratchDir = ""): seq[string] =
+proc providerCompileIgnoredInputPrefixes*(scratchDir = "";
+                                          cacheHome = ""): seq[string] =
   ## Prefixes the provider-compile edge's monitor must NOT record as inputs.
   ##
   ## The compile reads back what it just wrote into its own derived state: the
@@ -11491,7 +11510,9 @@ proc providerCompileIgnoredInputPrefixes*(scratchDir = ""): seq[string] =
   ## recipe, the reprobuild libs, the toolchain, the config files — live
   ## elsewhere and stay recorded. This mirrors the identical treatment the
   ## interface-extraction edge gives its own scratch (`extractInterfaceEdge`).
-  result = @[absolutePath(providerCompileNimcacheRoot())]
+  ## `cacheHome` is the nimcache base the edge's launch names
+  ## (`providerCompileLaunchEnv`), so both name the same directory.
+  result = @[absolutePath(providerCompileNimcacheRoot(cacheHome))]
   if scratchDir.len > 0:
     result.add(absolutePath(scratchDir))
 
@@ -11870,9 +11891,15 @@ proc recipeRelativeCompileArgs*(command: openArray[string];
     else:
       result.add(relocated.getOrDefault(arg, arg))
 
+type ProviderKeyNamer* = proc (text: string): string {.closure.}
+  ## How the recipe-relative provider compile spells, in its two
+  ## identities, a compile option or a source name that holds a host
+  ## directory: the identity when nil.
+
 proc recipeRelativeProviderCompilePlan*(plan: ProviderCompilePlan;
     modulePath, outputBinaryPath: string;
-    relocationAnchors: openArray[string]): ProviderCompilePlan =
+    relocationAnchors: openArray[string];
+    keyName: ProviderKeyNamer = nil): ProviderCompilePlan =
   ## ``plan`` (an ordinary provider-compile plan of ``modulePath``) as the
   ## RECIPE-RELATIVE provider-compile edge plans it
   ## (Hermetic-Builds-And-Path-Independence.md §"Engine-internal recipe
@@ -11885,6 +11912,18 @@ proc recipeRelativeProviderCompilePlan*(plan: ProviderCompilePlan;
   ## ``ProviderCompileActionKey``. ``relocationAnchors`` are the edge's
   ## anchors (``effectiveAnchors``). Derived rather than re-planned: the
   ## sources, fingerprints and library identity are the caller's.
+  ##
+  ## ``keyName`` rewrites the host directories an anchor or an anchored
+  ## source name holds (reprobuild's action-cache root and store root) to
+  ## a host-independent spelling, in the two identities only: the command
+  ## the compile runs keeps the real paths. A plan made with it names the
+  ## edge's output directory, which is then the same logical path for a
+  ## user with another action-cache or store root
+  ## (Edge-Derived-Identities.md §3.2 and §7.2 step 2, decision 24). The
+  ## edge's own plan is made without it, as the compile helper inside the
+  ## edge makes it, so the two agree on what the artifact records.
+  let name = proc (text: string): string =
+    if keyName == nil: text else: keyName(text)
   let absoluteModulePath = absolutePath(modulePath)
   let recipeDir = parentDir(absoluteModulePath)
   let normalizedOutputPath = absolutePath(
@@ -11903,10 +11942,11 @@ proc recipeRelativeProviderCompilePlan*(plan: ProviderCompilePlan;
     if arg.startsWith("--out:") or arg.startsWith("--nimcache:") or
         arg == normalizedOutputPath or arg == absoluteModulePath:
       continue
-    compileOptions.add(relocatedCommand[i])
+    compileOptions.add(name(relocatedCommand[i]))
   var sourceNames: seq[string] = @[]
   for source in plan.inputSources:
-    sourceNames.add(relocatableName(source, recipeDir, relocationAnchors))
+    sourceNames.add(name(relocatableName(source, recipeDir,
+      relocationAnchors)))
   let frontend =
     if plan.frontendRuntimeIdentity.len > 0: plan.frontendRuntimeIdentity
     else: frontendRuntimeIdentity(plan.workDir)

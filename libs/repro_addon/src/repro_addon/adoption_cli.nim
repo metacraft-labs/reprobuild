@@ -360,20 +360,37 @@ proc runStateCommand*(c: StateCommand): int =
                 else: (when mutated("install-unit-reads-host-manifest"):
                          CarriedStateDir
                        else: under(root, CarriedStateDir))
-      if not fileExists(dir / ManifestFileName):
-        if boot and not fileExists(installedMarkerPath(dir)):
-          stdout.write("no carried state at " & dir & "\n")
-          return 0
-        if boot:
-          raise newException(StateSetError, "carried state was installed " &
-            "at " & dir & " but its manifest is missing")
-        raise newException(ValueError, "no manifest at " & dir)
-      let done = restoreStateSet(dir, root = root)
-      for p in done: stdout.write("restored " & p & "\n")
-      let left = pendingCarriedState(dir, root)
-      if left.len > 0:
-        raise newException(StateSetError, $left.len &
-          " carried directory(ies) still pending")
+      if not fileExists(dir / ManifestFileName) and boot and
+          not fileExists(installedMarkerPath(dir)):
+        stdout.write("no carried state at " & dir & "\n")
+        return 0
+      # Why a restore failed is left beside the manifest for the apply
+      # that finds its starts failing on the restore (§13 decision 198);
+      # a successful restore removes it. Best effort: a failure to write
+      # it never hides the restore's own error.
+      let failure = dir / RestoreFailureName
+      try:
+        if not fileExists(dir / ManifestFileName):
+          if boot:
+            raise newException(StateSetError, "carried state was " &
+              "installed at " & dir & " but its manifest is missing")
+          raise newException(ValueError, "no manifest at " & dir)
+        let done = restoreStateSet(dir, root = root)
+        for p in done: stdout.write("restored " & p & "\n")
+        let left = pendingCarriedState(dir, root)
+        if left.len > 0:
+          raise newException(StateSetError, $left.len &
+            " carried directory(ies) still pending")
+      except CatchableError as e:
+        # Only where a restore unit looks for carried state (`--boot`) or a
+        # manifest is: never into a directory given by mistake.
+        if boot or fileExists(dir / ManifestFileName):
+          try: writeFile(failure, e.msg & "\n")
+          except CatchableError: discard
+        raise
+      if fileExists(failure):
+        try: removeFile(failure)
+        except CatchableError: discard
       0
     of "digest":
       if c.path.len == 0:

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22507,
-      "suite": 5294
+      "case": 22523,
+      "suite": 5298
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26776,
+      "nim-unittest": 26796,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27801,
+    "itemsTotal": 27821,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -363,22 +363,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22507,
-    "casesAddressableThroughTheSurface": 21188,
+    "caseCoveragePercent": 98.08,
+    "caseItemsInCatalog": 22523,
+    "casesAddressableThroughTheSurface": 21204,
     "collidingIdentities": 19,
-    "distinctCaseIdentities": 22486,
+    "distinctCaseIdentities": 22502,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3406,
-      "compared": 3415,
+      "agree": 3408,
+      "compared": 3417,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3415,
+    "sourcesAddressableThroughTheSurface": 3417,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3423,
-    "trackedStaticCaseCount": 21604
+    "trackedNimSuiteSources": 3425,
+    "trackedStaticCaseCount": 21620
   },
   "schemaVersion": 2,
   "surface": {
@@ -3071,6 +3071,7 @@
     "tests/integration/t_protocol_document_survives_suite_body_echo.nim",
     "tests/integration/t_provider_compile_follows_the_recipe.nim",
     "tests/integration/t_provider_compile_key_ignores_the_callers_shell.nim",
+    "tests/integration/t_provider_compile_key_names_no_per_user_path.nim",
     "tests/integration/t_provider_compile_reporting_distinguishes_compile_from_reuse.nim",
     "tests/integration/t_provider_file_driven_fanout_cleanup.nim",
     "tests/integration/t_provider_library_c_abi_memory_ownership.nim",
@@ -3793,6 +3794,7 @@
     "tests/unit/t_tree_sitter_generate.nim",
     "tests/unit/t_unit_hcr_linux_x86_64_trampoline_encoding_and_atomicity_preconditions.nim",
     "tests/unit/t_unmonitorable_action_depfile_guards.nim",
+    "tests/unit/t_uv_locked_group_env.nim",
     "tests/unit/t_vcs_lock_failure_excludes_protected_body.nim",
     "tests/unit/t_vendor_manifest_evaluation_inputs.nim",
     "tests/unit/t_version.nim",

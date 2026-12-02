@@ -12948,6 +12948,135 @@ proc recipeCompileOutputDir(kind, identity: string): string =
   ## caller's own paths.
   absolutePath(currentActionCacheRoot() / "recipe-compiles" / kind / identity)
 
+const ActionCacheRootLabel* = "action-cache"
+  ## The logical root that names reprobuild's own action-cache root in a
+  ## portable record (Edge-Derived-Identities.md §3.2, decision 24).
+
+proc recipeCompileCacheHome(): string =
+  ## The cache base of the recipe-relative provider compile: its nimcache
+  ## lives here (`providerCompileNimcacheRoot`), under the action-cache root
+  ## rather than the operator's user cache directory, so that the edge's
+  ## declared cache variable names no per-user directory
+  ## (Edge-Derived-Identities.md §3.2 and §3.4, decision 24). Shared by
+  ## every recipe compiled against this action cache, as the user-cache
+  ## nimcache was shared by every recipe of the user.
+  absolutePath(currentActionCacheRoot() / "recipe-compiles" / "cache-home")
+
+proc recipeCompileKeyName(): ProviderKeyNamer =
+  ## The host-independent spelling of reprobuild's own per-user roots in the
+  ## recipe-relative provider compile's identities
+  ## (`recipeRelativeProviderCompilePlan`'s `keyName`): the action-cache root
+  ## as `<action-cache>`, the reprobuild store root as `<store>`. The longer
+  ## root is replaced first, so one nested in the other is spelled by the
+  ## nearer root. Only whole path components are replaced.
+  var roots: seq[(string, string)] = @[]
+  roots.add((os.normalizedPath(absolutePath(currentActionCacheRoot())),
+    "<" & ActionCacheRootLabel & ">"))
+  let store = resolveStoreRoot()
+  if store.len > 0:
+    roots.add((os.normalizedPath(absolutePath(store)), "<store>"))
+  roots.sort(proc (a, b: (string, string)): int = cmp(b[0].len, a[0].len))
+  result = proc (text: string): string =
+    result = text
+    for (root, label) in roots:
+      if root.len <= 1:
+        continue
+      var i = result.find(root)
+      while i >= 0:
+        let after = i + root.len
+        if after == result.len or result[after] in {'/', ':', ' ', '"'}:
+          result = result[0 ..< i] & label & result[after .. ^1]
+          i = result.find(root, i + label.len)
+        else:
+          i = result.find(root, after)
+
+proc wireProviderCompilePortableRoots(config: var BuildEngineConfig) =
+  ## The named roots the provider compile's portable identity needs beyond
+  ## the project's (`wirePortableCache`): Edge-Derived-Identities.md §3.2,
+  ## the provider compile as the published-trace transport's first adopter
+  ## (§7.2 step 2, M17 deliverable 10).
+  ##
+  ##   * `action-cache`: reprobuild's own action-cache root, which holds the
+  ##     recipe-relative edge's outputs, scratch, home and nimcache
+  ##     (`recipeCompileOutputDir`, `recipeCompileCacheHome`). Logicalized
+  ##     like a checkout root, the owner's decision 24, so the edge's key
+  ##     names no per-user directory.
+  ##   * `reprobuild-src`, the reprobuild checkout the engine runs from (the
+  ##     library directories inside it and in sibling checkouts are named by
+  ##     `withLibraryAnchorRoots`, per edge): the library roots the compile builds
+  ##     against, the named source roots of §3.2 item 2. A read under one is
+  ##     identified by its content. An installed engine's are store paths,
+  ##     bound by their NAR hash instead, and add nothing here.
+  ##
+  ## Nothing when the portable identity is off (no roots).
+  if config.portableRoots.len == 0:
+    return
+  config.portableRoots.add(LogicalRoot(label: ActionCacheRootLabel,
+    path: absolutePath(currentActionCacheRoot()), kind: lrkTracked))
+  # A root inside the Nix store this configuration binds by NAR hash is
+  # already named there, by its store path.
+  let boundStore = portableNixStoreBoundDir(config)
+  proc inBoundStore(path: string): bool =
+    boundStore.len > 0 and path.startsWith(boundStore & "/")
+  let reprobuildSource =
+    if getEnv("REPROBUILD_SOURCE_ROOT").len > 0:
+      getEnv("REPROBUILD_SOURCE_ROOT")
+    else:
+      reprobuildSourceRootFromBinaryLocation()
+  if reprobuildSource.len > 0 and reprobuildSource.isAbsolute and
+      not inBoundStore(reprobuildSource):
+    config.portableRoots.add(LogicalRoot(label: "reprobuild-src",
+      path: reprobuildSource, kind: lrkTracked))
+
+proc withLibraryAnchorRoots(config: BuildEngineConfig;
+                            anchors: openArray[string]): BuildEngineConfig =
+  ## `config` with a named root for each library directory the
+  ## recipe-relative provider compile builds against: the absolute
+  ## `--path:` directories among its anchors (`recipeCompileRelocationAnchors`
+  ## takes them from the compile command), which are the directories the
+  ## compile resolved -- a sibling checkout in develop mode, a pinned tree
+  ## otherwise. Edge-Derived-Identities.md §3.2 item 2, named source roots;
+  ## a read under one is identified by its content, so the record crosses
+  ## hosts whose library trees hold the same bytes.
+  ##
+  ## Named by the directory's last two components (`lib-nim-cli-spec-src`):
+  ## the same name on every host for the same library. Two directories that
+  ## share a name and a relative path are identified by content, so the name
+  ## can never make two different files one input. Skipped: system and
+  ## store anchors (bound by NAR hash or untracked), a directory under a
+  ## root already declared, and one equal to it.
+  result = config
+  if result.portableRoots.len == 0:
+    return
+  let boundStore = portableNixStoreBoundDir(config)
+  for anchor in anchors:
+    let dir = os.normalizedPath(anchor)
+    if not dir.isAbsolute or dir.len <= 1:
+      continue
+    if boundStore.len > 0 and (dir == boundStore or
+        dir.startsWith(boundStore & "/")):
+      continue
+    var covered = false
+    for root in result.portableRoots:
+      let base = os.normalizedPath(root.path)
+      if dir == base or dir.startsWith(base & "/") or
+          base.startsWith(dir & "/"):
+        covered = true
+        break
+    if covered or dir.splitPath.head in ["", "/"] or
+        dir.startsWith("/etc/") or dir.startsWith("/usr/") or
+        dir.startsWith("/run/") or dir.startsWith("/opt/") or
+        dir.startsWith("/var/"):
+      continue
+    var label = "lib"
+    for part in [dir.parentDir.extractFilename, dir.extractFilename]:
+      label.add('-')
+      for ch in part:
+        label.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '_'}: ch
+                  else: '_')
+    result.portableRoots.add(LogicalRoot(label: label, path: dir,
+      kind: lrkTracked))
+
 proc recipeCompileStagingDir(identityDir: string): string =
   ## Where an executing recipe-compile edge writes: every declared output and
   ## its scratch. Emptied under the identity lock before each run.
@@ -12979,16 +13108,17 @@ proc recipeCompileOutputDirOf(run: BuildRunResult; actionId,
   stagingDir
 
 proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
-                                    compileCommand: openArray[string] = []):
+                                    compileCommand: openArray[string] = [];
+                                    operatorHomeAnchors = true):
     seq[string] =
   ## The roots a recipe compile reaches by ABSOLUTE path from wherever the
   ## recipe lies (`repro_core/relocation`): host system directories, the Nix
   ## store, the reprobuild libraries and the engine binary, the reprobuild
   ## store, the catalog checkouts found beside reprobuild or named by
-  ## `REPROBUILD_PACKAGES_ROOT`, and per-user tool configuration. Inputs and
-  ## source locations under them stay absolute; everything else is named
-  ## relative to the recipe. Sorted, so the list is a stable part of the
-  ## edge's argv.
+  ## `REPROBUILD_PACKAGES_ROOT`, and (`operatorHomeAnchors`) per-user tool
+  ## configuration. Inputs and source locations under them stay absolute;
+  ## everything else is named relative to the recipe. Sorted, so the list is
+  ## a stable part of the edge's argv.
   var roots = @["/nix", "/etc", "/usr", "/proc", "/sys", "/dev", "/run",
     "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]
   if workDir.len > 0:
@@ -13005,10 +13135,20 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
   let store = resolveStoreRoot()
   if store.len > 0:
     roots.add(absolutePath(store))
-  let home = getHomeDir()
-  if home.len > 0:
-    for dir in [".config", ".cache", ".nix-profile", ".local", ".nimble"]:
-      roots.add(os.normalizedPath(home / dir))
+  # The operator's per-user tool directories, for the interface extraction,
+  # whose nimcache is under the user cache directory. NOT for the provider
+  # compile (`operatorHomeAnchors = false`): that edge runs with a home of
+  # its own (`providerCompileLaunchEnv`), its nimcache is under the
+  # action-cache root (`recipeCompileCacheHome`), and an anchor naming the
+  # operator's home would put a per-user path in its key, so that no other
+  # user could be served (Edge-Derived-Identities.md §3.4, decision 24). A
+  # path the compile still reads there is named relative to the recipe: it
+  # costs that record its portability, never its soundness.
+  if operatorHomeAnchors:
+    let home = getHomeDir()
+    if home.len > 0:
+      for dir in [".config", ".cache", ".nix-profile", ".local", ".nimble"]:
+        roots.add(os.normalizedPath(home / dir))
   # Every library directory the compile is TOLD about by absolute path —
   # the reprobuild package path set includes sibling checkouts (io-mon,
   # runquota, ...) — is reached there from every location. Except the
@@ -13085,15 +13225,23 @@ proc planRecipeRelativeProviderCompile(callerPlan: ProviderCompilePlan;
   result.recipeDir = recipeDir
   result.anchors = effectiveAnchors(recipeDir,
     recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath,
-      callerPlan.compilerCommand))
+      callerPlan.compilerCommand, operatorHomeAnchors = false))
   # Derived from the caller's plan, whose sources and fingerprints are this
   # recipe's. The identities do not depend on the output path (`--out:` is
   # output-location noise), so the outputs are placed afterwards in the
   # directory the key names.
   let keyed = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
     callerPlan.outputBinaryPath, result.anchors)
+  # The directory is named by the identities with reprobuild's own
+  # per-user roots spelled by name (`recipeCompileKeyName`), so it is the
+  # same logical path under the `action-cache` root on every host and for
+  # every user: the edge's outputs, scratch and home are under it, and a
+  # published record names them by that path (Edge-Derived-Identities.md
+  # §3.2 and §7.2 step 2, decision 24).
+  let named = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
+    callerPlan.outputBinaryPath, result.anchors, recipeCompileKeyName())
   result.identityDir = recipeCompileOutputDir("provider",
-    toHex(keyed.providerCompileActionKey.bytes).toLowerAscii)
+    toHex(named.providerCompileActionKey.bytes).toLowerAscii)
   result.stagingDir = recipeCompileStagingDir(result.identityDir)
   result.edgePlan = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
     result.stagingDir / "provider" / "project-provider", result.anchors)
@@ -13141,7 +13289,7 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
   let anchors = edge.anchors
   let keyedCommand = commandWith(proc (value: string): string =
     relocatableName(value, recipeDir, anchors))
-  action(ProviderCompileActionId, command,
+  result = action(ProviderCompileActionId, command,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = edge.recipeDir,
     inputs = inputs,
@@ -13160,18 +13308,28 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
     actionCachePolicy = ffpHybrid,
     envPassthrough = @ProviderCompileEnvironmentPassthrough &
       @ProviderCompileIsolatedPassthrough,
-    env = providerCompileLaunchEnv(scratchDir / "home", modulePath),
+    # The nimcache under the action-cache root (`recipeCompileCacheHome`),
+    # so the cache variable this edge declares names no per-user directory.
+    env = providerCompileLaunchEnv(scratchDir / "home", modulePath,
+      cacheHome = recipeCompileCacheHome()),
     isolateHostEnvironment = true,
     nonDeterminism = ndpEntropyBlessed,
     nonDeterminismJustification = ProviderCompilerEntropyJustification,
     dependencyPolicy = automaticMonitorGatheringPolicy(
-      providerCompileIgnoredInputPrefixes(scratchDir)),
+      providerCompileIgnoredInputPrefixes(scratchDir,
+        cacheHome = recipeCompileCacheHome())),
     relocatable = true,
     relocationAnchors = edge.anchors,
     # Each computation of this identity keeps its own outputs
     # (`recipeCompileOutputDir`): the engine moves `staging/` to the
     # record's computation directory when it publishes.
     computationStagingDir = edge.stagingDir)
+  # A published record carries the outputs' bytes, so a consumer with an
+  # empty action cache is served the binary rather than only told it exists
+  # (Edge-Derived-Identities.md §7.2, step 2). The verdict is one of those
+  # outputs, so a binary that names its location travels with the verdict
+  # that keeps the consumer from running it.
+  result.publishToBinaryCache = true
 
 proc recipeRelativeProviderLocationBound(outputDir: string): bool =
   ## Whether the recipe-relative edge's binary may NOT be served to another
@@ -13219,6 +13377,33 @@ proc providerCompileEdgeLines*(edge: string; run: BuildRunResult): seq[string] =
       " launched=" & $item.launched & " cache=" & $item.cacheDecision &
       (if item.reason.len > 0: " reason=" & item.reason else: ""))
     result.add(cacheAttributionLines(item))
+  # The edge's portable-identity events (`portable-*`: its record, a
+  # refusal and why, a remote hit and its restore), when the run kept a
+  # trace (`--measure=trace`). They are the only account of whether the
+  # published-trace transport served this compile, since a portable hit
+  # and a local one settle with the same cache decision.
+  for event in run.trace:
+    if event.actionId == ProviderCompileActionId and
+        event.event.startsWith("portable-"):
+      result.add("  " & event.event & ": " & event.detail)
+
+proc withoutPortableIdentity(config: BuildEngineConfig): BuildEngineConfig =
+  ## `config` with no portable identity: no record, no lookup, local or
+  ## remote (an empty `portableRoots` computes none).
+  ##
+  ## For the LOCATION-BOUND provider compile. Its binary names the directory
+  ## it was compiled in (`providerLocationEmbedding`), and a portable record
+  ## names that directory by its logical root, so another checkout's
+  ## byte-identical recipe would match it and be served a provider that
+  ## evaluates THIS checkout's paths: the false accept the location verdict
+  ## exists to prevent, moved to the portable plane. Its local key keeps
+  ## the absolute paths and is unaffected.
+  result = config
+  result.portableRoots = @[]
+  result.portableLookup = false
+  result.portableMemoLookup = nil
+  result.portableMemoPublisher = nil
+  result.portableMemoRestorer = nil
 
 proc runProviderCompileEdge(plan: ProviderCompilePlan;
     modulePath, interfacePath, artifactPath, helperCliPath, workDir,
@@ -13236,7 +13421,7 @@ proc runProviderCompileEdge(plan: ProviderCompilePlan;
   if not edge.active:
     result = runBuild(graph([providerCompileBuildAction(plan, modulePath,
       interfacePath, artifactPath, helperCliPath, workDir, scratchDir)]),
-      config)
+      withoutPortableIdentity(config))
     if observeEdge != nil:
       observeEdge(ProviderCompileLocationBoundEdge, result)
     return
@@ -13248,7 +13433,8 @@ proc runProviderCompileEdge(plan: ProviderCompilePlan;
     if not config.dryRun:
       resetRecipeCompileStaging(edge.identityDir)
     result = runBuild(graph([recipeRelativeProviderCompileAction(edge,
-      modulePath, helperCliPath, workDir)]), config)
+      modulePath, helperCliPath, workDir)]),
+      withLibraryAnchorRoots(config, edge.anchors))
     if observeEdge != nil:
       observeEdge(ProviderCompileRecipeRelativeEdge, result)
     # The outputs are in the hit or published record's computation
@@ -13273,7 +13459,7 @@ proc runProviderCompileEdge(plan: ProviderCompilePlan;
     # compile, keyed (and cached) at this location.
     result = runBuild(graph([providerCompileBuildAction(plan, modulePath,
       interfacePath, artifactPath, helperCliPath, workDir, scratchDir)]),
-      config)
+      withoutPortableIdentity(config))
     if observeEdge != nil:
       observeEdge(ProviderCompileLocationBoundEdge, result)
 
@@ -16176,7 +16362,11 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       # edge runs `nim c`, whose module and config search enumerates every
       # ANCESTOR of its working directory, so without the classification its
       # key carries the immediate membership of `/` and of the user's home.
-      wireFilesystemRoots(providerCompileConfig, reportProjectRoot, outDir)
+      # The portable identity too (Edge-Derived-Identities.md §7.2, step 2:
+      # the provider compile is the transport's first adopter), which
+      # declares the same classification first.
+      wirePortableCache(providerCompileConfig, reportProjectRoot, outDir)
+      wireProviderCompilePortableRoots(providerCompileConfig)
       # Distinguish "running" from "checking" so a silent hang inside
       # the build engine (e.g. inline runquota session that wedges on a
       # stale daemon) is visibly attributed to the launch path rather
@@ -36220,7 +36410,10 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
     # edge runs `nim c`, whose module and config search enumerates every
     # ANCESTOR of its working directory, so without the classification its
     # key carries the immediate membership of `/` and of the user's home.
-    wireFilesystemRoots(providerCompileConfig, projectRoot, outDir)
+    # The portable identity too: see the matching site in
+    # `executeBuildTarget`.
+    wirePortableCache(providerCompileConfig, projectRoot, outDir)
+    wireProviderCompilePortableRoots(providerCompileConfig)
     # This pass logs nothing of its own, and it is the pass that most
     # often does the actual compiling. Record it so the ONE line that IS
     # logged (in `executeBuildTarget`) can report the invocation rather
@@ -36444,7 +36637,10 @@ proc refreshRecipeProviderSnapshot(target: string;
     # edge runs `nim c`, whose module and config search enumerates every
     # ANCESTOR of its working directory, so without the classification its
     # key carries the immediate membership of `/` and of the user's home.
-    wireFilesystemRoots(providerCompileConfig, projectRoot, outDir)
+    # The portable identity too: see the matching site in
+    # `executeBuildTarget`.
+    wirePortableCache(providerCompileConfig, projectRoot, outDir)
+    wireProviderCompilePortableRoots(providerCompileConfig)
     # This pass logs nothing of its own, and it is the pass that most
     # often does the actual compiling. Record it so the ONE line that IS
     # logged (in `executeBuildTarget`) can report the invocation rather

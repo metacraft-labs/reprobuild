@@ -40,7 +40,7 @@ libs/repro_addon/tests/t_addon_agent_split.nim	nim	25
 libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim	nim	4
 libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim	nim	21
 libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim	nim	23
-libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	206
+libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	214
 libs/repro_addon/tests/t_addon_collision.nim	nim	38
 libs/repro_addon/tests/t_addon_confinement_probe_never_ships.nim	nim	5
 libs/repro_addon/tests/t_addon_contain_quiesces_before_record.nim	nim	7
@@ -122,7 +122,7 @@ libs/repro_addon/tests/t_addon_secret_files_created_private_and_never_through_sy
 libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim	nim	14
 libs/repro_addon/tests/t_addon_service_floor.nim	nim	33
 libs/repro_addon/tests/t_addon_ship_migration_round26.nim	nim	8
-libs/repro_addon/tests/t_addon_state_sets.nim	nim	17
+libs/repro_addon/tests/t_addon_state_sets.nim	nim	19
 libs/repro_addon/tests/t_addon_store_custody.nim	nim	7
 libs/repro_addon/tests/t_addon_store_verify.nim	nim	9
 libs/repro_addon/tests/t_addon_switch_exclusive_retention.nim	nim	35
@@ -849,7 +849,7 @@ libs/repro_local_store/tests/t_pattern_scoped_enumeration_names.nim	nim	7
 libs/repro_local_store/tests/t_per_computation_output_dirs.nim	nim	8
 libs/repro_local_store/tests/t_portable_fingerprint.nim	nim	20
 libs/repro_local_store/tests/t_portable_memo.nim	nim	8
-libs/repro_local_store/tests/t_portable_nix_store_root.nim	nim	13
+libs/repro_local_store/tests/t_portable_nix_store_root.nim	nim	14
 libs/repro_local_store/tests/t_portable_output_store.nim	nim	6
 libs/repro_local_store/tests/t_prefix_owning_path.nim	nim	4
 libs/repro_local_store/tests/t_published_trace_record.nim	nim	9
@@ -2697,6 +2697,7 @@ tests/integration/t_prompt_prints_no_workspace_notices.nim	nim	1
 tests/integration/t_protocol_document_survives_suite_body_echo.nim	nim	4
 tests/integration/t_provider_compile_follows_the_recipe.nim	nim	5
 tests/integration/t_provider_compile_key_ignores_the_callers_shell.nim	nim	1
+tests/integration/t_provider_compile_key_names_no_per_user_path.nim	nim	1
 tests/integration/t_provider_compile_reporting_distinguishes_compile_from_reuse.nim	nim	1
 tests/integration/t_provider_file_driven_fanout_cleanup.nim	nim	1
 tests/integration/t_provider_library_c_abi_memory_ownership.nim	nim	3
@@ -3422,6 +3423,7 @@ tests/unit/t_tool_provisioning_override_precedence.nim	nim	15
 tests/unit/t_tree_sitter_generate.nim	nim	4
 tests/unit/t_unit_hcr_linux_x86_64_trampoline_encoding_and_atomicity_preconditions.nim	nim	10
 tests/unit/t_unmonitorable_action_depfile_guards.nim	nim	16
+tests/unit/t_uv_locked_group_env.nim	nim	4
 tests/unit/t_vcs_lock_failure_excludes_protected_body.nim	nim	7
 tests/unit/t_vendor_manifest_evaluation_inputs.nim	nim	4
 tests/unit/t_version.nim	nim	2
