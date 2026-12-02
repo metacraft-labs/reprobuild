@@ -31153,6 +31153,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "program-wide pragma {.define"),
   TestSpec(
+    source: "tests/integration/t_nix_realise_is_a_monitored_process.nim",
+    binary: "build/test-bin/t_nix_realise_is_a_monitored_process",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let RepoRoot = findRepoRoot()"),
+  TestSpec(
     source: "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
     binary: "build/test-bin/t_nix_realise_unsandboxed_not_publishable",
     defines: @[],

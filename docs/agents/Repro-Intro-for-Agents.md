@@ -27,7 +27,7 @@ A third image, **`reprobuild-helper`** (`apps/reprobuild-helper`), sits
 beside the engine and is never typed by a user. The build graph runs its own
 helper commands with it: `internal compile-provider`, `extract-interface`,
 `compile-profile`, `probe-profile-platforms`, `dev-env-introspect`,
-`render-dev-env-shell` and `cmake-regenerate` (also spelt
+`render-dev-env-shell`, `cmake-regenerate` and `nix-realise` (also spelt
 `__repro-<role>`). It is built from the same sources and dispatches through
 the same parser as the engine, but **without `-d:ssl`**. Those helpers run
 inside monitored actions, so whatever their process does at start-up is

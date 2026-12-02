@@ -115636,6 +115636,16 @@ proc runCmakeRegenerationOf[T](c: T): int =
     stderr.writeLine("repro cmake regeneration: error: " & err.msg)
     1
 
+proc runNixRealiseOf[T](c: T): int =
+  ## ``repro internal nix-realise`` (``__repro-nix-realise``): the process of
+  ## a Nix tool's `nix-realise` edge (``runNixRealise``).
+  try:
+    runNixRealise(c.drvPathFile, c.outputsFile, c.executable, c.receipt,
+      c.nix)
+  except CatchableError as err:
+    stderr.writeLine("repro nix realise: error: " & err.msg)
+    1
+
 proc runDirenvActivationOf[T](c: T; publicCliPath: string): int =
   ## ``repro internal direnv-activate`` (``__repro-direnv-activate``).
   try:
@@ -115716,6 +115726,8 @@ proc runInternalCommand(conf: ReproCommandLineInternal;
     runDevSessionHttpOf(conf.devSessionHttp)
   of ReproCommandLineInternalCommand.cmakeRegenerate:
     runCmakeRegenerationOf(conf.cmakeRegenerate)
+  of ReproCommandLineInternalCommand.nixRealise:
+    runNixRealiseOf(conf.nixRealise)
 
 proc runSelfCommand(conf: ReproCommandLineSelf): int =
   ## ``repro self <subcommand>`` (``repro_cli_support/selfhost``), its
@@ -116698,6 +116710,8 @@ proc runReproCommandLine(programName: string; args: seq[string];
     return runDevSessionHttpOf(conf.reproDevSessionHttp)
   of ReproCommandLineCommand.reproCmakeRegenerate:
     return runCmakeRegenerationOf(conf.reproCmakeRegenerate)
+  of ReproCommandLineCommand.reproNixRealise:
+    return runNixRealiseOf(conf.reproNixRealise)
 
 proc runReproCommandLineInProcess*(args: seq[string]): int =
   ## ``repro <args>`` run in this process, through the same generated parser
@@ -116811,7 +116825,7 @@ proc runThinApp*(programName: string): int =
 const GraphHelperRoles* = [
     "compile-provider", "extract-interface", "compile-profile",
     "probe-profile-platforms", "dev-env-introspect", "render-dev-env-shell",
-    "cmake-regenerate"]
+    "cmake-regenerate", "nix-realise"]
   ## The helper commands the BUILD GRAPH runs inside its own actions, and
   ## so the only commands the graph helper image (``reprobuild-helper``,
   ## `apps/reprobuild-helper`) answers. Each is spelt ``internal <role>``

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22590,
-      "suite": 5320
+      "case": 22594,
+      "suite": 5321
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26885,
+      "nim-unittest": 26890,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27910,
+    "itemsTotal": 27915,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -394,28 +394,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22590,
-    "casesAddressableThroughTheSurface": 21271,
+    "caseItemsInCatalog": 22594,
+    "casesAddressableThroughTheSurface": 21275,
     "collidingIdentities": 21,
-    "distinctCaseIdentities": 22567,
+    "distinctCaseIdentities": 22571,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3425,
-      "compared": 3434,
+      "agree": 3426,
+      "compared": 3435,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3434,
+    "sourcesAddressableThroughTheSurface": 3435,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3442,
-    "trackedStaticCaseCount": 21687
+    "trackedNimSuiteSources": 3443,
+    "trackedStaticCaseCount": 21691
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "e1536bafc35a9ae42f672b15e70a133fba8435e5f54d64a75821872bdbe0827d"
+    "sha256": "27562feabd5e2245f3a55ff060c898bb052c5fe35716a397160062679bc253de"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3007,6 +3007,7 @@
     "tests/integration/t_nix_daemon_provisioner.nim",
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
     "tests/integration/t_nix_expression_closure_keys.nim",
+    "tests/integration/t_nix_realise_is_a_monitored_process.nim",
     "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
     "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",

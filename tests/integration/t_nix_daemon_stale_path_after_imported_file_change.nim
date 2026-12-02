@@ -1,6 +1,6 @@
-## With the Nix helper daemon alive, editing a file a Nix `expressionFile`
-## imports, and nothing else, makes the next resolution realize the edited
-## expression. It never serves the store path of the previous evaluation.
+## Editing a file a Nix `expressionFile` imports, and nothing else, makes
+## the next resolution realize the edited expression. It never serves the
+## store path of the previous evaluation.
 ##
 ## Campaign M19's verification `t_nix_daemon_stale_path_after_imported_file_change`
 ## (Edge-Derived-Identities.md § 5.5, "the Python Nix daemon can serve a stale
@@ -17,14 +17,19 @@
 ## resolutions; the top-level `default.nix` is byte-identical, which is the
 ## precondition the hazard needs.
 ##
-## What this measures, and against what. The helper is the real
-## `reprobuild-nix-daemon` from `tools/`, the SAME process for both
-## resolutions (the pid listening on its socket is compared), and the
-## resolver is the real `resolveNixTool`, through its provisioning edge and the
-## real engine, with its `.rbnm` and action caches live. If the hazard existed
-## in the helper, or a stale answer came from either Nim-side cache, the
-## second resolution would return the first store path, whose executable
+## What this measures, and against what. The resolver is the real
+## `resolveNixTool`, through its provisioning edges and the real engine, with
+## its `.rbnm` and action caches live. If a stale answer came from any cache,
+## the second resolution would return the first store path, whose executable
 ## prints the old marker.
+##
+## The helper is no longer on this path. Until campaign M19 deliverable 5b, a
+## tool's realisation was a builtin that asked the helper, so the case
+## required the SAME living helper for both resolutions. Since 5b the
+## evaluation runs Nix directly on every build, and the realisation is the
+## graph helper image's `internal nix-realise` process. The case now asserts
+## instead that neither resolution starts the helper: a stale answer cannot
+## come from a process that never ran.
 ##
 ## MOCK POLICY -- NO MOCKS. Real Nix builds a real `writeShellApplication`
 ## into the host's store; the outputs and their `.drv`s are private to this
@@ -40,6 +45,7 @@ import std/[os, osproc, strutils, tempfiles, times, unittest]
 import repro_build_engine
 import repro_core/host_nix_calls
 import repro_interface_artifacts
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/process_fixtures
 import repro_test_support/reasoned_skip
@@ -113,6 +119,11 @@ suite "the Nix helper never serves an evaluation an imported edit made stale":
       # no other test's helper -- or its response cache -- answers.
       putEnv("USER", "repro-nix-stale-path-" & $getCurrentProcessId())
       putEnv("REPRO_CACHE_DISABLE", "1")
+      # The realisation is the graph helper's process beside this engine,
+      # run under the monitor that engine names. Saved and restored with the
+      # rest below.
+      let savedCli = getEnv("REPRO_PUBLIC_CLI_PATH")
+      discard useGraphBuiltEngine()
       let socketPath = nixDaemonSocketPath(nixDaemonHelperKey(daemon))
       var realized: seq[string] = @[]
       setCurrentDir(ws)
@@ -120,7 +131,8 @@ suite "the Nix helper never serves an evaluation an imported edit made stale":
       let saved = [("USER", getEnv("USER")),
                    ("REPROBUILD_NIX_DAEMON_BIN",
                     getEnv("REPROBUILD_NIX_DAEMON_BIN")),
-                   ("REPRO_CACHE_DISABLE", getEnv("REPRO_CACHE_DISABLE"))]
+                   ("REPRO_CACHE_DISABLE", getEnv("REPRO_CACHE_DISABLE")),
+                   ("REPRO_PUBLIC_CLI_PATH", savedCli)]
       defer:
         setCurrentDir(originalDir)
         discard stopUnixSocketServer(socketPath)
@@ -177,13 +189,8 @@ suite "the Nix helper never serves an evaluation an imported edit made stale":
       let (out1, code1) = execCmdEx(quoteShell(first.resolvedExecutablePath))
       require code1 == 0
       require out1.strip() == tag & "-before"
-      # The helper the first resolution used is alive, and is the one the
-      # second must reach: the hazard is about a LIVING helper's memory. Its
-      # pid, as the kernel reports it for a connection (SO_PEERCRED), names
-      # the process, which a socket's inode does not (a filesystem may give
-      # a new socket a freed inode number).
-      let helperBefore = unixSocketServerPid(socketPath)
-      require helperBefore > 0
+      # No helper was started: nothing on the resolution's path asks it.
+      check unixSocketServerPid(socketPath) <= 0
 
       let topLevel = readFile(expr)
       writeFile(ws / "nix" / "marker.nix", markerText(tag & "-after"))
@@ -193,7 +200,7 @@ suite "the Nix helper never serves an evaluation an imported edit made stale":
       let second = resolveNixTool(use, storeRoot)
       realized.add(second.selectedStorePath)
       checkpoint("second: " & second.selectedStorePath)
-      check unixSocketServerPid(socketPath) == helperBefore
+      check unixSocketServerPid(socketPath) <= 0
       check second.selectedStorePath != first.selectedStorePath
       let (out2, code2) = execCmdEx(quoteShell(second.resolvedExecutablePath))
       check code2 == 0

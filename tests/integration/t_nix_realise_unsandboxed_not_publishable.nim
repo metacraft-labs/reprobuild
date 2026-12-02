@@ -3,8 +3,9 @@
 ## builder can read this host, so a `nix-realise` result is recorded and
 ## served locally, is host-bound, and is never published. Under
 ## `sandbox = true` the same realisation is not host-bound (the control),
-## and is still not published today, by the owner's rule for its builtin
-## kind (see the control case). Under `relaxed`, or with impure derivations
+## and is still not published today: the engine refuses a realisation's
+## record by name (`nixRealisePublicationRefusal`) while the owner's question
+## is open (see the control case). Under `relaxed`, or with impure derivations
 ## enabled, no record is kept.
 ##
 ## "Published" is observed where the engine does it: the remote memo
@@ -34,6 +35,7 @@ import repro_core/nix_realise
 import repro_interface_artifacts
 import repro_local_store
 import repro_local_store/nix_store_resolver
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
 import repro_tool_profiles
@@ -114,6 +116,13 @@ proc portableRun(edges: ProvisioningEdges; store, shared: string):
     if "portable" in line or "publish" in line:
       checkpoint line
 
+
+# A Nix tool's realisation is the graph helper image's `internal
+# nix-realise` process, run under the monitor the engine names; both sit
+# beside the graph-built engine, which this process therefore names as the
+# running one.
+discard useGraphBuiltEngine()
+
 suite "an unsandboxed nix-realise is never published":
   var root, store, shared, expression: string
   setup:
@@ -134,9 +143,12 @@ suite "an unsandboxed nix-realise is never published":
 
   test "sandboxed: the realisation is cacheable and not host-bound " &
       "(control)":
-    # Not published even so, today: the owner's decision 23 rider of
-    # 2026-10-31 ("Refuse those kinds") keeps every `foreign-provision`
-    # builtin's record on its host, and this edge is one. Whether a sandboxed
+    # Not published even so, today. While the realisation was a
+    # `foreign-provision` builtin, the owner's decision 23 rider of
+    # 2026-10-31 ("Refuse those kinds") kept its record on its host. Since
+    # M19 deliverable 5b it is a monitored process, and the engine refuses
+    # it as a realisation instead (`nixRealisePublicationRefusal`), so that
+    # the change of kind does not decide the question. Whether a sandboxed
     # `nix-realise` may leave the host is open for the owner
     # (Edge-Derived-Identities.md §5.2, the amendment "`nix-realise` as
     # built"); this case asserts the refusal by name so that lifting it
@@ -157,15 +169,21 @@ suite "an unsandboxed nix-realise is never published":
         let made = run.resultOf(realise.id)
         check made.status == asSucceeded
         check made.cacheDecision == cdMiss
+        # A withheld record says why, so a missing one is attributable.
+        checkpoint "publish skip: " & made.cachePublishSkipReason
+        check made.cachePublishSkipReason == ""
         check made.portableWeakHex.len > 0
         check made.portableWeakHex notin published
-        var refusedByKind = false
+        # Refused as a realisation, by name. The kind rule that used to
+        # refuse it no longer applies to a process.
+        var refusedAsRealisation = false
         for event in run.trace:
           if event.actionId == realise.id and
-              event.event == "portable-memo-publish-refused" and
-              "'foreign-provision' builtin" in event.detail:
-            refusedByKind = true
-        check refusedByKind
+              event.event == "portable-memo-publish-refused":
+            checkpoint event.detail
+            if event.detail == NixRealisePublicationRefusal:
+              refusedAsRealisation = true
+        check refusedAsRealisation
         check not run.traced(realise.id, "portable-memo-host-bound")
         let second = portableRun(edges, store, shared)
         check second.resultOf(realise.id).cacheDecision == cdHit
@@ -199,6 +217,8 @@ suite "an unsandboxed nix-realise is never published":
         let made = first.resultOf(realise.id)
         check made.status == asSucceeded
         check made.cacheDecision == cdMiss
+        checkpoint "publish skip: " & made.cachePublishSkipReason
+        check made.cachePublishSkipReason == ""
         checkpoint made.portableReason
         # Never handed to another host, and refused for being host-bound,
         # whatever the builtin-kind rule says.

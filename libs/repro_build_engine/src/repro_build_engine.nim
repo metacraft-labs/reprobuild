@@ -106,7 +106,9 @@ from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
 from repro_core/path_identity import resolveExistingTraversal, prsResolved
-from repro_core/cli_images import holdsOnlyShippedImages
+from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath
+from repro_core/nix_realise import nixRealiseArgv, nixRealisePolicy,
+  hostNixRealiseSetting
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
 # note in `runBuild`.
 import repro_core/nix_store_roots
@@ -7348,6 +7350,19 @@ type
       ## whose identity is already in the action key by construction, so
       ## monitoring the transfer re-derives what the key structurally
       ## guarantees. The repro store daemon is this case.
+    tdcSandboxedDerivationBuild
+      ## The branch for a sandboxed derivation build, named by its derivation
+      ## path in the key (Edge-Derived-Identities.md §5.4, the amendment "5b",
+      ## approved by the operator on 2026-12-02). The Nix daemon BUILDS for
+      ## the client (`BuildPathsWithResults`, measured), unmonitored. What it
+      ## builds is a function of the derivation, whose path hashes every
+      ## input of the build. Under `sandbox = true` the builder reads nothing
+      ## else, and the edge's key binds that derivation path, the outputs,
+      ## and the store's Nix version and sandbox setting. Granted only to a
+      ## Nix tool's `nix-realise` edge, and only while the store's
+      ## realisation policy keeps a record (`nixRealiseEndpoints`). Under
+      ## `sandbox = false` that record is host-bound: the operator's option
+      ## (A), whose premise is the one `edHostBound` states.
 
   TrustedDaemonOrigin* = enum
     ## How this process came to believe the fact. §"Derived beats declared"
@@ -8108,6 +8123,9 @@ proc class3BranchText(contribution: TrustedDaemonContribution): string =
     "branch (a), contributes no content to the action"
   of tdcContentAlreadyKeyed:
     "branch (b), serves class-1 content already in the action key"
+  of tdcSandboxedDerivationBuild:
+    "the sandboxed-derivation-build branch, builds only what the " &
+      "derivation path in the action key names"
 
 proc daemonKindName*(kind: DeclarableDaemonKind): string =
   ## The name a `daemons.conf` section carries, and the name a diagnostic
@@ -10565,6 +10583,115 @@ proc nixPureFlakeEvalEndpoints(action: BuildAction; monitorCli = ""):
       # uid (measured: the daemon's acceptor read as peeruid=65534).
       peerUnmappedInUserNamespace: defined(linux)))
 
+proc isNixRealiseProcessEdge(action: BuildAction; monitorCli = ""): bool =
+  ## Whether `action` is EXACTLY a Nix tool's `nix-realise` edge (campaign
+  ## M19 deliverable 5b): a process whose argv, from its executed image on, is
+  ## `nixRealiseArgv` for this engine's graph helper image, the derivation
+  ## path and outputs files its text names, its one output (the receipt), and
+  ## the host's Nix, every one of them a declared input.
+  ##
+  ## A wrapper is accepted only when it is THIS engine's monitor driver, as
+  ## for the `nix-eval` edge (`isNixPureFlakeEvalEdge`): anything else would
+  ## run first, unseen by this rule.
+  if action.kind != bakProcess or action.outputs.len != 1 or
+      action.builtinText.len == 0:
+    return false
+  let image = executedImageArgvIndex(action.argv)
+  if image < 0 or image >= action.argv.len:
+    return false
+  if image > 0 and (monitorCli.len == 0 or action.argv[0] != monitorCli):
+    return false
+  let helper = graphHelperImagePath(publicCliImagePath())
+  if helper.len == 0 or helper notin action.inputs:
+    return false
+  let nix = hostNixExecutable()
+  if nix.len == 0 or nix notin action.inputs:
+    return false
+  let spec =
+    try: parseJson(action.builtinText)
+    except CatchableError: return false
+  if spec.kind != JObject:
+    return false
+  let drvPathFile = spec{"drvPathFile"}.getStr()
+  let outputsFile = spec{"outputsFile"}.getStr()
+  if drvPathFile.len == 0 or drvPathFile notin action.inputs or
+      (outputsFile.len > 0 and outputsFile notin action.inputs):
+    return false
+  action.argv[image .. ^1] == nixRealiseArgv(helper, drvPathFile,
+    outputsFile, spec{"executable"}.getStr(), action.outputs[0], nix)
+
+const NixRealisePublicationRefusal* =
+  "the record is a Nix tool's realisation (its `internal nix-realise` " &
+  "process); whether a realisation's record may leave this host, sandboxed " &
+  "or not, is not yet decided, so it is not published and its outputs are " &
+  "not stored for other checkouts; this checkout's action cache keeps " &
+  "serving it"
+  ## The reason `nixRealisePublicationRefusal` gives. It refuses exactly
+  ## what the builtin-kind refusal refused while the realisation was a
+  ## builtin: publication to another host, and the same-host portable output
+  ## store another checkout restores from. A sandboxed realisation is still
+  ## not host-bound, and its record serves this checkout as before.
+
+proc nixRealisePublicationRefusal*(action: BuildAction): string =
+  ## Why a record of `action` may not be published to another host on
+  ## account of being a Nix tool's realisation, or "" when `action` is not
+  ## one. While the realisation was a `foreign-provision` builtin, the
+  ## builtin-kind rule (`publication_rule.builtinKindRefusal`) kept its
+  ## record on this host. As a monitored process it no longer matches that
+  ## rule, and nothing else would stop a sandboxed realisation's record from
+  ## publishing, so this refusal keeps the existing behaviour by name.
+  ##
+  ## Deliberately broader than `isNixRealiseProcessEdge`: any process whose
+  ## argv runs the `nix-realise` helper verb is refused, whichever image
+  ## runs it and however it is wrapped. A refusal that matches too much
+  ## costs a publication. One that matches too little publishes a record
+  ## nobody has agreed may leave the host.
+  if action.kind != bakProcess:
+    return ""
+  for i, arg in action.argv:
+    if arg == "__repro-nix-realise" or
+        (arg == "nix-realise" and i > 0 and action.argv[i - 1] == "internal"):
+      return NixRealisePublicationRefusal
+  ""
+
+proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
+    seq[TrustedEndpoint] =
+  ## The Nix daemon's socket, as a trusted endpoint for this one action, when
+  ## the action is a Nix tool's `nix-realise` edge, the store's realisation
+  ## policy keeps a record of it, and only root controls the socket
+  ## (`endpointRootOwned`); otherwise nothing.
+  ##
+  ## The contribution is `tdcSandboxedDerivationBuild`: the daemon builds
+  ## the derivation the edge's key names. The policy is asked of the store
+  ## as it is read when the capture is graded, not of the setting the edge
+  ## was built with. That reading is memoised per process and taken again
+  ## when the system configuration file or a variable that steers Nix's
+  ## configuration changes; a daemon itself reads its configuration only
+  ## when it starts. Under that reading:
+  ## `sandbox = true` keeps a record that is not host-bound (it is still
+  ## not published, see `nixRealisePublicationRefusal`); `sandbox = false`
+  ## keeps one that is host-bound (the edge is `edHostBound`); `relaxed`,
+  ## impure derivations or an unreadable setting keep none, and then the
+  ## connection is not trusted and the capture grades as a loss.
+  if not action.isNixRealiseProcessEdge(monitorCli):
+    return
+  let live = nixRealisePolicy(hostNixRealiseSetting())
+  if not live.cacheable:
+    return
+  # The edge's class was fixed when it was built, under the setting read
+  # then. A setting that has since turned the sandbox off makes the record
+  # host-bound, and an edge not built host-bound would keep it without that
+  # mark, so it is not trusted. The other direction (built host-bound, the
+  # sandbox on now) keeps a host-bound record, which is safe.
+  if live.hostBound and action.determinismClass != edHostBound:
+    return
+  let owned = endpointRootOwned(NixDaemonSocket)
+  if owned.ok:
+    result.add(TrustedEndpoint(endpoint: NixDaemonSocket,
+      canonical: owned.canonical, name: daemonKindName(ddkNixDaemon),
+      contribution: tdcSandboxedDerivationBuild,
+      source: "the nix-realise edge of a Nix tool"))
+
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
                               evidence: var PathSetEvidence;
@@ -12088,7 +12215,8 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # talks to the same daemons as one the engine monitors, and a guard wired at
   # one of two sites is a guard half of production does not execute.
   var attribution = initMonitorPeerAttribution(trustedDaemonRegistry(),
-    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli))
+    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli) &
+      action.nixRealiseEndpoints(evalMonitorCli))
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -23279,10 +23407,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## run, perhaps another host's, and serving it would let a consumer's
     ## key match bytes this store does not have. Empty for any other action,
     ## and for a receipt that is absent or states no hash.
-    if action.kind != bakForeignProvision or action.argv.len == 0 or
-        action.argv[0] != "nix" or action.outputs.len != 1:
+    ##
+    ## A Nix tool's realisation is the `"nix"` built-in or, since campaign
+    ## M19 deliverable 5b, the monitored `nix-realise` process; its receipt
+    ## is checked either way.
+    let builtinRealisation = action.kind == bakForeignProvision and
+      action.argv.len > 0 and action.argv[0] == "nix"
+    let processRealisation = action.kind == bakProcess and
+      "nix-realise" in action.argv and action.builtinText.len > 0
+    if not (builtinRealisation or processRealisation) or
+        action.outputs.len != 1:
       return
-    let receipt = action.builtinPath(action.outputs[0])
+    let receipt =
+      if builtinRealisation: action.builtinPath(action.outputs[0])
+      else: materialPath(action.cwd, action.outputs[0])
     let text =
       try: readFile(receipt)
       except CatchableError: return
@@ -23533,6 +23671,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     let envRefusal = environmentPublicationRefusal(action, config.hermeticEnv)
     if envRefusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", envRefusal)
+      return
+    let realiseRefusal = nixRealisePublicationRefusal(action)
+    if realiseRefusal.len > 0:
+      runResult.trace(actionId, "peer-cache-publish-refused", realiseRefusal)
       return
     let classRefusal = action.crossHostRefusal()
     if classRefusal.len > 0:
@@ -24471,6 +24613,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # The LAUNCHED copy: it carries what the launch found in its
           # scratch-environment directories (`scratchEnvPreexisting`).
           refusal = environmentPublicationRefusal(launched, config.hermeticEnv)
+        if refusal.len == 0:
+          refusal = nixRealisePublicationRefusal(action)
         # Caching-Architecture D6: a record that may be served across
         # checkouts (the publication rule allows it, the edge is not
         # host-bound, and D4 found no embedded root above) also stores the
@@ -24835,6 +24979,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       if action.readsContentKeyedToolCache:
         runResult.trace(action.id, "binary-cache-publish-refused",
           classRefusal)
+      return
+    let realiseRefusal = nixRealisePublicationRefusal(action)
+    if realiseRefusal.len > 0:
+      runResult.trace(action.id, "binary-cache-publish-refused",
+        realiseRefusal)
       return
     let hostBound =
       if fromLocalHit: localHitHostBoundRefusal(record)
@@ -26712,7 +26861,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         config.portableNixStore)
     except CatchableError as err:
       runResult.trace(id, "portable-lookup-failed", err.msg)
-    if hit.isNone and config.portableMemoLookup != nil:
+    let remoteRealiseRefusal =
+      if hit.isNone and config.portableMemoLookup != nil:
+        nixRealisePublicationRefusal(action)
+      else: ""
+    if remoteRealiseRefusal.len > 0:
+      # Not published, so not taken from the remote memo either.
+      runResult.trace(id, "portable-lookup-remote-refused",
+        remoteRealiseRefusal)
+    if hit.isNone and config.portableMemoLookup != nil and
+        remoteRealiseRefusal.len == 0:
       source = "remote"
       try:
         hit = config.portableMemoLookup(portableLookupRoots, weak, resolver,
@@ -28025,8 +28183,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             else: ""
           if peerStoreRefusal.len > 0:
             runResult.trace(id, "peer-cache-fetch-refused", peerStoreRefusal)
+          # A Nix tool's realisation is not published, so no peer's record of
+          # it is one this host takes either: the refusal holds at both ends.
+          let peerRealiseRefusal =
+            if peerMiss and peerClassRefusal.len == 0 and
+                peerStoreRefusal.len == 0:
+              nixRealisePublicationRefusal(action)
+            else: ""
+          if peerRealiseRefusal.len > 0:
+            runResult.trace(id, "peer-cache-fetch-refused", peerRealiseRefusal)
           if peerMiss and peerClassRefusal.len == 0 and
-              peerStoreRefusal.len == 0:
+              peerStoreRefusal.len == 0 and peerRealiseRefusal.len == 0:
             let peerFetchStart = statStart()
             let peerQuery = peerCacheQueryOf(action)
             let peerReply = config.peerCacheActionFetcher(peerQuery)

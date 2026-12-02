@@ -33,6 +33,9 @@ import repro_core/nix_store_identity
 from repro_core/process_exec import execCmdExCloseOnce
 import repro_core/paths as corepaths
 import repro_core/source_root
+from repro_core/cli_images import graphHelperImagePath
+from repro_cli_support/self_spawn_image import selfSpawnIoMonitorPath,
+  internalIoMonitorArgs
 import repro_core/installed_prefix_nim
 export installed_prefix_nim
 from repro_core/c_compiler import BuiltCCompilerPath,
@@ -6928,14 +6931,26 @@ proc provisioningEngineConfig*(storeRoot: string;
   ## consulted. Every edge in it is a built-in except a pure flake's
   ## `nix-eval`, which runs `nix eval` (0.6 s of wall time measured, as
   ## light as the helper request it replaces; Edge-Derived-Identities.md
-  ## §5.3, the amendment "the `nix-eval` edge as built", item 6). No monitor
-  ## is wired, so that edge runs unmonitored here.
+  ## §5.3, the amendment "the `nix-eval` edge as built", item 6), and a Nix
+  ## tool's `nix-realise` edge, which runs the graph helper's
+  ## `internal nix-realise` (campaign M19 deliverable 5b).
+  ##
+  ## THE MONITOR a build runs process edges under: this engine's own
+  ## `internal io monitor` (`selfSpawnIoMonitorPath`), so a realisation is a
+  ## monitored process here too, and its daemon connection is graded as the
+  ## approved branch says. An image that cannot spawn the monitor (a library
+  ## consumer that is not the engine) wires none, and a monitored edge then
+  ## fails naming the missing driver rather than running unseen.
   let state = provisioningStateRoot(storeRoot)
   result = defaultBuildEngineConfig(state / "scratch", state / "cache")
   result.bypassRunQuota = true
   result.maxParallelism = 1
   result.forceRebuild = forceRebuild
   result.suppressTrace = true
+  let monitor = selfSpawnIoMonitorPath()
+  if monitor.len > 0:
+    result.monitorCliPath = monitor
+    result.monitorCliArgs = internalIoMonitorArgs
 
 proc registerNixEvaluationProvisioners*()
 
@@ -7418,6 +7433,82 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
     result.exitCode = 1
     result.stderr = err.msg
 
+proc runNixRealise*(drvPathFile, outputsFile, executable, receipt,
+                    nix: string): int =
+  ## The process of a Nix tool's `nix-realise` edge (``repro internal
+  ## nix-realise``, run by the graph helper image under the monitor): realise
+  ## the derivation its evaluation wrote, then write the receipt, each output
+  ## by store path and the NAR hash this store holds (`repro_core/
+  ## nix_receipt`), the output holding `executable` first.
+  ##
+  ## Edge-Derived-Identities.md §5.4, the amendment "5b", approved by the
+  ## operator on 2026-12-02. `nix build` asks the Nix daemon to build the
+  ## derivation (`BuildPathsWithResults`, measured). Under `sandbox = true`
+  ## the builder reads only the closure the derivation names, and the edge's
+  ## key binds that derivation, so the engine trusts this process's
+  ## connection to the daemon socket exactly when the store's realisation
+  ## policy keeps a record (`nixRealiseEndpoints`).
+  ##
+  ## The outputs are `outputsFile`'s (`*`, or names joined by commas), or
+  ## every output when it is "". Returns 0, or raises with what failed.
+  let drv =
+    try: readFile(drvPathFile).strip()
+    except IOError, OSError:
+      raise newException(OSError, "cannot read the derivation path the " &
+        "evaluation wrote, " & drvPathFile & ": " & getCurrentExceptionMsg())
+  if not (drv.startsWith(PortableNixStoreDir & "/") and
+      drv.endsWith(".drv")) or '\n' in drv:
+    raise newException(ValueError, drvPathFile &
+      " does not hold a derivation path: " & drv)
+  var outputs = "*"
+  if outputsFile.len > 0:
+    outputs =
+      try: readFile(outputsFile).strip()
+      except IOError, OSError:
+        raise newException(OSError, "cannot read the outputs the " &
+          "evaluation wrote, " & outputsFile & ": " & getCurrentExceptionMsg())
+    if not isNixOutputsSpec(outputs):
+      raise newException(ValueError, outputsFile &
+        " does not hold an output specification: " & outputs)
+  let run = runHostNix(nix, ["--extra-experimental-features", "nix-command",
+    "build", "--no-link", "--print-out-paths", "--", drv & "^" & outputs], [])
+  # Nix's progress is merged into the output: the realised paths are the
+  # lines that name a store path and are not a derivation.
+  var outPaths: seq[string]
+  for line in run.output.splitLines():
+    let candidate = line.strip()
+    if candidate.startsWith(PortableNixStoreDir & "/") and
+        not candidate.endsWith(".drv") and ' ' notin candidate and
+        candidate notin outPaths:
+      outPaths.add(candidate)
+  if run.exitCode != 0 or outPaths.len == 0:
+    raise newException(OSError, "nix build of " & drv & "^" & outputs &
+      " failed (exit " & $run.exitCode & "): " & run.output.strip())
+  # The output holding the executable goes first. When the first output
+  # already holds it, nothing moves: an executable path present in two
+  # outputs (`bin/` in both `out` and `bin`) keeps the order Nix printed.
+  if executable.len > 0 and not fileExists(outPaths[0] / executable):
+    for i in 1 ..< outPaths.len:
+      if fileExists(outPaths[i] / executable):
+        let holder = outPaths[i]
+        outPaths.delete(i)
+        outPaths.insert(holder, 0)
+        break
+  # The NAR hashes are asked of the same Nix that realised the outputs, the
+  # edge's declared input, not whichever `nix` is first on `PATH`.
+  let text = formatNixReceipt(nixReceiptEntries(outPaths,
+    newNixStoreIdentities(nix = nix)))
+  createDir(parentDir(receipt))
+  # Written whole, then renamed: a reader never sees half a receipt.
+  let staging = receipt & ".tmp-" & $getCurrentProcessId()
+  try:
+    writeFile(staging, text)
+    moveFile(staging, receipt)
+  except CatchableError:
+    discard tryRemoveFile(staging)
+    raise
+  0
+
 proc registerNixEvaluationProvisioners*() =
   ## Install the `"nix-eval"` and `"nix-flake-archive"` executors on this
   ## thread, as `registerTarballProvisioner` does for its own.
@@ -7774,7 +7865,32 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   let weakText = NixToolProvisionEdgeSchema & "\0nix-realise\0" & realiseKey &
     "\0" & plan.declaredExecutablePath & "\0" & evaluation.drvPathFile &
     "\0" & evaluation.outputsFile
-  var action = builtinAction(bakForeignProvision, id,
+  # A MONITORED PROCESS (campaign M19 deliverable 5b; Edge-Derived-
+  # Identities.md §5.4, the amendment "5b", approved by the operator on
+  # 2026-12-02). The graph helper image's `internal nix-realise` runs
+  # `nix build` for the derivation and writes the receipt
+  # (`runNixRealise`), under the monitor like any process edge. Its
+  # connection to the Nix daemon is trusted, under its own §Class 3 branch,
+  # exactly when this edge keeps a record (`nixRealiseEndpoints` in the
+  # engine). Before 5b it was a built-in that asked the `"nix"` helper over a
+  # socket, and nothing it did was observed.
+  # The helper beside the engine that is running. Mapped here, not required:
+  # a caller that only builds the graph (a key, a plan, a test of the shape)
+  # needs no helper, and one that runs the edge without it fails at launch,
+  # naming this path. The helper is never run in the engine instead.
+  let helper = graphHelperImagePath(publicCliImagePath())
+  let nixExe = hostNixExecutable()
+  if nixExe.len == 0:
+    raise newException(OSError, "tool-resolution failed: a Nix tool is " &
+      "realised by the host's Nix, and there is no nix on PATH (or " &
+      "REPRO_FOREIGN_ENV_NIX): " & selector)
+  # The one spelling the engine also checks before it trusts the edge's
+  # daemon connection (`nixRealiseArgv`).
+  let argv = nixRealiseArgv(helper, evaluation.drvPathFile,
+    evaluation.outputsFile, plan.declaredExecutablePath, receipt, nixExe)
+  if helper.len > 0 and fileExists(extendedPath(helper)):
+    inputs.add(helper)
+  var realisation = action(id, argv,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = storeRoot,
     inputs = inputs,
@@ -7791,18 +7907,17 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     # every build, and this one is served only for the same `drvPath`.
     cacheable = realise.cacheable,
     weakFingerprint = weakFingerprintFromText(weakText),
-    actionCachePolicy = ffpChecksum,
-    text = text,
-    networkMode = netFetch,
-    netDestinations = ["nix://" & selector])
-  action.argv = @[NixProvisionerName, selector]
+    actionCachePolicy = ffpChecksum)
+  # What the receipt's consumers and the engine's receipt checks read: which
+  # derivation this edge realises, and the executable it puts first.
+  realisation.builtinText = text
   if realise.hostBound:
     # Kept and served on this host, and never published to or substituted
     # from another (Edge-Determinism-And-Soft-Rebuild.md §1.4): what an
     # unsandboxed builder read of this host is in no key.
-    action.determinism = some(edHostBound)
+    realisation.determinism = some(edHostBound)
   result.actions = evaluation.actions
-  result.actions.add(action)
+  result.actions.add(realisation)
   result.rootId = id
   result.rootReceipt = receipt
 
