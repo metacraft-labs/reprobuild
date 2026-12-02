@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22530,
-      "suite": 5300
+      "case": 22539,
+      "suite": 5303
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26805,
+      "nim-unittest": 26817,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27830,
+    "itemsTotal": 27842,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -333,6 +333,21 @@
     },
     {
       "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim::a-build-session-and-an-exiting-per-user-runquotad::a-session-closed-before-hellook-by-an-exiting-daemon-reaches-the-next-one",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
+          "startLine": 160
+        },
+        {
+          "file": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
+          "startLine": 301
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
       "id": "nim-unittest/nim/std/unittest/tests/integration/t_ux_m1_reprobuild_module_hierarchy_and_lsp.nim::every-canonical-and-legacy-import-compiles-with-unusedimport-as-an-error::import-fixture",
       "occurrences": 2,
       "sites": [
@@ -349,21 +364,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22530,
-    "casesAddressableThroughTheSurface": 21211,
-    "collidingIdentities": 18,
-    "distinctCaseIdentities": 22510,
+    "caseItemsInCatalog": 22539,
+    "casesAddressableThroughTheSurface": 21220,
+    "collidingIdentities": 19,
+    "distinctCaseIdentities": 22518,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3409,
-      "compared": 3418,
+      "agree": 3410,
+      "compared": 3419,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3418,
+    "sourcesAddressableThroughTheSurface": 3419,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3426,
-    "trackedStaticCaseCount": 21627
+    "trackedNimSuiteSources": 3427,
+    "trackedStaticCaseCount": 21636
   },
   "schemaVersion": 2,
   "surface": {
@@ -3217,6 +3232,7 @@
     "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
     "tests/integration/t_runquota_hold_covers_the_whole_invocation.nim",
     "tests/integration/t_runquota_long_temp_rendezvous.nim",
+    "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
     "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",
     "tests/integration/t_runquota_test_threads_follow_grant.nim",
     "tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim",

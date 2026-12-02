@@ -2858,6 +2858,7 @@ tests/integration/t_runquota_daemon_from_another_build_makes_way.nim	nim	9
 tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim	nim	4
 tests/integration/t_runquota_hold_covers_the_whole_invocation.nim	nim	1
 tests/integration/t_runquota_long_temp_rendezvous.nim	nim	4
+tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim	nim	3
 tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim	nim	3
 tests/integration/t_runquota_test_threads_follow_grant.nim	nim	3
 tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim	nim	1
