@@ -3416,6 +3416,7 @@ tests/unit/t_tool_provisioning_override_precedence.nim	nim	15
 tests/unit/t_tree_sitter_generate.nim	nim	4
 tests/unit/t_unit_hcr_linux_x86_64_trampoline_encoding_and_atomicity_preconditions.nim	nim	10
 tests/unit/t_unmonitorable_action_depfile_guards.nim	nim	16
+tests/unit/t_uv_locked_group_env.nim	nim	4
 tests/unit/t_vcs_lock_failure_excludes_protected_body.nim	nim	7
 tests/unit/t_vendor_manifest_evaluation_inputs.nim	nim	4
 tests/unit/t_version.nim	nim	2

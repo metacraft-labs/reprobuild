@@ -40873,6 +40873,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_unit_g05",
     singleReason: ""),
   TestSpec(
+    source: "tests/unit/t_uv_locked_group_env.nim",
+    binary: "build/test-bin/t_uv_locked_group_env",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let uv = findExe(\"uv\")"),
+  TestSpec(
     source: "tests/unit/t_vcs_lock_failure_excludes_protected_body.nim",
     binary: "build/test-bin/t_vcs_lock_failure_excludes_protected_body",
     defines: @[],
