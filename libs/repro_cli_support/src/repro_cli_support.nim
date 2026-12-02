@@ -13837,6 +13837,17 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
   # this does not go through `actionPathDecision`; the entry is composed in
   # the one place both recipe compiles share.
   extractEnv.add(recipeCompilePathEnvForModule(modulePath))
+  # `LD_LIBRARY_PATH` declared empty. The extraction links its runner, and
+  # GNU ld reads the variable to find the libraries a linked shared library
+  # needs, so an inherited one was recorded by value: a test harness or a
+  # Nix dev shell that sets it re-extracted every interface of an
+  # up-to-date build (measured, `environment: LD_LIBRARY_PATH`). Nothing the
+  # extraction runs needs it: its programs carry their library paths in
+  # their RPATH, and the extraction succeeds with an unrelated value.
+  # Declaring the value keeps it out of the caller's hands, as `PATH` above.
+  # (macOS's loader and linker do not read it.)
+  when not defined(windows):
+    extractEnv.add("LD_LIBRARY_PATH=")
   # The temporary directory, declared inside the extraction's own scratch
   # (an ignored input prefix below), as the provider compile declares one in
   # its home: the C compiler writes its temporaries there and the compile
@@ -111420,6 +111431,28 @@ proc lockUpdateGitTopLevel(dir: string): string =
     discard
   ""
 
+proc lockUpdateProjectRoot*(dir: string): string =
+  ## The project `repro lock update` run in ``dir`` operates on: the nearest
+  ## directory from ``dir`` up to its git top-level that holds a committed
+  ## `repro.lock`, so a nested project (its own `repro.nim` and `repro.lock`
+  ## below the repository root) is updated in its own lock, as `repro lock
+  ## refresh .` is. Without one, the top-level (else ``dir``), which may hold
+  ## only a `flake.lock`.
+  let start = os.normalizedPath(absolutePath(dir))
+  let top = lockUpdateGitTopLevel(start)
+  let stop = if top.len > 0: os.normalizedPath(absolutePath(top)) else: start
+  var cur = start
+  while true:
+    if fileExists(extendedPath(cur / CommittedLockFileName)):
+      return cur
+    if cur == stop: break
+    let parent = parentDir(cur)
+    if parent.len == 0 or parent == cur or
+        not (cur.startsWith(stop & DirSep) or cur == stop):
+      break
+    cur = parent
+  stop
+
 proc runLockUpdateNix(root: string; inputs: openArray[string]):
     tuple[ok: bool; output: string] =
   ## `nix flake update <inputs…> --flake <root>`: re-lock exactly the named
@@ -111508,6 +111541,32 @@ proc nixSaid(output: string): string =
   for line in output.splitLines():
     if line.strip().len > 0: result.add("\n  nix: " & line)
 
+proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
+    revisions: openArray[string]; dir: string): string =
+  ## A bare, blob-less mirror of ``url`` at ``dir`` holding the commits of
+  ## ``revisions``, for judging the direction of a move when this machine has
+  ## no checkout of the repository. Returns "" on success, else why not.
+  ##
+  ## Only history is needed (`git rev-list` over commits), so no blob is
+  ## fetched. The revisions are asked for by id first; a server that refuses
+  ## an unadvertised id is asked for its branches and tags instead.
+  if url.len == 0:
+    return "the lock records no url to fetch it from"
+  let init = gitRunPlain(git, ["init", "-q", "--bare", dir])
+  if init.code != 0:
+    return "`git init --bare " & dir & "` failed (" & init.output.strip() & ")"
+  var wanted: seq[string]
+  for r in revisions:
+    if r.len > 0 and r notin wanted: wanted.add(r)
+  let byId = gitRunPlain(git, @["-C", dir, "fetch", "-q",
+    "--filter=blob:none", "--no-tags", url] & wanted)
+  if byId.code == 0: return ""
+  let byRefs = gitRunPlain(git, ["-C", dir, "fetch", "-q",
+    "--filter=blob:none", url, "+refs/heads/*:refs/heads/*",
+    "+refs/tags/*:refs/tags/*"])
+  if byRefs.code == 0: return ""
+  "fetching " & url & " failed (" & byRefs.output.strip() & ")"
+
 proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   ## The whole of `repro lock update` (see the section comment). Never
   ## raises; every outcome is in the result, and every file is either fully
@@ -111518,9 +111577,18 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   let flakeLockPath = root / "flake.lock"
   let reproNimPath = root / "repro.nim"
   let reproLockPath = root / CommittedLockFileName
+  # Every refusal names the lock it read, so a refusal shows which project
+  # the command resolved (a nested project's lock or its repository's).
+  let lockReadLine =
+    if fileExists(extendedPath(reproLockPath)):
+      "the lock this update read: " & reproLockPath
+    else:
+      "no " & CommittedLockFileName & " at " & root & " (the project this " &
+        "update resolved)"
   template refuseNow(code: int; line: string) =
     result.exitCode = code
     result.refusal.add(line)
+    result.refusal.add(lockReadLine)
     return
   if req.dependency.len == 0:
     refuseNow(LockUpdateExitUsage, "missing <dependency>")
@@ -111779,8 +111847,45 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         ": compare them with git and restore them by hand")
     else:
       result.refusal.add("nothing was written: every file is as it was")
+    result.refusal.add(lockReadLine)
     result.written = @[]
     return
+  # No checkout to judge a direction in: a blob-less mirror fetched from the
+  # url the lock records, made only when a resolution would actually move,
+  # and removed when the update ends.
+  var mirror = ""
+  var mirrorTried = false
+  var mirrorDetail = ""
+  defer:
+    if mirror.len > 0:
+      try: removeDir(extendedPath(parentDir(mirror)))
+      except CatchableError: discard
+  proc judgeIn(): string =
+    if checkout.len > 0: return checkout
+    if mirrorTried: return mirror
+    mirrorTried = true
+    var url = ""
+    var revs = @[target]
+    for i in reproOfRepo:
+      if url.len == 0: url = ld.deps[i].coordinates.url
+      revs.add(ld.deps[i].coordinates.revision.toLowerAscii())
+    for r in flakeOfRepo:
+      if url.len == 0 and r.url.len > 0 and not r.url.startsWith("path:"):
+        url = r.url
+      revs.add(r.lockedRev.toLowerAscii())
+    let fetchUrl =
+      if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
+    try:
+      let scratch = createTempDir("repro-lock-update-", "")
+      let dir = scratch / "mirror.git"
+      mirrorDetail = fetchLockUpdateMirror(git, fetchUrl, revs, dir)
+      if mirrorDetail.len == 0:
+        mirror = dir
+      else:
+        removeDir(scratch)
+    except CatchableError as err:
+      mirrorDetail = "no mirror could be made (" & err.msg & ")"
+    mirror
   try:
     if branchTip:
       # No checkout and every flake resolution follows a branch: the target
@@ -111825,8 +111930,12 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
           var aheadBy, behindBy = 0
           var detail = "there is no checkout of " & identity & " here to " &
             "decide the direction in"
-          if checkout.len > 0:
-            let cls = classifySiblingPin(git, checkout, cur, target)
+          let judgeDir = judgeIn()
+          if judgeDir.len == 0 and mirrorDetail.len > 0:
+            detail = detail & ", and a mirror fetched to judge it in " &
+              "could not be made: " & mirrorDetail
+          if judgeDir.len > 0:
+            let cls = classifySiblingPin(git, judgeDir, cur, target)
             relation = cls.relation
             aheadBy = cls.aheadBy
             behindBy = cls.behindBy
@@ -112307,8 +112416,7 @@ proc runReproLockUpdate*(c: ReproCommandLineLockUpdate): int =
       "`repro lock update --help`)")
     return LockUpdateExitUsage
   if req.repoRoot.len == 0:
-    let top = lockUpdateGitTopLevel(getCurrentDir())
-    req.repoRoot = if top.len > 0: top else: getCurrentDir()
+    req.repoRoot = lockUpdateProjectRoot(getCurrentDir())
   let envAllowance = parsePinRegressionAllowance(getEnv(PinRegressionAllowEnv))
   for n in envAllowance.names:
     if n notin req.allowRegression: req.allowRegression.add(n)

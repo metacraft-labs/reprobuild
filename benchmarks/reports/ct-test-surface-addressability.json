@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22581,
-      "suite": 5316
+      "case": 22583,
+      "suite": 5318
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26872,
+      "nim-unittest": 26876,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27897,
+    "itemsTotal": 27901,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -394,28 +394,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22581,
-    "casesAddressableThroughTheSurface": 21262,
+    "caseItemsInCatalog": 22583,
+    "casesAddressableThroughTheSurface": 21264,
     "collidingIdentities": 21,
-    "distinctCaseIdentities": 22558,
+    "distinctCaseIdentities": 22560,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3421,
-      "compared": 3430,
+      "agree": 3423,
+      "compared": 3432,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3430,
+    "sourcesAddressableThroughTheSurface": 3432,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3438,
-    "trackedStaticCaseCount": 21678
+    "trackedNimSuiteSources": 3440,
+    "trackedStaticCaseCount": 21680
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "63fb8caa750f5040c1441b9e184849879269d200a7230beb5f3743cf3f00a9a8"
+    "sha256": "cad81d83a0da775633998ddfddeeba4790e99bd5fa6eeacc695520069b5e83a8"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2848,6 +2848,7 @@
     "tests/integration/t_interface_extraction_copy_names_its_own_nix_expression_files.nim",
     "tests/integration/t_interface_extraction_follows_the_selected_catalog.nim",
     "tests/integration/t_interface_extraction_is_served_to_a_copy_at_another_path.nim",
+    "tests/integration/t_interface_extraction_is_served_under_another_loader_path.nim",
     "tests/integration/t_interface_extraction_reuses_library_objects.nim",
     "tests/integration/t_interface_extraction_sibling_shim_c_names_do_not_grow_with_the_consumer_path.nim",
     "tests/integration/t_interface_extraction_sibling_shim_name_does_not_grow_with_the_action_cache_root.nim",
@@ -2930,6 +2931,7 @@
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
     "tests/integration/t_lock_store_backend_roundtrip_each_backend.nim",
     "tests/integration/t_lock_store_inside_another_repo_is_not_publishable.nim",
+    "tests/integration/t_lock_update_moves_a_pin_in_a_nested_projects_lock.nim",
     "tests/integration/t_lock_update_node_does_not_wait_behind_its_own_leases.nim",
     "tests/integration/t_lock_update_node_failure_withholds_only_the_certificate.nim",
     "tests/integration/t_lock_update_node_refreshes_the_flake_lock_through_repro_test.nim",
