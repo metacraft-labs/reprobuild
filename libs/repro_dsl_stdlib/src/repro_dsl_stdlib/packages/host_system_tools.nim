@@ -932,3 +932,38 @@ package `printf`:
       cpu = "x86_64",
       os = "windows",
       lockIdentity = "tarball:git@2.54.0:sha256:bea006a6cc69673f27b1647e84ab3a68e912fbc175ab6320c5987e012897f311"
+
+# util-linux's namespace and file-lock commands. A test that creates user,
+# mount or pid namespaces (`unshare`, `nsenter`, `setpriv`), or locks a file
+# from a shell (`flock`), runs under `repro test` with only the tools its
+# recipe declares on PATH, and no package declared these four, so a recipe
+# could not declare them ("does not declare provisioning: nixPackage
+# metadata"). They are Linux tools: nixpkgs builds them only for Linux, and
+# there is no macOS or Windows realization to declare, so a recipe declares
+# them under `when defined(linux)`. The selector names the `bin` output, the
+# one of util-linux's outputs that holds the commands (at the canonical pin,
+# util-linux 2.41.2). `newuidmap` / `newgidmap` are deliberately absent: they
+# work only as the host's set-user-id binaries, which no store path can be.
+package `unshare`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/unshare",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+
+package `nsenter`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/nsenter",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+
+package `setpriv`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/setpriv",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash
+
+package `flock`:
+  provisioning:
+    nixPackage "nixpkgs#util-linux.bin", executablePath = "bin/flock",
+      nixpkgsRev = CanonicalNixpkgsRev,
+      nixpkgsNarHash = CanonicalNixpkgsNarHash

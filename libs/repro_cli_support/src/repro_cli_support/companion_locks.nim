@@ -137,3 +137,34 @@ proc repinCompanionLocks*(projectDir: string;
       except CatchableError as err:
         plan.problem = "write failed: " & err.msg
     result.lines.add(describe(plan, projectDir))
+
+proc repinCompanionsOfWrittenLock*(projectDir, committedLock,
+                                   writtenPath: string):
+    tuple[written: seq[string]; lines: seq[string]] =
+  ## After a writer has put a lock at ``writtenPath``: when that path IS the
+  ## project's committed lock ``committedLock``, re-pin the project's
+  ## companion solve files onto it, as written (``repinCompanionLocks``).
+  ##
+  ## The one entry point for every writer that lands a whole lock document
+  ## rather than a planned re-pin: `repro lock refresh` / `repro lock solve
+  ## --write` re-solving on a host of the lock's own platform, their
+  ## `--repin` door and `--provisioning` re-selection. Reading the file back,
+  ## rather than taking the caller's document, re-pins onto exactly the bytes
+  ## that landed (a refresh carries provisioning records forward into them).
+  ##
+  ## A lock selected with `--lock` elsewhere is not the committed lock, and
+  ## nothing is re-pinned: that file may itself be a companion, being
+  ## re-solved natively on its own platform. Never raises.
+  if writtenPath.len == 0 or committedLock.len == 0: return
+  if cmpPaths(normalizedPath(absolutePath(writtenPath)),
+      normalizedPath(absolutePath(committedLock))) != 0:
+    return
+  var committed: LockedDependencies
+  try:
+    committed = parseLockedDependencies(readFile(writtenPath))
+  except CatchableError as err:
+    result.lines.add("companion-lock: the committed lock " & writtenPath &
+      " does not read back (" & err.msg & "); no companion solve file " &
+      "was re-pinned")
+    return
+  repinCompanionLocks(projectDir, committed)

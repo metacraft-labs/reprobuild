@@ -241,6 +241,11 @@ package clang:
       call:
         boolFlag pic is bool, alias = "-fPIC"
         boolFlag debug3 is bool, alias = "-g3"
+        # The ``debugInfo = none`` half of the axis (``operations/buildtype``):
+        # ``-g0`` at the compile, ``-S`` at the link, so no debug section is
+        # generated rather than one stripped afterwards.
+        boolFlag noDebugInfo is bool, alias = "-g0"
+        boolFlag linkNoDebugInfo is bool, alias = "-Wl,-S"
         boolFlag compileOnly is bool, alias = "-c"
         boolFlag preprocessOnly is bool, alias = "-E"
         boolFlag makeDeps is bool, alias = "-M"
@@ -327,6 +332,8 @@ proc clangCompile*(opts: CompileOptions): BuildActionDef =
   for d in opts.defines: defs.add(d)
   let std = opts.standard
   let bt = currentCompileFlags()
+  # The build's ``debugInfo`` choice, as ``gccCompile`` applies it.
+  let di = currentDebugInfo()
   clang(source = opts.source, output = opts.target,
     compileOnly = true,
     pic = opts.pic,
@@ -334,7 +341,8 @@ proc clangCompile*(opts: CompileOptions): BuildActionDef =
     defines = defs,
     standard = std,
     optimization = bt.optimization,
-    debug3 = bt.debugInfo)
+    debug3 = di == diFull,
+    noDebugInfo = di == diNone)
 
 proc clangLink*(opts: LinkOptions): BuildActionDef =
   var libs: seq[string] = @[]
@@ -359,6 +367,8 @@ proc clangLink*(opts: LinkOptions): BuildActionDef =
     soname = (if opts.kind == lokShared: opts.soname else: ""),
     libs = libs,
     libDirs = libDirs,
+    # ``debugInfo = none``, as ``gccLink`` applies it.
+    linkNoDebugInfo = currentDebugInfo() == diNone,
     # Order after the objects and after the edges of every library
     # ``-l`` names, so the link cannot start before those edges have run.
     after = opts.objects & linkPrerequisites(opts.deps))

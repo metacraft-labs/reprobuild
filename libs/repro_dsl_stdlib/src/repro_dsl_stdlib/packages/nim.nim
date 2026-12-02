@@ -43,6 +43,7 @@ import repro_dsl_stdlib/openssl_layout
 import repro_project_dsl/source_cache_identity
 import repro_dsl_stdlib/active_context
 import repro_dsl_stdlib/operations/zig_c
+import repro_dsl_stdlib/operations/buildtype
 from repro_core/scratch_env import ScratchLocationEnvNames
 from repro_core/nimble_path_env import NimblePathDirsEnvVar,
   decodeNimblePathDirs, NimDevelopSiblingsEnvVar, decodeNimDevelopSiblings,
@@ -441,6 +442,15 @@ package nim:
           format = concat,
           repeated = true
         boolFlag debugInfo is bool, alias = "--debugInfo"
+        # ``debugInfo = full`` (``operations/buildtype``): Nim's switch for
+        # native debug information. It puts the C compiler's ``debug``
+        # options on every compile (``-g`` for clang, ``-g3 -Og`` for gcc,
+        # ``/Zi /FS /Od`` for vcc, from Nim's ``config/nim.cfg``) and line
+        # directives into the generated C, so the DWARF maps to the Nim
+        # sources (https://nim-lang.org/docs/nimc.html#debugging-with-native-debuggers).
+        # Nim places the ``-O`` of ``-d:release`` after them, so an
+        # optimized build keeps its level.
+        boolFlag debuggerNative is bool, alias = "--debugger:native"
         boolFlag lineDirOn is bool, alias = "--lineDir:on"
         boolFlag stacktraceOn is bool, alias = "--stacktrace:on"
         boolFlag linetraceOn is bool, alias = "--linetrace:on"
@@ -539,14 +549,47 @@ package nim:
 # subsume this alias.
 # ---------------------------------------------------------------------------
 
-const
-  ZigNoDebugPassC* = ["-g0"]
-    ## What `nim.c` passes to every C compile of an edge built for a zig
-    ## target, ahead of the caller's `passC`: no debug info (see `c`).
-  ZigNoDebugPassL* = ["-Wl,--strip-debug"]
-    ## What `nim.c` passes to the link of an edge built for a zig target,
-    ## ahead of the caller's `passL`: the linker drops every debug section,
-    ## including those of the start-up objects zig compiles itself.
+type
+  NimDebugInfoArgs* = object
+    ## What a ``nim c`` edge adds for the build's ``debugInfo`` choice
+    ## (``nimDebugInfoArgs``).
+    passC*: seq[string]       ## ahead of the caller's ``passC``
+    passL*: seq[string]       ## ahead of the caller's ``passL``
+    debuggerNative*: bool     ## ``--debugger:native``
+
+const NimGccFamilyCompilers* = ["", "gcc", "clang", "llvm_gcc"]
+  ## The ``--cc:`` values whose compile takes ``-g0`` and whose link takes
+  ## ``-Wl,-S``: gcc, clang and the drivers that are one of them. ``""`` is
+  ## Nim's default compiler, which is gcc (MinGW gcc on Windows) or clang on
+  ## macOS; a zig target's ``nim.c`` is ``clang`` pointed at ``zig cc``.
+
+proc nimDebugInfoArgs*(di: DebugInfo; cc: string): NimDebugInfoArgs =
+  ## The flags that carry ``di`` into a ``nim c`` compile whose C compiler
+  ## is ``cc`` (its ``--cc:``; ``""`` for Nim's default). Chosen by the
+  ## compiler family, never by the target: a native and a zig-target
+  ## compile of one edge get the same choice.
+  ##
+  ## * ``diNone``, gcc family: ``-g0`` on every C compile, so Nim's generated
+  ##   C gets no debug information whatever a project configuration added
+  ##   before it, and ``-Wl,-S`` on the link, so objects this build did not
+  ##   compile add none either -- under a zig target, the start-up objects
+  ##   and libc components zig compiles with DWARF of their own
+  ##   (``buildtype.NoDebugInfoLinkFlag`` has the measurement).
+  ## * ``diNone``, any other compiler (``vcc``, ``clang_cl``, ``tcc``,
+  ##   ``env``, ...): nothing. Neither flag is in their dialect, and none of
+  ##   them writes debug information unless asked (``/Zi`` / ``/DEBUG`` for
+  ##   MSVC, ``-g`` for tcc), which ``nim c`` does only under
+  ##   ``--debugger:native``.
+  ## * ``diFull``, every compiler: ``--debugger:native``, Nim's own switch,
+  ##   which picks the compiler's debug options itself. Nothing strips the
+  ##   result.
+  case di
+  of diNone:
+    if cc in NimGccFamilyCompilers:
+      result.passC = @[NoDebugInfoCompileFlag]
+      result.passL = @[NoDebugInfoLinkFlag]
+  of diFull:
+    result.debuggerNative = true
 
 proc defaultNimcacheDir(binary: string): string =
   let outputName = splitFile(binary).name
@@ -893,23 +936,18 @@ proc c*(pkg: NimPackage; source: string; binary: string;
                       else: defaultNimcacheDir(binary))
     elif nimcache.len > 0: nimcache
     else: defaultNimcacheDir(binary)
-  # Under a zig target the image is for another machine, and goes there as
-  # an installed prefix: no debug info is
-  # produced for it. Debug info names build-host directories -- the C
-  # headers zig ships, zig's cache under `$HOME`, the project root -- which
-  # the prefix's builder-path gate refuses, and which the prefix's assembly
-  # would strip again anyway. So it is not made in the first place: `-g0`
-  # for every C compile of the edge, and `-Wl,--strip-debug` at the link,
-  # for the start-up objects zig compiles itself, with debug info, outside
-  # any flag of ours (`ZigNoDebugPassC` / `ZigNoDebugPassL`). They come
-  # ahead of the caller's own flags; the link's strip holds whatever those
-  # say. A native compile keeps exactly the flags it was given.
-  let effectivePassC =
-    if threadZig: @ZigNoDebugPassC & passC
-    else: passC
-  let effectivePassL =
-    (if threadZig: @ZigNoDebugPassL & passL else: passL) &
-    opensslPassLForSsl(defines)
+  # The build's debug-information choice (``currentNimDebugInfo``:
+  # ``debugInfo`` if given, else an explicit ``buildType``, else Nim's own
+  # default, ``none``), carried by flags so that debug information that is
+  # not wanted is never generated. It does not depend on the target: a
+  # native and a zig-target compile of this edge get the same choice, and
+  # only the compiler family decides the spelling (``nimDebugInfoArgs``).
+  # The flags come ahead of the caller's own. A caller that picks its own
+  # compiler gets them for that compiler.
+  let debugArgs = nimDebugInfoArgs(currentNimDebugInfo(),
+    if threadZig: "clang" else: cc)
+  let effectivePassC = debugArgs.passC & passC
+  let effectivePassL = debugArgs.passL & passL & opensslPassLForSsl(defines)
   var inputs = @extraInputs
   if reproNimPathsEnabled and reproConfigNimsFile.len > 0:
     inputs.add(reproConfigNimsFile)
@@ -949,6 +987,7 @@ proc c*(pkg: NimPackage; source: string; binary: string;
     clangExe = (if threadZig: cross.ccExe else: ""),
     clangLinkerExe = (if threadZig: cross.ccExe else: ""),
     gccExe = gccExe, gccLinkerExe = gccLinkerExe, mm = mm,
+    debuggerNative = debugArgs.debuggerNative,
     paths = paths.mapIt(fromRunDir(it)), passC = effectivePassC,
     passL = effectivePassL, nimcache = fromRunDir(cacheDir),
     appLib = appLib, skipUserCfg = skipUserCfg,

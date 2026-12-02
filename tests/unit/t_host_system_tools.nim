@@ -14,6 +14,20 @@ package hostCoreutilsConsumer:
     "timeout"
     "date"
 
+package hostUtilLinuxConsumer:
+  uses:
+    "unshare"
+    "nsenter"
+    "setpriv"
+    "flock"
+
+const utilLinuxTools = ["unshare", "nsenter", "setpriv", "flock"]
+  ## Tests that create user, mount or pid namespaces, or lock files from a
+  ## shell, need these four. Under `repro test` an action's PATH holds only
+  ## the tools its recipe declares, and with no package for them a recipe
+  ## could not declare them at all ("does not declare provisioning:
+  ## nixPackage metadata"), so such tests could not run there.
+
 proc findPackage(name: string): PackageDef =
   for pkg in registeredPackages():
     if pkg.packageName == name:
@@ -41,6 +55,35 @@ suite "host system tool provisioning":
       let provider = uses[0].nixProvisioning[0]
       check provider.selector == "nixpkgs#coreutils"
       check provider.executablePath == "bin/" & command
+      check provider.nixpkgsRev == CanonicalNixpkgsRev
+      check provider.nixpkgsNarHash == CanonicalNixpkgsNarHash
+
+  test "namespace and file-lock tools select the pinned util-linux executables":
+    for tool in utilLinuxTools:
+      checkpoint tool
+      let pkg = findPackage(tool)
+      require pkg.nixProvisioning.len == 1
+      # The `bin` output: util-linux has several, and the commands are there.
+      check pkg.nixProvisioning[0].selector == "nixpkgs#util-linux.bin"
+      check pkg.nixProvisioning[0].executablePath == "bin/" & tool
+      check pkg.nixProvisioning[0].nixpkgsRev == CanonicalNixpkgsRev
+      check pkg.nixProvisioning[0].nixpkgsNarHash == CanonicalNixpkgsNarHash
+      # Linux tools: no macOS or Windows realization is declared.
+      check pkg.tarballProvisioning.len == 0
+      check pkg.scoopProvisioning.len == 0
+
+  test "util-linux channels reach consumer tool identities":
+    let iface = toProjectInterface(findPackage("hostUtilLinuxConsumer"),
+      registeredPackages())
+    require iface.toolUses.len == utilLinuxTools.len
+    for tool in utilLinuxTools:
+      checkpoint tool
+      let uses = iface.toolUses.filterIt(it.executableName == tool)
+      require uses.len == 1
+      require uses[0].nixProvisioning.len == 1
+      let provider = uses[0].nixProvisioning[0]
+      check provider.selector == "nixpkgs#util-linux.bin"
+      check provider.executablePath == "bin/" & tool
       check provider.nixpkgsRev == CanonicalNixpkgsRev
       check provider.nixpkgsNarHash == CanonicalNixpkgsNarHash
 

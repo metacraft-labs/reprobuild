@@ -25,6 +25,7 @@ import repro_dsl_stdlib/active_context
 import repro_dsl_stdlib/toolchain_policy
 import repro_dsl_stdlib/operations/compile
 import repro_dsl_stdlib/operations/link
+import repro_dsl_stdlib/operations/buildtype
 import repro_dsl_stdlib/types/options
 import repro_dsl_stdlib/constructors/c_executable
 import repro_dsl_stdlib/constructors/nim_executable
@@ -407,40 +408,176 @@ suite "a zig target is threaded into the C operations":
           discard nim.c(source = "src/hello.nim", binary = "build/bin/h32",
             cpu = "i386")).len > 0))
 
-  test "nim.c under a zig target produces no debug info; native is unchanged":
-    # An image built for a zig target goes to another machine as an
-    # installed prefix, whose builder-path gate refuses the build-host
-    # directories debug info names: `-g0` for every C compile, `-Wl,--strip-debug` at the
-    # link (zig's own start-up objects carry debug info no compile flag
-    # reaches). Ahead of the caller's flags, which follow unchanged.
+  test "nim.c gets the build's debugInfo choice, the same native and under a zig target":
+    # Whether debug information is generated is the build's choice
+    # (`debugInfo`, default `none` for Nim), applied by flags so that what
+    # is not wanted is never generated: `-g0` on every C compile and `-Wl,-S`
+    # at the link, which also keeps out the DWARF zig compiles into the
+    # target's start-up objects. Nothing about it depends on the target: a
+    # native and a zig-target compile of one edge get the same flags, ahead
+    # of the caller's own. Under `full`, Nim's `--debugger:native` and no
+    # strip flag.
     proc flagValues(a: BuildActionDef; name: string): seq[string] =
       for arg in a.call.arguments:
         if arg.name == name:
           result.add(arg.encodedValue.split('\x1f'))
-    withTarget(ZigTriple, proc() =
+    proc debuggerNative(a: BuildActionDef): bool =
+      "debuggerNative=true" in argStrings(a)
+    let cases = @[
+      ("", @["-g0", "-DCALLER"], @["-Wl,-S", "-lcaller"], false),
+      ("none", @["-g0", "-DCALLER"], @["-Wl,-S", "-lcaller"], false),
+      ("full", @["-DCALLER"], @["-lcaller"], true)]
+    defer: setDebugInfoOverride("")
+    for c in cases:
+      let (choice, wantC, wantL, wantNative) = c
+      setDebugInfoOverride(choice)
+      let tag = if choice.len == 0: "default" else: choice
+      for t in [ZigTriple, ""]:
+        let target = t
+        withTarget(target, proc() =
+          inBuild(proc() =
+            let name = "dbg-" & tag & (if target.len > 0: "-zig" else: "-native")
+            let act = nim.c(source = "src/" & name & ".nim",
+              binary = "build/bin/" & name, nimcache = "build/nimcache/" & name,
+              passC = @["-DCALLER"], passL = @["-lcaller"])
+            checkpoint(tag & " " & target & ": " & $argStrings(act))
+            check flagValues(act, "passC") == wantC
+            check flagValues(act, "passL") == wantL
+            check debuggerNative(act) == wantNative
+            # The constructors carry the same choice.
+            let exe = nim_executable(name & "-exe", "src/" & name & ".nim")
+            check flagValues(exe.install, "passC") ==
+              wantC.filterIt(it != "-DCALLER")
+            check flagValues(exe.install, "passL") ==
+              wantL.filterIt(it != "-lcaller")
+            check debuggerNative(exe.install) == wantNative
+            let lib = nim_library(name & "-lib", "src/" & name & ".nim")
+            check flagValues(lib.install, "passC") ==
+              wantC.filterIt(it != "-DCALLER")
+            check flagValues(lib.install, "passL").filterIt(
+              not it.startsWith("-Wl,-soname,")) ==
+              wantL.filterIt(it != "-lcaller")
+            check debuggerNative(lib.install) == wantNative))
+
+  test "an explicit buildType decides nim.c's debugInfo; debugInfo outranks it":
+    proc flagValues(a: BuildActionDef; name: string): seq[string] =
+      for arg in a.call.arguments:
+        if arg.name == name:
+          result.add(arg.encodedValue.split('\x1f'))
+    proc emit(name: string): BuildActionDef =
+      result = nim.c(source = "src/" & name & ".nim",
+        binary = "build/bin/" & name, nimcache = "build/nimcache/" & name)
+    let saved = getEnv("REPRO_VARIANTS")
+    defer:
+      if saved.len > 0: putEnv("REPRO_VARIANTS", saved)
+      else: delEnv("REPRO_VARIANTS")
+    let cases = @[
+        ("", false),                                   # Nim's default
+        ("buildType=debug", true),                     # explicit debug
+        ("buildType=relWithDebInfo", true),
+        ("buildType=release", false),
+        ("buildType=minSizeRel", false),
+        ("buildType=release,debugInfo=full", true),    # debugInfo wins
+        ("buildType=debug,debugInfo=none", false),
+        ("debugInfo=full,debugInfo=none", false),      # the last one wins
+        ("targetTriple=" & ZigTriple & ",buildType=release", false),
+        ("targetTriple=" & ZigTriple & ",buildType=debug", true)]
+    for c in cases:
+      let (variants, wantFull) = c
+      if variants.len > 0: putEnv("REPRO_VARIANTS", variants)
+      else: delEnv("REPRO_VARIANTS")
       inBuild(proc() =
-        let act = nim.c(source = "src/nodebug.nim",
-          binary = "build/bin/nodebug", nimcache = "build/nimcache/nodebug",
-          passC = @["-DCALLER"], passL = @["-lcaller"])
-        checkpoint($argStrings(act))
-        check flagValues(act, "passC") == @ZigNoDebugPassC & @["-DCALLER"]
-        check flagValues(act, "passL") == @ZigNoDebugPassL & @["-lcaller"]
-        check "-g0" in flagValues(act, "passC")
-        check "-Wl,--strip-debug" in flagValues(act, "passL")))
+        let act = emit("bt-" & $variants.len & "-" & $wantFull)
+        checkpoint(variants & ": " & $argStrings(act))
+        check ("debuggerNative=true" in argStrings(act)) == wantFull
+        check ("-g0" in flagValues(act, "passC")) == not wantFull
+        check ("-Wl,-S" in flagValues(act, "passL")) == not wantFull)
+    putEnv("REPRO_VARIANTS", "debugInfo=nnoe")
+    inBuild(proc() =
+      check "debugInfo: unknown value 'nnoe'" in refusal(proc() =
+        discard emit("bt-misspelt")))
+
+  test "a caller's own compiler gets the choice in its dialect; vcc gets none":
+    proc flagValues(a: BuildActionDef; name: string): seq[string] =
+      for arg in a.call.arguments:
+        if arg.name == name:
+          result.add(arg.encodedValue.split('\x1f'))
     withTarget("", proc() =
       inBuild(proc() =
-        # Another name: the zig case's frame registered `nodebug` already.
-        let native = nim.c(source = "src/nodebug.nim",
-          binary = "build/bin/nodebug-native",
-          nimcache = "build/nimcache/nodebug-native",
-          passC = @["-DCALLER"], passL = @["-lcaller"])
-        checkpoint($argStrings(native))
-        check flagValues(native, "passC") == @["-DCALLER"]
-        check flagValues(native, "passL") == @["-lcaller"]
-        let bare = nim.c(source = "src/bare.nim", binary = "build/bin/bare",
-          nimcache = "build/nimcache/bare")
-        check flagValues(bare, "passC").len == 0
-        check flagValues(bare, "passL").len == 0))
+        # A gcc-family compiler named by the caller.
+        for cc in ["gcc", "clang"]:
+          let act = nim.c(source = "src/cc-" & cc & ".nim",
+            binary = "build/bin/cc-" & cc, nimcache = "build/nimcache/cc-" & cc,
+            cc = cc)
+          check flagValues(act, "passC") == @["-g0"]
+          check flagValues(act, "passL") == @["-Wl,-S"]
+        # A caller that names only the gcc executable keeps Nim's gcc.
+        let gccExe = nim.c(source = "src/cc-exe.nim", binary = "build/bin/cc-exe",
+          nimcache = "build/nimcache/cc-exe", gccExe = "i686-w64-mingw32-gcc",
+          gccLinkerExe = "i686-w64-mingw32-gcc")
+        check flagValues(gccExe, "passC") == @["-g0"]
+        check flagValues(gccExe, "passL") == @["-Wl,-S"]
+        # MSVC takes neither flag, and writes no debug information without
+        # /Zi, which only `--debugger:native` asks for: nothing under none.
+        let vcc = nim.c(source = "src/cc-vcc.nim", binary = "build/bin/cc-vcc",
+          nimcache = "build/nimcache/cc-vcc", cc = "vcc")
+        check flagValues(vcc, "passC").len == 0
+        check flagValues(vcc, "passL").len == 0
+        check "debuggerNative=true" notin argStrings(vcc)
+        setDebugInfoOverride("full")
+        defer: setDebugInfoOverride("")
+        let vccFull = nim.c(source = "src/cc-vcc-full.nim",
+          binary = "build/bin/cc-vcc-full",
+          nimcache = "build/nimcache/cc-vcc-full", cc = "vcc")
+        check "debuggerNative=true" in argStrings(vccFull)
+        check flagValues(vccFull, "passC").len == 0))
+    # Under a zig target, a caller that names the compiler leaves the zig
+    # threading (and the target guard decides); one that names a gcc-family
+    # compiler of a stub target is not reached here. The vcc rule is the
+    # compiler's, not the target's:
+    check nimDebugInfoArgs(diNone, "vcc").passC.len == 0
+    check nimDebugInfoArgs(diNone, "clang_cl").passL.len == 0
+    check nimDebugInfoArgs(diNone, "tcc").passC.len == 0
+    check nimDebugInfoArgs(diNone, "").passC == @["-g0"]
+    check nimDebugInfoArgs(diFull, "gcc").passL.len == 0
+    check nimDebugInfoArgs(diFull, "gcc").debuggerNative
+
+  test "the C operations apply debugInfo by flags, native and under a zig target":
+    # `compile` / `link`: with nothing given, the implicit debug build type's
+    # `full` (-g3); `none` says `-g0` at the compile (zig cc writes debug
+    # information by default) and `-Wl,-S` at the link.
+    proc has(a: BuildActionDef; flag: string): bool =
+      (flag & "=true") in argStrings(a)
+    let saved = getEnv("REPRO_VARIANTS")
+    defer:
+      if saved.len > 0: putEnv("REPRO_VARIANTS", saved)
+      else: delEnv("REPRO_VARIANTS")
+    let cases = @[("", true), ("buildType=release", false),
+      ("debugInfo=none", false), ("buildType=release,debugInfo=full", true),
+      ("buildType=relWithDebInfo", true)]
+    for t in [ZigTriple, ""]:
+      let target = t
+      for c in cases:
+        let (variants, wantFull) = c
+        var env = variants
+        if target.len > 0:
+          env = "targetTriple=" & target & (if env.len > 0: "," & env else: "")
+        if env.len > 0: putEnv("REPRO_VARIANTS", env)
+        else: delEnv("REPRO_VARIANTS")
+        let shown = env
+        # One name per output and run: an output's implicit target name
+        # (its base name) is registered for the test's whole process.
+        let stem = "dbg" & $wantFull & "-" & $variants.len &
+          (if target.len > 0: "-zig" else: "-native")
+        inBuild(proc() =
+          let o = compile("src/" & stem & ".c", "build/" & stem & "-obj.o")
+          let exe = link(@[o], "build/" & stem)
+          checkpoint(shown & ": " & $argStrings(o) & " / " & $argStrings(exe))
+          check (target.len > 0) == (o.call.packageName == "zig")
+          check o.has("debug3") == wantFull
+          check o.has("noDebugInfo") == not wantFull
+          check exe.has("linkNoDebugInfo") == not wantFull
+          check not exe.has("noDebugInfo"))
 
   test "cmake_package configures with a toolchain file naming the wrappers":
     withTarget(ZigTriple, proc() =

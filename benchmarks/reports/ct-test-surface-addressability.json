@@ -41,8 +41,8 @@
       "source": "tests/integration/t_windows_sh_leaves_path_unchanged.nim"
     },
     {
-      "ctTestCaseCount": 6,
-      "inventoryStaticCaseCount": 7,
+      "ctTestCaseCount": 8,
+      "inventoryStaticCaseCount": 9,
       "source": "tests/unit/t_host_system_tools.nim"
     }
   ],
@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22451,
-      "suite": 5282
+      "case": 22463,
+      "suite": 5284
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26708,
+      "nim-unittest": 26722,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27733,
+    "itemsTotal": 27747,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22451,
-    "casesAddressableThroughTheSurface": 21132,
+    "caseItemsInCatalog": 22463,
+    "casesAddressableThroughTheSurface": 21144,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22431,
+    "distinctCaseIdentities": 22443,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3396,
-      "compared": 3405,
+      "agree": 3398,
+      "compared": 3407,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3405,
+    "sourcesAddressableThroughTheSurface": 3407,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3413,
-    "trackedStaticCaseCount": 21548
+    "trackedNimSuiteSources": 3415,
+    "trackedStaticCaseCount": 21560
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "e1134ee14f26b395cb2510c78a52baf502b043d051f7ea0400a903306b600a1e"
+    "sha256": "acef21f7ee555e7b444e3a4809aebe670a967d9ec1dc02a4f5d8582bd252969c"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -947,6 +947,7 @@
     "libs/repro_dsl_stdlib/tests/t_cs_m6b_file_validated_at_run_time.nim",
     "libs/repro_dsl_stdlib/tests/t_cs_m6b_snippet_checked_at_compile_time.nim",
     "libs/repro_dsl_stdlib/tests/t_da6_capture_breadth_dsl_surface.nim",
+    "libs/repro_dsl_stdlib/tests/t_debug_info_choice_reaches_the_image.nim",
     "libs/repro_dsl_stdlib/tests/t_declared_package_source_reaches_the_solver_inputs.nim",
     "libs/repro_dsl_stdlib/tests/t_develop_dependency_source_is_read_not_solved.nim",
     "libs/repro_dsl_stdlib/tests/t_develop_sibling_variants_reach_the_solve.nim",
@@ -2860,6 +2861,7 @@
     "tests/integration/t_lock_refresh_never_moves_a_pin_backward.nim",
     "tests/integration/t_lock_refresh_never_names_a_dep_by_a_revision.nim",
     "tests/integration/t_lock_refresh_provider_compile_finds_the_consumers_catalog.nim",
+    "tests/integration/t_lock_refresh_re_pins_the_companion_solve_files.nim",
     "tests/integration/t_lock_refresh_reads_solver_inputs_from_compiled_provider.nim",
     "tests/integration/t_lock_refresh_records_a_moved_shared_policy_after_the_recipe_was_evaluated.nim",
     "tests/integration/t_lock_refresh_records_the_catalog_a_package_resolved_from.nim",
