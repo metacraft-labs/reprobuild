@@ -14,7 +14,9 @@
 ## `build.rs`, its C sources and a directory `extra/` it never reads. It also
 ## dumps its environment and working directory into `OUT_DIR`. `sysuser`
 ## depends on `sysdep` and its build script writes the `DEP_SYSDEP_*`
-## variables it receives into its `OUT_DIR`; `app` links both.
+## variables it receives into its `OUT_DIR`; `systop` depends on `sysuser`
+## alone (a transitive dependent of `sysdep`) and its build script writes
+## every `DEP_*` variable it receives; `app` links all three.
 ##
 ## THE ORACLE. A real `cargo build --message-format=json` of the same
 ## workspace, with the same closed environment, compiler and `-j 1`: its
@@ -25,9 +27,15 @@
 ##
 ## WHAT IS CHECKED.
 ##
-## 1. The plan's build scripts are refused as a whole by `buildScriptEdges`,
-##    naming exactly `sysuser`'s run, which receives `DEP_SYSDEP_*` (passed
-##    to a run edge by a later change), and nothing is created.
+## 1. Cargo's answer is in the plan: `sysuser`'s run has `sysdep` as its one
+##    provider, `systop`'s has none, and no run's environment holds the
+##    sentinel variable. Every build script of the plan becomes an edge
+##    (`buildScriptEdges`, nothing created in its dry pass). `sysuser`'s run
+##    edge depends on `sysdep`'s run edge, declares its `metadata` record as
+##    an input and names it to the interpreter (`--dep SYSDEP ...`), and the
+##    edge the engine creates from its record has the same key, inputs and
+##    dependencies; no other run edge does any of that; no run edge's
+##    environment holds a `DEP_*` variable.
 ## 2. `sysdep`'s compile and run edges (`buildScriptEdgesOf`): ids, the run's
 ##    policy (monitored, `hybrid`, network denied, one slot), `OUT_DIR` an
 ##    opaque output, `TMPDIR` a scratch directory, and the rewritten
@@ -73,13 +81,27 @@
 ##    the compile edge does not; so does it after a new file appears under
 ##    `extra/`, and after `gen-input`, a listed path that did not exist, is
 ##    created.
+## 6. All three build scripts, built through the engine and monitor,
+##    succeed. `sysuser`'s script received what cargo gave it (its file,
+##    with `sysdep`'s edge `OUT_DIR` read as cargo's, equals cargo's), and
+##    `systop`'s received no `DEP_*` variable, as under cargo (both files
+##    empty). Once settled, a change to the metadata `sysdep`'s script
+##    prints runs `sysuser`'s script again and not `systop`'s: the received
+##    values are in the key through the declared record.
 ##
 ## Falsifying mutations (applied, observed to fail, reverted): not folding
 ## `rerun-if-changed` paths into the inputs fails check 5 (the run edge is
 ## not run again after the edit under `extra/`); not rewriting `CC` fails
 ## check 2; writing the link-search values without normalising them fails
 ## check 3 (the comparison with cargo's linked paths and the physical-path
-## scan); letting a run with providers through fails check 1. Building the
+## scan); not passing `--dep` to the interpreter fails check 6 (`sysuser`'s
+## file is empty); not upper-casing the metadata key fails check 6 (the
+## script reads `DEP_SYSDEP_INCLUDE`); not declaring the provider's
+## metadata record as an input fails check 1 only: check 6 still passes,
+## because the monitor records the interpreter reading the record inside
+## the edge, so the run is run again when the metadata changes all the
+## same; the declaration keeps the dependency stated, not left to the
+## monitor. Building the
 ## run edge with `action` instead of the engine's `createdAction` of its
 ## spec fails check 2's record comparison. Not removing
 ## the toolchain selectors fails check 2 (they are in the run's
@@ -119,8 +141,8 @@ proc writeSysWorkspace(root: string) =
   writeFileIn(root, "Cargo.toml",
     "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n" &
     "[dependencies]\nsysdep = { path = \"sysdep\" }\n" &
-    "sysuser = { path = \"sysuser\" }\n\n" &
-    "[workspace]\nmembers = [\"sysdep\", \"sysuser\"]\n")
+    "sysuser = { path = \"sysuser\" }\nsystop = { path = \"systop\" }\n\n" &
+    "[workspace]\nmembers = [\"sysdep\", \"sysuser\", \"systop\"]\n")
   writeFileIn(root, "src/main.rs",
     "fn main() { println!(\"{} {}\", sysdep::answer(), sysuser::id()); }\n")
   writeFileIn(root, "sysdep/Cargo.toml",
@@ -200,6 +222,24 @@ fn main() {
 """)
   writeFileIn(root, "sysuser/src/lib.rs",
     "pub fn id() -> i32 { sysdep::answer() + 1 }\n")
+  # A transitive dependent of sysdep (through sysuser only), whose build
+  # script writes every DEP_* variable it receives: cargo gives it none.
+  writeFileIn(root, "systop/Cargo.toml",
+    "[package]\nname = \"systop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n" &
+    "build = \"build.rs\"\n\n[dependencies]\nsysuser = { path = \"../sysuser\" }\n")
+  writeFileIn(root, "systop/build.rs", """
+fn main() {
+    let out = std::env::var("OUT_DIR").unwrap();
+    let mut deps: Vec<String> = std::env::vars()
+        .filter(|(k, _)| k.starts_with("DEP_"))
+        .map(|(k, v)| format!("{}={}\n", k, v)).collect();
+    deps.sort();
+    std::fs::write(format!("{}/dep.txt", out), deps.concat()).unwrap();
+    println!("cargo:rerun-if-changed=build.rs");
+}
+""")
+  writeFileIn(root, "systop/src/lib.rs",
+    "pub fn id() -> i32 { sysuser::id() + 1 }\n")
 
 proc readEnvDump(path: string): Table[string, string] =
   for entry in readFile(path).split('\0'):
@@ -277,13 +317,22 @@ suite "a build script as edges":
     checkpoint record.output
     require record.code == 0
     let plan = readCargoPlan(ws / ".plan" / "app.rbsz")
-    var sysRun, userRun: PlanRun
+    var sysRun, userRun, topRun: PlanRun
     for r in plan.runs:
       if r.package == "sysdep": sysRun = r
       if r.package == "sysuser": userRun = r
-    require sysRun.id.len > 0 and userRun.id.len > 0
+      if r.package == "systop": topRun = r
+    require sysRun.id.len > 0 and userRun.id.len > 0 and topRun.id.len > 0
     check sysRun.provider.len > 0
-    check userRun.providers.len == 1 and userRun.providers[0].links == "SYSDEP"
+    check userRun.providers.len == 1 and
+      userRun.providers[0].links == "SYSDEP" and
+      userRun.providers[0].provider == sysRun.provider
+    # Cargo gives the transitive dependent no provider.
+    check topRun.providers.len == 0
+    # The sentinel variable is in no run's environment in the plan.
+    for r in plan.runs:
+      for (name, _) in r.env:
+        check not name.endsWith("___REPRO_PROVIDER")
 
     # The oracle: a real cargo build.
     let oracleTarget = work / "oracle-target"
@@ -301,10 +350,11 @@ suite "a build script as edges":
       if not line.startsWith("{"): continue
       let msg = parseJson(line)
       if msg{"reason"}.getStr == "build-script-executed":
-        for pkg in ["sysdep", "sysuser"]:
+        for pkg in ["sysdep", "sysuser", "systop"]:
           if ("/" & pkg & "#") in msg["package_id"].getStr:
             executed[pkg] = msg
-    require "sysdep" in executed and "sysuser" in executed
+    require "sysdep" in executed and "sysuser" in executed and
+      "systop" in executed
     let cargoOut = executed["sysdep"]["out_dir"].getStr
     checkpoint "cargo's OUT_DIR: " & cargoOut
 
@@ -351,16 +401,44 @@ suite "a build script as edges":
         interpreter: wrapper)
     let cfg = edgesConfig(edgeDevEnv)
 
-    # 1. The plan as a whole is refused, for sysuser's DEP_* alone.
-    try:
-      discard buildScriptEdges(plan, cfg)
-      checkpoint "the plan was not refused"
-      check false
-    except BuildScriptRefusal as err:
-      checkpoint err.msg
-      check err.refused.mapIt(it[0]) == @[userRun.id]
-      check "DEP_SYSDEP_*" in err.refused[0][1]
+    # 1. Every build script of the plan is an edge: sysuser's run receives
+    # sysdep's links metadata through its declared metadata record, and
+    # systop's, a transitive dependent, receives none.
+    var dry = cfg
+    dry.units.deferOutputDirs = true
+    let scripts = buildScriptEdges(plan, dry)
+    # A loop, not `mapIt`: the edge type has no default value.
+    var scriptPackages: seq[string]
+    for x in scripts: scriptPackages.add x.run.package
+    check scriptPackages.sorted == @["sysdep", "systop", "sysuser"]
     check not dirExists(outRoot)
+    let sysMetadata = outRoot / sysRun.id / RunDirectivesDir /
+      directiveFileName("metadata")
+    let sysRunEdgeId = buildScriptRunEdgeId(sysRun)
+    for x in scripts:
+      checkpoint "run edge " & x.runAction.id
+      if x.run.id == userRun.id:
+        check x.runAction.deps == @[x.compile.id, sysRunEdgeId]
+        check sysMetadata in x.runAction.inputs
+        let at = x.runAction.argv.find("--dep")
+        check at > 0 and x.runAction.argv[at + 1 .. at + 4] == @["SYSDEP",
+          sysRun.id, outRoot / sysRun.id / RunDirectivesDir,
+          outRoot / sysRun.id / RunOutDirName]
+        check x.runAction.argv.count("--dep") == 1
+        # The edge the engine creates from its record states it too.
+        let created = createdAction(parseCreatedActionSpec(
+          createActionRecord(x.runSpec)), ProducerLock)
+        check created.weakFingerprint == x.runAction.weakFingerprint
+        check created.inputs == x.runAction.inputs and
+          created.deps == x.runAction.deps
+      else:
+        check x.runAction.deps == @[x.compile.id]
+        check "--dep" notin x.runAction.argv
+        check sysMetadata notin x.runAction.inputs
+      # No DEP_* variable, and no sentinel, is in a run edge's environment:
+      # the values reach the key through the declared record's content.
+      for entry in x.runAction.env:
+        check not entry.startsWith("DEP_")
 
     # 2. sysdep's two edges.
     let e = buildScriptEdgesOf(plan, sysRun.id, cfg)
@@ -579,6 +657,54 @@ suite "a build script as edges":
     let fifth = runBuild(graph(actions), config)
     traceOf(fifth, "fifth")
     check fifth.statusOf(e.runAction.id) == asSucceeded
+
+    # 6. Every build script through the engine and monitor: sysuser's script
+    # receives the DEP_SYSDEP_* cargo gave it, read from sysdep's run edge's
+    # metadata record and expanded against that edge's OUT_DIR; systop's, a
+    # transitive dependent, receives no DEP_* variable, as under cargo.
+    let full = buildScriptEdges(plan, cfg)
+    var fullActions: seq[BuildAction]
+    for x in full: fullActions.add [x.compile, x.runAction]
+    let sixth = runBuild(graph(fullActions), config)
+    traceOf(sixth, "sixth")
+    for r in sixth.results:
+      checkpoint r.id & " sixth: " & $r.status & " " & r.reason &
+        (if r.stderr.len > 0: "\nstderr: " & r.stderr else: "")
+      check r.status in {asSucceeded, asCacheHit, asUpToDate}
+    var fullRunIds: seq[string]
+    for x in full: fullRunIds.add x.run.id
+    let userAt = fullRunIds.find(userRun.id)
+    let topAt = fullRunIds.find(topRun.id)
+    require userAt >= 0 and topAt >= 0
+    let userEdge = full[userAt]
+    let topEdge = full[topAt]
+    let cargoUserDep = readFile(executed["sysuser"]["out_dir"].getStr /
+      "dep.txt")
+    check readFile(userEdge.outDir / "dep.txt").replace(e.outDir, cargoOut) ==
+      cargoUserDep
+    check "include=" & cargoOut in cargoUserDep
+    check readFile(executed["systop"]["out_dir"].getStr / "dep.txt") == ""
+    check readFile(topEdge.outDir / "dep.txt") == ""
+    # The received metadata is in sysuser's run's key through the declared
+    # record: once settled (the next build is the determinism probe), a
+    # change to what sysdep prints as metadata runs sysuser's script again,
+    # and not systop's.
+    discard runBuild(graph(fullActions), config)
+    let settledFull = runBuild(graph(fullActions), config)
+    traceOf(settledFull, "settled full")
+    for id in [userEdge.runAction.id, topEdge.runAction.id]:
+      check settledFull.statusOf(id) in {asCacheHit, asUpToDate}
+    let script = readFile(ws / "sysdep" / "build.rs")
+    let last = script.rfind('}')
+    require last > 0
+    writeFile(ws / "sysdep" / "build.rs", script[0 ..< last] &
+      "    println!(\"cargo:extra=added\");\n}\n")
+    let changedMeta = runBuild(graph(fullActions), config)
+    traceOf(changedMeta, "changed metadata")
+    check changedMeta.statusOf(e.runAction.id) == asSucceeded
+    check changedMeta.statusOf(userEdge.runAction.id) == asSucceeded
+    check changedMeta.statusOf(topEdge.runAction.id) in
+      {asCacheHit, asUpToDate}
 
   test "the interpreter reads the older and newer forms as cargo does":
     # Each line is printed by a real build script of a `links` package

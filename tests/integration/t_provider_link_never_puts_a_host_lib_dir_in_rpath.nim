@@ -122,12 +122,14 @@ proc newProbe(): Probe =
 proc sqlite3_libversion(): cstring {.importc, cdecl.}
 echo sqlite3_libversion()
 """)
-  # The engine composes an isolated action's environment as the host
-  # essentials, then the action's declared values (repro_build_engine,
-  # `preparedActionEnv`). Nothing else of this process reaches it.
+  # The engine composes an isolated action's environment as the host's
+  # system set and the pinned essentials, then the action's declared values
+  # (repro_build_engine, `preparedActionEnv`). Nothing else of this process
+  # reaches it.
   for name in HostEssentialEnvNames:
     if existsEnv(name):
       result.env.add(name & "=" & getEnv(name))
+  result.env.add(pinnedEssentialEnv())
   result.env.add(providerCompileLaunchEnv(result.home))
   let nim = valueIn(result.env, "REPRO_NIM_COMPILER")
   let cc = valueIn(result.env, bootstrapCCompilerEnv)

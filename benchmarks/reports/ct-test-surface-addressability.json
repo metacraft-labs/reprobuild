@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22497,
-      "suite": 5289
+      "case": 22508,
+      "suite": 5293
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26761,
+      "nim-unittest": 26776,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27786,
+    "itemsTotal": 27801,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22497,
-    "casesAddressableThroughTheSurface": 21178,
+    "caseItemsInCatalog": 22508,
+    "casesAddressableThroughTheSurface": 21189,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22477,
+    "distinctCaseIdentities": 22488,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3403,
-      "compared": 3412,
+      "agree": 3406,
+      "compared": 3415,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3412,
+    "sourcesAddressableThroughTheSurface": 3415,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3420,
-    "trackedStaticCaseCount": 21594
+    "trackedNimSuiteSources": 3423,
+    "trackedStaticCaseCount": 21605
   },
   "schemaVersion": 2,
   "surface": {
@@ -2134,6 +2134,7 @@
     "tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.nim",
     "tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_jit_symfile_accepted_by_gdb.nim",
     "tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_register_frame_abi_detection.nim",
+    "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
     "tests/e2e/hcr-portable-rbhcr/t_hcr_rb_application_abi_contract.nim",
     "tests/e2e/hcr-watch/t_e2e_hcr_watch_inference.nim",
     "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",
@@ -2500,6 +2501,7 @@
     "tests/integration/t_cli_repro_lock_explain.nim",
     "tests/integration/t_client_gates_search_both_store_roots.nim",
     "tests/integration/t_clone_action_honors_partial_blobless_and_single_branch.nim",
+    "tests/integration/t_closed_launch_pins_its_environment.nim",
     "tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim",
     "tests/integration/t_cloud_attestation_launch_manifest_identity.nim",
     "tests/integration/t_cmake_fresh_configure.nim",
@@ -3278,6 +3280,7 @@
     "tests/integration/t_state_file_skew_is_reported.nim",
     "tests/integration/t_stats_and_pressure_report_store_state.nim",
     "tests/integration/t_stats_reads_shared_store.nim",
+    "tests/integration/t_status_and_health_surface_a_checkout_without_managed_hooks.nim",
     "tests/integration/t_status_health_add_remove_use_unified_resolver.nim",
     "tests/integration/t_stdlib_catalog_tarball_arms_realize.nim",
     "tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim",

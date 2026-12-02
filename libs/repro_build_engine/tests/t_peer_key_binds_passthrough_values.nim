@@ -1,7 +1,7 @@
 ## The LAN peer cache, in its default mode, binds the VALUES a process
 ## action's launch takes from the host -- its passthrough variables and,
-## under an allowlisted or isolated launch, its OS-essential ones -- in the
-## key peers agree on (`passthroughValuesPeerKey`).
+## under an allowlisted or isolated launch on Windows, the host's system set
+## -- in the key peers agree on (`passthroughValuesPeerKey`).
 ##
 ## Edge-Derived-Identities.md §3.4 item 5, its coordinator rider of
 ## 2026-10-27 (decision 13, C5: "a PUBLISHED record binds the value of every
@@ -14,8 +14,9 @@
 ##
 ## The key must: differ between two values of a passthrough variable; equal
 ## the local weak fingerprint for an action that takes nothing from the host
-## (no existing peer key moves for it); and differ between an unset and a set
-## OS-essential variable under an isolated launch.
+## (no existing peer key moves for it); and, since decision 24 (2026-12-02),
+## not move with the host's values of the OS-essential variables a closed
+## launch pins (on POSIX it takes none of them from the host).
 ##
 ## MOCK POLICY: none. Real `BuildAction`s from the production constructor and
 ## the production key function; the host environment is the process's own.
@@ -65,14 +66,30 @@ suite "t_peer_key_binds_passthrough_values":
     let plain = edge(@[])
     check passthroughValuesPeerKey(plain, false) == plain.weakFingerprint
 
-  test "an unset OS-essential variable is bound, as unset":
+  test "a host value a closed launch pins is in no peer key":
+    # Decision 24 (2026-12-02) supersedes the 2026-11-29 rider (A') that
+    # bound an unset OS-essential variable as `unset`: a closed launch pins
+    # `TZ`, `HOME`, `USER` and the rest (`PinnedEssentialEnv`), so the
+    # host's values, set or unset, are not taken and the peer key does not
+    # move with them. On POSIX an isolated action that declares nothing
+    # takes nothing from the host, so its peer key is its local key.
+    # Falsifier: binding any of those host values makes a key move.
     when defined(posix):
-      let saved = getEnv("TZ")
-      let had = existsEnv("TZ")
+      var saved: seq[(string, bool, string)] = @[]
+      for name in ["TZ", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR"]:
+        saved.add((name, existsEnv(name), getEnv(name)))
       defer:
-        if had: putEnv("TZ", saved) else: delEnv("TZ")
+        for (name, had, value) in saved:
+          if had: putEnv(name, value) else: delEnv(name)
+      let isolated = edge(@[], isolated = true)
       delEnv("TZ")
-      let unset = passthroughValuesPeerKey(edge(@[], isolated = true), false)
+      let unset = passthroughValuesPeerKey(isolated, false)
       putEnv("TZ", "UTC")
-      let set = passthroughValuesPeerKey(edge(@[], isolated = true), false)
-      check unset != set
+      putEnv("HOME", "/home/someone-else")
+      putEnv("USER", "someone-else")
+      putEnv("LOGNAME", "someone-else")
+      putEnv("LANG", "de_DE.UTF-8")
+      putEnv("TMPDIR", "/var/tmp/elsewhere")
+      let set = passthroughValuesPeerKey(isolated, false)
+      check unset == set
+      check set == isolated.weakFingerprint
