@@ -168,9 +168,16 @@ type
 # ---------------------------------------------------------------------------
 
 proc nixStoreDir*(): string =
-  ## The store directory: `NIX_STORE_DIR` when set (Nix honours it the same
-  ## way), otherwise `/nix/store`. Returned without a trailing separator.
-  result = getEnv("NIX_STORE_DIR", "/nix/store")
+  ## The store directory as Nix chooses it: `NIX_STORE_DIR` when set and
+  ## non-empty, else `NIX_STORE` when set and non-empty, else `/nix/store`
+  ## (`StoreDirSetting` in Nix's `src/libstore/store-api.cc`; an empty value
+  ## counts as unset there). Returned without a trailing separator. A Nix
+  ## compiled with another default store directory is not visible here.
+  result = getEnv("NIX_STORE_DIR")
+  if result.len == 0:
+    result = getEnv("NIX_STORE")
+  if result.len == 0:
+    result = "/nix/store"
   while result.len > 1 and result.endsWith("/"):
     result.setLen(result.len - 1)
 
@@ -389,6 +396,22 @@ proc scanStoreReferences*(paths: openArray[string];
 # Registering roots with Nix
 # ---------------------------------------------------------------------------
 
+proc hostNixExecutable*(explicit = ""; followSymlinks = true): string =
+  ## The host's `nix`, or "" when there is none: `explicit` when given, else
+  ## the one `REPRO_FOREIGN_ENV_NIX` names (so a test can interpose a counting
+  ## wrapper), else the first `nix` on PATH. With `followSymlinks`, a `nix`
+  ## found on PATH is resolved to the file it links to, which on a Nix host
+  ## is its `/nix/store` path.
+  ##
+  ## Uncontrolled deliberately: this is the developer's own Nix, talking to
+  ## the developer's own store, and no execution profile exists for it.
+  if explicit.len > 0:
+    return explicit
+  let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
+  if fromEnv.len > 0:
+    return fromEnv
+  uncontrolledFindExe("nix", followSymlinks = followSymlinks)
+
 proc resolveNixStoreExe*(explicit = ""): string =
   ## The `nix-store` to register roots with, or "" when the host has none.
   ##
@@ -416,7 +439,7 @@ proc resolveNixStoreExe*(explicit = ""): string =
       return sibling
   uncontrolledFindExe("nix-store", followSymlinks = false)
 
-proc hostNixEnvironment(): StringTableRef =
+proc hostNixEnvironment*(): StringTableRef =
   ## The caller's environment minus loader controls. A build may run with a
   ## provisioned profile's `LD_LIBRARY_PATH` / `DYLD_*` exported, and Nix is
   ## a host bootstrap tool that must not load those libraries (the same

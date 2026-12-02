@@ -84,6 +84,19 @@ proc dummyRequest(projectRoot: string): ProviderGraphRequest =
     arguments: projectRoot,
     namespace: "project")
 
+proc emitObserved(conv: LanguageConvention; root: string;
+                  request: ProviderGraphRequest): GraphFragment =
+  ## ``emitFragment`` for a case whose emit must run ``go list``. The
+  ## convention runs the listing under the io monitor and refuses one it
+  ## did not observe (Go.md §"Implicit-dependency capture"). Without the
+  ## graph-built shim every such case fails with that refusal, which looks
+  ## like a convention defect.
+  ## ``useGraphBuiltMonitorShim`` names the missing fixture instead. Naming
+  ## it is also what makes this test's execute edge depend on
+  ## ``reprobuild.test_fixtures.monitor_shim``.
+  useGraphBuiltMonitorShim(ReprobuildRoot)
+  conv.emitFragment(root, request)
+
 proc inlineArgvOf(action: BuildActionDef): seq[string] =
   for arg in action.call.arguments:
     if arg.name == "argv":
@@ -360,7 +373,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(FixtureRoot)
       require conv.recognize(FixtureRoot, request)
-      let fragment = conv.emitFragment(FixtureRoot, request)
+      let fragment = conv.emitObserved(FixtureRoot, request)
 
       var compileActions: seq[BuildActionDef] = @[]
       var linkActions: seq[BuildActionDef] = @[]
@@ -463,7 +476,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(MultiBinaryFixtureRoot)
       require conv.recognize(MultiBinaryFixtureRoot, request)
-      let fragment = conv.emitFragment(MultiBinaryFixtureRoot, request)
+      let fragment = conv.emitObserved(MultiBinaryFixtureRoot, request)
       var linkActions: seq[BuildActionDef] = @[]
       var compileActions: seq[BuildActionDef] = @[]
       for node in fragment.nodes:
@@ -517,7 +530,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(LibraryFixtureRoot)
       require conv.recognize(LibraryFixtureRoot, request)
-      let fragment = conv.emitFragment(LibraryFixtureRoot, request)
+      let fragment = conv.emitObserved(LibraryFixtureRoot, request)
       var compileActions: seq[BuildActionDef] = @[]
       var linkActions: seq[BuildActionDef] = @[]
       for node in fragment.nodes:
@@ -572,7 +585,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(LibraryWithTestsFixtureRoot)
       require conv.recognize(LibraryWithTestsFixtureRoot, request)
-      let fragment = conv.emitFragment(LibraryWithTestsFixtureRoot, request)
+      let fragment = conv.emitObserved(LibraryWithTestsFixtureRoot, request)
 
       var testRunActions: seq[BuildActionDef] = @[]
       var testStampActions: seq[BuildActionDef] = @[]
@@ -623,7 +636,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(LibraryFixtureRoot)
       require conv.recognize(LibraryFixtureRoot, request)
-      let fragment = conv.emitFragment(LibraryFixtureRoot, request)
+      let fragment = conv.emitObserved(LibraryFixtureRoot, request)
       for node in fragment.nodes:
         if node.kind != gnkAction:
           continue
@@ -657,7 +670,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(scratch)
       require conv.recognize(scratch, request)
-      let fragment = conv.emitFragment(scratch, request)
+      let fragment = conv.emitObserved(scratch, request)
       var embedcfgText = ""
       var compileArgv: seq[string] = @[]
       for action in actionsOf(fragment):
@@ -726,7 +739,7 @@ suite "go convention M5 + M14":
       let conv = go_convention.goConvention()
       let request = dummyRequest(scratch)
       require conv.recognize(scratch, request)
-      let fragment = conv.emitFragment(scratch, request)
+      let fragment = conv.emitObserved(scratch, request)
       var langOf: seq[(string, string)] = @[]
       for action in actionsOf(fragment):
         if not action.id.startsWith("go-compile-"):

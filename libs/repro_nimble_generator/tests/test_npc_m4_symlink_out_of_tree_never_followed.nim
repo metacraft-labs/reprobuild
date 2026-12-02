@@ -37,8 +37,36 @@ proc watch(path: string) {.thread.} =
         discard posix.close(fd)
       sleep(5)
 
+proc paxRecords(body: string): seq[tuple[key, value: string]] =
+  ## The records of a pax extended header (`typeflag 'x'`), each
+  ## `<len> <key>=<value>\n` where `<len>` is the decimal byte length of the
+  ## whole record, itself and the newline included (POSIX.1-2008 `pax`,
+  ## "pax Extended Header":
+  ## https://pubs.opengroup.org/onlinepubs/9699919799/utilities/pax.html#tag_20_92_13_03).
+  ## The length, not a newline, delimits a record, since a value may hold one.
+  ## The key is returned whole so the caller matches it exactly: `linkpath`
+  ## contains `path`, and a substring match takes a long link target for the
+  ## entry's name.
+  var pos = 0
+  while pos < body.len:
+    let space = body.find(' ', pos)
+    doAssert space > pos, "pax record without a length at " & $pos
+    let recLen = parseInt(body[pos ..< space])
+    let recEnd = pos + recLen
+    doAssert recEnd <= body.len and body[recEnd - 1] == '\n',
+      "pax record overruns its header at " & $pos
+    let eq = body.find('=', space + 1)
+    doAssert eq > space and eq < recEnd, "pax record without a key at " & $pos
+    result.add (body[space + 1 ..< eq], body[eq + 1 ..< recEnd - 1])
+    pos = recEnd
+
 proc tarEntries(tar: string): seq[tuple[name, link: string; typeflag: char;
                                         body: string]] =
+  ## The entries of a ustar archive, with a preceding pax header's `path`
+  ## and `linkpath` applied to the entry's name and link target. The
+  ## archive writer moves a link target over the 100 bytes of the ustar
+  ## `linkname` field into `linkpath`; the test's canary path is long
+  ## enough that this happens to both `src/key` and `climb`.
   var pos = 0
   var paxPath = ""
   var paxLink = ""
@@ -54,16 +82,10 @@ proc tarEntries(tar: string): seq[tuple[name, link: string; typeflag: char;
     let body = tar[pos + 512 ..< pos + 512 + size]
     pos += 512 + ((size + 511) div 512) * 512
     if h[156] == 'x':
-      # Records are "<len> <key>=<value>\n". Match the key exactly: a long
-      # link target arrives as `linkpath=`, which a substring search for
-      # `path=` would take for the member's name.
-      for rec in body.splitLines():
-        let sp = rec.find(' ')
-        let eq = rec.find('=')
-        if sp < 0 or eq <= sp: continue
-        case rec[sp + 1 ..< eq]
-        of "path": paxPath = rec[eq + 1 .. ^1]
-        of "linkpath": paxLink = rec[eq + 1 .. ^1]
+      for (key, value) in paxRecords(body):
+        case key
+        of "path": paxPath = value
+        of "linkpath": paxLink = value
         else: discard
       continue
     if paxPath.len > 0:
@@ -78,9 +100,16 @@ suite "NPC-M4: a link out of the tree is never followed":
 
   test "the version is unreadable, the archive holds the links, the canary is never opened":
     let f = newFixture("symlink")
-    let canaryDir = f.dir / "host"
+    # A canary path over the 100 bytes of a ustar `linkname`, whatever the
+    # scratch directory, so both links' targets always travel in a pax
+    # `linkpath` record and the reader below is always exercised on them.
+    # With a short `TMPDIR` alone they fit the ustar field, and a reader that
+    # mistook `linkpath=` for the entry's name passed here and failed only
+    # under a long one.
+    let canaryDir = f.dir / ("host-" & repeat('h', 100))
     createDir(canaryDir)
     let canary = canaryDir / "id_ed25519"
+    check canary.len > 100
     check mkfifo(canary.cstring, 0o600) == 0
     watching = true
     createThread(watcher, watch, canary)

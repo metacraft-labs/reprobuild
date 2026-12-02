@@ -64,8 +64,11 @@ let ProbeRows*: seq[ProbeRow] = @[
     # CAP_CHOWN and CAP_FOWNER make the setuid copy; CAP_SYS_ADMIN keeps
     # systemd from implying NoNewPrivileges= through the unit's other
     # settings (systemd.exec(5), "NoNewPrivileges="), which would hide the
-    # removal.
-    held: @["RestrictSUIDSGID=no", "ReadWritePaths=/var/lib/a9probe",
+    # removal. The filter goes too: the copy's chown(2) is in @chown, which
+    # the recipe's ~@privileged denies, and only the root units add it back
+    # -- the egress units, whose filter is the recipe, failed the copy with
+    # EPERM, HELD and REMOVED alike.
+    held: @[FilterReset, "RestrictSUIDSGID=no", "ReadWritePaths=/var/lib/a9probe",
             "CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_SYS_ADMIN"],
     removed: @["NoNewPrivileges=no"],
     rootOnly: true),
@@ -185,6 +188,20 @@ const NotObservable* = [
   ("ReadWritePaths", "not a restriction but the exception to ProtectSystem=strict; " &
     "its extent is what the protect-system row writes outside of")]
 
+const
+  GateUnits* = ["repro-agent-apply.service", "repro-addon-reassert.service",
+    "repro-addon-boot-confirm.service", "repro-addon-secrets.service",
+    "repro-addon-store-verify.service", "repro-addon-boot-hold.service",
+    "repro-agent-fetch.service", "repro-addon-evidence.service",
+    "repro-addon-egress.service", "repro-addon-egress-check.service"]
+    ## The units ``t_e2e_addon_confinement_settings_each_hold`` runs, one
+    ## list for the gate and the unit tests that check its table against
+    ## the rendered units (A9 review round 22).
+  PrivilegedUnits* = ["repro-agent-apply.service", "repro-addon-reassert.service",
+    "repro-addon-boot-confirm.service", "repro-addon-secrets.service",
+    "repro-addon-store-verify.service"]
+    ## The units ``generation0.privilegedConfinement`` confines.
+
 const UnsetByDesign* = [
   ("repro-addon-boot-hold.service", "PrivateTmp",
     "the /tmp mounts it needs are not up before sysinit.target (the unit's " &
@@ -194,11 +211,37 @@ const UnsetByDesign* = [
     "IPAddressDeny= with its allow-list and RestrictAddressFamilies= bound it"),
   ("repro-addon-evidence.service", "PrivateNetwork",
     "it ships records to the Evidence sink over the network; IPAddressDeny= " &
-    "with the sink's address alone and RestrictAddressFamilies= bound it")]
+    "with the sink's address alone and RestrictAddressFamilies= bound it"),
+  # A11's egress observer (G55 scope, decided 2026-11-25 by the operator,
+  # Zahary Karadjov: "Include it").
+  ("repro-addon-egress.service", "PrivateNetwork",
+    "it loads the observer's nftables table into the host's network " &
+    "namespace, which every egress packet passes; in a private namespace " &
+    "it would load a table no packet of the host reaches. " &
+    "RestrictAddressFamilies=AF_NETLINK and IPAddressDeny=any bound it"),
+  ("repro-addon-egress-check.service", "PrivateNetwork",
+    "it reads the observer table's counters in the host's network " &
+    "namespace; a private one has no such table. " &
+    "RestrictAddressFamilies=AF_NETLINK and IPAddressDeny=any bound it"),
+  ("repro-addon-egress.service", "ProtectProc",
+    "it runs as root, which =invisible does not affect (systemd.exec(5)): " &
+    "the setting would hold nothing here"),
+  ("repro-addon-egress-check.service", "ProtectProc",
+    "it runs as root, which =invisible does not affect (systemd.exec(5)): " &
+    "the setting would hold nothing here")]
   ## The settings a unit the gate runs does not set, each with its reason
   ## (A9 review round 21, M1). Every other key the table tries is expected
   ## in every unit: a unit that does not set one fails the gate, whatever
-  ## the unit (``missingSettings``).
+  ## the unit (``missingSettings``), but those ``UnsetPendingOwner`` names.
+
+const UnsetPendingOwner*: array[0, (string, string, string)] = []
+  ## Settings a unit does not set and gives no reason for: findings filed
+  ## with the unit's owner, recorded by the gate in a list of their own
+  ## (``unsetPendingOwner``) so they are visible and not silently excused.
+  ## Each entry goes when the owner sets the key or states why not.
+  ## Empty since A11 round 28: the egress observer and its check set
+  ## MemoryDenyWriteExecute=, SystemCallFilter= and SystemCallErrorNumber=
+  ## (``generation0.EgressUnitsFloor``).
 
 proc expectedSettings*(unit: string): seq[string] =
   ## Every key ``ProbeRows`` tries, but those ``UnsetByDesign`` gives
@@ -206,6 +249,8 @@ proc expectedSettings*(unit: string): seq[string] =
   for row in ProbeRows:
     var excused = false
     for (u, k, _) in UnsetByDesign:
+      if u == unit and k == row.setting: excused = true
+    for (u, k, _) in UnsetPendingOwner:
       if u == unit and k == row.setting: excused = true
     if not excused and row.setting notin result: result.add(row.setting)
 
@@ -327,13 +372,16 @@ const SigSys* = 31
   ## SIGSYS on every architecture the add-on supports (signal(7)): the
   ## signal a seccomp filter's kill action delivers (seccomp(2)).
 
-proc parseOutcome*(line, unitResult: string; mainStatus = ""): Outcome =
-  ## The probe's line ("A9PROBE <probe> <rc> <errno>"), the unit's
+proc parseOutcome*(line, probe, unitResult: string; mainStatus = ""): Outcome =
+  ## The probe's line ("A9PROBE <probe> <rc> <errno>") for the probe the
+  ## row runs -- a line naming another probe (a setup step that failed,
+  ## "mdwe-setup", or a probe the binary does not know) is no run of it
+  ## (A9 review round 22) --, the unit's
   ## ``Result=`` and its ``ExecMainStatus=``: no line, a signal result and
   ## SIGSYS as the status is a filter's kill. Any other signal -- a crash,
   ## an OOM kill, a timeout's SIGTERM -- is not (A9 review round 21, L2).
   let w = line.strip().splitWhitespace()
-  if w.len == 4 and w[0] == "A9PROBE":
+  if w.len == 4 and w[0] == "A9PROBE" and w[1] == probe:
     try: return (true, parseInt(w[2]), parseInt(w[3]), false)
     except ValueError: discard
   # systemd reports a seccomp kill as "signal", or "core-dump" where the

@@ -14,6 +14,7 @@ verifies:
     - tests/integration/t_sc_uses_import_resolves_workspace_project_schema.nim
     - tests/e2e/local-build-engine/t_e2e_repro_run_lists_tasks_and_edges.nim
     - libs/repro_resources/tests/t_rp4_resource_type_macro.nim
+    - libs/repro_project_dsl/tests/t_dsl_pinned_siblings.nim
 unverified:
   - claim: "`nativeBuildDeps:` entries are tools for the build machine, while `uses:`, `buildDeps:` and `runtimeDeps:` entries are for the machine the result runs on."
     reason: "Read from the dependency-kind declarations in the package macro; no cross-compiling build on this page is executed by a test."
@@ -196,6 +197,7 @@ not describe them yet:
 | `bootloader:` | Boot-menu entries for a package that is part of a system image |
 | `runtimeLibrary "<name>", dir = ...` | Where a library the package provides lies in its installed files |
 | `usesImportPath "<dir>"` | A directory of modules that `uses:` entries import in place of the bundled ones |
+| `pinned:` | Repositories the lock pins and a CI job clones, that no part of the build reads ([Pinning a sibling you only clone](#pinning-a-sibling-you-only-clone)) |
 | `dslDeps:` | Packages whose project files export Nim declarations this one imports |
 | `lockFile <name>` | The named lock file the package's dependencies are resolved in |
 | `packageSource "<package>", "<source>"` | Where a depended-on package's built result comes from: `"store"` or `"registry:<name>"` |
@@ -257,6 +259,35 @@ package imageTools:
     name: "image-tool"
 ```
 
+### Pinning a sibling you only clone
+
+A CI job sometimes clones a sibling repository beside the checkout and runs a
+test harness against it, while nothing in the project's build reads it. The
+clone steps take the sibling's revision from the project's `repro.lock`, so
+the lock has to pin it. Naming it in `uses:` would do that, but `uses:` also
+makes the sibling a build dependency: its own `repro.nim` is compiled with
+yours and the lock records everything it depends on. `pinned:` pins the
+sibling and does nothing else:
+
+```nim title="repro.nim"
+import reprobuild
+
+package recorderTests:
+  uses:
+    "nim >=2.2 <3.0"
+  pinned:
+    "codetracer"
+    "codetracer-vscode-extension"
+```
+
+Each entry is a repository name, with no version constraint. `repro lock
+refresh` records the checkout's current commit for each one, the same way it
+does for a `uses:` sibling, and the sibling's own `repro.nim` is never
+compiled or read. The sibling must be checked out beside your repository (or
+already pinned in the committed lock). A name that appears in both `uses:` and
+`pinned:` of one package is a compile error: a `uses:` already pins its
+sibling.
+
 ## Executables, libraries and files
 
 ```text
@@ -280,6 +311,7 @@ sources and builds the artifact.
 | `name: "<file name>"` | `executable` | The file name of the program when it differs from `<name>`, such as `"image-tool"` |
 | `kind: <kind>` | `library` | `static`, `shared`, `both` or `headerOnly` |
 | `exportedPath: "<dir>"` | `library` | The directory that holds the library's sources for a consumer, by default `src` |
+| `sourceGitlinks:` | `library` | Git submodules inside `exportedPath` that the sources cannot be compiled without ([Required submodules](#required-submodules)) |
 | `build:` | `executable`, `library`, `files` | The actions that produce the artifact ([Build actions](#build-actions)) |
 | `cli:` | `executable` | The program's typed command-line interface ([Typed tool interfaces](#typed-tool-interfaces)) |
 | `lockFile <name>` | `executable`, `library` | The named lock file the artifact's dependencies are resolved in, when it differs from the package's |
@@ -303,6 +335,39 @@ package `my-lib`:
     build:
       discard writeText("build/version.txt", "1.0\n")
 ```
+
+### Required submodules
+
+A Nim library whose exported sources read a vendored tree from a Git
+submodule names the submodule's path with `sourceGitlinks:`. The paths are
+repository-relative and must lie inside `exportedPath`:
+
+```nim title="repro.nim"
+library isonim:
+  sourceGitlinks:
+    "src/isonim/layout/yoga"
+```
+
+A project that consumes the library then compiles against a read-only copy
+of the exported directory with each submodule's files at its declared
+place. Its own checkout of the library, and the submodule there, are only
+read; nothing initializes or updates them.
+
+- When the submodule is not initialized, Reprobuild fetches the commit that
+  the library's committed tree records for that path, from the URL its
+  committed `.gitmodules` gives. An uncommitted change to `.gitmodules` or to
+  the recorded commit stops the build with an explanation, because neither
+  identifies a revision.
+- When the submodule is initialized, its files are copied as they are,
+  including uncommitted edits.
+- A submodule inside a required submodule is not fetched. If it is not
+  initialized, the build stops.
+
+The form takes only string literals. The URL and the commit always come
+from the library's Git metadata, and there is no field to run a command,
+choose a branch or override the revision. An entry that is not a
+normalized relative path, a duplicate, or any other statement in the block
+is a compile error.
 
 ## Build actions
 
@@ -335,6 +400,13 @@ are what it was observed to read, not a list you maintain. There is no `glob`
 function for declaring inputs. A tool that reports its inputs in a dependency
 file takes `dependencyPolicy = makeDepfilePolicy(depfile = "<path>")`, whose
 path may be a glob pattern.
+
+A `shell` action can run any program, so it uses the tools its package lists
+in `uses:` and `nativeBuildDeps:`. Its `PATH` holds only the directories of
+those tools, not the `PATH` of the shell that started the build. A program
+the command runs must be in one of those lists, including utilities such as
+`mkdir` or `cp` when the tools come from Nix, whose package directories hold
+only that package's programs.
 
 The core language also has a `shell(command, id, deps, outputs, cwd)` form,
 without a return value. It records a step of a package that is built from
@@ -603,8 +675,56 @@ registers nim-entrypoints' `describeProgram` is asked for candidates through
 `--entrypoint=complete`, and any other program through clispec's
 `__complete`. The compile is the one whose `--out:` file is named after the
 executable's binary; two such compiles in one package are refused. An
-executable no Nim compile builds gets no scripts. The paths do not depend on
-`--target`, so a cross build writes the same files as a native one.
+executable no Nim compile builds gets no scripts. Under
+`repro build --target=<triple>` both paths are under `build@<triple>/`
+instead of `build/` (`build@<triple>/completions/<binary>/`), as the
+target's compile outputs are, so a cross build and a native build never
+write each other's files.
+
+#### In the packages the packaging layer builds
+
+The packaging producers (`debPackage`, `rpmPackage`, `archPackage`,
+`tarballPackage`, `appImagePackage`, `installedPrefix`, `msiPackage` and
+`scoopPackage`) install these scripts on their own, for every executable
+component built by such a compile; the recipe declares nothing for them. The scripts are named after,
+and complete, the name the package installs the executable under. `<p>`
+below is that name:
+
+| Format | Bash | Zsh | Fish |
+|---|---|---|---|
+| `.deb` | `/usr/share/bash-completion/completions/<p>` | `/usr/share/zsh/vendor-completions/_<p>` | `/usr/share/fish/vendor_completions.d/<p>.fish` |
+| `.rpm`, Arch | `/usr/share/bash-completion/completions/<p>` | `/usr/share/zsh/site-functions/_<p>` | `/usr/share/fish/vendor_completions.d/<p>.fish` |
+| tarball, installed prefix | `<prefix>/share/bash-completion/completions/<p>` | `<prefix>/share/zsh/site-functions/_<p>` | `<prefix>/share/fish/vendor_completions.d/<p>.fish` |
+| AppImage | `<prefix>/share/bash-completion/completions/<p>` inside the image | `<prefix>/share/zsh/site-functions/_<p>` | `<prefix>/share/fish/vendor_completions.d/<p>.fish` |
+
+The native packages use the system directories whatever the distribution's
+prefix, because those are where the distribution's shells look. No Linux
+format carries the PowerShell script.
+
+A package for Windows (a `Distribution` whose `targetOs` is `toWindows`)
+carries the PowerShell script alone, at `share\<p>\completions\<p>.ps1`
+under its prefix. PowerShell loads no completion file by itself, so the
+packages that install also make it load the script:
+
+| Format | Script | How PowerShell loads it |
+|---|---|---|
+| MSI | `%ProgramFiles%\<Name>\share\<p>\completions\<p>.ps1` | Custom actions add a block to the all-users profile (`$PSHOME\Profile.ps1`) of Windows PowerShell and of each PowerShell 7 under `%ProgramFiles%\PowerShell`, where that file can be written, and remove it on uninstall. |
+| tarball | `share\<p>\completions\<p>.ps1` in the archive | Nothing: an archive runs no code. |
+| Scoop | the tarball's script, in the app's directory | `post_install` adds a block to the user's profile of both editions (`Documents\PowerShell\Profile.ps1`, `Documents\WindowsPowerShell\Profile.ps1`); `pre_uninstall` removes it. |
+
+The block lies between the lines `# >>> clispec-completion:<p> >>>` and
+`# <<< clispec-completion:<p> <<<`, and runs the script when the file
+exists. The rest of the profile is kept as it is, in its encoding (ASCII,
+or UTF-8 or UTF-16 with a byte-order mark); a profile in another encoding
+is left alone. Removing the block restores the file's text, and deletes the
+file when the block was all it held. A failure to write it does not fail the installation. WiX's `candle`
+and `light` run on Windows only; `msiAuthoring` builds an MSI's payload and
+its `.wxs` on any host.
+
+A package built for another machine gets the same files, since the program
+is never run. To ship none, set `omitShellCompletion = true` on the
+`Distribution` (or on the `InstalledPrefixSpec`); on Windows that also
+leaves out the MSI's custom actions and the Scoop manifest's hooks.
 
 ## Profiles
 

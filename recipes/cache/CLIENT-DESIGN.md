@@ -93,7 +93,11 @@ Both modes share the same `ClientContext` + `HttpPool` +
   daemon dispatches substitute requests against its singleton service.
   Benefits: persistent connection pool reused across builds, cache-
   info polled once per session, pool capacity globally enforced,
-  single-writer lock on the local CAS via `withLock(svc.lock)`.
+  single-writer lock on the local CAS via `withLock(svc.lock)`. The
+  lock is held only around writes to the local store: the closure walk
+  and the payload fetches run outside it, so a slow cache delays only
+  the requests that need it. Two requests for the same entry share one
+  in-flight fetch instead of serialising on the lock.
 * **Single-user (`substituteInProcess` in `in_process.nim`)**. The
   build tool itself loads the client library and creates a per-call
   `ClientContext`. Same code path, no IPC hop. Trades pool reuse for

@@ -157,6 +157,63 @@ const
     "fs.quota.syncs", "fs.quota.writes", # quota statistics counters
   ]
 
+  MemoryDerivedSysctlFields* = [
+    # Fields the kernel sizes from the memory it finds free at boot
+    # (https://docs.kernel.org/networking/ip-sysctl.html): ``tcp_mem`` and
+    # ``udp_mem`` are "calculated at boot time from amount of available
+    # memory"; the maximum of ``tcp_rmem`` and ``tcp_wmem`` (their third
+    # field) defaults to a value "depending on RAM size". So they move with
+    # the guest's memory and, where the kernel's cap is above what that
+    # memory gives (Ubuntu 26.04's kernel), between two boots of the same
+    # host: measured 2026-11-27 on a stock ubuntu-26.04 guest, no add-on,
+    # ``tcp_rmem``'s maximum 14894464 at one boot and 14894496 at the next.
+    # Only these fields are dropped (1-based; empty: the whole value); a
+    # change to any other field still counts. The cost: a profile that
+    # changes only these fields is not seen by the fingerprint.
+    (key: "net.ipv4.tcp_rmem", fields: @[3]),
+    (key: "net.ipv4.tcp_wmem", fields: @[3]),
+    (key: "net.ipv4.tcp_mem", fields: newSeq[int]()),
+    (key: "net.ipv4.udp_mem", fields: newSeq[int]()),
+    # The default maximum number of threads, sized from the total RAM
+    # pages at boot (kernel/fork.c ``set_max_threads``;
+    # https://docs.kernel.org/admin-guide/sysctl/kernel.html#threads-max).
+    # Measured 2026-11-27 on ubuntu-24.04: 15437 before a bootstrap, 15436
+    # after the uninstall, a boot later.
+    (key: "kernel.threads-max", fields: newSeq[int]()),
+    # Every other value a stock base sizes from its memory at boot, found by
+    # comparing a full `sysctl -a` of each base of the matrix (debian-12,
+    # debian-13, ubuntu-24.04, ubuntu-26.04; no add-on) at 2 and 4 GiB on
+    # 2026-11-29: each of these moved with the memory. The kernel documents
+    # them as sized from memory: fs.epoll.max_user_watches ("4% of the
+    # available low memory", admin-guide/sysctl/fs.html), the inotify and
+    # fanotify limits (scaled to RAM since Linux 5.11 and 6.x;
+    # fs/notify/inotify/inotify_user.c, fs/notify/fanotify/fanotify_user.c),
+    # the user-namespace limits (max_threads / 2, kernel/ucount.c),
+    # vm.min_free_kbytes (admin-guide/sysctl/vm.html), and the TCP/UDP hash
+    # and queue sizes (networking/ip-sysctl.html). A change between two
+    # boots of one host at the same memory is rarer for these than for the
+    # tcp_rmem maximum or threads-max, but a memory change moves them all.
+    (key: "fs.epoll.max_user_watches", fields: newSeq[int]()),
+    (key: "fs.fanotify.max_user_marks", fields: newSeq[int]()),
+    (key: "fs.inotify.max_user_watches", fields: newSeq[int]()),
+    (key: "user.max_fanotify_marks", fields: newSeq[int]()),
+    (key: "user.max_inotify_watches", fields: newSeq[int]()),
+    (key: "user.max_cgroup_namespaces", fields: newSeq[int]()),
+    (key: "user.max_ipc_namespaces", fields: newSeq[int]()),
+    (key: "user.max_mnt_namespaces", fields: newSeq[int]()),
+    (key: "user.max_net_namespaces", fields: newSeq[int]()),
+    (key: "user.max_pid_namespaces", fields: newSeq[int]()),
+    (key: "user.max_time_namespaces", fields: newSeq[int]()),
+    (key: "user.max_user_namespaces", fields: newSeq[int]()),
+    (key: "user.max_uts_namespaces", fields: newSeq[int]()),
+    (key: "vm.min_free_kbytes", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_ehash_entries", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_max_orphans", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_max_syn_backlog", fields: newSeq[int]()),
+    (key: "net.ipv4.tcp_max_tw_buckets", fields: newSeq[int]()),
+    (key: "net.ipv4.udp_hash_entries", fields: newSeq[int]()),
+  ]
+
   VolatileSysctlPrefixes* = [
     # ``/proc/sys/fs/binfmt_misc`` is an automount point: reading below it
     # mounts binfmt_misc, which would make the fingerprint change the
@@ -449,7 +506,58 @@ proc tmpfsHalfRamSizeOption*(memTotalKb, pageSize: int): string =
   if pages mod 2 == 0: return ""
   "size=" & $(((pages + 1) div 2) * (pageSize div 1024)) & "k"
 
-proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096):
+const DevMountConfigPaths* = [
+  # Where a host configures the options of the ``/dev`` mount: the
+  # ``dev.mount`` unit (systemd.mount(5): an fstab line becomes it) and
+  # its drop-ins, in systemd's unit search path. ``/etc/fstab`` is read
+  # separately (``fstabMountsDev``). The kernel takes no ``devtmpfs`` size
+  # on its command line (``devtmpfs.mount=`` only says whether it mounts
+  # ``/dev``), so there is nothing to read there.
+  "/etc/systemd/system/dev.mount", "/etc/systemd/system/dev.mount.d",
+  "/run/systemd/system/dev.mount", "/run/systemd/system/dev.mount.d",
+  "/usr/lib/systemd/system/dev.mount", "/usr/lib/systemd/system/dev.mount.d",
+  "/lib/systemd/system/dev.mount", "/lib/systemd/system/dev.mount.d"]
+
+proc fstabMountsDev*(fstab: string): bool =
+  ## Whether an ``/etc/fstab`` text has an entry for ``/dev`` (fstab(5):
+  ## the second field is the mount point; ``#`` starts a comment).
+  for line in fstab.splitLines():
+    let l = line.strip()
+    if l.len == 0 or l.startsWith("#"): continue
+    let f = l.splitWhitespace()
+    if f.len >= 2 and f[1] == "/dev": return true
+  false
+
+proc withoutDevtmpfsDefaults*(superOpts: string): string =
+  ## ``superOpts`` of the ``/dev`` devtmpfs mount without ``size=`` and
+  ## ``nr_inodes=``, for a host that configures neither (no
+  ## ``/etc/fstab`` entry for ``/dev``, no ``dev.mount`` unit or drop-in).
+  ## The kernel then mounts ``/dev`` with the tmpfs defaults, half of the
+  ## RAM pages it counts at that early point of boot (mm/shmem.c), which is
+  ## neither ``MemTotal`` nor the same from one boot to the next. Measured
+  ## 2026-11-27 on ubuntu-24.04: ``size=987968k,nr_inodes=246992`` before a
+  ## bootstrap, ``size=987964k,nr_inodes=246991`` a boot later. Whether a
+  ## limit is the default is decided from that configuration, not from the
+  ## value: the early page count cannot be read back.
+  var kept: seq[string]
+  for o in superOpts.split(','):
+    if not (o.startsWith("size=") or o.startsWith("nr_inodes=")): kept.add(o)
+  kept.join(",")
+
+proc devMountConfigured*(root = ""): bool =
+  ## Whether the host configures the ``/dev`` mount's options
+  ## (``DevMountConfigPaths``, ``fstabMountsDev``). Unreadable counts as
+  ## configured, so nothing is dropped on a guess.
+  for p in DevMountConfigPaths:
+    if fileExists(root & p) or dirExists(root & p) or symlinkExists(root & p):
+      return true
+  try:
+    result = fstabMountsDev(readFile(root & "/etc/fstab"))
+  except IOError, OSError:
+    result = fileExists(root & "/etc/fstab")
+
+proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096;
+                     devConfigured = true):
     seq[tuple[key, value: string]] =
   ## ``/proc/self/mountinfo``. Key: the mount point, with ``#<n>`` appended
   ## to the second and later mounts stacked on the same point (in table
@@ -479,6 +587,8 @@ proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096):
     let fstype = post[0]
     let source = unescapeMountField(post[1])
     var superOpts = post[2]
+    if fstype == "devtmpfs" and mountPoint == "/dev" and not devConfigured:
+      superOpts = withoutDevtmpfsDefaults(superOpts)
     if fstype == "tmpfs" and memTotalKb > 0:
       let half = tmpfsHalfRamSizeOption(memTotalKb, pageSize)
       if half.len > 0:
@@ -586,6 +696,25 @@ proc parseListUnits*(text: string): seq[tuple[key, value: string]] =
     if f[2] in ["active", "failed"]:
       result.add((key: f[0], value: f[2]))
 
+proc isMemoryDerivedSysctl*(key: string): bool =
+  ## Whether ``MemoryDerivedSysctlFields`` names ``key``.
+  for m in MemoryDerivedSysctlFields:
+    if m.key == key: return true
+  false
+
+proc withoutMemoryDerived*(key, value: string): tuple[keep: bool, value: string] =
+  ## ``value`` (whitespace-normalised) with the fields
+  ## ``MemoryDerivedSysctlFields`` names for ``key`` replaced by ``-``;
+  ## ``keep`` is false when the whole value is memory-derived.
+  for m in MemoryDerivedSysctlFields:
+    if m.key != key: continue
+    if m.fields.len == 0: return (false, "")
+    var f = value.splitWhitespace()
+    for i in m.fields:
+      if i >= 1 and i <= f.len: f[i - 1] = "-"
+    return (true, f.join(" "))
+  (true, value)
+
 proc isVolatileSysctl*(key: string): bool =
   if key in VolatileSysctlKeys: return true
   for p in VolatileSysctlPrefixes:
@@ -663,7 +792,8 @@ proc collectSysctl(fp: var Fingerprint) =
           value = readFile(abs)
         except IOError, OSError:
           continue
-        fp.add(fcSysctl, key, value.splitWhitespace().join(" "))
+        let kept = withoutMemoryDerived(key, value.splitWhitespace().join(" "))
+        if kept.keep: fp.add(fcSysctl, key, kept.value)
   walk(fp, "/proc/sys", "")
 
 proc collectUnits(fp: var Fingerprint) =
@@ -734,7 +864,7 @@ proc collectFingerprint*(opts = CollectOptions(root: "/", live: true)):
       discard                    # no normalisation without it
     collectFileComponent(result, fcMounts,
       parseMountinfo(readFile("/proc/self/mountinfo"), memTotalKb,
-                     int(sysconf(SC_PAGESIZE))))
+                     int(sysconf(SC_PAGESIZE)), devMountConfigured()))
     var ephLo, ephHi = 0
     try:
       let r = readFile("/proc/sys/net/ipv4/ip_local_port_range").splitWhitespace()

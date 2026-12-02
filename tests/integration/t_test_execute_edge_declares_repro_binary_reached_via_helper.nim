@@ -662,6 +662,32 @@ suite "test execute edges follow helpers to the monitor shim":
     checkpoint(row)
     check "requiresMonitorShim: true" in row
 
+  test "convention tests whose outcome needs a monitored run declare the shim":
+    # A language convention reaches the shim only through io-mon's
+    # discovery inside PRODUCT code (``conventions/observed_reads``), which
+    # does not seed the analysis. These tests still depend on the monitor
+    # running: the Nim convention stores an emit-time run for reuse only
+    # when it was monitored, and the Go convention refuses an unobserved
+    # listing. Their execute edges did not declare the shim, so from a tree
+    # without ``build/lib`` the M18 reuse case reported a cache miss and
+    # looked like an emit-cache defect.
+    # Each now names the shim through ``useGraphBuiltMonitorShim``.
+    let repoRoot = findRepoRoot()
+    let table = readFile(repoRoot / "repro_tests.nim")
+    for source in [
+        "libs/repro_standard_provider/tests/test_emit_cache_m18.nim",
+        "libs/repro_standard_provider/tests/test_nim_convention.nim",
+        "libs/repro_standard_provider/tests/test_go_convention.nim"]:
+      checkpoint(source)
+      check "useGraphBuiltMonitorShim(" in
+        nimSourceCodeOnly(readFile(repoRoot / source))
+      let at = table.find("source: \"" & source & "\"")
+      check at >= 0
+      let rowEnd = table.find("TestSpec(", at)
+      let row = table[at ..< (if rowEnd < 0: table.len else: rowEnd)]
+      checkpoint(row)
+      check "requiresMonitorShim: true" in row
+
   test "engine: the anchor's execute-edge closure builds the monitor shim":
     let repoRoot = findRepoRoot()
     check fileExists(repoRoot / "build" / "bin" / addFileExt("repro", ExeExt))

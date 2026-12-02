@@ -159,9 +159,9 @@ TARGET = {
     "tickproof": "__requires_alt__",
     "revinode": "__requires_alt__",
     "revslashnodg": "__requires_alt__",
-    "mutrestorereq": "a carried unit does not start at boot while its restore fails",
+    "mutrestorereq": "install-unit alone: with only install-unit's drop-in",
     "mutunordered": "waits for the restore (held at its seam)",
-    "mutbylink": "a carried unit does not start at boot while its restore fails",
+    "mutbylink": "install-unit alone: with only install-unit's drop-in",
     "mutreachname": "reaches the carried directory only by its path",
     "mutacct": "round 4, account: refused while the directory is pending",
     "muttimer": "round 4, timer: refused while the directory is pending",
@@ -327,6 +327,22 @@ EXPECT.update({
     # essential trigger's failure is dropped and the apply passes.
     "mutlateess": ("e2e_addon_to_reproos_conversion_keeps_state", "red",
                    "engine build late-essential-report-dropped"),
+    # A13 review round 15: the refusal of a drop-in that re-points triggers
+    # is not called before writes.
+    "mutprefixcall": ("e2e_addon_to_reproos_conversion_keeps_state", "red",
+                      "engine build dropin-refusal-before-writes-skipped"),
+    # §13 decision 190 (2026-11-25): a secret put restarts its consumer on
+    # the root definition the operator left loaded.
+    "mutsecretput": ("e2e_addon_adopt_hand_configured_service", "red",
+                     "add-on build secret-put-unjudged"),
+    # §13 decision 192 (2026-11-25): an apply that gives sshd the restore
+    # requirement is not refused.
+    "mutessreq": ("e2e_addon_to_reproos_conversion_keeps_state", "red",
+                  "engine build essential-restore-requirement-allowed"),
+    # §13 decision 195 (2026-11-25): a retire leaves a generation's restore
+    # requirement behind.
+    "mutretire": ("e2e_addon_to_reproos_conversion_keeps_state", "red",
+                  "engine build retire-leaves-requirements"),
 })
 TARGET.update({
     "mutliveset": "a switch that changes only a service's credential judges it",
@@ -348,6 +364,10 @@ TARGET.update({
     "mutbootblock": "M4: at boot the re-assertion queues the start",
     "mutdeadactive": "M-B: a judged service a dead full apply held while it ran",
     "mutlateess": "decision 177(c): an essential trigger systemd links to a judged",
+    "mutprefixcall": "round 15: a drop-in on a dashed prefix keeping an instance",
+    "mutsecretput": "decision 190 (b): with a generator making the probe root",
+    "mutessreq": "decision 192: an apply that would make sshd require",
+    "mutretire": "decision 195: after a successful restore, retire removes",
 })
 
 ROUND4_PROBES = ["account", "timer", "pathfloored", "path", "host"]
@@ -482,12 +502,37 @@ def on_target_rec(kind, rec):
                 u.get("staged") not in (None, "active") and
                 u.get("active") not in (None, "active") and
                 u.get("recordLeft") == "")
+    if kind == "mutprefixcall":
+        # Red because the drop-in was written and the apply passed, not for
+        # another reason.
+        u = rec.get("prefixDropInRefused", {})
+        return (on_target(kind, steps) and u.get("exit") == 0 and
+                u.get("written") is True and u.get("refused") is False)
+    if kind == "mutsecretput":
+        # Red because (b)'s put restarted the probe instead of refusing, not
+        # for another reason: nothing held, reloaded or judged it.
+        u = rec.get("secretPutJudged", {}).get("b", {})
+        return (on_target(kind, steps) and u.get("refused") is False and
+                u.get("restarted") is True)
+    if kind == "mutretire":
+        # Red because a requirement drop-in survived the retire, not for
+        # another reason: the retire itself succeeded.
+        u = rec.get("carriedRetired", {})
+        return (on_target(kind, steps) and u.get("exit") == 0 and
+                u.get("requirementsAfter", "") != "")
+    if kind == "mutessreq":
+        # Red because the apply passed and wrote onto sshd, not for another
+        # reason.
+        u = rec.get("essentialRequirementRefused", {})
+        return (on_target(kind, steps) and u.get("exit") == 0 and
+                u.get("refused") is False and u.get("written", "") != "")
     if kind == "mutlateess":
         # Red because the apply passed with the late essential trigger
         # linked, not for another reason: the probe could be staged (no
         # sshd.socket on the base) and nothing held it.
         u = rec.get("lateEssentialTrigger", {})
         return (on_target(kind, steps) and u.get("sshdSocketBefore") == "not-found" and
+                u.get("activeBefore") == "active" and
                 u.get("exit") == 0 and u.get("held") == "" and
                 u.get("named") is False)
     if kind == "mutdeadactive":
@@ -677,6 +722,10 @@ def on_target_rec(kind, rec):
                 dead_hold_order(rec.get("deadJudgedActive", {})) == "after-release" and
                 rec.get("essentialHostTrigger", {}).get("ok") is True and
                 rec.get("lateEssentialTrigger", {}).get("ok") is True and
+                rec.get("lateEssentialTrigger", {}).get("active") == "active" and
+                rec.get("prefixDropInRefused", {}).get("ok") is True and
+                rec.get("essentialRequirementRefused", {}).get("ok") is True and
+                rec.get("carriedRetired", {}).get("ok") is True and
                 rec.get("decisionEssential", {}).get("exit", 0) != 0 and
                 rec.get("decisionEssential", {}).get("refused") is True and
                 rec.get("decisionEssential", {}).get("dropInWritten") is False)
@@ -1035,6 +1084,11 @@ def green_incomplete(kind, rec):
                 or lc.get("exit") in (0, None)):
             return "liveCrossCheck %r, expected refused, not started, not root" % (
                 {k: lc.get(k) for k in ("exit", "started", "ranAsRoot")})
+        # §13 decision 190: a secret put with carried state on the host
+        # judges its consumer and refuses rather than restart it as root.
+        sp = rec.get("secretPutJudged")
+        if not isinstance(sp, dict) or sp.get("ok") is not True:
+            return "secretPutJudged %r, expected ok" % (sp,)
     return None
 
 

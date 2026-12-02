@@ -146,10 +146,11 @@ suite "M17 chunk 2: the published-trace record rbpm-v2":
     let root = decodeItem(encodeMemo(everyFieldRecord()))
     check root.elems[0].text == MemoTag
     let declared = root.elems[6].elems
-    # [access, path, entryKind, executable, digest]
+    # [access, path, entryKind, executable, digest, linkTarget, resolvedKind,
+    #  unresolvedReason] (rbpm-v3; the last three are empty for a plain file)
     var sawExec = false
     for item in declared:
-      check item.elems.len == 5
+      check item.elems.len == 8
       if item.elems[1].text == "project:tools/run":
         sawExec = true
         check item.elems[2].arg == uint64(ord(iekFile))

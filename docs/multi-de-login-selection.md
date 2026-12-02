@@ -1,8 +1,8 @@
 # DEM2: Single-image login-time DE selection on ReproOS
 
-**Status.** DEM2 architecture decision -- Phase DEM of the
-[`ReproOS-Wayland-DEs-PoC`](../../reprobuild-specs/ReproOS-Wayland-DEs-PoC.milestones.org)
-campaign. Companion to:
+**Status.** DEM2 architecture decision -- Phase DEM (one image, desktop
+environment chosen at login) of the Wayland desktop-environments proof of
+concept for ReproOS. Companion to:
 
 - [`wayland-de-hyprland.md`](wayland-de-hyprland.md) (DE-H1)
 - [`wayland-de-gnome.md`](wayland-de-gnome.md) (DE-G1)
@@ -23,7 +23,7 @@ the runtime banner attempts surfacing whatever the open cascades allow.
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
 | Selection model | **Login-time (SDDM greeter UI)** | The PoC milestone spec defines DEM2 as the single-image alternative to DEM1's GRUB-cmdline `repro.de=<name>` model. The runtime hand-off is one extra step further into the boot than DEM1, so it surfaces strictly more of the cascade graph. |
-| Greeter | **SDDM 0.19.0 (jammy)** | Empirical DE-K2 finding: SDDM **works** under cascade G in real boot (validated via Hyper-V boot of DE-K1 ISO during the DE-K2 sub-agent campaign). GDM was tested in DE-G2 + fell over: gdm.service's hard dependencies on accountsservice + the gdm user-bus + the gnome-session pre-stage hit multiple unmet preconditions in the R9 minimal systemd tree. The decision is "use what works": SDDM. |
+| Greeter | **SDDM 0.19.0 (jammy)** | Empirical DE-K2 finding: sddm.service starts cleanly under cascade G in real boot (Hyper-V boot of the DE-K1 ISO during the DE-K2 sub-agent campaign). That image logs in automatically, so the boot did not exercise the greeter. GDM was tested in DE-G2 + fell over: gdm.service's hard dependencies on accountsservice + the gdm user-bus + the gnome-session pre-stage hit multiple unmet preconditions in the R9 minimal systemd tree. The decision is "use what works": SDDM. |
 | Session enumeration | **`/usr/share/wayland-sessions/*.desktop`** | freedesktop canonical path. SDDM scans this directory at greeter-start and lists one entry per `.desktop` file with a valid `[Desktop Entry]` block. The greeter UI surfaces the `Name=` line as the menu label and exec's the `Exec=` line when the user submits the form. |
 | Sessions exposed | 3 (Hyprland / GNOME / Plasma Wayland) | One `.desktop` file per DE; each `Exec=` points at the per-DE `/usr/local/bin/repro-start-<de>.sh` shim the per-DE builder already plants. Total user-visible delta vs DEM1: no GRUB cmdline parsing, no `repro-de-select.service`. |
 | Autologin | **Disabled** | DE-K1's stock `/etc/sddm.conf` carries an `[Autologin]` section that boots straight into Plasma Wayland without surfacing the greeter (this is what DE-K1's ISO ships, intentionally, to keep the Plasma path fast for gosti assertion). DEM2 strips `[Autologin]` -- otherwise the greeter never paints and the user cannot pick. |
@@ -79,17 +79,18 @@ The cascade-G debug graph (R9 systemd dbus.socket trip) was empirically
 characterised during the DE-G2 + DE-K2 sub-agent campaigns:
 
 - **GDM (DE-G2 finding)**. gdm.service hard-depends on accountsservice +
-  the gdm user-bus + `gnome-session` autostart. The R9 minimal systemd
-  install does not ship accountsservice; backporting it is a separate
-  catalog tier we did not land in DE-G1. GDM's failure was "service
+  the gdm user-bus + `gnome-session` autostart. DE-G1's closure ships the
+  accountsservice daemon ([wayland-de-gnome.md](wayland-de-gnome.md#closure)),
+  so its absence was not the cause; which of gdm's preconditions went
+  unmet in the R9 minimal systemd tree was not isolated. GDM's failure was "service
   starts, never paints greeter, eventually times out into a kernel
   panic". This was a banner failure for DE-G2.
 - **SDDM (DE-K2 finding)**. sddm.service runs as a system unit + does
   its own greeter session-bus bring-up (sourced from `/etc/sddm.conf`
   `[Wayland] CompositorCommand=`). DE-K2 boot of the DE-K1 ISO under
-  Hyper-V showed SDDM coming up cleanly, painting the greeter (autologin
-  bypassed the painted greeter -- but the service-start telemetry
-  matched the success criteria).
+  Hyper-V showed sddm.service coming up cleanly, and its service-start
+  telemetry matched the success criteria. That image logs in
+  automatically, so the greeter itself was not exercised.
 
 Conclusion: **use the working greeter**. For DEM2 we want the greeter UI
 to surface, so we strip `[Autologin]` from DE-K1's `/etc/sddm.conf`. The
@@ -237,7 +238,7 @@ banner-green runtime gate. Specifically:
 The integration test
 [`tests/integration/dem/t_dem2_login_selection.sh`](../tests/integration/dem/t_dem2_login_selection.sh)
 gates the static composition; the gosti test
-[`gosti/tests/e2e/t_gosti_hyperv_reproos_multi_de_sddm.nim`](../../gosti/tests/e2e/t_gosti_hyperv_reproos_multi_de_sddm.nim)
+[`gosti/tests/e2e/t_gosti_hyperv_reproos_multi_de_sddm.nim`](https://github.com/metacraft-labs/gosti/blob/dev/tests/e2e/t_gosti_hyperv_reproos_multi_de_sddm.nim)
 attempts a runtime probe + documents the cascade-G outcome.
 
 ## References
@@ -248,5 +249,3 @@ attempts a runtime probe + documents the cascade-G outcome.
   -- stage 4k dispatcher (MVP_DE_SELECTION_MODE).
 - [`tests/integration/dem/t_dem2_login_selection.sh`](../tests/integration/dem/t_dem2_login_selection.sh)
   -- DEM2 static composition gate.
-- [`reprobuild-specs/ReproOS-Wayland-DEs-PoC.milestones.org`](../../reprobuild-specs/ReproOS-Wayland-DEs-PoC.milestones.org)
-  DEM2 section -- campaign spec.

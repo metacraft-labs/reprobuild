@@ -70,6 +70,17 @@ type
     dpkgLog*: string
     bootIdPath*: string
     harvestStateDir*: string  ## the apt hook cursor's directory ("": stateDir)
+    legacyOutbox*: string
+      ## Where the outbox was before §13 decision 181 (``LegacyOutboxPath``),
+      ## emptied into ``outbox`` by the privileged harvest; "" where nothing
+      ## may read it.
+    legacyStateDir*: string
+      ## Where ``LegacyShipStateNames`` were before decision 181
+      ## (``EvidenceStateDir``); "" as for ``legacyOutbox``.
+    dropDir*: string
+      ## The egress check's root drop directory (§13 decision 188), emptied
+      ## into the outbox by the privileged harvest; "" where nothing may
+      ## read it (the dynamic user's own view).
     confined*: bool
       ## The host's site as root sees it: a shipping run or credential
       ## check for it runs in the shipping unit's confinement, as its
@@ -109,7 +120,8 @@ proc defaultShipSite*(): ShipSite =
     credentialKey: EvidenceCredentialKeyPath, stateDir: EvidenceShipStateDir,
     harvestStateDir: EvidenceStateDir, confined: true,
     outbox: EvidenceOutboxPath, aptHookLog: AptHookLogPath,
-    dpkgLog: "/var/log/dpkg.log",
+    dpkgLog: "/var/log/dpkg.log", dropDir: EgressDropDir,
+    legacyOutbox: LegacyOutboxPath, legacyStateDir: EvidenceStateDir,
     bootIdPath: "/proc/sys/kernel/random/boot_id")
 
 proc unitShipSite*(): ShipSite =
@@ -126,6 +138,9 @@ proc unitShipSite*(): ShipSite =
   result.outbox = EvidenceShipUnitStateDir / "outbox"
   result.aptHookLog = ""
   result.harvestStateDir = ""
+  result.dropDir = ""
+  result.legacyOutbox = ""
+  result.legacyStateDir = ""
 
 proc parseEvidenceConf*(text: string): EvidenceConf =
   ## ``key = value`` lines (``generation0.renderEvidenceConf``).
@@ -223,6 +238,287 @@ proc harvestHookWrapperEvents*(site: ShipSite; host: string): int =
     writeOutboxRecord(site.outbox, r, parts[1])
     inc result
 
+proc escapeControl*(s: string): string
+
+const DropLeftName* = "drop-left"
+  ## Under ``<shipping state>/harvest``: how many of the egress check's drop
+  ## entries the last harvest could not move into the outbox. The shipping
+  ## run counts them as queued for its backoff (``shipRunWait``), since it
+  ## cannot see the root drop directory itself.
+
+proc dropLeftPath*(stateDir: string): string = stateDir / "harvest" / DropLeftName
+
+proc harvestDropEntries*(dropDir, outbox: string; stateDir = "";
+                         otherLeft = 0): DropHarvest =
+  ## The egress check's entries in its root drop directory, each moved into
+  ## the outbox (§13 decision 188): run as root, by the shipping unit's
+  ## privileged first step and by a root caller before its confined run.
+  ## ``takeDropEntries`` follows no link, takes regular files only, each
+  ## under ``DropEntryMaxBytes``, and moves anything else aside unread. What
+  ## was moved aside and what could not be moved is printed, every name
+  ## escaped (it is a name the writer chose). With ``stateDir`` (the shipping
+  ## unit's state as root sees it), the count left behind is written there
+  ## for the shipping run's backoff (``dropLeftPath``).
+  if dropDir.len == 0: return
+  result = takeDropEntries(dropDir, DropEntryMaxBytes,
+    take = proc (e: DropEntry) = writeOutboxEntry(outbox, e.name, e.bytes))
+  for r in result.asideNames & result.left:
+    stderr.write("repro-addon evidence: drop entry " & escapeControl(r) & "\n")
+  for r in displacedAsideNotes:
+    stderr.write("repro-addon evidence: " & escapeControl(r) & "\n")
+  displacedAsideNotes.setLen(0)
+  if stateDir.len > 0:
+    try:
+      # ``otherLeft``: the legacy outbox's entries this harvest could not
+      # move, which keep the path unit's DirectoryNotEmpty= true as well.
+      writeDelegatedEntry(stateDir / "harvest", DropLeftName,
+                          $(result.left.len + otherLeft) & "\n", mode = 0o644)
+    except CatchableError as e:
+      stderr.write("repro-addon evidence: cannot record the drop entries " &
+        "left: " & escapeControl(e.msg) & "\n")
+
+proc dropLeft(stateDir: string): int =
+  try: parseInt(readFile(dropLeftPath(stateDir)).strip())
+  except CatchableError: 0
+
+const LegacyLeftName* = "legacy-left"
+  ## Under ``<shipping state>/harvest``: how many legacy outbox entries the
+  ## privileged harvest handed over but could not yet remove
+  ## (``moveLegacyShipState``), the only entries that could leave twice.
+  ## Written "1" before a move starts, so a move killed in the middle leaves
+  ## it non-zero, and that count once it ends, whatever stopped it. While it
+  ## is non-zero a shipping run ships nothing; the next harvest runs the
+  ## move again because of it (A11 round 27, M1), so it never stays non-zero
+  ## once a move finishes.
+
+proc legacyLeftPath*(stateDir: string): string =
+  stateDir / "harvest" / LegacyLeftName
+
+proc legacyLeft*(stateDir: string): int =
+  try: parseInt(readFile(legacyLeftPath(stateDir)).strip())
+  except CatchableError: 0
+
+type
+  LegacyMove* = object
+    ## What one ``moveLegacyShipState`` did.
+    found*: bool             ## there was legacy state to move, or an
+                             ## unfinished move's mark to clear
+    skipped*: string         ## why it moved nothing ("" when it ran)
+    entries*: DropHarvest    ## the legacy outbox's entries
+    asideOutbox*: string     ## the legacy outbox's place held something
+                             ## other than a directory, moved aside: what
+    stateMoved*: seq[string] ## state files carried over
+    stateKept*: seq[string]  ## legacy state files dropped because the
+                             ## dynamic user's state has a newer one
+    stateLeft*: seq[string]  ## state files that could not be moved, with why
+
+proc hasLegacyShipState*(site: ShipSite): bool =
+  ## Whether ``site`` names legacy state and any of it is there: anything
+  ## but a directory in the legacy outbox's place, an entry in that
+  ## directory, or a ``LegacyShipStateNames`` file. Judged without following
+  ## a link. An empty legacy outbox is no legacy state: the harvest never
+  ## removes it (A11 round 28, M-b), so it is there on every migrated host.
+  if site.legacyOutbox.len > 0:
+    var st: Stat
+    if lstat(site.legacyOutbox.cstring, st) == 0:
+      if not S_ISDIR(st.st_mode): return true
+      when mutated("legacy-outbox-removed-when-empty"):
+        return true
+      if dirHasEntries(site.legacyOutbox): return true
+  if site.legacyStateDir.len > 0:
+    for n in LegacyShipStateNames:
+      var st: Stat
+      if lstat((site.legacyStateDir / n).cstring, st) == 0: return true
+  false
+
+proc stateOrder(name, bytes: string): BiggestInt =
+  ## How new a shipping state file is, by what it records, or -1 when its
+  ## bytes say nothing about that: the receipt by the sink's chain head
+  ## (``SinkReceipt.headSeq``: the sink only ever extends its chain), the
+  ## shipping and heartbeat times by their milliseconds.
+  try:
+    case name
+    of "receipt": BiggestInt(decodeReceipt(bytes).headSeq)
+    of "last-ship", "last-heartbeat": parseBiggestInt(bytes.strip())
+    else: -1
+  except CatchableError:
+    -1
+
+proc moveLegacyShipState*(site: ShipSite;
+                          lockWaitMs = ShipLockWaitSec * 1000): LegacyMove =
+  ## The shipping state of a host an engine before §13 decision 181
+  ## bootstrapped, moved into the dynamic user's state directory (the
+  ## operator's decision of 2026-11-26, "Migrate existing hosts"). Run as
+  ## root by the privileged harvest, before any shipping run that follows
+  ## it, on every harvest: the engine units that keep the bootstrap engine
+  ## (the store-verify and secrets units, the apt hook) write their records
+  ## into the legacy outbox for the host's life, and the harvest absorbs
+  ## them as a steady state (A11 round 27).
+  ##
+  ## - A legacy outbox place that holds anything but a directory (a link, a
+  ##   FIFO, a file: the egress check, uid 0 with the evidence directory
+  ##   writable, can plant one) is moved aside unread and reported; it never
+  ##   holds shipping up.
+  ## - Every regular ``*.evr`` entry of the legacy outbox is handed into the
+  ##   outbox under its own name and then removed (``takeDropEntries``: no
+  ##   link followed, anything else moved aside unread into
+  ##   ``outbox-rejected``). A move killed between the two leaves the entry
+  ##   in both places, and the next run hands it over again under the same
+  ##   name, replacing the copy: no entry is lost and none is queued twice.
+  ## - Each ``LegacyShipStateNames`` file is carried over unless the dynamic
+  ##   user's state already has a newer one (``stateOrder``: the receipt by
+  ##   the sink's chain head, the times by their value; for the others the
+  ##   dynamic user's is kept), and then removed.
+  ## - ``legacyLeftPath`` is "1" while the move runs and the count of
+  ##   entries handed over but not removed after it, written whatever
+  ##   stopped the move; a mark left non-zero by a killed move makes the
+  ##   next harvest run the move again, which clears it.
+  ##
+  ## Serialised by a root lock in the legacy state directory, and by the
+  ## earlier engine's own shipping lock there (``ship.lock``), so neither a
+  ## second root caller nor a shipping run of that engine (its units kept
+  ## as installed when an apply's dynamic engine had no static image to
+  ## re-point at, §13 decision 174) takes an entry the move hands over. A
+  ## lock not taken in ``lockWaitMs`` skips the move, reported, and leaves
+  ## the mark as it was. Nothing to do: returns at once and writes nothing.
+  let pending = when mutated("legacy-left-not-rerun"): false
+                else: legacyLeft(site.stateDir) > 0
+  if not hasLegacyShipState(site) and not pending: return
+  result.found = true
+  createDir(site.legacyStateDir)
+  var lock, shipLock: ReproFileLock
+  try:
+    lock = acquireExclusiveLockWithin(site.legacyStateDir / "legacy-move.lock",
+                                      lockWaitMs)
+  except IOError as e:
+    result.skipped = "another move holds its lock: " & e.msg
+    return
+  defer: releaseExclusiveFileLock(lock)
+  when not mutated("legacy-move-ignores-ship-lock"):
+    try:
+      shipLock = acquireExclusiveLockWithin(site.legacyStateDir / "ship.lock",
+                                            lockWaitMs)
+    except IOError as e:
+      result.skipped = "a shipping run of the earlier engine holds " &
+        site.legacyStateDir / "ship.lock" & ": " & e.msg
+      return
+  defer: releaseExclusiveFileLock(shipLock)
+  # And this engine's own shipping lock in the dynamic user's state (A11
+  # round 28, L3): no confined shipping run overlaps the move. Made 0666 if
+  # absent: the directory is the dynamic user's alone (0700), and a lock
+  # file root made 0600 would stop that user ever locking it again. Taken
+  # without following a link (``acquireExclusiveLockWithin``).
+  var confinedLock: ReproFileLock
+  when not mutated("legacy-move-ignores-confined-lock"):
+    try:
+      ensureDelegatedState(site.stateDir)
+      confinedLock = acquireExclusiveLockWithin(site.stateDir / "ship.lock", lockWaitMs,
+                                                mode = 0o666)
+    except IOError, OSError:
+      result.skipped = "a shipping run holds " & site.stateDir / "ship.lock" & ": " &
+        getCurrentExceptionMsg()
+      return
+  defer: releaseExclusiveFileLock(confinedLock)
+  writeDelegatedEntry(site.stateDir / "harvest", LegacyLeftName, "1\n",
+                      mode = 0o644)
+  try:
+    # The state files first: a receipt carried over before any entry moves
+    # is the head the entries' shipping continues from.
+    for n in LegacyShipStateNames:
+      let src = site.legacyStateDir / n
+      var st: Stat
+      if lstat(src.cstring, st) != 0: continue
+      if not S_ISREG(st.st_mode) or st.st_size > MaxRecordBytes:
+        # Root's own directory: only root wrote there. Anything else is not
+        # shipping state, and is left for the operator, reported.
+        result.stateLeft.add(n & ": not a regular file of at most " &
+          $MaxRecordBytes & " bytes; left in " & site.legacyStateDir)
+        continue
+      try:
+        let bytes = readRecordFileNoFollow(src)
+        var keepTheirs = delegatedStateFileExists(site.stateDir, n)
+        when not mutated("legacy-state-newer-dropped"):
+          if keepTheirs:
+            # Bytes the dynamic user wrote, read bounded and not through a
+            # link, and only compared: never executed or decoded further.
+            let theirs = try: readRecordFileNoFollow(site.stateDir / n)
+                         except CatchableError: ""
+            let mine = stateOrder(n, bytes)
+            if mine >= 0 and mine > stateOrder(n, theirs): keepTheirs = false
+        if keepTheirs:
+          result.stateKept.add(n)
+        else:
+          writeDelegatedStateFile(site.stateDir, n, bytes)
+          result.stateMoved.add(n)
+        if crashPointHook != nil: crashPointHook("state-copied:" & n)
+        if posix.unlink(src.cstring) != 0 and errno != ENOENT:
+          raiseOSError(osLastError(), "remove " & src)
+      except OSError, IOError, ValueError:
+        result.stateLeft.add(n & ": " & getCurrentExceptionMsg())
+    var ost: Stat
+    let outboxThere = site.legacyOutbox.len > 0 and
+                      lstat(site.legacyOutbox.cstring, ost) == 0
+    if outboxThere and not S_ISDIR(ost.st_mode) and
+        not mutated("legacy-outbox-not-dir-raises"):
+      let failed = moveAsidePath(site.legacyOutbox)
+      result.asideOutbox = "the legacy outbox " & site.legacyOutbox &
+        " is not a directory; " & (if failed.len == 0:
+          "moved aside unread to " & dropAsideDir(site.legacyOutbox)
+        else: "could not be moved aside (" & failed & "), removed if it could be")
+    elif outboxThere:
+      when mutated("legacy-move-skips-outbox"):
+        discard
+      else:
+        try:
+          result.entries = takeDropEntries(site.legacyOutbox, MaxRecordBytes,
+            take = proc (e: DropEntry) =
+              writeOutboxEntry(site.outbox, e.name, e.bytes))
+        except OSError as e:
+          # The directory could not be opened: nothing was handed over, so
+          # nothing can leave twice; reported, and shipping goes on.
+          result.entries.left.add(site.legacyOutbox & ": " & e.msg)
+      # The emptied legacy outbox stays (A11 round 28, M-b). The engine units
+      # that keep the bootstrap engine write into it with mkdir, a staged
+      # write and a rename; removing it in that window made the write fail
+      # and lost the record's off-host copy.
+      when mutated("legacy-outbox-removed-when-empty"):
+        if result.entries.left.len == 0:
+          discard posix.rmdir(site.legacyOutbox.cstring)
+          if crashPointHook != nil: crashPointHook("legacy-rmdir")
+  except CrashPointKill:
+    raise                 # tests only: a kill writes nothing more
+  except CatchableError:
+    # Whatever stopped the move, the mark says what may now leave twice.
+    writeDelegatedEntry(site.stateDir / "harvest", LegacyLeftName,
+                        $result.entries.stuck.len & "\n", mode = 0o644)
+    raise
+  writeDelegatedEntry(site.stateDir / "harvest", LegacyLeftName,
+                      $result.entries.stuck.len & "\n", mode = 0o644)
+
+proc reportLegacyMove(m: LegacyMove) =
+  ## The move on stdout (what moved) and stderr (what did not), every name
+  ## escaped.
+  if not m.found: return
+  if m.skipped.len > 0:
+    stderr.write("repro-addon evidence: the shipping state from before " &
+      "decision 181 was not moved this time: " & escapeControl(m.skipped) & "\n")
+    return
+  if m.asideOutbox.len > 0:
+    stderr.write("repro-addon evidence: " & escapeControl(m.asideOutbox) & "\n")
+  if m.entries.moved > 0 or m.stateMoved.len > 0:
+    stdout.write("evidence: moved " & $m.entries.moved & " queued record(s)" &
+      (if m.stateMoved.len > 0: " and " & m.stateMoved.join(", ") else: "") &
+      " from before the shipping unit's own user (§13 decision 181)\n")
+  for k in m.stateKept:
+    stdout.write("evidence: kept the shipping state's newer " & k &
+      "; removed the one from before decision 181\n")
+  for r in m.entries.asideNames & m.entries.left & m.stateLeft:
+    stderr.write("repro-addon evidence: legacy shipping state: " &
+      escapeControl(r) & "\n")
+  for r in displacedAsideNotes:
+    stderr.write("repro-addon evidence: " & escapeControl(r) & "\n")
+  displacedAsideNotes.setLen(0)
+
 const
   StaleOutboxMs* = 60_000'i64
     ## A file in the outbox that is not an entry (a torn ``.tmp`` of a
@@ -286,6 +582,17 @@ proc runEvidenceShip*(site: ShipSite; conf: EvidenceConf; host: string;
         ": " & e.msg
       return
   defer: releaseExclusiveFileLock(lock)
+  # The move of the shipping state from before §13 decision 181 has not
+  # finished (``moveLegacyShipState``): an entry it handed over may still be
+  # in the legacy outbox too, so nothing ships until the next harvest has
+  # finished it (the owner's decision of 2026-11-26).
+  when not mutated("legacy-ship-ungated"):
+    if legacyLeft(site.stateDir) > 0:
+      result.pending = outboxEntries(site.outbox).len
+      result.error = "the shipping state from before the shipping unit's " &
+        "own user has not been moved yet (" & legacyLeftPath(site.stateDir) &
+        "); nothing ships until the privileged harvest has moved it"
+      return
   discard clearStaleOutbox(site, host)
   result = runEvidenceShipOnce(site, conf, host, forceHeartbeat)
   when mutated("evidence-path-changed-only"):
@@ -439,7 +746,13 @@ proc shipRunWait*(site: ShipSite; heartbeatSec: int): int =
   except CatchableError: discard
   when mutated("ship-no-backoff"):
     return 0
-  if outboxBusy(site.outbox):
+  # Drop entries the privileged harvest could not move count as queued
+  # too (A11 round 26): the path unit's DirectoryNotEmpty= on the drop
+  # directory would otherwise restart the unit at once, for ever.
+  let dropBusy = when mutated("ship-backoff-ignores-drop"): false
+                 else: dropLeft(site.stateDir) > 0
+  let legacyBusy = legacyLeft(site.stateDir) > 0
+  if outboxBusy(site.outbox) or dropBusy or legacyBusy:
     inc failures
     try:
       createDir(site.stateDir)
@@ -613,10 +926,35 @@ proc shipFor*(site: ShipSite; conf: EvidenceConf; host: string;
     s.confined = false
     return runEvidenceShip(s, conf, host, forceHeartbeat)
   result.hookEvents = harvestHookWrapperEvents(site, host)
+  var legacyNotMoved = 0
+  try:
+    let m = moveLegacyShipState(site)
+    reportLegacyMove(m)
+    legacyNotMoved = m.entries.left.len
+  except CatchableError as e:
+    # The move records what may leave twice in ``legacyLeftPath``, so the
+    # confined run below ships nothing only while that is so.
+    stderr.write("repro-addon evidence: the shipping state from before " &
+      "the shipping unit's own user: " & escapeControl(e.msg) & "\n")
+  var dropLeftOver = 0
+  try:
+    dropLeftOver = harvestDropEntries(site.dropDir, site.outbox,
+                                      site.stateDir, legacyNotMoved).left.len
+  except CatchableError as e:
+    # A drop directory that cannot be opened (a link or a file in its
+    # place) ships nothing from it, and says so; the outbox still ships.
+    stderr.write("repro-addon evidence: the egress check's drop directory " &
+      escapeControl(site.dropDir) & ": " & escapeControl(e.msg) & "\n")
   var cmd = @["evidence-ship", "--no-backoff"]
   if forceHeartbeat: cmd.add("--heartbeat")
   let r = runConfined(conf, cmd)
   result.pending = outboxEntries(site.outbox).len
+  # Drop entries still not moved are queued records too (uninstall's gate).
+  when not mutated("uninstall-ignores-drop"):
+    result.pending += dropEntryNames(site.dropDir).len
+  # So are the legacy outbox's entries not yet moved.
+  if site.legacyOutbox.len > 0:
+    result.pending += dropEntryNames(site.legacyOutbox).len
   if r.exitCode != 0:
     result.error = "the confined shipping run (" & confinedReproExe() &
       ") exited " & $r.exitCode & ": " & r.output.strip()
@@ -629,18 +967,57 @@ proc inConfinedRun(): bool =
   ## runs (``EvidenceShipConfinedEnv``).
   getEnv(EvidenceShipConfinedEnv) == "1"
 
+proc runHarvest*(site: ShipSite; host: string): int
+
 proc runEvidenceHarvestCommand*(): int =
   ## ``repro system addon evidence-harvest``: the shipping unit's
   ## privileged ``ExecStartPre=+`` step. Turns the apt hook wrapper's
-  ## events in root's log into outbox entries; reads nothing from the
-  ## network.
+  ## events in root's log into outbox entries, and moves the egress check's
+  ## entries from its root drop directory into the outbox (§13 decision
+  ## 188); reads nothing from the network.
+  runHarvest(defaultShipSite(), readHost())
+
+proc runHarvest*(site: ShipSite; host: string): int =
+  ## ``evidence-harvest`` for ``site``. Each half's failure is reported and
+  ## does not fail the step (A11 round 26): an ``ExecStartPre=+`` that
+  ## failed would stop the shipping run, and with it every record already
+  ## in the outbox.
+  var failed = false
+  var legacyNotMoved = 0
   try:
-    let n = harvestHookWrapperEvents(defaultShipSite(), readHost())
-    if n > 0: stdout.write("evidence: " & $n & " apt hook event(s)\n")
-    0
+    # The shipping state from before §13 decision 181 (the owner's
+    # decision of 2026-11-26), before anything else lands in the outbox.
+    let m = moveLegacyShipState(site)
+    reportLegacyMove(m)
+    legacyNotMoved = m.entries.left.len
   except CatchableError as e:
-    stderr.write("repro system addon evidence-harvest: " & e.msg & "\n")
-    2
+    failed = true
+    stderr.write("repro system addon evidence-harvest: the shipping state " &
+      "from before the shipping unit's own user: " & escapeControl(e.msg) &
+      "\n")
+  try:
+    let n = harvestHookWrapperEvents(site, host)
+    if n > 0: stdout.write("evidence: " & $n & " apt hook event(s)\n")
+  except CatchableError as e:
+    failed = true
+    stderr.write("repro system addon evidence-harvest: the apt hook's " &
+      "events: " & escapeControl(e.msg) & "\n")
+  try:
+    # The egress check's entries (§13 decision 188).
+    let h = harvestDropEntries(site.dropDir, site.outbox, site.stateDir,
+                               legacyNotMoved)
+    if h.moved > 0: stdout.write("evidence: " & $h.moved & " egress check entr" &
+                                 (if h.moved == 1: "y" else: "ies") & "\n")
+  except CatchableError as e:
+    failed = true
+    stderr.write("repro system addon evidence-harvest: the egress check's " &
+      "drop directory " & escapeControl(site.dropDir) & ": " &
+      escapeControl(e.msg) & "\n")
+  when mutated("harvest-failure-fails-step"):
+    return (if failed: 2 else: 0)     # FALSIFYING BUILD: the step fails
+  else:
+    discard failed
+    0
 
 proc runEvidenceShipCommand*(heartbeat, noBackoff: bool): int =
   ## ``repro system addon evidence-ship [--heartbeat]`` (the shipping unit);

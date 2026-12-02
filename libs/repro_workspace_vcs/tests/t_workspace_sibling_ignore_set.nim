@@ -21,6 +21,16 @@
 ##     symlinked checkout, ``/name/`` for a real directory.
 ##   - ``regeneration_is_idempotent`` — two runs produce byte-identical
 ##     bytes and the second reports no change.
+##   - ``ensure_root_file_adds_only_that_entry`` — the narrow update a root
+##     file's writer uses adds its one entry, keeps the entries already
+##     written, and does NOT ignore an untracked directory that appeared
+##     since: a verb mid-edit may have just created a manifest directory it is
+##     about to ``git add``. A tracked root file is never added.
+##   - ``ensure_root_file_reaches_git_in_a_worktree_and_a_nested_root`` — the
+##     entry is written to the ``info/exclude`` git actually reads: the COMMON
+##     git dir for a linked worktree (not ``.git/worktrees/<name>``), and
+##     under the root's prefix when the root sits below the top level.
+##     Asserted through ``git status``, not by reading the file back.
 ##
 ## Skip rule: ``git`` missing on PATH (the convention the workspace suite
 ## already follows).
@@ -244,3 +254,83 @@ suite "workspace sibling ignore set":
       check "/middle-repo/" in entriesOnly
       check "/zeta-repo/" in entriesOnly
       check entriesOnly == entriesOnly.sorted()
+
+  test "ensure_root_file_adds_only_that_entry":
+    # `git` missing is a hard failure here, not a skip: a skip reads as a pass.
+    let gitBin = findExe("git")
+    doAssert gitBin.len > 0, "git must be on PATH for this case"
+    block:
+      let scratch = createTempDir("repro-sibling-ignore-root-file-", "")
+      defer: removeDir(scratch)
+      let root = scratch / "workspace"
+      seedWorkspaceRoot(gitBin, root)
+      createDir(root / "sibling-a")
+      check refreshWorkspaceSiblingIgnores(gitBin, root).ok
+
+      # A verb mid-edit has just created a manifest directory and is about to
+      # `git add` it. Untracked, so a FULL refresh would ignore it now.
+      createDir(root / "repos")
+      writeFile(root / "repos" / "lib.toml", "remote = \"x\"\n")
+
+      # Start from a block that does not list the index yet.
+      block:
+        var kept: seq[string]
+        for line in readFile(excludePath(root)).splitLines():
+          if line != GeneratedIndexIgnoreEntry:
+            kept.add(line)
+        writeFile(excludePath(root), kept.join("\n"))
+
+      let added = ensureRootFileIgnored(gitBin, root, GeneratedIndexIgnoreEntry)
+      check added.ok
+      check added.changed
+      let inside = managedBlock(readFile(excludePath(root)))
+      # PRIMARY: the new manifest directory is still addable.
+      check "/repos/" notin inside
+      discard git(gitBin, root, "add", "repos")
+      # The entry was added, and the entries already written were kept.
+      check GeneratedIndexIgnoreEntry in inside
+      check "/sibling-a/" in inside
+      check LocalSettingsIgnoreEntry in inside
+
+      # Idempotent: a second call leaves the file alone.
+      check not ensureRootFileIgnored(gitBin, root,
+        GeneratedIndexIgnoreEntry).changed
+
+      # A root that TRACKS the file does not get it ignored.
+      let other = scratch / "tracking"
+      seedWorkspaceRoot(gitBin, other)
+      writeFile(other / "workspace-projects.md", "committed\n")
+      discard git(gitBin, other, "add", "workspace-projects.md")
+      discard git(gitBin, other, "commit", "-m", "track")
+      check ensureRootFileIgnored(gitBin, other, GeneratedIndexIgnoreEntry).ok
+      let otherText =
+        if fileExists(excludePath(other)): readFile(excludePath(other)) else: ""
+      check GeneratedIndexIgnoreEntry notin managedBlock(otherText)
+
+  test "ensure_root_file_reaches_git_in_a_worktree_and_a_nested_root":
+    # `git` missing is a hard failure here, not a skip: a skip reads as a pass.
+    let gitBin = findExe("git")
+    doAssert gitBin.len > 0, "git must be on PATH for this case"
+    block:
+      let scratch = createTempDir("repro-sibling-ignore-worktree-", "")
+      defer: removeDir(scratch)
+      let main = scratch / "main"
+      seedWorkspaceRoot(gitBin, main)
+
+      # A linked worktree is the workspace root. Its `--absolute-git-dir` is
+      # `main/.git/worktrees/linked`, whose `info/exclude` git never reads.
+      let linked = scratch / "linked"
+      discard git(gitBin, main, "worktree", "add", "-q", "-b", "side", linked)
+      check ensureRootFileIgnored(gitBin, linked, GeneratedIndexIgnoreEntry).ok
+      writeFile(linked / "workspace-projects.md", "generated\n")
+      # PRIMARY: git itself no longer reports the file.
+      check git(gitBin, linked, "status", "--porcelain").strip() == ""
+
+      # A root nested below its repository's top level: the entry carries the
+      # prefix, because the block is anchored at the top level.
+      let nested = main / "sub"
+      createDir(nested)
+      check ensureRootFileIgnored(gitBin, nested, GeneratedIndexIgnoreEntry).ok
+      writeFile(nested / "workspace-projects.md", "generated\n")
+      check git(gitBin, main, "status", "--porcelain").strip() == ""
+      check "/sub/workspace-projects.md" in managedBlock(readFile(excludePath(main)))

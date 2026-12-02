@@ -22,9 +22,12 @@
 ##   * a contribution for a package no import defines, or pinned to an
 ##     interface other than the one the imports publish for it, is refused
 ##     (a contribution to a package defined elsewhere is not read yet);
-##   * an import that cannot be read (the commit is missing from the shared
-##     clone, its artifacts fail their checks, the declared
-##     `interface_artifact` does not match) refuses the verb.
+##   * a pinned commit missing from the shared clone is fetched first
+##     (`home_catalog_fetch`, Federated-Catalog-Imports.md § Home profiles,
+##     "Fetching the pin"); an import that still cannot be read (the fetch
+##     failed, the remote does not serve the commit, its artifacts fail their
+##     checks, the declared `interface_artifact` does not match) refuses the
+##     verb.
 
 import std/[algorithm, options, os, strutils, tables]
 
@@ -36,6 +39,7 @@ import repro_lock/catalog_imports # CatalogImportKind
 import repro_home_apply/catalog_projection
 
 import ./catalog_discovery
+import ./home_catalog_fetch
 
 const HomeImportSuffix = " (Federated-Catalog-Imports.md § Home profiles)"
 
@@ -83,8 +87,18 @@ proc readHomeCatalogImports*(profilePath: string): ImportedCatalogs =
         HomeImportSuffix)
       continue
     try:
-      let catalog = discoverCatalogAt(d.repo, d.remote, "", d.commit,
-        profileDir)
+      var catalog: DiscoveredCatalog
+      try:
+        catalog = discoverCatalogAt(d.repo, d.remote, "", d.commit,
+          profileDir)
+      except CatalogRevisionAbsent:
+        # The one refusal a fetch can cure: no shared clone yet, or one that
+        # lacks the pinned commit. Fetch exactly that pin through the
+        # refresh edge and read again; the second read applies every check
+        # and its refusal, if any, is final ("Fetching the pin").
+        discard fetchHomeCatalogPin(d.repo, d.remote, d.commit, profileDir)
+        catalog = discoverCatalogAt(d.repo, d.remote, "", d.commit,
+          profileDir)
       if d.interfaceArtifact.len > 0 and
           catalog.interfaceArtifact != d.interfaceArtifact:
         refusals.add("catalog \"" & d.repo & "\" (" & d.remote & ") at " &

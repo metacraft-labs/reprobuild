@@ -551,6 +551,22 @@ proc isProviderModePath(path: string): bool =
     # Runs the Rust convention's emitter (``rustConvention().emitFragment``),
     # whose fallback path reaches ``buildPackageFragment``.
     "tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim",
+    # Run the Rust convention's emitter over a crates.io workspace, whose
+    # Mode A path (cargo's plan) and Mode B fallback both reach
+    # ``buildPackageFragment``.
+    "tests/integration/t_rqe_cg5_no_mixed_rlibs.nim",
+    "tests/integration/t_rqe_cg5_plan_completes_to_cargos_argv.nim",
+    "tests/integration/t_rqe_cg5_plan_edges_lower_isolated.nim",
+    "tests/integration/t_rqe_cg5_registry_lift_graph_production.nim",
+    "tests/integration/t_rqe_cg5_registry_lift_is_gated.nim",
+    # Build a crates.io workspace with `repro build` through the same
+    # support module, which imports the Rust convention.
+    "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
+    "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+    # Lower the plan edge from the Rust convention's real fragment
+    # (`rqe_cg5_plan_edge_support.planEdges`).
+    "tests/integration/" &
+      "test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/unit/t_from_source_cabal_recognition.nim",
     "tests/unit/t_from_source_cargo_recognition.nim",
     "tests/unit/t_from_source_go_recognition.nim",
@@ -1112,7 +1128,12 @@ const
 
   ReferenceScanRoots = ["tests", "libs", "tools", "scripts", "apps", "recipes",
     ".github"]
-  ReferenceScanRootFiles = ["repro.nim", "Justfile", "config.nims"]
+  ReferenceScanRootFiles = ["repro.nim", "repro_recipe_support.nim",
+    "Justfile", "config.nims"]
+    ## ``repro_recipe_support.nim`` is the part of the recipe ``repro.nim``
+    ## includes for the engine's compiles; it is the recipe's text as much
+    ## as ``repro.nim`` is, so it is scanned, and excluded, alike.
+  RecipeFiles = ["repro.nim", "repro_recipe_support.nim"]
   ReferenceScanExts = [".nim", ".nims", ".py", ".sh", ".ps1", ".yml",
     ".yaml", ".toml", ".txt"]
 
@@ -1169,10 +1190,11 @@ proc scanReferencedStems(repoRoot: string; stems: HashSet[string]):
     # the inventory's tests name stems as DATA about sources, never as
     # binaries to run, and would keep ~50 sources single for nothing.
     let ext = rel.splitFile.ext
-    # ``repro.nim`` is excluded: every test it names is either handled per
-    # source above (and asserted there) or only gains typed inputs, which a
-    # group's execute edge takes the union of.
-    if rel != "repro.nim" and
+    # The recipe (``repro.nim`` and the file it includes) is excluded: every
+    # test it names is either handled per source above (and asserted there)
+    # or only gains typed inputs, which a group's execute edge takes the
+    # union of.
+    if rel notin RecipeFiles and
         (ext in [".nim", ".nims", ".sh", ".yml", ".yaml"] or rel == "Justfile"):
       let own = rel.splitFile.name
       var at = text.find('"')

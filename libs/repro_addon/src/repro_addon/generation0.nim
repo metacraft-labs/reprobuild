@@ -135,6 +135,17 @@ const
   BootHoldTimeoutSec* = 60
     ## The boot-hold unit's start timeout: it is on the base's boot path,
     ## and it writes a few files and reloads systemd once.
+  BootOnlyUnits* = [BootHoldUnit, BootConfirmUnit]
+    ## The add-on's units that run only at boot and are never started at run
+    ## time (§10.1, §13 decision 196): the boot-hold unit, which
+    ## ``sysinit.target`` requires and which re-arms a pending switch's holds
+    ## before any trigger starts, and the boot-confirm unit, a boot run of the
+    ## replay with the boot's confirm cap. Both are conditioned on the pending
+    ## marker, which every switch and recovery writes before it starts
+    ## anything, and are inactive once they have run, so neither a switch
+    ## (``transitions.planTransitions``, the ``bootOnly`` fact) nor a recovery
+    ## (``reassert.committedStarts``) may read "enabled and not active" as
+    ## "start it": the start would run the boot-time script at run time.
   PendingMarkerPath* = "/var/lib/repro/system/addon/pending"
     ## The pending-switch marker (``static_tree.pendingMarkerPath`` of the
     ## system state directory), the boot-hold unit's condition.
@@ -231,6 +242,31 @@ const
     ## each entry through descriptors that follow no link and hand it to
     ## that user (``record_dir.writeDelegatedEntry``). A root reader takes
     ## only entry names from it, never their bytes (§13 decision 181).
+  LegacyOutboxPath* = EvidenceDirPath & "/outbox"
+    ## Where the outbox was before §13 decision 181: root's, under the
+    ## evidence directory. A host an engine before it bootstrapped still has
+    ## its queued records there, and an engine unit not yet re-pointed may
+    ## still write there; the privileged harvest moves them into the dynamic
+    ## user's outbox (``evidence_ship.moveLegacyShipState``, the owner's
+    ## decision of 2026-11-26).
+  LegacyShipStateNames* = ["receipt", "last-ship", "last-heartbeat",
+                           "ship-failures", "ship-broken"]
+    ## The shipping state that was in ``EvidenceStateDir`` before decision
+    ## 181 and is in the dynamic user's state directory since: the sink's
+    ## last receipt, the shipping and heartbeat times, the backoff count and
+    ## the last broken-credential report. The apt hook harvest's cursor
+    ## (``apt-hook.cursor``) and the sink credential stay in
+    ## ``EvidenceStateDir``, where root keeps reading them.
+  EgressDropDir* = EvidenceDirPath & "/egress-drop"
+    ## The egress check's sink-form entries (§13 decision 188): a root-owned
+    ## directory inside the root-only evidence directory, which the check
+    ## writes without ``CAP_DAC_OVERRIDE``. The shipping unit's privileged
+    ## first step (``ExecStartPre=+ ... evidence-harvest``) moves each entry
+    ## into the outbox: not through a link, regular files only, each under
+    ## ``DropEntryMaxBytes``.
+  DropEntryMaxBytes* = 256 * 1024
+    ## The largest drop entry the harvest moves; a larger one is removed and
+    ## reported (an egress check record is a few hundred bytes).
   EvidenceShipConfinedEnv* = "REPRO_ADDON_SHIP_CONFINED"
     ## Set in the shipping unit and its transient runs: the shipping and
     ## credential-check commands decode the sink's bytes only where it is
@@ -382,6 +418,24 @@ const
     ## Its trace (the fetch, the substitution and a profile compile with
     ## the host's C compiler) uses nothing it takes away; see
     ## ``PrivilegedSyscallFilter`` for how it is derived.
+
+const EgressUnitsFloor* =
+  when mutated("egress-units-unhardened"): ""
+  else:
+    "MemoryDenyWriteExecute=yes\n" & FetchSyscallFilter &
+    "SystemCallErrorNumber=EPERM\n"
+  ## The CONF-1 settings the egress observer and its check had left unset
+  ## with no reason given (A11 round 28): ``nft`` and the add-on binary
+  ## need no writable-and-executable memory, and both run within the fetch
+  ## unit's filter, the policy recipe (``@system-service`` without
+  ## ``@privileged @resources @obsolete``). The filter is derived as CONF-3
+  ## derives the others (``PrivilegedSyscallFilter``):
+  ## ``t_e2e_addon_unit_syscall_filters_cover_their_traces`` drives both
+  ## units -- the table loaded, reloaded and deleted, the check reading its
+  ## counters after every fetch -- and under
+  ## ``REPRO_ADDON_SYSCALL_BASELINE=1`` neither made a call outside the
+  ## recipe (Debian 13); by default it runs them under this filter with
+  ## kill and finds no kill.
 
 proc privilegedConfinement*(network: bool): string =
   ## The CONF-1 floor of the add-on's root units -- the apply unit, and the
@@ -705,8 +759,9 @@ proc bootHoldScript*(): string =
   # The units to hold conservatively. A failed listing is not "nothing to
   # hold" (A9 review round 21, M4): ``&&`` makes ``ls``'s status the
   # status of the subshell that writes the list, which then takes the
-  # fail-closed path; otherwise the loop's status is 0 (every branch of its
-  # ``case`` ends in a command that succeeds).
+  # fail-closed path, and so does a line of the list that cannot be
+  # written (round 22). The subshell's ``exit 1`` is the script's only
+  # non-zero exit, and it ends the subshell, not the script.
   let conservative =
     when mutated("boot-hold-ls-failure-ignored"):
       # FALSIFYING MUTATION: round 20's loop over the listing's output,
@@ -714,11 +769,22 @@ proc bootHoldScript*(): string =
       "for u in $(/usr/bin/ls -1 " & ConservativeHoldDir & "); do case $u in " &
       essentialActivatorPattern() & ") continue;; " &
       "*.socket|*.timer|*.path) echo $u.d;; esac; done"
-    else:
+    elif mutated("boot-hold-list-write-failure-ignored"):
+      # FALSIFYING MUTATION: round 21's loop, whose status is its last
+      # command's, so a write that failed for an earlier unit is hidden
+      # when the last entry is essential or no activator.
       "us=$(/usr/bin/ls -1 " & ConservativeHoldDir & ") && " &
       "for u in $us; do case $u in " &
       essentialActivatorPattern() & ") continue;; " &
       "*.socket|*.timer|*.path) echo $u.d;; esac; done"
+    else:
+      # ``|| exit 1`` leaves the subshell at the first line it cannot
+      # write (A9 review round 22): its status is then that failure, not
+      # the last entry's.
+      "us=$(/usr/bin/ls -1 " & ConservativeHoldDir & ") && " &
+      "for u in $us; do case $u in " &
+      essentialActivatorPattern() & ") continue;; " &
+      "*.socket|*.timer|*.path) echo $u.d || exit 1;; esac; done"
   let recordAbsent =
     when mutated("boot-hold-record-absent-skips"):
       # FALSIFYING MUTATION: round 19's script -- a pending marker with no
@@ -1253,6 +1319,7 @@ proc egressUnit*(nft: string; tableSha256 = ""): string =
   "RestrictSUIDSGID=yes\n" &
   "LockPersonality=yes\n" &
   "SystemCallArchitectures=native\n" &
+  EgressUnitsFloor &
   # It loads one root-written file with nft over netlink: no Unix socket
   # (§13 decision 181), no IP socket, nothing of the add-on's state.
   (when mutated("egress-units-unix-sockets"):
@@ -1274,15 +1341,26 @@ proc egressCheckUnit*(reproExe: string): string =
   "[Service]\n" &
   "Type=oneshot\n" &
   "ExecStart=" & reproExe & " system addon egress-check\n" &
-  # CAP_DAC_OVERRIDE: its records go into the outbox, which belongs to the
-  # shipping unit's dynamic user (§13 decision 181); root without it cannot
-  # write into a directory another user owns.
-  "CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE\n" &
+  # CAP_NET_ADMIN alone (§13 decision 188): its sink-form entries go into
+  # the root drop directory under the evidence directory (EgressDropDir),
+  # which the shipping unit's privileged first step moves into the
+  # dynamic user's outbox; it never writes a directory another user owns.
+  (when mutated("egress-check-dac-override"):
+     "CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE\n"
+   else: "CapabilityBoundingSet=CAP_NET_ADMIN\n") &
   "AmbientCapabilities=\n" &
   "NoNewPrivileges=yes\n" &
   "ProtectSystem=strict\n" &
-  "ReadWritePaths=" & EvidenceDirPath & " -" & EvidenceShipStateDir & "\n" &
-  "InaccessiblePaths=-/var/lib/repro/agent -/run/repro\n" &
+  (when mutated("egress-check-dac-override"):
+     "ReadWritePaths=" & EvidenceDirPath & " -" & EvidenceShipStateDir & "\n"
+   else: "ReadWritePaths=" & EvidenceDirPath & "\n") &
+  # The sink write credential and the rest of EvidenceStateDir are hidden
+  # too (A11 round 28): the check, uid 0 with the evidence directory
+  # writable, reads none of it.
+  (when mutated("egress-check-sees-credential"):
+     "InaccessiblePaths=-/var/lib/repro/agent -/run/repro\n"
+   else:
+     "InaccessiblePaths=-/var/lib/repro/agent -/run/repro -" & EvidenceStateDir & "\n") &
   "ProtectHome=yes\n" &
   "PrivateTmp=yes\n" &
   "PrivateDevices=yes\n" &
@@ -1297,6 +1375,12 @@ proc egressCheckUnit*(reproExe: string): string =
   "RestrictSUIDSGID=yes\n" &
   "LockPersonality=yes\n" &
   "SystemCallArchitectures=native\n" &
+  EgressUnitsFloor &
+  # Falsifying build of the trace gate: the check's filter without the
+  # netlink I/O it reads the counters with.
+  (when mutated("egress-check-filter-without-network-io"):
+     "SystemCallFilter=~@network-io\n"
+   else: "") &
   # AF_NETLINK alone (§13 decision 181): it reads the table's counters
   # over netlink and needs no Unix socket, so neither the system bus nor
   # PID 1's private socket is reachable from it.
@@ -1661,6 +1745,16 @@ proc evidenceShipPathUnit*(): string =
      "PathChanged=" & EvidenceOutboxPath & "\n"
    else:
      "DirectoryNotEmpty=" & EvidenceOutboxPath & "\n") &
+  # The egress check's drop directory too (§13 decision 188): an entry
+  # there starts the shipping unit, whose privileged first step moves it
+  # into the outbox.
+  "DirectoryNotEmpty=" & EgressDropDir & "\n" &
+  # And the outbox from before §13 decision 181: the engine units that keep
+  # the bootstrap engine on a migrated host (store-verify, secrets, the apt
+  # hook) write their records there for the host's life, and the harvest
+  # moves them (A11 round 27). Without this they would wait for the timer.
+  (when mutated("path-unit-ignores-legacy-outbox"): "" else:
+     "DirectoryNotEmpty=" & LegacyOutboxPath & "\n") &
   # No trigger limit either: a path unit that hits one fails and stays
   # failed (A11 audit F2).
   (when mutated("evidence-path-rate-limited"): "" else:

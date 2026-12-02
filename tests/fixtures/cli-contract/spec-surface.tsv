@@ -776,6 +776,7 @@ env	repro cargo gc	REPRO_CARGO_GC_MIN_AGE
 command	repro cargo record-live
 flag	repro cargo record-live	--from
 flag	repro cargo record-live	--keep-sets
+flag	repro cargo record-live	--pass-through
 flag	repro cargo record-live	--target-dir
 flag	repro cargo record-live	--tee
 env	repro cargo record-live	CARGO_TARGET_DIR
@@ -1142,6 +1143,7 @@ flag	repro workspace pull	--write-report
 command	repro workspace new
 flag	repro workspace new	--branch
 flag	repro workspace new	--clone-objects
+flag	repro workspace new	--except
 flag	repro workspace new	--existing-branch
 flag	repro workspace new	--fetch
 flag	repro workspace new	--from
@@ -1243,6 +1245,7 @@ flag	repro pull	--write-report
 command	repro branch
 flag	repro branch	--branch
 flag	repro branch	--clone-objects
+flag	repro branch	--except
 flag	repro branch	--existing-branch
 flag	repro branch	--fetch
 flag	repro branch	--from
@@ -1374,7 +1377,6 @@ flag	repro lock refresh	--provisioning
 flag	repro lock refresh	--registry
 flag	repro lock refresh	--repin
 flag	repro lock refresh	--strategy
-flag	repro lock refresh	--write
 command	repro lock update
 flag	repro lock update	--allow-pin-regression
 flag	repro lock update	--repo-root
@@ -1542,6 +1544,7 @@ flag	repro build	--json
 flag	repro build	--list-targets
 flag	repro build	--list-targets-json
 flag	repro build	--lock
+flag	repro build	--locked
 flag	repro build	--log
 flag	repro build	--measure
 flag	repro build	--monitor-hosting
@@ -1614,6 +1617,7 @@ flag	repro bench	--json
 flag	repro bench	--list-targets
 flag	repro bench	--list-targets-json
 flag	repro bench	--lock
+flag	repro bench	--locked
 flag	repro bench	--log
 flag	repro bench	--measure
 flag	repro bench	--monitor-hosting
@@ -1685,6 +1689,7 @@ flag	repro lint	--json
 flag	repro lint	--list-targets
 flag	repro lint	--list-targets-json
 flag	repro lint	--lock
+flag	repro lint	--locked
 flag	repro lint	--log
 flag	repro lint	--measure
 flag	repro lint	--monitor-hosting
@@ -1769,6 +1774,7 @@ flag	repro test	--json
 flag	repro test	--list-targets
 flag	repro test	--list-targets-json
 flag	repro test	--lock
+flag	repro test	--locked
 flag	repro test	--log
 flag	repro test	--measure
 flag	repro test	--monitor-hosting
@@ -1856,6 +1862,7 @@ flag	repro certify	--json
 flag	repro certify	--list-targets
 flag	repro certify	--list-targets-json
 flag	repro certify	--lock
+flag	repro certify	--locked
 flag	repro certify	--log
 flag	repro certify	--measure
 flag	repro certify	--monitor-hosting
@@ -2291,6 +2298,9 @@ command	repro system addon state unit
 command	repro system addon state install-unit
 flag	repro system addon state install-unit	--from
 flag	repro system addon state install-unit	--root
+command	repro system addon state retire
+flag	repro system addon state retire	--from
+flag	repro system addon state retire	--root
 command	repro system addon status
 command	repro system addon retention
 flag	repro system addon retention	--keep-days
@@ -2318,6 +2328,9 @@ command	repro system state unit
 command	repro system state install-unit
 flag	repro system state install-unit	--from
 flag	repro system state install-unit	--root
+command	repro system state retire
+flag	repro system state retire	--from
+flag	repro system state retire	--root
 command	repro system secret
 command	repro system secret put
 flag	repro system secret put	--name
@@ -2410,6 +2423,7 @@ flag	repro internal runquota-helper	--env
 flag	repro internal runquota-helper	--isolated-env
 flag	repro internal runquota-helper	--label
 flag	repro internal runquota-helper	--mem
+flag	repro internal runquota-helper	--memory-cap
 flag	repro internal runquota-helper	--pool
 flag	repro internal runquota-helper	--pool-capacity
 flag	repro internal runquota-helper	--pool-units
@@ -2509,6 +2523,7 @@ command	repro catalog publish
 flag	repro catalog publish	--check
 flag	repro catalog publish	--root
 command	repro catalog generate
+flag	repro catalog generate	--full-history
 flag	repro catalog generate	--generated-at
 flag	repro catalog generate	--root
 flag	repro catalog generate	--source-set
@@ -2531,3 +2546,14 @@ env	repro tool realize	REPRO_TOOL_PROVISIONING
 command	repro nimble check
 flag	repro nimble check	--lock
 flag	repro nimble check	--store
+command	repro nimble develop
+flag	repro nimble develop	--dry-run
+flag	repro nimble develop	--lock
+flag	repro nimble develop	--relock
+flag	repro nimble develop	--source
+flag	repro nimble develop	--workspace-root
+command	repro nimble gitlink-audit
+flag	repro nimble gitlink-audit	--at
+flag	repro nimble gitlink-audit	--json
+flag	repro nimble gitlink-audit	--lock
+flag	repro nimble gitlink-audit	--platform

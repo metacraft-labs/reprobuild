@@ -122,6 +122,12 @@ proc thinCliBin(): string =
   ## which is the point of the rename: it is what a user runs.
   repoRoot() / "build" / "bin" / reproThinClientExeName()
 
+proc graphHelperBin(): string =
+  ## The GRAPH HELPER image the engine runs its build-graph helper commands
+  ## with. A hand-built install layout must carry it beside the engine, or
+  ## the engine refuses to schedule those edges (`graphHelperImagePath`).
+  repoRoot() / "build" / "bin" / reprobuildHelperExeName()
+
 proc fixtureSource(): string =
   repoRoot() / "tests" / "fixtures" / "local-daemons-control-plane" /
     "direct-mode-parity" / "project"
@@ -526,6 +532,13 @@ suite "MAC-1 thin daemon client":
       setFilePermissions(installedThin,
         {fpUserRead, fpUserWrite, fpUserExec})
       createSymlink(fullCliBin(), installBin / reprobuildEngineExeName())
+      # ...and the GRAPH HELPER beside the engine, as every packaging route
+      # installs it. The engine runs the build graph's helper commands with
+      # the `reprobuild-helper` next to its own image and refuses to build
+      # without it (`requireGraphHelperImage`), so a layout holding only the
+      # client and the engine is not an install of anything that can build.
+      createSymlink(graphHelperBin(),
+        installBin / reprobuildHelperExeName())
 
       let project = freshProject(tempRoot)
       # NOTE WHAT IS NOT IN THIS ENVIRONMENT: neither `REPRO_FULL_CLI` nor
@@ -827,6 +840,11 @@ suite "MAC-1 thin daemon client":
       # something this case should depend on.
       let hidden = installBin / ("." & ReprobuildEngineName & "-wrapped")
       createSymlink(fullCliBin(), hidden)
+      # The graph helper sits UNWRAPPED beside the hidden image, as the Nix
+      # package leaves it (its `wrapProgram` loop skips `reprobuild-helper`).
+      # The engine looks for it in `parentDir(getAppFilename())` -- the
+      # directory of `.reprobuild-wrapped`, which is this one.
+      createSymlink(graphHelperBin(), installBin / reprobuildHelperExeName())
       # ...and the public name is a wrapper script over it, as makeWrapper
       # leaves it. Note it is EXECUTABLE and it WORKS: an arm that resolved it
       # would still build successfully, which is exactly why byte equality

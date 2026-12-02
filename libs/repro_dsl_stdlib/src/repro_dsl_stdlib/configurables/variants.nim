@@ -165,6 +165,18 @@ type
       ## Which recipe declared this edge (see ``SolverDeclarationSite``).
       ## Diagnostics only: it never reaches the solver inputs, so it moves no
       ## rendered fixture and no inputs digest.
+    declarationFile*: string
+      ## The recipe file that declared this edge, when it is a cross-repo
+      ## producer's (``sdsSiblingRecipe``); empty otherwise. Like
+      ## ``declarationSite`` it never reaches the solver inputs. It tells a
+      ## lock conflict WHICH checkout of the producer the range was read from,
+      ## so the conflict can say when that checkout is not at the revision the
+      ## lock pins (``lock_pins.staleProducerCheckoutFor``). Through the
+      ## declaration-sites sidecar it also tells the engine's lock fold which
+      ## of a sibling provider's packages were imported from a checkout of
+      ## the ROOT (``renderSolverDeclarationSites``). A producer's package name
+      ## need not be its repository's, so the file, not the name, is what
+      ## finds the checkout.
 
 var pendingSolverPackages {.threadvar.}: seq[SolverPackageInput]
   ## Spec-Implementation M2d: thread-local registry of solver-bound
@@ -386,7 +398,8 @@ proc resetVariantState*() =
 proc registerSolverDependency*(parentPackage, depPackage, rng: string;
                                 gateVariant = ""; gateValue = "";
                                 depKind = "target";
-                                declarationSite = sdsUnknown) =
+                                declarationSite = sdsUnknown;
+                                declarationFile = "") =
   ## Spec-Implementation M2d: append one solver-bound dependency record.
   ## The ``package`` macro emits one of these per ``PackageUseDef``
   ## immediately after ``registerPackageDef``; ``finalizeVariants()``
@@ -403,7 +416,8 @@ proc registerSolverDependency*(parentPackage, depPackage, rng: string;
     gateVariant: gateVariant,
     gateValue: gateValue,
     depKind: depKind,
-    declarationSite: declarationSite)
+    declarationSite: declarationSite,
+    declarationFile: declarationFile)
   # A dependency reached through several imports is still the same constraint.
   if entry notin pendingSolverPackages:
     pendingSolverPackages.add(entry)
@@ -800,11 +814,25 @@ proc assertLockedVersionsSatisfyDeclaredRanges(pins: LockPins) =
       # root-floor-so-the-writer-cannot-produce-a-lock-the-checker-accepts.md
       # and 2026-10-14-declaring-a-sibling-producer-imports-its-toolchain-
       # floor-into-the-consumers-committed-lock-solve.md.
+      #
+      # A cross-repo producer's range comes from whichever checkout of it the
+      # recipe import read, which need not be at the revision the lock pins.
+      # When it is not, the diagnostic names that checkout and leads with
+      # bringing it to the pin, rather than blaming a lock that may be
+      # correct. The CLI's entries are read HERE, on the raising
+      # path only: an environment read keys the monitored action, and a
+      # failed action is never cached (`LockProducerCheckoutsEnvVar`).
+      let crossRepo = entry.declarationSite == sdsSiblingRecipe
+      let stale =
+        if crossRepo:
+          staleProducerCheckoutFor(lockProducerCheckoutsFromEnv(),
+            entry.parentPackage, entry.declarationFile)
+        else: StaleProducerCheckout()
       raise newException(ELockConflict, lockConflictDiagnostic(
         lockSourceDescription(pins), entry.depPackage, locked,
         entry.parentPackage, rangePart,
         declarerRecorded = pins.lockRecordsPackage(entry.parentPackage),
-        crossRepoProducer = entry.declarationSite == sdsSiblingRecipe))
+        crossRepoProducer = crossRepo, staleCheckout = stale))
 
 proc buildPackageDecls(parentPackages: openArray[string]): seq[PackageDecl] =
   ## Build the solver-side ``PackageDecl`` list from the pending
@@ -1145,7 +1173,8 @@ const SolverDeclarationSitesSuffix* = ".sites"
   ## import this module; see ``SolverInputsEmitEnvVar``).
 
 proc renderSolverDeclarationSites*(): string =
-  ## One ``<parent package>\t<site>`` line per parent package in the pending
+  ## One ``<parent package>\t<site>[\t<sibling recipe file>…]`` line per
+  ## parent package in the pending
   ## registry, sorted by package. A package registered from several sites
   ## reports the strongest claim to being the project's own: the root recipe
   ## over anything else, and any macro-declared site over ``sdsUnknown`` —
@@ -1157,16 +1186,32 @@ proc renderSolverDeclarationSites*(): string =
     of sdsSiblingRecipe, sdsLibraryModule: 1
     of sdsUnknown: 0
   var sites = initTable[string, SolverDeclarationSite]()
+  # Every sibling RECIPE file that registered an edge of the package, in
+  # first-seen order. Appended to the line as further tab-separated fields:
+  # the lock fold uses them to recognise a package a sibling's provider
+  # carries only because it imported a checkout of the ROOT through a
+  # ``uses:`` back-edge, which the root's own recipe already declares.
+  var files = initTable[string, seq[string]]()
   for entry in pendingSolverPackages:
     if entry.parentPackage notin sites or
         strength(entry.declarationSite) >
           strength(sites[entry.parentPackage]):
       sites[entry.parentPackage] = entry.declarationSite
+    if entry.declarationSite == sdsSiblingRecipe and
+        entry.declarationFile.len > 0:
+      var known = files.getOrDefault(entry.parentPackage)
+      if entry.declarationFile notin known:
+        known.add(entry.declarationFile)
+        files[entry.parentPackage] = known
   var names: seq[string] = @[]
   for name in sites.keys: names.add(name)
   names.sort()
   for name in names:
-    result.add(name & "\t" & $sites[name] & "\n")
+    result.add(name & "\t" & $sites[name])
+    if sites[name] == sdsSiblingRecipe:
+      for file in files.getOrDefault(name):
+        result.add("\t" & file)
+    result.add("\n")
 
 proc emitSolverInputsIfRequested(variants: openArray[VariantDecl];
                                  packages: openArray[PackageDecl]) =

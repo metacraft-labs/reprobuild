@@ -1,6 +1,7 @@
 # name path [extra-nim-flags...]
 #
-# TWO USER-FACING IMAGES, AND WHICH NAME EACH GETS. `repro` on PATH is the
+# TWO USER-FACING IMAGES, AND WHICH NAME EACH GETS (plus the engine's graph
+# helper image, `reprobuild-helper`, which no user types; see its row). `repro` on PATH is the
 # THIN daemon client (last row); `reprobuild` is the full CLI. See
 # `libs/repro_core/src/repro_core/cli_images.nim` for the naming rationale and
 # `apps/repro-client/repro_client.nim` for the routing contract. The engine
@@ -19,6 +20,19 @@
 # http:// is unchanged. The reprobuild dev shell / nix build supplies the
 # OpenSSL `-L` via NIX_LDFLAGS.
 reprobuild apps/repro/repro.nim --define:ssl --define:reproVendoredHash
+# The GRAPH HELPER image: the engine's own helper commands the build graph runs
+# inside its actions (provider compile, interface extraction, profile compile
+# and platform probe, dev-env introspection and shell rendering, CMake
+# regeneration). Same sources and dispatch as the row above, and deliberately
+# WITHOUT --define:ssl, like `attestation-agent` below: with -d:ssl Nim's
+# OpenSSL wrapper maps libssl/libcrypto at start-up, and on Windows their
+# stack-protector start-up reads entropy (rand_s -> RtlGenRandom ->
+# ProcessPrng) in every process, so every action that ran an engine helper
+# carried an entropy read and was not cached on its first run. The engine keeps
+# TLS (the M7 note above); this image needs none, and must never get it --
+# tests/integration/t_graph_helper_image_loads_no_openssl.nim fails if it does.
+# --define:reproVendoredHash for the reason given on the thin client's row.
+reprobuild-helper apps/reprobuild-helper/reprobuild_helper.nim --define:reproVendoredHash
 # ReproOS-Generations-And-Foreign-Packages A2 / Windows-Runner-Binary-Cache-Deploy M1:
 # the long-lived binary-cache HTTP daemon. Serves GET /healthz, GET /cache-info,
 # GET /manifests/<hex>, GET /payloads/<hex>, POST /publish on 0.0.0.0:7878 by
@@ -89,6 +103,19 @@ attestation-agent apps/attestation-agent/attestation_agent.nim
 # libs/repro_cargo_edge. --opt:size and the vendored hash backend (no libblake3
 # or libxxhash to load on every compile) keep its start-up cost down.
 repro-rustc-wrapper apps/repro-rustc-wrapper/repro_rustc_wrapper.nim --opt:size --define:reproVendoredHash
+# The launcher of a cargo compile edge fed by a build-script run: it completes
+# the unit's rustc command line from the run edges' interpreted output and runs
+# rustc (libs/repro_cargo_edge, launcher.nim). Its image is a declared input of
+# every such edge, so it is its own small binary, beside the wrapper.
+repro-rustc-launcher apps/repro-rustc-launcher/repro_rustc_launcher.nim --opt:size --define:reproVendoredHash
+# RunQuota-Everywhere CG2 D1: the cargo shim. Installed as a file named `cargo`
+# in a directory that comes first on PATH (`libexec/repro-cargo-shim/cargo`
+# beside `bin/` in the Nix package), it records a live set from every
+# compiling cargo invocation and is otherwise invisible (docs/cargo-gc.md,
+# "The cargo shim"). It runs once per cargo command, so it links repro_cargo_gc
+# and the standard library only; --opt:size and the vendored hash backend (no
+# shared library to load) keep its start-up cost down.
+repro-cargo-shim apps/repro-cargo-shim/repro_cargo_shim.nim --opt:size --define:reproVendoredHash
 # Distributed-Execution M7: the Evidence zone of the worker pool. Its own
 # binary, like the attestation agent, because it runs on a DIFFERENT host
 # from the workers whose detections and audit records it holds, and its

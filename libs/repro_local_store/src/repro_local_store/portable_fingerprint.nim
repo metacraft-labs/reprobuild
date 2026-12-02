@@ -43,11 +43,16 @@
 ## Pure over strings and the filesystem: the engine adapts its own action and
 ## evidence types to these procs, which keeps this module testable alone.
 
-import std/[algorithm, options, os, strutils]
+import std/[algorithm, options, os, strutils, tables]
 
 from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
 import ./pattern_scoped_enumeration
+import ./nix_store_binding
+import ./host_system_identity
+export nix_store_binding, host_system_identity
+import ./input_identity
+export input_identity.TargetRenderFn
 when defined(posix):
   from std/posix import Stat, stat, S_ISREG
   from std/posix import nil
@@ -101,6 +106,11 @@ type
     ## before the split.
     irObserved = "observed"
     irDeclared = "declared"
+    irTool = "tool"
+      ## The program the action executed (its `argv[0]`, resolved), bound by
+      ## its identity as an input of its own, so that a record names the tool
+      ## that made it even where no access of the tool's image was observed.
+      ## At most one per record, and always a read.
 
   InputEntryKind* = enum
     ## What stands at an input's path, as a published record states it
@@ -112,16 +122,21 @@ type
     iekFile = "file"
     iekDirectory = "directory"
     iekSymlink = "symlink"
-      ## Reserved for the shared identity function of M17 chunk 4, which
-      ## decides how a symbolic link is identified on every walk. Today a link
-      ## is FOLLOWED (as it always was on the portable walk) and identified as
-      ## what it resolves to; no identity is produced with this kind.
+      ## A symbolic link, identified as a link: its target text
+      ## (`symlinkProbeIdentity`) and, for a read through it, what the read
+      ## found (`symlinkReadIdentity`). The walks follow links and identify
+      ## what they resolve to until they produce this kind.
     iekSpecial = "special"
       ## A device, FIFO or socket: something whose "content" is not a fixed
       ## byte string.
     iekValue = "value"
       ## An environment variable that is set (its identity is the digest of
       ## its logicalized value); an unset one is `iekAbsent`.
+    iekNixStoreRoot = "nix-store-root"
+      ## A Nix store path as a whole, named `nix-store:<basename>` and
+      ## identified by its NAR hash (`nixStoreRootIdentity`): every read,
+      ## probe and listing inside the path is this one input. Read access
+      ## only, never executable.
 
   PortableInput* = object
     kind*: PortableInputKind
@@ -200,6 +215,9 @@ const
     ## bytes without the domain, or under any other domain, is a different
     ## value and never verifies. The LOCAL hash (XXH3-64, `localHash`) is
     ## untouched: it stays the digest of local records and same-machine checks.
+  NixStoreLabel* = "nix-store"
+    ## The logical root of Nix store paths: an input `nix-store:<basename>`
+    ## names one store path as a whole (`iekNixStoreRoot`).
   ProbeAbsent* = "absent"
     ## The identity of a PROBE whose target does not exist. A probe whose
     ## target exists is identified by the KIND it found (`probeIdentity`):
@@ -301,8 +319,9 @@ proc ancestorProbeKey*(roots: openArray[LogicalRoot]; physical: string):
   ## (`ancestorProbeIdentity`), computed the same way when recording and
   ## when looking up. That over-approximates what the tool saw, in the
   ## direction of a miss: a file anywhere up the tree on either host flips
-  ## it. Reads are never keyed this way — content outside the roots stays
-  ## non-portable.
+  ## it. A read that found content is never keyed this way — content
+  ## outside the roots stays non-portable; one that found nothing is an
+  ## absent probe (`computePortableFingerprint`).
   let target = normalizeForCompare(physical)
   for root in sortedByLength(roots):
     if root.kind != lrkTracked:
@@ -316,7 +335,7 @@ proc ancestorProbeKey*(roots: openArray[LogicalRoot]; physical: string):
         return AncestorPrefix & root.label & ":" & rest
   ""
 
-proc probeIdentity*(path: string): string
+proc probeIdentity*(roots: openArray[LogicalRoot]; path: string): string
 
 proc ancestorProbeIdentity*(roots: openArray[LogicalRoot]; key: string):
     string =
@@ -338,7 +357,7 @@ proc ancestorProbeIdentity*(roots: openArray[LogicalRoot]; key: string):
           rest
         if fileExists(extendedPath(candidate)) or
             dirExists(extendedPath(candidate)):
-          return probeIdentity(candidate)
+          return probeIdentity(roots, candidate)
       return ProbeAbsent
   ""
 
@@ -388,6 +407,8 @@ type
     pdpContent = "content"
     pdpMembership = "membership"
     pdpEnvironment = "environment"
+    pdpNixStoreRoot = "nix-store-root"
+      ## The NAR hash of a Nix store path, in SRI form, as the payload.
 
 proc publishedDigestHasher*(purpose: PublishedDigestPurpose): Blake3Hasher =
   ## A BLAKE3-256 hasher already fed the domain prefix of `purpose`; the
@@ -407,6 +428,17 @@ proc publishedDigestHex*(purpose: PublishedDigestPurpose;
                          payload: string): string =
   publishedDigestHex(purpose, payload.toOpenArrayByte(0, payload.high))
 
+var publishedContentFileReads {.threadvar.}: CountTable[string]
+
+proc publishedContentReadsOf*(path: string): int =
+  ## How many times `fileContentHex` has read `path`'s bytes on this thread
+  ## since `resetPublishedContentReads`: the measurement behind "one read for
+  ## both digests" (`beginPublishedDigestCapture` in `repro_local_store`).
+  publishedContentFileReads.getOrDefault(path)
+
+proc resetPublishedContentReads*() =
+  publishedContentFileReads = initCountTable[string]()
+
 proc fileContentHex*(path: string): string =
   ## The published content digest of a file: BLAKE3-256 of its bytes under
   ## `PublishedDigestDomain` (purpose `content`), streamed. "" when it cannot
@@ -415,6 +447,7 @@ proc fileContentHex*(path: string): string =
   ## identified as unreadable, the way a socket (which cannot be opened at
   ## all) always was. The store's recovery hashes trees it did not write
   ## (``storeTreeDigest``), where a planted FIFO must not hang it.
+  publishedContentFileReads.inc(path)
   var f: File
   when defined(posix):
     let fd = posix.open(extendedPath(path).cstring,
@@ -458,34 +491,43 @@ proc membershipHexOfNames*(names: openArray[string]): string =
   publishedDigestHex(pdpMembership, sorted.join("\n"))
 
 proc executableBit*(path: string): bool =
-  ## The executable bit of the file at `path`, following a symbolic link as
-  ## every portable identity does: the OWNER's execute permission
-  ## (`S_IXUSR`), the bit git records as `100755` and the one an owner's
-  ## `exec` needs. Always false on Windows, which has no such bit (a Windows
-  ## record states false for every file, and a record from a host that set
-  ## it does not verify there: a miss, never a wrong hit).
-  when defined(posix):
-    var st: Stat
-    if stat(extendedPath(path).cstring, st) != 0:
-      return false
-    (int(st.st_mode) and 0o100) != 0
-  else:
-    false
+  ## The executable bit of the file at `path`, following a symbolic link: the
+  ## shared identity function's rule (`input_identity.entryFactsAt`), the
+  ## OWNER's execute permission (`S_IXUSR`). Always false on Windows, which
+  ## has no such bit (a Windows record states false for every file, and a
+  ## record from a host that set it does not verify there: a miss, never a
+  ## wrong hit).
+  entryFactsAt(path).executable
 
 proc entryKindAt*(path: string): InputEntryKind =
-  ## What stands at `path`, following a symbolic link: a dangling link is
-  ## absent, as it always was on the portable walk (how a link itself is
-  ## identified is the shared identity function's, M17 chunk 4).
-  let p = extendedPath(path)
-  if dirExists(p):
-    return iekDirectory
-  when defined(posix):
-    var st: Stat
-    if stat(p.cstring, st) != 0:
-      return iekAbsent
-    if S_ISREG(st.st_mode): iekFile else: iekSpecial
-  else:
-    if fileExists(p): iekFile else: iekAbsent
+  ## What `path` RESOLVES to, following a symbolic link (a dangling link is
+  ## absent). This answers "is there a file to read here", which is what
+  ## its callers ask; how a link itself is identified is
+  ## `readIdentity`/`probeIdentity`'s, through the shared identity function.
+  case entryFactsAt(path).resolved
+  of ekAbsent, ekSymlink: iekAbsent
+  of ekFile: iekFile
+  of ekDirectory: iekDirectory
+  of ekSpecial: iekSpecial
+
+proc portableTargetRender*(roots: openArray[LogicalRoot]): TargetRenderFn =
+  ## How a portable identity writes a symbolic link's target text: a
+  ## relative target verbatim (`rel:<text>`), an absolute one under a
+  ## tracked root by its logical path (`abs:<label>:<rel>`), so a link into
+  ## the checkout reads the same on every checkout, and any other absolute
+  ## target verbatim (`abs:<text>`), which binds this host's layout: a miss
+  ## elsewhere, never a wrong hit. The tags keep a relative target that
+  ## happens to spell `<label>:<rel>` apart from a logicalized one.
+  let owned = @roots
+  result = proc (target: string): string {.closure, gcsafe.} =
+    if not isAbsolute(target):
+      return "rel:" & target
+    {.cast(gcsafe).}:
+      let logical = toLogicalPath(owned, target)
+      if logical.kind == lpkTracked:
+        "abs:" & render(logical)
+      else:
+        "abs:" & target.replace('\\', '/')
 
 const
   ReadOfAbsent* = "absent"
@@ -517,8 +559,63 @@ func probeIdentityOf*(kind: InputEntryKind): string =
   of iekSymlink: "symlink"
   of iekSpecial: "special"
   of iekValue: "value"
+  of iekNixStoreRoot: "nix-store-root"
 
-proc readIdentity*(path: string): string =
+const
+  SymlinkPrefix* = "symlink:"
+  ResolvedSeparator* = "=>"
+  UnresolvedPrefix* = "unresolved:"
+  NarPrefix* = "nar:"
+
+func isUnresolvedReason*(reason: string): bool =
+  ## `absent`, `loop`, `denied`, or `errno-<n>` with `n` a decimal number
+  ## with no sign and no leading zero.
+  if reason in ["absent", "loop", "denied"]:
+    return true
+  if not reason.startsWith("errno-"):
+    return false
+  let digits = reason["errno-".len .. ^1]
+  if digits.len == 0 or digits.len > 9 or
+      (digits.len > 1 and digits[0] == '0'):
+    return false
+  for ch in digits:
+    if ch notin {'0' .. '9'}:
+      return false
+  true
+
+func symlinkProbeIdentity*(target: string): string =
+  ## The identity of a symbolic link as a link: `symlink:<len>:<target>`. The
+  ## length frames the target, so a target that contains `:` or `=>` cannot
+  ## be read as the rest of the identity. A PROBE of a link is identified by
+  ## this alone, whether or not the link resolves.
+  SymlinkPrefix & $target.len & ":" & target
+
+func symlinkReadIdentity*(target, resolvedIdentity: string): string =
+  ## The identity of a READ through a symbolic link: the link
+  ## (`symlinkProbeIdentity`), then `=>` and what the read found behind it:
+  ## the read identity of the resolved path (`file:<hex>`, `exec:<hex>`,
+  ## `directory`, `special` or `unreadable`), or `unresolved:<reason>` when
+  ## the link did not resolve. `resolvedIdentity` "" or `ReadOfAbsent` is
+  ## `unresolved:absent`. Binding both is what makes a file changed behind an
+  ## unchanged link a different input, as the local walk's link identity
+  ## already is; binding the reason keeps a loop that becomes a dangling
+  ## chain a change, as the local walk does.
+  result = symlinkProbeIdentity(target) & ResolvedSeparator
+  if resolvedIdentity.len == 0 or resolvedIdentity == ReadOfAbsent:
+    result.add(UnresolvedPrefix & "absent")
+  else:
+    result.add(resolvedIdentity)
+
+proc nixStoreRootIdentity*(narHash: string): string =
+  ## The identity of a Nix store path as a whole: `nar:<hex>`, the published
+  ## digest (purpose `nix-store-root`) of its NAR hash in SRI form.
+  NarPrefix & publishedDigestHex(pdpNixStoreRoot, narHash)
+
+proc publishedContentDigest(path: string): string {.gcsafe.} =
+  {.cast(gcsafe).}:
+    fileContentHex(path)
+
+proc readIdentity*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed READ of `path`, the same on the recording
   ## side and the lookup side: what stands there, and for a regular file its
   ## executable bit and published content digest (`fileIdentity`).
@@ -530,15 +627,42 @@ proc readIdentity*(path: string): string =
   ## answered "cannot identify" -- so a path set holding even one of them
   ## could never be evaluated, on any host, the recording one included.
   ## gemini-cli's bundle step had 125.
-  case entryKindAt(path)
-  of iekFile: fileIdentity(fileContentHex(path), executableBit(path))
-  of iekDirectory: ReadOfDirectory
-  of iekSpecial: ReadOfSpecial
-  else: ReadOfAbsent
+  ##
+  ## The rules are the shared identity function's (`input_identity`,
+  ## Edge-Derived-Identities.md §3.5 decision 12): a symbolic link is
+  ## identified as a link, by its target text rendered with `render`, plus
+  ## what a read through it resolves to. The content digest is this
+  ## module's published BLAKE3-256 (`fileContentHex`).
+  readIdentityOf(path, publishedContentDigest, render)
 
-proc probeIdentity*(path: string): string =
-  ## The identity of an observed PROBE of `path`: the kind it finds.
-  probeIdentityOf(entryKindAt(path))
+proc readIdentity*(roots: openArray[LogicalRoot]; path: string): string =
+  ## `readIdentity` with a link target written by `portableTargetRender`:
+  ## what every portable record and its verifier use.
+  readIdentity(path, portableTargetRender(roots))
+
+proc readIdentity*(roots: openArray[LogicalRoot]; path: string;
+                   knownDigests: Table[string, string]): string =
+  ## `readIdentity(roots, path)`, taking the published content digest of
+  ## `path` from `knownDigests` when it holds one: the digest the local
+  ## recorder computed over the bytes it read for the same execution
+  ## (`repro_local_store.beginPublishedDigestCapture`, one read for both
+  ## digests). The kind, link and mode rules are the shared identity
+  ## function's either way; only where the content digest comes from
+  ## differs, and a path the capture does not hold is read as before.
+  let captured = knownDigests
+  let digest = proc (p: string): string {.closure, gcsafe.} =
+    {.cast(gcsafe).}:
+      if captured.hasKey(p): captured.getOrDefault(p)
+      else: fileContentHex(p)
+  readIdentityOf(path, digest, portableTargetRender(roots))
+
+proc probeIdentity*(path: string; render: TargetRenderFn = nil): string =
+  ## The identity of an observed PROBE of `path`: the kind it finds, and for
+  ## a symbolic link its target text (`input_identity.probeIdentityOf`).
+  probeIdentityOf(path, render)
+
+proc probeIdentity*(roots: openArray[LogicalRoot]; path: string): string =
+  probeIdentity(path, portableTargetRender(roots))
 
 func namesMatchingScope*(names: openArray[string];
                          pattern: string): seq[string] =
@@ -559,15 +683,17 @@ proc membershipHex*(dir: string): string =
   ## exist, not their content (reads of those entries are separate inputs).
   ## A PATTERN-SCOPED name (`patternScopedEnumerationPath`) digests only the
   ## entries of its directory that may match its pattern.
-  let (base, pattern) = splitPatternScopedEnumeration(dir)
-  var names: seq[string] = @[]
-  try:
-    for kind, entry in walkDir(extendedPath(base), relative = true):
-      names.add(entry.replace('\\', '/') &
-        (if kind in {pcDir, pcLinkToDir}: "/" else: ""))
-  except CatchableError:
+  ##
+  ## The listing is the shared identity function's (`input_identity.
+  ## membershipNames`), the one the local walk digests too. "" when the
+  ## directory cannot be listed: it used to be listed with Nim's default
+  ## `checkDir = false`, under which an unlistable directory has the digest
+  ## of an EMPTY one -- a hit for a record made while it was empty.
+  var ok = true
+  let names = membershipNames(dir, ok)
+  if not ok:
     return ""
-  membershipHexOfNames(names.namesMatchingScope(pattern))
+  membershipHexOfNames(names)
 
 proc envIdentity*(roots: openArray[LogicalRoot]; present: bool;
                   value: string): string =
@@ -584,10 +710,24 @@ proc envIdentity*(roots: openArray[LogicalRoot]; present: bool;
 
 type
   IdentityParts* = object
-    ## An identity text taken apart, as the `rbpm-v2` record carries it.
+    ## An identity text taken apart, as the `rbpm-v3` record carries it.
     entryKind*: InputEntryKind
     executable*: bool
+      ## A file's executable bit; for a read through a link, the bit of the
+      ## file it resolved to.
     digest*: string
+      ## The content, membership, value or NAR digest; for a read through a
+      ## link, the content digest of the file it resolved to.
+    linkTarget*: string
+      ## A symbolic link's target text; set only for `iekSymlink`.
+    resolvedKind*: InputEntryKind
+      ## What a READ through a symbolic link found: `iekFile`,
+      ## `iekDirectory` or `iekSpecial`, or `iekAbsent` when the link did not
+      ## resolve (then `unresolvedReason` says why). `iekAbsent` for every
+      ## other identity.
+    unresolvedReason*: string
+      ## Why a READ through a symbolic link did not resolve: `absent`,
+      ## `loop`, `denied` or `errno-<n>`. Set only then.
 
 func isHexDigest(text: string): bool =
   if text.len != 64:
@@ -605,6 +745,54 @@ func identityParts*(access: PortableInputKind; identity: string;
   ##
   ## The ancestor-probe identity (`ancestorProbeIdentity`) is a probe's.
   parts = IdentityParts()
+  if identity.startsWith(SymlinkPrefix):
+    # `symlink:<len>:<target>`, then for a read `=><resolved>` unless the
+    # link dangles. The length is decimal with no sign and no leading zero.
+    if access notin {pikRead, pikProbe}:
+      return false
+    let colon = identity.find(':', SymlinkPrefix.len)
+    if colon < 0:
+      return false
+    let digits = identity[SymlinkPrefix.len ..< colon]
+    if digits.len == 0 or digits.len > 9 or
+        (digits.len > 1 and digits[0] == '0'):
+      return false
+    var n = 0
+    for ch in digits:
+      if ch notin {'0' .. '9'}:
+        return false
+      n = n * 10 + (ord(ch) - ord('0'))
+    if n == 0 or colon + 1 + n > identity.len:
+      return false
+    parts.entryKind = iekSymlink
+    parts.linkTarget = identity[colon + 1 ..< colon + 1 + n]
+    let rest = identity[colon + 1 + n .. ^1]
+    if access == pikProbe:
+      return rest.len == 0   # a probe names the link only
+    if not rest.startsWith(ResolvedSeparator):
+      return false           # a read always says what it found
+    let resolved = rest[ResolvedSeparator.len .. ^1]
+    if resolved.startsWith(UnresolvedPrefix):
+      let reason = resolved[UnresolvedPrefix.len .. ^1]
+      if not isUnresolvedReason(reason):
+        return false
+      parts.unresolvedReason = reason
+      return true
+    var inner: IdentityParts
+    if resolved == ReadOfAbsent or resolved.startsWith(SymlinkPrefix) or
+        resolved.startsWith(NarPrefix) or
+        not identityParts(pikRead, resolved, inner):
+      return false
+    parts.resolvedKind = inner.entryKind
+    parts.executable = inner.executable
+    parts.digest = inner.digest
+    return true
+  if identity.startsWith(NarPrefix):
+    if access != pikRead or not isHexDigest(identity[NarPrefix.len .. ^1]):
+      return false
+    parts = IdentityParts(entryKind: iekNixStoreRoot,
+      digest: identity[NarPrefix.len .. ^1])
+    return true
   case access
   of pikRead:
     if identity == ReadOfAbsent: parts.entryKind = iekAbsent
@@ -643,6 +831,41 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
   ## Inverse of `identityParts`: the one canonical identity text, or false
   ## for a combination no identity function produces (an executable
   ## directory, a digest on a probe, ...).
+  if parts.entryKind != iekSymlink and
+      (parts.linkTarget.len != 0 or parts.resolvedKind != iekAbsent or
+       parts.unresolvedReason.len != 0):
+    return false
+  if parts.entryKind == iekSymlink:
+    if access notin {pikRead, pikProbe} or parts.linkTarget.len == 0:
+      return false
+    if access == pikProbe:
+      if parts.resolvedKind != iekAbsent or parts.executable or
+          parts.digest.len != 0 or parts.unresolvedReason.len != 0:
+        return false
+      identity = symlinkProbeIdentity(parts.linkTarget)
+      return true
+    if parts.resolvedKind == iekAbsent:
+      if parts.executable or parts.digest.len != 0 or
+          not isUnresolvedReason(parts.unresolvedReason):
+        return false
+      identity = symlinkProbeIdentity(parts.linkTarget) & ResolvedSeparator &
+        UnresolvedPrefix & parts.unresolvedReason
+      return true
+    if parts.unresolvedReason.len != 0 or
+        parts.resolvedKind notin {iekFile, iekDirectory, iekSpecial}:
+      return false
+    var resolved = ""
+    if not identityFromParts(pikRead, IdentityParts(
+        entryKind: parts.resolvedKind, executable: parts.executable,
+        digest: parts.digest), resolved):
+      return false
+    identity = symlinkReadIdentity(parts.linkTarget, resolved)
+    return true
+  if parts.entryKind == iekNixStoreRoot:
+    if access != pikRead or parts.executable or not isHexDigest(parts.digest):
+      return false
+    identity = NarPrefix & parts.digest
+    return true
   if parts.executable and (access != pikRead or parts.entryKind != iekFile):
     return false
   case access
@@ -699,7 +922,8 @@ proc portableKeyDescription*(roots: openArray[LogicalRoot];
                              argv: openArray[string]; cwd: string;
                              env: openArray[(string, string)];
                              declaredInputs: openArray[string];
-                             staticFields: openArray[string] = []):
+                             staticFields: openArray[string] = [];
+                             hostIdentity = HostSystemIdentity()):
     PortableKeyDescription =
   ## The action's static description, over logical paths. Environment is
   ## sorted by name; declared inputs are logicalized and sorted, because
@@ -709,6 +933,15 @@ proc portableKeyDescription*(roots: openArray[LogicalRoot];
   ## Without them two builtins with the same inputs (argv is empty for both)
   ## would share one identity. Each is logicalized; their order is kept,
   ## since the caller states it.
+  ##
+  ## A COMPLETE `hostIdentity` is appended as one more static field, its
+  ## `canonicalText`, unlogicalized (it names no path). The reads it covers
+  ## are left out of the record (`computePortableFingerprint`), so the build
+  ## of the operating system they come from has to be part of the key
+  ## instead: two hosts share a record only when they run the same build.
+  ## An identity that is not complete binds nothing; the reads it would have
+  ## covered make the record non-portable instead. The default identity is
+  ## never complete, so a caller that has none keeps the description it had.
   for arg in argv:
     result.argv.add(logicalizeText(roots, arg))
   result.cwd = logicalizeText(roots, cwd)
@@ -721,6 +954,8 @@ proc portableKeyDescription*(roots: openArray[LogicalRoot];
   result.declaredInputs.sort()
   for field in staticFields:
     result.staticFields.add(logicalizeText(roots, field))
+  if hostIdentity.isComplete():
+    result.staticFields.add(hostIdentity.canonicalText())
 
 proc portableWeakFingerprint*(description: PortableKeyDescription): string =
   ## The portable weak fingerprint of a description: BLAKE3 over its framed
@@ -746,10 +981,11 @@ proc portableWeakFingerprint*(roots: openArray[LogicalRoot];
                               argv: openArray[string]; cwd: string;
                               env: openArray[(string, string)];
                               declaredInputs: openArray[string];
-                              staticFields: openArray[string] = []): string =
+                              staticFields: openArray[string] = [];
+                              hostIdentity = HostSystemIdentity()): string =
   ## The action's static description (`portableKeyDescription`), digested.
   portableWeakFingerprint(portableKeyDescription(roots, argv, cwd, env,
-    declaredInputs, staticFields))
+    declaredInputs, staticFields, hostIdentity))
 
 proc portableStrongFingerprint*(weakHex: string;
                                 inputs: openArray[PortableInput]): string =
@@ -773,6 +1009,104 @@ proc portableStrongFingerprint*(weakHex: string;
     payload.add(frame(input.digest))
   blake3.digest(payload).toHex()
 
+const MaxLinkHops = 40
+  ## The number of symbolic links one resolution follows before it counts as
+  ## a loop, as Linux's own path walk does (`MAXSYMLINKS`).
+
+proc resolveThroughLinks*(path: string; crossed: var seq[string];
+                          opaque: openArray[string] = []): string =
+  ## Where the absolute `path` resolves, following every symbolic link in it
+  ## (dangling ones included: a dangling link's target is where an access
+  ## through it looked), and `..` after the links before it are resolved.
+  ## Components that do not exist are kept as written. "" for a link loop, a
+  ## link that cannot be read, or a relative `path`. `crossed` receives the
+  ## location of every link followed, in order: each one decided where the
+  ## access went, so each is evidence in its own right.
+  ##
+  ## A link at a location listed in `opaque` is not followed: it is kept as
+  ## written, as if it were a directory, and the operating system resolves
+  ## it when the components below it are examined. The portable recorder
+  ## lists the links on the Nix store directory's own path there, so a store
+  ## reached through a link keeps its canonical spelling. A `..` that would
+  ## climb out of such a link gives "": the system climbs from where the
+  ## link points, which its spelling does not say.
+  ##
+  ## This is the portable recorder's answer to "where did this access land,
+  ## and through what", so a store path's binding covers only what lands
+  ## inside that store path, through links that store paths hold.
+  crossed.setLen(0)
+  let spelled = path.replace('\\', '/')
+  if not spelled.startsWith("/"):
+    return ""
+  var pending = spelled.split('/')
+  var resolved = ""     # a link-free absolute prefix; "" is the root
+  var hops = 0
+  var i = 0
+  while i < pending.len:
+    let component = pending[i]
+    inc i
+    if component.len == 0 or component == ".":
+      continue
+    if component == "..":
+      if resolved in opaque:
+        # Climbing out of a link that was not followed: the system climbs
+        # from where the link points, which the spelling does not say.
+        return ""
+      let slash = resolved.rfind('/')
+      resolved = if slash <= 0: "" else: resolved[0 ..< slash]
+      continue
+    let candidate = resolved & "/" & component
+    if candidate in opaque:
+      resolved = candidate
+      continue
+    if symlinkExists(candidate):
+      inc hops
+      if hops > MaxLinkHops:
+        return ""
+      crossed.add(candidate)
+      var target = ""
+      try:
+        target = expandSymlink(candidate).replace('\\', '/')
+      except OSError:
+        return ""
+      if target.len == 0:
+        return ""
+      pending = target.split('/') & pending[i .. ^1]
+      i = 0
+      if target.startsWith("/"):
+        resolved = ""
+      continue
+    resolved = candidate
+  if resolved.len == 0: "/" else: resolved
+
+proc nixStoreBasenameOf*(path: string;
+                         nixStoreDir = DefaultNixStoreDir): Option[string] =
+  ## The store-path basename `path` is spelled under, `some("")` for the
+  ## store directory itself, `none` when it is not under the store. A
+  ## pattern-scoped listing (`patternScopedEnumerationPath`) is one of its
+  ## directory, so a scoped listing of the store is of the store itself.
+  let storeKey = normalizeForCompare(nixStoreDir)
+  let key = normalizeForCompare(path.patternScopedBase())
+  if key == storeKey:
+    return some("")
+  if storeKey.len > 0 and key.startsWith(storeKey & "/"):
+    let rest = key[storeKey.len + 1 .. ^1]
+    let slash = rest.find('/')
+    return some(if slash < 0: rest else: rest[0 ..< slash])
+  none(string)
+
+proc nixStoreBasenames*(paths: openArray[string];
+                        nixStoreDir = DefaultNixStoreDir): seq[string] =
+  ## The distinct store-path basenames `paths` are spelled under, in first
+  ## appearance order: what a record of those accesses will ask the store
+  ## resolver about first (a link may lead it to ask about more). The store
+  ## directory itself and store-internal entries are not store paths.
+  for path in paths:
+    let base = nixStoreBasenameOf(path, nixStoreDir)
+    if base.isSome and base.get().len > 0 and base.get()[0] != '.' and
+        base.get() notin result:
+      result.add(base.get())
+
 type
   PhysicalIdentity* = proc (physical: string;
                             kind: PortableInputKind): Option[string] {.closure.}
@@ -790,13 +1124,40 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
                                    openArray[string];
                                  staticFields: openArray[string] = [];
                                  observedEnv: openArray[ObservedEnv] = [];
-                                 identify: PhysicalIdentity = nil):
+                                 identify: PhysicalIdentity = nil;
+                                 changesKnown = false;
+                                 changed: openArray[string] = [];
+                                 nixStore: NixStoreResolver = nil;
+                                 nixStoreDir = DefaultNixStoreDir;
+                                 hostIdentity = HostSystemIdentity();
+                                 hostClassifier: HostSystemPathClassifier =
+                                   nil;
+                                 executedTool = ""):
     PortableFingerprint =
   ## Everything at once. Deduplicates each observation class by logical path
   ## (the monitor reports repeats), drops untracked accesses, and marks the
   ## action not portable at the first access under no known root.
   ## `identify`, when given, overrides the on-disk identity of a tracked
   ## access (see `PhysicalIdentity`).
+  ##
+  ## An attempted READ outside every root that found nothing is a PROBE of
+  ## an absent path: an `open` that fails learns only that the path is not
+  ## there, which is what a `stat` that fails learns, so it is named and
+  ## identified as one (`ancestorProbeKey`, `ancestorProbeIdentity`) and the
+  ## lookup checks the absence again. cargo opens `<dir>/.cargo/config` in
+  ## every directory from its working directory up to `/`; each is absent
+  ## (the record run refuses a configuration above the workspace), and
+  ## before this rule each kept the plan edge's record off every other
+  ## checkout. A content read outside the roots stays non-portable.
+  ##
+  ## Only when `changesKnown`: `changed` is then every path the action wrote,
+  ## removed or renamed away, and none of them, nor anything beneath one, is
+  ## taken for an absence (absent now, it may have held what the action read
+  ## before it removed it). And only when the name is absent above the root
+  ## at every level (`ancestorProbeIdentity` answers "absent"), so the
+  ## probe's identity says what the read found. A caller that does not know
+  ## the changes (a record derived from a stored access list) leaves every
+  ## such read a read, which keeps that record on this host.
   ##
   ## An access of a path the action DECLARED as an input carries the role
   ## `irDeclared`; every other access is `irObserved` (Edge-Derived-
@@ -805,13 +1166,55 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
   ## the role labels them, it adds and removes none (the caller's filters --
   ## an action's own outputs, its transient writes -- apply to declared
   ## inputs as to every other access).
+  ##
+  ## With a `nixStore` resolver, an access under `nixStoreDir` is not under
+  ## "no root": it is classified where it resolves (`resolveThroughLinks`).
+  ## The store path it is spelled in is bound as one input,
+  ## `nix-store:<basename>`, identified by the NAR hash the resolver states
+  ## (`nixStoreRootIdentity`), and so is the store path it lands in and the
+  ## store path of every link it crossed. An access that crosses a link
+  ## outside the store, or lands outside the store (other than under an
+  ## untracked root), makes the record non-portable: a store link's target
+  ## is a physical string another host follows to its own copy of that
+  ## path. A store path the resolver does not bind, the store directory
+  ## itself and a store-internal entry (`.links`) make the record
+  ## non-portable, naming why. Without a resolver every store path is
+  ## outside every root, as before the binding existed. `nixStoreDir` is a
+  ## parameter for tests only: a binding is made for `DefaultNixStoreDir`.
+  ##
+  ## With a `hostClassifier`, an access it says `hostIdentity` covers (a
+  ## read, probe or listing on a sealed system volume, say) is judged before
+  ## anything else. Under a COMPLETE identity it is left out of the record:
+  ## the identity is in the weak fingerprint (`portableKeyDescription`), and
+  ## it fixes those bytes. Under an identity that is not complete it makes
+  ## the record non-portable, naming the path and `diagnostic(identity)`, so
+  ## an unbound system read is never left out. Without a classifier nothing
+  ## is covered, and such a path is classified like any other.
   result.portable = true
   result.weakHex = portableWeakFingerprint(roots, argv, cwd, env,
-    declaredInputs, staticFields)
+    declaredInputs, staticFields, hostIdentity)
+  let hostComplete = hostIdentity.isComplete()
   var declaredKeys: seq[string] = @[]
   for input in declaredInputs:
     declaredKeys.add(normalizeForCompare(input))
   var seen: seq[string] = @[]
+  var changedKeys: seq[string] = @[]
+  for path in changed:
+    var key = normalizeForCompare(path)
+    while key.len > 1 and key.endsWith("/"):
+      key.setLen(key.len - 1)
+    changedKeys.add(key)
+  proc underChanged(physical: string): bool =
+    ## Whether `physical` is a path the action wrote, removed or renamed
+    ## away, or lies beneath one, by whole components: a file inside a
+    ## directory the action removed or moved is gone for the same reason.
+    let key = normalizeForCompare(physical)
+    for changedKey in changedKeys:
+      if key == changedKey or (key.len > changedKey.len and
+          key.startsWith(changedKey) and
+          (changedKey.endsWith("/") or key[changedKey.len] == '/')):
+        return true
+    false
   var rootKeys: seq[string] = @[]
   for root in roots:
     rootKeys.add(normalizeForCompare(root.path))
@@ -829,7 +1232,57 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           (key.endsWith("/") or rootKey[key.len] == '/'):
         return true
     false
-  template consider(physical: string; inputKind: PortableInputKind;
+  # The links on the store directory's own path (macOS keeps temporary
+  # directories under `/var`, a link to `/private/var`; a host may reach
+  # `/nix` itself through a link) are where this host keeps the store, not
+  # links inside any store path. They are not followed (`opaque`), so an
+  # access keeps the canonical spelling `nixStoreDir`, and only that
+  # spelling names the store: a store link aimed at where THIS host really
+  # keeps the store names a path another host does not have, and an access
+  # spelled there lies under no root.
+  # Collected over the CANONICAL prefixes of `nixStoreDir`, as an access's
+  # walk will spell them (the OS resolves the links above each one).
+  var storeDirLinks: seq[string] = @[]
+  if nixStore != nil:
+    var prefix = ""
+    for component in nixStoreDir.replace('\\', '/').split('/'):
+      if component.len == 0 or component == ".":
+        continue
+      prefix.add("/" & component)
+      if symlinkExists(prefix):
+        storeDirLinks.add(prefix)
+  proc storeBasenameOf(path: string): Option[string] =
+    nixStoreBasenameOf(path, nixStoreDir)
+  template markNonPortable(why: string) =
+    if result.portable:
+      result.portable = false
+      result.reason = why
+  template bindStorePath(spelled: string; inputKind: PortableInputKind) =
+    block:
+      let base = storeBasenameOf(spelled).get()
+      if base.len == 0:
+        markNonPortable("observed " & $inputKind &
+          " of the Nix store directory itself: " & spelled)
+      elif base.startsWith("."):
+        markNonPortable("observed " & $inputKind &
+          " of the store-internal entry " & base & ": " & spelled)
+      elif ("nix|" & base) notin seen:
+        seen.add("nix|" & base)
+        let binding = nixStore(base)
+        if binding.kind == nsbBound and binding.basename == base and
+            binding.narHash.len > 0:
+          result.inputs.add(PortableInput(kind: pikRead,
+            path: NixStoreLabel & ":" & base,
+            digest: nixStoreRootIdentity(binding.narHash), role: irObserved))
+        else:
+          markNonPortable("observed " & $inputKind &
+            " under the Nix store path " & base &
+            ", which the store resolver did not bind (" &
+            (if binding.kind == nsbBound: "bound under another name"
+             else: $binding.kind) &
+            (if binding.detail.len > 0: ": " & binding.detail else: "") &
+            "): " & spelled)
+  template classify(physical: string; inputKind: PortableInputKind;
                     identity: untyped) =
     let logical = toLogicalPath(roots, physical)
     case logical.kind
@@ -847,8 +1300,22 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       # no content to read, so it says no more than the probe.
       if aboveARoot(physical):
         continue
-      if inputKind == pikProbe:
-        let ancestorKey = ancestorProbeKey(roots, physical)
+      let ancestorKey =
+        if inputKind == pikProbe or (changesKnown and inputKind == pikRead):
+          ancestorProbeKey(roots, physical)
+        else: ""
+      # A failed read is an absent probe only where nothing of its name is
+      # above the root at all: its key's identity is then "absent" on this
+      # host, and any other host where the name exists anywhere up the tree
+      # misses. Were one present at another ancestor, the key would say
+      # "present" while the read found nothing, and a host whose read finds
+      # content at that place would hit on content no key holds.
+      let asProbe = inputKind == pikProbe or
+        (changesKnown and inputKind == pikRead and ancestorKey.len > 0 and
+         entryKindAt(physical) == iekAbsent and
+         not underChanged(physical) and
+         ancestorProbeIdentity(roots, ancestorKey) == ProbeAbsent)
+      if asProbe:
         if ancestorKey.len > 0:
           let key = $ord(pikProbe) & "|" & ancestorKey
           if key notin seen:
@@ -872,8 +1339,52 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
           else: irObserved
         result.inputs.add(PortableInput(kind: inputKind, path: render(logical),
           digest: (if given.isSome: given.get() else: identity), role: role))
+  template consider(physical: string; inputKind: PortableInputKind;
+                    identity: untyped) =
+    if hostClassifier != nil and hostClassifier(hostIdentity, physical):
+      # Covered by the host system identity: left out when the identity is
+      # bound, refused when it is not. `identity` is never evaluated, so a
+      # covered path is not even read.
+      if not hostComplete:
+        markNonPortable("observed " & $inputKind & " of " & physical &
+          ", a host system path whose identity is not bound: " &
+          hostIdentity.diagnostic())
+    elif nixStore != nil and storeBasenameOf(physical).isSome:
+      # Bind the store path the access is spelled in and the store path of
+      # every link it crossed (a link outside the store is mutable evidence
+      # no binding covers), then classify where it landed: inside a store
+      # path, that one is bound; anywhere else, it is classified as that
+      # path (reading through a link reads what it points to, so `identity`
+      # is the landed path's).
+      bindStorePath(physical, inputKind)
+      var crossed: seq[string] = @[]
+      let landed = resolveThroughLinks(physical, crossed, storeDirLinks)
+      for link in crossed:
+        if storeBasenameOf(link).isSome:
+          bindStorePath(link, inputKind)
+        else:
+          markNonPortable("observed " & $inputKind &
+            " through the symbolic link " & link &
+            ", which is outside the Nix store: " & physical)
+      if landed.len == 0:
+        markNonPortable("observed " & $inputKind &
+          " through a symbolic link loop or an unreadable link: " & physical)
+      elif storeBasenameOf(landed).isSome:
+        if storeBasenameOf(landed) != storeBasenameOf(physical):
+          bindStorePath(landed, inputKind)
+      elif toLogicalPath(roots, landed).kind != lpkUntracked:
+        # The link's target is a string the NAR hash pins: a PHYSICAL path
+        # on this host (or a `..` climb out of the store). Another host that
+        # holds the same store path follows the same string to ITS copy of
+        # that path, not to its own checkout, so the landing cannot be named
+        # by a logical root, wherever it lies here.
+        markNonPortable("observed " & $inputKind & " through " & physical &
+          ", a store path whose link target is outside the Nix store: " &
+          landed)
+    else:
+      classify(physical, inputKind, identity)
   for path in reads:
-    consider(path, pikRead, readIdentity(path))
+    consider(path, pikRead, readIdentity(roots, path))
   for path in probes:
     # A DECLARED input is bound by its content (Edge-Derived-Identities.md
     # §3.3, the `rbpm-v2` rider: "the declared/observed split, with declared
@@ -887,9 +1398,9 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
     # read; a probe of anything else stays a probe.
     if normalizeForCompare(path) in declaredKeys and
         entryKindAt(path) == iekFile:
-      consider(path, pikRead, readIdentity(path))
+      consider(path, pikRead, readIdentity(roots, path))
     else:
-      consider(path, pikProbe, probeIdentity(path))
+      consider(path, pikProbe, probeIdentity(roots, path))
   for path in enumerations:
     consider(path, pikEnumeration, membershipHex(path))
   for variable in observedEnv:
@@ -898,6 +1409,67 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       seen.add($ord(pikEnvironment) & "|" & key)
       result.inputs.add(PortableInput(kind: pikEnvironment, path: key,
         digest: envIdentity(roots, variable.present, variable.value)))
+  # THE EXECUTED TOOL (Edge-Derived-Identities.md §3.1, `rbpm-v3` rider item
+  # 3; ReproOS M17 deliverable 2): the image the action's own command runs,
+  # as the engine's launcher resolves it (`executedToolImagePath`), stated as
+  # an input of its own role, `irTool`, one read. Being an input, the strong
+  # fingerprint binds it with its role and a consumer's ordinary walk
+  # verifies it on its own files. Classified like any read:
+  #   * under a tracked root: its logical path and the shared identity
+  #     function's read identity (`identify` overrides it, as for any
+  #     tracked access);
+  #   * under the Nix store: the bound store path the image LANDS in,
+  #     identified by its NAR hash (a store path the resolver does not bind
+  #     makes the record non-portable);
+  #   * under an untracked root (Windows' `%SystemRoot%`): not stated; such
+  #     a path cannot be located on a consumer, and the host system identity
+  #     in the weak fingerprint binds it;
+  #   * anywhere else: the record is not portable, naming the tool.
+  if executedTool.len > 0:
+    if hostClassifier != nil and hostClassifier(hostIdentity, executedTool):
+      # Covered by the host system identity (the macOS sealed system volume,
+      # Windows' system directory): not stated, the identity binding it, as
+      # for any read the classifier covers; refused when the identity is not
+      # bound.
+      if not hostComplete:
+        markNonPortable("the executed tool " & executedTool &
+          " is a host system path whose identity is not bound: " &
+          hostIdentity.diagnostic())
+    elif nixStore != nil and storeBasenameOf(executedTool).isSome:
+      var crossed: seq[string] = @[]
+      let landed = resolveThroughLinks(executedTool, crossed, storeDirLinks)
+      let base =
+        if landed.len > 0: storeBasenameOf(landed) else: none(string)
+      if base.isNone or base.get().len == 0 or base.get().startsWith("."):
+        markNonPortable("the executed tool " & executedTool &
+          " does not resolve to a Nix store path")
+      else:
+        let binding = nixStore(base.get())
+        if binding.kind == nsbBound and binding.basename == base.get() and
+            binding.narHash.len > 0:
+          result.inputs.add(PortableInput(kind: pikRead,
+            path: NixStoreLabel & ":" & base.get(),
+            digest: nixStoreRootIdentity(binding.narHash), role: irTool))
+        else:
+          markNonPortable("the executed tool " & executedTool &
+            " is under the Nix store path " & base.get() &
+            ", which the store resolver did not bind")
+    else:
+      let logical = toLogicalPath(roots, executedTool)
+      case logical.kind
+      of lpkTracked:
+        let given =
+          if identify != nil: identify(executedTool, pikRead)
+          else: none(string)
+        result.inputs.add(PortableInput(kind: pikRead, path: render(logical),
+          digest: (if given.isSome: given.get()
+                   else: readIdentity(roots, executedTool)),
+          role: irTool))
+      of lpkUntracked:
+        discard
+      of lpkOutside:
+        markNonPortable("the executed tool " & executedTool &
+          " is outside every logical root")
   if result.portable:
     result.strongHex = portableStrongFingerprint(result.weakHex,
       result.inputs)

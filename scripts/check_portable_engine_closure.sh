@@ -55,6 +55,19 @@
 # importing std/streams (a Nim error this codegen now reports), and
 # `5dfbf471d3` called POSIX `realpath` (a C error no codegen reports).
 #
+# THE OTHER WINDOWS APPS. "The others are subsets of its library set" does
+# not hold for the cargo edge: `repro-rustc-wrapper`, `repro-rustc-launcher`
+# and `repro-cargo-shim` compile `repro_cargo_edge`'s run and plan modules,
+# which the engine does not import. `4e5e84b4bd` bound a build script's exit status only under
+# `when defined(posix)` and read it below the `when`, so the wrapper did
+# not compile for Windows, every Windows build of `agents` failed at
+# `scripts/build_apps.sh`, and this gate stayed green. So those
+# apps get a `nim check --os:windows` with their own flags from
+# apps/entrypoints.txt: a Nim-level check (an undeclared name, a missing
+# import), about half a minute for both, not the closure or C stages
+# above. A Windows check of every entry point, not only these, is still
+# missing.
+#
 # THE WINDOWS C STAGE. For the second class, the generated Windows C is
 # also compiled, syntax only, by a MinGW-w64 gcc
 # (scripts/check_windows_generated_c.py): MinGW's headers are what reject a
@@ -78,6 +91,10 @@ readonly SENTINEL='libs/repro_cli_support/src/repro_cli_support/deploy_agent.nim
 # failure -- the failure means a portable caller imported it unguarded,
 # and the fix is `when defined(linux):` at that import, as
 # `repro_cli_support/infra.nim` and `.../deploy_agent.nim` both do.
+# Entry points outside the engine's library set, by their name in
+# apps/entrypoints.txt (see THE OTHER WINDOWS APPS above).
+readonly WINDOWS_CHECKED_APPS=(repro-rustc-wrapper repro-rustc-launcher repro-cargo-shim)
+
 readonly LINUX_ONLY_ROOTS=(
   'libs/repro_addon/:ReproOS add-on mode: statfs(2) and the btrfs subvolume ioctls via <sys/vfs.h> (repro_addon/linux_fs.nim), plus the dpkg ownership ledger'
 )
@@ -183,6 +200,27 @@ for target in "${targets[@]}"; do
   fi
 done
 
+for target in "${targets[@]}"; do
+  [[ "${target}" == windows ]] || continue
+  for app in "${WINDOWS_CHECKED_APPS[@]}"; do
+    # The row is `<name> <path> <flags...>`; the flags are the app's own,
+    # so the check sees the program the release build compiles.
+    row="$(awk -v n="${app}" '$1 == n { $1 = ""; sub(/^ /, ""); print; exit }' apps/entrypoints.txt)"
+    if [[ -z "${row}" ]]; then
+      failures+=("--os:windows: ${app} is not in apps/entrypoints.txt, so it was NOT checked; re-aim WINDOWS_CHECKED_APPS")
+      continue
+    fi
+    read -r -a argv <<<"${row}"
+    printf 'check_portable_engine_closure: nim check --os:windows %s\n' "${argv[0]}"
+    log="build/nimcache/portable-check-windows-${app}.log"
+    if ! nim check --hints:off --os:windows "${argv[@]:1}" "${argv[0]}" \
+         >"${log}" 2>&1; then
+      grep -E 'Error:' "${log}" | tail -20 >&2 || tail -40 "${log}" >&2
+      failures+=("--os:windows: ${argv[0]} does not compile (full log: ${log})")
+    fi
+  done
+done
+
 if (( ${#failures[@]} )); then
   printf 'check_portable_engine_closure: FAILED\n' >&2
   printf '  %s\n' "${failures[@]}" >&2
@@ -190,3 +228,7 @@ if (( ${#failures[@]} )); then
 fi
 printf 'check_portable_engine_closure: %s compiles no Linux-only module for %s.\n' \
   "${ENTRY_POINT}" "${targets[*]}"
+if [[ " ${targets[*]} " == *" windows "* ]]; then
+  printf 'check_portable_engine_closure: %s type-check for --os:windows.\n' \
+    "${WINDOWS_CHECKED_APPS[*]}"
+fi

@@ -1,8 +1,9 @@
 # Multi-distro WSL test harness
 
-A disposable per-distro WSL2 test environment for the
-[Linux-Distro-Recipe-Validation](../../reprobuild-specs/Linux-Distro-Recipe-Validation.milestones.org)
-campaign. Provisions clean Arch / Debian / Ubuntu / Fedora / openSUSE / Alpine
+A disposable per-distro WSL2 test environment for the Linux distro recipe
+validation campaign, which checks that `repro` builds and that its recipe model
+works on each mainstream Linux distribution, not just on the one it is developed
+on. Provisions clean Arch / Debian / Ubuntu / Fedora / openSUSE / Alpine
 instances under WSL2 from official upstream rootfs tarballs, installs a
 minimum build-prereq set (gcc, make, git, curl), installs Nim from upstream
 (choosenim) where the apt/dnf/zypper/pacman/apk repos lag, and runs a
@@ -10,6 +11,19 @@ hello-world smoke probe.
 
 This is the M0 milestone of the campaign. Subsequent milestones (M1-M4)
 build the `repro` binary inside each instance and exercise the recipe model.
+
+## Isolation scope
+
+An instance is disposable for its own filesystem only. WSL2 mounts the
+Windows drives into every instance read-write (`/mnt/c`, `/mnt/d`, ...),
+the bootstraps build from the Windows source tree at
+`/mnt/d/metacraft/reprobuild`, and the runner executes each test as
+`root`. Unregistering an instance does not undo anything written through
+those mounts. The harness therefore runs only this repository's own code
+and fixtures, never an untrusted build, and the scripts that run inside an
+instance write only to guest-local paths
+(`/tmp/reprobuild-bootstrap-<distro>/`, the instance's `$HOME`), never
+under `/mnt/`.
 
 ## What lives here
 
@@ -245,7 +259,7 @@ action cache (where the source-to-output digest mapping lives) is
 `~/.cache/repro/action-cache/cas/`. NOTE: this is the production
 layout as of 2026-06; it does NOT match the spec wording
 `$REPRO_STORE_ROOT/<algo>-<digest>-<name>/` from
-`Linux-Distro-Recipe-Validation.milestones.org` M1 verification clause.
+the distro-recipe validation plan's M1 verification clause.
 The content-addressability guarantee (same input -> same digest) holds
 under the actual layout but the surface name + per-output prefix
 convention is yet to be implemented.
@@ -774,8 +788,9 @@ Both are deferred to a future system-scope-apply milestone.
 
 The test driver:
 
-1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build
-   short-circuits when the repro binary is already present).
+1. Re-runs the matching `bootstrap-<distro>.sh`. A warm run skips the
+   third-party builds, but `nim c` rebuilds `repro` from the mounted
+   source on every run, so the plan exercises the source under test.
 2. Stages the fixture as `system.nim` under `${WORK_ROOT}/m7-infra/profile/`.
 3. Runs `repro infra plan --profile=<...>/system.nim --state-dir=<...>`
    and captures the rendered plan.
@@ -895,11 +910,11 @@ The test driver:
    `repro home history` and asserts the `[active]` marker is now
    on A's row (NOT on B's).
 8. Runs `repro home gc --dry-run --keep-generations 1`; asserts the
-   log contains `no orphaned prefixes` (the M9 profile is
-   package-free, so the M10 gc engine has nothing to reclaim —
-   the assertion confirms the engine ran against the right
-   state-dir + store-root + correctly computed the empty
-   live-prefix set).
+   log says it would drop exactly `${ID_B}` (A is active again and
+   always kept) and lists `0 prefix(es) no root would hold` (the M9
+   profile is package-free, so store GC has nothing to collect —
+   the two assertions confirm the gc ran against the right
+   state-dir and store-root).
 9. Runs `repro store gc`; asserts the `reclaimed: <N>` line is
    present and `repro store roots` still lists `${ID_A}` (the
    active generation MUST stay registered).
@@ -934,18 +949,18 @@ non-debian distros with a clear error message.
   the user's real `~/.cache/repro/store` if M6 ever started
   asserting on store contents. Flagging for a future M6 cleanup.
 
-- **Package-free profile + `no orphaned prefixes` assertion.** The
+- **Package-free profile + `0 prefix(es)` assertion.** The
   M9 fixtures declare a single `fs.userFile` resource with no
-  package realization. The M10 home-gc engine reclaims orphaned
-  content-addressed prefixes (i.e. realized packages); the
-  `fs.userFile` primitive is rolled back/forward via the
-  in-process file manager, not via store prefixes. So
-  `repro home gc --keep-generations 1` deterministically reports
-  `no orphaned prefixes — store is clean` on this profile shape.
-  Asserting that exact outcome IS the M9 gate for a package-free
-  profile — it confirms the engine runs against the right
-  state-dir + store-root + that it correctly computes the empty
-  live-prefix set across the kept generations. Package-realization
+  package realization. `repro home gc` drops the generations
+  outside its keep window and lets store GC collect the
+  content-addressed prefixes (i.e. realized packages) no root
+  holds; the `fs.userFile` primitive is rolled back/forward via
+  the in-process file manager, not via store prefixes. So
+  `repro home gc --dry-run --keep-generations 1` deterministically
+  proposes dropping B and collecting `0 prefix(es)` on this profile
+  shape. Asserting that exact outcome IS the M9 gate for a
+  package-free profile — it confirms the gc runs against the right
+  state-dir + store-root. Package-realization
   gc IS exercised by the Nim e2e suite (`t_home_gc.nim`,
   `t_integration_local_store_gc.nim`,
   `t_e2e_repro_home_rollback_round_trip.nim`); that surface uses
@@ -975,11 +990,11 @@ repro multi-distro: 1/1 distros passed
 
 ## Sandbox-MVP (Linux-Third-Party-Sandbox-MVP M0)
 
-A second campaign reuses this harness for the Tier-3 FHS-view wrapper.
-See
-[`Linux-Third-Party-Sandbox-MVP.milestones.org`](../../../reprobuild-specs/Linux-Third-Party-Sandbox-MVP.milestones.org)
-for the full spec. The M0 deliverable is two probes, both POSIX-sh,
-sitting alongside the Recipe-Validation tests:
+A second campaign reuses this harness for the Tier-3 FHS-view wrapper,
+which runs third-party Linux binaries under bubblewrap in a standard
+filesystem layout (FHS) composed from realized packages. The M0
+deliverable is two probes, both POSIX-sh, sitting alongside the
+Recipe-Validation tests:
 
 | Test                          | Purpose                                                                  |
 | ----------------------------- | ------------------------------------------------------------------------ |
@@ -1087,13 +1102,23 @@ matching fetcher block (`debian|ubuntu` -> apt; `fedora` -> dnf;
 
 **Per-fetcher dedup verdict (verified):**
 
-- Per-fetcher dedup works as designed. The orchestrators' "if data
-  dir already exists" cache-hit branches (apt_mvp.sh L391, dnf_mvp.sh
-  L586, pacman_mvp.sh L563) short-circuit the second realize of the
-  same upstream sha256.
+- Per-fetcher dedup works as designed: the second realize of the same
+  upstream sha256 is a cache hit on the published prefix.
 - The composed FHS tree is ALSO cached by closure digest, and the
   per-fetcher index file (`Packages.gz` / `primary.xml.gz` / `desc`
   dir) is cached by its own upstream sha256.
+
+**Publication rule.** A prefix or composed tree is a cache hit only once
+it is complete. Each orchestrator fetches and verifies the package, unpacks
+it into a staging directory beside its destination
+(`sha256-<upstream-bytes-sha>-<pkg>.tmp-<pid>/`), and renames the staging
+directory onto `sha256-<upstream-bytes-sha>-<pkg>/` only after the unpack
+succeeds. The composed tree is linked into a staging directory and renamed
+onto `composed-<closure-digest>/` the same way. A realize treats only the
+renamed directory as a hit and ignores leftover staging directories, so an
+interrupted or concurrent realize never publishes, or reads, a partial
+prefix. When two realizes race, the first rename wins and the loser
+discards its staging copy.
 
 **Cross-fetcher dedup verdict (not possible by design):**
 
@@ -1107,11 +1132,10 @@ content-addressed by upstream BYTES, so the three realize into three
 distinct `sha256-<...>-libc6` / `sha256-<...>-glibc` prefixes. This is
 correct behaviour and matches Nix (a glibc derivation built via apt is
 a different store path from one built via dnf even when both are
-"logically glibc 2.36"). Cross-distro shared store paths are the
-[`Linux-Distro-Recipe-Validation.milestones.org`](../../../reprobuild-specs/Linux-Distro-Recipe-Validation.milestones.org)
-M5 problem space and require either Realize-Closure-style toolchain
-pinning or per-toolchain-tier keying — both out-of-scope for the
-Tier 3 sandbox consumption story.
+"logically glibc 2.36"). Cross-distro shared store paths are a separate,
+later problem (M5 of the recipe-validation campaign) and require
+either Realize-Closure-style toolchain pinning or per-toolchain-tier
+keying — both out-of-scope for the Tier 3 sandbox consumption story.
 
 **Peer-cache integration verdict (blocked):**
 
@@ -1156,7 +1180,5 @@ host measures.
 - M8: multi-output package realize (blocked on a cross-campaign
   Reprobuild-Development milestone — DSL, build graph, and
   content-addressed store do not yet partition a package's
-  outputs into independently-realized prefixes; see the
-  `Linux-Distro-Recipe-Validation.milestones.org` M8 "Blocker
-  Investigation" + "Cross-Campaign Dependency" sections for the
-  layer-by-layer gap analysis).
+  outputs into independently-realized prefixes, and each of
+  those layers needs its own change before M8 can land).

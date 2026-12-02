@@ -266,6 +266,85 @@ build's diagnostic stream:
   `runquota.granted-after-retry` event with the total attempt count so
   post-hoc analysis can spot pressure hotspots.
 
+## Memory caps on actions
+
+RunQuota grants each host lease a memory cap: a factor (2 by default) times
+the largest peak a successful run of the same command id reached, a size
+declared with `runquota expect-growth`, or, while no successful run is
+recorded, the memory that was free when the lease was granted. Reprobuild
+applies it to each action it launches under a lease, as `runquota run` does
+for its command. It is on (`kill`) by default on Linux and macOS and off
+by default on Windows. The host file's `[enforcement] memoryCap` (`"off"`,
+`"advisory"` or `"kill"`) chooses otherwise, and `RUNQUOTA_MEMORY_CAP`
+overrides both for one build: a mode or a size, `off` to lift the cap
+(each action still measured), or `none` to run with no cap at all. On
+Linux the cap applies only where RunQuota has a cgroup root (below).
+
+When the host file does not choose a mode, the default is narrowed for
+each build, never widened. The cap needs RunQuota's placement on Linux,
+which is on by default there wherever the host can place trees under
+`runquota.slice`; so the default cap is enforced on such a host. Where
+placement is off (the host file's `[enforcement] cgroups = "off"`,
+`RUNQUOTA_CGROUP_ROOT=off`, or a host that cannot place, which a default
+placement quietly accepts) the cap is off too, and the build header says
+why; where the host file or `RUNQUOTA_CGROUP_ROOT` asks for placement that
+has no usable root, the cap stays on and the header says it is not
+enforced. On Linux below a systemd unit whose policy
+could stop the whole unit after one action's cap kill (no `Delegate=yes`,
+or `OOMPolicy=stop` or `kill`, or a policy that cannot be read), it is
+`advisory`: measured and reported, never killed. RunQuota asks systemd
+about this at most every ten minutes and keeps the answer in between.
+Each action has a command id of its own, so the rule that makes
+`runquota run` advisory for a command id derived from the program name
+does not apply to Reprobuild's actions.
+
+* **Resolved once per build**, from the environment of the process running
+  the build (for a build handed to the Reprobuild daemon, the caller's
+  environment, which the daemon installs for the request), never from an
+  action's own declared environment. With the cap off and the variable
+  unset, or the variable `none`, launching an action reads no file and
+  touches no cgroup for it.
+* **Where it is enforced.** Linux: each capped action's process tree
+  leaves the build's own cgroup for a cgroup v2 leaf of its own under the
+  cgroup root RunQuota's launchers use (`RUNQUOTA_CGROUP_ROOT`, or the host
+  file's `[enforcement] cgroups`, on by default on Linux):
+  `<root>/memory-capped/cap-<pid>-<n>`.
+  `memory-capped` is a sibling of RunQuota's session-group directories under
+  that root, and Reprobuild writes no CPU setting there (no `cpu.weight`,
+  no `cpu.max`), so it competes at the kernel's default weight; actions
+  with no cap stay in the build's cgroup. When the build runs inside a
+  cgroup with a limit its caller set on purpose (for example `systemd-run
+  --user --scope -p Delegate=yes -p MemoryMax=16G -- repro build`), the root
+  is that cgroup's `runquota` child, so the caller's limit and each
+  action's cap both hold. Windows: a Job Object. macOS: a walk of the
+  tree's memory footprint. An engine that
+  itself runs inside a leased tree (`RUNQUOTA_PARENT_LEASE` set) applies
+  no cap: its own launcher's cap already covers its actions.
+* **A killed action fails**, with the reason `memory cap exceeded` and a
+  report on its stderr: the cap and how it was computed, the peak, both ways
+  to declare that the growth is expected (`RUNQUOTA_MEMORY_CAP=off` for one
+  run, `runquota expect-growth <id> --to <size>` from then on), and the
+  suggestion to report it to the project that owns the action. The engine
+  never retries it and publishes none of its outputs. A cap computed from
+  the free memory says that it is not a regression.
+* **A cap reached without a kill, or passed in advisory mode**, on an
+  action that otherwise succeeded, is a warning in the build output and in
+  the run report (`runQuota.reprobuildActionsMemoryCap.warnings`).
+* **A cap that applies but is not enforced** (on Linux, no cgroup root) is
+  said once per build, not once per action. The build header states the
+  cap's state for Reprobuild's actions either way, and says it "will be"
+  enforced until an action has run with it in place.
+* **An invalid `RUNQUOTA_MEMORY_CAP`** refuses the build at its first
+  leased process launch, before any lease is asked for. A build that runs
+  its actions without RunQuota (`--no-runquota`, or the fallback when no
+  daemon is reachable) has no grant and so no cap: it ignores the variable,
+  and its header says the cap does not apply.
+* **The RunQuota helper** (the launch path that starts `repro internal
+  runquota-helper` per action) gets the build's resolved policy on its
+  command line (`--memory-cap`); a helper image older than the engine
+  rejects that option as an unknown flag, and each action's failure then
+  says so. Any other helper failure is reported in the helper's own words.
+
 ## Test surface
 
 Tests that assert a denied lease causes an `asFailed` ActionResult are

@@ -459,15 +459,31 @@ const
     ## every fleet host trusts. A keypair says "this host CAN sign"; this
     ## variable says "this apply MAY publish". Both are required.
 
+proc envFlagIsSet(name: string): bool =
+  ## The reading shared by the boolean switches of this module: after
+  ## surrounding whitespace is stripped and ASCII case is folded, ``1``,
+  ## ``true`` and ``yes`` mean "set". Any other value, including ``0``,
+  ## ``on`` and the empty string, and an unset variable mean "not set".
+  getEnv(name, "").strip().toLowerAscii() in ["1", "true", "yes"]
+
 proc applyPublishOptedIn*(): bool =
   ## ``REPRO_APPLY_PUBLISH=1`` (or ``true`` / ``yes``). Anything else,
   ## including unset, is no.
-  getEnv(ApplyPublishOptInVar, "").strip().toLowerAscii() in ["1", "true", "yes"]
+  envFlagIsSet(ApplyPublishOptInVar)
+
+const BinaryCacheDisableVar* = "REPRO_CACHE_DISABLE"
+  ## Turns every in-process substitute and publish path off. Read it only
+  ## through ``binaryCacheDisabled``: every path must agree on which values
+  ## disable. A second reading is how they once stopped agreeing: the
+  ## ``repro build`` publisher took any non-empty value, ``0`` included, as
+  ## "off" while every other path took ``0`` as "on".
 
 proc binaryCacheDisabled*(): bool =
   ## ``REPRO_CACHE_DISABLE`` turns every in-process substitute and publish
   ## path off at once, so a wrapper that disables one disables the others.
-  getEnv("REPRO_CACHE_DISABLE", "") in ["1", "true", "yes"]
+  ## ``1``, ``true`` and ``yes`` (case and surrounding whitespace ignored)
+  ## disable; any other value, including ``0``, leaves the paths on.
+  envFlagIsSet(BinaryCacheDisableVar)
 
 proc resolveTrustedCacheConfig*(): TrustedCacheConfig =
   ## Resolve substitution trust and publish credentials.

@@ -38,7 +38,7 @@
 ## process. It runs inside the compiler's VM during a recipe's macro
 ## expansion as well as in the engine, so it must stay callable from both.
 
-import std/os
+import std/[os, strutils]
 from ./paths import extendedPath
 
 const MaxWorkspaceSiblingDepth* = 16
@@ -86,3 +86,191 @@ proc nearestWorkspaceSibling*(anchorDir, name: string): WorkspaceSibling =
     if siblingDirExists(candidate):
       return (workspaceRoot: parent, dir: candidate)
     dir = parent
+
+# ---------------------------------------------------------------------------
+# Another checkout of the same repository.
+#
+# A sibling's ``uses:`` that names the project being solved or compiled is a
+# BACK-EDGE of a cycle. Discovery runs from the SIBLING's directory, so it
+# lands on whatever directory of that name sits beside the sibling -- and when
+# the root is a linked worktree or a second clone, that is another checkout of
+# the root's own repository, at another revision. Reading its recipe makes a
+# solve (or a provider compile) of revision X take revision Y's constraints:
+# UNSAT when X raised a floor Y caps, a wrong lock otherwise. Both the engine's lock fold and the
+# DSL's compile-time producer import ask ``isAnotherCheckoutOf`` and resolve
+# such a directory to the root instead, so the two cannot disagree.
+#
+# Like the walk above it reads files only (``.git``, ``commondir``, the
+# repository ``config``) and starts no ``git``: it runs in the compiler's VM.
+# ---------------------------------------------------------------------------
+
+proc siblingFileExists(path: string): bool =
+  when nimvm:
+    fileExists(path)
+  else:
+    fileExists(extendedPath(path))
+
+proc siblingReadFile(path: string): string =
+  when nimvm:
+    readFile(path)
+  else:
+    readFile(extendedPath(path))
+
+proc checkoutTopOf*(dir: string): string =
+  ## The top of the git checkout that contains ``dir`` (``dir`` itself or its
+  ## nearest ancestor holding a ``.git`` directory or file), or empty.
+  var cursor = normalizedPath(dir)
+  for _ in 0 ..< 64:
+    if cursor.len == 0:
+      return ""
+    let marker = cursor / ".git"
+    if siblingDirExists(marker) or siblingFileExists(marker):
+      return cursor
+    let parent = cursor.parentDir
+    if parent.len == 0 or parent == cursor:
+      return ""
+    cursor = parent
+  ""
+
+proc commonGitDirOf*(top: string): string =
+  ## The COMMON git directory of the checkout whose top is ``top``: its own
+  ## ``.git`` directory, or, for a linked worktree (``.git`` is a file naming
+  ## ``gitdir: <repo>/.git/worktrees/<name>``), the directory that worktree
+  ## directory's ``commondir`` names. Empty when it cannot be read.
+  let marker = top / ".git"
+  if siblingDirExists(marker):
+    return normalizedPath(marker)
+  if not siblingFileExists(marker):
+    return ""
+  var gitDir = ""
+  for line in siblingReadFile(marker).splitLines():
+    let stripped = line.strip()
+    if stripped.startsWith("gitdir:"):
+      gitDir = stripped["gitdir:".len .. ^1].strip()
+      break
+  if gitDir.len == 0:
+    return ""
+  if not gitDir.isAbsolute:
+    gitDir = top / gitDir
+  gitDir = normalizedPath(gitDir)
+  let commonFile = gitDir / "commondir"
+  if siblingFileExists(commonFile):
+    var common = siblingReadFile(commonFile).strip()
+    if common.len > 0:
+      if not common.isAbsolute:
+        common = gitDir / common
+      return normalizedPath(common)
+  gitDir
+
+proc remoteIdentityOf*(url: string): string =
+  ## A comparable spelling of the repository a remote URL names, or empty
+  ## when the URL cannot name one repository independently of where it is
+  ## read. ``https://h/o/r.git``, ``ssh://git@h/o/r`` and ``git@h:o/r`` are
+  ## one repository: the scheme and the userinfo are dropped, an scp-like
+  ## ``host:path`` is folded to ``host/path``, the host is lower-cased, and a
+  ## trailing ``/`` or ``.git`` is dropped. A port is kept, so
+  ## ``ssh://h:22/o/r`` is not matched to ``h:o/r``; a false "different" only
+  ## leaves the old resolution in place, while a false "same" would resolve
+  ## a different repository to the root.
+  ##
+  ## The scp-like form is git's rule (https://git-scm.com/docs/git-clone#_git_urls):
+  ## a colon before the first slash, and not a Windows drive letter. An
+  ## absolute local path (or ``file://`` URL) is kept as a path. A RELATIVE
+  ## local path is empty: git reads it against the repository that holds it,
+  ## so the same text in two repositories names two different ones.
+  proc withoutRepoSuffix(text: string): string =
+    result = text
+    while result.endsWith("/"):
+      result.setLen(result.len - 1)
+    if result.toLowerAscii().endsWith(".git"):
+      result.setLen(result.len - ".git".len)
+  var value = url.strip()
+  if value.len >= 2 and value[0] == '"' and value[^1] == '"':
+    value = value[1 ..< value.len - 1].strip()
+  if value.len == 0:
+    return ""
+  let scheme = value.find("://")
+  let colon = value.find(':')
+  let slash = value.find('/')
+  let driveLetter = colon == 1 and value[0] in {'a'..'z', 'A'..'Z'}
+  if scheme >= 0:
+    # ``file:///srv/r.git`` leaves an absolute path, handled below as one.
+    value = value[scheme + 3 .. ^1]
+  elif colon > 0 and (slash < 0 or colon < slash) and not driveLetter:
+    # scp-like ``[user@]host:path``.
+    value = value[0 ..< colon] & "/" & value[colon + 1 .. ^1]
+  elif value.startsWith("/") or value.startsWith("\\") or driveLetter:
+    return withoutRepoSuffix(value.replace('\\', '/'))
+  else:
+    return ""
+  if value.startsWith("/"):
+    return withoutRepoSuffix(value)
+  # ``[userinfo@]host[:port]/path``: drop the userinfo, lower-case the host.
+  let hostEnd = block:
+    let s = value.find('/')
+    if s >= 0: s else: value.len
+  let at = if hostEnd > 0: value.rfind('@', 0, hostEnd - 1) else: -1
+  if at >= 0:
+    value = value[at + 1 .. ^1]
+  let hostLen = block:
+    let s = value.find('/')
+    if s >= 0: s else: value.len
+  withoutRepoSuffix(value[0 ..< hostLen].toLowerAscii() & value[hostLen .. ^1])
+
+proc remoteIdentitiesOf*(commonDir: string): seq[string] =
+  ## The identities (``remoteIdentityOf``) of every remote URL the
+  ## repository's ``config`` declares. Every remote, not only ``origin``: a
+  ## fork-based checkout names its canonical remote after the upstream.
+  let config = commonDir / "config"
+  if not siblingFileExists(config):
+    return @[]
+  var inRemote = false
+  for raw in siblingReadFile(config).splitLines():
+    let line = raw.strip()
+    if line.startsWith("["):
+      # Section names are case-insensitive in git's config syntax
+      # (https://git-scm.com/docs/git-config#_syntax).
+      inRemote = line.toLowerAscii().startsWith("[remote ")
+      continue
+    if inRemote:
+      let eq = line.find('=')
+      if eq > 0 and line[0 ..< eq].strip().toLowerAscii() == "url":
+        let identity = remoteIdentityOf(line[eq + 1 .. ^1])
+        if identity.len > 0 and identity notin result:
+          result.add(identity)
+
+proc isAnotherCheckoutOf*(candidate, root: string): bool =
+  ## Whether ``candidate`` is a DIFFERENT checkout of the repository the
+  ## project at ``root`` belongs to, holding the project at the same path
+  ## within it: a linked worktree that shares ``root``'s common git directory,
+  ## or a clone with a remote that names the same repository. Both are
+  ## directories (a project's directory, not a recipe file); pass absolute
+  ## paths.
+  ##
+  ## A directory that only carries the root's NAME and is a different
+  ## repository is not one, and neither is a different project kept elsewhere
+  ## in the same repository.
+  if candidate.len == 0 or root.len == 0 or
+      not siblingDirExists(candidate) or not siblingDirExists(root):
+    return false
+  let candidateAbs = normalizedPath(candidate)
+  let rootAbs = normalizedPath(root)
+  if candidateAbs == rootAbs:
+    return false
+  let candidateTop = checkoutTopOf(candidateAbs)
+  let rootTop = checkoutTopOf(rootAbs)
+  if candidateTop.len == 0 or rootTop.len == 0 or candidateTop == rootTop:
+    return false
+  if relativePath(candidateAbs, candidateTop) != relativePath(rootAbs, rootTop):
+    return false
+  let candidateCommon = commonGitDirOf(candidateTop)
+  let rootCommon = commonGitDirOf(rootTop)
+  if candidateCommon.len > 0 and candidateCommon == rootCommon:
+    return true
+  if candidateCommon.len == 0 or rootCommon.len == 0:
+    return false
+  let rootRemotes = remoteIdentitiesOf(rootCommon)
+  for identity in remoteIdentitiesOf(candidateCommon):
+    if identity in rootRemotes:
+      return true
+  false

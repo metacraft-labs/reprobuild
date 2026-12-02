@@ -488,12 +488,16 @@ proc buildPayload(identity: HgToolIdentity; op: HgVcsOp;
 proc hgCloneAction*(id: string; identity: HgToolIdentity;
                     remoteUrl, repoPath, receiptPath: string;
                     revision = ""; cwd = ""; deps: openArray[string] = [];
-                    cacheable = true): BuildAction =
-  ## Construct a cacheable hg clone action. The receipt path is the
-  ## action's declared output and the unit of caching (per M2 design
-  ## rule 1, inherited). ``revision``, when non-empty, is passed as
+                    cacheable = false): BuildAction =
+  ## Construct an hg clone action. The receipt path is the action's
+  ## declared output. ``revision``, when non-empty, is passed as
   ## ``--branch`` to ``hg clone`` (matching the git analogue's
   ## treatment).
+  ##
+  ## ``cacheable`` defaults to ``false`` for the reason
+  ## ``git_actions.gitCloneAction`` gives: the clone's effect is the
+  ## working tree, which the action cache does not hold, so a cache hit
+  ## would report success for a checkout that does not exist.
   ##
   ## The action fingerprint folds the ``HgToolIdentity.digest`` so two
   ## workspaces resolving to different hg binaries cannot share a

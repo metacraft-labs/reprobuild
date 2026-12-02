@@ -137,7 +137,11 @@ proc resolveProfileNimConfig*(nimExe, profileRoot, repoRootAbs,
   ## `config.nims` defines per platform -- the probe leaves to the
   ## configuration files themselves, evaluated under the target.
   ##
-  ## Raises `CompileFailure` when the dump fails or prints no JSON.
+  ## Raises `CompileFailure` when the dump fails or prints no JSON, and
+  ## `RecipeConfigurationRefusedError`, before Nim starts, when the
+  ## profile's configuration chain is not trustworthy
+  ## (`requireTrustedProfileConfiguration`).
+  requireTrustedProfileConfiguration(profileRoot)
   var argv = @[nimExe, "dump", "--dump.format:json", "--hints:off",
     "--warnings:off"]
   for define in ProfileCompileDefines:
@@ -237,7 +241,10 @@ proc runProfilePlatformProbes*(profileRoot, nimcacheDir, repoRoot: string):
   ## in parallel batches of at most the processor count. Never raises for
   ## a platform that fails: its outcome is unevaluated with the checker's
   ## diagnostic. Raises `CompileFailure` only when no check can be started
-  ## at all (no compiler, no reprobuild sources).
+  ## at all (no compiler, no reprobuild sources), and
+  ## `RecipeConfigurationRefusedError` when the profile's configuration
+  ## chain is not trustworthy (`requireTrustedProfileConfiguration`): a
+  ## refusal is not a platform outcome, and is never reported as one.
   let nimExe = resolveProfileNimCompiler()
   let repoRootAbs = absolutePath(repoRoot)
   requireReprobuildSources(repoRootAbs)
@@ -260,6 +267,9 @@ proc runProfilePlatformProbes*(profileRoot, nimcacheDir, repoRoot: string):
         result.add ProbeOutcome(system: t.system,
           diagnostic: err.msg & ": " & diagnosticTail(err.stderrText, 1))
       return
+    # The dump checked the chain; the probes are separate compiles over the
+    # same main module, so they are checked again before they start.
+    requireTrustedProfileConfiguration(profileRoot)
     let width = max(1, min(ProfileTargetPlatforms.len, countProcessors()))
     var next = 0
     while next < ProfileTargetPlatforms.len:

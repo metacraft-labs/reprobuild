@@ -11,13 +11,17 @@
 ##   is reachable;
 ## * **only the host's system directories, read-only**: the sandbox's root
 ##   is an empty directory of its own, made read-only, into which
-##   ``SystemDirs`` (and the directories of `nim` and `nimble`) are bound
-##   read-only. Nothing else of the host exists inside: not `/home`,
-##   `/root`, `/tmp`, `/var` or `/run`, and not `/nix/var`, whose daemon
-##   socket would hand package code a build service that reaches the
-##   network. A Unix socket is reachable through any mount that shows it,
-##   read-only or not, so the host's tree is bound by allow-list, never as
-##   a whole;
+##   ``SystemDirs``, the entries of `/etc` in ``EtcEntries`` (`/etc` is
+##   bound by that allow-list, never as a whole) and the directories of
+##   `nim` and `nimble` are bound read-only. Nothing else of the host exists
+##   inside: not `/home`, `/root`, `/tmp`, `/var` or `/run`, and not
+##   `/nix/var`, whose daemon socket would hand package code a build service
+##   that reaches the network. A Unix socket is reachable through any mount
+##   that shows it, read-only or not, so the host's tree is bound by
+##   allow-list, never as a whole, and the allow-list's condition -- no Unix
+##   socket in anything bound -- is enforced: ``probeArgs`` walks every
+##   bound host path and refuses (``ProbeError``) to start the probe when
+##   one is or holds a socket (see ``hostSocketsIn``);
 ## * **writes to scratch only**: the probe's scratch directory is the only
 ##   writable bind (`/dev` is the sandbox's own, discarded with it);
 ## * **an empty `NIMBLE_DIR`** in scratch, `HOME` in scratch, and an
@@ -53,10 +57,37 @@ const
   MaxProbeDiagnosticBytes* = 16 * 1024
   MaxProbeDumpBytes* = 4 * 1024 * 1024
   SystemDirs* = ["/nix/store", "/usr", "/bin", "/sbin", "/lib", "/lib32",
-    "/lib64", "/etc"]
+    "/lib64"]
     ## the host directories the sandbox sees, read-only, when they exist:
-    ## where a `nim` and a `nimble` and what they load live. Each must hold
-    ## no Unix socket of a service (see the module docstring)
+    ## where a `nim` and a `nimble` and what they load live. `/etc` is not
+    ## one of them: it holds service sockets on some hosts (pacman's
+    ## `gpg-agent` keeps its sockets in `/etc/pacman.d/gnupg` on Arch), so
+    ## only ``EtcEntries`` of it are bound. None may hold a Unix socket, and
+    ## ``probeArgs`` refuses to start the probe when one does (see the
+    ## module docstring)
+  EtcEntries* = [
+    # The dynamic loader of a `nim` or `nimble` installed outside the Nix
+    # store (an FHS distribution's package) reads its search-path cache and
+    # the configuration it was built from.
+    "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+    # glibc's name service: `nimble` looks its user up (strace of a probe
+    # shows `nsswitch.conf` and `passwd` read), and a lookup by group reads
+    # `group`.
+    "/etc/nsswitch.conf", "/etc/passwd", "/etc/group",
+    # The local time zone, read by the C library and by Nim's `times`.
+    "/etc/localtime",
+    # Nim's system configuration fallback (`getSystemConfigPath` in the
+    # compiler's `nimconf`: `/etc/nim/<file>`), where a distribution's
+    # packaged `nim` (Arch's) keeps `nim.cfg`.
+    "/etc/nim"]
+    ## the entries of the host's `/etc` the sandbox sees, read-only, at the
+    ## same path, when they exist. Each is bound by its path, so one that is
+    ## a symlink (NixOS: into `/etc/static`, and from there into the store)
+    ## is resolved by bubblewrap and shows its target. The loader's preload
+    ## lists (`ld.so.preload`, NixOS's `ld-nix.so.preload`) are left out on
+    ## purpose: they inject host code into every process of the probe, which
+    ## is not wanted there, and a loader that finds no preload list loads
+    ## nothing extra
 
 type
   ProbeConfig* = object
@@ -86,8 +117,85 @@ proc realDir(bin: string): string =
 proc under(path, dir: string): bool =
   path == dir or path.startsWith(dir & "/")
 
+proc hostSocketsIn(paths: openArray[string]): seq[string] =
+  ## What a sandbox that binds ``paths`` would show of the host's Unix
+  ## sockets: each socket among or under them, and each directory under
+  ## them that is searchable but cannot be listed (a probe could still
+  ## `connect()` to a socket in it whose name it guesses), the latter
+  ## marked as such. Empty when binding them shows no host socket.
+  ##
+  ## Each path is walked once by its real path, and not at all when that is
+  ## under one already walked (Arch's `/bin`, `/sbin`, `/lib` and `/lib64`
+  ## are links into `/usr`), with `readdir`'s entry type so a large `/usr`
+  ## is walked without a `stat` per file (`lstat` only where the file
+  ## system reports no type), and never through a symlink: a link inside a
+  ## bound tree resolves, inside the sandbox, to what the sandbox binds,
+  ## which is walked in its own right.
+  ##
+  ## A path whose real path is under `/nix/store` is not walked: the store
+  ## holds only what a NAR can represent -- regular and executable files,
+  ## symlinks and directories -- so no socket can be in it, and walking all
+  ## of it at every probe is not feasible. A directory that is neither
+  ## listable nor searchable is skipped: the probe runs as the same host
+  ## user and cannot reach into it either.
+  ##
+  ## Linux only, as the sandbox is: elsewhere it raises ``ProbeError``
+  ## rather than answer for a tree it cannot walk.
+  when not defined(linux):
+    raise newException(ProbeError, "the probe's sandbox runs on Linux only")
+  else:
+    var seen: seq[string]
+    var pending: seq[string]
+    for p in paths:
+      let real = try: expandFilename(p) except OSError: continue
+      if real.under("/nix/store"): continue
+      var covered = false
+      for w in seen:
+        if real.under(w): covered = true
+      if covered: continue
+      seen.add real
+      var st: Stat
+      if lstat(real.cstring, st) != 0: continue
+      if S_ISSOCK(st.st_mode): result.add real
+      elif S_ISDIR(st.st_mode): pending.add real
+    while pending.len > 0:
+      let dir = pending.pop()
+      let d = opendir(dir.cstring)
+      if d == nil:
+        if access(dir.cstring, X_OK) == 0:
+          result.add dir & " (a directory that cannot be listed)"
+        continue
+      try:
+        while true:
+          # `readdir` answers nil both at the end and on an error, told
+          # apart by `errno`; a listing cut short by an error is reported as
+          # a directory that cannot be listed, not taken as complete.
+          errno = 0
+          let e = readdir(d)
+          if e == nil:
+            if errno != 0:
+              result.add dir & " (a directory that cannot be listed)"
+            break
+          let name = $cast[cstring](addr e.d_name[0])
+          if name == "." or name == "..": continue
+          let path = dir & "/" & name
+          var kind = int(cast[uint8](e.d_type))
+          if kind == DT_UNKNOWN:
+            var st: Stat
+            if lstat(path.cstring, st) != 0: continue
+            kind = if S_ISSOCK(st.st_mode): DT_SOCK
+                   elif S_ISDIR(st.st_mode): DT_DIR
+                   else: -1
+          if kind == DT_SOCK: result.add path
+          elif kind == DT_DIR: pending.add path
+      finally:
+        discard closedir(d)
+
 proc probeArgs*(cfg: ProbeConfig; scratch: string): seq[string] =
-  ## The sandbox's command line (see the module docstring).
+  ## The sandbox's command line (see the module docstring). Raises
+  ## ``ProbeError`` when a host path it would bind is or holds a Unix
+  ## socket (``hostSocketsIn``): the probe is refused, not started with a
+  ## host service reachable through a read-only bind.
   let nimbleDir = realDir(cfg.nimbleBin)
   let nimDir = realDir(cfg.nimBin)
   result = @["--unshare-all", "--die-with-parent", "--new-session"]
@@ -96,6 +204,12 @@ proc probeArgs*(cfg: ProbeConfig; scratch: string): seq[string] =
     if dirExists(d):
       bound.add d
       result.add @["--ro-bind", d, d]
+  # `dirExists`/`fileExists` follow links: an entry whose link dangles is
+  # not bound (bubblewrap would refuse it).
+  for e in EtcEntries:
+    if dirExists(e) or fileExists(e):
+      bound.add e
+      result.add @["--ro-bind", e, e]
   # The tools stay visible when they live elsewhere (a user's toolchain).
   for d in [nimbleDir, nimDir]:
     var seen = false
@@ -104,6 +218,11 @@ proc probeArgs*(cfg: ProbeConfig; scratch: string): seq[string] =
     if not seen:
       bound.add d
       result.add @["--ro-bind", d, d]
+  let sockets = hostSocketsIn(bound)
+  if sockets.len > 0:
+    raise newException(ProbeError, "the probe refuses to start: a host " &
+      "Unix socket would be reachable through a read-only bind of its " &
+      "sandbox: " & sockets.join(", "))
   result.add @["--dev", "/dev", "--proc", "/proc"]
   result.add @["--bind", scratch, scratch]
   # Every mount point made, the sandbox's own root becomes read-only too

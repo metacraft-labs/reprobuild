@@ -330,8 +330,9 @@ suite "M10 the observed-environment record round-trips":
     # record is stamped with. It is MEANT to redden on a bump and name
     # itself, so that moving the trust epoch is a conscious act with a
     # reviewer attached; asserting against the constant would hold at
-    # every version and pin nothing.
-    check version == 6'u16
+    # every version and pin nothing. Moved 6 -> 8 by the shared identity
+    # function's trust epoch (`ActionRecordVersionIdentityEpoch`).
+    check version == 8'u16
     check decodeActionResultRecord(encoded).envInputs.len == 0
 
     # Environment evidence needs the newer trust epoch: v6 writers could
@@ -345,8 +346,9 @@ suite "M10 the observed-environment record round-trips":
     let envVersion = uint16(encodedEnv[4]) or (uint16(encodedEnv[5]) shl 8)
     # version-literal-ok: the matching deliberate PIN for a record that
     # DOES carry environment inputs. Same reason as the pin above: it
-    # must fail by name when the epoch moves.
-    check envVersion == 7'u16
+    # must fail by name when the epoch moves. Moved 7 -> 9 with the
+    # env-free pin above.
+    check envVersion == 9'u16
     check decodeActionResultRecord(encodedEnv).envInputs.len == 1
     # DERIVED: the version an ENV-FREE record gets, which is the thing
     # this patch means -- not the number 6, which it happens to be today.

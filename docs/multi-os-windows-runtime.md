@@ -218,7 +218,7 @@ wine_prefix=/opt/reproos-foreign/wine-prefix
 
 # NEW: the path WINE will execute, expressed as a drive_c-relative
 # POSIX path (translates to a C:\ path inside WINE).
-wine_exec=drive_c/repro-store/<gh-hash>/bin/gh.exe
+wine_exec=C:/repro-store/<gh-hash>/bin/gh.exe
 
 # Existing bind lines: WINE binaries closure, the WINEPREFIX itself,
 # and the per-package payload subtree (already inside the prefix, so
@@ -241,13 +241,16 @@ When `runtime=wine` is present, the launcher:
 4. Sets `$WINEDEBUG=-all` and `$WINEDLLOVERRIDES=mscoree,mshtml=` to
    suppress Mono/Gecko nags.
 5. `exec()`s `<exec> <wine_exec> <forwarded argv>` — i.e. invokes
-   the WINE binary from `exec=`, passing the drive_c-relative path
-   as the first argument, then forwarding everything after the C3
-   `--` delimiter.
+   the WINE binary from `exec=`, passing `wine_exec` as the first
+   argument, then forwarding everything after the C3 `--` delimiter.
 
-The launcher does NOT translate the `wine_exec` path to a `C:\...`
-form. WINE accepts forward-slash POSIX paths and resolves them
-relative to `$WINEPREFIX/dosdevices/` automatically.
+`wine_exec` is a drive-letter path (`C:/repro-store/<hash>/bin/gh.exe`),
+which Wine resolves through the prefix wherever the launcher runs; the
+manifest writer converts the catalog's `drive_c/`-relative `exec_path`
+to that form. `$WINEPREFIX` only selects Wine's data directory: a
+relative Unix path such as `drive_c/...` would be resolved against the
+working directory, not the prefix. The key's format is in
+[MANIFEST-FORMAT.md](../apps/reprobuild-sandbox-launcher/MANIFEST-FORMAT.md).
 
 ## Catalog format extension for Windows packages (W3 will implement)
 

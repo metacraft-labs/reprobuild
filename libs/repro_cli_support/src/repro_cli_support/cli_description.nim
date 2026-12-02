@@ -711,7 +711,7 @@ proc writeReportFlags(): NimNode {.compileTime.} =
 proc cloneObjectsFlag(): NimNode {.compileTime.} =
   ## Where a clone keeps its git objects.
   quote do:
-    flag cloneObjects is string,
+    flag cloneObjects is Option[string],
       help = "Where new clones keep their objects: `shared` (the default " &
         "shared clone pool), `private=<dir>`, or `none` (also spelt " &
         "`dissociate`)"
@@ -883,6 +883,14 @@ proc branchFlags(): NimNode {.compileTime.} =
         "`refuse` (the default), `carry` or `declared`"
     flag projects is seq[string], separator = ",",
       help = "Fork only these projects (repeat it or give a " &
+        "comma-separated list)"
+    # The same field and spelling as `repro sync`'s repo selector
+    # (`repoSelectionFlags`), so `--except` means one thing across the
+    # workspace verbs: exact repo names, repeatable or comma-separated.
+    flag exceptRepos is seq[string], separator = ",",
+      perSource = [cli = "except"],
+      help = "Leave the named repos out of the new workspace: no probe, " &
+        "no clone, no branch (exact names; repeat it or give a " &
         "comma-separated list)"
     `report`
     pos path is string, required = false,
@@ -1245,6 +1253,8 @@ proc workspaceSubcommands(syncWs, pullWs, switchWs, branchWs: NimNode): NimNode
       boolFlag unmerged is bool, help = "Report unmerged branches"
       boolFlag fileDetails is bool, help = "List each changed file"
       boolFlag fix is bool, help = "Repair what can be repaired safely"
+      boolFlag verbose is bool, short = 'v',
+        help = "List routine clean repos too"
       `statusReport`
       pos project is string, required = false,
         help = "The project (default: the workspace's)"
@@ -1541,6 +1551,9 @@ proc buildFlags(): NimNode {.compileTime.} =
       help = "Solve a hidden lock under this version strategy (default, " &
         "lowest, highest or lowest-direct) and build from it; the " &
         "committed lock is neither used nor written"
+    boolFlag locked is bool,
+      help = "Build the trees the lock pins: no develop override is " &
+        "applied, automatic or recorded, and each one set aside is named"
     boolFlag printSolvedGraph is bool, clientSide = true,
       help = "Print the solved graph the build would pin, and build nothing"
     boolFlag listTargets is bool, clientSide = true,
@@ -1807,9 +1820,16 @@ proc watchFlags(): NimNode {.compileTime.} =
       help = "What to watch: a project path, `path#name`, a target name or " &
         "`package:name` (default: the current directory's default target)"
 
-proc lockSolveFlags(): NimNode {.compileTime.} =
+proc lockSolveFlags(writeFlag: bool): NimNode {.compileTime.} =
   ## The flags `repro lock solve`, `refresh` and `validate` share.
-  quote do:
+  ##
+  ## `writeFlag` says whether the verb declares `--write`. `solve` and
+  ## `validate` write nothing unless it is given, so they declare it.
+  ## `refresh` always writes, so it does not: a `--write` it accepted would
+  ## promise that a refresh without it is read-only, and it is not. A
+  ## refresh given `--write` is refused as an unknown flag; the read-only
+  ## check of a committed lock is `repro lock validate` without `--write`.
+  let solveShape = quote do:
     flag inputs is string,
       help = "Solve from this solver-inputs file instead of the recipe"
     flag lock is string, help = "The lock file (default: the committed lock)"
@@ -1821,10 +1841,22 @@ proc lockSolveFlags(): NimNode {.compileTime.} =
     boolFlag highest is bool, help = "Shorthand for --strategy=highest"
     flag registry is seq[string],
       help = "A metadata index the solve may reach (repeatable)"
+  let write = quote do:
     boolFlag write is bool, help = "Write the solved lock"
+  let output = quote do:
     boolFlag json is bool, help = "Print the result as JSON"
     pos projectDir is string, required = false,
       help = "The project (default: the current directory)"
+  # One flat statement list, in the order `--help` prints the flags. A
+  # `quote` of a single statement is that statement, not a list of one, so
+  # each part is flattened only when it is a list.
+  result = newStmtList()
+  for part in [solveShape, (if writeFlag: write else: newStmtList()),
+      output]:
+    if part.kind == nnkStmtList:
+      for stmt in part: result.add(stmt)
+    else:
+      result.add(part)
 
 type
   ReproCommandGroup* = object
@@ -2002,6 +2034,8 @@ proc runquotaHelperParams(): NimNode {.compileTime.} =
       help = "A `NAME=VALUE` entry of the command's environment"
     boolFlag isolatedEnv is bool,
       help = "Give the command only the `--env` entries"
+    flag memoryCap is string,
+      help = "The build's memory-cap policy, as the engine resolved it"
     pos command is seq[string], afterSeparator = true,
       help = "The command to run, after `--`"
 
@@ -2336,7 +2370,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let flakeOverrideArgs = flakeVerbFlags()
   let flakeRefreshLock = flakeVerbFlags()
   let flakeOverrideStatus = flakeVerbFlags()
-  let lockSolve = lockSolveFlags()
+  let lockSolve = lockSolveFlags(writeFlag = true)
   # Group 7 (the build family): `build`, and `bench` and `lint`, which take
   # its command line unchanged.
   let buildCommand = buildFlags()
@@ -2347,8 +2381,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let certificatesList = certificatesInspectionFlags()
   let certificatesPlan = certificatesInspectionFlags()
   let watchCommand = watchFlags()
-  let lockRefresh = lockSolveFlags()
-  let lockValidate = lockSolveFlags()
+  let lockRefresh = lockSolveFlags(writeFlag = false)
+  let lockValidate = lockSolveFlags(writeFlag = true)
   let workspaceCommands = workspaceSubcommands(syncWs, pullWs, switchWs,
     branchWs)
   # The mounted command lines of other programs (see the module header).
@@ -2548,6 +2582,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
             "(default: under the user cache directory)"
         flag generatedAt is string,
           help = "The generation time in Unix seconds (default: now)"
+        boolFlag fullHistory is bool,
+          help = "Run the full history check now: report every recorded " &
+            "commit no branch of its origin reaches (by default it runs " &
+            "every history_check_days days)"
       subcmd "verify",
           help = "Repeat the generation of a Nimble index from the inputs it " &
             "names and compare the roots":
@@ -2615,6 +2653,42 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         flag store is string,
           help = "The source store (default: the user's, under the user " &
             "cache directory)"
+      subcmd "develop",
+          help = "Show the develop overrides of a lock's nimble: " &
+            "packages, record one for a fork or an undeclared checkout, " &
+            "or write the develop overlay lock":
+        pos package is string, required = false,
+          help = "The nimble: package to record an override of (without " &
+            "it, the proposals are printed and nothing is recorded)"
+        flag source is string,
+          help = "The checkout to develop it in, when no sibling's remote " &
+            "is its origin (a fork or another remote)"
+        flag lock is string,
+          help = "The lock (default: repro.lock in the current directory)"
+        flag workspaceRoot is string,
+          help = "The workspace whose develop overrides are written " &
+            "(default: found from the lock's directory)"
+        boolFlag relock is bool,
+          help = "Write the develop overlay lock .repro/develop.lock, " &
+            "solved for every override in effect"
+        boolFlag dryRun is bool,
+          help = "Print the override, or the overlay's differing rows, that " &
+            "would be written, and write nothing"
+      subcmd "gitlink-audit",
+          help = "Classify each git submodule of a project as a catalog " &
+            "package, an untagged catalog commit or an overlay":
+        pos project is string, required = false,
+          help = "The project checkout (default: the current directory)"
+        flag at is string,
+          help = "The revision whose .gitmodules and gitlinks are read " &
+            "(default: HEAD)"
+        flag lock is string,
+          help = "The lock whose Nimble index pin is read (default: the " &
+            "project's repro.lock; without a pin, the index the project's " &
+            "import names)"
+        flag platform is string,
+          help = "The platform the records are read for (default: the host's)"
+        boolFlag json is bool, help = "Print the report as JSON"
     subcmd "deps", help = "Refresh and check scanner-inferred dependencies":
       subcmd "refresh",
           help = "Scan the workspace and rewrite repro.scanned-deps.nim":
@@ -3607,15 +3681,15 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "Remove from Scoop the packages the rollback drops"
         pos generation is string, required = false,
           help = "The generation to roll back to"
-      subcmd "gc", help = "Delete store prefixes no live generation " &
-          "references":
+      subcmd "gc", help = "Drop the generations outside the keep " &
+          "window, then collect the store prefixes no root holds":
         boolFlag dryRun is bool,
-          help = "Print the candidates and their footprint; delete nothing"
+          help = "Print what would be dropped and collected; change nothing"
         boolFlag force is bool, short = 'y',
           help = "Skip the confirmation prompt"
         flag keepGenerations is Option[int],
-          help = "Keep the N most recent generations' prefixes (N >= 1, " &
-            "default 2; the active generation is always kept)"
+          help = "Keep the N most recent generations (N >= 1, default 2; " &
+            "the active generation is always kept)"
         flag store is string, env = "REPRO_STORE_ROOT",
           help = "The store root (default: the platform's)"
       subcmd "set", help = "Set a managed configurable in the profile's " &
@@ -4078,6 +4152,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         flag fromFile is string, perSource = [cli = "from"],
           help = "Read the stream from this file (default, or `-`: stdin)"
         boolFlag tee is bool, help = "Copy the stream to standard output"
+        boolFlag passThrough is bool,
+          help = "Read a MIXED stream (cargo test output among the JSON " &
+            "messages): record the JSON lines and copy every other " &
+            "line to standard output unchanged"
       subcmd "run", help = "Run cargo as a build edge and report its final " &
           "products":
         flag width is int, short = 'j', help = "Passed to cargo as `-j`"
@@ -4102,7 +4180,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
     subcmd "health", help = "Diagnose the reprobuild environment; exit 1 " &
         "when any check fails":
       flag workspaceRoot is string,
-        help = "The workspace (default: the current directory)"
+        help = "The workspace (default: found from the current directory)"
       boolFlag json is bool, help = "Print the checks as JSON"
       boolFlag offline is bool, help = "Skip the forge identity probes"
       boolFlag fix is bool, help = "Perform the safe remediations"
@@ -4132,8 +4210,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       boolFlag json is bool,
         help = "Print one JSON object (schema reprobuild.version.v1)"
     subcmd "completion", help = "Print a shell's completion script":
-      pos shell is string, values = ["bash", "zsh", "fish", "powershell"],
-        help = "The shell whose completion script to print"
+      pos shell is string,
+        values = ["bash", "zsh", "fish", "powershell", "pwsh"],
+        help = "The shell whose completion script to print (`pwsh` is " &
+          "`powershell`)"
 
     # ---- Role processes ----------------------------------------------------
     # The commands repro spawns of itself. Listed only by
@@ -4214,11 +4294,18 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       `remoteActivate`
   result = arrangeCommandGroups(result)
 
+proc reproCommandLineLocatedModel*(): CliLocatedModel[NoCliExtension,
+    ReproCommandLineParamExt] {.compileTime.} =
+  ## The description parsed into clispec's typed model, with where each part
+  ## of it was written beside it (``parseCliModel``), for a generator whose
+  ## diagnostics name the description's lines (``reproProgramCode``).
+  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
+    reproCommandLineDescription(), NoCliExtension())
+
 proc reproCommandLineModel*(): CliModel[NoCliExtension,
     ReproCommandLineParamExt] {.compileTime.} =
   ## The description parsed into clispec's typed model.
-  parseCliModel[NoCliExtension, ReproCommandLineParamExt](
-    reproCommandLineDescription(), NoCliExtension())
+  reproCommandLineLocatedModel().model
 
 proc flagSpellings*(p: CliParam[ReproCommandLineParamExt]): seq[string] =
   ## Every spelling a flag answers to on the command line: ``--<long>``,

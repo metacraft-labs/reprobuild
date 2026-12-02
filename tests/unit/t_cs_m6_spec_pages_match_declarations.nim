@@ -201,13 +201,15 @@ const
     "repro system addon state backup", "repro system addon state release",
     "repro system addon state verify", "repro system addon state restore",
     "repro system addon state digest", "repro system addon state unit",
-    "repro system addon state install-unit", "repro system addon status",
+    "repro system addon state install-unit",
+    "repro system addon state retire", "repro system addon status",
     "repro system addon retention", "repro system addon selfcheck-btrfs",
     "repro system addon selfcheck-write", "repro system state",
     "repro system state backup", "repro system state release",
     "repro system state verify", "repro system state restore",
     "repro system state digest", "repro system state unit",
-    "repro system state install-unit", "repro system secret",
+    "repro system state install-unit", "repro system state retire",
+    "repro system secret",
     "repro system secret put", "repro system secret materialise",
     "repro system adopt", "repro debug io", "repro debug io monitor",
     "repro debug io monitor run", "repro debug io monitor inspect",
@@ -235,7 +237,8 @@ const
     "repro tool", "repro tool realize",
     # Declared after `repro tool`; in the generator's order, which the
     # fixture's rows follow (`scripts/generate_cli_contract_fixture.py`).
-    "repro nimble check"]
+    "repro nimble check", "repro nimble develop",
+    "repro nimble gitlink-audit"]
     ## The commands whose flags and environment variables are compared:
     ## every command repro declares.
   SpecifiedNotImplemented = [
@@ -255,12 +258,6 @@ const
     "flag\trepro dev\t--hcr-debug", "flag\trepro dev\t--hcr-mode",
     # The proposed `repro lock solve` options.
     "flag\trepro lock solve\t--activity", "flag\trepro lock solve\t--dry-run",
-    # `repro workspace status --verbose`: specified, not implemented yet.
-    # The page defines both the default output and what `--verbose` adds,
-    # and the two are implemented together, as a change to the command's
-    # output rather than to how its command line is parsed.
-    "flag\trepro workspace status\t--verbose",
-    "flag\trepro workspace status\t-v",
     # `repro build`'s `--no-write-stats` (turn the raw observation capture
     # off for one build): specified, not implemented yet (its issue is the
     # derived stats store's).
@@ -406,7 +403,7 @@ proc surfaceOf(body: NimNode): seq[string] =
   ## it is a row of the root, where the specification names it, exactly
   ## when the description declares one.
   let model = parseCliModel[NoCliExtension, ReproCommandLineParamExt](body,
-    NoCliExtension())
+    NoCliExtension()).model
   for cmd in model.commands:
     if not cmd.anonymous and cmd.path.len == 1 and
         cmd.visibility != cvHidden:
@@ -440,7 +437,7 @@ macro declaredCommandPaths(): untyped =
   ## help <namespace>`). A hidden command that spells nothing else
   ## (`workspace projects`) is compared like any other.
   let model = parseCliModel[NoCliExtension, ReproCommandLineParamExt](
-    reproCommandLineDescription(), NoCliExtension())
+    reproCommandLineDescription(), NoCliExtension()).model
   var hidden: seq[seq[string]] = @[]
   for cmd in model.commands:
     if not cmd.anonymous and cmd.visibility == cvHidden and cmd.path.len > 0 and

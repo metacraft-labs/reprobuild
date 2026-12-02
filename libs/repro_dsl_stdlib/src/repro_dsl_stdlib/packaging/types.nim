@@ -50,6 +50,7 @@ import std/[algorithm, strutils, tables]
 import repro_project_dsl
 
 import ../prefix_layout
+import ../glibc_loaders
 
 export prefix_layout
 
@@ -605,6 +606,21 @@ type
       ## property uniform: every format's timestamps come from this one
       ## number, and a recipe that wants a different one changes it
       ## once. ``DefaultSourceDateEpoch`` explains the value.
+    omitShellCompletion*: bool
+      ## The opt-out from the shell completion files every producer adds
+      ## on its own.
+      ##
+      ## When an ``executable`` component is built by a Nim compile of an
+      ## executable whose ``repro.nim`` declaration has a ``cli:`` section,
+      ## each producer installs that executable's Bash, Zsh and Fish
+      ## completion scripts (PowerShell where the format has a place for
+      ## it) at the locations the format's shells read, with nothing
+      ## declared by the recipe: the scripts are generated from the
+      ## description by the executable's completion edge, never by running
+      ## the executable, so a package built for another machine gets them
+      ## too (``runtime_contract.addShellCompletion``). ``true`` ships none.
+      ## ``false`` (the default, and what an object literal leaves it at)
+      ## ships them.
 
 const
   DefaultPrivateLibSubdir* = "lib"
@@ -1016,7 +1032,12 @@ const
     "usr/lib/systemd", "usr/lib/systemd/system", "usr/lib/systemd/user",
     "usr/share/man", "usr/share/doc", "usr/share/applications",
     "usr/share/licenses", "usr/share/bash-completion",
-    "usr/share/bash-completion/completions"
+    "usr/share/bash-completion/completions",
+    # The shells' completion directories (``addShellCompletion``): the
+    # shells' own packages own them, as bash-completion owns its own.
+    "usr/share/zsh", "usr/share/zsh/site-functions",
+    "usr/share/zsh/vendor-completions", "usr/share/fish",
+    "usr/share/fish/vendor_completions.d"
   ]
     ## Root-relative directories a package must never claim OWNERSHIP
     ## of, however many of its files land in them.
@@ -1111,21 +1132,14 @@ proc defaultInterpreterPath*(architecture: string): string =
   ## The canonical absolute path of the glibc dynamic loader for an
   ## architecture, in reprobuild's own architecture vocabulary.
   ##
-  ## These are the paths the ABI supplements fix and every glibc
+  ## These are the paths glibc installs its loader at, and every glibc
   ## distribution therefore provides; they are not a Debian convention.
-  ## An unknown architecture answers "" and ``validate`` turns that into
-  ## a refusal, because the alternative is shipping a package whose
-  ## binaries name the BUILDER's loader.
-  case architecture
-  of "x86_64", "amd64": "/lib64/ld-linux-x86-64.so.2"
-  of "aarch64", "arm64": "/lib/ld-linux-aarch64.so.1"
-  of "i386", "i686": "/lib/ld-linux.so.2"
-  of "riscv64": "/lib/ld-linux-riscv64-lp64d.so.1"
-  of "armv7l", "armhf": "/lib/ld-linux-armhf.so.3"
-  of "ppc64le", "powerpc64le": "/lib64/ld64.so.2"
-  of "s390x": "/lib/ld64.so.1"
-  of "loongarch64": "/lib64/ld-linux-loongarch-lp64d.so.1"
-  else: ""
+  ## They come from ``glibc_loaders.GlibcLoaders``, the one table of them,
+  ## which an installed prefix reads by target triple. An unknown
+  ## architecture answers "" and ``validate`` turns that into a refusal,
+  ## because the alternative is shipping a package whose binaries name the
+  ## BUILDER's loader.
+  glibcLoaderOfArchitecture(architecture)
 
 proc interpreterPathFor*(dist: Distribution): string =
   ## The interpreter the staged executables get, recipe override first.

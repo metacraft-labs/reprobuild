@@ -41,20 +41,23 @@ export ReproCommandLineType, ReproProgramName
 # --zstd-level`, `bundle create --level`, ...).
 export options
 
-proc reproProgramCode*(model: CliModel[NoCliExtension,
+proc reproProgramCode*(located: CliLocatedModel[NoCliExtension,
                        ReproCommandLineParamExt]): NimNode =
   ## The program generated from a model of repro's command line (see the
-  ## module documentation). Its first statements are clispec's
-  ## ``cliModelTypeChecks`` of the model, so a ``default``,
-  ## ``optionalValue``, ``values`` entry or ``implies`` value that is not a
-  ## value of its parameter's type is a compile error naming the parameter.
-  result = cliProgramCode(model, ReproCommandLineType, ReproProgramName,
+  ## module documentation), as ``parseCliModel`` returns it: the model and
+  ## where each part of it was written, which the generators use only to
+  ## place their diagnostics (the program carries the model alone). Its
+  ## first statements are clispec's ``cliModelTypeChecks`` of the model, so
+  ## a ``default``, ``optionalValue``, ``values`` entry or ``implies`` value
+  ## that is not a value of its parameter's type is a compile error naming
+  ## the parameter, at the line that wrote it.
+  result = cliProgramCode(located, ReproCommandLineType, ReproProgramName,
     exported = true)
-  result.add(cliConfigurationCode(model, ReproCommandLineType,
+  result.add(cliConfigurationCode(located, ReproCommandLineType,
     ReproProgramName, exported = true))
 
 macro reproCommandLineProgram() =
-  reproProgramCode(reproCommandLineModel())
+  reproProgramCode(reproCommandLineLocatedModel())
 
 reproCommandLineProgram()
 

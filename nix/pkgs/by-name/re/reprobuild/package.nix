@@ -152,8 +152,8 @@
   cliSpecSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-cli-spec";
-    rev = "17c4f468cdd807f3a00225097a22817ebb075142";
-    hash = "sha256-+gdOffcTtkVptAypMQJu+ahGuSw1WM/9etmCQHofejU=";
+    rev = "4b25b3fda304a567be036dfadbe4ef42b0c93924";
+    hash = "sha256-H8275yFYko6rMzlYYHu042GWCHqZK1nqdrwGuh9sOq4=";
   },
   # Added after the `src` commit too: nim-entrypoints, the `entrypoints`
   # package (the declarative description of a program's entry points); the
@@ -169,8 +169,8 @@
   confutilsSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-confutils";
-    rev = "f85c716c50f29344d9d28747632897c1ebc03ada";
-    hash = "sha256-ruZnbDwPit3onO/aJfWMgWwEawcA0mf5dNQ7X+Fcy9s=";
+    rev = "7ac80e942f9d63fd58097c356ef5c64fa2987109";
+    hash = "sha256-UAGtdMK/4kQwr9RsyVdQnkJFv+pY+cOc3epH69TD2cs=";
   },
   codetracerSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
@@ -258,7 +258,7 @@ stdenv.mkDerivation (finalAttrs: {
   # forbids. reprobuild's flake overrides it with the value it parses from the
   # nimble manifest, and `checks.nixpkgs-package-version-sync` fails the build
   # if this literal and the manifest disagree, so the two cannot drift silently.
-  version = "0.2.35";
+  version = "0.2.38";
 
   # The default source: a published commit whose `reprobuild.nimble` carries
   # `version` above and whose `flake.lock` pins the `*Src` defaults above
@@ -540,8 +540,25 @@ stdenv.mkDerivation (finalAttrs: {
     # two RunQuota executables supplied only by the Nix runtime closure.
     # `t_packaging_wrapper_vars_match_flake.nim` checks both, so common source
     # defaults cannot drift and native wrappers never name unbundled tools.
+    #
+    # THE CARGO SHIM IS NOT WRAPPED EITHER. `bin/repro-cargo-shim` is installed
+    # as `libexec/repro-cargo-shim/cargo` (below), a directory a dev shell or a
+    # session launcher puts first on PATH, so that every `cargo` there runs it.
+    # A wrapper script in front would put a shell start-up and the package's
+    # REPROBUILD_* variables into every cargo command and into every program
+    # cargo then runs: the shim must change nothing the caller can observe.
+    # THE GRAPH HELPER IMAGE IS NOT WRAPPED. `bin/reprobuild-helper` is never
+    # typed by a user: the engine runs it (from beside its own image, see
+    # `graphHelperImagePath` in `libs/repro_core/src/repro_core/cli_images.nim`)
+    # as the argv of the build graph's own helper actions, in place of the
+    # engine image it used to run there. The engine named its UNWRAPPED image
+    # (`.reprobuild-wrapped`, its `getAppFilename()`) for those actions, so the
+    # helper runs unwrapped too: same environment as before, no wrapper shell
+    # in the action's process tree. Asserted below.
     for b in "$out"/bin/*; do
       test -x "$b" || continue
+      [ "$(basename "$b")" = reprobuild-helper ] && continue
+      [ "$(basename "$b")" = repro-cargo-shim ] && continue
       wrapProgram "$b" \
         --set-default REPROBUILD_RUNTIME_LIBRARY_PATH ${runtimeLibraryPath} \
         --set-default REPROBUILD_SOURCE_ROOT ${finalAttrs.src} \
@@ -549,17 +566,17 @@ stdenv.mkDerivation (finalAttrs: {
         --set-default NIMCRYPTO_SRC ${nimcryptoSrc} \
         --set-default BEARSSL_SRC ${bearsslSrc} \
         --set-default STACKABLE_HOOKS_SRC ${stackableHooksSrc}/src \
-        --set-default CODETRACER_TRACE_FORMAT_NIM_SRC ${codeTracerTraceFormatNimSrc} \
-        --set-default IO_MON_SRC ${ioMonSrc}/src \
-        --set-default SHM_GSET_SRC ${shmGsetSrc}/src \
-        --set-default SHM_QUEUE_SRC ${shmQueueSrc}/src \
+        --set-default REPRO_ENGINE_CODETRACER_TRACE_FORMAT_NIM_SRC ${codeTracerTraceFormatNimSrc} \
+        --set-default REPRO_ENGINE_IO_MON_SRC ${ioMonSrc}/src \
+        --set-default REPRO_ENGINE_SHM_GSET_SRC ${shmGsetSrc}/src \
+        --set-default REPRO_ENGINE_SHM_QUEUE_SRC ${shmQueueSrc}/src \
         --set-default CLI_SPEC_SRC ${cliSpecSrc}/src \
         --set-default ENTRYPOINTS_SRC ${entrypointsSrc}/src \
         --set-default CONFUTILS_SRC ${confutilsSrc} \
         --set-default CODETRACER_PINNED_SRC ${codetracerSrc}/src \
         --set-default REPRO_CT_TEST_RUNNER_SRC ${ctTestRunnerSrc} \
         --set-default REPRO_TEST_ADAPTERS_SRC ${testAdaptersSrc}/src \
-        --set-default TEST_CERTIFICATES_TOOLS_SRC ${testCertificatesToolsSrc}/src \
+        --set-default REPRO_ENGINE_TEST_CERTIFICATES_TOOLS_SRC ${testCertificatesToolsSrc}/src \
         --set-default REPROBUILD_USE_SYSTEM_HASH_LIBS 1 \
         --set-default REPROBUILD_NIX_DAEMON_BIN "$out/libexec/reprobuild-nix-daemon" \
         --set-default RUNQUOTA_SRC ${runquotaSrc} \
@@ -626,6 +643,30 @@ stdenv.mkDerivation (finalAttrs: {
     ln -sfn "$out/bin/.repro-wrapped" "$out/libexec/reprobuild/repro"
     ln -sfn "$out/bin/.reprobuild-wrapped" \
       "$out/libexec/reprobuild/reprobuild"
+    # The engine's graph helper image ships beside the engine wherever the
+    # engine is, and unwrapped (see the wrapProgram loop): the engine refuses
+    # to run the build graph's helper commands itself when it is missing.
+    test -x "$out/bin/reprobuild-helper" && \
+      ! test -e "$out/bin/.reprobuild-helper-wrapped" || {
+        echo "expected an unwrapped $out/bin/reprobuild-helper beside the" \
+             "engine; it is missing or was wrapped" >&2
+        exit 1
+      }
+    ln -sfn "$out/bin/reprobuild-helper" \
+      "$out/libexec/reprobuild/reprobuild-helper"
+    # The cargo shim: a file named `cargo` in a directory of its own, so that
+    # prepending the directory (and nothing else) puts the shim ahead of the
+    # real cargo. A symlink, resolved by the shim by file identity when it
+    # looks for the next cargo on PATH.
+    test -x "$out/bin/repro-cargo-shim" && \
+      ! test -e "$out/bin/.repro-cargo-shim-wrapped" || {
+        echo "expected an unwrapped $out/bin/repro-cargo-shim; it is" \
+             "missing or was wrapped" >&2
+        exit 1
+      }
+    mkdir -p "$out/libexec/repro-cargo-shim"
+    ln -sfn "$out/bin/repro-cargo-shim" \
+      "$out/libexec/repro-cargo-shim/cargo"
   '';
 
   # Exposed so a consumer that has to compile against the SAME prefixes this

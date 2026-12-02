@@ -19,6 +19,8 @@ export tool_provisioning
 # The helpers' command lines are declared in repro's description; only their
 # spellings are read here, at compile time.
 from repro_cli_support/cli_description import reproLongFlags
+from repro_core/cli_images import requireGraphHelperImage,
+  GraphHelperImageMissingError
 
 const
   CompileProviderFlags = reproLongFlags(@["internal", "compile-provider"])
@@ -210,6 +212,19 @@ proc providerCompileFailure*(run: BuildRunResult): string =
       return describeFailedAction(item)
   "provider compile failed"
 
+proc providerCompileEdgeRunOf*(run: BuildRunResult): ProviderCompileEdgeRun =
+  ## How a run of the provider-compile edge arrived at its outputs, for
+  ## ``verifyProviderCompileEdge``: whether the ``__repro_provider_compile``
+  ## action launched, and its engine status, cache decision and reason.
+  for item in run.results:
+    if item.id == "__repro_provider_compile":
+      result.compiled = item.launched
+      result.provenance = "status=" & $item.status & " cache=" &
+        $item.cacheDecision &
+        (if item.reason.len > 0: " reason=" & item.reason else: "")
+      return
+  result.provenance = "the run has no __repro_provider_compile action"
+
 proc providerCompileFailureWithLog*(run: BuildRunResult;
                                     artifactPath: string): string =
   ## `providerCompileFailure` for a caller that has the provider artifact
@@ -312,6 +327,19 @@ proc providerCompileCliPath(config: DevEnvEdgeConfig): string =
       config.monitorCliPath.len > 0:
     return os.normalizedPath(config.monitorCliPath)
   config.publicCliPath
+
+proc devEnvHelperImage(engineImage, edge: string): string =
+  ## The image this module's edges run their helper commands with: the
+  ## graph helper image beside the engine at ``engineImage`` (`repro_core/
+  ## cli_images`), never the engine itself. The engine links OpenSSL, whose
+  ## start-up reads entropy on Windows, and an edge whose process tree reads
+  ## entropy is not cached on its first run, so a warm re-entry would launch
+  ## the edge again. A missing helper beside a present engine is refused
+  ## naming the path.
+  try:
+    requireGraphHelperImage(engineImage, edge)
+  except GraphHelperImageMissingError as err:
+    raiseDevEnvEdge(err.msg)
 
 proc invalidateStaleProviderCompileArtifact(plan: ProviderCompilePlan;
                                             artifactPath: string) =
@@ -747,7 +775,7 @@ proc devEnvIntrospectionAction(config: DevEnvEdgeConfig;
   # The helper's command line in the words the CLI's generated parser reads
   # back to these values: each value attached to its declared flag.
   var argv = @[
-    config.publicCliPath,
+    devEnvHelperImage(config.publicCliPath, "__repro_dev_env_introspection"),
     "internal", "dev-env-introspect",
     DevEnvIntrospectFlags.providerBinary & "=" & provider.outputBinaryPath,
     DevEnvIntrospectFlags.providerArtifactId & "=" & providerArtifactId,
@@ -803,7 +831,7 @@ proc shellRenderAction(config: DevEnvEdgeConfig; artifactPath,
     artifactPath
   ])
   let argv = @[
-    config.publicCliPath,
+    devEnvHelperImage(config.publicCliPath, "__repro_dev_env_shell_render"),
     "internal", "render-dev-env-shell",
     RenderDevEnvShellFlags.artifact & "=" & artifactPath,
     RenderDevEnvShellFlags.`out` & "=" & shellFragmentPath,
@@ -834,6 +862,7 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
   ## any invocation mode, and one overridden away from it gets none.
   let selectorRoot = absolutePath(if projectRoot.len > 0: projectRoot else: workDir)
   var seen: seq[string]
+  var evaluationIds: seq[string]
   for useDef in toolUses:
     let useMode =
       if selections.hasKey(useDef.packageSelector):
@@ -848,13 +877,14 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
         isAvailableForUse(useDef, hostRealizationTarget()):
       # Use the same acquisition edges as build-time tool resolution. Their
       # metadata binds selector ownership, their checksum inputs invalidate
-      # edited flake files, and expression-file acquisitions stay uncacheable.
+      # edited flake files, and an expression-file acquisition is evaluated
+      # by its `nix-eval` edges and realised by a `nix-realise` edge keyed by
+      # the `drvPath` they write (Edge-Derived-Identities.md §5.2).
       # The foreign edge's cwd is its tool store for GC-root accounting; the
       # provider compilation keeps its separate workDir below.
       let plan = nixAcquisitionPlan(useDef)
-      # Expression-file builders deliberately draw a new nonce per request.
-      # Coalesce equal acquisitions before creating them, while preserving
-      # their uncacheable disposition across separate activations.
+      # Coalesce equal acquisitions before creating them: one set of edges
+      # per selector and expression file.
       let acquisition = selectorRoot & "\0" & plan.nixSelector & "\0" &
         plan.nixExpressionFile
       if acquisition in seen:
@@ -868,7 +898,16 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
       # namespace while sharing the builder's execution and cache contract.
       let identity = hexDigest(fingerprintText([
         "reprobuild.dev-env.nix-provision.v3", acquisition]))
-      var edge = provision.actions[0]  # Nix acquisition has one foreign edge.
+      # An expression file's `nix-eval` edges come first, then the one
+      # foreign edge that realises what they evaluated. Two acquisitions of
+      # one expression file share its evaluation, so each of those edges is
+      # added once.
+      for i in 0 ..< provision.actions.len - 1:
+        let evaluation = provision.actions[i]
+        if evaluation.id notin evaluationIds:
+          evaluationIds.add(evaluation.id)
+          result.add(evaluation)
+      var edge = provision.actions[^1]
       edge.id = "nix-provision." & identity
       edge.outputs = @[outDir / "tool-store" / "nix-provision" /
         (identity & ".receipt")]
@@ -1019,7 +1058,8 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
       result.providerArtifactPath)
     var providerAction = providerCompileBuildAction(providerPlan,
       active.modulePath, interfacePath, result.providerArtifactPath,
-      providerCompileCliPath(active), workDir, compileScratchDir)
+      devEnvHelperImage(providerCompileCliPath(active),
+        "__repro_provider_compile"), workDir, compileScratchDir)
 
     # Wire the provisioning receipts as inputs to the compiler action
     for receipt in provisioningReceipts:
@@ -1027,12 +1067,36 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
         providerAction.inputs.add(receipt)
 
     var compileConfig = active.engineConfig()
-    result.providerCompileResult = runBuild(graph(@[providerAction] & provisioningActions),
-      compileConfig)
-    result.providerCompileAction = result.providerCompileResult.actionById(
-      "__repro_provider_compile")
-    result.stats.providerBuildLaunched =
-      result.providerCompileAction.launched
+    # The FIRST run carries the provisioning actions; a recompile
+    # (`verifyProviderCompileEdge`) re-runs the compile alone, over the
+    # receipts the first run left.
+    let compileGraph = graph(@[providerAction] & provisioningActions)
+    var edgeRuns = 0
+    let edgeStats = addr result.stats
+    let edgeResult = addr result.providerCompileResult
+    let edgeAction = addr result.providerCompileAction
+    let artifactPath = result.providerArtifactPath
+    let outDir = active.outDir
+    let runEdge = proc (forceRebuild: bool): ProviderCompileEdgeRun =
+      var config = compileConfig
+      config.forceRebuild = config.forceRebuild or forceRebuild
+      let run = runBuild(
+        (if edgeRuns == 0: compileGraph else: graph(@[providerAction])),
+        config)
+      inc edgeRuns
+      edgeResult[] = run
+      edgeAction[] = run.actionById("__repro_provider_compile")
+      edgeStats[].providerBuildLaunched =
+        edgeStats[].providerBuildLaunched or edgeAction[].launched
+      if run.hasFailedActions():
+        raiseDevEnvEdge(recordEdgeFailure(outDir,
+          "provider-compile-failure", providerCompileFailure(run)))
+      if not fileExists(extendedPath(artifactPath)):
+        raiseDevEnvEdge("provider compile edge did not write artifact: " &
+          artifactPath)
+      providerCompileEdgeRunOf(run)
+    let providerConsistency = verifyProviderCompileEdge(providerPlan,
+      result.providerArtifactPath, runEdge)
     # ``asCacheHit`` and ``asUpToDate`` BOTH mean the cache satisfied this edge
     # and no compile ran; they differ only in whether the outputs had to be
     # restored from the CAS or were already on disk. A consumer reading
@@ -1052,16 +1116,7 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
     # a hit into when the outputs are still on disk).
     result.stats.providerBuildSkippedFresh =
       result.providerCompileAction.status in {asCacheHit, asUpToDate}
-    if result.providerCompileResult.hasFailedActions():
-      raiseDevEnvEdge(recordEdgeFailure(active.outDir,
-        "provider-compile-failure",
-        providerCompileFailure(result.providerCompileResult)))
-    if not fileExists(extendedPath(result.providerArtifactPath)):
-      raiseDevEnvEdge("provider compile edge did not write artifact: " &
-        result.providerArtifactPath)
     provider = readProviderCompileArtifact(result.providerArtifactPath)
-    let providerConsistency = providerCompileConsistencyAfterExecution(
-      providerPlan, result.providerArtifactPath)
     if not providerConsistency.fresh:
       raiseDevEnvEdge("provider compile artifact is stale after edge " &
         "execution: " & result.providerArtifactPath & "\n" &

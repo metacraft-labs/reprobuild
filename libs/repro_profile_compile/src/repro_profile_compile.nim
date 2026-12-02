@@ -61,6 +61,8 @@ export sources.pruneStaleProfileCache
 
 # Direct nim invocation + JSON->RBPI bridge.
 export compile.CompileFailure
+export compile.RecipeConfigurationRefusedError
+export compile.requireTrustedProfileConfiguration
 export compile.ProfileNimCompilerEnvVar
 export compile.resolveProfileNimCompiler
 export compile.resolveProfileCCompiler

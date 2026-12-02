@@ -25,12 +25,19 @@ import std/[unittest, os, osproc, streams, strutils, strtabs, tables, json,
 import repro_core/process_env
 import repro_core
 import repro_core/dependency_gathering
+import repro_core/nix_realise
 import repro_build_engine
 import repro_dev_env_engine
 import repro_interface_artifacts
 from repro_local_store import ffpChecksum
 import repro_tool_profiles
 import repro_test_support/owned_processes
+
+# Re-entry used by the helper-key test: print the key this process computes
+# (run under `unshare --mount` to observe another mount namespace).
+if paramCount() == 2 and paramStr(1) == "--print-helper-key":
+  echo nixDaemonHelperKey(paramStr(2))
+  quit(0)
 
 const RepoMarker = "repro.nim"
 const FixtureRelRoot = "tests/fixtures/nix-daemon-local-flake"
@@ -257,20 +264,37 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       expressionUse.nixProvisioning[0].expressionFile = callerRoot / "tool.nix"
       let expressionActions = devEnvNixProvisioningActions([expressionUse], tpmNix,
         callerRoot / "expression-state", compilerRoot, callerRoot)
-      check parseJson(expressionActions[0].builtinText)["expressionFile"].getStr() ==
-        callerRoot / "tool.nix"
-      check callerRoot / "tool.nix" in expressionActions[0].inputs
+      # `tool.nix` is not its directory's `default.nix`, so the fixture's
+      # flake beside it does not stand for it: it is re-evaluated, by one
+      # `nix-eval` built-in, and the provision edge realises the `drvPath`
+      # that edge writes (Edge-Derived-Identities.md §5.3, the amendment "the
+      # `nix-eval` edge as built", item 1).
+      check expressionActions.len == 2
+      check expressionActions[0].argv[0] == NixEvalProvisionerName
       check not expressionActions[0].cacheable
+      let realise = expressionActions[^1]
+      check realise.argv[0] == "nix"
+      let drvPathFile = parseJson(realise.builtinText)["drvPathFile"].getStr()
+      check drvPathFile == expressionActions[0].outputs[0]
+      check drvPathFile in realise.inputs
+      # The `nix-realise` edge (M19 deliverable 3): keyed by the `drvPath`,
+      # not the expression, and cacheable as this host's store sandbox
+      # setting allows.
+      check callerRoot / "tool.nix" notin realise.inputs
+      check realise.cacheable ==
+        nixRealisePolicy(hostNixRealiseSetting()).cacheable
 
   when not defined(windows):
     # Nix provisions nothing for a Windows host, so there is no edge to
     # inspect there.
-    test "a provision edge for a Nix expressionFile is never cacheable":
-      # Owner decision, 2026-10-14 (Edge-Derived-Identities.md §7 rider):
-      # until the M19 edges exist, a Nix tool use with an expressionFile is
-      # never served from a cache. This edge is keyed by the selector alone,
-      # so for such a use it must run every time; a selector-only use stays
-      # cacheable.
+    test "a provision edge for a Nix expressionFile realises its drvPath":
+      # Until M19 deliverable 3, by owner decision of 2026-10-14
+      # (Edge-Derived-Identities.md §7 rider), a Nix tool use with an
+      # expressionFile was never served from a cache. Its provision edge is
+      # now the `nix-realise` edge of the `drvPath` its evaluation writes
+      # (§5.2): cacheable as this host's store sandbox setting allows, while
+      # the evaluation in front of it runs every time. A selector-only use
+      # stays cacheable.
       let fixtureRoot = prepareFixtureRoot(findRepoRoot())
       defer: removeDir(fixtureRoot)
       let selectorOnly = InterfaceToolUse(packageSelector: "sh",
@@ -284,9 +308,22 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         expressionFile: fixtureRoot / "default.nix")]
       let actions = devEnvNixProvisioningActions(
         [selectorOnly, withExpression, withExpression], tpmNix, fixtureRoot, fixtureRoot)
-      check actions.len == 2
-      check actions[0].cacheable
-      check not actions[1].cacheable
+      # One provision edge per acquisition, the repeated one coalesced; the
+      # expression's evaluation edge comes with it, once. Its tool store is
+      # inside the fixture's flake, so it is re-evaluated (one edge), not a
+      # pure flake.
+      var provisions: seq[BuildAction]
+      for action in actions:
+        if action.argv.len > 0 and action.argv[0] == "nix":
+          provisions.add(action)
+      check actions.len == 3
+      check provisions.len == 2
+      check provisions[0].cacheable
+      check provisions[1].cacheable ==
+        nixRealisePolicy(hostNixRealiseSetting()).cacheable
+      for action in actions:
+        if action.argv.len > 0 and action.argv[0] == NixEvalProvisionerName:
+          check not action.cacheable
 
   when defined(posix):
     test "production provisioner rejects non-executable REPROBUILD_NIX_DAEMON_BIN":
@@ -694,6 +731,23 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       if previousCache.len > 0: putEnv("XDG_CACHE_HOME", previousCache)
       else: delEnv("XDG_CACHE_HOME")
       check nixDaemonHelperKey(root / "a") == keyA
+      # A caller in another mount namespace (an agent sandbox sharing /tmp
+      # but not $HOME) must not be served by this one's helper: the helper
+      # cannot open the caller's paths. Needs unprivileged user namespaces.
+      if hostOs == "linux" and nixHelperMountNamespace().len > 0:
+        let unshareExe = findExe("unshare")
+        if unshareExe.len > 0:
+          let probe = execCmdEx(quoteShell(unshareExe) &
+            " --user --map-root-user --mount readlink /proc/self/ns/mnt")
+          if probe.exitCode == 0:
+            check probe.output.strip() != nixHelperMountNamespace()
+            let probeKey = execCmdEx(quoteShell(unshareExe) &
+              " --user --map-root-user --mount " &
+              quoteShell(getAppFilename()) & " --print-helper-key " &
+              quoteShell(root / "a"))
+            check probeKey.exitCode == 0
+            check probeKey.output.strip().len == 16
+            check probeKey.output.strip() != keyA
       let previousDir = getEnv(NixDaemonSocketDirEnv)
       putEnv(NixDaemonSocketDirEnv, root)
       defer: putEnv(NixDaemonSocketDirEnv, previousDir)

@@ -1044,6 +1044,15 @@ proc emitVariantDeclarations(variants: seq[VariantDecl];
     else: "sdsLibraryModule"
   let siteExpr = "(when isMainModule: sdsRootRecipe else: " & importedSite &
     ")"
+  # A cross-repo producer's recipe also says WHERE it was read from, so a
+  # lock conflict over one of its ranges can find the checkout and say when it
+  # is not at the revision the lock pins (`variants.SolverPackageInput
+  # .declarationFile`). Only a sibling's: the consumer's own recipe and the
+  # bundled library modules emit exactly what they did before.
+  let fileArg =
+    if importedSite == "sdsSiblingRecipe":
+      ", declarationFile = " & escForCode(recipeFile)
+    else: ""
   var emitted: seq[string] = @[]
   for (uses, kind) in [(pkg.toolUses, DepKindTarget),
                        (pkg.nativeBuildDeps, DepKindNative),
@@ -1062,7 +1071,7 @@ proc emitVariantDeclarations(variants: seq[VariantDecl];
         ", gateVariant = " & escForCode(useDef.gateVariant) &
         ", gateValue = " & escForCode(useDef.gateValue) &
         ", depKind = " & escForCode(kind) &
-        ", declarationSite = " & siteExpr & ")\n"))
+        ", declarationSite = " & siteExpr & fileArg & ")\n"))
   # ``finalizeVariantsAtModuleInit`` rather than ``finalizeVariants``: this
   # call sits at MODULE SCOPE, and the imports emitted above it mean one runs
   # per recipe in the transitive closure, over a registry that only grows. The
@@ -10736,14 +10745,40 @@ macro packageImpl*(name: untyped;
   let buildKindLit = newLit("build")
   let nativeKindLit = newLit("native")
   let runtimeKindLit = newLit("runtime")
+  # An entry the macro itself injected (``pkg.generatedDeps``) is registered
+  # as GENERATED: every reader of the list still sees it, but nothing infers
+  # a statement about the recipe from it (``registerGeneratedToolDep``).
+  # A ``uses:`` / ``nativeBuildDeps:`` entry naming a workspace sibling
+  # PROJECT is a source the package consumes, not a tool: recorded so a
+  # ``shell(...)`` edge does not take it as one (``packageShellToolRefs``).
+  # The same rule ``usesImportCode`` uses to import a sibling producer.
+  var siblingSelectors: seq[string] = @[]
+  for useDef in pkg.toolUses & pkg.nativeBuildDeps:
+    let selector = useDef.packageSelector
+    if selector.len > 0 and selector notin siblingSelectors and
+        workspaceProducerModule(selector, consumerSourceFile).len > 0:
+      siblingSelectors.add(selector)
+      let selectorLit = newLit(selector)
+      result.add(quote do:
+        registerWorkspaceSiblingDep(`pkgLitForDeps`, `selectorLit`))
   for useDef in pkg.toolUses:
     let constraintLit = newLit(useDef.rawConstraint)
-    result.add(quote do:
-      registerPackageDep(`pkgLitForDeps`, `buildKindLit`, `constraintLit`))
+    if ("build\x00" & useDef.rawConstraint) in pkg.generatedDeps:
+      result.add(quote do:
+        registerGeneratedToolDep(`pkgLitForDeps`, `buildKindLit`,
+          `constraintLit`))
+    else:
+      result.add(quote do:
+        registerPackageDep(`pkgLitForDeps`, `buildKindLit`, `constraintLit`))
   for useDef in pkg.nativeBuildDeps:
     let constraintLit = newLit(useDef.rawConstraint)
-    result.add(quote do:
-      registerPackageDep(`pkgLitForDeps`, `nativeKindLit`, `constraintLit`))
+    if ("native\x00" & useDef.rawConstraint) in pkg.generatedDeps:
+      result.add(quote do:
+        registerGeneratedToolDep(`pkgLitForDeps`, `nativeKindLit`,
+          `constraintLit`))
+    else:
+      result.add(quote do:
+        registerPackageDep(`pkgLitForDeps`, `nativeKindLit`, `constraintLit`))
   for useDef in pkg.runtimeDeps:
     let constraintLit = newLit(useDef.rawConstraint)
     result.add(quote do:

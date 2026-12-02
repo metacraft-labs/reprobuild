@@ -32,15 +32,21 @@ pins that absence, because a fallback would let a caller measure the wrong
 program and report success.
 
 Set `$CT_TEST` to measure a specific build. The dev shell's `ct-test` comes
-from the `codetracer-src` flake input, which the workspace `.envrc`
-auto-overrides to a `../codetracer` sibling when one exists — so on a
+from the CodeTracer pin (`pins/codetracer.json` in metacraft-github-actions)
+unless the `codetracer-src` flake input overrides it, which the workspace `.envrc`
+does to a `../codetracer` sibling when one exists — so on a
 workspace host it is not necessarily the pinned revision.
 
 ## Consumers
 
 - `tests/integration/t_ct_test_surface_case_addressability.nim` — holds the
   tree to `benchmarks/reports/ct-test-surface-addressability.json`.
-- `scripts/ct_test_surface_addressability.py` — regenerates that artifact.
+- `scripts/ct_test_surface_addressability.py` — regenerates that artifact
+  and the figures block of its markdown companion, after checking that the
+  inventory it measures against is current. Its `--check` mode is the
+  build-free half of the gate: `scripts/check_suite_case_counts.sh` runs it,
+  so a suite source enrolled without regenerating the ledger is refused at the
+  push that enrolled it.
 
 ## What a reconciliation built on this can and cannot see
 

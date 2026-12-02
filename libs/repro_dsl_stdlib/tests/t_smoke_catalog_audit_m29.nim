@@ -23,7 +23,7 @@
 ##      future Ms can graduate to per-package pins by carving an
 ##      exception in this gate.)
 
-import std/[os, strutils, unittest]
+import std/[json, os, strutils, unittest]
 
 # The pin values come from the module the catalog itself imports. This test
 # used to carry its own copy of both strings — a third copy alongside the 274
@@ -136,6 +136,12 @@ const CanonicalPinExemptions = [
   # anticipates: a single coherent snapshot for the rest of the catalog,
   # with this one ABI-driven divergence documented + exempted explicitly.
   "accountsservice",
+  # 2026-11-24 (operator decision): ``nim`` is pinned to the snapshot that
+  # carries Nim 2.2.10, the release recipe compilation requires, instead of
+  # the canonical snapshot's 2.2.4. The pair equals the engine's own
+  # bootstrap pin (``BootstrapNimNixpkgsRev``); see the comment in
+  # ``packages/nim.nim`` and ``t_catalog_nim_nix_arm_is_the_recipe_compiler_release``.
+  "nim",
 ]
 
 iterator catalogFiles(): tuple[name, path: string] =
@@ -274,3 +280,187 @@ suite "M29 Part B — catalog audit":
       checkpoint "entry: " & entry.name
       check key notin seen
       seen.add(key)
+
+  test "each stdlib Nix expression is a pure locked flake or re-evaluated":
+    # Edge-Derived-Identities.md § 5.3 (campaign M19 deliverable 1). A Nix
+    # evaluation is cacheable only as a PURE LOCKED FLAKE: its source tree and
+    # its locked inputs are all it can read, so they are its complete
+    # evidence. Every other expression is re-evaluated on every build. Every
+    # stdlib expression is a flake (the deliverable as widened on
+    # 2026-11-29), and the re-evaluated list is empty; every stdlib
+    # `expressionFile` must be in exactly one of the two lists, so a new one
+    # cannot arrive unclassified.
+    #
+    # A flake here must have a `flake.lock` that locks every input it
+    # declares by NAR hash, with nixpkgs at the canonical pin (the one
+    # `nixpkgs_pin` declares and `nix/nixpkgs.nix` fetches): all of them
+    # share one nixpkgs. Its `flake.nix` imports nixpkgs with an explicit empty
+    # `config` and `overlays` (the channel through which `NIXPKGS_CONFIG`,
+    # `~/.config/nixpkgs` and overlays reached the old `import … {}`), and
+    # reaches nothing outside its directory: a `path:` flake's source is its
+    # directory, and pure evaluation could not read `../nixpkgs.nix`.
+    const
+      PureFlakeExpressions = [
+        "appimagetool-1.9.1",
+        "appimage-runtime-20251108",
+        "python3-with-modules-1.0.0",
+        "stylus-0.64.0",
+        "go-1.25.4",
+        "python3-opentelemetry-1.34.0",
+        "rust-1.94.0",
+        "rust-1.97.1",
+      ]
+      # § 5.3 mode 2: not flakes, re-evaluated on every build; only their
+      # realisation is cached. A stdlib expression added here is a
+      # regression of M19 deliverable 1, which emptied the list.
+      ReEvaluatedExpressions: array[0, string] = []
+    #
+    # These are exact rules on files the stdlib owns, not heuristics: each
+    # flake has ONE input, spelled one way, and imports nixpkgs one way. A
+    # flake that needs something else changes this test with it. Whether the
+    # flake really evaluates in pure mode is M19's
+    # `t_stdlib_nix_flakes_evaluate_pure`, which runs Nix; this audit runs
+    # none.
+    let nixDir = packagesDir() / "nix"
+    const CanonicalInputLine =
+      "inputs.nixpkgs.url = \"github:NixOS/nixpkgs/" & CanonicalNixpkgsRev &
+      "\";"
+    const CanonicalImport =
+      "import nixpkgs { inherit system; config = { }; overlays = [ ]; }"
+
+    # Every `expressionFile = "<literal>"` in every catalog module, however
+    # it is spaced or wrapped (the DSL takes only a string literal there,
+    # `macros_a.nim`). A declaration this cannot read fails the test, so a
+    # new spelling extends the parser instead of going unclassified.
+    var declared: seq[string] = @[]
+    for path in walkDirRec(packagesDir()):
+      if not path.endsWith(".nim"):
+        continue
+      let name = splitFile(path).name
+      if name in AuditExemptions or name in MovedPackageImportStubs:
+        continue
+      let body = readCatalogLiterals(path)
+      var at = 0
+      while true:
+        let i = body.find("expressionFile", at)
+        if i < 0:
+          break
+        at = i + "expressionFile".len
+        var j = at
+        while j < body.len and body[j] in Whitespace: inc j
+        if j >= body.len or body[j] != '=':
+          continue  # a mention, not a declaration (`expressionFile*:` etc.)
+        inc j
+        while j < body.len and body[j] in Whitespace: inc j
+        checkpoint "expressionFile in " & path & " at " & $i
+        require j < body.len and body[j] == '"'
+        let close = body.find('"', j + 1)
+        require close > j
+        var value = body[j + 1 ..< close]
+        if value.startsWith("./"):
+          value = value[2 .. ^1]
+        checkpoint "expressionFile value: " & value
+        require value.startsWith("nix/")
+        let parts = value.split('/')
+        require parts.len == 3 and parts[2] == "default.nix"
+        if parts[1] notin declared:
+          declared.add(parts[1])
+        at = close
+    checkpoint "declared expression directories: " & $declared
+    # Both lists name exactly the expressions the stdlib declares.
+    for dir in declared:
+      checkpoint "expression: " & dir
+      check (dir in PureFlakeExpressions) != (dir in ReEvaluatedExpressions)
+    for dir in PureFlakeExpressions:
+      check dir in declared
+    for dir in ReEvaluatedExpressions:
+      check dir in declared
+      # Mode 2 has no flake: one beside it would be taken for mode 1 by the
+      # engine (§ 5.3, "The engine detects a flake beside the expression
+      # file") without passing the checks below.
+      check not fileExists(nixDir / dir / "flake.nix")
+      check not fileExists(nixDir / dir / "flake.lock")
+
+    proc nixCode(path: string): string =
+      # The file without its whole-line `#` comments, which may name
+      # `../nixpkgs.nix` in prose. Trailing `#` comments and `/* */` blocks
+      # are not stripped; a block comment is refused outright below.
+      for line in readFile(path).splitLines():
+        if not line.strip().startsWith("#"):
+          result.add(line & "\n")
+
+    for dir in PureFlakeExpressions:
+      checkpoint "pure flake: " & dir
+      let flakeNix = nixDir / dir / "flake.nix"
+      let flakeLock = nixDir / dir / "flake.lock"
+      require fileExists(flakeNix)
+      require fileExists(flakeLock)
+      require fileExists(nixDir / dir / "package.nix")
+      let flakeText = nixCode(flakeNix)
+      # One input, the canonical nixpkgs; nothing else is an input.
+      check flakeText.count("inputs") == 1
+      check CanonicalInputLine in flakeText
+      check "outputs = { self, nixpkgs }:" in flakeText
+      # nixpkgs imported once, with nothing from the environment.
+      check flakeText.count("import nixpkgs") == 1
+      check CanonicalImport in flakeText
+      # The flake's own tree, nothing outside it, and not the mode-2 shim
+      # (which imports `../nixpkgs.nix`): no `..` in any form, in any Nix
+      # file the flake's source carries except `default.nix` itself.
+      # Recursively: a `.nix` file in a subdirectory is part of the flake's
+      # source too.
+      for source in walkDirRec(nixDir / dir):
+        if not source.endsWith(".nix") or
+            source == nixDir / dir / "default.nix":
+          continue
+        checkpoint "source: " & source
+        let code = nixCode(source)
+        check ".." notin code
+        check "/*" notin code
+        check "default.nix" notin code
+      let lock = parseJson(readFile(flakeLock))
+      let nodes = lock["nodes"]
+      let rootName = lock["root"].getStr()
+      let rootInputs = nodes[rootName]{"inputs"}
+      require rootInputs != nil
+      # The lock locks exactly the input the flake declares, by NAR hash,
+      # and was made for THIS `flake.nix`: its `original` is the declared
+      # URL (a lock left over from another URL is stale, and pure
+      # evaluation with `--no-update-lock-file` refuses it).
+      check rootInputs.len == 1
+      require rootInputs.hasKey("nixpkgs")
+      require rootInputs["nixpkgs"].kind == JString
+      let node = nodes[rootInputs["nixpkgs"].getStr()]
+      let locked = node{"locked"}
+      let original = node{"original"}
+      require locked != nil and original != nil
+      for (field, want) in [("type", "github"), ("owner", "NixOS"),
+                            ("repo", "nixpkgs"), ("rev", CanonicalNixpkgsRev)]:
+        checkpoint "field: " & field
+        check original{field}.getStr() == want
+        check locked{field}.getStr() == want
+      check original.len == 4
+      check locked{"narHash"}.getStr() == CanonicalNixpkgsNarHash
+
+    # The Rust releases share one builder, and a flake cannot read a file
+    # outside its directory (a relative `path:` input is locked with no NAR
+    # hash and resolves outside the store copy), so each release carries a
+    # copy of it. The copies are one file: a fix made to one copy only would
+    # make the releases' toolchains differ in more than their version.
+    var rustBuilder = ""
+    var rustReleases = 0
+    for dir in PureFlakeExpressions:
+      if not dir.startsWith("rust-"):
+        continue
+      checkpoint "rust builder: " & dir
+      let builder = nixDir / dir / "release.nix"
+      require fileExists(builder)
+      check "import ./release.nix" in nixCode(nixDir / dir / "package.nix")
+      if rustReleases == 0:
+        rustBuilder = readFile(builder)
+      else:
+        check readFile(builder) == rustBuilder
+      inc rustReleases
+    check rustReleases >= 2
+    # No shared builder is left beside the flakes for a copy to drift from.
+    check not fileExists(nixDir / "rust-release.nix")

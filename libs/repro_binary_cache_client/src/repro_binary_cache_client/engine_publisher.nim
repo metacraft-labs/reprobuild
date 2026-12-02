@@ -41,6 +41,7 @@
 import std/[net, options, os, osproc, strutils]
 
 import ./cache_key
+import ./caches_config
 import ./in_process
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 import repro_build_engine
@@ -71,13 +72,6 @@ const
     ## cache server's ``/publish`` route verifies the manifest
     ## signature against this). Same soft-fail behaviour as
     ## ``EnvKeyPath``.
-  EnvDisable = "REPRO_CACHE_DISABLE"
-    ## When set to ``"1"`` (or any non-empty value), the closure
-    ## returns ``ok = false`` silently — no warning, no env-var
-    ## probing. Matches the same env-var the in-process substitution
-    ## path honours so a build wrapper that disables substitution also
-    ## disables publishing without further wiring.
-
   DefaultEndpoint = "http://localhost:7878"
 
 proc readPublisherEnv*(): BinaryCachePublisherEnv =
@@ -88,7 +82,12 @@ proc readPublisherEnv*(): BinaryCachePublisherEnv =
   result.endpoint = getEnv(EnvEndpoint, DefaultEndpoint)
   result.keyPath = getEnv(EnvKeyPath, "")
   result.certPath = getEnv(EnvCertPath, "")
-  result.disabled = getEnv(EnvDisable, "").len > 0
+  # ``REPRO_CACHE_DISABLE`` (``1`` / ``true`` / ``yes``): the closure
+  # returns ``ok = false`` silently — no warning, no env-var probing. It
+  # is read through the shared ``binaryCacheDisabled`` so that the values
+  # which disable substitution are exactly the ones that disable
+  # publishing.
+  result.disabled = binaryCacheDisabled()
 
 # ---------------------------------------------------------------------------
 # M9.O — auto-generated producer credentials (lazy local-dev path).

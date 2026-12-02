@@ -14,15 +14,22 @@
 # (src/ct_test/incremental) and the trace-format-nim CTFS reader it imports,
 # reached through ct_incremental_adapter (the engine-free seam). One-way
 # dependency: reprobuild -> codetracer.
-codetracer=dev
-# Pinned to the revision flake.lock's `ct-trace-format-src` names, not to a
-# branch: the repository develops on `agents` and reaches `dev` only through a
-# promotion, so `=dev` lagged by 131 commits and then jumped by 52 when one
-# landed. The ct build re-detaches this clone to the revision codetracer's own
-# repro.lock names (scripts/reconcile_locked_siblings.sh); this entry is what
-# every other job sees. scripts/check_sibling_lock_pins.py holds it equal to
-# flake.lock. Move it together with `ct-trace-format-src`.
-codetracer-trace-format-nim=31be9a10007c007af429951616c13bc275587c76
+#
+# CodeTracer is cloned at the organisation's CodeTracer pin
+# (pins/codetracer.json in metacraft-github-actions, which flake.nix reads),
+# not at a branch: a branch tip is a CodeTracer no pin names, and it moved this
+# repository's CI under commits that changed nothing here. trace-format-nim is
+# cloned at the revision that CodeTracer revision's repro.lock names, the one
+# the flake derives for it. clone-siblings cannot read a pin, so both are
+# written out, and two gates fail when either differs from the pin: `just lint`
+# (scripts/check_sibling_lock_pins.py, which evaluates the flake) and the flake
+# check `ct-trace-format-pin-coherence` (CI's Nix Build job). Move them when
+# `nix flake update metacraft-github-actions` moves the pin. The ct build still
+# re-detaches the trace-format clone to the revision codetracer's own
+# repro.lock names (scripts/reconcile_locked_siblings.sh), which is the same
+# revision.
+codetracer=a7cddd8bce554f5d73a7636e2bad15605b71963c
+codetracer-trace-format-nim=4c67a4507b1fe64752f71f287e62e8c4a3953b61
 
 # The two siblings CodeTracer's own build REQUIRES, as opposed to the ones its
 # Nim `--path` merely prefers. `scripts/build-once.sh` refuses to start without
@@ -263,7 +270,21 @@ reprobuild-packages
 # flake.nix and flake.lock: the Linux preload shim compiles for AArch64 again
 # (the site-table global is x86-64-only, like its type). 8b8faa81 is an
 # ancestor.
-io-mon=b1c32599f9cd671b150f68de2b21bdc9ae0c42be
+# Moved to 13659436 (2026-11-24), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: every compile of the Linux shim links only the C
+# runtime (`--as-needed` and `-static-libgcc` from `linux_preload.nim.cfg`,
+# e40577a). b1c32599 is an ancestor.
+# Moved to 02206627 (2026-11-25), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: on macOS `gcc` and `g++` get a toolchain drop-in
+# like `cc` and `clang`. 13659436 is an ancestor.
+# Moved to 02ec1410 (2026-11-25), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: io-mon builds against nim-stackable-hooks 0ada76e
+# (the Windows on Arm64 backend and the root machine gate). 02206627 is an
+# ancestor.
+# Moved to 1c1aa67 (2026-11-25), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: the spawn hook refuses a hybrid ARM64X grandchild
+# through nim-stackable-hooks' shared machine gate. 02ec1410 is an ancestor.
+io-mon=1c1aa6783ff56eb46161b5c30ebc91b430e17200
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
@@ -279,7 +300,37 @@ nim-stackable-hooks
 # commits behind the pin.
 # Private auto-start requires the explicit endpoint policy in this revision;
 # keep release archives and CI overrides on the same API as the Nix pin.
-runquota=6ff973131e7f715f0237cb0f08b8dd16cbeba0dc
+# Moved to 1b5ca6a (2026-11-27): the per-task memory cap, and the memory-only
+# cgroup target (`memoryOnlyPlacement`) a capped action's leaf is placed in.
+# Moved to b9b280b (2026-11-28), runquota's `agents` tip, recorded by the
+# lock refresh: benchmark and issue changes only, no daemon or client change.
+# Moved to 772fbf2 (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock, the revision the development shell builds and tests against:
+# daemon memory-fit admission and set-aside bounds, the nix build hook's
+# holder and probe fixes (and the hook on macOS), and a client wait that
+# stops when its caller's reason goes.
+# Moved to 93476ef (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: the jobserver bridge does no job control when it is orphaned
+# at start and encodes its tree list so a ':' cannot split it, and a macOS
+# process group member that is a zombie or cannot be read no longer blocks
+# its join. runquota's own locks are unchanged from 772fbf2.
+# Moved to 41718e4 (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock. It carries 3036c66: the memory cap on by default on Linux and
+# macOS, narrowed for each launch, `RUNQUOTA_MEMORY_CAP=none`, and the
+# default-mode helpers (`enforcementMemoryCapSetting`,
+# `defaultMemoryCapModeAt`) Reprobuild's per-build policy calls. 41718e4
+# itself changes only runquota's flake inputs; its sources are 3036c66's.
+# Moved to 4019add (2026-11-29), runquota's `agents` tip, with `runquota-src`
+# in flake.lock. Its repro.lock pins nim-shm-queue 4ef19fe, the revision
+# this repository pins, so the two move together. The rest since 41718e4
+# is benchmark and test changes to the memory-cap overhead gate.
+# Moved to c2fef08 (2026-11-30), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: every placed tree spawned with clone3, placement on by
+# default on Linux (a default places only under runquota.slice itself and is
+# quietly off where the host cannot, which `hostPlacementRoot` relies on
+# through `enforcementCgroupsSetting`, `DefaultCgroupsOn` and
+# `switchByDefault`), and the launcher's wait woken at the command's exit.
+runquota=c2fef08f8516c4406955273867616467f1852cb6
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
@@ -288,6 +339,10 @@ nim-shm-queue
 nim-shm-gset=803a4faa23f985ad9697437603436f2f784072be
 # clispec, the `cli:` language and typed CLI model repro_project_dsl builds
 # on. Cloned at repro.lock's revision, like nim-shm-queue.
+# Moved to 4b25b3f (2026-11-26), nim-cli-spec's `agents` tip, with
+# `nim-cli-spec-src` in flake.nix and flake.lock: its generators take a
+# `CliLocatedModel` (f1abde5), which repro_project_dsl, repro_cli_support and
+# the nim-confutils pin now pass. dc7c08a is an ancestor.
 nim-cli-spec
 # nim-entrypoints, the `entrypoints` package (declarative entry-point
 # descriptions); cloned at repro.lock's revision, like nim-cli-spec.
@@ -297,7 +352,9 @@ nim-entrypoints
 # pin it -- the fork has no repro.nim declaring a library, so it cannot be a
 # `uses:` producer (see repro.nim) -- so it is pinned here, at flake.lock's
 # `nim-confutils-src` revision. Move the two together.
-nim-confutils=f85c716c50f29344d9d28747632897c1ebc03ada
+# Moved to 7ac80e9 (2026-11-26), with `nim-confutils-src`: its clispec bridge
+# takes nim-cli-spec f1abde5's `CliLocatedModel`. f85c716 is an ancestor.
+nim-confutils=7ac80e942f9d63fd58097c356ef5c64fa2987109
 
 # nim-shm-lease: runquota's published stats table imports its anchor on
 # WINDOWS now, not only on Linux/macOS, and the Windows release leg builds
@@ -310,7 +367,7 @@ nim-confutils=f85c716c50f29344d9d28747632897c1ebc03ada
 # Moved e3254b7 -> 22e3100 (2026-10-20) with the runquota pin above, whose
 # flake.lock names it; e3254b7 is an ancestor. Moved 22e3100 -> 08a3f50 (2026-11-16)
 # with the runquota pin above, for the same reason; 22e3100 is an ancestor.
-nim-shm-lease=08a3f50a391b32b053598f64c670d5232e1eb051
+nim-shm-lease=c0ba8f799658d483906db3da82482117ae73ce11
 
 # The shared-actions repo, declared here as an ordinary sibling (GitHub
 # materialises a `uses: metacraft-labs/metacraft-github-actions/...@dev`
