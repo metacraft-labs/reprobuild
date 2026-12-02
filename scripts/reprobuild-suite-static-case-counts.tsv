@@ -2596,6 +2596,7 @@ tests/integration/t_nix_expression_closure_keys.nim	nim	8
 tests/integration/t_nix_realise_unsandboxed_not_publishable.nim	nim	3
 tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim	nim	4
 tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim	nim	4
+tests/integration/t_nix_selector_tool_is_keyed_by_its_derivation.nim	nim	6
 tests/integration/t_nix_tool_realizations_are_gc_rooted.nim	nim	1
 tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim	nim	7
 tests/integration/t_no_project_set_errors_name_the_remedy.nim	nim	1

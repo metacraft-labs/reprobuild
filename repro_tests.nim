@@ -31069,6 +31069,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let enabled = defined(linux) and defined(amd64) and"),
   TestSpec(
+    source: "tests/integration/t_nix_selector_tool_is_keyed_by_its_derivation.nim",
+    binary: "build/test-bin/t_nix_selector_tool_is_keyed_by_its_derivation",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var root, workspace, store, registry, flakeA, flakeB: string"),
+  TestSpec(
     source: "tests/integration/t_nix_tool_realizations_are_gc_rooted.nim",
     binary: "build/test-bin/t_nix_tool_realizations_are_gc_rooted",
     defines: @[],

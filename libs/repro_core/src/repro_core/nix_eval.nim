@@ -199,6 +199,100 @@ proc nixEvalArgs*(plan: NixEvalPlan; outputPath: string): seq[string] =
       "eval", "--write-to", outputPath] & @NixEvalPinnedOptions[3 .. ^1] &
       @["--file", plan.expressionFile, "drvPath"]
 
+const NixSelectorEvalPinnedOptions* = [
+  "--option", "pure-eval", "true",
+  "--option", "accept-flake-config", "false",
+  "--option", "allow-unsafe-native-code-during-evaluation", "false",
+  "--option", "plugin-files", ""]
+  ## The settings a selector's evaluation pins: exactly the Nix helper's own
+  ## (`tools/reprobuild-nix-daemon`, `resolve_selector`), so a selector the
+  ## helper evaluated evaluates the same way here. Unlike
+  ## `NixEvalPinnedOptions` it neither forbids import-from-derivation (the
+  ## helper never did, and a flake that needs it would stop resolving) nor
+  ## turns off Nix's evaluation cache. That cache is keyed by the flake's
+  ## locked fingerprint, which Nix computes after resolving the registry and
+  ## fetching the flake, so a repointed registry or an edited flake is a
+  ## different entry; it is what keeps an evaluation that runs on every build
+  ## cheap.
+
+const NixSelectorEvalExpr* =
+  "d: { drvPath = d.drvPath; outputs = " &
+    "if d.outputSpecified or false then [ d.outputName ] " &
+    "else d.meta.outputsToInstall or [ \"out\" ]; }"
+  ## Applied to the selector's value: its derivation path, and the outputs
+  ## `nix build` would realise for it with no output specification. That is
+  ## the one output an attribute such as `pkg.bin` names, else the package's
+  ## `meta.outputsToInstall`, else `out`, as Nix's own "default outputs"
+  ## (https://nix.dev/manual/nix/2.34/command-ref/new-cli/nix3-build.html,
+  ## "Derivation output selection").
+
+proc nixSelectorInstallable*(selector: string): string =
+  ## `selector` without an output specification (`^out`, `^*`): the
+  ## evaluation names the derivation, and the realisation chooses outputs.
+  let hashAt = selector.find('#')
+  let caretAt = selector.rfind('^')
+  if caretAt > max(hashAt, 0): selector[0 ..< caretAt] else: selector
+
+proc nixSelectorOutputsSpec*(selector: string): string =
+  ## The output specification `selector` itself carries after its `^`
+  ## (`*`, or a comma-separated list of output names), or "" for none.
+  let hashAt = selector.find('#')
+  let caretAt = selector.rfind('^')
+  if caretAt > max(hashAt, 0): selector[caretAt + 1 .. ^1] else: ""
+
+proc isNixOutputsSpec*(spec: string): bool =
+  ## Whether `spec` is an output specification a realisation may append
+  ## after `^`: `*`, or output names (letters, digits, `-`, `_`) separated
+  ## by commas. Nothing else reaches a request.
+  if spec == "*":
+    return true
+  if spec.len == 0:
+    return false
+  for name in spec.split(','):
+    if name.len == 0:
+      return false
+    for ch in name:
+      if ch notin {'a' .. 'z', 'A' .. 'Z', '0' .. '9', '-', '_'}:
+        return false
+  true
+
+proc nixSelectorEvalArgs*(selector: string): seq[string] =
+  ## The arguments after `argv[0]` (the host's Nix) that print, as JSON,
+  ## `selector`'s derivation path and the outputs a realisation of it takes
+  ## (`NixSelectorEvalExpr`), without building anything (`nix eval --apply`,
+  ## https://nix.dev/manual/nix/2.34/command-ref/new-cli/nix3-eval.html).
+  ## `--` ends the options, so the selector is never read as one.
+  @["--extra-experimental-features", "nix-command flakes"] &
+    @NixSelectorEvalPinnedOptions &
+    @["eval", "--json", "--apply", NixSelectorEvalExpr, "--",
+      nixSelectorInstallable(selector)]
+
+proc nixSelectorEvalResult*(output: string):
+    tuple[drvPath: string; outputs: seq[string]] =
+  ## The result of `nixSelectorEvalArgs`'s command: the last line of
+  ## `output` that parses as its JSON object. Nix's progress lines may be
+  ## merged into `output` before it. Raises `NixEvalError` when no line is a
+  ## derivation path with a non-empty list of well-formed output names.
+  for line in output.splitLines():
+    let candidate = line.strip()
+    if not candidate.startsWith("{"):
+      continue
+    try:
+      let node = parseJson(candidate)
+      let drv = node{"drvPath"}.getStr()
+      var outputs: seq[string]
+      for item in node{"outputs"}.getElems():
+        outputs.add(item.getStr())
+      if drv.startsWith("/nix/store/") and drv.endsWith(".drv") and
+          outputs.len > 0 and isNixOutputsSpec(outputs.join(",")):
+        result = (drvPath: drv, outputs: outputs)
+    except CatchableError:
+      discard
+  if result.drvPath.len == 0:
+    raise newException(NixEvalError,
+      "the evaluation printed no derivation path and outputs: " &
+      output.strip())
+
 proc nixConfigFiles*(confDir: string): tuple[present, absent: seq[string]] =
   ## The system configuration files Nix reads from `confDir` (its
   ## `NIX_CONF_DIR`): `nix.conf`, and every file it names with `include` or

@@ -9104,28 +9104,28 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
     payload.addCacheField(useDef.policyPath.join("/"))
     # Every realization the use carries, whole (see the v5 note above).
     payload.addCacheField(toolUseRealizationDigest(useDef))
-  # Explicit local flake selectors have the same missing imported-read
-  # closure as expression files; neither may reuse a predicted tool identity.
-  # v8: either makes this the pre-key (see above), completed by what the
-  # resolution realised.
+  # A selector that is not content-locked names what only its evaluation
+  # knows (the registry it resolves through, the flake it reaches, imports),
+  # as an expression file does; neither may reuse a predicted tool identity
+  # (`requiresFreshNixEvaluation`, campaign M19 deliverable 5a). v8: either
+  # makes this the pre-key (see above), completed by what the resolution
+  # realised.
   #
-  # The workspace root a selector is classified against is THIS PROCESS'S
-  # WORKING DIRECTORY: the resolution this key guards reaches
-  # ``resolveNixTool`` with no ``requesterDir`` in process (so it resolves
-  # against ``getCurrentDir()``), or through the store daemon, whose client
-  # names ``getCurrentDir()`` as ``nixRequesterDir``. Either way the helper
-  # request's ``workspaceRoot`` is this directory. Both the declared selector
-  # and the one the plan hands Nix (``effectiveNixSelector``, a pinned
-  # ``nixpkgs#`` rewritten to its locked URL) are classified.
+  # The selector classified is the one the plan hands Nix
+  # (``effectiveNixSelector``: a pinned ``nixpkgs#`` rewritten to its locked
+  # URL). Since 5a the classification no longer depends on the workspace;
+  # this process's working directory is still named, as the directory the
+  # resolution resolves the selector against (``resolveNixTool`` with no
+  # ``requesterDir``, or the store daemon's ``nixRequesterDir``).
   result.cacheable = true
   var bindsRealisations = false
   let nixWorkspaceRoot = getCurrentDir()
   for useDef in artifact.projectInterface.toolUses:
     for entry in useDef.nixProvisioning:
-      if requiresFreshNixEvaluation(entry.selector, entry.expressionFile,
-            nixWorkspaceRoot) or
-          isMutableLocalNixSelector(effectiveNixSelector(entry),
-            nixWorkspaceRoot):
+      # The selector the plan hands Nix: a pinned `nixpkgs#…` is its locked
+      # URL there, and only that spelling is content-locked.
+      if requiresFreshNixEvaluation(effectiveNixSelector(entry),
+            entry.expressionFile, nixWorkspaceRoot):
         bindsRealisations = true
   if bindsRealisations:
     # Framed apart from every key without such a use.

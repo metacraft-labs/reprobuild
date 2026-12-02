@@ -21905,13 +21905,17 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         #     superseded realization's GC root, while a ``.#…`` selector
         #     still names the project's flake;
         #   * ``drvPathFile``: the output of the ``nix-eval`` edge of a
-        #     ``nixPackage`` declared with ``expressionFile``. The helper then
+        #     ``nixPackage``, whether declared with ``expressionFile`` or by
+        #     a selector (campaign M19 deliverable 5a). The helper then
         #     realises every output of that derivation (``<drvPath>^*``) and
-        #     never sees the expression: evaluation is that edge's alone
-        #     (Edge-Derived-Identities.md §5.3, the amendment "the
-        #     ``nix-eval`` edge as built", item 5).
-        # An edge with no text -- the dev-env and extractor edges -- sends
-        # the request it always sent.
+        #     never sees the expression or the selector: evaluation is that
+        #     edge's alone (Edge-Derived-Identities.md §5.3, the amendment
+        #     "the ``nix-eval`` edge as built", item 5). Every Nix tool edge
+        #     the tool profiles, the dev-env and the extractors build names
+        #     one.
+        # An edge with no text sends the selector request it always sent. No
+        # edge reprobuild builds now lacks one; the arm serves an edge a
+        # caller constructs by hand.
         #
         # The helper itself is resolved against the same directory the
         # selector is (``requestNixDaemon``'s ``cwd`` anchors the candidates
@@ -21946,7 +21950,22 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
                 drvPath.endsWith(".drv")) or '\n' in drvPath:
               raiseEngine("bakForeignProvision: " & drvPathFile & " does " &
                 "not hold a derivation path: " & action.id)
-            req["selector"] = %(drvPath & "^*")
+            # The outputs to realise: a selector's evaluation writes them
+            # (its own `^…`, else the ones `nix build` would realise); an
+            # expression file's realisation takes every output.
+            var outputs = "*"
+            let outputsFile = spec{"outputsFile"}.getStr()
+            if outputsFile.len > 0:
+              outputs =
+                try: readFile(outputsFile).strip()
+                except CatchableError as err:
+                  raiseEngine("bakForeignProvision: the nix edge cannot " &
+                    "read the outputs its nix-eval edge wrote (" & err.msg &
+                    "): " & action.id)
+              if not isNixOutputsSpec(outputs):
+                raiseEngine("bakForeignProvision: " & outputsFile &
+                  " does not hold an output specification: " & action.id)
+            req["selector"] = %(drvPath & "^" & outputs)
             preferredExecutable = spec{"executable"}.getStr()
         let exchange = requestNixDaemon($req, helperRoot)
         if not exchange.connected:

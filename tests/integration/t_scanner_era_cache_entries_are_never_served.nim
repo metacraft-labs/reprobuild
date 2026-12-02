@@ -141,15 +141,21 @@ suite "scanner-era cache entries are never served":
       let current = toolIdentityCacheKeyInfo(artifact, mode, pathValue = "")
       check current.cacheable
       check current.key != scannerEraToolIdentityKey(artifact, name)
+    # A content-locked selector (its reference carries a `narHash`): only
+    # such a selector keeps a predicted key (campaign M19 deliverable 5a),
+    # and that predicted key is the one whose tag is under test here.
+    const eraSelector = "github:NixOS/nixpkgs/" &
+      "0123456789abcdef0123456789abcdef01234567" &
+      "?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=#era-tool"
     let useDef = InterfaceToolUse(rawConstraint: "eraTool",
       packageSelector: "eraTool", executableName: "era-tool",
       nixProvisioning: @[InterfaceNixProvisioning(packageName: "eraTool",
-        selector: "nixpkgs#era-tool", executablePath: "bin/era-tool")])
+        selector: eraSelector, executablePath: "bin/era-tool")])
     let plan = NixAcquisitionPlan(packageSelector: "eraTool",
-      packageId: "nixpkgs#era-tool", nixSelector: "nixpkgs#era-tool",
-      declaredExecutablePath: "bin/era-tool", lockIdentity: "nixpkgs#era-tool")
-    # An empty workspace: no entry Nix could read the selector as a path
-    # (``isMutableLocalNixSelector``), so the key is the cacheable one.
+      packageId: eraSelector, nixSelector: eraSelector,
+      declaredExecutablePath: "bin/era-tool", lockIdentity: eraSelector)
+    # An empty workspace, and a content-locked selector, so the key is the
+    # cacheable one.
     let workspace = createTempDir("repro-scanner-era-ws-", "")
     defer: removeDir(workspace)
     let current = nixMaterializationCacheKey(useDef, plan, workspace)
