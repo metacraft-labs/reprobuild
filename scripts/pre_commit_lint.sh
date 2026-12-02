@@ -25,8 +25,13 @@
 # only authored content is those artifacts, the full lint (~1.5 h) has
 # nothing to grade that the commits it joins were not already graded on, and
 # a branch could not land at all while `agents` moved faster than one lint
-# (2026-11-20: four catch-up rounds lost that race). Such a commit runs the
-# gates that grade the artifacts instead:
+# (2026-11-20: four catch-up rounds lost that race). The addressability
+# ledger (benchmarks/reports/ct-test-surface-addressability.{json,md}) is
+# listed with them although it is not `-merge`: it is a pure function of the
+# inventory, so it conflicts on the same merges, and before it was listed
+# here three catch-up rounds in a row lost the race on it alone (2026-12-02).
+# `ct_test_surface_addressability.py --check` grades it. Such a commit runs
+# the gates that grade the artifacts instead:
 #   * a non-merge commit whose staged change touches only those paths, or
 #   * a merge whose conflicts were only in those paths and whose staged tree
 #     differs from git's own merge result only in those paths.
@@ -46,6 +51,8 @@ generated_paths=(
 	scripts/reprobuild-test-shape-parity.tsv
 	scripts/reprobuild-suite-static-case-counts.tsv
 	benchmarks/reports/reprobuild-suite-m0-inventory-sources.json
+	benchmarks/reports/ct-test-surface-addressability.json
+	benchmarks/reports/ct-test-surface-addressability.md
 )
 
 only_generated() {
@@ -121,6 +128,7 @@ if (regeneration_only); then
 		python3 ./scripts/reprobuild_suite_inventory.py --check-inventory
 		python3 ./scripts/reprobuild_suite_inventory.py --check-declared-sources
 		python3 ./scripts/reprobuild_suite_inventory.py --check-shape-parity
+		python3 ./scripts/ct_test_surface_addressability.py --check
 	' _ "$repo_root"
 fi
 rooted_dev_shell_exec "$profile" "$repo_root" --no-write-lock-file --command \
