@@ -13,7 +13,26 @@
 ##
 ##   repro-rustc-wrapper --build-script-run --package NAME@VERSION
 ##       --run RUN --out-dir DIR --directives DIR --stdout FILE --tmp DIR
-##       --work DIR [--root LABEL=PATH]... -- SCRIPT [ARGS...]
+##       --work DIR [--root LABEL=PATH]...
+##       [--dep LINKS RUN DIRECTIVES OUT_DIR]... -- SCRIPT [ARGS...]
+##
+## `links` METADATA RECEIVED (`--dep`). Cargo gives the `metadata` a package
+## with a `links` key prints to the build scripts of its immediate
+## dependents, as `DEP_<LINKS>_<KEY>=<VALUE>` (Cargo Book, Build Scripts,
+## "The `links` Manifest Key":
+## https://doc.rust-lang.org/cargo/reference/build-scripts.html#the-links-manifest-key).
+## Which runs receive which provider is cargo's answer, read from the plan,
+## and the run edge names each provider here: `LINKS` the `<LINKS>` part
+## cargo used (already upper-cased, `-` as `_`), `RUN` the providing run's
+## plan id, and `DIRECTIVES` and `OUT_DIR` its directives directory and
+## `OUT_DIR`. Before the script starts, the interpreter reads the provider's
+## normalised `metadata` record (a declared input of the edge), expands it
+## (`${OUT_DIR}` as the provider's `OUT_DIR`, every other token as its
+## root) and sets one variable per value, in printed order, so a repeated
+## key keeps its last value, as cargo's does. The key is spelt as cargo
+## spells it: upper-cased, with `-` as `_` (cargo's `envify`). A record that
+## is missing, malformed or another run's is an error of the interpreter,
+## not an outcome of the script.
 ##
 ## THE TWO FORMS. Every directive is read in the `cargo::KEY=VALUE` form (Rust
 ## 1.77 and later) and in the older `cargo:KEY=VALUE` form, which older
@@ -138,7 +157,7 @@ const
   BuildScriptRunUsage* = "usage: repro-rustc-wrapper " & BuildScriptRunFlag &
     " --package NAME@VERSION --run RUN --out-dir DIR --directives DIR " &
     "--stdout FILE --tmp DIR --work DIR [--root LABEL=PATH]... " &
-    "-- SCRIPT [ARGS...]\n"
+    "[--dep LINKS RUN DIRECTIVES OUT_DIR]... -- SCRIPT [ARGS...]\n"
   OutcomeRecordMagic* = "reprobuild.cargoBuildScriptOutcome.v1"
   OutcomeRecordSchemaVersion* = 1'u16
   OutcomeFileName* = "outcome.rbsz"
@@ -433,10 +452,19 @@ proc outputFileNames*(): seq[string] =
 # The run edge's process.
 
 type
+  LinksProvider* = object
+    ## A `links` provider whose metadata a run receives (`--dep`).
+    links*: string       ## the `<LINKS>` of `DEP_<LINKS>_<KEY>`, as cargo spelt it
+    run*: string         ## the providing run's plan id
+    directives*: string  ## absolute: its directives directory
+    outDir*: string      ## absolute: its `OUT_DIR`
+
   BuildScriptRunOptions* = object
     package*, run*: string
     outDir*, directives*, stdoutFile*, tmpDir*, workDir*: string
     roots*: seq[string]   ## `LABEL=PATH`
+    deps*: seq[LinksProvider]
+      ## the `links` providers whose metadata the script receives
     script*: seq[string]  ## the script and its arguments
 
   BuildScriptRunError* = object of CatchableError
@@ -462,6 +490,12 @@ proc parseBuildScriptRunArgs*(args: openArray[string]): BuildScriptRunOptions =
     of "--tmp": result.tmpDir = value(i, a)
     of "--work": result.workDir = value(i, a)
     of "--root": result.roots.add value(i, a)
+    of "--dep":
+      if i + 4 >= args.len:
+        runFail("--dep needs LINKS RUN DIRECTIVES OUT_DIR")
+      result.deps.add LinksProvider(links: args[i + 1], run: args[i + 2],
+        directives: args[i + 3], outDir: args[i + 4])
+      i += 4
     of "--":
       result.script = args[i + 1 .. ^1]
       break
@@ -480,6 +514,15 @@ proc parseBuildScriptRunArgs*(args: openArray[string]): BuildScriptRunOptions =
     if not v.isAbsolute: runFail(flag & " must be absolute: " & v)
   if result.workDir == result.tmpDir:
     runFail("--work must not be the script's --tmp")
+  var linksSeen: seq[string]
+  for d in result.deps:
+    if d.links.len == 0 or d.run.len == 0 or not d.directives.isAbsolute or
+        not d.outDir.isAbsolute:
+      runFail("--dep needs a links name, a run and two absolute " &
+        "directories: " & [d.links, d.run, d.directives, d.outDir].join(" "))
+    if d.links in linksSeen:
+      runFail("--dep names the links value " & d.links & " twice")
+    linksSeen.add d.links
   if result.script.len == 0: runFail("no build script to run after --")
   if not result.script[0].isAbsolute:
     runFail("the build script must be named by an absolute path: " &
@@ -498,6 +541,54 @@ proc runRoots(opts: BuildScriptRunOptions): seq[RecordRoot] =
     withResolvedSpellings(parseRecordRoots(text))
   except RecordModeError as err:
     runFail(err.msg)
+
+proc envify*(s: string): string =
+  ## A `links` value or metadata key as cargo spells it in a variable name:
+  ## upper-cased, `-` as `_` (cargo's `envify`, `core/compiler/mod.rs`).
+  s.toUpperAscii.replace('-', '_')
+
+proc linksMetadataEnv*(deps: openArray[LinksProvider];
+                       roots: openArray[string]): seq[(string, string)] =
+  ## The `DEP_<LINKS>_<KEY>` variables of the providers ``deps``, in
+  ## ``deps`` order and each provider's printed order, read from their
+  ## normalised `metadata` records and expanded against the provider's
+  ## `OUT_DIR` and ``roots`` (`LABEL=PATH`). Raises `BuildScriptRunError`
+  ## for a record that is missing, malformed, another run's or another
+  ## kind's, or a value that is not `KEY=VALUE` or cannot be expanded.
+  var text = ""
+  for r in roots:
+    if r.startsWith(OutDirRootLabel & "="):
+      runFail("the root label " & OutDirRootLabel & " is the run's own")
+    text.add r & "\n"
+  var given: seq[RecordRoot]
+  try:
+    given = parseRecordRoots(text)
+  except RecordModeError as err:
+    runFail(err.msg)
+  for d in deps:
+    let path = d.directives / directiveFileName("metadata")
+    var rec: DirectiveRecord
+    try:
+      rec = readDirectiveRecord(path)
+    except DirectiveRecordError, IOError:
+      runFail("cannot read the links metadata of " & d.run & " (" & path &
+        "): " & getCurrentExceptionMsg())
+    if rec.run != d.run or rec.kind != "metadata":
+      runFail(path & " holds the " & rec.kind & " values of " & rec.run &
+        ", not the metadata of " & d.run)
+    let all = @[RecordRoot(label: OutDirRootLabel, path: d.outDir)] & given
+    for v in rec.values:
+      let eq = v.find('=')
+      if eq <= 0:
+        runFail("a links metadata value of " & d.run & " is not KEY=VALUE: " &
+          v.escape())
+      var value: string
+      try:
+        value = expandRecorded(all, v[eq + 1 .. ^1])
+      except RecordModeError as err:
+        runFail("a links metadata value of " & d.run & " cannot be " &
+          "expanded: " & err.msg)
+      result.add ("DEP_" & d.links & "_" & envify(v[0 ..< eq]), value)
 
 proc foldRerunPaths*(paths: openArray[string];
                      skip: openArray[string]): seq[string] =
@@ -599,6 +690,10 @@ proc runBuildScript*(opts: BuildScriptRunOptions): int =
     runFail("the directives directory " & opts.directives & " holds files " &
       "that are not the run edge's")
   let roots = runRoots(opts)
+  # The `links` metadata the script receives, set in this process's
+  # environment, which the script inherits (`spawnWait`).
+  for (name, value) in linksMetadataEnv(opts.deps, opts.roots):
+    putEnv(name, value)
   let rawStdout = opts.workDir / "build-script-stdout"
   let code = runScript(opts.script, rawStdout)
   if not dirEmptyOrAbsent(opts.directives):

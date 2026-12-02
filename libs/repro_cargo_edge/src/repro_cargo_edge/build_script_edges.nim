@@ -70,6 +70,19 @@
 ## whatever the monitor records the script reading, with the
 ## `rerun-if-changed` paths folded in.
 ##
+## `links` METADATA (`DEP_<LINKS>_*`). Cargo gives a `links` package's
+## metadata to the build scripts of its immediate dependents only. Which
+## runs receive which provider is cargo's answer, not a reading of its
+## rules: the record stub of a `links` package prints a sentinel naming the
+## package, and the plan holds, for each run, the providers cargo passed it
+## (`PlanRun.providers`; the sentinel variable itself is not in the run's
+## environment). For each, the run edge declares the providing run's
+## `metadata` record as an input, depends on the providing run edge, and
+## names it to the interpreter (`--dep`), which sets the variables from the
+## record before the script starts. The values are not in the edge's
+## environment, so they reach its key through that declared input's
+## content.
+##
 ## REFUSED HERE, each until the change that builds it, with a message
 ## naming it (`BuildScriptRefusal`):
 ##
@@ -80,8 +93,9 @@
 ##   build-dependencies' runs) when no launcher is given
 ##   (`PlanUnitsConfig.launcher`); with one, the compile edge runs rustc
 ##   through the launcher, as any fed unit of the plan (`plan_units`);
-## - a run that receives `links` metadata (`DEP_<LINKS>_*`) from a provider:
-##   its propagation comes after the fed units;
+## - a run that receives `links` metadata from a provider no run of the plan,
+##   or more than one, names as its own (`PlanRun.provider`): the run whose
+##   metadata it receives cannot be told;
 ## - a build-script compile with no run (a `links` override in cargo's
 ##   configuration makes cargo skip the script), which graph production
 ##   sends to cargo as a whole;
@@ -307,6 +321,9 @@ type Prepared = object
   compileCwd, compileOutDir, compileDepInfo: string
   compileFed: bool
   compileLaunch: FedLaunch
+  providers: seq[LinksProvider]
+    ## the `links` providers whose metadata the run receives
+  providerDeps: seq[string]  ## their run edges' ids
 
 proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
              roots: openArray[RecordRoot];
@@ -330,12 +347,24 @@ proc prepare(r: PlanRun; cfg: BuildScriptEdgesConfig;
       r.fedBy.join(", ") & " (their link-search output on its " &
       "dynamic-library path), and a run edge is not filled from another " &
       "run's output yet")
-  if r.providers.len > 0:
-    var names: seq[string]
-    for pr in r.providers: names.add "DEP_" & pr.links & "_* from " &
-      pr.provider
-    refused.add (r.id, "receives links metadata (" & names.join(", ") &
-      "), and DEP_* variables are not passed to a run edge yet")
+  for pr in r.providers:
+    # Cargo named the provider, by the sentinel the providing run's stub
+    # printed (`PlanRun.provider`); the run edge reads that run's metadata.
+    var matches: seq[string]
+    for id, other in runs:
+      if other.provider == pr.provider: matches.add id
+    matches.sort()
+    if matches.len != 1:
+      refused.add (r.id, "receives DEP_" & pr.links & "_* from " &
+        pr.provider & ", which " &
+        (if matches.len == 0: "no run of the plan provides"
+         else: "the runs " & matches.join(", ") & " each provide") &
+        ", so the run whose metadata it receives cannot be told")
+      continue
+    let dir = cfg.units.outRoot / matches[0]
+    p.providers.add LinksProvider(links: pr.links, run: matches[0],
+      directives: dir / RunDirectivesDir, outDir: dir / RunOutDirName)
+    p.providerDeps.add buildScriptRunEdgeId(runs[matches[0]])
   if not u.buildScriptCompile:
     refused.add (r.id, "runs the unit " & u.id & ", which is not a " &
       "build-script compile")
@@ -494,6 +523,8 @@ proc interpreterArgv(p: Prepared; cfg: BuildScriptEdgesConfig): seq[string] =
     "--stdout", p.stdoutFile, "--tmp", p.tmpDir, "--work", p.workDir]
   for root in planRoots(cfg.units):
     result.add ["--root", root.label & "=" & root.path]
+  for d in p.providers:
+    result.add ["--dep", d.links, d.run, d.directives, d.outDir]
   result.add "--"
   result.add p.runArgv
 
@@ -507,10 +538,14 @@ proc runSpecOf(p: Prepared; compileId: string;
   result = initCreatedActionSpec(buildScriptRunEdgeId(p.run),
     interpreterArgv(p, cfg))
   result.cwd = p.runCwd
-  result.deps = @[compileId]
-  # Its inputs are content: the script's executable, the interpreter and
-  # what the monitor records the script reading.
+  result.deps = @[compileId] & p.providerDeps
+  # Its inputs are content: the script's executable, the interpreter, the
+  # metadata record of each `links` provider it receives (which the
+  # interpreter turns into `DEP_<LINKS>_*`), and what the monitor records
+  # the script reading.
   result.inputs = @[p.executable, cfg.interpreter]
+  for d in p.providers:
+    result.inputs.add d.directives / directiveFileName("metadata")
   result.outputs = @[p.outDir, p.stdoutFile]
   for name in outputFileNames():
     result.outputs.add p.directivesDir / name

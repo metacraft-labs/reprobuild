@@ -110,6 +110,7 @@ import std/[tables, options, sets, algorithm, times, sequtils, os,
 from repro_home_resources/types import ObservedState, ResourceActionKind,
   rakDestroy
 import repro_resources/instance
+import repro_core/remedy_words      # the root as one word of the remedy
 import repro_resources/state_store
 import repro_resources/marshal          # isAttrsMarshallerRegistered — the
                                         # strict/opaque decision + its diagnosis
@@ -856,9 +857,12 @@ proc reapFailureReason(transport: ReapTransport; store: StateStore;
     # The suggested command CARRIES THE STORE ROOT. Without it the sweep it
     # names addresses the per-user default, which for any other root is a
     # different store — so a copy-pasted remedy would report "no record for
-    # that address" and read as "the problem went away".
+    # that address" and read as "the problem went away". The root is ONE word
+    # of a POSIX shell, `/`-spelled on Windows (Unified-Locking-And-Hooks.md
+    # §"The named command must RUN where the message is printed", rule 3): a
+    # root with a space otherwise pastes as two arguments.
     let byHand = "run the sweep from a process that links the type: " &
-      "`repro reap --once --state-root=" & store.root & " " &
+      "`repro reap --once --state-root=" & remedyPathWord(store.root) & " " &
       rec.address & "` from such a build. " &
       "The record is LEFT IN THE STORE for whichever comes first."
     let sessionNote = "the Ephemeral-State-Leases §4.2 transport, which " &
@@ -909,7 +913,7 @@ proc reapFailureReason(transport: ReapTransport; store: StateStore;
         "'), because it ran on the in-process transport: the caller pinned " &
         "one rather than letting the sweep resolve a route per record (" &
         sessionNote & "). Re-run the sweep without pinning a transport — " &
-        "`repro reap --once --state-root=" & store.root & " " &
+        "`repro reap --once --state-root=" & remedyPathWord(store.root) & " " &
         rec.address & "` resolves the record's own artifact — or " & byHand)
 
 # ---------------------------------------------------------------------------

@@ -2323,9 +2323,9 @@ proc executeForcePushRebase(payload: GitVcsPayload;
             preRewriteHead.sha & " and is UNCHANGED"
         else:
           "; the checkout could NOT be restored automatically (" &
-            restoreRes.output.trimmed & ") — recover it with 'git -C " &
+            restoreRes.output.trimmed & ") — recover it with `git -C " &
             remedyPathWord(target) & " reset --hard " &
-            quoteShellPosix(backupRef) & "'"
+            quoteShellPosix(backupRef) & "`"
       return failed("cherry-pick-failed",
         "git cherry-pick " & commit & " failed: " & cpRes.output.trimmed &
           " (replaying " & $commitsToCherryPick.len &
@@ -2349,8 +2349,8 @@ proc executeForcePushRebase(payload: GitVcsPayload;
     ", replaying " & $commitsToCherryPick.len & " local commit(s) (" &
     $alreadyUpstream & " already upstream); the pre-rewrite tip " &
     preRewriteHead.sha & " is kept at " & backupRef &
-    " (recover with 'git -C " & remedyPathWord(payload.repoPath) &
-    " reset --hard " & quoteShellPosix(backupRef) & "')"
+    " (recover with `git -C " & remedyPathWord(payload.repoPath) &
+    " reset --hard " & quoteShellPosix(backupRef) & "`)"
   done
 
 type

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22493,
-      "suite": 5290
+      "case": 22502,
+      "suite": 5292
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26758,
+      "nim-unittest": 26769,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27783,
+    "itemsTotal": 27794,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -364,21 +364,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.07,
-    "caseItemsInCatalog": 22493,
-    "casesAddressableThroughTheSurface": 21174,
+    "caseItemsInCatalog": 22502,
+    "casesAddressableThroughTheSurface": 21183,
     "collidingIdentities": 19,
-    "distinctCaseIdentities": 22472,
+    "distinctCaseIdentities": 22481,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3403,
-      "compared": 3412,
+      "agree": 3405,
+      "compared": 3414,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3412,
+    "sourcesAddressableThroughTheSurface": 3414,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3420,
-    "trackedStaticCaseCount": 21590
+    "trackedNimSuiteSources": 3422,
+    "trackedStaticCaseCount": 21599
   },
   "schemaVersion": 2,
   "surface": {
@@ -2516,6 +2516,7 @@
     "tests/integration/t_cli_repro_lock_explain.nim",
     "tests/integration/t_client_gates_search_both_store_roots.nim",
     "tests/integration/t_clone_action_honors_partial_blobless_and_single_branch.nim",
+    "tests/integration/t_closed_launch_pins_its_environment.nim",
     "tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim",
     "tests/integration/t_cloud_attestation_launch_manifest_identity.nim",
     "tests/integration/t_cmake_fresh_configure.nim",
@@ -3294,6 +3295,7 @@
     "tests/integration/t_state_file_skew_is_reported.nim",
     "tests/integration/t_stats_and_pressure_report_store_state.nim",
     "tests/integration/t_stats_reads_shared_store.nim",
+    "tests/integration/t_status_and_health_surface_a_checkout_without_managed_hooks.nim",
     "tests/integration/t_status_health_add_remove_use_unified_resolver.nim",
     "tests/integration/t_stdlib_catalog_tarball_arms_realize.nim",
     "tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim",
