@@ -36037,6 +36037,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker isMainModule"),
   TestSpec(
+    source: "tests/integration/t_tool_edges_run_in_the_command_graph.nim",
+    binary: "build/test-bin/t_tool_edges_run_in_the_command_graph",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let reproBin = getEnv(\"REPROBUILD_REPRO\","),
+  TestSpec(
     source: "tests/integration/t_tool_prefix_cache_round_trip_post_extract.nim",
     binary: "build/test-bin/t_tool_prefix_cache_round_trip_post_extract",
     defines: @[],

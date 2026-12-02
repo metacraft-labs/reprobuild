@@ -7835,6 +7835,12 @@ var interfaceExtractReportItems {.threadvar.}: seq[ActionResult]
   ## outcome is in none of the results the report is otherwise built from;
   ## without this the report could not say why the extraction re-ran.
   ## Cleared when `executeBuildTarget` starts, appended by the edge.
+var toolProvisioningReportItems {.threadvar.}: seq[ActionResult]
+  ## The bootstrap tool graph's edge results of the build being reported:
+  ## the provisioning edges of the tools its identity resolution needs, run
+  ## as one graph before it (`runBootstrapToolGraph`).
+var toolProvisioningReportTrace {.threadvar.}: seq[SchedulerTraceEvent]
+  ## That graph's trace.
 
 proc interfaceExtractActionJson(item: ActionResult): JsonNode =
   ## The outcome of one extraction edge: whether it ran and why its lookup
@@ -8223,6 +8229,16 @@ proc emitBuildReport(sink: var BuildReportSink;
       sink.element(interfaceExtractActionJson(item))
   sink.arrayMember("interfaceExtractTrace"):
     for event in interfaceExtractReportTrace:
+      sink.element(%*{"actionId": event.actionId,
+        "event": event.event, "detail": event.detail})
+  # The bootstrap tool graph: the provisioning edges of the tools the
+  # identity resolution needed, run as one graph of this command, and its
+  # trace (`runBootstrapToolGraph`).
+  sink.arrayMember("toolProvisioningActions"):
+    for item in toolProvisioningReportItems:
+      sink.element(actionResultJson(item))
+  sink.arrayMember("toolProvisioningTrace"):
+    for event in toolProvisioningReportTrace:
       sink.element(%*{"actionId": event.actionId,
         "event": event.event, "detail": event.detail})
   # The three members that scale with the build — one element per action or
@@ -9983,6 +9999,102 @@ proc overriddenToolStoreRoot*(everyToolStore: string; ownStore = ""):
       return fixed
     let shared = buildToolStoreRoot(mode, overridden = true)
     if shared.len > 0: shared else: own
+
+const BootstrapToolGraphParallelism = 4'u32
+  ## How many tool realisations the bootstrap tool graph runs at once. Each
+  ## is a Nix build or an archive download and extraction; four keeps the
+  ## independent ones overlapping without starting every tool's at once.
+
+proc runBootstrapToolGraph*(artifact: ProjectInterfaceArtifact;
+                            outDir: string;
+                            mode: ToolProvisioningMode;
+                            storeRootOverride: string;
+                            pins: seq[ProvisioningPin];
+                            config: BuildEngineConfig): BuildRunResult =
+  ## The bootstrap tool graph (campaign M19 deliverable 5, part 5c-i): run
+  ## the provisioning edges of every tool the identity resolution of
+  ## `artifact` would realise, as ONE graph under `config`, the command's
+  ## own engine configuration (its RunQuota lease, its monitor, its trace),
+  ## and note each receipt it realised, so that the resolution and the
+  ## identity cache's key binding read those receipts instead of running a
+  ## private provisioning graph per tool.
+  ##
+  ## The store, the per-tool overrides and the producer bindings are given
+  ## exactly as `resolveAndWriteIdentityKeyed` gives them to
+  ## `toolBuildIdentity`, so the edges are the ones that resolution runs.
+  ## A failed edge is not raised here: its tool's resolution realises it
+  ## again, privately, and reports the failure with its own diagnostic. The
+  ## results and the trace are kept for the build report.
+  var producerSelectors: seq[string]
+  for selector in producerMaterializedAuxPaths.keys:
+    producerSelectors.add(selector)
+  for selector in producerMaterializedBinDirs.keys:
+    producerSelectors.add(selector)
+  let everyToolStore =
+    if storeRootOverride.len > 0 and
+        storeRootOverride != buildToolStoreRoot(mode):
+      storeRootOverride
+    else: ""
+  let edges = bootstrapToolGraphEdges(artifact, mode,
+    storeRoot =
+      (if storeRootOverride.len > 0: storeRootOverride
+       else: outDir / "tool-store"),
+    pins = pins,
+    selections = activeToolModeSelections(artifact, mode),
+    storeRootFor = overriddenToolStoreRoot(everyToolStore,
+      ownStore = outDir / "tool-store"),
+    producerSelectors = producerSelectors)
+  if edges.actions.len == 0:
+    return
+  # The executors are registered per thread (a daemon worker is a thread of
+  # its own), so both are registered here, as `runProvisioningEdges` does.
+  registerTarballProvisioner()
+  registerNixEvaluationProvisioners()
+  # Settings the private run this graph replaces had, kept so that moving
+  # the edges here changes where they run, not what they do:
+  #   * its scratch, where the Nix GC-root ledger lives, so the ledger that
+  #     roots earlier realisations keeps being pruned;
+  #   * no forced re-run: a `--force` build re-runs the build's actions, and
+  #     a tool realisation is re-run only when its outputs are found gone,
+  #     by the resolver;
+  #   * a bound on how many realisations run at once: each is a Nix build or
+  #     an archive download, and under a RunQuota bypass nothing else bounds
+  #     them.
+  let toolStore =
+    if storeRootOverride.len > 0: storeRootOverride
+    else: outDir / "tool-store"
+  var engineConfig = config
+  engineConfig.cacheRoot = provisioningStateRoot(absolutePath(toolStore)) /
+    "scratch"
+  engineConfig.forceRebuild = false
+  engineConfig.maxParallelism = BootstrapToolGraphParallelism
+  try:
+    result = runBuild(graph(edges.actions), engineConfig)
+  except CatchableError as err:
+    # The resolution that follows realises each tool on its own and raises
+    # its own diagnostic; nothing is noted, so nothing is read from here.
+    # The report says the graph failed, and why.
+    toolProvisioningReportTrace.add(SchedulerTraceEvent(
+      actionId: "", event: "bootstrap-tool-graph-failed", detail: err.msg))
+    resetProvisionError()
+    return
+  resetProvisionError()
+  toolProvisioningReportItems.add(result.results)
+  toolProvisioningReportTrace.add(result.trace)
+  # A receipt is noted only when every edge that wrote toward it succeeded:
+  # the root edge (the realisation) is the last of its tool's edges, so its
+  # success means its evaluation succeeded too.
+  # The resolver also learns whether that edge was a cache hit (a tarball
+  # profile reports it).
+  var succeeded = initTable[string, bool]()
+  for item in result.results:
+    if item.status in {asSucceeded, asCacheHit, asUpToDate}:
+      succeeded[item.id] = item.status in {asCacheHit, asUpToDate}
+  for action in edges.actions:
+    if succeeded.hasKey(action.id) and action.outputs.len == 1 and
+        action.outputs[0] in edges.receipts:
+      noteCommandGraphReceipt(action.outputs[0],
+        cacheHit = succeeded[action.id])
 
 proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
@@ -14257,9 +14369,16 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     fromSourceResolvedRecipes.clear()
     interfaceExtractReportItems.setLen(0)
     interfaceExtractReportTrace.setLen(0)
+    toolProvisioningReportItems.setLen(0)
+    toolProvisioningReportTrace.setLen(0)
+    forgetCommandGraphReceipts()
   inc fromSourceBuildInvocationDepth
   defer:
     dec fromSourceBuildInvocationDepth
+    # The top-level build is over: the receipts its bootstrap tool graph
+    # realised are no longer this thread's to read.
+    if fromSourceBuildInvocationDepth == 0:
+      forgetCommandGraphReceipts()
     if fromSourceBuildInvocationDepth == 0:
       fromSourceResolvedRecipes.clear()
   let configureStatsDir = getEnv("REPRO_STATS_DIR")
@@ -16258,6 +16377,38 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
           identityPath: "",
           inspectionPath: "")
       else:
+        # The bootstrap tool graph: every tool's provisioning edges, as one
+        # graph of THIS command (its RunQuota lease, its monitor, its
+        # trace), before the identities are resolved from what it wrote.
+        progressRenderer.renderPhase("provisioning tools")
+        var toolGraphConfig = BuildEngineConfig(
+          cacheRoot: outDir / "build-engine-cache",
+          actionCacheRoot: currentActionCacheRoot(),
+          runQuotaCliPath: publicCliPath,
+          monitorCliPath: selfSpawnIoMonitorPath(publicCliPath),
+          monitorCliArgs: internalIoMonitorArgs,
+          stdoutLimit: 1024 * 1024,
+          stderrLimit: 1024 * 1024,
+          rebuildMissingOutputsOnCacheHit: true,
+          bypassRunQuota: bypassRunQuota,
+          fallbackToRunQuotaBypass: fallbackToRunQuotaBypass,
+          inlineRunQuota: true,
+          dryRun: false,
+          forceRebuild: forceRebuild,
+          rebuildClass: activeRebuildClass(),
+          rebuildOnly: activeRebuildOnly(),
+          buildEpoch: currentBuildEpoch(),
+          suppressTrace: mcTrace notin measureSet and
+            not reportPersistence.requested,
+          elideCacheHitEvidencePaths: elideCacheHitEvidencePaths,
+          cancelCallback: cancelCheck)
+        toolGraphConfig.statsEnabled = statsEnabled
+        let toolGraphStart = statStart(statsEnabled)
+        discard runBootstrapToolGraph(buildArtifact, outDir, effectiveMode,
+          storeRootOverride = buildToolStoreRoot(effectiveMode),
+          pins = provisioningPins, config = toolGraphConfig)
+        finishStat(buildStats, statsEnabled, "repro bootstrap tool graph",
+          toolGraphStart)
         progressRenderer.renderPhase("resolving tool identities")
         warmResolveAndWriteIdentity(buildArtifact, outDir, effectiveMode,
           pins = provisioningPins,
@@ -36523,6 +36674,34 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
     provisioningPins = buildProvisioningPins(toolArtifact, projectRoot)
     recordMaterializedProducersForInspection(toolArtifact, projectRoot,
       outDir, publicCliPath, effectiveMode)
+    # The bootstrap tool graph, as `repro build` runs it: the tools'
+    # provisioning edges as one graph of this command, under its RunQuota
+    # and monitor settings (those of its provider compile), before the
+    # identities are resolved from the receipts it wrote. An inspection
+    # writes no build report, so its trace is not kept.
+    forgetCommandGraphReceipts()
+    toolProvisioningReportItems.setLen(0)
+    toolProvisioningReportTrace.setLen(0)
+    var toolGraphConfig = BuildEngineConfig(
+      cacheRoot: outDir / "build-engine-cache",
+      actionCacheRoot: currentActionCacheRoot(),
+      runQuotaCliPath: publicCliPath,
+      monitorCliPath: selfSpawnIoMonitorPath(publicCliPath),
+      monitorCliArgs: internalIoMonitorArgs,
+      stdoutLimit: 1024 * 1024,
+      stderrLimit: 1024 * 1024,
+      rebuildMissingOutputsOnCacheHit: true,
+      bypassRunQuota: effectiveProviderCompileRunQuotaBypass(
+        bypassRunQuotaExplicit),
+      fallbackToRunQuotaBypass: effectiveMode in {tpmPathOnly, tpmScoop},
+      inlineRunQuota: true,
+      dryRun: false,
+      forceRebuild: forceRefresh,
+      suppressTrace: true,
+      skipCacheHitEvidence: true)
+    discard runBootstrapToolGraph(toolArtifact, outDir, effectiveMode,
+      storeRootOverride = buildToolStoreRoot(effectiveMode),
+      pins = provisioningPins, config = toolGraphConfig)
     let keyedResolution = warmResolveAndWriteIdentityKeyed(toolArtifact,
       outDir, effectiveMode, pins = provisioningPins,
       storeRootOverride = buildToolStoreRoot(effectiveMode))

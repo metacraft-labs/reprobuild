@@ -6786,6 +6786,13 @@ var lastProvisionError {.threadvar.}: ref CatchableError
   ## and message -- rather than a flattened copy. The executor runs inline
   ## on the scheduler's thread.
 
+proc resetProvisionError*() =
+  ## Forget a provisioning executor's kept exception. A command's bootstrap
+  ## tool graph calls it after its run, so a failure there is never
+  ## re-raised as a later resolution's own (that resolution realises its
+  ## tool again and reports what it finds).
+  lastProvisionError = nil
+
 proc executeTarballProvisionEdge*(action: BuildAction): ActionResult {.gcsafe.} =
   ## The `"tarball"` provisioner's executor: realize the pinned archive into
   ## the tool store with the extractors the dependency edges realized, and
@@ -6954,6 +6961,88 @@ proc provisioningEngineConfig*(storeRoot: string;
 
 proc registerNixEvaluationProvisioners*()
 
+# ---------------------------------------------------------------------------
+# The command's bootstrap tool graph (campaign M19 deliverable 5, part 5c-i).
+#
+# A command that resolves tool identities runs every tool's provisioning
+# edges as ONE graph, under its own engine configuration (its RunQuota
+# lease, its monitor, its trace), before it resolves the identities. The
+# resolution then reads the receipts that graph wrote instead of running a
+# private nested graph per tool, and the tool-identity key binds those
+# receipts instead of realising the tools again to compute itself.
+#
+# This registry is how the two halves meet: the command notes each receipt
+# its graph realised, and the resolver and the key binding read a noted
+# receipt as this command's realisation. A receipt that is not noted (a
+# command with no bootstrap graph, a resolution the graph did not cover) is
+# realised as before, by the private run.
+
+type CommandGraphReceipt = object
+  text: string
+    ## The receipt's bytes as the graph left them, read once when it ended.
+  cacheHit: bool
+    ## Whether the edge that wrote it was served from the action cache.
+
+var commandGraphReceipts {.threadvar.}: Table[string, CommandGraphReceipt]
+  ## Each receipt the command's bootstrap tool graph realised.
+  ##
+  ## A receipt's path names its tool, not the realisation: another pin of
+  ## the tool, another checkout sharing the store, or a nested build can
+  ## rewrite the file between the graph and the resolution that reads it.
+  ## So the TEXT the graph left is what is noted, and a receipt counts as
+  ## this command's only while the file still holds exactly that text
+  ## (`isCommandGraphReceipt`). Readers use the noted text; when the file has
+  ## moved on, they fall back to the private run, which realises this
+  ## command's own.
+
+proc receiptKey(receipt: string): string =
+  os.normalizedPath(absolutePath(receipt))
+
+proc readReceiptText(receipt: string): tuple[ok: bool; text: string] =
+  try: (ok: true, text: readFile(extendedPath(receipt)))
+  except IOError, OSError: (ok: false, text: "")
+
+proc noteCommandGraphReceipt*(receipt: string; cacheHit = false) =
+  ## Record that this command's bootstrap tool graph realised `receipt`,
+  ## with the text it left there and whether the edge that wrote it was a
+  ## cache hit. A receipt that cannot be read is not noted.
+  let read = readReceiptText(receipt)
+  if read.ok and read.text.len > 0:
+    commandGraphReceipts[receiptKey(receipt)] =
+      CommandGraphReceipt(text: read.text, cacheHit: cacheHit)
+
+proc forgetCommandGraphReceipt*(receipt: string) =
+  ## Stop treating `receipt` as this command's: its tool's resolution needs
+  ## a realisation the graph did not make (every output, for an executable
+  ## outside the default ones).
+  commandGraphReceipts.del(receiptKey(receipt))
+
+proc forgetCommandGraphReceipts*() =
+  ## Forget every noted receipt: the command is over, or a new bootstrap
+  ## graph is about to run.
+  commandGraphReceipts.clear()
+
+proc isCommandGraphReceipt*(receipt: string): bool =
+  ## Whether this command's bootstrap tool graph realised `receipt`, and the
+  ## file still holds the text it left there.
+  if receipt.len == 0:
+    return false
+  let key = receiptKey(receipt)
+  if not commandGraphReceipts.hasKey(key):
+    return false
+  let read = readReceiptText(receipt)
+  read.ok and read.text == commandGraphReceipts[key].text
+
+proc commandGraphReceiptText*(receipt: string): string =
+  ## The text the bootstrap graph left in `receipt` ("" when it is not
+  ## noted). Read it only after `isCommandGraphReceipt`.
+  commandGraphReceipts.getOrDefault(receiptKey(receipt)).text
+
+proc commandGraphReceiptCacheHit*(receipt: string): bool =
+  ## Whether the bootstrap graph's edge that wrote `receipt` was served
+  ## from the action cache (false for a receipt it did not write).
+  commandGraphReceipts.getOrDefault(receiptKey(receipt)).cacheHit
+
 proc runProvisioningEdges*(edges: ProvisioningEdges; storeRoot: string;
                            forceRebuild = false): BuildRunResult =
   registerTarballProvisioner()
@@ -7027,11 +7116,18 @@ proc resolveTarballTool*(useDef: InterfaceToolUse; storeRoot: string;
     # it names -- the store is garbage-collectable and the cache does not
     # own it. The second attempt forces the subgraph to execute, which
     # re-realizes whatever is missing.
-    let run = runProvisioningEdges(edges, root, forceRebuild = attempt > 0)
-    raiseProvisioningFailure(run)
-    for item in run.results:
-      if item.id == edges.rootId:
-        actionCacheHit = item.status in {asCacheHit, asUpToDate}
+    #
+    # The command's bootstrap tool graph ran these very edges already: the
+    # first attempt reads what it wrote. A problem found below forces the
+    # second attempt, which runs them privately, as before.
+    if attempt == 0 and isCommandGraphReceipt(edges.rootReceipt):
+      actionCacheHit = commandGraphReceiptCacheHit(edges.rootReceipt)
+    else:
+      let run = runProvisioningEdges(edges, root, forceRebuild = attempt > 0)
+      raiseProvisioningFailure(run)
+      for item in run.results:
+        if item.id == edges.rootId:
+          actionCacheHit = item.status in {asCacheHit, asUpToDate}
     receipt = readTarballProvisionReceipt(edges.rootReceipt)
     # The receipt must name a prefix that carries what the package declares
     # NOW, its alias included. An edge record from before a package gained an
@@ -7964,6 +8060,24 @@ proc realizeNixToolPaths(useDef: InterfaceToolUse;
     let edges = nixToolProvisioningEdges(useDef, stateStore, workspaceRoot,
       allOutputs)
     result.receipt = edges.rootReceipt
+    # The command's bootstrap tool graph ran these very edges already: read
+    # what it wrote. Only when a store path it names is gone does the
+    # private run below execute the edge again.
+    #
+    # Never for every output: the graph realised the default ones, and the
+    # receipt it left names those. That realisation is not this command's
+    # once it needs every output, so it stops counting for the key binding
+    # too, which then realises again as before.
+    if allOutputs:
+      forgetCommandGraphReceipt(edges.rootReceipt)
+    elif isCommandGraphReceipt(edges.rootReceipt):
+      result.receiptText = commandGraphReceiptText(edges.rootReceipt)
+      for entry in parseNixReceipt(result.receiptText):
+        result.paths.add(entry.storePath)
+      if result.paths.len > 0 and
+          result.paths.allIt(dirExists(extendedPath(it))):
+        return
+      result.paths = @[]
     for attempt in 0 .. 1:
       # The action cache can keep a receipt whose store paths were collected
       # since (``nix-store --gc``, a dropped root); the second attempt forces
@@ -13254,6 +13368,103 @@ proc toolBuildIdentity*(artifact: ProjectInterfaceArtifact;
     result.profiles.add(profile)
     result.actionIdentities.add(actionIdentityFor(useDef, profile))
 
+type
+  BootstrapToolGraph* = object
+    ## The provisioning edges a command's tool resolution would run, as one
+    ## graph (`bootstrapToolGraphEdges`).
+    actions*: seq[BuildAction]
+      ## Every tool's edges, each edge once.
+    receipts*: seq[string]
+      ## The receipt each covered tool's realisation writes.
+
+proc bootstrapToolGraphEdges*(artifact: ProjectInterfaceArtifact;
+                              mode: ToolProvisioningMode;
+                              storeRoot = "";
+                              pins: openArray[ProvisioningPin] = [];
+                              selections: ToolModeSelections =
+                                initTable[string, ToolModeSelection]();
+                              storeRootFor: proc (mode: ToolProvisioningMode):
+                                string {.closure.} = nil;
+                              producerSelectors: openArray[string] = [];
+                              workspaceRoot = getCurrentDir()):
+    BootstrapToolGraph =
+  ## The provisioning edges that resolving `artifact`'s tool uses under
+  ## `mode` would run, for a command to run as ONE graph of its own before
+  ## it resolves them (campaign M19 deliverable 5, part 5c-i). The arguments
+  ## are `toolBuildIdentity`'s, and each use is given the mode and the store
+  ## that function gives it, so the receipts are the ones its resolution
+  ## then reads (`isCommandGraphReceipt`).
+  ##
+  ## Covered: a use resolved in Nix mode by its `nixPackage` arm, into a
+  ## tool store, with its default outputs; and a use realised by an archive
+  ## (tarball mode, unless it falls through to a source build, and Nix mode
+  ## when the tool's only arm is an archive). Anything else (Scoop, from
+  ## source, path mode, a producer binding, a Nix use with no store or whose
+  ## range its arm refuses, a use whose edges cannot be built) is left to
+  ## its resolution, which realises it as before and reports any failure
+  ## there, with its own diagnostic.
+  let uses =
+    try: applyProvisioningPins(artifact.projectInterface, pins)
+    except CatchableError: return
+  var seen = initHashSet[string]()
+  for useDef in uses:
+    if useDef.packageSelector.len > 0 and
+        useDef.packageSelector in producerSelectors:
+      continue
+    let overridden = useDef.packageSelector.len > 0 and
+      selections.hasKey(useDef.packageSelector)
+    let useMode =
+      if overridden: selections[useDef.packageSelector].mode
+      else: mode
+    if useMode notin {tpmNix, tpmTarball}:
+      continue
+    var toolStoreRoot = storeRoot
+    if overridden and not storeRootFor.isNil:
+      let chosen = storeRootFor(useMode)
+      if chosen.len > 0:
+        toolStoreRoot = chosen
+    # A use overridden to a mode its package has no arm for is refused by
+    # its resolution (`requireOverriddenArms`, `toolProfileFor`'s `exact`):
+    # nothing is realised for it here either.
+    if overridden and
+        ((useMode == tpmNix and not useDeclaresProvisioningArm(useDef,
+          tpmNix)) or
+         (useMode == tpmTarball and not hasHostTarballProvisioning(useDef))):
+      continue
+    try:
+      refuseUnavailableForUse(useDef, hostRealizationTarget())
+      # Which realisation `toolProfileFor` runs for this use: an archive
+      # (tarball mode, unless it falls through to a source build; Nix mode
+      # when the tool's only arm is an archive), or the Nix arm.
+      let archive =
+        if useMode == tpmTarball:
+          not tarballModeFallsThroughToFromSource(useDef)
+        else:
+          nixModeTakesTarballArm(useDef)
+      var edges: ProvisioningEdges
+      if archive:
+        # `resolveTarballTool`'s store, and its default writer.
+        let root =
+          if toolStoreRoot.len > 0: absolutePath(toolStoreRoot)
+          else: getCurrentDir() / ".repro" / "tool-store"
+        edges = tarballProvisioningEdges(useDef, root, "direct", [])
+      elif useMode == tpmNix:
+        if toolStoreRoot.len == 0 or useDef.nixProvisioning.len == 0 or
+            nixSelectionRangeRefusal(useDef).len > 0:
+          continue
+        edges = nixToolProvisioningEdges(useDef, absolutePath(toolStoreRoot),
+          workspaceRoot, allOutputs = false)
+      else:
+        continue
+      for action in edges.actions:
+        if action.id notin seen:
+          seen.incl(action.id)
+          result.actions.add(action)
+      if edges.rootReceipt notin result.receipts:
+        result.receipts.add(edges.rootReceipt)
+    except CatchableError:
+      continue
+
 proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
                             identity: PathOnlyBuildIdentity;
                             realiseAgain: bool;
@@ -13345,17 +13556,30 @@ proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
     # ONCE and the check and the binding are over the same text: the file is
     # shared by every resolution of this tool in the store (other pins,
     # other worktrees) and can be rewritten between two reads.
+    #
+    # A receipt this command's bootstrap tool graph wrote already names what
+    # this build realised, so nothing is resolved again to learn it: the
+    # receipt is bound as it stands. The previous identity is not compared
+    # with it. A realisation that moved gives another key, and the lookup
+    # under it misses, which is the answer.
+    let fromCommandGraph = realiseAgain and isCommandGraphReceipt(receipt)
     var expected = profile
-    if realiseAgain:
+    if realiseAgain and not fromCommandGraph:
       try:
         expected = resolveNixTool(useDef, storeRoot)
       except CatchableError as err:
         return (ok: false, text: "", reason: useDef.packageSelector &
           " did not resolve again: " & err.msg)
+    # The graph's own text, never the file read again: the file is shared
+    # and may have moved on since (`isCommandGraphReceipt` checked that it
+    # had not, and a receipt that has is not taken from the graph).
     let receiptText =
-      try: readFile(extendedPath(receipt))
-      except IOError, OSError: ""
-    if not nixReceiptTextNamesProfile(receiptText, expected):
+      if fromCommandGraph: commandGraphReceiptText(receipt)
+      else:
+        try: readFile(extendedPath(receipt))
+        except IOError, OSError: ""
+    if not fromCommandGraph and
+        not nixReceiptTextNamesProfile(receiptText, expected):
       return (ok: false, text: "", reason: "the receipt of " &
         useDef.packageSelector & " names another realisation than the " &
         (if realiseAgain: "one this build resolved"
