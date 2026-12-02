@@ -2338,6 +2338,8 @@
                   pkgs.bundler
                   pkgs.swift
                   pkgs.swiftpm
+                  # tests/unit/t_uv_locked_group_env.nim locks and installs a real backend with it.
+                  pkgs.uv
                 ]
                 # GNAT's bootstrap binary exists only for x86_64 Linux at
                 # this pin. Its broad meta.platforms passes availableOn, but
