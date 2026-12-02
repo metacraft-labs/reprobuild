@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22542,
-      "suite": 5305
+      "case": 22554,
+      "suite": 5307
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26822,
+      "nim-unittest": 26836,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27847,
+    "itemsTotal": 27861,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -379,28 +379,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22542,
-    "casesAddressableThroughTheSurface": 21223,
+    "caseItemsInCatalog": 22554,
+    "casesAddressableThroughTheSurface": 21235,
     "collidingIdentities": 20,
-    "distinctCaseIdentities": 22520,
+    "distinctCaseIdentities": 22532,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3411,
-      "compared": 3420,
+      "agree": 3413,
+      "compared": 3422,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3420,
+    "sourcesAddressableThroughTheSurface": 3422,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3428,
-    "trackedStaticCaseCount": 21639
+    "trackedNimSuiteSources": 3430,
+    "trackedStaticCaseCount": 21651
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "e4d906be813c9f3a89c247da8a0559c26be64cab5595a7b73518a24cb407dd12"
+    "sha256": "63fb8caa750f5040c1441b9e184849879269d200a7230beb5f3743cf3f00a9a8"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1160,6 +1160,7 @@
     "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_clispec.nim",
     "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_the_shm_packages.nim",
     "libs/repro_interface_artifacts/tests/t_contribution_records.nim",
+    "libs/repro_interface_artifacts/tests/t_engine_sdk_mismatch.nim",
     "libs/repro_interface_artifacts/tests/t_envelope_versions_do_not_collide.nim",
     "libs/repro_interface_artifacts/tests/t_extraction_checks_the_prefix_nim.nim",
     "libs/repro_interface_artifacts/tests/t_extraction_search_path_drops_a_displaced_sibling.nim",
@@ -2386,6 +2387,7 @@
     "tests/integration/t_a_project_under_a_volatile_prefix_keeps_its_reads.nim",
     "tests/integration/t_a_pushed_sibling_is_still_recorded.nim",
     "tests/integration/t_a_read_outside_the_logical_roots_stays_local.nim",
+    "tests/integration/t_a_recipe_sdk_older_than_the_gate_engine_says_so.nim",
     "tests/integration/t_a_refreshed_flake_pin_carries_what_nix_would_write.nim",
     "tests/integration/t_a_refused_volatile_root_is_never_certified.nim",
     "tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim",

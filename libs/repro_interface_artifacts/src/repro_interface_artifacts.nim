@@ -130,6 +130,9 @@ import repro_hash
 import repro_project_dsl
 import repro_interface_artifacts/nim_search_path_script
 export nim_search_path_script
+import repro_interface_artifacts/engine_sdk_mismatch
+from repro_project_dsl/engine_recipe_skew import reprobuildSourceTreeVersion
+from repro_project_dsl/reprobuild_packages_catalog import checkoutHeadRevision
 
 # There is deliberately no build-time Nim compiler constant. The Nim that
 # compiles a recipe is the one the bootstrap provisions
@@ -10322,6 +10325,41 @@ proc buildScratchRoot(workDir, scratchDir: string): string =
   else:
     workDir / "build"
 
+proc runnerSdkMismatchOf(compilerFailure, runnerName, runnerSource: string;
+                         recipeImports: openArray[string];
+                         workDir: string): string =
+  ## The mismatch sentence and record (`engineSdkMismatchMessage`) when the
+  ## runner compile's first error lies in the runner itself, on a line other
+  ## than the ones importing ``recipeImports``; "" otherwise. Those import
+  ## lines are found in the runner's own text (`runnerImportLines`), never
+  ## assumed. The SDK named is the tree the compile's library flags came
+  ## from (`recipeSdkRoot`, the same resolution `reproLibPathFlags` uses).
+  let located = locateRunnerError(compilerFailure, runnerName,
+    runnerImportLines(runnerSource, recipeImports))
+  if not located.found:
+    return ""
+  let sdkRoot =
+    try: recipeSdkRoot(workDir)
+    except CatchableError: ""
+  var m = EngineSdkMismatch(
+    engineVersion: ReprobuildVersion,
+    engineRevision: ReprobuildSourceRevision,
+    sdkRoot: sdkRoot,
+    missing: missingSymbolOf(located.message),
+    firstError: located.text)
+  m.enginePath =
+    try: publicCliImagePath()
+    except CatchableError: ""
+  if sdkRoot.len > 0:
+    # Best effort: an identity that cannot be read is reported as unknown,
+    # never allowed to replace the compile error being explained.
+    try:
+      m.sdkVersion = reprobuildSourceTreeVersion(sdkRoot)
+      m.sdkRevision = checkoutHeadRevision(sdkRoot)
+    except CatchableError:
+      discard
+  engineSdkMismatchMessage(m)
+
 proc extractInterfaceFromModuleBody(modulePath, artifactPath,
                                          stubPath: string;
                                          workDir = getCurrentDir();
@@ -10461,10 +10499,11 @@ proc extractInterfaceFromModuleBody(modulePath, artifactPath,
   # ``registerResourceTypeInterface``; that side effect only executes if the
   # module is actually imported into the extraction runner's compilation unit.
   var resourceImport = ""
+  var absoluteResourceModulePath = ""
   if resourceModule.len > 0:
-    let absoluteResourceModule =
+    absoluteResourceModulePath =
       absolutePath(resourceModule).replace('\\', '/')
-    resourceImport = "import \"" & absoluteResourceModule & "\"\n"
+    resourceImport = "import \"" & absoluteResourceModulePath & "\"\n"
   # The runner lives OUTSIDE the recipe's tree, in a slot of the shared
   # interface nimcache (see the placement note below the source); it imports
   # the recipe by absolute path (scratch only — the edge's key and record
@@ -10758,6 +10797,17 @@ proc extractInterfaceFromModuleBody(modulePath, artifactPath,
         if perBinary: runInterfaceCompilerCommand(launchCommand, cwd = tempRoot)
         else: runNimcacheCompilerCommandHeld(launchCommand, cwd = tempRoot)
     except OSError as err:
+      # The runner's text is the ENGINE's, so a compile error located in the
+      # runner itself (not at the recipe's or resource module's import line)
+      # means the SDK this compile reads does not provide what this engine's
+      # runner calls -- typically an SDK older than the engine. Say so first,
+      # and carry the record the gate and `repro lock refresh` read
+      # (Unified-Locking-And-Hooks.md §13.5, "An engine the recipe's SDK does
+      # not match"); the compiler's own output stays in the message.
+      let mismatch = runnerSdkMismatchOf(err.msg, runnerName, runnerSource,
+        [absoluteModulePath, absoluteResourceModulePath], workDir)
+      if mismatch.len > 0:
+        err.msg = mismatch & "\n" & err.msg
       # The reported command lacks the roots the script reasserts; name it,
       # or a failure that depends on them cannot be reproduced from the
       # message.

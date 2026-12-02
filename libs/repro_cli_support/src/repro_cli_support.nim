@@ -75,7 +75,9 @@ from ct_test_nim_unittest/tests_fragment import PerTestRequest,
   PerTestCompile, TestsFragmentProducerName, producerListArgv,
   producerCheckArgv
 from repro_project_dsl/engine_recipe_skew import parseEngineRecipeSkew,
-  engineRecipeSkewRemedy
+  engineRecipeSkewRemedy, compareVersions
+from repro_interface_artifacts/engine_sdk_mismatch import EngineSdkMismatch,
+  parseEngineSdkMismatch, engineSdkMismatchSentence
 from repro_project_dsl/completion_files import
   CompletionFilesProducerName, producerArgv
 import repro_core/tool_input_check_policies
@@ -78367,7 +78369,8 @@ proc roleBranchAdvancedFailure(declared: tuple[role, branch: string];
 
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):
-    tuple[examined, stale, unverified, engineOlderThanEnvelope: bool;
+    tuple[examined, stale, unverified, engineOlderThanEnvelope,
+          engineRecipeSdkMismatch: bool;
           evidence, remediation: string]
   ## Forward declaration; defined beside ``unreachedDevelopSiblings``, whose
   ## solve-completeness rule it shares with ``repro lock refresh``.
@@ -79920,7 +79923,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # outside a workspace: the derivation could not run truthfully, and its
     # compile is exactly what that refusal exists to spare.
     var depSet: tuple[examined, stale, unverified,
-                      engineOlderThanEnvelope: bool;
+                      engineOlderThanEnvelope, engineRecipeSdkMismatch: bool;
                       evidence, remediation: string]
     if not needsWorkspace:
       try:
@@ -79928,7 +79931,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
           parsed.workspaceRoot)
       except CatchableError as err:
         depSet = (examined: true, stale: false, unverified: true,
-          engineOlderThanEnvelope: false,
+          engineOlderThanEnvelope: false, engineRecipeSdkMismatch: false,
           evidence: "the dependency set could not be verified: " & err.msg,
           remediation: "investigate the failure (" & err.msg &
             "), then re-push")
@@ -79941,6 +79944,10 @@ proc executeCheckPrePush(parsed: CheckArgs;
           # recognisable — the anchor cannot trail an envelope bump unnoticed.
           elif depSet.engineOlderThanEnvelope:
             "gate_engine_older_than_interface_envelope"
+          # §13.5 (amended 2026-11-29): the engine's extraction runner does
+          # not compile against the recipe's SDK -- not the recipe's fault.
+          elif depSet.engineRecipeSdkMismatch:
+            "gate_engine_recipe_sdk_mismatch"
           else: "committed_lock_dependency_set_unverified",
         remediation: depSet.remediation,
         evidence: depSet.evidence,
@@ -102536,23 +102543,77 @@ proc engineEnvelopeSkewSentence(skew: EngineEnvelopeSkew): string =
     "that tree's interface envelope, so it cannot read a recipe compiled " &
     "against it. The recipe itself is not at fault"
 
+proc runWithEngineBuiltFromSdk(sdkRoot, verbArgs, noTreeRemedy: string):
+    string =
+  ## Run ``verbArgs`` (a `repro` verb and its arguments) with an engine built
+  ## from the SDK tree at ``sdkRoot``, runnable where printed: its flake's
+  ## default package, or, without a flake, the tree's own build. With no tree
+  ## known, ``noTreeRemedy`` says what build to use instead.
+  let built = engineBuiltFromSdkCommand(sdkRoot)
+  if built.len > 0:
+    "build an engine from that tree and run it: `" & built & " " & verbArgs &
+      "`"
+  elif sdkRoot.len > 0:
+    "build `repro` from " & remedyProsePath(sdkRoot) & " (its " &
+      "CONTRIBUTING.md: `just build` in its development shell) and run `" &
+      remedyPathWord(sdkRoot / "build" / "bin" / "repro") & " " &
+      verbArgs & "`"
+  else:
+    noTreeRemedy
+
 proc engineEnvelopeSkewRemedy(skew: EngineEnvelopeSkew;
     verbArgs: string): string =
   ## The remedy, runnable where printed: run ``verbArgs`` (a `repro` verb and
   ## its arguments) with an engine built from the SDK tree. Without a flake
   ## to build from, the tree's own build is named instead.
-  let built = engineBuiltFromSdkCommand(skew.sdkRoot)
-  if built.len > 0:
-    "build an engine from that tree and run it: `" & built & " " & verbArgs &
-      "`"
-  elif skew.sdkRoot.len > 0:
-    "build `repro` from " & remedyProsePath(skew.sdkRoot) & " (its " &
-      "CONTRIBUTING.md: `just build` in its development shell) and run `" &
-      remedyPathWord(skew.sdkRoot / "build" / "bin" / "repro") & " " &
-      verbArgs & "`"
-  else:
+  runWithEngineBuiltFromSdk(skew.sdkRoot, verbArgs,
     "run `repro " & verbArgs & "` with a build of reprobuild that reads " &
-      "interface envelope version " & $skew.written
+      "interface envelope version " & $skew.written)
+
+proc engineSdkMismatchRemedy(m: EngineSdkMismatch; verbArgs: string): string =
+  ## Unified-Locking-And-Hooks.md §13.5, "An engine the recipe's SDK does not
+  ## match" (amended 2026-11-29): the two remedies that can work, runnable
+  ## where printed. Either the tree moves to the engine (its own revision
+  ## when the engine names a clean one, else "at least as new as" its
+  ## version), or ``verbArgs`` runs with an engine built from the tree. When
+  ## the tree is NEWER than the engine, moving it back is the less likely
+  ## intent, so the engine alternative is listed first.
+  let version = if m.engineVersion.len > 0: m.engineVersion else: "unknown"
+  let atLeast = "a revision at least as new as reprobuild " & version
+  let revision = m.engineRevision
+  let exactRevision = revision.len > 0 and revision != "unknown" and
+    not revision.endsWith("-dirty")
+  let moveTree =
+    if m.sdkRoot.len == 0:
+      "move the reprobuild tree the recipe compiles against to " & atLeast
+    else:
+      let tree = remedyPathWord(m.sdkRoot)
+      if exactRevision:
+        "move the tree to this engine's own revision: `git -C " & tree &
+          " fetch origin`, then `git -C " & tree & " checkout --detach " &
+          revision & "` (" & atLeast & " also works)"
+      else:
+        # The engine's revision is unknown or names uncommitted changes, so
+        # no exact checkout can be given.
+        "move the tree to " & atLeast & ": `git -C " & tree &
+          " fetch origin`, then `git -C " & tree & " checkout --detach " &
+          "<" & atLeast & ">`"
+  let useTree = runWithEngineBuiltFromSdk(m.sdkRoot, verbArgs,
+    "run `repro " & verbArgs & "` with a build of the reprobuild tree the " &
+      "recipe compiles against")
+  let order = compareVersions(m.sdkVersion, m.engineVersion)
+  if order.comparable and order.order > 0:
+    "either " & useTree & "; or " & moveTree
+  else:
+    "either " & moveTree & "; or " & useTree
+
+proc engineSdkMismatchFields(m: EngineSdkMismatch): string =
+  ## The evidence's field list (§13.5), in the order the spec gives.
+  proc known(s: string): string = (if s.len > 0: s else: "unknown")
+  "engine-version=" & known(m.engineVersion) & " engine-revision=" &
+    known(m.engineRevision) & " sdk=" & known(m.sdkRoot) & " sdk-version=" &
+    known(m.sdkVersion) & " sdk-revision=" & known(m.sdkRevision) &
+    " missing=" & known(m.missing)
 
 proc unreadableRecipeLockRefusal(recipe, failure: string): string =
   ## Why a refresh refuses to write: the recipe's solve could not be read,
@@ -102565,10 +102626,19 @@ proc unreadableRecipeLockRefusal(recipe, failure: string): string =
   let dir =
     if dirExists(extendedPath(recipe)): recipe else: recipe.parentDir
   let skew = engineEnvelopeSkewOf(failure, dir)
+  let mismatch = parseEngineSdkMismatch(failure)
   let lead =
     if skew.found:
       engineEnvelopeSkewSentence(skew) & "; " &
         engineEnvelopeSkewRemedy(skew, "lock refresh " &
+          remedyPathWord(absolutePath(dir))) & ". "
+    elif mismatch.found:
+      # §13.5 (amended 2026-11-29): the engine's extraction runner does not
+      # compile against the recipe's SDK. Read from the record the
+      # extraction wrote, never from the compiler's wording.
+      engineSdkMismatchSentence(mismatch.mismatch) & " [" &
+        engineSdkMismatchFields(mismatch.mismatch) & "]; " &
+        engineSdkMismatchRemedy(mismatch.mismatch, "lock refresh " &
           remedyPathWord(absolutePath(dir))) & ". "
     else: ""
   lead & "could not read the solve of " & recipe & ", so a lock written " &
@@ -103206,7 +103276,8 @@ proc recipeDependencySet(projectDir: string): RecipeDependencySet =
 
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):
-    tuple[examined, stale, unverified, engineOlderThanEnvelope: bool;
+    tuple[examined, stale, unverified, engineOlderThanEnvelope,
+          engineRecipeSdkMismatch: bool;
           evidence, remediation: string] =
   ## Unified-Locking-And-Hooks.md §13.5 / §14.9 — does the committed
   ## ``repro.lock`` at ``repoRoot`` carry exactly the dependencies its
@@ -103312,6 +103383,29 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
         "reads envelope " & $skew.written & "; move their anchor: " &
         engineEnvelopeSkewRemedy(skew, "hooks ensure --vcs --re-anchor " &
           remedyPathWord(anchorRoot)) & ", then re-push"
+      return
+    # §13.5 (amended 2026-11-29): the extraction runner THIS engine generated
+    # did not compile against the recipe's SDK -- the tree is older (or
+    # newer) than the engine and lacks what the runner calls. Not an
+    # unreadable recipe, and `repro lock refresh` with the same engine fails
+    # the same way. Recognised by the record the extraction wrote
+    # (`parseEngineSdkMismatch`), never by compiler wording.
+    let mismatch = parseEngineSdkMismatch(derived.diagnostic)
+    if mismatch.found:
+      result.engineRecipeSdkMismatch = true
+      let anchorRoot =
+        if workspaceRoot.len > 0: workspaceRoot
+        else:
+          let enclosing = enclosingWorkspaceRoot(root)
+          if enclosing.len > 0: enclosing else: root
+      result.evidence = engineSdkMismatchSentence(mismatch.mismatch) & " [" &
+        engineSdkMismatchFields(mismatch.mismatch) & "]: " &
+        derived.diagnostic
+      result.remediation = "this gate cannot verify " & root /
+        CanonicalProjectFileName & " until its engine and that tree " &
+        "match; " & engineSdkMismatchRemedy(mismatch.mismatch,
+          "hooks ensure --vcs --re-anchor " & remedyPathWord(anchorRoot)) &
+        ", then re-push"
       return
     result.evidence = "the dependency set " & root / CanonicalProjectFileName &
       " derives could not be computed: " & derived.diagnostic
