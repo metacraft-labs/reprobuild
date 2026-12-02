@@ -3696,6 +3696,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           "`config:` section, then apply":
         flag whenPredicate is Option[string], perSource = [cli = "when"],
           help = "Guard the value with a runtime predicate"
+        flag ifPredicate is Option[string], perSource = [cli = "if"],
+          visibility = hidden,
+          help = "Refused: a `config:` entry is guarded with --when only"
         boolFlag noApply is bool,
           help = "Edit the profile only; do not apply afterwards"
         pos key is string, help = "`<package>.<configurable>`"

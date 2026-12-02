@@ -623,10 +623,11 @@ suite "the ledger and the census are complete":
     # It is in the census — it is a local capture, not vendor material —
     # so nothing in the ledger names any of its constants. A procedure
     # answering out of the ledger returns an empty list for it; a
-    # procedure that reads the source returns the twelve it declares.
+    # procedure that reads the source returns the thirteen it declares.
     let unledgered = constantsDeclaredBy(UnledgeredCorpus)
-    check unledgered.len == 12
+    check unledgered.len == 13
     check "AgileLogHex" in unledgered
+    check "AgileQuotePcrs" in unledgered
     var ledgerNames: seq[string] = @[]
     for row in ledgerRows(): ledgerNames.add row.name
     for name in unledgered:

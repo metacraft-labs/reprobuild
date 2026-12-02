@@ -2522,9 +2522,10 @@ proc runApplyPlan*(rawOpts: ApplyOptions): PlanPreview =
   ## reads the home-profile lock without writing it.
   ##
   ## The apply lock is intentionally NOT acquired: a read-only plan
-  ## must never block a concurrent real apply.
+  ## must never block a concurrent real apply. Nor does it lay out the state
+  ## directory: every state read below treats a missing `generations/` or
+  ## `current` as "no generation yet".
   let opts = resolveOptions(rawOpts)
-  ensureStateDir(opts.stateDir)
 
   # ---- Steps 2 and 4: load intent, build plan + synthetic seams + stow
   # discovery (`planDesiredState`, shared with the host-facts producer) --
