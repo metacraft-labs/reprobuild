@@ -233,6 +233,18 @@ proc invokeLock(fx: M12Fixture): CmdResult =
     "--workspace-root=" & fx.workspaceRoot,
   ]))
 
+proc installManagedHooks(fx: M12Fixture) =
+  ## Install the real managed hook set in every repo. A routine clean repo is
+  ## one whose hooks are installed too (spec/CLI/workspace.md §"`repro
+  ## workspace status`"): a checkout without them commits and pushes ungated,
+  ## so ``status`` lists it. The cases that assert what routine means need a
+  ## fixture in which the hooks are not the exceptional fact.
+  let ensured = runShell(shellCommand(@[
+    fx.reproBin, "hooks", "ensure", "--vcs", fx.workspaceRoot],
+    @[(name: "REPROBUILD_REPRO", value: fx.reproBin)]))
+  checkpoint("hooks ensure: " & ensured.output)
+  doAssert ensured.code == 0, "fixture could not install managed hooks"
+
 proc invokeStatus(fx: M12Fixture; extra: openArray[string] = []): CmdResult =
   var argv = @[
     fx.reproBin, "workspace", "status", "--write-report", "lib-a",
@@ -786,7 +798,8 @@ suite "M12 — repro workspace status (active branch + drift)":
     ## spec/CLI/workspace.md §"`repro workspace status`": the default text
     ## output follows the exceptional information policy. A routine clean
     ## repository (clean tree, at lock or no lock recorded, no stashes, no
-    ## ahead/behind, no unmerged branches, on the active workspace branch) is
+    ## ahead/behind, no unmerged branches, on the active workspace branch,
+    ## managed git hooks installed) is
     ## omitted from the per-repo listing and tallied in the footer; an
     ## all-clean workspace gets a concise "all clean" report; `--verbose` /
     ## `-v` list every repository; `--json` and the report are unchanged.
@@ -799,6 +812,7 @@ suite "M12 — repro workspace status (active branch + drift)":
       let fx = setupFixture(gitBin, "exceptional-listing")
       defer: removeDir(fx.scratch)
       cloneAll(gitBin, fx)
+      installManagedHooks(fx)
       check invokeLock(fx).code == 0
 
       proc repoLine(output, path: string): string =

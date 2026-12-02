@@ -1,7 +1,10 @@
 ## Campaign M17 (ReproOS-Campaign-Completion.milestones.org),
 ## `t_published_record_binds_passthrough_values`: Edge-Derived-Identities.md
 ## §3.4 item 5, its coordinator rider of 2026-10-27 (decision 13, C5) as
-## superseded in part by the owner's decision 20 (rider of 2026-11-29).
+## superseded in part by the owner's decision 20 (rider of 2026-11-29) and,
+## for the OS-essential values, by decision 24 (2026-12-02): a closed launch
+## pins them, so only declared passthroughs are host values in the key. The
+## pinning itself is `t_closed_launch_pins_its_environment`.
 ##
 ## A record that crosses checkouts binds the VALUE of every passthrough
 ## variable, in logical form, in its portable weak fingerprint; the local
@@ -158,12 +161,13 @@ suite "t_published_record_binds_passthrough_values":
     putEnv("FEATURE", "b")
     check not build(repoRoot, a, shared, lookup = false).edgeResult.launched
 
-  test "an unset OS-essential variable is bound as unset, and publishes":
-    # The rider of 2026-11-29 (A'): an essential the launch would take from
-    # the host and the host does not set is bound as `unset`, not refused.
-    # `TZ` is in `HostEssentialEnvNames` on POSIX only, so the case is too.
-    # Falsifier: refusing an unset essential makes `first` non-portable or
-    # the refusal non-empty, and the case fails.
+  test "the host's TZ, set or unset, changes nothing: the launch pins it":
+    # Decision 24 (2026-12-02) supersedes the 2026-11-29 rider (A'), which
+    # bound an unset essential as `unset`: a closed launch no longer takes
+    # `TZ` from the host at all, it pins it (`PinnedEssentialEnv`). So a
+    # record made with `TZ` unset is served to a checkout whose `TZ` is set.
+    # POSIX only: `TZ` is pinned there. Falsifier: binding the host's `TZ`
+    # makes the last build launch, and the case fails.
     when defined(posix):
       let repoRoot = findRepoRoot()
       let shared = TmpDir / "shared"
@@ -184,10 +188,11 @@ suite "t_published_record_binds_passthrough_values":
       let b = newCheckout("b")
       check not build(repoRoot, b, shared, lookup = true).edgeResult.launched
 
-      # Another checkout whose TZ is set: a miss, never A's result.
-      putEnv("TZ", "UTC")
+      # Another checkout whose TZ is set: served too, because the launch
+      # never passes the host's TZ.
+      putEnv("TZ", "Europe/Sofia")
       let c = newCheckout("c")
-      check build(repoRoot, c, shared, lookup = true).edgeResult.launched
+      check not build(repoRoot, c, shared, lookup = true).edgeResult.launched
 
   test "publication refuses an inherited environment, not an isolated one":
     let project = newCheckout("refusal")

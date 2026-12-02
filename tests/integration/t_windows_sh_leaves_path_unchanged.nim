@@ -18,9 +18,10 @@
 ## Per Windows tarball arm, this realizes the arm through
 ## ``conformTarballArm`` (``resolveTarballTool``, the path `repro` uses). It
 ## then runs the resolved executable the way the engine launches an action
-## with an allowlisted environment: the host-essential variables
-## (``HostEssentialEnvNames``, which carry ``USERPROFILE`` and so give the
-## launcher its `$HOME`) plus a PATH this test chooses. It requires
+## with an allowlisted environment: the host's system set
+## (``HostEssentialEnvNames``) and the pinned essentials
+## (``PinnedEssentialEnv``, whose ``USERPROFILE`` gives the launcher its
+## `$HOME`) plus a PATH this test chooses. It requires
 ## `echo $PATH` to print that PATH back, converted to MSYS form and nothing
 ## more. It then runs the shell with the environment `shell()` declares on
 ## its action (`ShellHostSystemEnv`, Windows: `MSYSTEM=MINGW64`, which the
@@ -85,6 +86,8 @@ when defined(windows):
     for name in HostEssentialEnvNames:
       if existsEnv(name):
         env[name] = getEnv(name)
+    for (name, value) in PinnedEssentialEnv:
+      env[name] = value
     for (name, value) in declared:
       env[name] = value
     env["PATH"] = givenPath

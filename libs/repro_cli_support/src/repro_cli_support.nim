@@ -26931,6 +26931,42 @@ proc applicableVcsHookNames(repoRoot: string): seq[string] =
   ## A backend never refreshes workspace locks or pushes source-cache refs.
   if isRecordStoreCheckout(repoRoot): @["pre-push"] else: @VcsHookNames
 
+type
+  VcsHookSlotState* = enum
+    ## What one managed hook's slot holds, read from the files alone
+    ## (CLI/hooks.md §"Checks — what `repro health` reports about an
+    ## installed hook set"). Whether a wired body is one THIS build services
+    ## (``stale``) is a further question only ``repro health`` asks.
+    vhssWired        ## the dispatcher is in the slot and the managed body
+                     ## beside it
+    vhssShadowed     ## a foreign hook is in the slot while the managed body
+                     ## sits beside it unreferenced, or the dispatcher was
+                     ## displaced to ``<hook>.legacy``
+    vhssForeignOnly  ## a foreign hook is in the slot and no managed body was
+                     ## ever written: prek or pre-commit installed alone.
+                     ## Reported as ``shadowed`` -- it looks installed and the
+                     ## managed gate is absent -- never as ``missing``, whose
+                     ## definition is an empty slot
+    vhssMissing      ## nothing of the managed hook is in force
+
+proc classifyVcsHookSlot*(hooksDir, hookName: string): VcsHookSlotState =
+  ## Classify one slot of ``hooksDir``. Read-only, and shared by
+  ## ``repro health``'s ``vcs-hooks`` row and ``repro workspace status`` so the
+  ## two can never disagree about which state a hook is in.
+  let standard = hookPath(hooksDir, hookName)
+  let occupied = fileExists(extendedPath(standard))
+  let wired = occupied and isReprobuildVcsHook(standard, hookName)
+  let hasManaged = fileExists(extendedPath(managedHookPath(hooksDir, hookName)))
+  # A dispatcher moved to ``<hook>.legacy`` is the signature of pre-commit or
+  # prek installing over it: shadowed, even before the managed body was ever
+  # written beside it.
+  let displaced = isReprobuildVcsHook(
+    hooksDir / (hookName & ".legacy"), hookName)
+  if wired and hasManaged: vhssWired
+  elif occupied and not wired and (hasManaged or displaced): vhssShadowed
+  elif occupied and not wired: vhssForeignOnly
+  else: vhssMissing
+
 proc removeObsoleteStoreHooks(repoRoot, hooksDir: string): bool =
   ## Restore displaced user hooks while removing our obsolete workspace set.
   if not isRecordStoreCheckout(repoRoot): return false
@@ -38660,6 +38696,10 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     BuildGraph(actions: info.actions, pools: info.pools), resolverForKeys)
   for action in keyedGraph.actions.mitems:
     action = withArgFilesExpanded(action)
+    # As `runBuild` keys it: a closed launch's temporary directory is the
+    # action's scratch directory (Edge-Derived-Identities.md §3.4,
+    # decision 24).
+    action = action.withImplicitScratchEnv(config.hermeticEnv)
   # The roots a build keys by; with `REPRO_PORTABLE_CACHE=0` there are none,
   # and the description is still the one the declared roots give. A build
   # also names its inputs by reprobuild's installed images, beside the
@@ -83952,6 +83992,50 @@ proc visibilityTag(visibility: WorkspaceVisibility): string =
   of wvTeam: "team"
   of wvPersonal: "personal"
 
+const HealthDigestMaxShown = 5
+  ## How many findings a digested `repro health` detail names in default text
+  ## mode. CLI/health.md §Modes fixes this at 5 for every row that reports a
+  ## finding list, so it is a constant rather than a per-call-site default:
+  ## two rows that digested at different widths would make the `(+N more)`
+  ## suffix unreadable as a convention.
+  ##
+  ## Declared ahead of ``repro workspace status``, whose hook-set line digests
+  ## at the same width.
+
+proc formatFindingList(items: openArray[string]; verbose: bool;
+                       maxShown = HealthDigestMaxShown): string =
+  ## Render a finding list for a `repro health` detail: in full when `verbose`
+  ## or short enough, otherwise the first `maxShown` plus `(+N more)`.
+  ##
+  ## Was `formatHookList`, nested inside `gatherHealthChecks`'s `hooksCheck`
+  ## block. It is file-level and renamed because it now has a second caller —
+  ## the `lease-reaper` row's stuck-record list — and nothing about it was ever
+  ## hook-specific. A second copy of a five-line formatter in the same proc is
+  ## what §Code Quality's "keep it DRY" exists to stop, and two copies would
+  ## also be free to drift apart on the one thing that has to be uniform: the
+  ## width at which a list becomes a digest.
+  ##
+  ## The CALLER still builds its detail twice — once through this and once
+  ## unabridged — and passes the pair as `detail` / `fullDetail`, so
+  ## `--json` and `--verbose` keep the full list (`toJsonNode` emits
+  ## `fullDetail` as `detail` and this digest as `digest`).
+  if verbose or items.len <= maxShown:
+    items.join(", ")
+  else:
+    let shown = items[0 ..< maxShown]
+    let elided = items.len - maxShown
+    shown.join(", ") & " (+" & $elided & " more)"
+
+proc reproSelfPath(): string =
+  ## Best-effort absolute path to the running ``repro`` binary, used to
+  ## render copy-pasteable remedy commands that don't depend on PATH.
+  try:
+    result = publicCliImagePath()
+  except CatchableError:
+    result = ""
+  if result.len == 0:
+    result = "repro"
+
 # ---- M12.A: `repro workspace status` --------------------------------------
 
 type
@@ -83981,6 +84065,18 @@ type
     modifiedCount*: int
     unmergedBranches*: seq[string]
     fileDetails*: seq[FileStatusEntry]
+    hooks*: WorkspaceStatusHookSet
+      ## The managed git hook set (``observeVcsHookSet``).
+
+  WorkspaceStatusHookSet* = object
+    ## One repo's managed git hook set, as ``repro workspace status`` reports
+    ## it (spec/CLI/workspace.md §"`repro workspace status`"). ``state`` is
+    ## ``installed`` / ``missing`` / ``partial`` / ``shadowed`` /
+    ## ``not-queried``; empty means not queried, for entries built by callers
+    ## that predate the field.
+    state*: string
+    missing*: seq[string]    ## hook names whose slot is empty
+    shadowed*: seq[string]   ## hook names whose slot a foreign hook holds
 
   WorkspaceStatusManifestEntry* = object
     ## One per refreshed manifest layer (M10's ``refreshManifestLayers``
@@ -84009,11 +84105,46 @@ type
     repos*: seq[WorkspaceStatusRepoEntry]
     summary*: tuple[clean, dirty, missing, drifted, atLock,
       noLockRecorded: int]
+    hooksNotInstalled*: int
+      ## Repos whose hook set is ``missing``, ``partial`` or ``shadowed``.
     leafReports*: seq[LeafCheckReport]
       ## Shared-Clone-Pool-Integrity §4.2: the detector's report for each
       ## checkout that borrows from a shared clone (report-only unless
       ## ``--fix``).
     exitCode*: int
+
+const hookSetsNotRunning = ["missing", "partial", "shadowed"]
+  ## The hook-set states in which some managed hook does not run.
+
+proc hookSetState(hooks: WorkspaceStatusHookSet): string =
+  if hooks.state.len == 0: "not-queried" else: hooks.state
+
+proc observeVcsHookSet*(repoRoot: string): WorkspaceStatusHookSet =
+  ## Classify every managed hook of ``repoRoot`` (``classifyVcsHookSlot``)
+  ## and summarise the set. Read-only: ``status`` reports a missing gate and
+  ## never installs one. Raises ``ValueError`` when Git cannot name the
+  ## repo's hooks directory.
+  let hooksDir = gitHooksDir(repoRoot)
+  let names = applicableVcsHookNames(repoRoot)
+  for hookName in names:
+    case classifyVcsHookSlot(hooksDir, hookName)
+    of vhssWired: discard
+    of vhssShadowed, vhssForeignOnly: result.shadowed.add(hookName)
+    of vhssMissing: result.missing.add(hookName)
+  result.state =
+    if result.shadowed.len > 0: "shadowed"
+    elif result.missing.len == names.len: "missing"
+    elif result.missing.len > 0: "partial"
+    else: "installed"
+
+proc describeHookSetGap(name: string; hooks: WorkspaceStatusHookSet): string =
+  ## ``lib-b (shadowed: pre-commit, pre-push; missing: post-commit)``.
+  var parts: seq[string]
+  if hooks.shadowed.len > 0:
+    parts.add("shadowed: " & hooks.shadowed.join(", "))
+  if hooks.missing.len > 0:
+    parts.add("missing: " & hooks.missing.join(", "))
+  name & " (" & parts.join("; ") & ")"
 
 proc toJsonNode*(report: WorkspaceStatusReport): JsonNode =
   result = newJObject()
@@ -84075,6 +84206,8 @@ proc toJsonNode*(report: WorkspaceStatusReport): JsonNode =
       fdObj["path"] = %fd.path
       details.add(fdObj)
     obj["fileDetails"] = details
+    obj["hooks"] = %*{"state": hookSetState(entry.hooks),
+      "missing": entry.hooks.missing, "shadowed": entry.hooks.shadowed}
     repos.add(obj)
   result["repos"] = repos
   var summary = newJObject()
@@ -84084,6 +84217,7 @@ proc toJsonNode*(report: WorkspaceStatusReport): JsonNode =
   summary["drifted"] = %report.summary.drifted
   summary["atLock"] = %report.summary.atLock
   summary["noLockRecorded"] = %report.summary.noLockRecorded
+  summary["hooksNotInstalled"] = %report.hooksNotInstalled
   result["summary"] = summary
   result["exitCode"] = %report.exitCode
 
@@ -84102,7 +84236,12 @@ proc isRoutineStatusEntry*(entry: WorkspaceStatusRepoEntry;
   ## workspace has an active branch, a checkout on another branch or with a
   ## detached HEAD (empty ``branch``) is off it; when the workspace has none,
   ## the branch condition cannot be failed.
-  entry.checkoutState == "clean" and
+  ##
+  ## A repository whose managed hook set was queried and is not ``installed``
+  ## is never routine: its commits and pushes skip the publication gate, and
+  ## nothing at commit time says so.
+  hookSetState(entry.hooks) notin hookSetsNotRunning and
+    entry.checkoutState == "clean" and
     entry.lockState in ["at-lock", "no-lock-recorded"] and
     entry.modifiedCount == 0 and entry.untrackedCount == 0 and
     entry.stashCount == 0 and
@@ -84154,6 +84293,8 @@ proc renderStatusTextLines*(report: WorkspaceStatusReport;
       line.add(" ahead=" & $entry.aheadCount & " behind=" & $entry.behindCount)
     if entry.unmergedBranches.len > 0:
       line.add(" unmerged=" & entry.unmergedBranches.join(","))
+    if hookSetState(entry.hooks) in hookSetsNotRunning:
+      line.add(" hooks=" & entry.hooks.state)
     if entry.diagnostic.len > 0:
       line.add(" (" & entry.diagnostic & ")")
     result.add(line)
@@ -84167,6 +84308,20 @@ proc renderStatusTextLines*(report: WorkspaceStatusReport;
     " drifted=" & $report.summary.drifted &
     " atLock=" & $report.summary.atLock &
     " noLockRecorded=" & $report.summary.noLockRecorded)
+  # Loud on purpose, and printed whatever ``verbose`` says: a checkout without
+  # its managed hooks commits and pushes ungated, and no other command an
+  # operator runs in the life of a workspace says so.
+  var gaps: seq[string]
+  for entry in report.repos:
+    if hookSetState(entry.hooks) in hookSetsNotRunning:
+      gaps.add(describeHookSetGap(entry.path, entry.hooks))
+  if gaps.len > 0:
+    result.add("workspace status: " & $gaps.len & " repo(s) WITHOUT their " &
+      "managed git hooks, so commits and pushes there skip the publication " &
+      "gate, the lock refresh and the post-commit cache push: " &
+      formatFindingList(gaps, verbose) & ". Remedy: " &
+      remedyPathWord(reproSelfPath()) & " hooks ensure --vcs " &
+      remedyPathWord(report.workspaceRoot))
   if report.repos.len > 0 and routine == report.repos.len:
     result.add("workspace status: all clean (" & $report.repos.len &
       " repo(s))")
@@ -84191,6 +84346,9 @@ type
     verbose: bool
       ## ``--verbose`` / ``-v``: list routine clean repos in the text output
       ## too. ``--json`` and the report always carry every repo.
+    hooks: bool
+      ## Query each repo's managed hook set. Part of the default report only:
+      ## a selective query flag does not ask for it.
     report: ReportSpec    ## Opt-in ``--write-report[=PATH]`` artifact.
 
 proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
@@ -84215,6 +84373,7 @@ proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     result.files = true
     result.aheadBehind = true
     result.unmerged = true
+    result.hooks = true
   result.workspaceRoot =
     if c.workspaceRoot.len > 0: absolutePath(c.workspaceRoot) else: getCurrentDir()
 
@@ -84380,6 +84539,7 @@ proc executeWorkspaceStatus(args: WorkspaceStatusArgs): WorkspaceStatusReport =
 
     if not dirExists(repoAbsPath / ".git"):
       entry.checkoutState = "missing"
+      entry.hooks.state = "not-queried"
       entry.lockState =
         if repo.path in lockedShas: "missing-but-locked"
         elif report.hasLockIndex: "no-lock-recorded"
@@ -84469,6 +84629,19 @@ proc executeWorkspaceStatus(args: WorkspaceStatusArgs): WorkspaceStatusReport =
       if entry.diagnostic.len > 0: entry.diagnostic.add("; ")
       entry.diagnostic.add("could not re-wire to a re-created shared " &
         "cache: " & poolRepairFailure)
+
+    if args.hooks:
+      try:
+        entry.hooks = observeVcsHookSet(repoAbsPath)
+      except CatchableError as err:
+        entry.hooks.state = "not-queried"
+        if entry.diagnostic.len > 0: entry.diagnostic.add("; ")
+        entry.diagnostic.add("could not read the managed git hook set: " &
+          err.msg)
+      if entry.hooks.state in hookSetsNotRunning:
+        inc report.hooksNotInstalled
+    else:
+      entry.hooks.state = "not-queried"
 
     # Shared-Clone-Pool-Integrity §4.2: is anything this checkout names gone
     # from it and from its shared clone? Report-only unless ``--fix``.
@@ -84857,15 +85030,6 @@ proc resolveHealthProject(parsed: HealthArgs): ResolvedProject =
   resolveWorkspaceProjectShared(parsed.workspaceRoot, parsed.projectName,
     "`repro health`").resolved
 
-proc reproSelfPath(): string =
-  ## Best-effort absolute path to the running ``repro`` binary, used to
-  ## render copy-pasteable remedy commands that don't depend on PATH.
-  try:
-    result = publicCliImagePath()
-  except CatchableError:
-    result = ""
-  if result.len == 0:
-    result = "repro"
 
 proc detectDirenvEnvrcState(workspaceRoot: string):
     tuple[hasEnvrc, trusted: bool] =
@@ -85261,13 +85425,6 @@ proc hookInterpreterSkewCheck(workspaceRoot: string): HealthCheck =
       "shell on the machine: " & rows.join(" | "),
     remedy: "", fixKind: hfNone)
 
-const HealthDigestMaxShown = 5
-  ## How many findings a digested `repro health` detail names in default text
-  ## mode. CLI/health.md §Modes fixes this at 5 for every row that reports a
-  ## finding list, so it is a constant rather than a per-call-site default:
-  ## two rows that digested at different widths would make the `(+N more)`
-  ## suffix unreadable as a convention.
-
 proc siblingDestination(workspaceRoot: string; repo: ResolvedRepo): string =
   ## The absolute directory a clone of the missing ``repo`` creates: its
   ## location (relative to ``workspaceRoot``, as the membership resolution
@@ -85313,29 +85470,6 @@ proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
     if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
       result.add(loc.membershipRoot)
 
-proc formatFindingList(items: openArray[string]; verbose: bool;
-                       maxShown = HealthDigestMaxShown): string =
-  ## Render a finding list for a `repro health` detail: in full when `verbose`
-  ## or short enough, otherwise the first `maxShown` plus `(+N more)`.
-  ##
-  ## Was `formatHookList`, nested inside `gatherHealthChecks`'s `hooksCheck`
-  ## block. It is file-level and renamed because it now has a second caller —
-  ## the `lease-reaper` row's stuck-record list — and nothing about it was ever
-  ## hook-specific. A second copy of a five-line formatter in the same proc is
-  ## what §Code Quality's "keep it DRY" exists to stop, and two copies would
-  ## also be free to drift apart on the one thing that has to be uniform: the
-  ## width at which a list becomes a digest.
-  ##
-  ## The CALLER still builds its detail twice — once through this and once
-  ## unabridged — and passes the pair as `detail` / `fullDetail`, so
-  ## `--json` and `--verbose` keep the full list (`toJsonNode` emits
-  ## `fullDetail` as `detail` and this digest as `digest`).
-  if verbose or items.len <= maxShown:
-    items.join(", ")
-  else:
-    let shown = items[0 ..< maxShown]
-    let elided = items.len - maxShown
-    shown.join(", ") & " (+" & $elided & " more)"
 
 proc lockWriterOutcomeCheck(workspaceRoot, self: string): HealthCheck =
   ## The ``lock-writer`` row of ``repro health`` (CLI/health.md, **Lock
@@ -86377,20 +86511,13 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         gitTopLevel(repo.repoPath), hooksDir,
         applicableVcsHookNames(repo.repoPath)))
       for hookName in applicableVcsHookNames(repo.repoPath):
-        let standard = hookPath(hooksDir, hookName)
         let managed = managedHookPath(hooksDir, hookName)
         let chained = chainedHookStartFinding(repo.name, hooksDir, hookName)
         if chained.finding.len > 0:
           if chained.certain: unstartable.add(chained.finding)
           else: possiblyUnstartable.add(chained.finding)
-        let wired = fileExists(extendedPath(standard)) and
-          isReprobuildVcsHook(standard, hookName)
-        # A dispatcher moved to ``<hook>.legacy`` is the signature of
-        # pre-commit or prek installing over it: shadowed, even before the
-        # managed body was ever written beside it.
-        let displaced = isReprobuildVcsHook(
-          hooksDir / (hookName & ".legacy"), hookName)
-        if wired and fileExists(extendedPath(managed)):
+        let slot = classifyVcsHookSlot(hooksDir, hookName)
+        if slot == vhssWired:
           # PRESENT. Now the question this arm did not use to ask: is the body
           # one THIS build services?
           var body = ""
@@ -86425,11 +86552,18 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
           let author = managedHookAuthorBin(body)
           if author.len > 0 and author notin writers:
             writers.add(author)
-        elif fileExists(extendedPath(standard)) and not wired and
-            (fileExists(extendedPath(managed)) or displaced):
+        elif slot == vhssShadowed:
+          let displaced = isReprobuildVcsHook(
+            hooksDir / (hookName & ".legacy"), hookName)
           shadowed.add(repo.name & "/" & hookName &
             (if displaced: " (dispatcher displaced to " & hookName & ".legacy)"
              else: ""))
+        elif slot == vhssForeignOnly:
+          # prek or pre-commit installed alone: its checks run, the managed
+          # gate does not, and the checkout looks installed. Filing it under
+          # ``missing`` ("the repo never got hooks") misdescribed it.
+          shadowed.add(repo.name & "/" & hookName &
+            " (foreign hook in the slot, managed body never written)")
         else:
           missing.add(repo.name & "/" & hookName)
     let remedy = self & " hooks ensure --vcs " &

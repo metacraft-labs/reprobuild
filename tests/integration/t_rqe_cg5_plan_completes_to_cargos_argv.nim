@@ -83,9 +83,12 @@
 ## outside `OUT_DIR` printed interleaved through `rustc-link-search` and
 ## `rustc-flags`, a static library written into `OUT_DIR`, and a
 ## `rustc-link-arg`. Its build scripts become edges (`build_script_edges`):
-## the plan as a whole is refused, naming exactly `mid`'s run (fed by
-## `bdep`'s run through its dynamic-library path, and receiving `sysdep`'s
-## `links` metadata), which later changes build; `mid`'s compile, fed by
+## `sysdep`'s `links` metadata goes, in the plan, to `mid`'s run (its
+## immediate dependent) and to no other, `app`'s (a transitive dependent)
+## included, and no run edge built here names a provider; the plan as a
+## whole is refused, naming exactly `mid`'s run, for one reason, that it is
+## fed by `bdep`'s run through its dynamic-library path (which a later
+## change builds), and not for the metadata it receives; `mid`'s compile, fed by
 ## `bdep`'s run, is not refused, because a launcher is given. Every other
 ## build script (`app`, `sysdep`, `bdep` and the registry crate `regbs`)
 ## becomes a compile and a run edge; each compile edge's argv, working
@@ -104,9 +107,11 @@
 ## printed order, whatever the interleaving; the plan's two link-search
 ## slots, each filled in printed order, are that order.
 ##
-## WHAT IS LEFT for later deliverables: `DEP_*` reaching the direct and not
-## the transitive dependent (with `mid`'s run), a run fed through its
-## dynamic-library path, and the units `mid`'s run feeds.
+## WHAT IS LEFT for later deliverables: a run fed through its
+## dynamic-library path, and with it `mid`'s run built as an edge receiving
+## `DEP_SYSDEP_*` (the values a run edge receives are built and compared with
+## cargo's in `test_rqe_cg5_build_script_cfg_and_links`), and the units
+## `mid`'s run feeds.
 ##
 ## REGISTRY CRATES. Both workspaces depend on crates.io crates in a store
 ## root (`setupRegistry`); the first on one with a build script. The record
@@ -799,23 +804,34 @@ suite "the plan of a record run":
       cToolchain: CToolchain(cc: cc, cxx: cxx, ar: ar, binDir: tcBin),
       interpreter: t.wrapper)
 
-    # The plan as a whole: refused for mid's run only, which is fed by bdep's
-    # run (its link-search paths on its dynamic-library path) and receives
-    # sysdep's links metadata; its compile, fed by bdep's run too, is built
-    # through the launcher.
-    var midRun: PlanRun
+    # sysdep's links metadata goes, by cargo's answer, to the run of mid, its
+    # immediate dependent, and not to app's, a transitive one.
+    var midRun, sysRun, appRun: PlanRun
     for r in plan.runs:
       if r.package == "mid": midRun = r
-    require midRun.id.len > 0
+      if r.package == "sysdep": sysRun = r
+      if r.package == "app": appRun = r
+    require midRun.id.len > 0 and sysRun.id.len > 0 and appRun.id.len > 0
+    check midRun.providers.len == 1 and
+      midRun.providers[0].links == "SYSDEP" and
+      midRun.providers[0].provider == sysRun.provider
+    for r in plan.runs:
+      if r.id != midRun.id:
+        checkpoint "no provider: " & r.id
+        check r.providers.len == 0
+    # The plan as a whole: refused for mid's run only, which is fed by bdep's
+    # run (its link-search paths on its dynamic-library path); the links
+    # metadata it receives is no reason. Its compile, fed by bdep's run too,
+    # is built through the launcher.
     try:
       discard buildScriptEdges(plan, cfg)
       checkpoint "the plan was not refused"
       check false
     except BuildScriptRefusal as err:
       checkpoint err.msg
-      check err.refused.mapIt(it[0]) == @[midRun.id, midRun.id]
+      check err.refused.mapIt(it[0]) == @[midRun.id]
       check err.refused.anyIt("dynamic-library path" in it[1])
-      check err.refused.anyIt("DEP_SYSDEP_*" in it[1])
+      check not err.refused.anyIt("DEP_" in it[1])
     check not dirExists(outRoot)
 
     # Every other build script: a compile and a run edge.
@@ -828,6 +844,10 @@ suite "the plan of a record run":
     let mp = mapper(plan, oracle, reg, ws, outRoot = outRoot,
       storeRoot = reg.store)
     for e in edges:
+      # None of these runs receives links metadata: app's is a transitive
+      # dependent of sysdep, and none of the others depends on it.
+      check "--dep" notin e.runAction.argv
+      check e.runAction.deps == @[e.compile.id]
       let u = e.compileUnit
       checkpoint "compile edge " & e.compile.id
       check not e.compileLaunched

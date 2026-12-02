@@ -16,14 +16,16 @@
 ##      it does not re-run the edge.
 ##   4. Isolation is keyed. The inheriting fingerprint is unchanged (so no
 ##      existing record moves), and the isolated one differs from it.
-##   5. An isolated action still receives the host's OS-essential variables
-##      (`HostEssentialEnvNames`), exactly as an action under an allowlisted
-##      environment does. Isolation first shipped without them, and on
-##      Windows a process with no `SystemRoot` cannot create a socket: the
-##      provider-compile edge's `repro` helper died initialising with "An
-##      operation was attempted on something that is not a socket", so no
-##      recipe could be compiled. The case reads the child's own view of
-##      `SystemRoot` (Windows) / `HOME` (POSIX) by value.
+##   5. An isolated action still receives the OS-essential variables, exactly
+##      as an action under an allowlisted environment does. Isolation first
+##      shipped without them, and on Windows a process with no `SystemRoot`
+##      cannot create a socket: the provider-compile edge's `repro` helper
+##      died initialising with "An operation was attempted on something that
+##      is not a socket", so no recipe could be compiled. The case reads the
+##      child's own view of `SystemRoot` (Windows: the host's system set,
+##      `HostEssentialEnvNames`) / `HOME` (POSIX: the pinned home,
+##      `PinnedHome`, never the host's -- Edge-Derived-Identities.md §3.4,
+##      decision 24) by value.
 ##
 ##   6. An agent harness's blessed-daemon variable (`REPRO_MONITOR_BLESSED_DAEMON`,
 ##      io-mon's `BlessedDaemonEnvVar`) reaches an isolated action, and an action
@@ -102,9 +104,11 @@ proc edge(sh, workRoot: string; isolate: bool): BuildAction =
 const EssentialVar =
   when defined(windows): "SYSTEMROOT"
   else: "HOME"
-    ## One name from `HostEssentialEnvNames` that every host has. Spelled in
-    ## capitals on Windows because that is how the MSYS `sh` the probe runs
-    ## exposes `SystemRoot`; Windows environment names are case-insensitive.
+    ## One OS-essential name every launch receives: on Windows from the
+    ## host's system set (`HostEssentialEnvNames`), on POSIX pinned
+    ## (`PinnedEssentialEnv`). Spelled in capitals on Windows because that is
+    ## how the MSYS `sh` the probe runs exposes `SystemRoot`; Windows
+    ## environment names are case-insensitive.
 
 proc essentialEdge(sh, workRoot: string): BuildAction =
   ## An isolated action that records what it received for `EssentialVar`.
@@ -185,11 +189,13 @@ suite "isolated action environment":
     let isolated = edge("/bin/sh", f.workRoot, isolate = true)
     check inheriting.weakFingerprint != isolated.weakFingerprint
 
-  test "5. an isolated action still receives the host's OS-essential variables":
+  test "5. an isolated action still receives the OS-essential variables":
     if sh.len == 0:
       skip("no sh on PATH to run the probe action")
     else:
-      let expected = getEnv(EssentialVar)
+      let expected =
+        when defined(windows): getEnv(EssentialVar)
+        else: PinnedHome
       require expected.len > 0
       let f = makeFixture()
       defer: removeDir(f.root)
