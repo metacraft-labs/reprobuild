@@ -148,6 +148,7 @@ import repro_cas_store
 # The former `io_mon/codec` + `io_mon/writer` internal imports (the hand-rolled
 # iomon decoder reached into them) are gone.
 import io_mon
+from io_mon/blessed_daemon import BlessedDaemonEnvVar
 import repro_build_engine/inline_site_tables
 import repro_platform
 import repro_runquota
@@ -14541,6 +14542,13 @@ proc cacheEnvInputs*(action: BuildAction; evidence: PathSetEvidence;
       continue
     if hermetic and isHostEssentialEnvName(name):
       continue
+    # Never keyed, not even by name, and whatever the environment mode: a key
+    # that bound the harness's blessing would keep an action built under the
+    # harness from sharing a record with the same action built without it.
+    # Its effect on the evidence (which connect and which participant work
+    # are not losses) is graded by the monitor, not by the key.
+    if envNameKey(name) == envNameKey(BlessedDaemonEnvVar):
+      continue
     let resolved = resolve(name)
     result.add(EnvFingerprint(name: name, present: resolved.present,
       value: resolved.value))
@@ -17740,6 +17748,14 @@ proc launchChildEnv(action: BuildAction;
   # caller's shell happens to hold; these names are what the OS needs.
   if config.hermeticEnv or action.isolateHostEnvironment:
     result.add(hostEssentialEnv())
+    # An agent harness that wraps the build (Agent Harbor) names its one
+    # daemon connection in this variable, in its sandbox; the action's monitor
+    # reads it in the action and blesses that connect and the harness's own
+    # work there (io-mon `blessed_daemon`). Withheld, every action the harness
+    # wraps is a monitor loss again and nothing it builds is published. It is
+    # handed over by value and is never part of the key (`cacheEnvInputs`).
+    if existsEnv(BlessedDaemonEnvVar):
+      result.add(BlessedDaemonEnvVar & "=" & getEnv(BlessedDaemonEnvVar))
   # Each scratch-environment variable (`BuildAction.scratchEnv`) is the
   # directory the engine gave it for this run (`prepareScratchEnvDirs`),
   # layered AFTER the OS-essential set so it replaces the host's value for

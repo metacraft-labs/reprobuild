@@ -13786,6 +13786,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "io_mon",
         "repro_build_engine",
         "repro_hash",
         "repro_local_store",
@@ -13795,7 +13796,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_build_engine/tests/t_isolated_action_environment.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
