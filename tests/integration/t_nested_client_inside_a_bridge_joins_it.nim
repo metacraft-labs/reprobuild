@@ -35,11 +35,20 @@
 ##   engine gets no token, runs at width 1 on its implicit one and finishes.
 ##   Mutation: the engine waiting for a token before it starts: it waits for
 ##   a token only its own ancestor can return, and the bound ends it.
+## * each_action_reports_under_the_bridge_lease: the engine has no
+##   statistics key of its own, so inside a bridge it reports each action as
+##   a reporting-only sub-lease of the bridge's lease
+##   (`RUNQUOTA_BRIDGE_LEASE`) under that action's command stats id: one
+##   thousandth of a slot and 4 KiB, which the host ledger never sees. The
+##   action finds its own sub-lease while it runs, and the host ledger's held
+##   CPU and memory are the same before the build and while the action runs.
+##   Mutation: the engine not reporting: no sub-lease carries the action's
+##   stats id.
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon,
 ## and `/bin/sh` scripts standing in for the build step the bridge runs.
 
-import std/[os, strutils, tempfiles, unittest]
+import std/[json, os, strutils, tempfiles, unittest]
 
 import repro_test_support
 import nested_engine_fixture
@@ -207,3 +216,72 @@ echo "build-done"
     check peak.started == 2
     # Width 1: the implicit token only.
     check peak.peak == 1
+
+  test "each_action_reports_under_the_bridge_lease":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let daemon = startLoggedDaemon(repoRoot, 8000)
+    defer: daemon.stop()
+    let cli = requireRunQuotaCliBin(repoRoot)
+    # The action records the daemon's leases and status while it runs: its
+    # reporting sub-lease exists exactly then.
+    let rq = "RUNQUOTA_SOCKET=" & quoteShell(daemon.socket) &
+      " RUNQUOTA_ENDPOINT_SCOPE=private " & quoteShell(cli)
+    let s = setUp("m26-report-", "#!/bin/sh\nmkdir -p out\n" &
+      rq & " leases --json > out/leases.json\n" &
+      rq & " status --json > out/status-during.json\n" &
+      "touch out/$1.done\n")
+    defer: removeDir(s.scratch)
+    let script = s.bridgeScript("""
+"$RQ" status --json > "$DIR/status-before.json"
+eval "$REPRO_BUILD" || exit 1
+echo "build-done"
+""")
+    let run = daemon.runBounded(s.runquotaCli,
+      @[s.runquotaCli, "jobserver", "--width", "1:8", "--stats-key", "bridge",
+        "--", script], s.project, BoundSeconds, maxHostLeases = 1)
+    report(run)
+    check not run.sawExtraHostLease
+    check not run.timedOut
+    check run.code == 0
+    check "build-done" in run.output
+
+    proc readJson(path: string): JsonNode =
+      try:
+        let text = readFile(path)
+        parseJson(text[text.find('{') .. ^1])
+      except CatchableError:
+        nil
+    let leases = readJson(s.project / "out" / "leases.json")
+    checkpoint "action's leases: " & (if leases.isNil: "none" else: $leases)
+    check not leases.isNil
+    if leases.isNil: return
+    let hosts = leases.hostLeases
+    check hosts.len == 1
+    if hosts.len != 1: return
+    let bridge = hosts[0]
+    check bridge{"command_stats_id"}.getStr() == "bridge"
+    var mine: JsonNode = nil
+    for lease in leases["leases"]:
+      if lease{"command_stats_id"}.getStr() == "m26.action.0":
+        mine = lease
+    check not mine.isNil
+    if mine.isNil: return
+    check mine{"parent_lease_id"}.getBiggestInt() ==
+      bridge{"id"}.getBiggestInt()
+    check mine{"resources"}{"cpu_milli"}.getBiggestInt() == 1
+    check mine{"resources"}{"memory_bytes"}.getBiggestInt() == 4096
+
+    # Nothing reached the host ledger: what it holds is the bridge's alone,
+    # before the build and while the action runs.
+    proc held(path: string): tuple[cpu, memory: int64] =
+      let status = readJson(path)
+      if status.isNil or not status.hasKey("reserved"):
+        return (-1'i64, -1'i64)
+      (status["reserved"]{"cpu_milli"}.getBiggestInt(),
+       status["reserved"]{"memory_bytes"}.getBiggestInt())
+    let before = held(s.scratch / "status-before.json")
+    let during = held(s.project / "out" / "status-during.json")
+    checkpoint "host ledger before " & $before & ", during " & $during
+    check before.cpu > 0
+    check during == before
