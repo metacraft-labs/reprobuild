@@ -347,7 +347,7 @@ proc predecessorsOf*(hosts: openArray[EnrolledHost];
           break
       if not found or cur.successor.len == 0: break
 
-proc enrolledKeyOf(h: EnrolledHost; entries: openArray[EvidenceEntry]): string =
+proc enrolledKeyOf*(h: EnrolledHost; entries: openArray[EvidenceEntry]): string =
   ## ``h``'s attestation key: enrolled, or the one its first bootstrap record
   ## names, as the main loop takes it.
   if h.attestationKey.len > 0: return h.attestationKey.toLowerAscii()

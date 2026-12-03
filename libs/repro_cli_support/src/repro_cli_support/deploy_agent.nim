@@ -502,7 +502,13 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
       stderr.writeLine("repro deploy-agent: " & msg)
       return 2
     if route == earAddonSwitch:
-      if needsLegacyMigration(addonState, flags.stateDir):
+      # The agent on an add-on host is enrolled for its --target (spec
+      # §9.1, threat model G58): a lost floor is refused by the tick
+      # (``engineAgentTick``) before anything is fetched, and the migration
+      # below, which records the sequence the floor names, waits for it.
+      cfg.floorRequired = true
+      if not floorMissing(cfg) and
+          needsLegacyMigration(addonState, flags.stateDir):
         let legacyGen = legacyAgentGeneration(flags.stateDir)
         try:
           let r = migrateLegacyAgentState(addonState, flags.stateDir,

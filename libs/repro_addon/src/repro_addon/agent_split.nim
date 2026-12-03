@@ -30,7 +30,7 @@
 ## unit: the fetch unit is the network-facing half, and a compromise of it
 ## must yield at most what the signed manifest already allows.
 
-import std/[algorithm, json, os, posix, strutils, tables, times]
+import std/[algorithm, json, options, os, posix, strutils, tables, times]
 
 import repro_core/host_apply_lock
 import repro_infra
@@ -57,10 +57,12 @@ import repro_local_store/store
 import ./store_custody
 import ./apt_hook
 import ./evidence
+import ./evidence_seq
 import ./evidence_ship
 import ./egress_observer
 import ./tick_evidence
 import ./fingerprint
+import ./floor_record
 import ./generation0
 import ./host_exec
 import ./ledger
@@ -134,6 +136,19 @@ proc loadAgentConf*(path = AgentConfPath): AgentConf =
     raise newException(ValueError, path & " is absent: this host was " &
       "bootstrapped without a deploy agent (--target, --manifest)")
   parseAgentConf(readFile(path))
+
+proc agentEnrolledFor*(target: string; confPath = AgentConfPath): bool =
+  ## Whether the add-on's agent is enrolled for ``target``: the agent
+  ## configuration bootstrap wrote names it (spec §9.1, "The sequence
+  ## floor"; bootstrap writes that target's floor). A configuration that is
+  ## there and cannot be read counts as enrolled -- the safe direction: the
+  ## agent then demands its floor rather than reading a lost one as 0. No
+  ## configuration: not enrolled (``agent-tick`` run by an operator on a
+  ## host bootstrapped without an agent), and an absent floor is 0 as it
+  ## always was.
+  if not (fileExists(confPath) or symlinkExists(confPath)): return false
+  try: loadAgentConf(confPath).target == target
+  except CatchableError: true
 
 proc applyStagingRoot*(): string =
   ## Where the apply unit reads the staging area: the dynamic user's real
@@ -896,11 +911,13 @@ proc tickDetection*(t: RecordedTick; ctx: AgentApplyContext):
   tickDetection(t, refusalOf(ctx))
 
 proc recordTickEvidence*(t: RecordedTick; ctx: AgentApplyContext;
-                         site = defaultSite(); anchors: TrustAnchors = nil) =
+                         site = defaultSite(); anchors: TrustAnchors = nil;
+                         floor = "") =
   ## ``tick_evidence.recordTickEvidence`` for one of the add-on agent's own
-  ## ticks, with what its apply refused and DET-AO-1's control over
-  ## ``anchors`` (the deploy anchors the fetch unit verifies with).
-  recordTickEvidence(t, refusalOf(ctx), site, anchors)
+  ## ticks, with what its apply refused, DET-AO-1's control over
+  ## ``anchors`` (the deploy anchors the fetch unit verifies with) and the
+  ## floor the tick left (``floorText``).
+  recordTickEvidence(t, refusalOf(ctx), site, anchors, floor)
 
 proc runAddonAgentTick*(cfg: AgentConfig; ctx: var AgentApplyContext;
                         what: string): RecordedTick =
@@ -908,6 +925,9 @@ proc runAddonAgentTick*(cfg: AgentConfig; ctx: var AgentApplyContext;
   ## sealed section through the add-on, the apply above.
   var cfg = cfg
   cfg.requireAttestations = true
+  # Enrolled for the target ``agent.conf`` names (spec §9.1, threat model
+  # G58): a lost floor refuses the tick before a manifest is read.
+  if agentEnrolledFor(cfg.target): cfg.floorRequired = true
   let layout = defaultSecretsLayout()
   cfg.secretsSink = proc(m: DeployManifest): string {.gcsafe.} =
     {.cast(gcsafe).}:
@@ -927,8 +947,11 @@ proc runAddonAgentTick*(cfg: AgentConfig; ctx: var AgentApplyContext;
   registerAgentState(DefaultStateDir, cfg.stateDir)
   # A host whose agent applied outside the switch before (its generations
   # in the agent's own state directory) is taken over first (§9
-  # "Migration"): one switch that adopts what that agent applied.
-  if needsLegacyMigration(DefaultStateDir, cfg.stateDir):
+  # "Migration"): one switch that adopts what that agent applied. Not with
+  # a lost floor: the migration records the sequence the floor names, and
+  # the tick below refuses first (G58).
+  if not floorMissing(cfg) and
+      needsLegacyMigration(DefaultStateDir, cfg.stateDir):
     let legacyGen = legacyAgentGeneration(cfg.stateDir)
     try:
       let r = migrateLegacyAgentState(DefaultStateDir, cfg.stateDir,
@@ -945,7 +968,8 @@ proc runAddonAgentTick*(cfg: AgentConfig; ctx: var AgentApplyContext;
   recordAgentDrift((if result.raised: "tickRaised" else: $result.outcome.kind),
                    (if result.raised: 0'u64 else: result.outcome.sequence),
                    result.addOnDrift)
-  recordTickEvidence(result, ctx, anchors = cfg.anchors)
+  recordTickEvidence(result, ctx, anchors = cfg.anchors,
+                     floor = floorText(cfg))
 
 proc printTick(t: RecordedTick) =
   if t.raised:
@@ -1008,16 +1032,31 @@ proc runAgentApplyCommand*(): int =
     ctx.compiler = conf.profileCompiler
     ctx.compilerSha256 = try: sha256OfFile(conf.profileCompiler)
                          except CatchableError: "(unreadable)"
-  try:
-    discard copyLatestStaging(applyStagingRoot(), ctx.copyDir)
-  except CatchableError as e:
-    stderr.write("repro system addon agent-apply: " & e.msg & "\n")
-    return 1
   # Falsifying build: the sequence floor kept in the fetch unit's state
   # directory, where its dynamic user can rewrite it.
   let floorDir = when mutated("agent-floor-in-fetch-state"):
                    applyStagingRoot().parentDir / "floor"
                  else: ""
+  # A lost floor (spec §9.1, threat model G58): this unit's agent is
+  # enrolled for the target agent.conf names, so the tick refuses before the
+  # staging area is even copied -- no staged manifest is read or decoded,
+  # whatever the fetch unit published.
+  let floorCfg = AgentConfig(target: conf.target, stateDir: AgentStateDir,
+    floorDir: floorDir, floorRequired: true)
+  if floorMissing(floorCfg):
+    var noCopy = AgentApplyContext()
+    let anchors = try: peerAuth.loadTrustAnchors(DeploySignersPath)
+                  except CatchableError: nil
+    var cfg = floorCfg
+    cfg.anchors = anchors
+    let t = runAddonAgentTick(cfg, noCopy, "repro system addon agent-apply")
+    printTick(t)
+    return t.exitCode
+  try:
+    discard copyLatestStaging(applyStagingRoot(), ctx.copyDir)
+  except CatchableError as e:
+    stderr.write("repro system addon agent-apply: " & e.msg & "\n")
+    return 1
   if not fileExists(ctx.copyDir / StagedManifestName):
     let o = stagedResult(ctx.copyDir, conf.target)
     let t = RecordedTick(outcome: o, exitCode: deployAgentExitCode(o.kind))
@@ -1026,7 +1065,7 @@ proc runAgentApplyCommand*(): int =
     # anchors the fetch unit refused or waited with.
     let anchors = try: peerAuth.loadTrustAnchors(DeploySignersPath)
                   except CatchableError: nil
-    recordTickEvidence(t, ctx, anchors = anchors)
+    recordTickEvidence(t, ctx, anchors = anchors, floor = floorText(floorCfg))
     printTick(t)
     return t.exitCode
   let cfg = AgentConfig(target: conf.target,
@@ -1088,6 +1127,81 @@ proc runResumeCommand*(): int =
   else:
     stdout.write("the deploy agent was not paused\n")
   0
+
+proc runFloorRecoverCommand*(target, fromPath, attestationKey: string;
+                             stateDir = ""): int =
+  ## ``repro system addon floor-recover --target T --from FILE
+  ## [--attestation-key HEX] [--state-dir D]`` (spec §9.1, threat model
+  ## G58): re-establish the lost sequence floor of ``target`` from the
+  ## Evidence sink's export (``repro-evidence-sink addon-floor``).
+  ##
+  ## The export's evidence number must verify under the host's attestation
+  ## key: by default this host's own (``AttestationPubPath``), for the id of
+  ## this host's own sink credential, so a record of any other host is
+  ## refused. ``--attestation-key`` gives the key instead -- the one the
+  ## sink's hosts file enrols for the host the export names, for a host
+  ## re-bootstrapped since (its key and credential are new) -- and the
+  ## signature is then checked for the id the export names, which it binds.
+  ## The floor is never lowered: one that is there and higher is kept.
+  ## ``--state-dir`` is the agent's state directory (default the add-on
+  ## agent's; the full engine's agent keeps its floor in its own).
+  ##
+  ## Exit 0 when the floor holds the recovered value or more, 2 on a usage
+  ## error or a refusal (nothing written), 1 when it could not be written.
+  # A producer-signed recovery response (spec §9.1, the other source) is
+  # not built yet; the sink's record is the one source this takes.
+  if target.len == 0 or fromPath.len == 0:
+    stderr.write("repro system addon floor-recover: --target and --from " &
+      "are required\n")
+    return 2
+  if posix.geteuid() != 0:
+    stderr.write("repro system addon floor-recover: run it as root (the " &
+      "floor is root's, under " & AgentDir & ")\n")
+    return 2
+  let cfg = AgentConfig(target: target,
+    stateDir: (if stateDir.len > 0: stateDir else: AgentStateDir))
+  var keys, bound: seq[string]
+  if attestationKey.len > 0:
+    keys = @[attestationKey.strip().toLowerAscii()]
+  else:
+    let own = credentialHostIdOf(EvidenceCredentialCertPath,
+                                 EvidenceCredentialKeyPath)
+    if own.len == 0 or not fileExists(AttestationPubPath):
+      stderr.write("repro system addon floor-recover: this host has no " &
+        "attestation key or sink credential of its own (" &
+        AttestationPubPath & ", " & EvidenceCredentialCertPath & "); give " &
+        "the key the sink's hosts file enrols for the host the record " &
+        "names with --attestation-key\n")
+      return 2
+    keys = @[readFile(AttestationPubPath).strip().toLowerAscii()]
+    bound = @[own]
+  var text = ""
+  try: text = readFile(fromPath)
+  except CatchableError as e:
+    stderr.write("repro system addon floor-recover: " & e.msg & "\n")
+    return 2
+  try:
+    let r = recoverFloor(cfg, text, keys, bound)
+    let path = sequenceStatePath(cfg)
+    recordFloorRecovered(target, r, path)
+    stdout.write("floor: " & path & "\n" &
+      "recovered: " & $r.verdict.value & " (host " & r.record.hostId &
+        ", evidence number " & $r.verdict.evidenceSeq & ", sink sequence " &
+        $r.record.sinkSeq & ")\n" &
+      "previous: " & (if r.raised.previous.isSome: $r.raised.previous.get
+                      else: "missing") & "\n" &
+      "now: " & $r.raised.floor &
+        (if r.raised.wrote: " (written)\n"
+         else: " (kept: the floor there was as high; a floor never moves " &
+           "down)\n"))
+    0
+  except FloorRecordError as e:
+    stderr.write("repro system addon floor-recover: refused, nothing was " &
+      "written: " & e.msg & "\n")
+    2
+  except CatchableError as e:
+    stderr.write("repro system addon floor-recover: " & e.msg & "\n")
+    1
 
 proc pauseAfterRollback*(generation: string) =
   ## An operator rollback on a host whose deploy agent is configured

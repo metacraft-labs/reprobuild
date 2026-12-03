@@ -1618,6 +1618,16 @@
 ##                                            host's ``numbered@`` mark to
 ##                                            the lowest number the store
 ##                                            holds now (DET-AO-11)
+## ``floor-recovery-unverified``              a lost sequence floor is
+##                                            re-established from the
+##                                            sink's export without checking
+##                                            its record's signature (G58)
+## ``floor-recovery-lowers-floor``            re-establishing a floor
+##                                            writes the recovered value
+##                                            over a higher floor (G58)
+## ``bootstrap-skips-floor``                  bootstrap writes no floor for
+##                                            the target the agent is
+##                                            enrolled for (G58)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -1650,6 +1660,14 @@ const
                           "evidence-seq-mark-ignored",
                           "evidence-seq-retention-store-wide",
                           "update-hosts-renumbers",
+                          # The lost sequence floor (spec §9.1, threat
+                          # model T2, G58; milestone A19):
+                          # t_addon_floor_missing. The agent's own
+                          # ``floor-missing-reads-as-zero`` is in
+                          # ``KnownAgentMutations``.
+                          "floor-recovery-unverified",
+                          "floor-recovery-lowers-floor",
+                          "bootstrap-skips-floor",
                           # Not a falsifier: a failure injected once
                           # (while /var/tmp/repro-addon-fail-before-ledger
                           # exists) after the flip and before the ledger

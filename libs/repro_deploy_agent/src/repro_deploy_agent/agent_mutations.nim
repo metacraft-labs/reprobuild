@@ -59,6 +59,11 @@
 ##                                      record, so a reverted deployment is
 ##                                      retried instead of being reported
 ##                                      ``aoRolledBack``
+## ``floor-missing-reads-as-zero``      an agent enrolled for its target
+##                                      reads an absent sequence floor as
+##                                      0 and applies, instead of refusing
+##                                      with ``aoFloorMissing`` (threat
+##                                      model T2, G58)
 ## ===================================  ====================================
 
 const AgentMutation {.strdefine: "reproAddonMutation".} = ""
@@ -77,7 +82,8 @@ const KnownAgentMutations* = ["rdmf-ignores-revoked-keys",
                               "engine-agent-ignores-untrusted-pointer",
                               "engine-agent-pointer-refusal-unwired",
                               "agent-ignores-pause",
-                              "agent-ignores-quarantine"]
+                              "agent-ignores-quarantine",
+                              "floor-missing-reads-as-zero"]
 
 template agentMutated*(name: static string): bool =
   ## True only in the build compiled with ``-d:reproAddonMutation=<name>``.

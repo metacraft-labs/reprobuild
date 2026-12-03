@@ -458,7 +458,9 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
         stdout.write(renderPreflightHuman(r))
       return (if r.compatible: 0 else: 2)
     of AddonVerb.bootstrap:
-      let opts = bootstrapOptionsOf(c.bootstrap, c.bootstrap.plan)
+      var opts = bootstrapOptionsOf(c.bootstrap, c.bootstrap.plan)
+      opts.floorFrom = c.bootstrap.floorFrom
+      opts.floorAttestationKey = c.bootstrap.floorAttestationKey
       try:
         let r = runAddonBootstrap(opts)
         stdout.write("plan digest:          " & r.planDigest & "\n" &
@@ -469,6 +471,10 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
                        (if opts.deferRecipientKey:
                           "deferred: the host creates its own at its next boot"
                         else: r.recipientPublicKeyHex) & "\n")
+        if r.floorPath.len > 0:
+          stdout.write("sequence floor:       " & $r.floorValue & " at " &
+            r.floorPath & (if r.floorWritten: "" else: " (kept as found)") &
+            "\n")
         if r.evidenceCredentialHost.len > 0:
           # Evidence ships once the sink knows this host: the operator
           # copies the credential's certificate into the sink's anchor
@@ -652,6 +658,10 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
       return runAgentApplyCommand()
     of AddonVerb.resume:
       return runResumeCommand()
+    of AddonVerb.floorRecover:
+      let f = c.floorRecover
+      return runFloorRecoverCommand(f.target, f.fromFile, f.attestationKey,
+                                    f.stateDir)
     of AddonVerb.migrate:
       let m = migrateStaleOwnObjects(DefaultStateDir)
       stdout.write((if m.len > 0: m else: "generation 0 is current; nothing " &

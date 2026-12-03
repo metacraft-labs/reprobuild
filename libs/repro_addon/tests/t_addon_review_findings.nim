@@ -355,6 +355,11 @@ suite "the A11 code review's findings":
     let site = EvidenceSite(stateDir: st, dir: st / "ev", outbox: st / "ev" / "o",
       confPath: st / "none", attestationKey: st / "none", host: "e",
       journal: false)
+    # The floor bootstrap writes for the enrolled target (G58): without it
+    # the tick would refuse for the lost floor, and this case would not
+    # tell containment from that.
+    writeLastAppliedSequence(AgentConfig(target: "h1",
+                                         stateDir: st / "agent"), 0)
     discard engineAgentTick(AgentConfig(target: "h1", sources: @[st / "m.rdm"],
       anchors: anchors, stateDir: st / "agent"), deps, site)
     check not reached

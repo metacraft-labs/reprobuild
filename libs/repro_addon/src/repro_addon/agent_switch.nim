@@ -280,9 +280,30 @@ proc legacyLastDeployment(legacyStateDir, target: string):
     tuple[sequence: uint64; deploymentId: string] =
   ## The last sequence the legacy agent applied and its deployment id, from
   ## its own records (``<target>.seq`` and the last tick's status).
-  let cfg = AgentConfig(target: target, stateDir: legacyStateDir)
+  ##
+  ## Only called for an agent with a generation of its own, which it
+  ## recorded its floor for when it applied it: an absent floor there was
+  ## LOST, not "nothing applied" (spec §9.1, threat model G58), and the
+  ## migration would record sequence 0 for that generation. It is refused
+  ## instead; the agent's tick refuses the same floor first, and the floor
+  ## is re-established (``repro system addon floor-recover``) before the
+  ## migration runs.
+  let cfg = AgentConfig(target: target, stateDir: legacyStateDir,
+                        floorRequired: true)
+  if floorMissing(cfg):
+    raise newException(AddonApplyError, "the legacy agent applied " &
+      "generation " & legacyAgentGeneration(legacyStateDir) & " but its " &
+      "sequence floor " & sequenceStatePath(cfg) & " is missing: it was " &
+      "lost, and the migration would record sequence 0; re-establish it " &
+      "with `repro system addon floor-recover --state-dir " & legacyStateDir &
+      "` first")
+  # A floor that is there and does not read (empty, corrupt, a link) is not
+  # "sequence 0" either: the migration is refused, as the tick refuses it.
   try: result.sequence = readLastAppliedSequence(cfg)
-  except CatchableError: discard
+  except CatchableError as e:
+    raise newException(AddonApplyError, "the legacy agent's sequence " &
+      "floor does not read, and the migration would record sequence 0: " &
+      e.msg)
   try:
     let j = parseJson(readFile(tickStatusPath(legacyStateDir, target)))
     if j.hasKey("deploymentId") and j.hasKey("sequence") and

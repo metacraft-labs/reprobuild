@@ -39,6 +39,7 @@ import repro_peer_cache/auth as peerAuth
 import repro_peer_cache/key_types
 import repro_peer_cache/identity
 import repro_peer_cache/types
+import repro_deploy_agent/agent
 import repro_deploy_agent/secrets
 
 import ./addon_apply
@@ -48,6 +49,7 @@ import ./attestation
 import ./evidence
 import ./evidence_keys
 import ./fingerprint
+import ./floor_record
 import ./generation0
 import ./static_tree
 import ./host_exec
@@ -58,6 +60,7 @@ import ./nft_tables
 import ./preflight
 import ./store_custody
 import ./store_root
+import ./tick_evidence
 
 type
   AddonBootstrapError* = object of CatchableError
@@ -80,6 +83,16 @@ type
     deferRecipientKey*: bool
       ## Create no recipient key: the host creates its own at its next boot
       ## (``lcLateKey``; spec §6.2 step 3). An image's assembly boot sets it.
+    floorFrom*: string
+      ## The Evidence sink's export of the host's sequence floor for
+      ## ``agentTarget`` (``repro-evidence-sink addon-floor``): a host the
+      ## sink already knows is re-bootstrapped with that floor, not 0 (spec
+      ## §9.1, threat model G58). "" for a new host.
+    floorAttestationKey*: string
+      ## The attestation key (hex) the export's record is signed with: the
+      ## host's earlier key, as the sink's hosts file enrols it. Required
+      ## with ``floorFrom``: bootstrap creates a new key, and a host that
+      ## still had its old one was refused by the preflight.
 
   BootstrapResult* = object
     planDigest*: string
@@ -90,6 +103,9 @@ type
     attestationPublicKeyHex*: string  ## "" without an Evidence sink
     evidenceCredentialHost*: string   ## the sink credential's host id, or ""
     evidenceCredentialCert*: string   ## where its certificate is, to enrol
+    floorPath*: string                ## the agent's sequence floor, or ""
+    floorValue*: uint64               ## what it holds after bootstrap
+    floorWritten*: bool               ## false: kept as found
     ledger*: Ledger
 
 var ONoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
@@ -314,6 +330,79 @@ proc bootstrapRecordsDir*(stateDir, deploySignersPath,
     else:
       recordRecordsDirIdentity(stateDir, ident)
 
+type BootstrapFloor* = object
+  ## The floor bootstrap re-establishes from the sink's record
+  ## (``--floor-from``), verified before anything is written.
+  found*: bool
+  record*: FloorRecord
+  verdict*: FloorVerdict
+
+proc verifyBootstrapFloor*(opts: BootstrapOptions;
+                           agentStateDir = AgentStateDir): BootstrapFloor =
+  ## ``--floor-from``, checked as ``floor-recover`` checks it (``floor_record``)
+  ## and before bootstrap writes anything: the record's evidence number must
+  ## verify under ``--floor-attestation-key`` for the host id the export
+  ## names (bound by the signature), it must be a tick heartbeat of the
+  ## agent's ``--target``, and its floor must parse. A floor already there
+  ## that does not read is refused too: bootstrap would leave it, and the
+  ## recovered value with it. Raises ``AddonBootstrapError``.
+  if opts.floorFrom.len == 0:
+    if opts.floorAttestationKey.len > 0:
+      raise newException(AddonBootstrapError, "--floor-attestation-key " &
+        "needs --floor-from; nothing was written")
+    return
+  if opts.agentTarget.len == 0:
+    raise newException(AddonBootstrapError, "--floor-from needs --target " &
+      "(the floor is the deploy agent's); nothing was written")
+  if opts.floorAttestationKey.len == 0:
+    raise newException(AddonBootstrapError, "--floor-from needs " &
+      "--floor-attestation-key: the host's earlier attestation key, as the " &
+      "sink's hosts file enrols it; nothing was written")
+  try:
+    result.record = parseFloorRecord(readFile(opts.floorFrom))
+    result.verdict = verifyFloorRecord(result.record, opts.agentTarget,
+      [opts.floorAttestationKey.strip().toLowerAscii()])
+    discard existingFloor(AgentConfig(target: opts.agentTarget,
+                                      stateDir: agentStateDir))
+  except CatchableError as e:
+    raise newException(AddonBootstrapError, "--floor-from " &
+      opts.floorFrom & " is refused, nothing was written: " & e.msg)
+  result.found = true
+
+proc writeBootstrapFloor*(target: string; recovered: BootstrapFloor;
+                          agentStateDir = AgentStateDir):
+    tuple[path: string; raised: FloorRaise] =
+  ## Bootstrap writes the floor of the target the agent is enrolled for
+  ## (spec §9.1: "Bootstrap writes the floor of every target the host is
+  ## enrolled for, so a missing floor on a host that has enrolment state
+  ## means the floor was lost"; threat model G58): 0 for a new host, the
+  ## recovered value with ``--floor-from``. A floor already there (a
+  ## pre-bootstrap input, adopted as a kept record with its content
+  ## unpinned, spec §5.3) is never lowered and is not rewritten unless the
+  ## recovered value is higher, so its inode and bytes stay as found. One
+  ## that is there and unreadable is left as it is: the agent fails closed
+  ## on it. The directories it needs are made ``0700`` like the agent's
+  ## own (spec §5.3); they are the agent's, not ledgered, as when the
+  ## agent's first tick makes them. Returns "" as the path when the host
+  ## has no agent.
+  if target.len == 0: return
+  when mutated("bootstrap-skips-floor"):
+    # FALSIFYING BUILD: bootstrap leaves the floor to the agent's first
+    # apply, so an enrolled agent finds none and refuses (or, before G58,
+    # reads it as 0).
+    return
+  let cfg = AgentConfig(target: target, stateDir: agentStateDir)
+  result.path = sequenceStatePath(cfg)
+  for d in [agentStateDir, parentDir(result.path)]:
+    if not dirExists(d):
+      createDir(d)
+      setFilePermissions(d, {fpUserRead, fpUserWrite, fpUserExec})
+  let value = if recovered.found: recovered.verdict.value else: 0'u64
+  try:
+    result.raised = raiseFloorTo(cfg, value)
+  except FloorRecordError as e:
+    stderr.write("repro system addon bootstrap: " & e.msg & "\n")
+
 proc runAddonBootstrap*(opts: BootstrapOptions): BootstrapResult =
   let stateDir = if opts.stateDir.len > 0: opts.stateDir else: DefaultStateDir
   if opts.planDigest.len == 0:
@@ -344,6 +433,9 @@ proc runAddonBootstrap*(opts: BootstrapOptions): BootstrapResult =
     raise newException(AddonBootstrapError,
       "the acknowledged plan is not compatible; nothing was written:\n  " &
       failed.join("\n  "))
+  # 1a. The floor a known host is re-bootstrapped with (--floor-from), all
+  # of it verified before anything is written (spec §9.1, G58).
+  let recoveredFloor = verifyBootstrapFloor(opts)
 
   # 1b. Only now, with the plan acknowledged and nothing written, take the
   # host-wide apply lock for the rest of the bootstrap: it writes the store,
@@ -469,6 +561,13 @@ proc runAddonBootstrap*(opts: BootstrapOptions): BootstrapResult =
       entries.add(keptFileEntry(k.path, preserveBytes(stateDir, content)))
     else:
       entries.add(keptRecordEntry(k.path))
+  # 3a. The deploy agent's sequence floor, before generation 0 enables the
+  # agent's units (spec §9.1, threat model G58): 0 for a new host, the
+  # recovered value for a known one, a kept floor never lowered.
+  let floor = writeBootstrapFloor(opts.agentTarget, recoveredFloor)
+  result.floorPath = floor.path
+  result.floorValue = floor.raised.floor
+  result.floorWritten = floor.raised.wrote
 
   # 3b. Evidence (A11, spec §10.4, §10.5), only with a sink: the
   # attestation key beside the recipient key, the sink write credential in
@@ -575,3 +674,8 @@ proc runAddonBootstrap*(opts: BootstrapOptions): BootstrapResult =
               ("dpkgLastRun", dpkgLastRun("/var/log/dpkg.log")),
               ("bootId", bootIdNow())],
     attest: true), defaultSite(stateDir))
+  if recoveredFloor.found:
+    # After the first record (spec §6.2 step 5): where the floor came from.
+    recordFloorRecovered(opts.agentTarget, (record: recoveredFloor.record,
+      verdict: recoveredFloor.verdict, raised: floor.raised), floor.path,
+      defaultSite(stateDir))

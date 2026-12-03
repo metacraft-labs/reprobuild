@@ -43,6 +43,10 @@ suite "the engine's deploy-agent ticks are recorded on an add-on host":
   anchors.addAnchor(peerAuth.generateKeypair().publicKey)
   let cfg = AgentConfig(target: "h1", sources: @[root / "m.rdm"],
     anchors: anchors, stateDir: root / "agent")
+  # The floor bootstrap writes for the target the agent is enrolled for
+  # (spec §9.1, G58): the engine's agent on an add-on host refuses a lost
+  # one before it reads a manifest.
+  writeLastAppliedSequence(cfg, 0)
   var deps: AgentDeps
   deps.apply = proc(m: DeployManifest): tuple[ok: bool; message: string]
       {.gcsafe.} = (false, "the apply must not be reached")

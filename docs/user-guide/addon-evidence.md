@@ -525,3 +525,78 @@ command also applies the old line's mark to a new id that has none). The check t
 any hand-over signed by the old key after that point, alerts on any record
 that still arrives under the old id, and checks the new id's silence. A
 retired line with no enrolled successor is itself an alert.
+
+## A host that lost its sequence floor
+
+The deploy agent keeps, for each target, the highest sequence it has
+applied: its sequence floor (`/var/lib/repro/agent/state/deploy-agent/<target>.seq`).
+The floor is what keeps a manifest that is validly signed and not yet
+expired, but older than one the host already applied, from being applied
+again. Bootstrap writes the floor of the target it configures the agent for
+(0 on a new host), so an agent configured for a target whose floor file is
+gone knows that the floor was lost -- by a disk restore, say -- and does not
+read it as 0. Every tick then:
+
+- reads no manifest and applies nothing;
+- reports the outcome `aoFloorMissing` (exit status 2, the class that needs
+  an operator; error code `floor_missing`) in the tick's status and history;
+- records a `floor-missing` detection, which `addon-check` reports as a
+  `DET-AO-7` alert, on every tick until the floor is back.
+
+A floor that is there but empty or unreadable, or is a link or a directory
+rather than a file, is different: the tick fails, and nothing is recovered over it. Move it aside
+first.
+
+The floor comes back from the sink. Every tick's heartbeat carries the
+floor the tick left, under the host's evidence number, which the host's
+attestation key signs. On the sink host, export the host's highest reported
+floor for the target:
+
+```sh
+repro-evidence-sink addon-floor --dir /var/lib/evidence/store \
+  --hosts hosts.txt --host <host-id> --target web-1 --out web-1.floor
+```
+
+It takes, of the host's tick heartbeats for that target whose evidence
+number verifies under the host's enrolled attestation key, the one with the
+highest floor, and writes it as the sink stored it (the file must not
+exist). It exits 1 when there is none. Copy the file to the host and, as
+root, run:
+
+```sh
+repro system addon floor-recover --target web-1 --from web-1.floor
+```
+
+It checks the record again before it writes anything: its signature under
+this host's own attestation key, for this host's own sink credential; that
+it is a deploy-agent tick heartbeat of that target; and that its floor is a
+number. Then it writes the floor, and records a `floor-recovered` audit
+record naming the record it came from. It never lowers a floor: if one is
+there and as high, it is kept. The agent's next tick reads manifests again.
+
+A host that was re-bootstrapped has a new attestation key, and the record
+was signed with its earlier one. Give that key, as the hosts file enrols
+it, with `--attestation-key`:
+
+```sh
+repro system addon floor-recover --target web-1 --from web-1.floor --attestation-key <key>
+```
+
+The record's signature then binds the host id the export names. To
+re-bootstrap a host the sink already knows, give bootstrap the export and
+that key, and it writes the recovered floor instead of 0:
+
+```sh
+repro system addon bootstrap --plan <digest> --target web-1 \
+  --manifest https://deploy.example/web-1.rdm --deploy-signers deploy-signers.anchors \
+  --floor-from web-1.floor --floor-attestation-key <key>
+```
+
+A full-engine `repro deploy-agent` on an add-on host keeps its floor in its
+own `--state-dir`; pass the same directory to `floor-recover` with
+`--state-dir`.
+
+What the signature proves is that the host itself once reported that floor,
+not that it never reported a higher one later. The export is the highest
+floor the sink holds for the host, so carry it to the host by a channel you
+trust.

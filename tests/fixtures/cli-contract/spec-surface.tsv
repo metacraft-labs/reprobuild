@@ -2200,6 +2200,8 @@ flag	repro system addon bootstrap	--defer-recipient-key
 flag	repro system addon bootstrap	--deploy-signers
 flag	repro system addon bootstrap	--evidence-sink
 flag	repro system addon bootstrap	--evidence-sink-ca
+flag	repro system addon bootstrap	--floor-attestation-key
+flag	repro system addon bootstrap	--floor-from
 flag	repro system addon bootstrap	--heartbeat-interval
 flag	repro system addon bootstrap	--manifest
 flag	repro system addon bootstrap	--plan
@@ -2259,6 +2261,11 @@ flag	repro system addon migration-plan	--legacy-secrets-dir
 flag	repro system addon migration-plan	--state-dir
 flag	repro system addon migration-plan	--target
 command	repro system addon resume
+command	repro system addon floor-recover
+flag	repro system addon floor-recover	--attestation-key
+flag	repro system addon floor-recover	--from
+flag	repro system addon floor-recover	--state-dir
+flag	repro system addon floor-recover	--target
 command	repro system addon migrate
 command	repro system addon contain
 flag	repro system addon contain	--operator

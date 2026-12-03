@@ -202,6 +202,13 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
         "preflight plan has the digest given":
       flag plan is string, help = "The preflight plan's digest (required)"
       `bootstrapInputs`
+      flag floorFrom is string,
+        help = "Write the deploy agent's sequence floor from this export " &
+          "of the Evidence sink's record (`repro-evidence-sink addon-floor`), " &
+          "for a host the sink already knows"
+      flag floorAttestationKey is string,
+        help = "With --floor-from: the host's earlier attestation key, as " &
+          "the sink's hosts file enrols it (required)"
     subcmd "evidence-ship", help = "Append every queued evidence record to " &
         "the Evidence sink, then a heartbeat (the shipping unit)":
       boolFlag heartbeat is bool, help = "Send a heartbeat now"
@@ -301,6 +308,16 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
     subcmd "resume":
       help "Let the deploy agent converge again after a " &
           "local rollback paused it"
+    subcmd "floor-recover", help = "Re-establish a lost sequence floor " &
+        "from the Evidence sink's record of it; never lowers a floor":
+      flag target is string, required = true, help = "The deploy target"
+      flag fromFile is string, required = true, perSource = [cli = "from"],
+        help = "The export `repro-evidence-sink addon-floor` wrote"
+      flag attestationKey is string,
+        help = "The attestation key the record is signed with, as hex " &
+          "(default: this host's own)"
+      flag stateDir is string,
+        help = "The agent's state directory (default: the add-on agent's)"
     subcmd "migrate":
       help "Re-render generation 0's objects this build " &
           "renders differently, by one switch"

@@ -769,6 +769,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_addon_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_addon/tests/t_addon_floor_missing.nim",
+    binary: "build/test-bin/t_addon_floor_missing",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"addon-floor-missing-\" & $getCurr..."),
+  TestSpec(
     source: "libs/repro_addon/tests/t_addon_floor_round10.nim",
     binary: "build/test-bin/t_addon_floor_round10",
     defines: @[],

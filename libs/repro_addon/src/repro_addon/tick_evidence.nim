@@ -17,7 +17,7 @@
 ## (``control``). The anchors are host state the heartbeat does not prove;
 ## the off-host check alerts when no tick proved them for a while.
 
-import std/[strutils, times]
+import std/[options, strutils, times]
 
 import repro_infra
 import repro_infra/addon_diagnostics
@@ -29,6 +29,7 @@ import repro_deploy_agent/tick_status
 
 import ./agent_checks
 import ./contain_marker
+import ./floor_record
 import ./agent_record
 import ./evidence
 import ./evidence_ship
@@ -82,6 +83,15 @@ proc tickDetection*(t: RecordedTick; r: TickRefusal):
     if o.errorCode == "quarantined": (true, edRollback, "quarantined", true)
     else: (true, edRollback, "rolled-back", false)
   of aoPaused: (true, edRollback, "paused", true)
+  of aoFloorMissing:
+    # A lost sequence floor (spec §9.1, threat model T2, G58). DET-AO-7's
+    # detector: the floor is the host's protection against a rollback to an
+    # older signed sequence (T2), and DET-AO-7 already reports the other
+    # states in which the agent stops applying until an operator acts (a
+    # quarantined deployment, a paused agent). Repeated on every tick until
+    # the floor is re-established, so off-host only like those two: the
+    # host's own copy is the tick status and history.
+    (true, edRollback, "floor-missing", true)
   of aoUnsupportedBase: (true, edApplyRefusal, "unsupported-base", false)
   of aoOperatorAction: (true, edApplyRefusal, "operator-action", false)
   else: (false, edApplyRefusal, "", false)
@@ -132,13 +142,21 @@ proc manifestControl*(target: string; anchors: TrustAnchors): string =
     "missed: " & e.msg
 
 proc recordTickEvidence*(t: RecordedTick; r: TickRefusal;
-                         site = defaultSite(); anchors: TrustAnchors = nil) =
+                         site = defaultSite(); anchors: TrustAnchors = nil;
+                         floor = "") =
   ## The tick's records: its detection, if it is one, and its heartbeat
   ## (DET-AO-8), which carries the applied sequence the off-host lag check
   ## compares (DET-AO-10) and DET-AO-1's positive control over ``anchors``
   ## (``manifestControl``; ``not-run`` without them). A missed control is a
   ## DET-AO-1 detection of its own. Never raises: a record that cannot be
   ## written is reported on stderr (the journal), and the outcome stands.
+  ##
+  ## ``floor`` is the agent's sequence floor after the tick
+  ## (``agent.floorText``: a decimal, ``missing`` or ``unreadable``); the
+  ## heartbeat carries it as ``floor``, inside the record's signed digest,
+  ## and it is what a lost floor is re-established from (spec §9.1;
+  ## ``repro-evidence-sink addon-floor``, ``floor_record``). "" omits the
+  ## field (a caller that has no agent configuration).
   let o = t.outcome
   var fields = @[("outcome", if t.raised: "tickRaised" else: $o.kind),
                  ("target", o.target), ("sequence", $o.sequence),
@@ -197,7 +215,8 @@ proc recordTickEvidence*(t: RecordedTick; r: TickRefusal;
       fields: fields & @[("intervalMs", $tickIntervalMs(site.confPath)),
                          ("appliedSequence", applied),
                          ("control", control),
-                         ("count", $t.addOnDrift.len)],
+                         ("count", $t.addOnDrift.len)] &
+              (if floor.len > 0: @[(FloorField, floor)] else: @[]),
       attest: true, offHostOnly: true), site)
   except CatchableError as e:
     stderr.write("repro-addon: cannot write the tick's heartbeat: " & e.msg &
@@ -216,6 +235,37 @@ proc engineAgentTick*(cfg: AgentConfig; deps: AgentDeps;
       message: "contained by an operator (" &
         containedMarkerPath(site.stateDir) & "); nothing was fetched or applied")
     return
+  # The engine's agent on an add-on host is enrolled for the target it was
+  # configured with (spec §9.1, threat model G58): a lost floor refuses the
+  # tick before anything is fetched, as the add-on's own units do.
+  var cfg = cfg
+  cfg.floorRequired = true
   result = runAgentTickRecorded(cfg, deps)
   when not mutated("engine-tick-unrecorded"):
-    recordTickEvidence(result, TickRefusal(), site, cfg.anchors)
+    recordTickEvidence(result, TickRefusal(), site, cfg.anchors,
+                       floor = floorText(cfg))
+
+proc recordFloorRecovered*(target: string; r: tuple[record: FloorRecord;
+                           verdict: FloorVerdict; raised: FloorRaise];
+                           floorPath: string; site = defaultSite()) =
+  ## The audit record of a floor re-established from the sink's record
+  ## (spec §9.1, G58): which record it came from and what the floor holds
+  ## now. Numbered by the host's evidence sequence like every root writer's
+  ## record (G57). Never raises: the floor is written already, and a record
+  ## that cannot be written is reported on stderr.
+  try:
+    discard recordEvidence(EvidenceEvent(detector: edRollback,
+      category: ecAudit, trigger: "floor-recovered", kind: "floor-recovered",
+      fields: @[("target", target), ("path", floorPath),
+                ("recovered", $r.verdict.value),
+                ("previous", (if r.raised.previous.isSome:
+                                $r.raised.previous.get else: "missing")),
+                ("floor", $r.raised.floor),
+                ("written", $r.raised.wrote),
+                ("sourceHost", r.record.hostId),
+                ("sourceEvidenceSeq", $r.verdict.evidenceSeq),
+                ("sourceSinkSeq", $r.record.sinkSeq)],
+      attest: true), site)
+  except CatchableError as e:
+    stderr.write("repro-addon: cannot write the floor-recovered record: " &
+      e.msg & "\n")

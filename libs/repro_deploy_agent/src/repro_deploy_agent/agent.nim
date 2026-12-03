@@ -117,6 +117,12 @@ type
                        ## add-on spec §10.1: a running unit's first
                        ## hardening floor is an operator's apply); a retry
                        ## cannot fix it, and the sequence is not recorded
+    aoFloorMissing     ## an agent that must have a sequence floor has
+                       ## none (ReproOS add-on spec §9.1, "The sequence
+                       ## floor"; threat model T2, G58): the floor was
+                       ## lost, so the tick reads no manifest and applies
+                       ## nothing until an operator re-establishes it from
+                       ## an authenticated source
 
   AgentOutcome* = object
     kind*: AgentOutcomeKind
@@ -191,6 +197,20 @@ type
       ## floor): v1, v2, and a v3 envelope with the bundle alone. A ReproOS
       ## add-on agent sets it (spec §13 decision 14); the refusal is
       ## ``aoRejected`` with ``errorCode`` ``attestations_required``.
+    floorRequired*: bool
+      ## This agent is enrolled for ``target``, so its sequence floor must
+      ## exist: an absent ``<target>.seq`` is a lost floor, never "nothing
+      ## applied yet". The tick then refuses with ``aoFloorMissing`` before
+      ## it reads or decodes any manifest, and applies nothing until the
+      ## floor is re-established from an authenticated source (ReproOS
+      ## add-on spec §9.1, "The sequence floor": "Bootstrap writes the floor
+      ## of every target the host is enrolled for, so a missing floor on a
+      ## host that has enrolment state means the floor was lost"; threat
+      ## model T2, G58). Every agent on an add-on host sets it for a target
+      ## it is enrolled for: the split agent's units for the target
+      ## ``/etc/repro/agent.conf`` names, the full engine's agent on the
+      ## add-on route. A ReproOS deploy agent that is not on an add-on host
+      ## leaves it false and keeps the original rule: an absent floor is 0.
 
   DriftProbe* = proc(): seq[string] {.gcsafe.}
     ## Called once per tick, whatever the outcome: what changed on the host
@@ -221,7 +241,9 @@ type
 # A tiny durable file per target: ``<stateDir>/deploy-agent/<safe-target>.seq``
 # holds the highest sequence ever successfully applied for that target. The
 # monotonic gate reads it before deciding to apply and rewrites it after a
-# successful apply. Absent file ⇒ nothing applied yet (sequence 0 floor).
+# successful apply. Absent file ⇒ nothing applied yet (sequence 0 floor) --
+# unless the agent is enrolled (``AgentConfig.floorRequired``), when an
+# absent file is a LOST floor and the tick refuses (``aoFloorMissing``).
 # ---------------------------------------------------------------------------
 
 proc safeTargetName*(target: string): string =
@@ -273,9 +295,48 @@ proc writeStateFileDurably*(path, content: string) =
       discard posix.fsync(d)
       discard posix.close(d)
 
+proc floorMissing*(cfg: AgentConfig): bool =
+  ## Whether ``cfg``'s agent must have a floor (``floorRequired``) and has
+  ## none: nothing at all at ``sequenceStatePath``. Anything that is there
+  ## -- an empty file, a directory, a link -- is not "missing": reading it
+  ## fails the tick closed (``readLastAppliedSequence``).
+  when agentMutated("floor-missing-reads-as-zero"):
+    # FALSIFYING BUILD: an enrolled agent reads a lost floor as 0, as every
+    # agent did before G58.
+    return false
+  let path = sequenceStatePath(cfg)
+  cfg.floorRequired and not (fileExists(path) or symlinkExists(path) or
+                             dirExists(path))
+
+proc floorMissingOutcome*(cfg: AgentConfig): AgentOutcome =
+  ## The tick's refusal when ``floorMissing(cfg)``: nothing was read, so it
+  ## names no sequence or deployment.
+  AgentOutcome(kind: aoFloorMissing, target: cfg.target,
+    message: "the sequence floor " & sequenceStatePath(cfg) & " is " &
+      "missing on a host enrolled for target " & cfg.target & ": it was " &
+      "lost (a disk restore, a re-bootstrap), so no manifest is read and " &
+      "nothing is applied until it is re-established from the sink's " &
+      "record (`repro-evidence-sink addon-floor`, then `repro system addon " &
+      "floor-recover`)",
+    errorCode: "floor_missing")
+
 proc readLastAppliedSequence*(cfg: AgentConfig): uint64 =
   ## The highest sequence ever applied for this target, or 0 when none.
+  ## An enrolled agent (``floorRequired``) has no "none": its absent floor
+  ## raises, so no caller can read a lost floor as 0.
   let path = sequenceStatePath(cfg)
+  if floorMissing(cfg):
+    raise newException(CatchableError, floorMissingOutcome(cfg).message)
+  if cfg.floorRequired and (symlinkExists(path) or dirExists(path)):
+    # An enrolled agent's floor is a regular file it wrote by rename, never
+    # a link or a directory. ``fileExists`` is false for a dangling link and
+    # for a directory, and a link to a file would be read through: either
+    # way something other than the agent's own record would decide the
+    # floor (a dangling one as 0), so it fails the tick closed instead.
+    raise newException(CatchableError, "the sequence floor " & path &
+      " is a link or a directory, not the agent's own file; refusing to " &
+      "read a floor from it (remove it, then re-establish the floor with " &
+      "`repro system addon floor-recover`)")
   if not fileExists(path):
     return 0'u64
   let text = readFile(path).strip()
@@ -300,6 +361,22 @@ proc readLastAppliedSequence*(cfg: AgentConfig): uint64 =
 
 proc writeLastAppliedSequence*(cfg: AgentConfig; sequence: uint64) =
   writeStateFileDurably(sequenceStatePath(cfg), $sequence & "\n")
+
+proc floorText*(cfg: AgentConfig): string =
+  ## The floor as a tick's heartbeat reports it (``floor``): its decimal,
+  ## ``missing`` when there is no file, ``unreadable`` when there is one
+  ## that does not parse. Never raises. The sink's record of it is what a
+  ## lost floor is recovered from (``repro-evidence-sink addon-floor``).
+  let path = sequenceStatePath(cfg)
+  if not (fileExists(path) or symlinkExists(path) or dirExists(path)):
+    return "missing"
+  try:
+    let text = readFile(path).strip()
+    if text.len == 0 or not text.allCharsInSet(Digits) or text.len > 20:
+      return "unreadable"
+    $parseBiggestUInt(text)
+  except CatchableError:
+    "unreadable"
 
 # ---------------------------------------------------------------------------
 # Quarantine (``aoRolledBack``) and the operator's pause (``aoPaused``).
@@ -695,6 +772,11 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   ## the only side effects are the durable last-applied-sequence file
   ## (on a successful apply) and whatever ``deps.apply`` does.
   doAssert deps.apply != nil, "agent apply hook must be set"
+  # -- LOST FLOOR (ReproOS add-on spec §9.1, threat model T2, G58) --------
+  # First, before a manifest is read or decoded: an enrolled agent whose
+  # floor is gone cannot tell a replayed older sequence from a new one.
+  if floorMissing(cfg):
+    return floorMissingOutcome(cfg)
   let sel = selectManifest(cfg, deps)
   if not sel.found:
     return sel.outcome
