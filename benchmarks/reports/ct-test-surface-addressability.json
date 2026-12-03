@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22530,
-      "suite": 5300
+      "case": 22550,
+      "suite": 5303
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26805,
+      "nim-unittest": 26828,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27830,
+    "itemsTotal": 27853,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,21 +349,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22530,
-    "casesAddressableThroughTheSurface": 21211,
+    "caseItemsInCatalog": 22550,
+    "casesAddressableThroughTheSurface": 21231,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22510,
+    "distinctCaseIdentities": 22530,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3409,
-      "compared": 3418,
+      "agree": 3412,
+      "compared": 3421,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3418,
+    "sourcesAddressableThroughTheSurface": 3421,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3426,
-    "trackedStaticCaseCount": 21627
+    "trackedNimSuiteSources": 3429,
+    "trackedStaticCaseCount": 21647
   },
   "schemaVersion": 2,
   "surface": {
@@ -413,6 +413,7 @@
     "libs/repro_addon/tests/t_addon_egress_observer.nim",
     "libs/repro_addon/tests/t_addon_egress_round25.nim",
     "libs/repro_addon/tests/t_addon_engine_agent_route.nim",
+    "libs/repro_addon/tests/t_addon_engine_agent_split_and_sink.nim",
     "libs/repro_addon/tests/t_addon_engine_agent_tick_records.nim",
     "libs/repro_addon/tests/t_addon_entry_type_checks_on_every_release_architecture.nim",
     "libs/repro_addon/tests/t_addon_etc_write_never_follows_symlinks.nim",
@@ -1978,7 +1979,9 @@
     "tests/e2e/addon/t_e2e_addon_divert_survives_package_upgrade.nim",
     "tests/e2e/addon/t_e2e_addon_drill_fetch_compromise.nim",
     "tests/e2e/addon/t_e2e_addon_egress_observer.nim",
+    "tests/e2e/addon/t_e2e_addon_engine_agent_decoders_are_unprivileged.nim",
     "tests/e2e/addon/t_e2e_addon_engine_agent_enforces_a8.nim",
+    "tests/e2e/addon/t_e2e_addon_engine_agent_no_plaintext_secret_on_disk.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_credential_is_append_only.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_enrol.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_migration.nim",

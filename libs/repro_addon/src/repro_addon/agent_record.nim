@@ -14,6 +14,8 @@
 import std/[os, posix, strutils]
 
 import repro_deploy_agent/agent
+import repro_deploy_agent/agent_mutations
+from repro_deploy_agent/secrets import RamfsMagic, fdFsType
 import repro_infra
 
 import ./ledger
@@ -279,6 +281,62 @@ proc legacySecretsDirTrustError*(dir: string;
     let why = legacySecretsTrustError(st.isDir, st.isLink, st.uid, st.mode)
     if why.len > 0: return p & " " & why
 
+var
+  OPathFlag {.importc: "O_PATH", header: "<fcntl.h>".}: cint
+  ODirectoryFlag {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+  ONoFollowFlag {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  OCloExecFlag {.importc: "O_CLOEXEC", header: "<fcntl.h>".}: cint
+
+proc hostView*(path: string): string =
+  ## ``path`` as PID 1 -- and so systemd, which reads every
+  ## ``LoadCredential=`` source -- sees it: through ``/proc/1/root`` when
+  ## this process can follow it (root), else as it is. The engine's agent
+  ## may run in a mount namespace of its own (a unit's ``ProtectSystem=``),
+  ## where a mount PID 1 sees need not be visible.
+  if geteuid() == 0 and dirExists("/proc/1/root/"): "/proc/1/root" & path
+  else: path
+
+proc ramfsMountError*(path: string): string =
+  ## "" when ``path`` (opened as given, its last component never followed)
+  ## is the root of a ramfs mount: on a ramfs (``fstatfs``, the
+  ## descriptor's own filesystem) and on another device than its parent
+  ## directory. Else why not. A ramfs page is never written to a disk or
+  ## to swap (add-on spec §10.3, *Where plaintext lives*); a directory
+  ## that is only *inside* a ramfs is refused too, because the rule names
+  ## the mount that serves the registered directory and nothing else.
+  when agentMutated("engine-agent-secrets-dir-any-fs"):
+    return ""
+  let fd = posix.open(path.cstring,
+    O_RDONLY or ODirectoryFlag or ONoFollowFlag or OCloExecFlag)
+  if fd < 0:
+    return "cannot be opened as a directory without following a link: " &
+      osErrorMsg(osLastError())
+  defer: discard posix.close(fd)
+  let t = fdFsType(fd)
+  if t != RamfsMagic:
+    return "is not a ramfs mount (filesystem type 0x" & toHex(int(t), 8) &
+      "); its plaintext would reach a disk or swap"
+  var st, pst: Stat
+  if fstat(fd, st) != 0 or stat(cstring(path & "/.."), pst) != 0:
+    return "cannot be stat'ed: " & osErrorMsg(osLastError())
+  if st.st_dev == pst.st_dev:
+    return "is inside a ramfs but is not the mount's root"
+  ""
+
+proc legacySecretsSinkError*(dir: string; hostRoot = "<auto>"): string =
+  ## The rules a registered legacy secrets directory meets whenever it is
+  ## registered or an apply names it (add-on spec §10.3, *Legacy delivery*;
+  ## decision 199): ``legacySecretsDirTrustError`` for its path and every
+  ## directory from /var/lib/repro down to it, and a ramfs mount point
+  ## (``ramfsMountError``), both as PID 1 sees them. ``hostRoot`` names the
+  ## prefix to read through ("" for none; by default ``hostView``'s).
+  let root = if hostRoot == "<auto>": hostView("") else: hostRoot
+  result = legacySecretsDirTrustError(dir, proc(p: string): LegacyStat =
+    lstatLegacy(root & p))
+  if result.len == 0:
+    let why = ramfsMountError(root & dir)
+    if why.len > 0: result = dir & " " & why
+
 proc registeredLegacySecretsDirs*(stateDir: string): seq[string] =
   ## The current agent's secrets directory, when it is registered and still
   ## trusted (``legacySecretsDirTrustError``); empty otherwise. At most one:
@@ -294,12 +352,24 @@ proc registeredLegacySecretsDirs*(stateDir: string): seq[string] =
 proc registerLegacySecretsDir*(stateDir, dir: string) =
   ## Record the agent's `--secrets-dir`, replacing any directory registered
   ## before (only the current agent's is accepted; durable like the
-  ## agent-state registry). Refuses one ``legacySecretsDirTrustError``
-  ## names.
-  let why = legacySecretsDirTrustError(dir)
+  ## agent-state registry). Refuses one ``legacySecretsSinkError`` names:
+  ## since decision 199 the directory is a ramfs mount, so a registration
+  ## never accepts a directory on disk.
+  ##
+  ## A *read* of the registry (``registeredLegacySecretsDirs``, for a
+  ## rollback, a recovery or a replay) holds the directory to the path and
+  ## ownership rules only. Those units only name the files; what writes
+  ## plaintext into the directory is the agent, which refuses one that is
+  ## not a ramfs mount before it opens a sealed section. A boot-time
+  ## recovery that runs before the agent has mounted the sink again must
+  ## not be refused for it.
+  let why = legacySecretsSinkError(dir)
   if why.len > 0:
     raise newException(AgentRecordError, "cannot register the legacy " &
-      "secrets directory: " & why)
+      "secrets directory: " & why & " (run `repro deploy-agent secrets-sink` " &
+      "with the agent's --target, --state-dir, --secrets-key, --secrets-dir " &
+      "and --allowed-signers to make it the ramfs sink, moving what it " &
+      "holds off the disk)")
   let path = legacySecretsDirsPath(stateDir)
   if fileExists(path):
     try:

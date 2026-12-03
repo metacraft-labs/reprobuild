@@ -26,6 +26,7 @@ import repro_deploy_agent/apply_hook
 import repro_infra
 import repro_infra/addon_diagnostics
 import repro_profile
+from repro_dsl_stdlib/packages/apt_closure import AptDebFetcher
 
 import ./addon_apply
 import ./agent_checks
@@ -44,6 +45,13 @@ type
   AddonApplyFn* = proc(o: AddonApplyOptions): AddonApplyResult {.closure,
                                                                gcsafe.}
     ## `runAddonApply` in production; a test records the options.
+  OutputsInstaller* = proc(m: DeployManifest;
+                           actions: seq[ProfileBuildAction]): string
+      {.closure, gcsafe.}
+    ## Puts the build actions' outputs an unprivileged fetch staged into
+    ## the store, each verified against its pinned closure digest first
+    ## (``engine_split.stagedInstaller``); "" or why not. With one, the
+    ## switch builds and substitutes nothing itself.
 
 proc hostAddonStateDir*(pointer = AddonStateDirPointer): string =
   ## The add-on's state directory on this host: the one bootstrap recorded,
@@ -135,7 +143,9 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
                           driftSink: proc(d: string) {.closure, gcsafe.} = nil;
                           unitNames: UnitNamesResolver = systemdUnitNames;
                           legacySecretsDir = "";
-                          storeRoot = StoreRoot):
+                          storeRoot = StoreRoot;
+                          installOutputs: OutputsInstaller = nil;
+                          aptFetch: AptDebFetcher = nil):
     ApplyHook =
   ## The agent's apply on an add-on host: the manifest's profile through
   ## the add-on switch into ``stateDir``, recording the manifest's
@@ -160,6 +170,13 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
   ## ``legacySecretsDir`` is the full engine's `--secrets-dir`: registered
   ## with the add-on, a hand-written `LoadCredential=` from under it is the
   ## legacy delivery §10.3 accepts.
+  ##
+  ## ``installOutputs`` and ``aptFetch`` are the root half's sources when
+  ## an unprivileged fetch staged the outputs and the archives (spec §9.1,
+  ## decision 199): the outputs are verified and installed before the
+  ## switch, which then neither builds nor substitutes (no dispatcher, no
+  ## actions) and takes each ``.deb`` from the staged copy, never the
+  ## network.
   let run = if apply != nil: apply else: defaultAddonApply()
   result = proc(m: DeployManifest): tuple[ok: bool; message: string] {.gcsafe.} =
     {.cast(gcsafe).}:
@@ -222,14 +239,21 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
           if bad.len > 0:
             return (false, "build action " & a.id & " may not materialise " &
               "there: " & bad & "; nothing was written")
+      if installOutputs != nil:
+        let why = installOutputs(m, actions)
+        if why.len > 0:
+          return (false, why)
       try:
         if agentStateDir.len > 0:
           registerAgentState(stateDir, agentStateDir)
         if legacySecretsDir.len > 0:
           registerLegacySecretsDir(stateDir, legacySecretsDir)
+        let staged = installOutputs != nil
         let r = run(AddonApplyOptions(stateDir: stateDir,
           hostIdentity: hostIdentity, userProfileText: text,
-          buildActions: actions, buildActionDispatcher: dispatcher,
+          buildActions: (if staged: @[] else: actions),
+          buildActionDispatcher: (if staged: nil else: dispatcher),
+          aptFetch: aptFetch,
           agentRecord: agentRecordOf(m), agentSequence: m.sequence,
           rollbackFloor: m.rollbackFloor,
           legacySecretsDirs: (if legacySecretsDir.len > 0: @[legacySecretsDir]

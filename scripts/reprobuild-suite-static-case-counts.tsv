@@ -54,6 +54,7 @@ libs/repro_addon/tests/t_addon_egress_drop_round26.nim	nim	4
 libs/repro_addon/tests/t_addon_egress_observer.nim	nim	15
 libs/repro_addon/tests/t_addon_egress_round25.nim	nim	9
 libs/repro_addon/tests/t_addon_engine_agent_route.nim	nim	4
+libs/repro_addon/tests/t_addon_engine_agent_split_and_sink.nim	nim	18
 libs/repro_addon/tests/t_addon_engine_agent_tick_records.nim	nim	1
 libs/repro_addon/tests/t_addon_entry_type_checks_on_every_release_architecture.nim	nim	1
 libs/repro_addon/tests/t_addon_etc_write_never_follows_symlinks.nim	nim	8
@@ -1619,7 +1620,9 @@ tests/e2e/addon/t_e2e_addon_detectors_positive_controls.nim	nim	1
 tests/e2e/addon/t_e2e_addon_divert_survives_package_upgrade.nim	nim	1
 tests/e2e/addon/t_e2e_addon_drill_fetch_compromise.nim	nim	1
 tests/e2e/addon/t_e2e_addon_egress_observer.nim	nim	1
+tests/e2e/addon/t_e2e_addon_engine_agent_decoders_are_unprivileged.nim	nim	1
 tests/e2e/addon/t_e2e_addon_engine_agent_enforces_a8.nim	nim	1
+tests/e2e/addon/t_e2e_addon_engine_agent_no_plaintext_secret_on_disk.nim	nim	1
 tests/e2e/addon/t_e2e_addon_evidence_credential_is_append_only.nim	nim	1
 tests/e2e/addon/t_e2e_addon_evidence_enrol.nim	nim	1
 tests/e2e/addon/t_e2e_addon_evidence_migration.nim	nim	1

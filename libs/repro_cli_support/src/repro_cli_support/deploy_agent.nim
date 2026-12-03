@@ -60,11 +60,17 @@ import ./cli_program
 # Windows too. `scripts/check_portable_engine_closure.sh` is the gate.
 when defined(linux):
   import repro_addon/addon_apply
+  import repro_addon/agent_record
+  import repro_addon/agent_split
   import repro_addon/agent_switch
+  import repro_addon/contain_marker
+  import repro_addon/engine_sink
+  import repro_addon/engine_split
   import repro_addon/evidence as addonEvidence
   import repro_addon/tick_evidence
   import repro_addon/verified_compile
   from repro_core/source_root import publicCliImagePath
+  from repro_dsl_stdlib/packages/apt_closure import AptDebFetcher
 # Portable (constants and a template): the engine agent's pin check uses it on
 # every host.
 import repro_deploy_agent/agent_mutations
@@ -286,16 +292,95 @@ proc runDeployAgentCompileProfile*(c: ReproCommandLineDeployAgentCompileProfile)
     writeFile(revisionOut, ReprobuildSourceRevision & "\n")
   0
 
+proc runDeployAgentFetchStage(c: ReproCommandLineDeployAgentFetchStage): int =
+  ## ``repro deploy-agent fetch-stage``: the unprivileged half of the full
+  ## engine's tick on a ReproOS add-on host (add-on spec §9.1, decision
+  ## 199). The root half starts it as a transient unit under a dynamic user
+  ## (``repro_addon/engine_split``); it refuses to run as root.
+  when defined(linux):
+    runEngineFetchStage(c.target, c.manifest, c.allowedSigners,
+                        c.profileCompiler, c.fetchTimeoutMs)
+  else:
+    stderr.writeLine("repro deploy-agent fetch-stage: only a Linux add-on " &
+      "host splits its agent")
+    2
+
+proc runDeployAgentSecretsSink(c: ReproCommandLineDeployAgentSecretsSink): int =
+  ## ``repro deploy-agent secrets-sink --target T --state-dir S
+  ## --secrets-key K --secrets-dir D --allowed-signers F [--boot]``: make
+  ## ``D`` the ramfs sink the agent's tick requires on a ReproOS add-on
+  ## host (add-on spec §10.3, *Legacy delivery*; decision 199), moving any
+  ## plaintext it held on disk into the ramfs and off the disk, write the
+  ## last applied secrets again from the kept envelope, and start the
+  ## consumers that failed without them. A host runs it before the agent's
+  ## ticks (the agent unit's ``ExecStartPre=``) and at boot. Exit 0 when
+  ## the sink serves ``D``; 1 when it could not be made so (with
+  ## ``--boot``: reported, exit 0); 2 on a usage error.
+  when defined(linux):
+    if c.scrubCovered:
+      # The host-namespace half of the scrub (``engine_sink.scrubInHost``).
+      if c.secretsDir.len == 0:
+        stderr.writeLine("repro deploy-agent secrets-sink: --scrub-covered " &
+          "needs --secrets-dir")
+        return 2
+      let why = legacySecretsDirError(c.secretsDir)
+      if why.len > 0:
+        echo ScrubErrorPrefix & why
+        return 1
+      let r = scrubUnderMount(c.secretsDir)
+      for p in r.scrubbed: echo ScrubbedPrefix & p
+      if r.error.len > 0:
+        echo ScrubErrorPrefix & r.error
+        return 1
+      return 0
+    if c.target.len == 0 or c.stateDir.len == 0 or c.secretsKey.len == 0 or
+        c.secretsDir.len == 0 or c.allowedSigners.len == 0:
+      stderr.writeLine("repro deploy-agent secrets-sink: --target, " &
+        "--state-dir, --secrets-key, --secrets-dir and --allowed-signers " &
+        "are required")
+      return 2
+    var o = SinkOptions(secretsDir: c.secretsDir, secretsKey: c.secretsKey,
+      stateDir: absolutePath(c.stateDir), target: c.target,
+      hostRoot: hostView(""), scrubber: launcherOf(publicCliImagePath()))
+    # A contained host (decision 51) or a paused agent (§9.3): the sink is
+    # still made safe, nothing is written or started.
+    o.quiesced = isContained(hostAddonStateDir()) or
+      readPauseMarker(o.stateDir).paused
+    try:
+      o.anchors = loadAllowedSigners(c.allowedSigners)
+      let r = ensureSecretsSink(o)
+      echo "repro deploy-agent secrets-sink"
+      echo "  secrets dir   : " & c.secretsDir & " (ramfs" &
+        (if r.mounted: ", mounted now)" else: ")")
+      for p in r.migrated: echo "  moved off disk: " & p
+      for p in r.scrubbed: echo "  disk copy gone: " & p
+      echo "  rematerialised: " & $r.rematerialised
+      for u in r.restarted: echo "  restarted     : " & u
+      for n in r.notes: echo "  note          : " & n
+      return 0
+    except CatchableError as e:
+      stderr.writeLine("repro deploy-agent secrets-sink: " & e.msg)
+      return (if c.boot: 0 else: 1)
+  else:
+    stderr.writeLine("repro deploy-agent secrets-sink: only a Linux add-on " &
+      "host has a ramfs secrets sink")
+    2
+
 proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
   ## ``repro deploy-agent`` entrypoint (one tick), or ``repro deploy-agent
   ## keygen`` (see `runDeployAgentKeygen`), or ``compile-profile``
-  ## (`runDeployAgentCompileProfile`). The command line is parsed from
-  ## repro's description (``repro_cli_support/cli_description``).
+  ## (`runDeployAgentCompileProfile`), ``fetch-stage`` or ``secrets-sink``.
+  ## The command line is parsed from repro's description
+  ## (``repro_cli_support/cli_description``).
   case conf.command
   of ReproCommandLineDeployAgentCommand.keygen:
     return runDeployAgentKeygen(conf.keygen.secretsKey)
   of ReproCommandLineDeployAgentCommand.compileProfile:
     return runDeployAgentCompileProfile(conf.compileProfile)
+  of ReproCommandLineDeployAgentCommand.fetchStage:
+    return runDeployAgentFetchStage(conf.fetchStage)
+  of ReproCommandLineDeployAgentCommand.secretsSink:
+    return runDeployAgentSecretsSink(conf.secretsSink)
   of ReproCommandLineDeployAgentCommand.call:
     discard
   let c = conf.call
@@ -474,6 +559,11 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
   var deps: AgentDeps
   var throughAddonSwitch = false
   var addonStateForEvidence = ""
+  var engineCopyDir = ""
+    ## The root half's copy of what the unprivileged fetch staged (A20).
+  var preTick: RecordedTick
+  var havePreTick = false
+    ## The fetch staged no manifest: its outcome is the tick's.
   when defined(linux):
     let (addonState, pointerUntrusted) = hostAddonStateDirChecked()
     let route = engineAgentRoute(addonState, flags.stateDir, pointerUntrusted)
@@ -502,6 +592,29 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
       stderr.writeLine("repro deploy-agent: " & msg)
       return 2
     if route == earAddonSwitch:
+      # Decision 199 (A20): on an add-on host this process is only the
+      # narrow root half. It leaves the network before anything is
+      # fetched, and the fetch, the decoders, the profile compile and the
+      # extraction of cache archives run in an unprivileged transient unit
+      # (``repro_addon/engine_split``); this process applies only what that
+      # unit staged, after verifying it again. The falsifying build
+      # ``engine-agent-decodes-as-root`` keeps the pre-A20 single root
+      # process with the network.
+      const splitTick = not agentMutated("engine-agent-decodes-as-root")
+      when splitTick:
+        let netWhy = dropRootNetwork()
+        if netWhy.len > 0:
+          let msg = "the root half could not leave the network, so " &
+            "nothing was fetched or applied: " & netWhy
+          stderr.writeLine("repro deploy-agent: " & msg)
+          var rec = tickStatusForRaise(flags.target, msg)
+          rec.exitCode = 1
+          rec.errorCode = "root_network_not_dropped"
+          recordTick(flags.stateDir, flags.target, rec)
+          recordTickEvidence(RecordedTick(raised: true, error: msg,
+            exitCode: 1), TickRefusal(), addonEvidence.defaultSite(addonState),
+            anchors)
+          return 1
       if needsLegacyMigration(addonState, flags.stateDir):
         let legacyGen = legacyAgentGeneration(flags.stateDir)
         try:
@@ -520,7 +633,6 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
           rec.errorCode = "addon_migration_failed"
           recordTick(flags.stateDir, flags.target, rec)
           return 1
-      let ctx = FixtureContext(filePrefix: flags.stateDir)
       # An add-on host's agent is held to the add-on agent's rules (A8,
       # owner decision B3): the v3 attestation block is required (freshness,
       # the rollback floor, the closure-digest pins), and a source profile
@@ -528,19 +640,97 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
       # applied only when the compile reproduces the producer's signed pin.
       when not agentMutated("engine-agent-skips-a8"):
         cfg.requireAttestations = true
+      # The --secrets-dir is a ramfs sink (spec §10.3, *Legacy delivery*;
+      # decision 199): the sealed section is opened only into a directory
+      # that is a ramfs mount, as PID 1 -- which reads every
+      # LoadCredential= source -- sees it; every file is written through
+      # that view and checked to be on the ramfs; the section applied
+      # last is kept, sealed, for `secrets-sink` to re-materialise after a
+      # reboot; and a converged tick writes it again when it is missing.
+      if flags.secretsKey.len > 0:
+        cfg.secretsDirCheck = proc(dir: string): string {.gcsafe.} =
+          {.cast(gcsafe).}:
+            legacySecretsSinkError(dir)
+        cfg.secretsWriteRoot = hostView("")
+        cfg.secretsRequireRamfs =
+          not agentMutated("engine-agent-secrets-dir-any-fs")
+        # The plaintext only in a buffer locked in RAM, in a process that
+        # writes no core (decision 25), never in an ordinary string.
+        let openKey = flags.secretsKey
+        let requireRamfs = cfg.secretsRequireRamfs
+        cfg.secretsOpener = proc(m: DeployManifest; destDir: string): int
+            {.gcsafe.} =
+          {.cast(gcsafe).}:
+            openSealedLocked(openKey, m.target, m.secrets, destDir,
+                             requireRamfs)
+        cfg.rematerialiseConverged = true
+        let keepState = flags.stateDir
+        let keepTarget = flags.target
+        cfg.keepSealed = proc(m: DeployManifest; envelope: seq[byte])
+            {.gcsafe.} =
+          {.cast(gcsafe).}:
+            keepSealedEnvelope(keepState, keepTarget, envelope)
       let engineExe = launcherOf(publicCliImagePath())
-      let compiler: ManifestCompiler = proc(m: DeployManifest):
-          tuple[ok: bool; canonical, actionsJson, revision, error: string]
-          {.gcsafe.} =
-        {.cast(gcsafe).}:
-          try:
-            unprivilegedCompile(engineExe, m)
-          except CatchableError as e:
-            (false, "", "", "", e.msg)
-      deps = AgentDeps(
-        apply: addonAgentApplyHook(addonState, host, flags.stateDir,
-          compiler, mkBuildActionDispatcher(flags.cacheRoot, ctx),
-          legacySecretsDir = flags.secretsDir))
+      when splitTick:
+        var compiler: ManifestCompiler = nil
+        var installer: OutputsInstaller = nil
+        var debs: AptDebFetcher = nil
+        # A contained host (decision 51) fetches nothing: the tick below
+        # reports the containment and applies nothing.
+        if not isContained(addonState):
+          var hidden = @[absolutePath(flags.stateDir),
+                         absolutePath(flags.cacheRoot)]
+          if flags.secretsKey.len > 0: hidden.add(absolutePath(flags.secretsKey))
+          if flags.secretsDir.len > 0: hidden.add(absolutePath(flags.secretsDir))
+          let fetched = runEngineFetch(engineExe, flags.target, flags.sources,
+            flags.allowedSigners, flags.stateDir / "engine-fetch", hidden,
+            flags.fetchTimeoutMs, hostRoot = hostView(""))
+          if not fetched.ok:
+            let msg = "the unprivileged fetch staged nothing, so nothing " &
+              "was applied: " & fetched.error
+            stderr.writeLine("repro deploy-agent: " & msg)
+            var rec = tickStatusForRaise(flags.target, msg)
+            rec.exitCode = 1
+            rec.errorCode = "engine_fetch_failed"
+            recordTick(flags.stateDir, flags.target, rec)
+            recordTickEvidence(RecordedTick(outcome: AgentOutcome(
+              kind: aoSourceError, target: flags.target, message: msg,
+              errorCode: "engine_fetch_failed"), exitCode: 1),
+              TickRefusal(), addonEvidence.defaultSite(addonState), anchors)
+            return 1
+          engineCopyDir = fetched.copyDir
+          if not fileExists(engineCopyDir / StagedManifestName):
+            # The fetch selected nothing (waiting, a refused or malformed
+            # manifest, a source error): its word, recorded as the tick.
+            let o = stagedFetchOutcome(engineCopyDir, flags.target)
+            preTick = RecordedTick(outcome: o,
+                                   exitCode: deployAgentExitCode(o.kind))
+            havePreTick = true
+          else:
+            # The tick decodes and verifies this copy again; the compiled
+            # profile, the outputs and the archives come from it too.
+            cfg.sources = @[engineCopyDir / StagedManifestName]
+            compiler = stagedCompiler(engineCopyDir)
+            installer = stagedInstaller(engineCopyDir, addonState)
+            debs = stagedDebs(engineCopyDir)
+        deps = AgentDeps(
+          apply: addonAgentApplyHook(addonState, host, flags.stateDir,
+            compiler, nil, legacySecretsDir = flags.secretsDir,
+            installOutputs = installer, aptFetch = debs))
+      else:
+        let ctx = FixtureContext(filePrefix: flags.stateDir)
+        let compiler: ManifestCompiler = proc(m: DeployManifest):
+            tuple[ok: bool; canonical, actionsJson, revision, error: string]
+            {.gcsafe.} =
+          {.cast(gcsafe).}:
+            try:
+              unprivilegedCompile(engineExe, m)
+            except CatchableError as e:
+              (false, "", "", "", e.msg)
+        deps = AgentDeps(
+          apply: addonAgentApplyHook(addonState, host, flags.stateDir,
+            compiler, mkBuildActionDispatcher(flags.cacheRoot, ctx),
+            legacySecretsDir = flags.secretsDir))
       throughAddonSwitch = true
       addonStateForEvidence = addonState
   if not throughAddonSwitch:
@@ -568,8 +758,27 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
   var tick: RecordedTick
   when defined(linux):
     if throughAddonSwitch:
-      tick = engineAgentTick(cfg, deps,
-        addonEvidence.defaultSite(addonStateForEvidence))
+      let site = addonEvidence.defaultSite(addonStateForEvidence)
+      if havePreTick:
+        tick = preTick
+        recordTick(flags.stateDir, flags.target, tickStatusFor(tick.outcome))
+        recordTickEvidence(tick, TickRefusal(), site, cfg.anchors)
+      else:
+        tick = engineAgentTick(cfg, deps, site)
+      # The copy has served this tick; the next one copies afresh.
+      if engineCopyDir.len > 0:
+        try: removeDir(engineCopyDir) except CatchableError: discard
+      # A consumer a boot started before its secrets were back failed
+      # without them; once the sink serves them it is started again.
+      # Not on a contained host, nor while a rollback has paused the agent:
+      # neither starts what the operator stopped.
+      if flags.secretsKey.len > 0 and
+          not isContained(addonStateForEvidence) and
+          not readPauseMarker(flags.stateDir).paused and
+          legacySecretsSinkError(flags.secretsDir).len == 0:
+        for u in restartCredentialConsumers(flags.secretsDir):
+          echo "repro deploy-agent: started " & u & " again: its " &
+            "credentials are in " & flags.secretsDir & " now"
     else:
       tick = runAgentTickRecorded(cfg, deps)
   else:

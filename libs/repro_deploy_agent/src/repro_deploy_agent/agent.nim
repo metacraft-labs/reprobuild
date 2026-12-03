@@ -181,6 +181,41 @@ type
       ## the host's recipient key and the profile's declarations, staged
       ## sealed for the apply, and materialised only into a ramfs, per
       ## service, by the apply (`repro_addon/secrets_ops`).
+    secretsDirCheck*: proc(dir: string): string {.gcsafe.}
+      ## When set, asked about ``secretsDir`` before the recipient key is
+      ## read or the sealed section opened; a non-empty answer is why the
+      ## directory may not receive plaintext, and the tick ends
+      ## ``aoSecretsFailed`` (``errorCode`` ``secrets_dir_not_ramfs``) with
+      ## nothing opened or written. The full engine's agent on a ReproOS
+      ## add-on host sets it: its ``--secrets-dir`` must be a ramfs mount
+      ## (add-on spec §10.3, *Legacy delivery*; decision 199).
+    secretsWriteRoot*: string
+      ## Prefix of every path the opened secrets are written through ("":
+      ## none). ``/proc/1/root`` on an add-on host, so they land in the
+      ## mount namespace systemd reads ``LoadCredential=`` sources from,
+      ## whatever namespace this process runs in.
+    secretsOpener*: proc(m: DeployManifest; destDir: string): int {.gcsafe.}
+      ## When set, opens ``m``'s sealed section and writes it under
+      ## ``destDir`` instead of ``openSecrets`` + ``materialiseSecrets``
+      ## (which hold the plaintext in ordinary, swappable memory); returns
+      ## the files written, raises on failure. The full engine's agent on a
+      ## ReproOS add-on host sets it to one that keeps the plaintext in a
+      ## buffer locked in RAM in a process that cannot dump core
+      ## (``repro_addon/engine_sink``; add-on spec §10.3, decision 25).
+    secretsRequireRamfs*: bool
+      ## Refuse to write a secret whose file is not on a ramfs, read with
+      ## ``fstatfs`` from the descriptor the plaintext would go through
+      ## (``materialiseSecrets``' ``requireRamfs``).
+    keepSealed*: proc(m: DeployManifest; envelope: seq[byte]) {.gcsafe.}
+      ## When set, given the verified envelope of every manifest whose
+      ## sealed section this tick materialised, so the section can be
+      ## re-opened later without the network (after a reboot empties a
+      ## ramfs). It must not raise.
+    rematerialiseConverged*: bool
+      ## On a tick that is converged at the last applied sequence, open the
+      ## selected manifest's sealed section again and write it (same bytes,
+      ## same files): after a reboot, or a move of ``secretsDir`` onto a
+      ## ramfs, the files are there again by the next tick.
     floorDir*: string
       ## Where the last-applied sequence lives when not under ``stateDir``
       ## (empty: under it). Only a falsifying test build of the ReproOS
@@ -690,6 +725,36 @@ proc selectManifest*(cfg: AgentConfig; deps: AgentDeps): Selection =
   result = Selection(found: true, manifest: selected,
     bytes: trusted[^1].bytes, source: trusted[^1].source)
 
+proc openIntoSecretsDir(cfg: AgentConfig; selected: DeployManifest):
+    tuple[ok: bool; errorCode, message: string] =
+  ## Open ``selected``'s sealed section with the recipient key and write it
+  ## under ``secretsDir`` -- after ``secretsDirCheck`` has accepted the
+  ## directory, so a directory that may not hold plaintext is refused
+  ## before the key is read or a byte is decrypted.
+  if cfg.secretsKeyPath.len == 0 or cfg.secretsDir.len == 0:
+    return (false, "secrets_not_configured",
+      "manifest carries a sealed secrets section but this agent " &
+      "has no --secrets-key/--secrets-dir configured; refusing to apply " &
+      "desired state whose secrets would be missing")
+  if cfg.secretsDirCheck != nil:
+    let why = cfg.secretsDirCheck(cfg.secretsDir)
+    if why.len > 0:
+      return (false, "secrets_dir_not_ramfs",
+        "the sealed section was not opened: --secrets-dir " &
+        cfg.secretsDir & " may not hold plaintext: " & why)
+  try:
+    if cfg.secretsOpener != nil:
+      discard cfg.secretsOpener(selected, cfg.secretsWriteRoot & cfg.secretsDir)
+    else:
+      let recipientKey = peerAuth.loadPrivateKeyFile(cfg.secretsKeyPath)
+      let opened = openSecrets(recipientKey, selected.target, selected.secrets)
+      discard materialiseSecrets(opened, cfg.secretsWriteRoot & cfg.secretsDir,
+                                 requireRamfs = cfg.secretsRequireRamfs)
+  except CatchableError as e:
+    return (false, "secrets_failed",
+      "sealed secrets could not be opened: " & e.msg)
+  (true, "", "")
+
 proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   ## One poll+verify+apply pass. Pure with respect to injected deps —
   ## the only side effects are the durable last-applied-sequence file
@@ -761,6 +826,20 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
     if selected.hasAttestations and selected.sequence == lastApplied and
         selected.issuedAt > readLastIssuedAt(cfg):
       writeLastIssuedAt(cfg, selected.issuedAt)
+    # The deployment this host already runs, whose secrets a reboot (a
+    # ramfs is empty after one) or a move of the directory onto a ramfs
+    # took away: written again, from the same signed section. Only the
+    # sequence applied last: an older one's secrets are not this host's.
+    if cfg.rematerialiseConverged and cfg.secretsSink == nil and
+        selected.hasSecrets and selected.sequence == lastApplied:
+      let r = openIntoSecretsDir(cfg, selected)
+      if not r.ok:
+        return AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
+          sequence: selected.sequence, deploymentId: selected.deploymentId,
+          message: "converged at sequence " & $lastApplied & ", and its " &
+            "secrets could not be written again: " & r.message,
+          errorCode: r.errorCode)
+      if cfg.keepSealed != nil: cfg.keepSealed(selected, sel.bytes)
     return AgentOutcome(kind: aoConverged, target: cfg.target,
       sequence: selected.sequence, deploymentId: selected.deploymentId,
       message: "already converged at sequence " & $lastApplied &
@@ -798,22 +877,11 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
         message: "sealed secrets were not accepted: " & refused,
         errorCode: "secrets_failed")
   elif selected.hasSecrets:
-    if cfg.secretsKeyPath.len == 0 or cfg.secretsDir.len == 0:
+    let r = openIntoSecretsDir(cfg, selected)
+    if not r.ok:
       return AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
-        message: "manifest carries a sealed secrets section but this agent " &
-          "has no --secrets-key/--secrets-dir configured; refusing to apply " &
-          "desired state whose secrets would be missing",
-        errorCode: "secrets_not_configured")
-    try:
-      let recipientKey = peerAuth.loadPrivateKeyFile(cfg.secretsKeyPath)
-      let opened = openSecrets(recipientKey, selected.target, selected.secrets)
-      discard materialiseSecrets(opened, cfg.secretsDir)
-    except CatchableError as e:
-      return AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
-        sequence: selected.sequence, deploymentId: selected.deploymentId,
-        message: "sealed secrets could not be opened: " & e.msg,
-        errorCode: "secrets_failed")
+        message: r.message, errorCode: r.errorCode)
 
   # -- APPLY (strictly-higher valid sequence) ----------------------------
   # An add-on host whose base left the supported matrix refuses every apply
@@ -840,6 +908,8 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
     writeLastAppliedSequence(cfg, selected.sequence)
     if selected.hasAttestations: writeLastIssuedAt(cfg, selected.issuedAt)
     clearQuarantine(cfg)
+    if selected.hasSecrets and cfg.secretsSink == nil and cfg.keepSealed != nil:
+      cfg.keepSealed(selected, sel.bytes)
     return AgentOutcome(kind: aoApplyFailed, target: cfg.target,
       sequence: selected.sequence, deploymentId: selected.deploymentId,
       message: "sequence " & $selected.sequence & " failed after its " &
@@ -865,6 +935,11 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   writeLastAppliedSequence(cfg, selected.sequence)
   if selected.hasAttestations: writeLastIssuedAt(cfg, selected.issuedAt)
   clearQuarantine(cfg)
+  # The section just applied is the one a reboot re-materialises from;
+  # kept only once its sequence is the floor, so it never names secrets of
+  # a deployment this host does not run.
+  if selected.hasSecrets and cfg.secretsSink == nil and cfg.keepSealed != nil:
+    cfg.keepSealed(selected, sel.bytes)
   return AgentOutcome(kind: aoApplied, target: cfg.target,
     sequence: selected.sequence, deploymentId: selected.deploymentId,
     message: "applied sequence " & $selected.sequence & ": " &

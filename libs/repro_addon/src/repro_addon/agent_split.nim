@@ -327,17 +327,21 @@ proc stageDebs(canonical: string; dir: string; notes: var seq[string];
 
 proc runAgentFetch*(conf: AgentConf; anchors: TrustAnchors;
                     stagingRoot: string; deps: AgentDeps;
-                    fetchTimeoutMs = 30_000): FetchReport =
+                    fetchTimeoutMs = 30_000;
+                    egressControl = true): FetchReport =
   ## One fetch: select, stage and publish (see the module header).
+  ## ``egressControl`` is false for the full engine's fetch half
+  ## (``engine_split``), which runs outside the egress observer's slice.
   # DET-AO-3's positive control, before anything else the fetch does (spec
   # §10.4 "Scheduled positive controls"): one datagram to the control
   # address, which the egress observer's table counts when it still matches
   # this unit's slice. A control that cannot be sent is reported here, and
   # the off-host check sees it as a control that never tripped.
-  let control = sendEgressControl()
-  if control.len > 0:
-    stderr.write("repro system addon agent-fetch: DET-AO-3 control: " &
-                 control & "\n")
+  if egressControl:
+    let control = sendEgressControl()
+    if control.len > 0:
+      stderr.write("repro system addon agent-fetch: DET-AO-3 control: " &
+                   control & "\n")
   createDir(stagingRoot)
   # One fetch runs at a time (one unit); a build directory another one left
   # (killed mid-download) is garbage, and holds downloaded archives.
@@ -594,7 +598,7 @@ proc copyLatestStaging*(stagingRoot, dest: string): string =
 # The apply.
 # ---------------------------------------------------------------------------
 
-proc stagedAptFetcher(copyDir: string): AptDebFetcher =
+proc stagedAptFetcher*(copyDir: string): AptDebFetcher =
   ## The apply unit's ``.deb`` source: its own copy of what the fetch unit
   ## staged, never the network. A member that was not staged fails the
   ## apply; the realiser verifies every member against the lock.
@@ -974,7 +978,7 @@ proc runAgentFetchCommand*(): int =
     stderr.write("repro system addon agent-fetch: " & e.msg & "\n")
     1
 
-proc stagedResult(copyDir: string; target: string): AgentOutcome =
+proc stagedResult*(copyDir: string; target: string): AgentOutcome =
   ## The fetch unit's own outcome when it selected nothing (reported as
   ## the fetch unit's word: it changes nothing on the host).
   let lines = readFile(copyDir / StagingResultName).splitLines()

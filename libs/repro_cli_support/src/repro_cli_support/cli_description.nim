@@ -3962,6 +3962,33 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         flag systemMode is string, help = "`addOn` or `full`"
         flag systemActivities is seq[string], separator = ",",
           help = "The system activities, comma-separated"
+      subcmd "fetch-stage", visibility = internal,
+          help = "Fetch, verify and stage a manifest as the unprivileged " &
+            "half of an add-on host's tick":
+        flag target is string, help = "The deployment target"
+        flag manifest is seq[string],
+          help = "A manifest URL, path or `credential:<id>`"
+        flag allowedSigners is string,
+          help = "The allowed signers' public keys, or `credential:<id>`"
+        flag profileCompiler is string,
+          help = "The engine that compiles a source profile"
+        flag fetchTimeoutMs is int, default = 30_000,
+          help = "The manifest fetch timeout, in milliseconds"
+      subcmd "secrets-sink", help = "Make the agent's secrets directory a " &
+          "ramfs mount on an add-on host, move plaintext off the disk " &
+          "into it, and write the last applied secrets again":
+        flag target is string, help = "The deployment target"
+        flag stateDir is string, help = "The agent's state directory"
+        flag secretsKey is string,
+          help = "The recipient key that opens sealed sections"
+        flag secretsDir is string,
+          help = "The agent's secrets directory (a ramfs mount afterwards)"
+        flag allowedSigners is string,
+          help = "The allowed signers' public keys"
+        boolFlag boot is bool,
+          help = "Report a failure and exit 0, so a boot is never held up"
+        boolFlag scrubCovered is bool, visibility = internal,
+          help = "Remove what the disk directory under the mount holds"
     subcmd "hardware", help = "Probe the machine's hardware":
       subcmd "probe", help = "Render the live system's hardware as a " &
           "`hardware.nim` and write it (default: /etc/repro/hardware.nim)":

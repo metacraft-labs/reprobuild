@@ -6155,10 +6155,16 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   var legacyDirs = registeredLegacySecretsDirs(stateDir)
   var legacyRejected: seq[string]
   for d in opts.legacySecretsDirs:
-    # This apply's own directory is held to the registry's rules; one that
-    # fails them is named in the refusal of the lines it would have served.
-    let why = legacySecretsDirTrustError(d)
+    # This apply's own directory is held to the registration rules, a
+    # ramfs mount included (§10.3, *Legacy delivery*; decision 199); one
+    # that fails them is named in the refusal of the lines it would have
+    # served, and is not accepted from an earlier registration either.
+    let why = legacySecretsSinkError(d)
     if why.len > 0:
+      var kept: seq[string]
+      for x in legacyDirs:
+        if x != d: kept.add(x)
+      legacyDirs = kept
       legacyRejected.add(d & " (" & why & ")")
       result.drift.add("legacy secrets directory not accepted: " & d &
         " (" & why & ")")
