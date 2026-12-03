@@ -3150,6 +3150,7 @@ tests/integration/test_cs_m8d_generated_packages_add_completion.nim	nim	10
 tests/integration/test_dev_env_local_flake_root.py	python	3
 tests/integration/test_nix_daemon_cache.py	python	4
 tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim	nim	2
+tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim	nim	1
 tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim	nim	1
 tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim	nim	1
 tests/test_dev_env_m9_policy.py	python	11

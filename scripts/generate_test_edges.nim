@@ -469,7 +469,11 @@ proc needsSslDefine(path: string): bool =
   ##   * The CLI's Nimble catalog tests (`test_npc_*`): their fixtures serve
   ##     origins and mirrors over the same HTTPS listener, and the server side
   ##     of it compiles only with `ssl` defined.
+  ##   * Cargo's plan shared across checkouts: it realizes the store-root Rust
+  ##     toolchain through the registry crate fetch's test support
+  ##     (`store_root_rust`), which imports the same HTTPS fixtures.
   path.endsWith("/t_repro_binary_cache_https_publish_authz.nim") or
+    path.endsWith("/test_rqe_cg5_plan_edge_shared_across_checkouts.nim") or
     path.endsWith("/t_repro_https_cache_end_to_end.nim") or
     path.endsWith("/t_cache_reads_are_bounded.nim") or
     path.contains("libs/repro_nimble_generator/tests/") or
@@ -567,6 +571,7 @@ proc isProviderModePath(path: string): bool =
     # (`rqe_cg5_plan_edge_support.planEdges`).
     "tests/integration/" &
       "test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
+    "tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim",
     "tests/unit/t_from_source_cabal_recognition.nim",
     "tests/unit/t_from_source_cargo_recognition.nim",
     "tests/unit/t_from_source_go_recognition.nim",

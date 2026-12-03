@@ -7,6 +7,7 @@ import std/[os, strutils, unittest]
 
 import repro_build_engine
 import repro_cli_support
+from repro_cli_support/portable_cache import wireHostBindings
 import repro_cargo_fetch
 import repro_local_store
 import repro_provider_runtime
@@ -54,6 +55,10 @@ proc runPlanEdges*(env: ModeAEnv; ws, shared: string;
   config.portableRoots = roots
   config.portableContentCheckedOnly = true
   config.portableLookup = true
+  # The host bindings `repro build`'s configuration carries
+  # (`wirePortableCache`): a read of the Nix store, such as the loader the
+  # record wrapper is linked with, is named by its store path and NAR hash.
+  wireHostBindings(config)
   registerSourceFetchExecutor(CrateFetchEdgePrefix, crateFetchSourceExecutor())
   defer: clearSourceFetchExecutor(CrateFetchEdgePrefix)
   result = runBuild(graph(planEdges(ws)), config)

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22523,
-      "suite": 5298
+      "case": 22524,
+      "suite": 5299
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26796,
+      "nim-unittest": 26798,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27821,
+    "itemsTotal": 27823,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -364,28 +364,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22523,
-    "casesAddressableThroughTheSurface": 21204,
+    "caseItemsInCatalog": 22524,
+    "casesAddressableThroughTheSurface": 21205,
     "collidingIdentities": 19,
-    "distinctCaseIdentities": 22502,
+    "distinctCaseIdentities": 22503,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3408,
-      "compared": 3417,
+      "agree": 3409,
+      "compared": 3418,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3417,
+    "sourcesAddressableThroughTheSurface": 3418,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3425,
-    "trackedStaticCaseCount": 21620
+    "trackedNimSuiteSources": 3426,
+    "trackedStaticCaseCount": 21621
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c4b001d5c5b3ac3a7a25875d33cef8d1e874a2a46acd420846b15728c2394455"
+    "sha256": "cad81d83a0da775633998ddfddeeba4790e99bd5fa6eeacc695520069b5e83a8"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3522,6 +3522,7 @@
     "tests/integration/test_cs_m14_shim_answers_tests_entry.nim",
     "tests/integration/test_cs_m8d_generated_packages_add_completion.nim",
     "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
+    "tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim",
     "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
     "tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim",

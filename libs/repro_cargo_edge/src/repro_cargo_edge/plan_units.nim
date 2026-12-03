@@ -309,7 +309,11 @@ proc planRoots*(cfg: PlanUnitsConfig): seq[RecordRoot] =
   var text = "project=" & cfg.projectRoot & "\n" & OutRootLabel & "=" &
     cfg.outRoot
   if cfg.storeRoot.len > 0: text.add "\nstore=" & cfg.storeRoot
-  if dirExists("/nix/store"): text.add "\nnix=/nix/store"
+  # Declared wherever the record run declares it (`plan_run`, POSIX only),
+  # without looking: a plan recorded naming `${nix}` expands on every such
+  # host, and the edges these roots reach have the same `--root` argv on
+  # each.
+  when defined(posix): text.add "\nnix=" & NixStoreRootPath
   parseRecordRoots(text)
 
 proc expand(roots: openArray[RecordRoot]; text, where: string): string =

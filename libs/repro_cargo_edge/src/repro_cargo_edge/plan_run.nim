@@ -86,9 +86,8 @@
 ##
 ## The recordings name paths against the roots `project` (the working
 ## directory), `target` (the scratch target directory), `scratch`, `store`
-## when given, and `nix` (`/nix/store`) where that store exists. Only the
-## plan leaves the edge; the scratch directory, the recordings with it, is
-## the engine's to empty.
+## when given, and `nix` (`/nix/store`). Only the plan leaves the edge; the
+## scratch directory, the recordings with it, is the engine's to empty.
 ##
 ## `RUSTC`, `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` in the environment
 ## are refused: cargo lets those three outrank its configuration, the command
@@ -133,7 +132,6 @@ const
   VendorSourceName = "repro-store-crates"
     ## The name of the replacement source in the record run's configuration.
   OverridingVariables* = ["RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
-  NixStore = "/nix/store"
   SelectionFlags = ["--release", "--workspace", "--all", "--lib", "--bins",
     "--all-features", "--no-default-features"]
     ## The cargo flags without a value the edge passes through.
@@ -641,8 +639,10 @@ proc runCargoPlan*(opts: PlanRunOptions): int =
       ScratchRootLabel & "=" & scratch]
     if opts.storeRoot.len > 0:
       rootLines.add "store=" & absolutePath(opts.storeRoot)
-    if dirExists(NixStore):
-      rootLines.add "nix=" & NixStore
+    # Declared without looking: whether the store exists is a probe of the
+    # store directory itself, which keeps the edge's record local
+    # (`withResolvedSpellings`). On a host without it the root names nothing.
+    rootLines.add "nix=" & NixStoreRootPath
     let roots = withResolvedSpellings(parseRecordRoots(rootLines.join("\n")))
 
     # The record run's own environment, as the recordings will name it: the
