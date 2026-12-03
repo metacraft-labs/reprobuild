@@ -34225,6 +34225,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "its binary is named by tests/integration/t_when_each_case_runs_alone_no_fixture_outlives_its_process.nim"),
   TestSpec(
+    source: "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
+    binary: "build/test-bin/t_runquota_session_survives_an_exiting_per_user_daemon",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",
     binary: "build/test-bin/t_runquota_start_lock_wait_is_loud_and_bounded",
     defines: @[],

@@ -2546,6 +2546,138 @@ proc runQuotaUnleasedFallback*(failure: RunQuotaEndpointFailure;
     runQuotaFailureReason(failure) & "; running the command without a lease.",
     failure) & " Set " & RunQuotaStrictEnvVar & "=1 to refuse instead.")
 
+# ---------------------------------------------------------------------------
+# A session whose connection to the SHARED PER-USER daemon fails before the
+# `Hello` completes goes through the launcher's adopt-or-start, then retries.
+#
+# The adopt-or-start is `adoptOrStartUserRunQuota` in `repro_cli_support`,
+# whose comment states its three cases. The per-user daemon exits by itself
+# once no client connection has been open for its idle period (`runquotad
+# --idle-exit-after`), so a session can
+# connect in the instant it is going: the connection is closed before its
+# `HelloOk`, or the socket is already gone, or nothing is listening yet. That
+# is the launcher's case 3 (a daemon holds the lifetime lock and does not
+# answer: wait for it to exit, then start this install's) or case 2 (nobody
+# holds it: start one), and it is not a reason to report the daemon
+# unreachable. Before this, the build's session made one `connectDefault` and
+# reported "runquota daemon unreachable" with a remedy to build or install a
+# `runquotad` that was present and working: observed on a pre-push gate whose
+# interface extraction connected while the shared daemon was idling out, with
+# a new daemon started by another invocation eight seconds later.
+#
+# WHY A HOOK. The adopt-or-start lives in `repro_cli_support`, which imports
+# this library; this library cannot import it back. So the CLI installs it
+# here once, at its module initialisation (`installRunQuotaLauncherHooks`),
+# before any build engine session can open; a program that links only this
+# library (a test, a tool) installs nothing and keeps the single connect.
+#
+# WHAT IS RECOVERED, AND WHAT IS NOT. Only a connection to the per-user
+# socket (`RUNQUOTA_SOCKET` equal to `runquota_ipc.userEndpoint`, the same
+# condition as `startAutoRunQuotaIfNeeded`'s first arm): a daemon at any
+# other endpoint is managed by whoever named it, and repro never starts a
+# replacement there. And only a failure before the daemon has answered: a
+# daemon that answers the `Hello` with an RQSP `Error` frame
+# (`RunQuotaRefusedError`, or a class socket's refusal) is alive and refuses
+# this client, and neither waiting nor restarting it changes its answer. The
+# retry is made once; whatever it raises is the session's error.
+# ---------------------------------------------------------------------------
+
+type
+  RunQuotaEndpointRecovery* = proc (): bool {.nimcall, gcsafe.}
+    ## Make a daemon answer at the per-user endpoint: adopt the one there,
+    ## wait for one that is exiting, or start this install's. Returns whether
+    ## a daemon now answers; `false` when the caller may not start one
+    ## (auto-start disabled, RunQuota bypassed, no `runquotad` to start).
+    ## Raises when the adopt-or-start fails, with an error that names the
+    ## socket and the lifetime lock. It may leave a hold on the daemon on
+    ## the calling thread (`holdRunQuotaDaemon`); `openRunQuotaSession`
+    ## releases one it did not find there.
+  RunQuotaDaemonLocator* = proc (): string {.nimcall, gcsafe.}
+    ## The `runquotad` this invocation would start, or "" when it finds
+    ## none. For the engine's diagnostic: a daemon that is present must not
+    ## be reported as one to build or install.
+
+var
+  runQuotaEndpointRecovery: RunQuotaEndpointRecovery = nil
+  runQuotaDaemonLocator: RunQuotaDaemonLocator = nil
+    ## Written once, by `installRunQuotaLauncherHooks` at the CLI's module
+    ## initialisation, before any thread that opens a session exists; read
+    ## only afterwards.
+
+proc installRunQuotaLauncherHooks*(recover: RunQuotaEndpointRecovery;
+                                   locate: RunQuotaDaemonLocator) =
+  ## Install the launcher's adopt-or-start and daemon search (see the
+  ## section above). Either may be `nil`: Windows has no per-user socket to
+  ## recover, and keeps its own start path.
+  runQuotaEndpointRecovery = recover
+  runQuotaDaemonLocator = locate
+
+proc locatedRunQuotaDaemonBinary*(): string =
+  ## The `runquotad` the installed locator finds, or "" when none is
+  ## installed or it finds none. Never raises: it only shapes a diagnostic.
+  var locate: RunQuotaDaemonLocator
+  {.cast(gcsafe).}:
+    locate = runQuotaDaemonLocator
+  if locate == nil:
+    return ""
+  try:
+    locate()
+  except CatchableError:
+    ""
+
+proc sessionUsesUserEndpoint*(): bool =
+  ## Whether the session connects to the shared per-user socket: an
+  ## inherited or published `RUNQUOTA_SOCKET` equal to `userEndpoint()`.
+  when defined(windows):
+    false
+  else:
+    let socket = getEnv("RUNQUOTA_SOCKET")
+    if socket.len == 0:
+      return false
+    try:
+      socket == userEndpoint().path
+    except CatchableError:
+      # A malformed `RUNQUOTA_USER_ENDPOINT_DIR`: the adopt-or-start would
+      # refuse it too, and the connect error already stands.
+      false
+
+proc connectSessionClient(endpoint: string): RunQuotaClient =
+  ## `connectDefault`, recovering the per-user endpoint once (see above).
+  try:
+    return connectDefault()
+  except RunQuotaRefusedError, ClassSocketRefusedError:
+    # The daemon answered, and its answer was no.
+    raise
+  except CatchableError as first:
+    var recover: RunQuotaEndpointRecovery
+    {.cast(gcsafe).}:
+      recover = runQuotaEndpointRecovery
+    if recover == nil or not sessionUsesUserEndpoint():
+      raise
+    let firstError = first
+    # A hold this thread did not have before belongs to this recovery: the
+    # session's own connection keeps the daemon from then on, and nothing
+    # else on this thread would ever release it.
+    # Released on EVERY path out, not only after a successful retry: the
+    # adopt-or-start can take a hold and then raise (its deadline) or leave
+    # no daemon answering, and a hold left behind on a pooled build thread
+    # would keep that daemon from ever idling out.
+    let heldBefore = holdsAdoptedDaemon()
+    try:
+      var recovered = false
+      try:
+        recovered = recover()
+      except CatchableError as failed:
+        failed.msg = failed.msg & " (the build's session had failed to " &
+          "connect to " & endpoint & ": " & firstError.msg & ")"
+        raise
+      if not recovered:
+        raise firstError
+      result = connectDefault()
+    finally:
+      if not heldBefore:
+        releaseAdoptedDaemonHold()
+
 proc openRunQuotaSession*(name = "reprobuild action";
                           version = "0.1.0"; project = "";
                           entryPoint = ""): ReproRunQuotaSession =
@@ -2554,12 +2686,16 @@ proc openRunQuotaSession*(name = "reprobuild action";
   ## these are empty, so a caller that wants the variables to win reads
   ## them first (`buildSizingDeclaration`).
   ##
+  ## A connection to the shared per-user daemon that fails before its
+  ## `Hello` completes goes through the launcher's adopt-or-start and is
+  ## retried once (`connectSessionClient`).
+  ##
   ## Raises ``ReproRunQuotaConnectError`` carrying the classified failure,
   ## so a caller that falls back can say why (``runQuotaUnleasedFallback``).
   result = ReproRunQuotaSession()
   let endpoint = resolvedRunQuotaEndpoint()
   try:
-    result.client = connectDefault()
+    result.client = connectSessionClient(endpoint)
     result.session = result.client.registerSession(name, version, project,
       entryPoint)
     result.nextCandidateId = 1'u64
@@ -2569,6 +2705,68 @@ proc openRunQuotaSession*(name = "reprobuild action";
     var raised = newException(ReproRunQuotaConnectError, err.msg)
     raised.failure = classifyRunQuotaFailure(endpoint, err)
     raise raised
+
+proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
+                                        daemonBinary = locatedRunQuotaDaemonBinary()):
+    string =
+  ## The build engine's error when it must have a lease and cannot open a
+  ## session (`fallbackToRunQuotaBypass` is false). `underlying` is the
+  ## session's error, `endpoint` the endpoint it used ("" when unknown), and
+  ## `daemonBinary` the `runquotad` this invocation would start ("" when
+  ## none was found).
+  ##
+  ## IT TELLS THE OPERATOR TO BUILD OR INSTALL A DAEMON ONLY WHEN NONE WAS
+  ## FOUND. With one present the remedy said the same thing anyway -- build
+  ## the sibling, set `RUNQUOTAD_BIN`, install it -- and an operator whose
+  ## `runquotad` was there and working had nothing to act on but the bypass
+  ## when its connection reached a per-user daemon in the instant that daemon
+  ## was idling out.
+  ## The first sentence is unchanged, because release smoke checks look for
+  ## it.
+  result = "runquota daemon unreachable and bypass is disabled. " &
+    "Underlying error: " & underlying & ". "
+  const bypassRemedy = "bypass runquota explicitly with `--no-runquota` or " &
+    "`REPROBUILD_NO_RUNQUOTA=1`."
+  if daemonBinary.len == 0:
+    result.add "Searched for runquotad binary on PATH, " &
+      "$RUNQUOTAD_BIN, and ../runquota/build/bin/ relative to " &
+      "repro.exe. Remediation: " &
+      "(a) build the sibling runquota daemon (e.g. " &
+      "`cd ../runquota && just build`); " &
+      "(b) set $RUNQUOTAD_BIN to an absolute path; " &
+      "(c) install runquotad system-wide and re-run; " &
+      "(d) " & bypassRemedy
+    return
+  let where = if endpoint.len > 0: endpoint else: "its endpoint"
+  result.add "The runquotad this invocation found is " & daemonBinary &
+    ", so the binary is not what is missing: the daemon at " & where &
+    " did not serve this build's connection. "
+  var remedies: seq[string] = @[]
+  let autoStart = getEnv("REPROBUILD_AUTO_RUNQUOTA", "1").normalize
+  if autoStart in ["0", "false", "no", "off"]:
+    remedies.add "let repro start that runquotad itself: " &
+      "REPROBUILD_AUTO_RUNQUOTA=" & getEnv("REPROBUILD_AUTO_RUNQUOTA") &
+      " turns its auto-start off"
+  let perUserLog =
+    when defined(posix):
+      if sessionUsesUserEndpoint() and endpoint.len > 0:
+        endpoint.parentDir / userEndpointLogName
+      else: ""
+    else: ""
+  if perUserLog.len > 0:
+    remedies.add "read what the shared per-user daemon reported in " &
+      perUserLog & ", and re-run"
+  else:
+    remedies.add "start the daemon at " & where &
+      " (`runquota daemon start`, or the host service) or unset the " &
+      "RUNQUOTA_SOCKET that names it, and re-run"
+  remedies.add bypassRemedy
+  result.add "Remediation: "
+  for i, remedy in remedies:
+    if i > 0: result.add "; "
+    result.add "(" & $char(ord('a') + i) & ") " & remedy
+  if not result.endsWith("."):
+    result.add "."
 
 proc runQuotaEndpointText*(): string
   ## Defined below, with the queue diagnostics.

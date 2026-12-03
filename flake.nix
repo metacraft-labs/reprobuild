@@ -461,7 +461,13 @@
       # passed as a const pointer); 3171885 fixes it. Between them the
       # blessing pin moved into the shared-memory set, which needs
       # nim-shm-gset-src fbb5cf9.
-      url = "github:metacraft-labs/io-mon/3171885a99286a1e17f916c39c1956ffef73d351";
+      # Bumped 3171885 -> a193a6c (2026-12-03, io-mon `agents`): on Linux the
+      # shim keeps SIGTRAP, which its patched raw-syscall sites depend on, and
+      # gives the monitored program a virtual view of SIGTRAP's disposition
+      # and mask. A program that installs its own SIGTRAP handler or blocks
+      # the signal (a debugger, the Go runtime under cgo) now runs as it does
+      # unmonitored instead of dying at the next patched site.
+      url = "github:metacraft-labs/io-mon/a193a6c7ef9b399f40054f0bc98eba2d55fe1a5f";
       flake = false;
     };
     nim-shm-gset-src = {
