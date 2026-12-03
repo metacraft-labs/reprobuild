@@ -196,9 +196,10 @@ suite "an impure Nix expression re-evaluates every build":
         check realiseFourth.launched
         var declined = false
         for event in fourth.trace:
+          if event.actionId == realise.id:
+            checkpoint "realise event " & event.event & ": " & event.detail
           if event.actionId == realise.id and
               event.event == "cache-restore-declined":
-            checkpoint event.detail
             if "no longer in the store" in event.detail and
                 firstOut in event.detail:
               declined = true

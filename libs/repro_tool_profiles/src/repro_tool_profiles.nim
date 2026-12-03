@@ -7301,6 +7301,12 @@ const
     "derivation path, is a hash of the derivation it computes from the " &
     "flake tree and its locked inputs, so that randomness cannot reach it " &
     "(operator decision, 2026-11-29)"
+  NixRealiseEntropyJustification = "Nix draws randomness for its own " &
+    "bookkeeping (temporary roots, connection state); the outputs are built " &
+    "by the Nix daemon from the derivation, in its sandbox, so the client's " &
+    "randomness cannot reach them, and the receipt holds only the realised " &
+    "store paths and the NAR hashes the store registered for them " &
+    "(operator decision, 2026-12-02)"
 proc nixConfDir(): string =
   ## The directory Nix reads its system configuration from: `NIX_CONF_DIR`,
   ## else `/etc/nix`. The edges set it explicitly, so the configuration they
@@ -8003,6 +8009,14 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     # every build, and this one is served only for the same `drvPath`.
     cacheable = realise.cacheable,
     weakFingerprint = weakFingerprintFromText(weakText),
+    # Operator decision, 2026-12-02, scoped to this edge and to the `nix`
+    # image: the Nix client's randomness cannot reach what this edge
+    # records. The daemon builds the outputs, and the receipt names only
+    # store facts. (A capture names `nix` for the pid that draws: `nix
+    # build`, and `nix path-info` for the NAR hashes.)
+    entropyBlessedImages = [EntropyBlessedTool(image: "nix",
+      spec: "Edge-Derived-Identities.md §5.4, the 5b amendment",
+      justification: NixRealiseEntropyJustification)],
     actionCachePolicy = ffpChecksum)
   # What the receipt's consumers and the engine's receipt checks read: which
   # derivation this edge realises, and the executable it puts first.

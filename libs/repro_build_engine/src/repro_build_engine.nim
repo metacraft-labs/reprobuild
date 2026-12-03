@@ -10620,40 +10620,6 @@ proc isNixRealiseProcessEdge(action: BuildAction; monitorCli = ""): bool =
   action.argv[image .. ^1] == nixRealiseArgv(helper, drvPathFile,
     outputsFile, spec{"executable"}.getStr(), action.outputs[0], nix)
 
-const NixRealisePublicationRefusal* =
-  "the record is a Nix tool's realisation (its `internal nix-realise` " &
-  "process); whether a realisation's record may leave this host, sandboxed " &
-  "or not, is not yet decided, so it is not published and its outputs are " &
-  "not stored for other checkouts; this checkout's action cache keeps " &
-  "serving it"
-  ## The reason `nixRealisePublicationRefusal` gives. It refuses exactly
-  ## what the builtin-kind refusal refused while the realisation was a
-  ## builtin: publication to another host, and the same-host portable output
-  ## store another checkout restores from. A sandboxed realisation is still
-  ## not host-bound, and its record serves this checkout as before.
-
-proc nixRealisePublicationRefusal*(action: BuildAction): string =
-  ## Why a record of `action` may not be published to another host on
-  ## account of being a Nix tool's realisation, or "" when `action` is not
-  ## one. While the realisation was a `foreign-provision` builtin, the
-  ## builtin-kind rule (`publication_rule.builtinKindRefusal`) kept its
-  ## record on this host. As a monitored process it no longer matches that
-  ## rule, and nothing else would stop a sandboxed realisation's record from
-  ## publishing, so this refusal keeps the existing behaviour by name.
-  ##
-  ## Deliberately broader than `isNixRealiseProcessEdge`: any process whose
-  ## argv runs the `nix-realise` helper verb is refused, whichever image
-  ## runs it and however it is wrapped. A refusal that matches too much
-  ## costs a publication. One that matches too little publishes a record
-  ## nobody has agreed may leave the host.
-  if action.kind != bakProcess:
-    return ""
-  for i, arg in action.argv:
-    if arg == "__repro-nix-realise" or
-        (arg == "nix-realise" and i > 0 and action.argv[i - 1] == "internal"):
-      return NixRealisePublicationRefusal
-  ""
-
 proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
     seq[TrustedEndpoint] =
   ## The Nix daemon's socket, as a trusted endpoint for this one action, when
@@ -10668,8 +10634,8 @@ proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
   ## when the system configuration file or a variable that steers Nix's
   ## configuration changes; a daemon itself reads its configuration only
   ## when it starts. Under that reading:
-  ## `sandbox = true` keeps a record that is not host-bound (it is still
-  ## not published, see `nixRealisePublicationRefusal`); `sandbox = false`
+  ## `sandbox = true` keeps a record that is not host-bound and may be
+  ## published (operator decision, 2026-12-02); `sandbox = false`
   ## keeps one that is host-bound (the edge is `edHostBound`); `relaxed`,
   ## impure derivations or an unreadable setting keep none, and then the
   ## connection is not trusted and the capture grades as a loss.
@@ -23672,10 +23638,6 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     if envRefusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", envRefusal)
       return
-    let realiseRefusal = nixRealisePublicationRefusal(action)
-    if realiseRefusal.len > 0:
-      runResult.trace(actionId, "peer-cache-publish-refused", realiseRefusal)
-      return
     let classRefusal = action.crossHostRefusal()
     if classRefusal.len > 0:
       runResult.trace(actionId, "peer-cache-publish-refused", classRefusal)
@@ -24613,8 +24575,6 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # The LAUNCHED copy: it carries what the launch found in its
           # scratch-environment directories (`scratchEnvPreexisting`).
           refusal = environmentPublicationRefusal(launched, config.hermeticEnv)
-        if refusal.len == 0:
-          refusal = nixRealisePublicationRefusal(action)
         # Caching-Architecture D6: a record that may be served across
         # checkouts (the publication rule allows it, the edge is not
         # host-bound, and D4 found no embedded root above) also stores the
@@ -24979,11 +24939,6 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       if action.readsContentKeyedToolCache:
         runResult.trace(action.id, "binary-cache-publish-refused",
           classRefusal)
-      return
-    let realiseRefusal = nixRealisePublicationRefusal(action)
-    if realiseRefusal.len > 0:
-      runResult.trace(action.id, "binary-cache-publish-refused",
-        realiseRefusal)
       return
     let hostBound =
       if fromLocalHit: localHitHostBoundRefusal(record)
@@ -26861,16 +26816,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         config.portableNixStore)
     except CatchableError as err:
       runResult.trace(id, "portable-lookup-failed", err.msg)
-    let remoteRealiseRefusal =
-      if hit.isNone and config.portableMemoLookup != nil:
-        nixRealisePublicationRefusal(action)
-      else: ""
-    if remoteRealiseRefusal.len > 0:
-      # Not published, so not taken from the remote memo either.
-      runResult.trace(id, "portable-lookup-remote-refused",
-        remoteRealiseRefusal)
-    if hit.isNone and config.portableMemoLookup != nil and
-        remoteRealiseRefusal.len == 0:
+    if hit.isNone and config.portableMemoLookup != nil:
       source = "remote"
       try:
         hit = config.portableMemoLookup(portableLookupRoots, weak, resolver,
@@ -28183,17 +28129,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             else: ""
           if peerStoreRefusal.len > 0:
             runResult.trace(id, "peer-cache-fetch-refused", peerStoreRefusal)
-          # A Nix tool's realisation is not published, so no peer's record of
-          # it is one this host takes either: the refusal holds at both ends.
-          let peerRealiseRefusal =
-            if peerMiss and peerClassRefusal.len == 0 and
-                peerStoreRefusal.len == 0:
-              nixRealisePublicationRefusal(action)
-            else: ""
-          if peerRealiseRefusal.len > 0:
-            runResult.trace(id, "peer-cache-fetch-refused", peerRealiseRefusal)
           if peerMiss and peerClassRefusal.len == 0 and
-              peerStoreRefusal.len == 0 and peerRealiseRefusal.len == 0:
+              peerStoreRefusal.len == 0:
             let peerFetchStart = statStart()
             let peerQuery = peerCacheQueryOf(action)
             let peerReply = config.peerCacheActionFetcher(peerQuery)

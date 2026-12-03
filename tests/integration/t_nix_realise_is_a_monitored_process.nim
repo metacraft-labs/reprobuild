@@ -12,10 +12,9 @@
 ## connection is trusted under a §Class 3 branch of its own ("a sandboxed
 ## derivation build, named by its derivation path in the key"), exactly
 ## when the store's realisation policy keeps a record:
-##   * `sandbox = true`: the record is kept and is not host-bound. It is
-##     not published yet: whether it may leave the host is the owner's open
-##     question, and `t_nix_realise_unsandboxed_not_publishable` asserts the
-##     refusal;
+##   * `sandbox = true`: the record is kept, is not host-bound, and may be
+##     published (the operator's decision of 2026-12-02;
+##     `t_nix_realise_unsandboxed_not_publishable` asserts the publication);
 ##   * `sandbox = false`: the record is kept, host-bound (the operator's
 ##     option (A));
 ##   * `relaxed`, or impure derivations: no record.

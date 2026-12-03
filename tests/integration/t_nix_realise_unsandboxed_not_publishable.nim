@@ -2,11 +2,10 @@
 ## (Edge-Derived-Identities.md §5.2; §3.4): with `sandbox = false` the
 ## builder can read this host, so a `nix-realise` result is recorded and
 ## served locally, is host-bound, and is never published. Under
-## `sandbox = true` the same realisation is not host-bound (the control),
-## and is still not published today: the engine refuses a realisation's
-## record by name (`nixRealisePublicationRefusal`) while the owner's question
-## is open (see the control case). Under `relaxed`, or with impure derivations
-## enabled, no record is kept.
+## `sandbox = true` the same realisation is not host-bound and its record
+## is published (the control; the operator's decision of 2026-12-02 on
+## Edge-Derived-Identities.md §5.2 item 4). Under `relaxed`, or with impure
+## derivations enabled, no record is kept.
 ##
 ## "Published" is observed where the engine does it: the remote memo
 ## publisher (`BuildEngineConfig.portableMemoPublisher`), which the engine
@@ -141,18 +140,14 @@ suite "an unsandboxed nix-realise is never published":
         getEnv("REPROBUILD_NIX_DAEMON_BIN"))))
     removeDir(root)
 
-  test "sandboxed: the realisation is cacheable and not host-bound " &
-      "(control)":
-    # Not published even so, today. While the realisation was a
-    # `foreign-provision` builtin, the owner's decision 23 rider of
-    # 2026-10-31 ("Refuse those kinds") kept its record on its host. Since
-    # M19 deliverable 5b it is a monitored process, and the engine refuses
-    # it as a realisation instead (`nixRealisePublicationRefusal`), so that
-    # the change of kind does not decide the question. Whether a sandboxed
-    # `nix-realise` may leave the host is open for the owner
-    # (Edge-Derived-Identities.md §5.2, the amendment "`nix-realise` as
-    # built"); this case asserts the refusal by name so that lifting it
-    # changes this test.
+  test "sandboxed: the realisation is cacheable, not host-bound, and " &
+      "published (control)":
+    # Published: the operator lifted §5.2 item 4 on 2026-12-02 ("a
+    # sandboxed realisation's record may be published"). Before M19
+    # deliverable 5b the realisation was a `foreign-provision` builtin, whose
+    # records the owner's decision 23 rider keeps on their host; as a
+    # monitored process whose daemon connection is trusted only under
+    # `sandbox = true`, its record crosses hosts like any other.
     when not defined(linux):
       skip(LinuxOnlyReason)
     else:
@@ -173,17 +168,13 @@ suite "an unsandboxed nix-realise is never published":
         checkpoint "publish skip: " & made.cachePublishSkipReason
         check made.cachePublishSkipReason == ""
         check made.portableWeakHex.len > 0
-        check made.portableWeakHex notin published
-        # Refused as a realisation, by name. The kind rule that used to
-        # refuse it no longer applies to a process.
-        var refusedAsRealisation = false
+        # Handed to the publisher, and refused by no rule.
         for event in run.trace:
           if event.actionId == realise.id and
               event.event == "portable-memo-publish-refused":
-            checkpoint event.detail
-            if event.detail == NixRealisePublicationRefusal:
-              refusedAsRealisation = true
-        check refusedAsRealisation
+            checkpoint "refused: " & event.detail
+        check not run.traced(realise.id, "portable-memo-publish-refused")
+        check made.portableWeakHex in published
         check not run.traced(realise.id, "portable-memo-host-bound")
         let second = portableRun(edges, store, shared)
         check second.resultOf(realise.id).cacheDecision == cdHit
