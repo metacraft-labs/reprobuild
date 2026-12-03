@@ -305,7 +305,12 @@ reprobuild-packages
 # Moved to a193a6c (2026-12-03), io-mon's `agents` tip, with `io-mon-src` in
 # flake.nix and flake.lock: on Linux SIGTRAP stays the shim's and the program
 # sees a virtual disposition and mask. 3171885 is an ancestor.
-io-mon=a193a6c7ef9b399f40054f0bc98eba2d55fe1a5f
+# Moved to 7d3b979 (2026-12-03), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: on Linux a trapped vfork, a CLONE_VM clone with no
+# child stack, and sigaltstack run outside the SIGTRAP handler, so a cgo Go
+# program that starts a subprocess keeps its real exit status. a193a6c is an
+# ancestor.
+io-mon=7d3b979dd2014629f3cba0171e268afb9d777f56
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at

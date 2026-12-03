@@ -467,7 +467,13 @@
       # and mask. A program that installs its own SIGTRAP handler or blocks
       # the signal (a debugger, the Go runtime under cgo) now runs as it does
       # unmonitored instead of dying at the next patched site.
-      url = "github:metacraft-labs/io-mon/a193a6c7ef9b399f40054f0bc98eba2d55fe1a5f";
+      # Bumped a193a6c -> 7d3b979 (2026-12-03, io-mon `agents`): on Linux a
+      # trapped vfork, clone with CLONE_VM and no child stack, and sigaltstack
+      # now run on the program's own stack through per-site resume stubs
+      # instead of inside the SIGTRAP handler. A cgo Go program that started a
+      # subprocess under the shim exited 0 with the rest of its output lost,
+      # and a Go thread could die with "non-Go code disabled sigaltstack".
+      url = "github:metacraft-labs/io-mon/7d3b979dd2014629f3cba0171e268afb9d777f56";
       flake = false;
     };
     nim-shm-gset-src = {
