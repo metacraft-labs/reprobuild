@@ -131,9 +131,12 @@ proc deployAgentExitCode*(kind: AgentOutcomeKind): int =
   # is the same class: no retry changes the host's distribution.
   # A stale manifest (a frozen mirror) and a reverted, quarantined
   # deployment are the same class: the timer cannot fix either. A pause is
-  # an operator's own choice and reports 0.
+  # an operator's own choice and reports 0. A lost sequence floor
+  # (``aoFloorMissing``, add-on spec §9.1) is the same class too: only an
+  # operator re-establishing the floor from an authenticated source ends it,
+  # and the timer must not be read as retrying something that will heal.
   of aoRejected, aoAmbiguous, aoSecretsFailed, aoUnsupportedBase, aoStale,
-     aoRolledBack, aoOperatorAction: 2
+     aoRolledBack, aoOperatorAction, aoFloorMissing: 2
 
 proc toJsonNode*(rec: TickStatusRecord): JsonNode =
   %*{

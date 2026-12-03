@@ -318,13 +318,16 @@ suite "deploy agent records every tick's outcome durably":
     check deployAgentExitCode(aoOperatorAction) == 2
     # An operator's own pause is not a failure.
     check deployAgentExitCode(aoPaused) == 0
+    # A lost sequence floor (ReproOS add-on spec §9.1, G58): only an
+    # operator re-establishing it ends the refusal.
+    check deployAgentExitCode(aoFloorMissing) == 2
 
     # Every kind is accounted for — a new one must not silently inherit 0.
     var seen = 0
     for kind in AgentOutcomeKind:
       check deployAgentExitCode(kind) in [0, 1, 2]
       inc seen
-    check seen == 13
+    check seen == 14
 
   test "a converged tick refreshes the record even with nothing to do":
     let f = newFixture("converged")

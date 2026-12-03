@@ -331,6 +331,7 @@ COVERED_COMMANDS = [
     "system addon agent-apply",
     "system addon migration-plan",
     "system addon resume",
+    "system addon floor-recover",
     "system addon migrate",
     "system addon contain",
     "system addon release",

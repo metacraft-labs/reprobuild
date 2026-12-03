@@ -392,12 +392,15 @@ suite "deploy agent keeps a durable HISTORY of every tick":
     check deployAgentExitCode(aoOperatorAction) == 2
     # An operator's own pause is not a failure.
     check deployAgentExitCode(aoPaused) == 0
+    # A lost sequence floor (ReproOS add-on spec §9.1, G58): only an
+    # operator re-establishing it ends the refusal.
+    check deployAgentExitCode(aoFloorMissing) == 2
 
     var seen = 0
     for kind in AgentOutcomeKind:
       check deployAgentExitCode(kind) in [0, 1, 2]
       inc seen
-    check seen == 13
+    check seen == 14
 
 suite "deploy agent maps every tick onto a Windows event":
 
@@ -409,7 +412,7 @@ suite "deploy agent maps every tick onto a Windows event":
       ids.add(id)
     check tickEventId(TickRaisedOutcome) notin ids
     ids.add(tickEventId(TickRaisedOutcome))
-    check ids.len == 14
+    check ids.len == 15
 
     # 1..1000 is not decoration: the source is registered against
     # EventCreate.exe's stock message table, which covers exactly that

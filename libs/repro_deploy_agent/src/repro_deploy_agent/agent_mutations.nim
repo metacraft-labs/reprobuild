@@ -67,6 +67,11 @@
 ##                                      sealed section into a
 ##                                      ``--secrets-dir`` on any
 ##                                      filesystem, a disk included
+## ``floor-missing-reads-as-zero``      an agent enrolled for its target
+##                                      reads an absent sequence floor as
+##                                      0 and applies, instead of refusing
+##                                      with ``aoFloorMissing`` (threat
+##                                      model T2, G58)
 ## ===================================  ====================================
 
 const AgentMutation {.strdefine: "reproAddonMutation".} = ""
@@ -87,7 +92,8 @@ const KnownAgentMutations* = ["rdmf-ignores-revoked-keys",
                               "agent-ignores-pause",
                               "agent-ignores-quarantine",
                               "engine-agent-decodes-as-root",
-                              "engine-agent-secrets-dir-any-fs"]
+                              "engine-agent-secrets-dir-any-fs",
+                              "floor-missing-reads-as-zero"]
 
 template agentMutated*(name: static string): bool =
   ## True only in the build compiled with ``-d:reproAddonMutation=<name>``.

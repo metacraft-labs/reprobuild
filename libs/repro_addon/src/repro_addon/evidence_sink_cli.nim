@@ -37,6 +37,14 @@
 ##       its own id. `addon-check` then lists that alert -- and only that
 ##       one: a record can raise several -- as handled. The acknowledged
 ##       record itself stays.
+##   repro-evidence-sink addon-floor --dir D --hosts FILE --host ID
+##                                --target T --out FILE
+##       the export a host's lost sequence floor is re-established from
+##       (ReproOS add-on spec §9.1, threat model G58): of the host's verified
+##       deploy-agent tick heartbeats for T (its evidence stream: its own id
+##       and the ids handed over to it), the one with the highest floor,
+##       as the sink stored it (``floor_record``). FILE is created 0600 and
+##       never overwritten. Exit 1 when there is none.
 ##   repro-evidence-sink addon-check --dir D --hosts FILE
 ##                                [--manifests DIR --deploy-signers FILE]
 ##                                [--published-artefacts SHA256SUMS]
@@ -63,6 +71,7 @@ import repro_peer_cache/auth as peerAuth
 import repro_peer_cache/evidence_record
 
 import ./evidence_check
+import ./floor_record
 import ./mutations
 
 when defined(windows):
@@ -94,19 +103,22 @@ type
     alertKind*: string
     statePath*: string
     waitSeconds*: int
+    hostId*: string            ## ``--host``: a host id of the hosts file
+    target*: string            ## ``--target``: a deploy target
 
   SinkUsageError* = object of CatchableError
 
 const
   SinkVerbs* = ["serve", "verify", "liveness", "read", "payload", "ack",
-                "addon-check"]
+                "addon-check", "addon-floor"]
   SinkFlags = ["live", "update-hosts"]
     ## The options that take no value.
   SinkOptions = ["dir", "identity", "anchors", "bind", "port",
     "retention-seconds", "ready-file", "silence-factor", "segment-max-entries",
     "checkpoint-key", "checkpoint-pub", "receipt", "revoked", "expect", "hosts",
     "manifests", "deploy-signers", "published-artefacts", "now-ms", "seq",
-    "out", "operator", "reason", "wait-seconds", "alert", "state"]
+    "out", "operator", "reason", "wait-seconds", "alert", "state", "host",
+    "target"]
   OperatorInboxName* = "operator-inbox"
   SinkHostName* = "sink-host"
   SinkOperatorDetector* = "sink-operator"
@@ -187,6 +199,8 @@ proc parseSinkCommand*(args: openArray[string]): SinkCommand =
       of "wait-seconds": result.waitSeconds = int(num(name, value))
       of "alert": result.alertKind = value
       of "state": result.statePath = value
+      of "host": result.hostId = value.toLowerAscii()
+      of "target": result.target = value
       else: discard
     else:
       if result.verb.len > 0:
@@ -217,6 +231,11 @@ proc parseSinkCommand*(args: openArray[string]): SinkCommand =
         result.reason.len == 0 or '/' notin result.alertKind:
       raise newException(SinkUsageError, "ack needs --seq N, --alert " &
         "<detector>/<trigger>, --operator NAME and --reason TEXT")
+  of "addon-floor":
+    if result.hostsPath.len == 0 or result.hostId.len == 0 or
+        result.target.len == 0 or result.outPath.len == 0:
+      raise newException(SinkUsageError, "addon-floor needs --hosts FILE, " &
+        "--host ID, --target T and --out FILE")
   of "addon-check":
     if result.hostsPath.len == 0 or
         (result.manifestsDir.len > 0) != (result.signersPath.len > 0):
@@ -330,6 +349,82 @@ proc renderPayload*(e: EvidenceEntry): string =
     "escaped) -----\n" & escapePayload(p)
   if result.len > 0 and result[^1] != '\n': result.add("\n")
   result.add("----- END UNTRUSTED PAYLOAD -----\n")
+
+# ---------------------------------------------------------------------------
+# A host's sequence floor, for its recovery (G58).
+# ---------------------------------------------------------------------------
+
+type FloorExport* = object
+  found*: bool
+  why*: string               ## why there is none
+  text*: string              ## ``floor_record.renderFloorRecord``
+  value*, evidenceSeq*, sinkSeq*: uint64
+  senderHostId*: string
+
+proc floorExportFor*(storeDir: string; hosts: seq[EnrolledHost];
+                     hostId, target: string): FloorExport =
+  ## The export a host's lost floor for ``target`` is re-established from
+  ## (spec §9.1, threat model G58). The candidates are the deploy-agent tick
+  ## heartbeats of ``target`` in the host's evidence stream -- its own id's
+  ## and those of every id whose keys were handed over to it
+  ## (``sequenceStream``: one machine, one floor) -- whose evidence number
+  ## verifies under the host's enrolled attestation keys for the id that
+  ## sent it (``verifyFloorRecord``, the check the host repeats), and which
+  ## report a floor. Of those, the one with the HIGHEST floor; ties go to
+  ## the higher evidence number, then the later sink sequence. Not simply
+  ## the latest: the floor only ever rises, so every verified value is a
+  ## floor the host once held, and the highest is the one that is still
+  ## owed -- whereas the latest by number could be a tick after a disk
+  ## restore rewound both the counter and an older floor file.
+  var h: EnrolledHost
+  var known = false
+  for x in hosts:
+    if x.hostId == hostId:
+      h = x
+      known = true
+  if not known:
+    result.why = "host " & hostId & " is not in the hosts file"
+    return
+  var byHost = initTable[string, seq[EvidenceEntry]]()
+  for e in readEvidenceStore(storeDir):
+    byHost.mgetOrPut($e.senderHostId, @[]).add(e)
+  let key = enrolledKeyOf(h, byHost.getOrDefault(h.hostId, @[]))
+  let (_, keys, stream) = sequenceStream(hosts, h, byHost, key)
+  if keys.len == 0:
+    result.why = "no attestation key is enrolled for host " & hostId
+    return
+  var seen = 0
+  for e in stream:
+    if e.kind != ekRecord or
+        floorCarrierRefusal(e.record, target).len > 0: continue
+    inc seen
+    let fr = FloorRecord(hostId: $e.senderHostId, sinkSeq: e.seq,
+                         body: e.body, record: e.record)
+    var v: FloorVerdict
+    try: v = verifyFloorRecord(fr, target, keys)
+    except FloorRecordError: continue
+    if result.found and (v.value, v.evidenceSeq, e.seq) <=
+        (result.value, result.evidenceSeq, result.sinkSeq):
+      continue
+    result = FloorExport(found: true, value: v.value,
+      evidenceSeq: v.evidenceSeq, sinkSeq: e.seq,
+      senderHostId: fr.hostId,
+      text: renderFloorRecord(fr.hostId, e.seq, e.body))
+  if not result.found:
+    result.why = "of host " & hostId & "'s " & $seen & " tick heartbeat(s) " &
+      "for target " & target & ", none carries a verified evidence number " &
+      "and a floor"
+
+proc writeExclusiveOut(path, text: string): string =
+  ## Create ``path`` 0600 and write ``text``; "" or why not (it must not
+  ## exist: an export is never overwritten).
+  let fd = posix.open(path.cstring, O_WRONLY or O_CREAT or O_EXCL or
+    ONoInherit, Mode(0o600))
+  if fd < 0: return "cannot create " & path & " (it must not exist)"
+  defer: discard posix.close(fd)
+  if text.len > 0 and posix.write(fd, unsafeAddr text[0], text.len) != text.len:
+    return "cannot write " & path
+  ""
 
 # ---------------------------------------------------------------------------
 # The command.
@@ -453,6 +548,22 @@ proc runSinkCli*(args: openArray[string]): int =
     stderr.writeLine("repro-evidence-sink ack: the sink did not record it " &
       "within " & $c.waitSeconds & " s; is it running on " & c.dir & "?")
     return 1
+  of "addon-floor":
+    let x = floorExportFor(c.dir, parseHosts(readFile(c.hostsPath)),
+                           c.hostId, c.target)
+    if not x.found:
+      stderr.writeLine("repro-evidence-sink addon-floor: no floor to " &
+        "export: " & x.why)
+      return 1
+    let why = writeExclusiveOut(c.outPath, x.text)
+    if why.len > 0:
+      stderr.writeLine("repro-evidence-sink addon-floor: " & why)
+      return 1
+    stdout.writeLine("floor " & $x.value & " of host " & c.hostId &
+      " for target " & c.target & ": evidence number " & $x.evidenceSeq &
+      " from " & x.senderHostId & ", sink sequence " & $x.sinkSeq &
+      "; written to " & c.outPath)
+    return 0
   of "addon-check":
     var inp = CheckInputs(storeDir: c.dir, silenceFactor: c.silenceFactor,
       nowMs: (if c.nowMs > 0: c.nowMs else: int64(epochTime() * 1000)),

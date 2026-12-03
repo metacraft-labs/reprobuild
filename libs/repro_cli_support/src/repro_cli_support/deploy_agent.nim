@@ -844,6 +844,12 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
         "Nothing was read or written.")
       return 2
     if route == earAddonSwitch:
+      # The agent on an add-on host is enrolled for its --target (spec
+      # §9.1, threat model G58): a lost floor is refused by the tick
+      # (``engineAgentTick``) and by an operator's plan or apply
+      # (``gateSelected``) before anything is applied, and the migration
+      # below, which records the sequence the floor names, waits for it.
+      cfg.floorRequired = true
       if flags.operatorMode:
         if isContained(addonState):
           stderr.writeLine("repro deploy-agent: the host is contained (" &
@@ -882,7 +888,7 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
             exitCode: 1), TickRefusal(), addonEvidence.defaultSite(addonState),
             anchors)
           return 1
-      if not flags.operatorMode and
+      if not flags.operatorMode and not floorMissing(cfg) and
           needsLegacyMigration(addonState, flags.stateDir):
         let legacyGen = legacyAgentGeneration(flags.stateDir)
         try:
@@ -944,8 +950,18 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
         var installer: OutputsInstaller = nil
         var debs: AptDebFetcher = nil
         # A contained host (decision 51) fetches nothing: the tick below
-        # reports the containment and applies nothing.
-        if not isContained(addonState):
+        # reports the containment and applies nothing. Nor does a host whose
+        # floor is lost (spec §9.1, threat model G58): this root half can
+        # see the floor and the fetch unit cannot, so the tick below refuses
+        # with ``aoFloorMissing`` and records it before any manifest is
+        # read, and an operator's plan or apply is refused here.
+        if floorMissing(cfg):
+          if flags.operatorMode:
+            let o = floorMissingOutcome(cfg)
+            stderr.writeLine("repro deploy-agent: " & o.message &
+              ". Nothing was read or written.")
+            return deployAgentExitCode(o.kind)
+        elif not isContained(addonState):
           var hidden = @[absolutePath(flags.stateDir),
                          absolutePath(flags.cacheRoot)]
           if flags.secretsKey.len > 0: hidden.add(absolutePath(flags.secretsKey))

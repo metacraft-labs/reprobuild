@@ -104,6 +104,15 @@ const
     # hex, never content.
     "evidenceSeq", "evidenceSeqLast", "evidenceSeqSignature",
     "evidenceSeqError",
+    # The deploy agent's sequence floor (ReproOS add-on spec §9.1, threat
+    # model G58): the floor a tick left (a decimal, ``missing`` or
+    # ``unreadable``), which a lost floor is re-established from, and the
+    # audit record of that re-establishment -- the value recovered, the
+    # floor before it, whether it was written, and the sink record it came
+    # from (host id, evidence number, sink sequence). Numbers, hex and
+    # fixed words, never content.
+    "floor", "recovered", "previous", "written", "sourceHost",
+    "sourceEvidenceSeq", "sourceSinkSeq",
     # The Nimble catalog's captured refusals (``repro_nimble_generator/
     # capture``): the package, and where the refused bytes came from (a
     # URL, a mirror location or an edge's name; never the bytes).

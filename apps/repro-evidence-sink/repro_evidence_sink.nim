@@ -46,6 +46,12 @@
 ##       store's retention, and its ``numbered@`` mark (the first evidence
 ##       number to expect) the first time a numbered record shows; none of
 ##       them is changed afterwards.
+##   repro-evidence-sink addon-floor --dir D --hosts FILE --host ID
+##                                --target T --out FILE
+##       the export a ReproOS add-on host's lost sequence floor is
+##       re-established from (`repro system addon floor-recover`): of the
+##       host's tick heartbeats for T whose evidence number verifies, the
+##       one with the highest floor, as stored. Exit 1 when there is none.
 ##
 ## Every option takes its value as `--name=value` or `--name value`
 ## (``repro_addon/evidence_sink_cli``, where the command line lives so that

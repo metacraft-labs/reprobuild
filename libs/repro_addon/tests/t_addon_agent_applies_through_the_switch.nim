@@ -383,6 +383,36 @@ suite "migration of an agent that applied outside the switch":
     writeFile(agentRecordPath(addonState, "g1"), render(o.agentRecord))
     check not needsLegacyMigration(addonState, legacy)
 
+  test "a legacy agent whose floor was lost is not migrated as sequence 0":
+    # Spec §9.1 (threat model G58): the legacy agent applied a generation,
+    # so it wrote its floor; an absent one was lost, and the migration
+    # would record sequence 0 for that generation. It refuses, writing
+    # nothing, until the floor is re-established.
+    let tmp = createTempDir("addon-agent-migrate-lost-", "")
+    defer: removeDir(tmp)
+    let addonState = tmp / "system"
+    let legacy = tmp / "agent-state"
+    fakeAddonHost(addonState)
+    createDir(legacy)
+    writeGenerationEnvelope(pointerPath(legacy, "66ac8b48"),
+      GenerationEnvelope(schemaVersion: 2, generationId: "66ac8b48",
+        hostIdentity: "rpi2", profileText: "systemd.systemUnit {}\n"))
+    writeCurrentGenerationId(legacy, "66ac8b48")
+    check needsLegacyMigration(addonState, legacy)
+    let r = Recorder()
+    expect AddonApplyError:
+      discard migrateLegacyAgentState(addonState, legacy, "rpi2", "rpi2",
+        apply = recorder(r))
+    expect AddonApplyError:
+      discard planLegacyMigration(addonState, legacy, "rpi2", "rpi2",
+        apply = recorder(r))
+    check r.calls.len == 0
+    # Re-established, the migration records what the floor says.
+    writeLastAppliedSequence(AgentConfig(target: "rpi2", stateDir: legacy), 4)
+    discard migrateLegacyAgentState(addonState, legacy, "rpi2", "rpi2",
+      apply = recorder(r))
+    check r.calls.len == 1 and r.calls[0].agentSequence == 4
+
 suite "taking over running units restarts none":
   # At reprobuild 4cff209e2e a unit the previous ledger did not know was
   # always a changed definition, so the migration switch restarted every
