@@ -96,6 +96,14 @@ const
     # What the egress check found reset in its table (§13 decision 186):
     # a description of the counts that went down, never packet data.
     "counterReset",
+    # The host's evidence sequence (``repro_addon/evidence_seq``; ReproOS
+    # add-on spec §10.4, threat model G57): the number a root writer gave
+    # the record, the last number assigned (on a deploy-agent tick), the
+    # attestation key's signature over the number and the record's digest,
+    # and why a record that should carry a number does not. Numbers and
+    # hex, never content.
+    "evidenceSeq", "evidenceSeqLast", "evidenceSeqSignature",
+    "evidenceSeqError",
     # The Nimble catalog's captured refusals (``repro_nimble_generator/
     # capture``): the package, and where the refused bytes came from (a
     # URL, a mirror location or an edge's name; never the bytes).

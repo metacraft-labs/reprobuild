@@ -775,6 +775,11 @@ proc egressCheckSite*(): EvidenceSite =
   result = defaultSite()
   when not mutated("egress-check-dac-override"):
     result.outbox = EgressDropDir
+  # Its entries are numbered by the harvest that moves them into the outbox
+  # (spec §10.4 "The host's evidence sequence"): the check has the
+  # attestation key and the sink credential hidden and the counter read-only
+  # (``egressCheckUnit``), so it assigns no number itself.
+  result.numbering.dir = ""
 
 proc runEgressCheckCommand*(): int =
   ## ``repro system addon egress-check`` (repro-addon-egress-check.service).

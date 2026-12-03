@@ -26,12 +26,18 @@
 ##
 ## A record that cannot be written raises: an event the add-on promised to
 ## record must not pass silently. The journal line is best effort.
+##
+## Every outbox entry a root writer makes is numbered first, under the
+## host's evidence counter, and the number signed with the record's digest
+## (``evidence_seq``; spec §10.4 "The host's evidence sequence", threat
+## model G57), so the sink's check sees a record the shipping unit dropped.
 
 import std/[algorithm, json, os, strutils, times]
 
 import repro_peer_cache/evidence_record
 
 import ./attestation
+import ./evidence_seq
 import ./fingerprint
 import ./generation0
 import ./host_exec
@@ -40,6 +46,7 @@ import ./mutations
 import ./record_dir
 
 export evidence_record.EvidenceCategory
+export evidence_seq.EvidenceNumbering
 
 const
   EvidenceDir* = EvidenceDirPath
@@ -76,6 +83,11 @@ type
     attestationKey*: string
     host*: string
     journal*: bool
+    numbering*: EvidenceNumbering
+      ## The host's evidence counter (``evidence_seq``); its ``dir`` ""
+      ## numbers nothing: the egress check's site (its entries are
+      ## numbered by the harvest, ``evidence_ship``), and a test that does
+      ## not exercise the sequence.
 
   EvidenceEvent* = object
     detector*: AddonDetector
@@ -99,10 +111,18 @@ proc readHostName(): string =
 proc bootIdNow*(path = "/proc/sys/kernel/random/boot_id"): string =
   try: readFile(path).strip() except IOError, OSError: ""
 
+proc hostNumbering*(): EvidenceNumbering =
+  ## The host's evidence counter, as its root writers number with it.
+  EvidenceNumbering(dir: EvidenceSeqDirPath,
+    attestationKey: AttestationKeyPath,
+    credentialCert: EvidenceCredentialCertPath,
+    credentialKey: EvidenceCredentialKeyPath)
+
 proc defaultSite*(stateDir = "/var/lib/repro/system"): EvidenceSite =
   EvidenceSite(stateDir: stateDir, dir: EvidenceDirPath,
     outbox: EvidenceOutboxPath, confPath: EvidenceConfPath,
-    attestationKey: AttestationKeyPath, host: readHostName(), journal: true)
+    attestationKey: AttestationKeyPath, host: readHostName(), journal: true,
+    numbering: hostNumbering())
 
 proc shipsOffHost*(site: EvidenceSite): bool =
   ## Whether this host was bootstrapped with an Evidence sink.
@@ -169,6 +189,28 @@ proc writeOutboxEntry*(outbox, name, bytes: string) =
   else:
     writeDelegatedEntry(outbox, name, bytes, staging = outboxStaging(outbox))
 
+proc outboxHolds*(outbox, name: string): bool =
+  ## Whether the entry ``name`` is in the outbox, looked up the way a root
+  ## writer reaches it (``listDelegatedEntries``): whether a write that
+  ## failed had already landed, so its number is kept (``evidence_seq``).
+  for e in listDelegatedEntries(outbox):
+    if e.name == name: return true
+  false
+
+proc writeNumberedEntry*(outbox, kind: string; rec: EvidenceRecord;
+                         numbering: EvidenceNumbering; carryLast = false;
+                         name = "") =
+  ## A root writer's outbox entry: numbered first (``writeNumbered``), with
+  ## the counter's lock held until the entry is renamed in, so numbers
+  ## enter the outbox in order -- the name, which orders the outbox, is
+  ## taken under the same lock. ``name`` "" names it ``outboxName(kind)``.
+  var written = ""
+  discard writeNumbered(numbering, rec, carryLast,
+    put = proc (r: EvidenceRecord) =
+      written = if name.len > 0: name else: outboxName(kind)
+      writeOutboxEntry(outbox, written, cast[string](encodeEvidenceRecord(r))),
+    landed = proc (): bool = written.len > 0 and outboxHolds(outbox, written))
+
 proc recordEvidence*(e: EvidenceEvent; site = defaultSite()): string =
   ## Write one record (local JSON, then the outbox entry) and return the
   ## local record's path. Raises when either cannot be written.
@@ -208,9 +250,15 @@ proc recordEvidence*(e: EvidenceEvent; site = defaultSite()): string =
     # The outbox is the shipping unit's dynamic user's (§13 decision 181):
     # never made or chmodded by path here; the writer below makes it,
     # 0700, through its parent's descriptor when it is missing.
+    # Numbered under the host's evidence counter before the shipping unit
+    # can read it (spec §10.4 "The host's evidence sequence"). A deploy
+    # agent's tick heartbeat also carries the last number assigned, its
+    # own (the off-host check's DET-AO-11 reads it).
     let rec = redact(toRecord(e, extra))
-    writeOutboxEntry(site.outbox, outboxName(e.kind),
-                     cast[string](encodeEvidenceRecord(rec)))
+    let tick = e.detector == edAgentTick and e.category == ecHeartbeat and
+               not mutated("tick-without-seq-last")
+    writeNumberedEntry(site.outbox, e.kind, rec, site.numbering,
+                       carryLast = tick)
   if site.journal and not e.offHostOnly:
     # The journal line is best effort; the files above are the record.
     try:
