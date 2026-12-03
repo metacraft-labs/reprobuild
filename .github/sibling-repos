@@ -302,7 +302,10 @@ reprobuild-packages
 # busy-object client list is passed as char**), and the blessing pin travels
 # in the shared-memory set, which needs nim-shm-gset fbb5cf9 (below).
 # 24ac1b8 is an ancestor.
-io-mon=3171885a99286a1e17f916c39c1956ffef73d351
+# Moved to a193a6c (2026-12-03), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: on Linux SIGTRAP stays the shim's and the program
+# sees a virtual disposition and mask. 3171885 is an ancestor.
+io-mon=a193a6c7ef9b399f40054f0bc98eba2d55fe1a5f
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
