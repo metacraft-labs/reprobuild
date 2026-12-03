@@ -37681,6 +37681,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_o757f6dd4_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim",
+    binary: "build/test-bin/test_rqe_cg5_plan_edge_shared_across_checkouts",
+    defines: @["reproProviderMode", "ssl"],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     binary: "build/test-bin/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config",
     defines: @["reproProviderMode"],
