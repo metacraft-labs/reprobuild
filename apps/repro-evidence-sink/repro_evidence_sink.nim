@@ -43,7 +43,9 @@
 ##       0 with no alert, 1 with one or more. --update-hosts writes each
 ##       host's attestation key and generation 0 into the hosts file the
 ##       first time its bootstrap record shows them, so they outlive the
-##       store's retention.
+##       store's retention, and its ``numbered@`` mark (the first evidence
+##       number to expect) the first time a numbered record shows; none of
+##       them is changed afterwards.
 ##
 ## Every option takes its value as `--name=value` or `--name value`
 ## (``repro_addon/evidence_sink_cli``, where the command line lives so that

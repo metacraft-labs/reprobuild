@@ -509,6 +509,17 @@ proc enforceRetention*(store: EvidenceStore; nowMs = 0'i64): int =
   if result > 0:
     store.appendCheckpoint(at)
 
+proc retentionRange*(e: EvidenceEntry): tuple[ok: bool; first, last: uint64] =
+  ## The range of sink sequences a retention entry (``enforceRetention``)
+  ## records as deleted; ``ok`` false for any other entry or a malformed
+  ## body. Retention deletes the oldest closed segments first, so every
+  ## entry at or below ``last`` is gone.
+  if e.kind != ekRetention or e.body.len < 16: return
+  var p = 0
+  result.first = getU64(e.body, p)
+  result.last = getU64(e.body, p)
+  result.ok = true
+
 proc verifyReceipt*(receipt: SinkReceipt; checkpointKey: PublicKeyBytes): bool =
   ## Whether `receipt` was signed by the sink's checkpoint key.
   verifySignature(checkpointKey,
@@ -599,11 +610,10 @@ proc verifyEvidenceStore*(dir: string; checkpointKey: PublicKeyBytes;
   var retainedThrough = 0'u64
   var anyRetention = false
   for e in entries:
-    if e.kind == ekRetention and e.body.len >= 16:
-      var p = 8
-      let lastDeleted = getU64(e.body, p)
+    let deleted = retentionRange(e)
+    if deleted.ok:
       anyRetention = true
-      if lastDeleted > retainedThrough: retainedThrough = lastDeleted
+      if deleted.last > retainedThrough: retainedThrough = deleted.last
   for r in receipts:
     if not verifyReceipt(r, checkpointKey):
       return VerifyReport(ok: false, entries: result.entries,
