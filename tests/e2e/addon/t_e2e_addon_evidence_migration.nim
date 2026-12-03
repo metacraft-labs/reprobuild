@@ -34,7 +34,8 @@
 ## 5. an egress check run's record goes through the drop directory: the
 ##    shipping unit's harvest reports moving it;
 ## 6. the sink accepts the host again, and every record queued in step 2
-##    reaches it exactly once; this engine's shipping lock is then the
+##    reaches it exactly once, numbered by the harvest on the way in (the
+##    host's evidence sequence, A19: compared without that number); this engine's shipping lock is then the
 ##    shipping user's own, 0600 (A11 round 29: round 28's legacy move made
 ##    it root's, and no shipping run could take it again);
 ## 6b. a shipping lock an earlier engine left root-owned 0644 is handed
@@ -60,7 +61,10 @@ import std/[json, os, sequtils, strutils, times, unittest]
 
 import repro_test_support/reasoned_skip
 import repro_peer_cache/evidence
+import repro_peer_cache/evidence_record
 import repro_peer_cache/types
+
+import repro_addon/evidence_seq
 
 import ./addon_testbed
 import ./agent_e2e_support
@@ -95,6 +99,27 @@ proc installPrevious(g: Guest; dir = "/root/addon-prev"): tuple[repro, sha: stri
   discard g.run("cd " & dir & " && echo '" & sha & "  repro' | sha256sum -c - && " &
                 "chmod 0755 repro reprobuild-sandbox-launcher")
   (dir & "/repro", sha)
+
+proc unnumbered(body: openArray[byte]): string =
+  ## A record's bytes without the host evidence number (spec §10.4 "The
+  ## host's evidence sequence", milestone A19): the privileged harvest
+  ## numbers each entry it moves out of the earlier outbox on the way in
+  ## (``evidence_ship.takeNumbered``), so what reaches the sink is the
+  ## queued record with ``evidenceSeq`` and its signature appended. Bytes
+  ## that do not decode are compared as they are.
+  try:
+    var r = decodeEvidenceRecord(body)
+    r.fields = r.fields.filterIt(it[0] notin [EvidenceSeqField,
+                                              EvidenceSeqSignatureField])
+    cast[string](encodeEvidenceRecord(r))
+  except CatchableError:
+    var raw = newString(body.len)
+    for i, b in body: raw[i] = char(b)
+    raw
+
+proc numbered(body: openArray[byte]): bool =
+  try: seqOf(decodeEvidenceRecord(body)).valid
+  except CatchableError: false
 
 proc marker(n: int): string =
   Head & "fs.systemFile {\n  path = \"/etc/repro/a11-migration\"\n" &
@@ -213,7 +238,10 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     # The old outbox stays, emptied (A11 round 28, M-b).
     step("pre-181: the harvest moved every queued record into the dynamic user's " &
          "outbox and left the old outbox empty",
-         allMoved and "legacy-entries=0\n" in moved, moved)
+         allMoved and "legacy-entries=0\n" in moved, moved &
+           (if allMoved: "" else: "\n" & g.exec("ls -la " & LegacyOutbox &
+             "; journalctl -q -o cat -u repro-addon-evidence.service | " &
+             "tail -40").stdout))
     let newReceipt = g.exec("cat " & ShipState & "/receipt 2>/dev/null; true").stdout
     step("pre-181: the receipt was carried over, and the cursor left in place",
          newReceipt == receipt and
@@ -249,7 +277,7 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
       var c = 0
       for e in es:
         if e.kind == ekRecord and $e.senderHostId == bs.host and
-            cast[string](e.body) == b: inc c
+            unnumbered(e.body) == unnumbered(cast[seq[byte]](b)): inc c
       counts.add(c)
     if counts.allIt(it >= 1): break
     sleep(3000)
@@ -257,17 +285,22 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   discard g.exec("systemctl start repro-addon-evidence.service")
   counts = @[]
   let es = sink.entries()
+  var numberedCount = 0
   for b in queuedBytes:
     var c = 0
     for e in es:
       if e.kind == ekRecord and $e.senderHostId == bs.host and
-          cast[string](e.body) == b: inc c
+          unnumbered(e.body) == unnumbered(cast[seq[byte]](b)):
+        inc c
+        if numbered(e.body): inc numberedCount
     counts.add(c)
   record["shippedCounts"] = %counts
   let shipDiag = "\n" & g.exec("ls -ln " & ShipState & " " & ShipState & "/outbox; " &
     "journalctl -q -o cat --no-pager -u repro-addon-evidence.service | tail -25; true").stdout
   step("every record queued before the upgrade reached the sink exactly once",
        counts.len == queued.len and counts.allIt(it == 1), $counts & shipDiag)
+  step("the harvest numbered each of them on the way in (G57)",
+       numberedCount == queued.len, $numberedCount & " of " & $queued.len)
   # The shipping lock is the shipping user's own (A11 round 29). On the
   # pre-181 stand-in the legacy move, as root, took it first.
   let lockOwner = g.exec("stat -c '%u %a %h' " & ShipState & "/ship.lock; " &
@@ -288,7 +321,8 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     var before = 0
     for e in sink.entries():
       if e.kind == ekRecord and $e.senderHostId == bs.host and
-          cast[string](e.body) == queuedBytes[idx]: inc before
+          unnumbered(e.body) == unnumbered(cast[seq[byte]](queuedBytes[idx])):
+        inc before
     discard g.exec("rm -f " & ShipState & "/ship.lock && " &
                    "install -o root -g root -m 0644 /dev/null " & ShipState & "/ship.lock")
     let planted = g.exec("stat -c '%u %a' " & ShipState & "/ship.lock").stdout.strip()
@@ -308,7 +342,8 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
       after = 0
       for e in sink.entries():
         if e.kind == ekRecord and $e.senderHostId == bs.host and
-            cast[string](e.body) == queuedBytes[idx]: inc after
+            unnumbered(e.body) == unnumbered(cast[seq[byte]](queuedBytes[idx])):
+          inc after
       if after > before: break
       sleep(3000)
     let repaired = g.exec("stat -c '%u %a' " & ShipState & "/ship.lock; " &
@@ -342,7 +377,8 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
       var c = 0
       for e in sink.entries():
         if e.kind == ekRecord and $e.senderHostId == bs.host and
-            cast[string](e.body) == queuedBytes[0]: inc c
+            unnumbered(e.body) == unnumbered(cast[seq[byte]](queuedBytes[0])):
+          inc c
       if c >= 2:
         arrivedSec = epochTime() - t0
         break

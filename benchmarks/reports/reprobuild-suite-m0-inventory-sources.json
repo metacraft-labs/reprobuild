@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3643,
+    "nimTestBinaries": 3645,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 932,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3708
+    "testEntries": 3710
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2121,8 +2121,8 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2072,
-      "platform/destructive": 228,
+      "integration": 2073,
+      "platform/destructive": 229,
       "pure unit": 932,
       "unclassified": 442
     },
@@ -2356,9 +2356,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3643,
+    "nimTestBinaryCount": 3645,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3708
+    "testEntryCount": 3710
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -42327,12 +42327,32 @@
       "targetOs": "soAny"
     },
     {
-      "binary": "build/test-bin/t_e2e_addon_evidence_migration",
+      "binary": "build/test-bin/t_e2e_addon_evidence_gap_detected",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_addon",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/addon/t_e2e_addon_evidence_gap_detected.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_addon_evidence_migration",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
         "repro_peer_cache",
         "repro_test_support"
       ],
@@ -42569,6 +42589,24 @@
       "owner": "tests/e2e",
       "requiresReproBinary": false,
       "source": "tests/e2e/addon/t_e2e_addon_induced_health_failure_cannot_revert_below_floor.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_addon_lost_floor_refuses_older_manifest",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/addon/t_e2e_addon_lost_floor_refuses_older_manifest.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
