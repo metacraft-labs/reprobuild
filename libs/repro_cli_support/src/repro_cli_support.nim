@@ -179,6 +179,8 @@ import repro_runquota
 import repro_runquota/stats_query
 import repro_runquota/store_status
 import runquota_cli_support/launcher_enforcement
+import runquota_ipc/daemon_pin
+from runquota_core/image_digest import imageDigestOf
 import runquota_daemon/host_config
 import runquota_process/enforcement
 import runquota_process/memory_cap_unit
@@ -29282,6 +29284,16 @@ proc findRunQuotaDaemonBin*(): string =
   ##   1. ``$RUNQUOTAD_BIN`` env override (highest priority — operator
   ##      explicit choice; used by the nix dev-shell flake.nix to point
   ##      at the locally-built daemon).
+  ##   1b. The PER-USER PIN (``runquota daemon pin``;
+  ##      ``runquota_ipc/daemon_pin``), POSIX only: every session of the
+  ##      user that sets no ``RUNQUOTAD_BIN`` names the same candidate, so
+  ##      two dev shells carrying different images no longer ask each
+  ##      other's per-user daemon to make way. A pin that no longer applies
+  ##      raises
+  ##      ``DaemonPinError`` -- deliberately not an ``OSError``, so the
+  ##      callers that fall back to "no candidate" on an unusable
+  ##      ``RUNQUOTAD_BIN`` do not swallow it: a pin that quietly stopped
+  ##      applying would restart the war.
   ##   2. ``runquotad`` on ``$PATH`` (``findExe``). Covers nix dev-shells,
   ##      direnv-managed shells, system installs.
   ##   3. Sibling-repo discovery: ``../runquota/build/bin/runquotad{.exe}``
@@ -29300,6 +29312,9 @@ proc findRunQuotaDaemonBin*(): string =
       raise newException(OSError, "RUNQUOTAD_BIN is not executable: " & result)
     if executableFile(result):
       return
+  let pinned = readDaemonPin()
+  if pinned.isSome:
+    return pinned.get
   result = findExe("runquotad")
   if result.len > 0:
     return
@@ -29959,7 +29974,7 @@ when not defined(windows):
     if carried.args.len == 0:
       args.add(["--idle-exit-after", $idleSeconds])
     args.add(withCarriedSettings(budget.args, carried.args))
-    let logPath = socket.parentDir / userEndpointLogName
+    let logPath = userDaemonLogPath(socket)
     let logFd = openUserDaemonLog(logPath)
     var launch: UserDaemonLaunch
     try:
@@ -30078,7 +30093,14 @@ when not defined(windows):
       "`RUNQUOTA_SOCKET=<its socket> RUNQUOTA_ENDPOINT_SCOPE=private`), or " &
       "without RunQuota (`" & RunQuotaBypassFlag & "`)"
 
-  proc adoptOrStartUserRunQuota(runquotad: string): owned(Process) =
+  type UserDaemonRefusedError = object of OSError
+    ## The daemon at a per-user socket answered this client's `Hello` with a
+    ## refusal. Carries the socket and the daemon's own words, so the caller
+    ## can start a daemon beside it (`adoptOrStartUserRunQuota`).
+    socket: string
+    refusal: string
+
+  proc adoptOrStartUserRunQuotaOn(runquotad, socket: string): owned(Process) =
     ## THE SHARED PER-USER DAEMON (reprobuild-pm
     ## `spec/RunQuota-Host-Configuration.md`, "The shared per-user daemon
     ## (POSIX)"). On a host with no provisioned service, every invocation of
@@ -30121,11 +30143,17 @@ when not defined(windows):
     ## every other client and not help, so the loop fails at once, quoting
     ## the daemon's diagnostic (`probeRunQuotaDaemon`, `rdaRefused`). Before
     ## the probe kept the two apart, a refusal read as case 3: the loop
-    ## waited out the deadline and then advised stopping the daemon.
+    ## waited out the deadline and then advised stopping the daemon. It
+    ## raises `UserDaemonRefusedError`, an `OSError` carrying the socket and
+    ## the refusal, after leaving the start lock and the environment as it
+    ## found them; `adoptOrStartUserRunQuota` then starts one beside it.
+    ##
+    ## `socket` is the per-user socket, or a daemon-beside socket in the same
+    ## verified directory (`besideUserSocketName`).
+    # The idle period is validated BEFORE anything is created: an invalid one
+    # is an error with nothing left behind, the directory included.
     let idleSeconds = autoRunQuotaIdleExitSeconds()
-    let directory = userEndpointDir()
-    ensureUserEndpointDir(directory)
-    let socket = directory / endpointSocketName
+    ensureUserEndpointDir(socket.parentDir)
     let previous = saveRunQuotaEnvironment()
     # PUBLISHED BEFORE THE LOOP, so every probe below -- the reachability
     # check, the handover, the hold -- addresses this endpoint under the
@@ -30161,8 +30189,11 @@ when not defined(windows):
           if present: probeRunQuotaDaemon()
           else: RunQuotaDaemonProbe(answer: rdaUnreachable)
         if probe.answer == rdaRefused:
-          raise newException(OSError, refusedUserDaemonMessage(socket,
-            probe.refusal))
+          var refused = newException(UserDaemonRefusedError,
+            refusedUserDaemonMessage(socket, probe.refusal))
+          refused.socket = socket
+          refused.refusal = probe.refusal
+          raise refused
         if probe.answer == rdaAnswered:
           let report = decideRunQuotaHandover(runquotad)
           if report.note.len > 0:
@@ -30198,6 +30229,41 @@ when not defined(windows):
     finally:
       if not published:
         restoreRunQuotaEnvironment(previous)
+
+  proc adoptOrStartUserRunQuota(runquotad: string): owned(Process) =
+    ## The per-user adopt-or-start (`adoptOrStartUserRunQuotaOn`) on this
+    ## user's per-user socket. When the daemon there REFUSES this client's
+    ## handshake, start or adopt this install's daemon BESIDE it, on the
+    ## socket named by the candidate's image (`besideUserSocketName`). The
+    ## refusing daemon is left alone: it serves the user's
+    ## other clients, and neither asking nor waiting changes its answer. Two
+    ## daemons of one user each admit against the whole budget, which is why
+    ## the choice is said on stderr every time. Without a candidate to digest
+    ## there is no beside socket to name, and the refusal stands as before.
+    # Computed only: `adoptOrStartUserRunQuotaOn` creates and verifies the
+    # directory once it has validated its inputs.
+    let directory = userEndpointDir()
+    let socket = directory / endpointSocketName
+    try:
+      return adoptOrStartUserRunQuotaOn(runquotad, socket)
+    except UserDaemonRefusedError as refused:
+      let digest = if runquotad.len > 0: imageDigestOf(runquotad) else: ""
+      let besideName = besideUserSocketName(digest)
+      if besideName.len == 0:
+        raise
+      let beside = directory / besideName
+      try:
+        stderr.writeLine("repro: note: runquotad at " & refused.socket &
+          " refused this client (" & refused.refusal & "); it is left " &
+          "serving its other clients, and this build uses " & runquotad &
+          " beside it at " & beside & ". Two daemons of this user each " &
+          "admit against the whole budget until one of them idles out; " &
+          "`runquota daemon pin` makes every session of this user name one " &
+          "runquotad")
+        stderr.flushFile()
+      except IOError, OSError:
+        discard
+      return adoptOrStartUserRunQuotaOn(runquotad, beside)
 
 when defined(windows):
   proc spawnDetachedRunQuotaDaemon*(runquotad: string;
@@ -30559,7 +30625,12 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     let runquotad = invocationRunQuotaDaemonBinFor(
       try: findRunQuotaDaemonBin()
       except OSError: "")
-    if inheritedSocket.len > 0 and inheritedSocket == userSocket:
+    # A DAEMON-BESIDE socket an outer `repro` published is per-user too
+    # (`isBesideUserSocket`): the nested one runs the same adopt-or-start,
+    # is refused at the per-user socket the same way, and so names the same
+    # beside socket.
+    if inheritedSocket.len > 0 and (inheritedSocket == userSocket or
+        isBesideUserSocket(inheritedSocket, userSocket)):
       return adoptOrStartUserRunQuota(runquotad)
     if getEnv("RUNQUOTA_ENDPOINT_SCOPE") == "private":
       try:

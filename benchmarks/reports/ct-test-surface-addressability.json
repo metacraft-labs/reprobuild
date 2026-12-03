@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22583,
-      "suite": 5318
+      "case": 22590,
+      "suite": 5320
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26876,
+      "nim-unittest": 26885,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27901,
+    "itemsTotal": 27910,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -394,28 +394,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22583,
-    "casesAddressableThroughTheSurface": 21264,
+    "caseItemsInCatalog": 22590,
+    "casesAddressableThroughTheSurface": 21271,
     "collidingIdentities": 21,
-    "distinctCaseIdentities": 22560,
+    "distinctCaseIdentities": 22567,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3423,
-      "compared": 3432,
+      "agree": 3425,
+      "compared": 3434,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3432,
+    "sourcesAddressableThroughTheSurface": 3434,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3440,
-    "trackedStaticCaseCount": 21680
+    "trackedNimSuiteSources": 3442,
+    "trackedStaticCaseCount": 21687
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "cad81d83a0da775633998ddfddeeba4790e99bd5fa6eeacc695520069b5e83a8"
+    "sha256": "e1536bafc35a9ae42f672b15e70a133fba8435e5f54d64a75821872bdbe0827d"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3274,6 +3274,7 @@
     "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
     "tests/integration/t_runquota_hold_covers_the_whole_invocation.nim",
     "tests/integration/t_runquota_long_temp_rendezvous.nim",
+    "tests/integration/t_runquota_pin_and_daemon_beside.nim",
     "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
     "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",
     "tests/integration/t_runquota_test_threads_follow_grant.nim",
@@ -3433,6 +3434,7 @@
     "tests/integration/t_two_checkouts_share_a_static_library_edge_macos.nim",
     "tests/integration/t_two_projects_share_a_library_built_with_the_same_flags.nim",
     "tests/integration/t_two_repos_on_different_policy_pins_resolve_different_rules.nim",
+    "tests/integration/t_two_runquota_images_do_not_retire_each_other.nim",
     "tests/integration/t_unavailable_package_does_not_fall_through_to_path.nim",
     "tests/integration/t_unavailable_package_fails_with_platform_reason.nim",
     "tests/integration/t_undeclared_role_is_a_usage_error_before_any_fetch.nim",

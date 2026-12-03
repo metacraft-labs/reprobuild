@@ -364,7 +364,13 @@ nim-stackable-hooks
 # 23e438c: the remedy for a missing host-wide endpoint directory names the
 # group only where the host has it, and a reboot VM check. Its flake.lock now
 # locks the package catalog at reprobuild-packages 2824324.
-runquota=23e438cc6201756ca5cac693386d844dcf7d3952
+# Moved to 48562dd (2026-12-03), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: a busy daemon declines a handover from another image (RQSP
+# minor 16, `declined`) instead of being marked retiring, and
+# `runquota daemon pin` / `runquota_ipc/daemon_pin`, the per-user image pin
+# `findRunQuotaDaemonBin` reads. This repository's handover and auto-start
+# use both, so the two move together.
+runquota=48562dd8afed4a594eaa4748357428b34df4115a
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
