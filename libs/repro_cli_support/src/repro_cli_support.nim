@@ -8533,6 +8533,7 @@ proc providerCompileBuildAction(plan: ProviderCompilePlan;
     inputs = inputs,
     outputs = providerCompileOutputs(artifactPath, plan.outputBinaryPath),
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = providerCompileCacheable(plan),
     # `actionFingerprint` covers the inner `nim c`; the helper's own command
     # line (where it writes, which libraries it compiles against) is keyed
@@ -13314,6 +13315,7 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
     outputs = @[edge.edgePlan.outputBinaryPath, edge.edgeArtifactPath,
       recipeRelativeProviderVerdictPath(edge.edgeArtifactPath)],
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = keyedOnArgv(edge.edgePlan.providerCompileActionKey,
       keyedCommand),
@@ -13872,6 +13874,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
     inputs = inputs,
     outputs = interfaceExtractionOutputs(edgeArtifact, edgeStub),
     commandStatsId = "repro interface extract edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = edgeIdentity,
     # A copy of the recipe carries new mtimes; HYBRID compares its content
