@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3434,
+    "nimTestBinaries": 3436,
     "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 168,
-    "testEntries": 3498
+    "testEntries": 3500
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1924,7 +1924,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1963,
+      "integration": 1965,
       "platform/destructive": 213,
       "pure unit": 871,
       "unclassified": 419
@@ -2147,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3434,
+    "nimTestBinaryCount": 3436,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3498
+    "testEntryCount": 3500
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -60488,6 +60488,42 @@
       "source": "tests/integration/t_rename_renamed_and_rewritten_repo_relocates.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repo_set_as_the_primary_resolves_in_every_verb",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_repo_set_as_the_primary_resolves_in_every_verb.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repo_set_primary_in_a_layered_workspace",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_repo_set_primary_in_a_layered_workspace.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

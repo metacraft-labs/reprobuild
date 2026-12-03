@@ -84,6 +84,50 @@ proc namesOnlyRootVariantOrRepoSet*(workspaceRoot, name: string): bool =
   namesOnlyVariantOrRepoSetAt(newDirectorySource(manifestsRoot(workspaceRoot)),
     name)
 
+proc routesToLayerComposer*(workspaceRoot, name: string;
+                            nameOverridesState = false): bool =
+  ## THE routing rule for resolving a name in a workspace: whether it goes to
+  ## the manifest-layer composer (``true``) or to the root's single-name
+  ## lookup (``false``). It goes to the composer when the workspace composes
+  ## ``[[manifest]]`` layers (``isCompositionalWorkspaceToml``) — unless the
+  ## name the composer would select is one the root defines ONLY as a
+  ## variant or a repo-set (``namesOnlyRootVariantOrRepoSet``): the composer
+  ## composes projects, so such a name resolves from the root.
+  ##
+  ## Every name resolution that chooses between the two routes asks this, so
+  ## the choice cannot differ between them: the by-name lookup
+  ## (``resolveWorkspaceProjectByName``, and so ``--projects`` validation and
+  ## the project-set union), the sync scope, the shared membership ladder, and
+  ## the ``workspace init`` / ``branch`` / ``switch`` / ``workspace lock`` /
+  ## ``workspace list`` resolvers, the hook enumerations (the installer and
+  ## the post-commit repo set) and ``repro develop``. When they disagreed, ``repro branch
+  ## --projects=<repo-set>`` in a layered workspace passed validation (root
+  ## lookup) and then failed to materialize the fork (composer: "no manifest
+  ## layer declares project"), and ``switch`` / ``ws lock`` / ``ws list``
+  ## failed the same way in a workspace whose recorded primary is a repo-set.
+  ##
+  ## Which name the composer selects depends on the caller:
+  ##
+  ## * ``nameOverridesState = true`` — a lookup that composes ``name`` itself,
+  ##   whatever the state records (``resolveWorkspaceProjectByName`` sets the
+  ##   layer stack's project to ``name``).
+  ## * ``false`` (the per-verb resolvers) — the composer composes the project
+  ##   the state file records when it records one (``effectiveWorkspaceLocal``
+  ##   never overrides it), and ``name`` only otherwise. ``name`` may then be
+  ##   ``""``: the caller takes its name from the workspace's metadata.
+  ##
+  ## A name nothing selects (``""``) is not looked up at the root, so it
+  ## routes exactly as ``isCompositionalWorkspaceToml`` alone would. A
+  ## malformed state or settings file raises the strict reader's diagnostic.
+  var selected = name
+  if not nameOverridesState:
+    let recorded = readWorkspaceStateOrEmpty(workspaceRoot).workspace.project
+    if recorded.len > 0:
+      selected = recorded
+  if selected.len > 0 and namesOnlyRootVariantOrRepoSet(workspaceRoot, selected):
+    return false
+  isCompositionalWorkspaceToml(workspaceRoot, name)
+
 proc resolveManifestNameAt*(source: ManifestSource;
                             name: string): ResolvedProject =
   ## Resolve ONE name through the ladder over ``source``. An unresolvable
@@ -107,6 +151,51 @@ proc resolveManifestNameAt*(source: ManifestSource;
       source.displayPath(rel.project) & "', '" &
       source.displayPath(rel.variant) & "' and '" &
       source.displayPath(rel.repoSet) & "')")
+
+proc resolveManifestName*(workspaceRoot, name: string): ResolvedProject =
+  ## The ONE name -> manifest-file lookup for a workspace's manifests root:
+  ## ``projects/<name>.toml``, then ``variants/<name>.toml``, then
+  ## ``repo-sets/<name>.toml``, through ``resolveManifestNameAt`` — the same
+  ## ladder ``resolveWorkspaceProjectByName`` ends in, and so the one that
+  ## ``--projects`` validation (``resolveProjectSet``) and the project-set
+  ## union (``unionProjectSet``) resolve every name through. The shared
+  ## membership ladder, every per-verb resolver (``workspace init``,
+  ## ``branch``, ``switch``, ``workspace lock``, ``workspace list``), the
+  ## hook enumerations and ``repro develop`` take a single name through
+  ## here, so a name one of them accepts is a name all of
+  ## them accept. Each keeps its own composer routing, metadata recovery and
+  ## active-set extension; only the lookup is shared.
+  ##
+  ## Workspace-Membership-Model.md — a repo-set that is ENABLED is what used to
+  ## be called a project, so ``repo-sets/<name>.toml`` is a rung of this
+  ## lookup, in the last position. Looked up LAST, so a manifest repo
+  ## mid-conversion keeps preferring the project it already has and nothing
+  ## resolves differently until the ``projects/`` file is actually gone. The
+  ## per-verb copies this replaced had only the first two rungs: ``repro
+  ## branch ../x --projects=<repo-set>`` passed validation and then failed to
+  ## materialize the fork with "no project or variant named …", and ``switch``
+  ## / ``ws lock`` / ``ws list`` failed the same way in a workspace whose
+  ## recorded primary is a repo-set.
+  ##
+  ## Over a directory source this is byte-identical to the path entry points
+  ## (``resolveProject`` / ``resolveVariant`` / ``resolveRepoSet``): the same
+  ## manifest root, the same role settings, the same absolute ``projectFile``.
+  ## An unresolvable name raises "no repo-set, project or variant named …",
+  ## naming the three paths looked for.
+  resolveManifestNameAt(
+    newDirectorySource(absolutePath(manifestsRoot(workspaceRoot))), name)
+
+proc rootDefinesManifestName*(workspaceRoot, name: string): bool =
+  ## Whether the workspace's manifests root defines ``name`` at any rung of
+  ## ``resolveManifestName``'s ladder (``projects/``, ``variants/``,
+  ## ``repo-sets/``). For the callers that treat an undefined name as "no
+  ## workspace here" rather than as an error (the hook enumerations,
+  ## ``repro develop``'s fallback); a defined name is then resolved, and a
+  ## malformed manifest raises, through ``resolveManifestName``.
+  let source = newDirectorySource(manifestsRoot(workspaceRoot))
+  let rel = ladderRelPaths(name)
+  name.len > 0 and (source.hasFile(rel.project) or
+    source.hasFile(rel.variant) or source.hasFile(rel.repoSet))
 
 proc resolveWorkspaceProjectByName*(workspaceRoot, name: string;
                                     layersMayOmitProject = false):
@@ -134,8 +223,7 @@ proc resolveWorkspaceProjectByName*(workspaceRoot, name: string;
   ## always did: the composer composes projects, and neither kind is defined
   ## across layers.
   let manifests = newDirectorySource(manifestsRoot(workspaceRoot))
-  if not namesOnlyVariantOrRepoSetAt(manifests, name) and
-      isCompositionalWorkspaceToml(workspaceRoot, name):
+  if routesToLayerComposer(workspaceRoot, name, nameOverridesState = true):
     let absToml = absolutePath(workspaceTomlPath(workspaceRoot))
     var workspaceLocal = effectiveWorkspaceLocal(workspaceRoot, name)
     # Compose the NAMED project across the same layer stack. Only the selected

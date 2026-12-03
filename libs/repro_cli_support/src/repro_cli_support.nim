@@ -27543,7 +27543,8 @@ proc enumerateParticipatingReposStrict(workspaceRoot: string):
   # (Workspace-Settings-Files.md §4) for the project the root names on its own.
   let unrecordedProject =
     if declaresWorkspace: "" else: detectWorkspaceProjectName(workspaceRoot)
-  if isCompositionalWorkspaceToml(workspaceRoot, unrecordedProject):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(workspaceRoot, unrecordedProject):
     # PS-2: hooks are installed in EVERY participating repo, so the hook
     # target set is the whole active project set — not just the primary.
     let resolved = extendWithActiveProjectSet(workspaceRoot,
@@ -27578,16 +27579,12 @@ proc enumerateParticipatingReposStrict(workspaceRoot: string):
     return
   let projectName = detectWorkspaceProjectName(workspaceRoot)
   if projectName.len > 0:
-    let manifestsRoot = manifestsRoot(workspaceRoot)
-    let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-    let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
+    # A project, variant or repo-set (``resolveManifestName``): a workspace
+    # whose recorded primary is a repo-set installs hooks in its members too.
     var resolved: ResolvedProject
-    if fileExists(projectFile):
+    if rootDefinesManifestName(workspaceRoot, projectName):
       resolved = extendWithActiveProjectSet(workspaceRoot,
-        resolveProject(projectFile))
-    elif fileExists(variantFile):
-      resolved = extendWithActiveProjectSet(workspaceRoot,
-        resolveVariant(variantFile))
+        resolveManifestName(workspaceRoot, projectName))
     else:
       resolved.projectName = ""
     if resolved.projectName.len > 0:
@@ -42084,22 +42081,16 @@ proc resolveDevelopWorkspacePrimary(
   let unrecordedProject =
     if fileExists(workspaceToml): ""
     else: detectWorkspaceProjectName(workspaceRoot)
-  if isCompositionalWorkspaceToml(workspaceRoot, unrecordedProject):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(workspaceRoot, unrecordedProject):
     return composeWorkspaceLayers(workspaceRoot, unrecordedProject)
   let manifestsRoot = manifestsRoot(workspaceRoot)
   if fileExists(workspaceToml):
     # A malformed state file raises the strict reader's diagnostic; it is
     # never mistaken for an absent one.
     let recorded = readWorkspaceLocal(absolutePath(workspaceToml))
-    if recorded.workspace.project.len > 0:
-      let projectFile = manifestsRoot / "projects" /
-        (recorded.workspace.project & ".toml")
-      let variantFile = manifestsRoot / "variants" /
-        (recorded.workspace.project & ".toml")
-      if fileExists(projectFile):
-        return resolveProject(projectFile)
-      if fileExists(variantFile):
-        return resolveVariant(variantFile)
+    if rootDefinesManifestName(workspaceRoot, recorded.workspace.project):
+      return resolveManifestName(workspaceRoot, recorded.workspace.project)
   # Last resort: a workspace with exactly one ``projects/*.toml`` and no
   # metadata file. M22's primary callers always have a workspace.toml
   # (M9 init writes one) so this arm mostly serves tests that pre-seed
@@ -47307,7 +47298,8 @@ proc resolveWorkspaceInitProject(parsed: WorkspaceInitArgs):
         extra.add(name)
     if extra.len == 0: primary
     else: unionProjectSet(parsed.workspaceRoot, primary, extra)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let options = ComposeOptions(
       skipInaccessibleLayers: parsed.allowMissingLayers)
     let composed = composeWorkspaceLayersWithOptions(
@@ -47323,28 +47315,18 @@ proc resolveWorkspaceInitProject(parsed: WorkspaceInitArgs):
         visibility: visibilityLabel(sl.visibility),
         diagnostic: sl.diagnostic))
     return
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" /
-    (parsed.projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" /
-    (parsed.projectName & ".toml")
   # An EXPLICIT ``repro workspace init <project>`` names one project and
   # initializes exactly that one; the active project set is materialized by
   # ``repro sync`` / ``repro workspace enable`` instead. (The
   # compositional branch above has no explicit-name semantics — membership
   # there comes from workspace.toml — so it does extend.) ``additionalProjects``
   # is the caller saying "this membership, explicitly", which is not the same
-  # as inferring one, so it applies here too.
-  if fileExists(projectFile):
-    result.project = withAdditional(resolveProject(projectFile))
-    return
-  if fileExists(variantFile):
-    result.project = withAdditional(resolveVariant(variantFile))
-    return
-  raise newException(ValueError,
-    "no project or variant named '" & parsed.projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  # as inferring one, so it applies here too. The name may be a project, a
+  # variant or a repo-set (``resolveManifestName``): ``repro branch`` hands
+  # its first ``--projects`` entry here, after validating it against the same
+  # lookup.
+  result.project = withAdditional(
+    resolveManifestName(parsed.workspaceRoot, parsed.projectName))
 
 proc localHeadOrEmpty(identity: GitToolIdentity; repoPath: string): string =
   ## Best-effort HEAD-SHA query. A failed observation returns the empty
@@ -50407,7 +50389,8 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
   ## gate / check can reuse it (active-branch derivation, manifest-layer root);
   ## the non-compositional branches return ``none`` exactly as before.
   let workspaceToml = workspaceTomlPath(workspaceRoot)
-  if isCompositionalWorkspaceToml(workspaceRoot, projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(workspaceRoot, projectName):
     let absToml = absolutePath(workspaceToml)
     let wl = effectiveWorkspaceLocal(workspaceRoot, projectName)
     # PS-2 — layers compose WITHIN the project; the active project set unions
@@ -50442,9 +50425,6 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
       name = legacyMigratedWorkspaceProjectName(workspaceRoot)
   if name.len == 0:
     raise noNameableProjectError(workspaceRoot, opLabel)
-  let manifestsRoot = manifestsRoot(workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (name & ".toml")
-  let variantFile = manifestsRoot / "variants" / (name & ".toml")
   # PS-2 — when the project name was NOT supplied by the caller (it came from
   # the workspace's own metadata), the question being asked is "what does this
   # WORKSPACE consist of", so the answer is the union of the active project
@@ -50455,27 +50435,9 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
     if membershipFromMetadata:
       extendWithActiveProjectSet(workspaceRoot, resolved)
     else: resolved
-  # Workspace-Membership-Model.md — a repo-set that is ENABLED is what used to
-  # be called a project, so `repo-sets/<name>.toml` joins THIS ladder too,
-  # under the same name and in the same last position `project_set.nim` gives
-  # it. Without this rung a workspace whose recorded active set predates the
-  # manifest repo's conversion keeps resolving through `project_set.nim` (which
-  # already knows repo-sets) while sync / pull / check — the verbs that come
-  # through here — fail with "no project or variant named …" for a name that is
-  # perfectly resolvable. Looked up LAST, so a manifest repo mid-conversion
-  # keeps preferring the project it already has and nothing resolves
-  # differently until the `projects/` file is actually gone.
-  let repoSetFile = manifestsRoot / repoSetsDirName / (name & ".toml")
-  if fileExists(projectFile):
-    return (withSet(resolveProject(projectFile)), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (withSet(resolveVariant(variantFile)), none(WorkspaceLocal))
-  if fileExists(repoSetFile):
-    return (withSet(resolveRepoSet(repoSetFile)), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no repo-set, project or variant named '" & name & "' found under '" &
-      manifestsRoot & "' (looked for '" & projectFile & "', '" &
-      variantFile & "' and '" & repoSetFile & "')")
+  # The name -> file lookup (projects/, variants/, then repo-sets/) is the
+  # one every verb shares; see ``resolveManifestName``.
+  (withSet(resolveManifestName(workspaceRoot, name)), none(WorkspaceLocal))
 
 proc resolveWorkspaceProjectShared*(workspaceRoot, projectName, opLabel: string):
     tuple[resolved: ResolvedProject; workspaceLocal: Option[WorkspaceLocal]] =
@@ -50521,9 +50483,7 @@ proc refuseRepoPassedAsProject(workspaceRoot: string;
   ## resolved before still resolves identically.
   let root = manifestsRoot(workspaceRoot)
   for name in scopeProjects:
-    if fileExists(root / "projects" / (name & ".toml")) or
-        fileExists(root / "variants" / (name & ".toml")) or
-        fileExists(root / repoSetsDirName / (name & ".toml")):
+    if rootDefinesManifestName(workspaceRoot, name):
       continue
     if fileExists(root / "repos" / (name & ".toml")):
       raise newException(ValueError, repoPassedAsProjectMessage(name, command))
@@ -50553,9 +50513,6 @@ proc resolveNamedProjectOrVariant(workspaceRoot, name, command: string;
   ## alone dropped every such repo from ``sync <project>`` and from
   ## ``ws enable <project>``, which syncs through here.
   let manifestsRoot = manifestsRoot(workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (name & ".toml")
-  let variantFile = manifestsRoot / "variants" / (name & ".toml")
-  let repoSetFile = manifestsRoot / repoSetsDirName / (name & ".toml")
   #
   # Only a PROJECT is composed: a name the root declares only as a variant or
   # a repo-set resolves from the root below, exactly as before. The lookup
@@ -50566,20 +50523,15 @@ proc resolveNamedProjectOrVariant(workspaceRoot, name, command: string;
   # declares (the composer's ``noLayerDeclaresProjectTag``) falls through to
   # the diagnostics below; any other composition failure (an unreachable
   # layer, a malformed fragment, conflicting declarations) is the answer.
-  if not namesOnlyRootVariantOrRepoSet(workspaceRoot, name) and
-      isCompositionalWorkspaceToml(workspaceRoot, name):
+  if routesToLayerComposer(workspaceRoot, name, nameOverridesState = true):
     try:
       return resolveWorkspaceProjectByName(workspaceRoot, name,
         layersMayOmitProject = true)
     except WorkspaceManifestParseError as err:
       if noLayerDeclaresProjectTag notin err.innerMessage:
         raise
-  if fileExists(projectFile):
-    return resolveProject(projectFile)
-  if fileExists(variantFile):
-    return resolveVariant(variantFile)
-  if fileExists(repoSetFile):
-    return resolveRepoSet(repoSetFile)
+  if rootDefinesManifestName(workspaceRoot, name):
+    return resolveManifestName(workspaceRoot, name)
   if name in participatingRepos or
       fileExists(manifestsRoot / "repos" / (name & ".toml")):
     raise newException(ValueError, repoPassedAsProjectMessage(name, command))
@@ -59981,7 +59933,8 @@ proc resolveWorkspaceLockProject(parsed: WorkspaceLockArgs):
   ## ``WorkspaceLocal`` (when composer mode applies) so the caller can
   ## pick the anchor manifest layer for the lock destination.
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let absToml = absolutePath(workspaceToml)
     let workspaceLocal = effectiveWorkspaceLocal(parsed.workspaceRoot,
       parsed.projectName)
@@ -60020,19 +59973,8 @@ proc resolveWorkspaceLockProject(parsed: WorkspaceLockArgs):
     # it, are identical.
     raise noNameableProjectError(parsed.workspaceRoot,
       "`repro workspace lock`")
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" /
-    (parsed.projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" /
-    (parsed.projectName & ".toml")
-  if fileExists(projectFile):
-    return (resolveProject(projectFile), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (resolveVariant(variantFile), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no project or variant named '" & parsed.projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  (resolveManifestName(parsed.workspaceRoot, parsed.projectName),
+    none(WorkspaceLocal))
 
 proc pickRecordStoreRoot(parsed: WorkspaceLockArgs;
                            workspaceLocal: Option[WorkspaceLocal]): string =
@@ -64668,22 +64610,15 @@ proc resolveWorkspaceReposForHook(workspaceRoot: string): seq[ResolvedRepo] =
     let unrecordedProject =
       if hasWorkspaceStateFile(workspaceRoot): ""
       else: detectWorkspaceProjectName(workspaceRoot)
-    if isCompositionalWorkspaceToml(workspaceRoot, unrecordedProject):
+    # The routing rule every resolver shares (``routesToLayerComposer``).
+    if routesToLayerComposer(workspaceRoot, unrecordedProject):
       return withActiveSet(
         composeWorkspaceLayers(workspaceRoot, unrecordedProject))
     else:
       let projectName = detectWorkspaceProjectName(workspaceRoot)
-      if projectName.len == 0:
+      if not rootDefinesManifestName(workspaceRoot, projectName):
         return @[]
-      let manifestsRoot = manifestsRoot(workspaceRoot)
-      let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-      let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
-      if fileExists(projectFile):
-        return withActiveSet(resolveProject(projectFile))
-      elif fileExists(variantFile):
-        return withActiveSet(resolveVariant(variantFile))
-      else:
-        return @[]
+      return withActiveSet(resolveManifestName(workspaceRoot, projectName))
   except CatchableError:
     return @[]
 
@@ -85159,7 +85094,8 @@ proc resolveWorkspaceListProject(parsed: WorkspaceListArgs):
   ## named project / variant. A metadata-only workspace.toml (M13)
   ## routes to single-project mode.
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     return extendWithActiveProjectSet(parsed.workspaceRoot,
       composeWorkspaceLayers(parsed.workspaceRoot, parsed.projectName))
   if parsed.projectName.len == 0:
@@ -85181,19 +85117,7 @@ proc resolveWorkspaceListProject(parsed: WorkspaceListArgs):
         resolveWorkspaceListProject(withProject))
     raise noNameableProjectError(parsed.workspaceRoot,
       "`repro workspace list`")
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" /
-    (parsed.projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" /
-    (parsed.projectName & ".toml")
-  if fileExists(projectFile):
-    return resolveProject(projectFile)
-  if fileExists(variantFile):
-    return resolveVariant(variantFile)
-  raise newException(ValueError,
-    "no project or variant named '" & parsed.projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  resolveManifestName(parsed.workspaceRoot, parsed.projectName)
 
 proc executeWorkspaceList(args: WorkspaceListArgs): WorkspaceListReport =
   var report: WorkspaceListReport
@@ -90639,7 +90563,8 @@ proc resolveBranchProject(parsed: BranchArgs):
   ## ``[workspace].project`` field rather than asking the user to
   ## repeat it (M13's contract).
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let absToml = absolutePath(workspaceToml)
     let workspaceLocal = effectiveWorkspaceLocal(parsed.workspaceRoot,
       parsed.projectName)
@@ -90662,21 +90587,12 @@ proc resolveBranchProject(parsed: BranchArgs):
     # explanation that this command does not apply there).
     raise noNameableProjectError(parsed.workspaceRoot,
       "`repro branch <name>`", acceptsProjectArgument = false)
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
-  proc withSet(resolved: ResolvedProject): ResolvedProject =
-    if membershipFromMetadata:
-      extendWithActiveProjectSet(parsed.workspaceRoot, resolved)
-    else: resolved
-  if fileExists(projectFile):
-    return (withSet(resolveProject(projectFile)), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (withSet(resolveVariant(variantFile)), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no project or variant named '" & projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  let primary = resolveManifestName(parsed.workspaceRoot, projectName)
+  if membershipFromMetadata:
+    (extendWithActiveProjectSet(parsed.workspaceRoot, primary),
+      none(WorkspaceLocal))
+  else:
+    (primary, none(WorkspaceLocal))
 
 proc executeBranchShow(parsed: BranchArgs): BranchReport =
   ## Read-only path. Returns the value recorded in M13 metadata. We
@@ -91477,7 +91393,8 @@ proc resolveSwitchProject(parsed: SwitchArgs):
   ## the project name from a metadata-only workspace.toml's
   ## ``[workspace].project`` field (the M13 schema).
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let absToml = absolutePath(workspaceToml)
     let workspaceLocal = effectiveWorkspaceLocal(parsed.workspaceRoot,
       parsed.projectName)
@@ -91499,21 +91416,12 @@ proc resolveSwitchProject(parsed: SwitchArgs):
     # ``resolveBranchProject``).
     raise noNameableProjectError(parsed.workspaceRoot, "this command",
       acceptsProjectArgument = false)
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
-  proc withSet(resolved: ResolvedProject): ResolvedProject =
-    if membershipFromMetadata:
-      extendWithActiveProjectSet(parsed.workspaceRoot, resolved)
-    else: resolved
-  if fileExists(projectFile):
-    return (withSet(resolveProject(projectFile)), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (withSet(resolveVariant(variantFile)), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no project or variant named '" & projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  let primary = resolveManifestName(parsed.workspaceRoot, projectName)
+  if membershipFromMetadata:
+    (extendWithActiveProjectSet(parsed.workspaceRoot, primary),
+      none(WorkspaceLocal))
+  else:
+    (primary, none(WorkspaceLocal))
 
 type
   SwitchUpstreamRel = enum

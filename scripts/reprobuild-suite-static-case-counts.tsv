@@ -2763,6 +2763,8 @@ tests/integration/t_rename_relocates_instead_of_cloning.nim	nim	6
 tests/integration/t_rename_relocation_failure_is_clean.nim	nim	1
 tests/integration/t_rename_relocation_repairs_linked_worktrees.nim	nim	9
 tests/integration/t_rename_renamed_and_rewritten_repo_relocates.nim	nim	1
+tests/integration/t_repo_set_as_the_primary_resolves_in_every_verb.nim	nim	5
+tests/integration/t_repo_set_primary_in_a_layered_workspace.nim	nim	6
 tests/integration/t_report_classifies_at_ahead_and_behind.nim	nim	1
 tests/integration/t_report_names_fallback_path.nim	nim	1
 tests/integration/t_repos_add_commit_passes_end_of_file_fixer.nim	nim	1
