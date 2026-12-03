@@ -9070,6 +9070,17 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
       pathResolved.projectInterface.toolUses.add(useDef)
   if mode == tpmPathOnly or pathResolved.projectInterface.toolUses.len > 0:
     payload.addCacheField(pathModeResolutionSignature(pathResolved, pathValue))
+  # A C or C++ compiler driver resolved from ``$PATH`` is probed before it is
+  # taken (``repro_tool_profiles.pathCCompilerUnusableRefusal``). An identity
+  # cached before that probe existed may hold a driver it refuses (Free
+  # Pascal's gcc 2.95), and serving it would skip the probe for as long as
+  # ``$PATH`` stays the same. The field makes those keys miss once. It is
+  # absent when no PATH-resolved use is a compiler driver, so other keys are
+  # unchanged.
+  for useDef in pathResolved.projectInterface.toolUses:
+    if pathModeExecutableName(useDef) in NixCCompilerDriverNames:
+      payload.addCacheField("path-c-compiler-probe.v1")
+      break
   # Cross-Repo-Source-Consumption SC-6 (§5.2 "a changed pin invalidates the
   # consumer") — fold each materialized cross-repo LIBRARY producer's realized
   # producer directories into the tool-identity cache key. Both channels are
@@ -16183,6 +16194,24 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
 
   if mode == tpmPathOnly and not prepareOnly and
       artifact.projectInterface.standardBuildEligible:
+    # The standard provider's actions run the caller's PATH with no resolved
+    # tools, so the host-PATH checks path mode applies to a C or C++
+    # compiler driver when it resolves one (an unwrapped Nix compiler, a
+    # reported version outside the declared range, a driver that cannot
+    # compile the conventions' command line) are applied here instead, before
+    # any action runs. Without this a bare `uses: "gcc"` with Free Pascal's
+    # gcc 2.95 first on PATH failed inside the first compile, naming no
+    # compiler. A use overridden to another mode is not taken from PATH, and
+    # a materialized publication compiles nothing.
+    if not materializedOnly:
+      let selections = activeToolModeSelections(artifact, mode)
+      var pathDrivers: seq[InterfaceToolUse] = @[]
+      for useDef in artifact.projectInterface.toolUses:
+        if not selections.hasKey(useDef.packageSelector) or
+            selections[useDef.packageSelector].mode == tpmPathOnly:
+          pathDrivers.add(useDef)
+      refuseUnusablePathCompilerDrivers(pathDrivers,
+        probeCacheDir = outDir / "compiler-probes")
     dispatchStandardProvider(PathOnlyBuildIdentity(
       projectName: artifact.projectInterface.projectName,
       interfaceFingerprint: artifact.interfaceFingerprint))

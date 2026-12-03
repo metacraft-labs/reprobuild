@@ -31249,6 +31249,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let repoRoot = getCurrentDir()"),
   TestSpec(
+    source: "tests/integration/t_path_mode_standard_build_probes_the_c_compiler.nim",
+    binary: "build/test-bin/t_path_mode_standard_build_probes_the_c_compiler",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let repoRoot = findRepoRoot()"),
+  TestSpec(
     source: "tests/integration/t_path_tool_rewrite_detected.nim",
     binary: "build/test-bin/t_path_tool_rewrite_detected",
     defines: @[],

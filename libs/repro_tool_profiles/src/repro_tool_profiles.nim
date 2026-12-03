@@ -1228,6 +1228,11 @@ proc enforcePathToolVersionRange(profile: PathOnlyToolProfile;
                                  useDef: InterfaceToolUse)
   ## Defined beside `enforceUsesVersionRange`.
 
+proc enforceUsablePathCCompiler(profile: PathOnlyToolProfile;
+                                useDef: InterfaceToolUse;
+                                probeCacheDir = "")
+  ## Defined beside `enforcePathToolVersionRange`.
+
 proc addPathToolNixDarwinSdkLibraryChannels*(
     profile: var PathOnlyToolProfile)
   ## Defined beside `addNixDarwinSdkLibraryChannels`.
@@ -1406,14 +1411,23 @@ proc pathModeExecutableName*(useDef: InterfaceToolUse): string =
 
 proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
                          lookup: SidecarPathLookup;
-                         holdToDeclaredRange = true): PathOnlyToolProfile =
-  ## ``holdToDeclaredRange``: refuse, with ``UsesVersionOutOfRange``, an
-  ## executable whose version probe reports a version outside the recipe's
-  ## declared ``uses:`` range (``enforcePathToolVersionRange``). Every host
-  ## ``$PATH`` lookup holds to it; only ``toolProfileFor``'s cross-repo
+                         hostPath = true;
+                         probeCacheDir = ""): PathOnlyToolProfile =
+  ## ``hostPath``: ``pathValue`` is the host's ``$PATH``, so what it yields
+  ## is checked before it is taken. An executable whose version probe
+  ## reports a version outside the recipe's declared ``uses:`` range is
+  ## refused with ``UsesVersionOutOfRange`` (``enforcePathToolVersionRange``),
+  ## and a C or C++ compiler driver that cannot compile a trivial C file the
+  ## way the C conventions invoke it is refused with
+  ## ``UnusableCCompilerOnPath`` (``enforceUsablePathCCompiler``). Every host
+  ## ``$PATH`` lookup does both; only ``toolProfileFor``'s cross-repo
   ## producer arm passes ``false``, because that search list is a sibling
   ## recipe's realized bin dirs, not the host's ``$PATH``, and a sibling's
-  ## realization is not range-checked on any other route either.
+  ## realization is not checked on any other route either.
+  ##
+  ## ``probeCacheDir``: where a compiler driver's passing probe is recorded,
+  ## so a later process does not compile the probe again
+  ## (``probeCCompiler``). Empty: the verdict is remembered in-process only.
   let searchList = splitPathList(pathValue)
   # The program a realization names, not the `uses:` selector
   # (`pathModeExecutableName`).
@@ -1445,8 +1459,9 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
       result.applySidecarProfile(sidecar)
       result.probes = collectConfiguredProbes(result.resolvedExecutablePath,
         useDef.packageSelector, useDef.executableName)
-      if holdToDeclaredRange:
+      if hostPath:
         enforcePathToolVersionRange(result, useDef)
+        enforceUsablePathCCompiler(result, useDef, probeCacheDir)
       addPathToolNixDarwinSdkLibraryChannels(result)
       refreshProfileIdentity(result)
       return
@@ -1475,8 +1490,9 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
 
   result.probes = collectConfiguredProbes(resolved,
     useDef.packageSelector, useDef.executableName)
-  if holdToDeclaredRange:
+  if hostPath:
     enforcePathToolVersionRange(result, useDef)
+    enforceUsablePathCCompiler(result, useDef, probeCacheDir)
   addPathToolNixDarwinSdkLibraryChannels(result)
 
   refreshProfileIdentity(result)
@@ -2954,6 +2970,120 @@ proc enforcePathToolVersionRange(profile: PathOnlyToolProfile;
   let refusal = pathToolVersionRangeRefusal(profile, useDef)
   if refusal.len > 0:
     raise newException(UsesVersionOutOfRange, refusal)
+
+type
+  UnusableCCompilerOnPath* = object of OSError
+    ## A C or C++ compiler driver path mode found on the host's ``$PATH``
+    ## that fails ``probeCCompiler`` (``pathCCompilerUnusableRefusal``).
+    ## Like ``UsesVersionOutOfRange`` and ``UnwrappedNixCompilerOnPath``, a
+    ## subtype of ``OSError`` so every existing handler still catches it, and
+    ## distinct so callers can tell "this compiler is on PATH and refused"
+    ## from "this tool is absent".
+
+const PathCCompilerProbeArgs* = ["-MD", "-MF", "probe.d"]
+  ## The flags ``pathCCompilerUnusableRefusal`` adds to the probe compile:
+  ## the depfile flags every C convention's compile passes
+  ## (``conventions/c_cpp_direct.nim``: ``-MD -MF <obj>.d``). gcc 2.95 reads
+  ## ``-MD`` as its old no-argument form and the ``-MF`` operand as a second
+  ## input, so with ``-o`` it fails ("cannot specify -o with -c or -S and
+  ## multiple compilations"), as the recipe's own compile would. The depfile
+  ## is relative: the probe runs in its own scratch directory, and a fixed
+  ## operand keeps the probe's memo key stable.
+
+proc pathCCompilerUnusableRefusal*(profile: PathOnlyToolProfile;
+                                   useDef: InterfaceToolUse;
+                                   probeCacheDir = ""): string =
+  ## The refusal, or "", for a C or C++ compiler driver
+  ## (``NixCCompilerDriverNames``) path mode found on the host's ``$PATH``.
+  ##
+  ## Path mode takes the first match. On a host whose ``$PATH`` lists Free
+  ## Pascal's bundled gcc 2.95 ahead of every usable gcc, a recipe that
+  ## declared a bare ``uses: "gcc"`` -- no range for
+  ## ``pathToolVersionRangeRefusal`` to hold it to -- got gcc 2.95, and the
+  ## build failed inside the first compile action with gcc's own
+  ## "cannot specify -o with -c or -S and multiple compilations" (or, on the
+  ## Windows CI runner, ``nimbase.h: Invalid argument``), naming neither the
+  ## compiler nor its version.
+  ##
+  ## The resolved driver is now probed the way Reprobuild's own recipe
+  ## compile probes its compiler (``probeCCompiler``: the standard headers,
+  ## the host pointer width), plus the conventions' depfile flags
+  ## (``PathCCompilerProbeArgs``). A driver that fails is refused, naming the
+  ## path, the version it reports and its own failure. Like the other
+  ## path-mode refusals it is final: the next ``gcc`` on ``$PATH`` is not
+  ## tried, so which compiler a build uses still depends only on the
+  ## ``$PATH`` order, never on probe results. The verdict is memoised per
+  ## process on the compiler's path, size and mtime, so the probe runs once
+  ## per compiler binary, not once per action; a passing verdict is also
+  ## recorded in ``probeCacheDir`` when one is given. A failing one never is.
+  if profile.executableName notin NixCCompilerDriverNames:
+    return ""
+  let probe = probeCCompiler(profile.resolvedExecutablePath, probeCacheDir,
+    extraArgs = @PathCCompilerProbeArgs)
+  if probe.usable:
+    return ""
+  let version = realizedVersionOf(profile)
+  var detail = probe.detail
+  const maxDetail = 2000
+  if detail.len > maxDetail:
+    detail = detail[0 ..< maxDetail] & " [...]"
+  "tool-resolution failed: " & profile.executableName &
+    " requested by uses \"" & useDef.rawConstraint & "\" resolved on PATH to " &
+    profile.resolvedExecutablePath & ", which reports " &
+    (if version.len > 0: "version " & version
+     else: "no version") &
+    " and cannot compile a trivial C file that includes <stddef.h> with " &
+    "the depfile flags the C conventions pass (" &
+    PathCCompilerProbeArgs.join(" ") & "), so it is not used as the C " &
+    "compiler.\n  failure: " & detail.replace("\n", "\n    ") &
+    "\n  remedy: Put a usable `" & profile.executableName & "` ahead of it " &
+    "on PATH. " & pathModeRemedy(useDef)
+
+proc enforceUsablePathCCompiler(profile: PathOnlyToolProfile;
+                                useDef: InterfaceToolUse;
+                                probeCacheDir = "") =
+  ## Raise ``UnusableCCompilerOnPath`` for ``pathCCompilerUnusableRefusal``.
+  let refusal = pathCCompilerUnusableRefusal(profile, useDef, probeCacheDir)
+  if refusal.len > 0:
+    raise newException(UnusableCCompilerOnPath, refusal)
+
+proc refuseUnusablePathCompilerDrivers*(useDefs: openArray[InterfaceToolUse];
+                                        pathValue = getEnv("PATH");
+                                        probeCacheDir = "") =
+  ## Hold every C or C++ compiler driver among ``useDefs``
+  ## (``NixCCompilerDriverNames``) to path mode's host-``$PATH`` checks
+  ## without resolving a tool identity: a driver that resolves to an
+  ## unwrapped Nix compiler (``UnwrappedNixCompilerOnPath``), reports a
+  ## version outside its declared range (``UsesVersionOutOfRange``) or
+  ## cannot compile the conventions' command line
+  ## (``UnusableCCompilerOnPath``) is refused with the same message
+  ## ``toolProfileFor`` would give.
+  ##
+  ## For the routes that run a convention's actions against the caller's
+  ## ``$PATH`` with no resolved tools: path mode's standard-provider build
+  ## dispatches before tool identities are resolved, so its compile actions
+  ## ran ``gcc`` by bare name and a gcc 2.95 first on ``$PATH`` failed
+  ## inside the first compile, naming no compiler. A driver absent from
+  ## ``$PATH`` is not refused here: those routes have always left the
+  ## action to report a missing program, and a recipe may declare a driver
+  ## its conventions never run. Uses realized through an environment
+  ## prefix, or selected for their libraries, are not looked up on
+  ## ``$PATH`` by path mode at all, so they are skipped too.
+  for useDef in useDefs:
+    if useDef.environmentPrefixProvisioning.len > 0 or
+        selectsLibraryOutputs(useDef):
+      continue
+    if pathModeExecutableName(useDef) notin NixCCompilerDriverNames:
+      continue
+    try:
+      discard resolvePathOnlyTool(useDef, pathValue, nil,
+        probeCacheDir = probeCacheDir)
+    except UsesVersionOutOfRange, UnwrappedNixCompilerOnPath,
+        UnusableCCompilerOnPath:
+      raise
+    except OSError:
+      # Absent from $PATH: the action reports it, as before.
+      discard
 
 proc nixReceiptTextNamesProfile(receiptText: string;
                                 profile: PathOnlyToolProfile): bool =
@@ -12531,7 +12661,7 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
       producerExecutableSelectors[useDef.packageSelector].binDirs.
         join($PathSep)
     return resolvePathOnlyTool(useDef, producerPath, pathLookup,
-      holdToDeclaredRange = false)
+      hostPath = false)
   # SC-3: a selector materialized as a library-channel producer is consumed
   # through the aux channels, not PATH — skip path-mode executable resolution
   # for it and hand back a profile carrying the producer's realized library
@@ -12624,6 +12754,11 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
     except UnwrappedNixCompilerOnPath:
       # Refused as an unwrapped Nix compiler: the refusal already names the
       # executable, its store entry and the remedy. Final, likewise.
+      raise
+    except UnusableCCompilerOnPath:
+      # Refused as a compiler that cannot compile the conventions' command
+      # line: the refusal names the executable, the version it reports, the
+      # compiler's own failure and the remedy. Final, likewise.
       raise
     except OSError as absent:
       raise newException(OSError, pathModeAbsentRefusal(useDef, absent.msg))
