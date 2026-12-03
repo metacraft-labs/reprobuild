@@ -47,8 +47,9 @@
 ##   two different records carry (``evidence-seq-reused``); a number whose
 ##   signature does not verify under the host's enrolled key
 ##   (``evidence-seq-forged``: it fills no gap); and, once the host numbers
-##   its records, a record that should carry a number and does not
-##   (``evidence-seq-unnumbered``).
+##   its records or from the first record of a host whose hosts-file line
+##   carries a ``numbered@`` mark, a record that should carry a number and
+##   does not (``evidence-seq-unnumbered``).
 ##
 ## What it cannot see is threat model deviation D4: root on a host holds
 ## the attestation key and the sink credential, and can ship records that
@@ -95,6 +96,27 @@ type
       ## The host id that took over from a retired one (``retired@N:ID``):
       ## it must be enrolled, and its silence is checked, so a retirement
       ## can never mute a host (A11 review finding 4).
+    numberedFrom*: Option[uint64]
+      ## ``numbered@<n>``: the first evidence number the check expects from
+      ## the host (DET-AO-11, spec §10.4 "The host's evidence sequence";
+      ## G57 review finding F4). An ENROLMENT fact like the attestation key:
+      ## set by the operator at enrolment (``numbered@1`` for a host
+      ## bootstrapped by an engine that numbers), or written ONCE by
+      ## ``--update-hosts`` as the lowest verified number it first sees, and
+      ## never changed afterwards. While it is absent the check cannot tell
+      ## a host from before the sequence from one whose shipping unit strips
+      ## every number, and does not judge a host none of whose records
+      ## carries one.
+    numberedSince*: Option[uint64]
+      ## ``numbered@<n>:<sink seq>``: the sink sequence of the host's first
+      ## record in the store when ``--update-hosts`` first wrote or saw the
+      ## mark (its records' and its predecessors'; written once, never
+      ## changed). It is what says, per host, whether the sink's retention
+      ## deleted any of the host's records (G57 review finding F5): only
+      ## then may numbers below the lowest one retained be missing without
+      ## a drop. Absent, the check assumes nothing of the host's was
+      ## deleted and expects every number from ``numberedFrom`` (a false
+      ## alarm after retention is preferable to a silent hole).
 
   Alert* = object
     host*: string
@@ -215,12 +237,34 @@ proc parseRetired(f: string; h: var EnrolledHost) =
     if h.successor.len != 64 or not h.successor.allCharsInSet(HexDigits):
       raise newException(EvidenceCheckError, "not a 64-hex successor: " & f)
 
+proc parseNumbered(f: string; h: var EnrolledHost) =
+  ## ``numbered@<first evidence number>[:<sink seq of the first record>]``.
+  ## Evidence numbers start at 1 (a counter's first), so ``numbered@0`` is
+  ## refused like any other malformed value: an operator who wrote it meant
+  ## something the check would otherwise silently reinterpret.
+  if h.numberedFrom.isSome:
+    raise newException(EvidenceCheckError, "two numbered@ fields: " & f)
+  let v = f["numbered@".len .. ^1]
+  let colon = v.find(':')
+  try:
+    let n = parseBiggestUInt(if colon >= 0: v[0 ..< colon] else: v).uint64
+    if n == 0:
+      raise newException(EvidenceCheckError, "malformed " & f &
+        ": evidence numbers start at 1")
+    h.numberedFrom = some(n)
+    if colon >= 0:
+      h.numberedSince = some(parseBiggestUInt(v[colon + 1 .. ^1]).uint64)
+  except ValueError:
+    raise newException(EvidenceCheckError, "malformed " & f)
+
 proc parseHosts*(text: string): seq[EnrolledHost] =
   ## ``<host id> [<target>|-] [<attestation key>|-] [<generation 0>|-]
-  ## [retired@<sink seq>[:<successor id>]]`` per line, ``#`` comments. The
-  ## ``retired@`` field may stand in any position after the host id; the
+  ## [numbered@<n>[:<sink seq>]] [retired@<sink seq>[:<successor id>]]``
+  ## per line, ``#`` comments. The keyed fields (``retired@``,
+  ## ``numbered@``) may stand in any position after the host id; the
   ## other fields keep their order (A11 review finding 16: an operator who
-  ## appended it to a short line made it the attestation key).
+  ## appended it to a short line made it the attestation key). A line
+  ## without ``numbered@`` parses as it always did.
   for raw in text.splitLines():
     let line = raw.strip()
     if line.len == 0 or line[0] == '#': continue
@@ -230,6 +274,9 @@ proc parseHosts*(text: string): seq[EnrolledHost] =
     var h = EnrolledHost(hostId: p[0].toLowerAscii())
     var positional: seq[string]
     for f in p[1 .. ^1]:
+      if f.startsWith("numbered@"):
+        parseNumbered(f, h)
+        continue
       when mutated("hosts-retired-fifth-only"):
         positional.add(f)
       else:
@@ -247,11 +294,16 @@ proc parseHosts*(text: string): seq[EnrolledHost] =
 
 proc renderHosts*(hosts: openArray[EnrolledHost]): string =
   result = "# <host id> <target|-> <attestation key|-> <generation 0|-> " &
+    "[numbered@<first evidence number>[:<sink seq>]] " &
     "[retired@<sink seq>:<successor id>]\n"
   for h in hosts:
     result.add(h.hostId & " " & (if h.target.len > 0: h.target else: "-") &
       " " & (if h.attestationKey.len > 0: h.attestationKey else: "-") &
       " " & (if h.generation0.len > 0: h.generation0 else: "-") &
+      (if h.numberedFrom.isSome:
+         " numbered@" & $h.numberedFrom.get &
+           (if h.numberedSince.isSome: ":" & $h.numberedSince.get else: "")
+       else: "") &
       (if h.retiredAt.isSome:
          " retired@" & $h.retiredAt.get &
            (if h.successor.len > 0: ":" & h.successor else: "")
@@ -274,6 +326,78 @@ proc handoverRefusal*(v: KeyHandover; sender: string;
   if v.newKey == v.oldKey:
     return "the hand-over names the old key as the new one"
   ""
+
+proc predecessorsOf*(hosts: openArray[EnrolledHost];
+                     h: EnrolledHost): seq[EnrolledHost] =
+  ## The hosts whose keys were handed over, directly or along a chain of
+  ## hand-overs, to ``h`` (decision 52): the same machine under its earlier
+  ## sink credentials. Bounded by the number of hosts, so a loop ends.
+  for x in hosts:
+    if x.hostId == h.hostId or x.successor.len == 0: continue
+    var cur = x
+    for step in 0 .. hosts.len:
+      if cur.successor == h.hostId:
+        result.add(x)
+        break
+      var found = false
+      for y in hosts:
+        if y.hostId == cur.successor:
+          cur = y
+          found = true
+          break
+      if not found or cur.successor.len == 0: break
+
+proc enrolledKeyOf(h: EnrolledHost; entries: openArray[EvidenceEntry]): string =
+  ## ``h``'s attestation key: enrolled, or the one its first bootstrap record
+  ## names, as the main loop takes it.
+  if h.attestationKey.len > 0: return h.attestationKey.toLowerAscii()
+  for e in entries:
+    if e.kind == ekRecord and e.record.detector == "addon-bootstrap":
+      return e.record.field("attestationKey").toLowerAscii()
+
+proc sequenceStream*(hosts: openArray[EnrolledHost]; h: EnrolledHost;
+                     byHost: Table[string, seq[EvidenceEntry]];
+                     ownKey: string):
+    tuple[ids, keys: seq[string]; stream: seq[EvidenceEntry]] =
+  ## The host's evidence stream (DET-AO-11): the entries of ``h``'s id and
+  ## of every id whose keys were handed over to it (one machine, one
+  ## counter), the ids its numbers may be signed for, and the attestation
+  ## keys that may sign them (``ownKey``, ``h``'s, first).
+  result.ids = @[h.hostId]
+  if ownKey.len > 0: result.keys.add(ownKey.toLowerAscii())
+  result.stream = byHost.getOrDefault(h.hostId, @[])
+  for x in predecessorsOf(hosts, h):
+    result.ids.add(x.hostId)
+    let k = enrolledKeyOf(x, byHost.getOrDefault(x.hostId, @[]))
+    if k.len > 0: result.keys.add(k)
+    result.stream.add(byHost.getOrDefault(x.hostId, @[]))
+
+proc numberedMark*(hosts: openArray[EnrolledHost]; h: EnrolledHost):
+    tuple[n, since: Option[uint64]] =
+  ## ``h``'s ``numbered@`` mark: its own, or else the one its stream
+  ## inherits from a predecessor whose keys were handed over to it (the
+  ## successor continues the predecessor's counter, so the predecessor's
+  ## first expected number is the stream's). Of several marked
+  ## predecessors, the lowest number: the strictest expectation.
+  if h.numberedFrom.isSome: return (h.numberedFrom, h.numberedSince)
+  for x in predecessorsOf(hosts, h):
+    if x.numberedFrom.isSome and
+        (result.n.isNone or x.numberedFrom.get < result.n.get):
+      result = (x.numberedFrom, x.numberedSince)
+
+proc firstNumbers(s: tuple[ids, keys: seq[string]; stream: seq[EvidenceEntry]]):
+    tuple[lowest, firstReceipt: Option[uint64]] =
+  ## The lowest verified evidence number in a host's stream, and the sink
+  ## sequence of its first record: what ``--update-hosts`` writes into a
+  ## ``numbered@`` mark the first time it sees them.
+  for e in s.stream:
+    if e.kind != ekRecord: continue
+    if result.firstReceipt.isNone or e.seq < result.firstReceipt.get:
+      result.firstReceipt = some(e.seq)
+    if not seqOf(e.record).present: continue
+    let v = verifyEvidenceSeq(e.record, s.ids, s.keys)
+    if v.ok and (result.lowest.isNone or v.n < result.lowest.get):
+      result.lowest = some(v.n)
 
 proc enrolFromStore*(hosts: seq[EnrolledHost]; storeDir: string):
     tuple[hosts: seq[EnrolledHost]; changed: bool] =
@@ -322,11 +446,48 @@ proc enrolFromStore*(hosts: seq[EnrolledHost]; storeDir: string):
       followed.add(e.seq)
       result.hosts[i - 1].retiredAt = some(e.seq)
       result.hosts[i - 1].successor = v.h.newCredentialHost
+      # The successor continues the predecessor's counter: it inherits
+      # its ``numbered@`` mark with the stream.
       result.hosts.add(EnrolledHost(hostId: v.h.newCredentialHost,
         target: h.target, attestationKey: v.h.newKey,
-        generation0: h.generation0))
+        generation0: h.generation0, numberedFrom: h.numberedFrom,
+        numberedSince: h.numberedSince))
       result.changed = true
       break
+  # Each host's ``numbered@`` mark (DET-AO-11; G57 review findings F4/F5),
+  # trust on first use like the key: the lowest verified number in its
+  # stream the first time one shows, with the sink sequence of the stream's
+  # first record; an operator's mark without that sequence gets it, once.
+  # Never changed afterwards: the shipping unit is what this mark guards
+  # against, so nothing it ships later may move the expectation.
+  var byHost = initTable[string, seq[EvidenceEntry]]()
+  for e in entries:
+    byHost.mgetOrPut($e.senderHostId, @[]).add(e)
+  for h in result.hosts.mitems:
+    when not mutated("update-hosts-renumbers"):
+      if h.numberedFrom.isSome and h.numberedSince.isSome: continue
+    let inherited = numberedMark(result.hosts, h)
+    if h.numberedFrom.isNone and inherited.n.isSome:
+      h.numberedFrom = inherited.n
+      h.numberedSince = inherited.since
+      result.changed = true
+      if h.numberedSince.isSome: continue
+    let first = firstNumbers(sequenceStream(result.hosts, h, byHost,
+      enrolledKeyOf(h, byHost.getOrDefault(h.hostId, @[]))))
+    when mutated("update-hosts-renumbers"):
+      # FALSIFYING BUILD: the mark follows whatever the store holds now.
+      if first.lowest.isSome and h.numberedFrom != first.lowest:
+        h.numberedFrom = first.lowest
+        h.numberedSince = first.firstReceipt
+        result.changed = true
+        continue
+    if h.numberedFrom.isNone:
+      if first.lowest.isNone: continue  # nothing numbered yet: no mark
+      h.numberedFrom = first.lowest
+      result.changed = true
+    if h.numberedSince.isNone and first.firstReceipt.isSome:
+      h.numberedSince = first.firstReceipt
+      result.changed = true
 
 proc loadPublishedManifests*(dir: string;
                              anchors: peerAuth.TrustAnchors):
@@ -502,37 +663,11 @@ proc successorChainLive*(hosts: seq[EnrolledHost]; h: EnrolledHost): bool =
     if cur.retiredAt.isNone: return true
   false
 
-proc predecessorsOf*(hosts: openArray[EnrolledHost];
-                     h: EnrolledHost): seq[EnrolledHost] =
-  ## The hosts whose keys were handed over, directly or along a chain of
-  ## hand-overs, to ``h`` (decision 52): the same machine under its earlier
-  ## sink credentials. Bounded by the number of hosts, so a loop ends.
-  for x in hosts:
-    if x.hostId == h.hostId or x.successor.len == 0: continue
-    var cur = x
-    for step in 0 .. hosts.len:
-      if cur.successor == h.hostId:
-        result.add(x)
-        break
-      var found = false
-      for y in hosts:
-        if y.hostId == cur.successor:
-          cur = y
-          found = true
-          break
-      if not found or cur.successor.len == 0: break
-
-proc enrolledKeyOf(h: EnrolledHost; entries: openArray[EvidenceEntry]): string =
-  ## ``h``'s attestation key: enrolled, or the one its first bootstrap record
-  ## names, as the main loop takes it.
-  if h.attestationKey.len > 0: return h.attestationKey.toLowerAscii()
-  for e in entries:
-    if e.kind == ekRecord and e.record.detector == "addon-bootstrap":
-      return e.record.field("attestationKey").toLowerAscii()
-
 proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
                             hostIds, keys: openArray[string];
-                            nowMs, boundMs: int64; retained: bool):
+                            nowMs, boundMs: int64;
+                            retainedThrough = none(uint64);
+                            mark = none(uint64); markSince = none(uint64)):
     tuple[alerts: seq[Alert]; status: DetectorStatus] =
   ## DET-AO-11 for one host (spec §10.4 "The host's evidence sequence";
   ## threat model T64, G57): its records from the sink's store, in the
@@ -561,32 +696,58 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
   ##   acknowledged, hide every later gap. And the classification is taken
   ##   at the record above the gap, not at the latest tick, so it never
   ##   changes once raised: the next tick would otherwise turn every
-  ##   acknowledged ``skipped`` into a new ``unacknowledged`` alert. The
-  ##   expectation starts at 1, the first number a counter hands out, so
-  ##   records dropped before the first one received are seen too; on a
-  ##   store whose retention has deleted segments (``retained``) the lowest
-  ##   number received is the start instead, since older numbers may have
-  ##   been deleted with them.
-  ## * ``evidence-seq-unnumbered``: once a host's records carry verified
-  ##   numbers, a record that should carry one and does not
+  ##   acknowledged ``skipped`` into a new ``unacknowledged`` alert.
+  ##   Where the expectation starts (numbers below it are not judged):
+  ##
+  ##   - a host with a ``numbered@`` mark (``mark``): at the mark, whatever
+  ##     else the store holds -- so the first records of a host enrolled
+  ##     after the sink's retention first ran are expected too (G57 review
+  ##     finding F5). Except when the sink's retention deleted records of
+  ##     THIS host: the deleted range (sink sequences up to
+  ##     ``retainedThrough``) reaches the host's first record
+  ##     (``markSince``, the sink sequence ``--update-hosts`` saw it at).
+  ##     Then the numbers below the lowest one retained may have gone with
+  ##     those records, and the start is that number (never below the
+  ##     mark). Retention deletes a prefix of the store, so a host whose
+  ##     first record came after the deleted range lost nothing. Without
+  ##     ``markSince`` the check cannot tell, and keeps the mark: a false
+  ##     alarm after retention is preferable to a silent hole;
+  ##   - a host without one: at 1, the first number a counter hands out,
+  ##     so records dropped before the first one received are seen too; on
+  ##     a store whose retention has deleted segments (``retainedThrough``
+  ##     set) the lowest number received is the start instead, since older
+  ##     numbers may have been deleted with them.
+  ## * ``evidence-seq-unnumbered``: for a host with a ``numbered@`` mark,
+  ##   from its first record on, and for one without, once its records
+  ##   carry verified numbers: a record that should carry one and does not
   ##   (``evidence_seq.mustNumber``): one alert per run of such records,
   ##   at the first of each run, a run ending at the next verified number.
   ##   Not once per host: after the first was acknowledged, a shipping unit
   ##   that later strips every number (so no later gap can show) would go
   ##   unreported. A counter that stays unusable is still one run, one
-  ##   alert. Before the first
-  ##   numbered record a host is one from before the sequence (its
-  ##   unnumbered records are its history), and nothing is expected.
+  ##   alert. Without a mark, before the first numbered record a host is
+  ##   one from before the sequence (its unnumbered records are its
+  ##   history), and nothing is expected: the mark is what tells such a
+  ##   host from one whose shipping unit strips every number before the
+  ##   first could reach the sink, or after retention deleted all that
+  ##   carried one (G57 review finding F4).
   ##
   ## The status (``evidence-seq``) never contradicts an alert: ``incomplete``
-  ## when any DET-AO-11 alert stands, ``complete`` for a numbered host
-  ## without one, ``not-numbered`` for a host none of whose records carries
-  ## a number.
+  ## when any DET-AO-11 alert stands; otherwise ``complete`` only for a
+  ## marked host (its detail names the number it is judged from), and
+  ## ``not-numbered`` for a host without a mark. Completeness cannot be
+  ## claimed for an unmarked host even when its records carry numbers: its
+  ## shipping unit may have stripped or dropped every record before the
+  ## first that reached the sink, and after retention its start is only the
+  ## lowest number received. Its alerts are raised as they always were.
   template alertAt(trig: string; s: uint64; d: string) =
     result.alerts.add(Alert(host: host, detector: "DET-AO-11", trigger: trig,
                             sinkSeq: some(s), detail: d))
   var got = initTable[uint64, tuple[digest: string; ms: int64; sinkSeq: uint64]]()
-  var numbered = false
+  let marked = mark.isSome and not mutated("evidence-seq-mark-ignored")
+  var numbered = marked
+    ## Whether a record without a number is a finding: from the first
+    ## record for a marked host, from its first verified number otherwise.
   var unnumberedReported = false
     ## Whether the current run of unnumbered records was reported; a
     ## verified number ends the run.
@@ -650,7 +811,19 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
       else:
         revealMs[i] = revealMs[i + 1]
         revealSeq[i] = revealSeq[i + 1]
-    let start = if retained: ns[0] else: 1'u64
+    let start =
+      if not marked:
+        if retainedThrough.isSome: ns[0] else: 1'u64
+      else:
+        # The per-host retention rule (see above). The falsifying build
+        # takes any retention in the store as this host's.
+        let lostRecords =
+          when mutated("evidence-seq-retention-store-wide"):
+            retainedThrough.isSome
+          else:
+            retainedThrough.isSome and markSince.isSome and
+              markSince.get <= retainedThrough.get
+        if lostRecords: max(mark.get, ns[0]) else: mark.get
     proc tickLastAt(sinkSeq: uint64): uint64 =
       ## The last number the ticks the sink had received by ``sinkSeq``
       ## vouched for.
@@ -660,6 +833,10 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
     var prev = start - 1
     var reported = [false, false]     # [unacknowledged, skipped]: one-per-kind
     for i, n in ns:
+      # A number below the start is not judged, and does not move it: a
+      # mark above the stream's lowest numbers (a re-key without hand-over
+      # whose counter continued) must not turn them into gaps.
+      if n < start: continue
       if n > prev + 1 and nowMs - revealMs[i] > boundMs:
         let lo = prev + 1
         let hi = n - 1
@@ -689,21 +866,49 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
             "below a number received, not received within " & boundS & " s")
       prev = n
   var hi = 0'u64
-  for n in got.keys: hi = max(hi, n)
+  var lo = high(uint64)
+  for n in got.keys:
+    hi = max(hi, n)
+    lo = min(lo, n)
+  let judgedFrom =
+    if marked: "expected from number " & $mark.get & " (numbered@)" &
+      (if retainedThrough.isSome and markSince.isSome and
+          markSince.get <= retainedThrough.get and got.len > 0 and
+          lo > mark.get:
+         ", judged from " & $lo & ", the lowest the sink's retention left"
+       else: "")
+    elif retainedThrough.isSome and got.len > 0:
+      "judged from number " & $lo & ", the lowest received (no numbered@ " &
+        "mark, and the sink's retention has run)"
+    else: "judged from number 1 (no numbered@ mark)"
   result.status = DetectorStatus(host: host, detector: "evidence-seq",
     detections: result.alerts.len,
     status: (if result.alerts.len > 0: "incomplete"
-             elif numbered: "complete"
+             elif marked: "complete"
              else: "not-numbered"),
-    detail: (if numbered: $got.len & " number(s) received, highest " & $hi
-             else: "no record carries a host evidence number"))
+    detail: (if marked: $got.len & " number(s) received" &
+               (if got.len > 0: ", highest " & $hi else: "") & "; " &
+               judgedFrom
+             elif numbered: $got.len & " number(s) received, highest " &
+               $hi & "; " & judgedFrom & "; not complete: without a " &
+               "numbered@ mark nothing shows what was stripped or dropped " &
+               "before the first number received"
+             else: "no record carries a host evidence number, and the " &
+               "hosts file has no numbered@ mark for the host: not judged " &
+               "(nothing shows whether records were dropped)"))
 
 proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
   let factor = if inp.silenceFactor > 0: inp.silenceFactor else: 3
   let entries = readEvidenceStore(inp.storeDir)
-  let retained = entries.anyIt(it.kind == ekRetention)
-    ## The sink's retention deleted segments: a host's oldest evidence
-    ## numbers may have gone with them (DET-AO-11's start).
+  var retainedThrough = none(uint64)
+    ## The last sink sequence the sink's retention deleted, if it deleted
+    ## any: retention deletes the oldest segments first, so every entry up
+    ## to it is gone. A host's oldest evidence numbers may have gone with
+    ## them (DET-AO-11's start).
+  for e in entries:
+    let r = retentionRange(e)
+    if r.ok and (retainedThrough.isNone or r.last > retainedThrough.get):
+      retainedThrough = some(r.last)
   var byHost = initTable[string, seq[EvidenceEntry]]()
   for e in entries:
     byHost.mgetOrPut($e.senderHostId, @[]).add(e)
@@ -1200,15 +1405,8 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
     # (one machine, one counter); the bound is DET-AO-8's silence bound,
     # ``factor`` shipping heartbeat intervals.
     block evidenceSequence:
-      var ids = @[h.hostId]
-      var keys: seq[string]
-      if key.len > 0: keys.add(key.toLowerAscii())
-      var stream = mine
-      for x in predecessorsOf(inp.hosts, h):
-        ids.add(x.hostId)
-        let k = enrolledKeyOf(x, byHost.getOrDefault(x.hostId, @[]))
-        if k.len > 0: keys.add(k)
-        stream.add(byHost.getOrDefault(x.hostId, @[]))
+      let (ids, keys, stream) = sequenceStream(inp.hosts, h, byHost, key)
+      let mark = numberedMark(inp.hosts, h)
       # The interval is the shipping unit's own word (its heartbeat's
       # ``intervalMs``), and the shipping unit is the party this detector
       # watches: taken as reported, a compromised unit announcing a huge
@@ -1225,7 +1423,8 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
           if shipInterval > 0: min(shipInterval, defaultBeatMs)
           else: defaultBeatMs
       let sq = checkEvidenceSequence(h.hostId, stream, ids, keys, inp.nowMs,
-                                     beatMs * int64(factor), retained)
+                                     beatMs * int64(factor), retainedThrough,
+                                     mark.n, mark.since)
       result.alerts.add(sq.alerts)
       result.statuses.add(sq.status)
     if lastShipDelay[0] > ShipStallMs:

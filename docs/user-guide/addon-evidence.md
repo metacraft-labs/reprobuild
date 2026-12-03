@@ -114,7 +114,18 @@ repro-evidence-sink addon-check --dir /var/lib/evidence/store \
 ```
 
 `hosts.txt` lists one enrolled host per line: its host id (printed by
-bootstrap or `evidence-enrol`) and its deploy-agent target. `--manifests`
+bootstrap or `evidence-enrol`) and its deploy-agent target, then
+optionally its attestation key and generation 0 (`-` for one left out).
+Two optional fields may stand anywhere after the host id:
+`numbered@<n>`, the first evidence number to expect from the host (see
+the evidence sequence below), and `retired@<sequence>:<new host id>` (see
+re-keying). A line such as
+
+```text
+<host id> web-1 - - numbered@1
+```
+
+enrols a host whose numbered records the command expects from number 1. `--manifests`
 is a directory of the manifests the producer serves. It may hold only the
 newest copy of each: the command keeps, in a state file beside the hosts
 file (`hosts.txt.check-state`, or `--state <file>`), when it first saw each
@@ -166,20 +177,60 @@ raises, for each host:
   received twice is not reuse;
 - `evidence-seq-forged` for a numbered record whose signature does not
   verify under the host's enrolled attestation key. It does not fill a gap;
-- `evidence-seq-unnumbered` for a host whose records are numbered and that
-  sent a record without a number, once per run of such records (a run ends
-  at the next numbered record): written by a binary from before
-  the sequence, by something other than the host's own writers, or, when
-  the record says why (`evidenceSeqError`), because the host could not
-  number it (a counter that is empty or not a number is never restarted).
+- `evidence-seq-unnumbered` for a host whose records are numbered, or
+  whose hosts file line carries `numbered@`, and that sent a record
+  without a number, once per run of such records (a run ends at the next
+  numbered record): written by a binary from before the sequence, by
+  something other than the host's own writers (a shipping unit that strips
+  the numbers), or, when the record says why (`evidenceSeqError`), because
+  the host could not number it (a counter that is empty or not a number is
+  never restarted).
 
-The shipping unit's own records (`addon-evidence-ship`) carry no number. A
-host whose records carry none at all (one set up before the sequence) is
-reported as `evidence-seq not-numbered` and is not judged. Once a host
-numbers its records, every number from 1 on is expected, except on a sink
-whose retention has already deleted old records: there the lowest number
-it still holds is the start. The status row `evidence-seq` reads
-`complete` or `incomplete`.
+The shipping unit's own records (`addon-evidence-ship`) and a key
+hand-over (`rekey-handover`) carry no number.
+
+**Enrol each host with `numbered@`.** From the sink's side, a host whose
+records carry no number at all looks the same whether it was set up before
+the sequence or its shipping unit strips the number off every record
+before the first numbered one reaches the sink. A shipping unit doing the
+latter could then drop any record unseen. The `numbered@<n>` field in the
+hosts file tells the two apart: it is the first number the command
+expects from the host, and from the host's first record on, a record
+without a number is `evidence-seq-unnumbered`. Write `numbered@1` when you
+enrol a host bootstrapped by a Reprobuild release that numbers its records
+(every release that has this section). Without it, `--update-hosts`
+writes the mark the first time it sees a numbered record from the host:
+the lowest verified number then in the store, followed by `:<sequence>`,
+the sink sequence of the host's first record. It writes both once and
+never changes them, like the attestation key. A mark you wrote is kept;
+`--update-hosts` only adds the `:<sequence>` to it. Because it is trust on
+first use, a mark written this way cannot see records dropped before that
+first run; `numbered@1` written at enrolment can.
+
+Where the expectation starts:
+
+- with `numbered@<n>`: at `n`, wherever any other host's numbers start.
+  If the sink's retention has deleted the store's oldest records and the
+  host's first record (`:<sequence>`) was among them, numbers below the
+  lowest one the store still holds for the host are not reported: they
+  may have been deleted, not dropped. Retention deletes the oldest records
+  first, so a host whose first record came after the deleted ones lost
+  nothing to it. A mark without `:<sequence>` cannot tell, and the
+  command keeps expecting from `n`: after retention, that can raise a gap
+  for numbers retention deleted. Check it against the host's history, and
+  run `--update-hosts` regularly so the sequence is recorded before
+  retention runs;
+- without `numbered@`: a host none of whose records carries a number is
+  not judged. Once one of its records carries a number, every number from
+  1 on is expected, except on a sink whose retention has already deleted
+  old records: there the lowest number it still holds is the start.
+
+The status row `evidence-seq` reads `incomplete` while an alert above
+stands for the host. Otherwise it reads `complete` for a host with
+`numbered@`, and `not-numbered` for a host without it, even one whose
+records carry numbers: without the mark, nothing shows what its shipping
+unit stripped or dropped before the first number the sink received. The
+row's detail names the number the host is judged from.
 
 Three detectors test themselves on the host every time they run, because
 what they depend on there can stop working while they keep reporting:
@@ -453,7 +504,8 @@ prints the new credential's host id. On the sink host:
 2. run the check with `--update-hosts`:
    `repro-evidence-sink addon-check --dir /var/lib/evidence/store --hosts hosts.txt --update-hosts`.
    It follows the signed hand-over: it adds the new host id to the hosts
-   file and marks the old line `retired@<sequence>:<new host id>`. A
+   file, with the old line's `numbered@` mark (the host keeps its evidence
+   counter), and marks the old line `retired@<sequence>:<new host id>`. A
    hand-over to an id already in the hosts file, or to the same key, is
    refused and alerted.
 
@@ -467,7 +519,9 @@ repro system addon evidence-enrol --rekey --no-handover
 Then enrol the new host id and key in the hosts file yourself: add a line
 for the new id with its key, and add `retired@<sequence>:<new host id>` to
 the old line (anywhere after its host id), using the sink's newest sequence
-at the moment you decided the key was compromised. The check then refuses
+at the moment you decided the key was compromised. The new id continues the
+old one's evidence numbers: give it the old line's `numbered@<n>` too (the
+command also applies the old line's mark to a new id that has none). The check then refuses
 any hand-over signed by the old key after that point, alerts on any record
 that still arrives under the old id, and checks the new id's silence. A
 retired line with no enrolled successor is itself an alert.

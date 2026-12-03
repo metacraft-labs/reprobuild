@@ -40,7 +40,19 @@
 ## ``evidence-seq-unnumbered-ignored`` ("an unnumbered record ...");
 ## ``evidence-seq-one-alert-per-kind`` ("each gap is its own alert ...",
 ## "a later run of unnumbered records ..."); ``evidence-seq-bound-from-
-## shipper`` ("a shipping unit announcing a long heartbeat ...").
+## shipper`` ("a shipping unit announcing a long heartbeat ...");
+## ``evidence-seq-mark-ignored`` ("a marked host whose shipping unit strips
+## every number ...", "a marked host's first records dropped ...", "a re-keyed
+## host's successor inherits ..."); ``evidence-seq-retention-store-wide``
+## ("a marked host's first records dropped ..."); ``update-hosts-renumbers``
+## ("--update-hosts writes the numbered@ mark once ...").
+##
+## The ``numbered@`` mark (G57 review findings F4 and F5): the hosts file
+## names the first evidence number the check expects from a host. Without
+## it a shipping unit compromised before its host's first numbered record
+## could strip every number and then drop records unseen, and a store-wide
+## retention fallback let a host enrolled after retention lose its first
+## records unseen.
 ##
 ## Mocks: none. The counter, the outbox, the sink's TLS, store and codec,
 ## and the check are the production code over real files; only the paths
@@ -106,12 +118,19 @@ const PastBound = 4 * 300_000'i64
   ## Beyond the bound: three shipping heartbeat intervals of 300 s (the
   ## fixture's ``heartbeat-interval``), DET-AO-8's silence bound.
 
+const Unmarked = ["unnumbered", "pre-sequence", "unmarked-numbered"]
+  ## The hosts ``runCheck`` enrols without a ``numbered@`` mark: hosts from
+  ## before the sequence. Every other host is enrolled ``numbered@1``, as a
+  ## host bootstrapped by an engine that numbers is.
+
 proc runCheck(sink: SinkFixture; hosts: seq[HostFixture]; later = 0'i64):
     CheckReport =
   var enrolled: seq[EnrolledHost]
   for h in hosts:
     enrolled.add(EnrolledHost(hostId: h.credentialHost,
-                              attestationKey: h.attestationKey))
+      attestationKey: h.attestationKey,
+      numberedFrom: (if h.evidence.host in Unmarked: none(uint64)
+                     else: some(1'u64))))
   runEvidenceCheck(CheckInputs(storeDir: sink.storeDir, hosts: enrolled,
     nowMs: nowMs() + later, silenceFactor: 3,
     sinkHostId: sinkHostOf(sink.storeDir)))
@@ -128,6 +147,28 @@ proc acknowledge(sink: SinkFixture; a: Alert) =
     a.detector & "/" & a.trigger & "\nalice\ninvestigated\n")
   doAssert processOperatorInbox(sink.server.store, peerIdOfHex(sink.hostId),
                                 inbox) == 1
+
+proc enrolled(h: HostFixture; mark = none(uint64);
+              since = none(uint64)): EnrolledHost =
+  EnrolledHost(hostId: h.credentialHost, attestationKey: h.attestationKey,
+               numberedFrom: mark, numberedSince: since)
+
+proc checkHosts(sink: SinkFixture; hosts: seq[EnrolledHost];
+                later = 0'i64): CheckReport =
+  ## The check over an explicit hosts file (``numbered@`` marks, retired
+  ## lines), as ``addon-check --hosts`` reads it.
+  runEvidenceCheck(CheckInputs(storeDir: sink.storeDir, hosts: hosts,
+    nowMs: nowMs() + later, silenceFactor: 3,
+    sinkHostId: sinkHostOf(sink.storeDir)))
+
+proc stripNumbers(h: HostFixture) =
+  ## What a compromised shipping unit can do to every record it holds:
+  ## remove the number and its signature (it cannot forge them).
+  for (p, r) in outboxRecords(h.site.outbox):
+    var x = r
+    x.fields = x.fields.filterIt(it[0] notin [EvidenceSeqField,
+      EvidenceSeqSignatureField, EvidenceSeqLastField])
+    writeFile(p, encodeEvidenceRecord(x))
 
 proc seqAlerts(r: CheckReport; h: HostFixture): seq[Alert] =
   r.alerts.filterIt(it.host == h.credentialHost and it.detector == "DET-AO-11")
@@ -554,6 +595,28 @@ suite "DET-AO-11 at the sink":
     let a = seqAlerts(runCheck(sink, @[slow], PastBound), slow)
     check a.mapIt(it.trigger) == @["evidence-seq-skipped"]
 
+  test "an unmarked host is judged as before, and never called complete":
+    # Without a mark the check still raises what it sees, but cannot claim
+    # completeness: what the shipping unit did before the first number it
+    # let through does not show.
+    var um = newHost(root, "unmarked-numbered", sink)
+    um.withSequence()
+    sink.enrol(um)
+    for i in 0 .. 2: um.writeOne()
+    um.ship()
+    let r = runCheck(sink, @[um], PastBound)
+    check seqAlerts(r, um).len == 0
+    check seqStatus(r, um) == "not-numbered"
+    check r.statuses.anyIt(it.host == um.credentialHost and
+      it.detector == "evidence-seq" and "not complete" in it.detail)
+    um.writeOne()
+    um.writeOne()
+    um.dropNumber(4)
+    um.ship()
+    let g = runCheck(sink, @[um], PastBound)
+    check seqAlerts(g, um).mapIt(it.trigger) == @["evidence-seq-skipped"]
+    check seqStatus(g, um) == "incomplete"
+
   test "a host none of whose records is numbered is not judged":
     var pre = newHost(root, "pre-sequence", sink)
     sink.enrol(pre)
@@ -563,6 +626,225 @@ suite "DET-AO-11 at the sink":
     check seqAlerts(r, pre).len == 0
     check seqStatus(r, pre) == "not-numbered"
 
+  test "a marked host whose shipping unit strips every number is reported":
+    # Compromised before the host's first numbered record reached the
+    # sink: it strips the number off every record, so none is ever
+    # numbered at the sink, and it could then drop any of them unseen.
+    var bare = newHost(root, "stripped-from-the-start", sink)
+    bare.withSequence()
+    sink.enrol(bare)
+    for i in 0 .. 2: bare.writeOne()
+    check outboxRecords(bare.site.outbox).allIt(seqOf(it[1]).present)
+    bare.stripNumbers()
+    bare.ship()
+    check not sink.entries.anyIt(it.kind == ekRecord and
+      $it.senderHostId == bare.credentialHost and seqOf(it.record).present)
+    # Marked: the first record is already a finding, one alert per run.
+    let r = checkHosts(sink, @[bare.enrolled(some(1'u64))], PastBound)
+    let a = seqAlerts(r, bare)
+    check a.mapIt(it.trigger) == @["evidence-seq-unnumbered"]
+    check seqStatus(r, bare) == "incomplete"
+    # Unmarked: not judged, and the status says so rather than complete.
+    let u = checkHosts(sink, @[bare.enrolled()], PastBound)
+    check seqAlerts(u, bare).len == 0
+    check seqStatus(u, bare) == "not-numbered"
+    check u.statuses.anyIt(it.host == bare.credentialHost and
+      it.detector == "evidence-seq" and "not judged" in it.detail)
+
+  test "--update-hosts writes the numbered@ mark once, and never moves it":
+    var tofu = newHost(root, "tofu", sink)
+    tofu.withSequence()
+    sink.enrol(tofu)
+    for i in 0 .. 2: tofu.writeOne()
+    # Number 1 is held back (a retry still pending): the first run sees 2.
+    var held: tuple[path, bytes: string]
+    for (p, r) in outboxRecords(tofu.site.outbox):
+      if seqOf(r).n == 1: held = (p, readFile(p))
+    removeFile(held.path)
+    tofu.ship()
+    let firstSeq = sink.entries.filterIt(it.kind == ekRecord and
+      $it.senderHostId == tofu.credentialHost).mapIt(it.seq).min
+    let first = enrolFromStore(@[tofu.enrolled()], sink.storeDir)
+    check first.changed
+    check first.hosts[0].numberedFrom == some(2'u64)
+    check first.hosts[0].numberedSince == some(firstSeq)
+    check (" numbered@2:" & $firstSeq) in renderHosts(first.hosts)
+    # Number 1 arrives: lower than the mark, which stays.
+    writeFile(held.path, held.bytes)
+    tofu.ship()
+    let again = enrolFromStore(first.hosts, sink.storeDir)
+    check not again.changed
+    check again.hosts[0].numberedFrom == some(2'u64)
+    check again.hosts[0].numberedSince == some(firstSeq)
+    # An operator's mark is kept, higher or lower than what the store
+    # shows; only the sink sequence of the first record is added, once.
+    for hand in [1'u64, 7'u64]:
+      let handSet = enrolFromStore(@[tofu.enrolled(some(hand))],
+                                   sink.storeDir)
+      check handSet.changed
+      check handSet.hosts[0].numberedFrom == some(hand)
+      check handSet.hosts[0].numberedSince == some(firstSeq)
+      let kept = enrolFromStore(@[tofu.enrolled(some(hand), some(3'u64))],
+                                sink.storeDir)
+      check not kept.changed
+      check kept.hosts[0].numberedFrom == some(hand)
+      check kept.hosts[0].numberedSince == some(3'u64)
+    # A host with nothing numbered gets no mark.
+    var plain = newHost(root, "tofu-plain", sink)
+    sink.enrol(plain)
+    plain.writeOne()
+    plain.ship()
+    let unmarked = enrolFromStore(@[plain.enrolled()], sink.storeDir)
+    check unmarked.hosts[0].numberedFrom.isNone
+
+  test "a re-keyed host's successor inherits the numbered@ mark":
+    # One machine, one counter: the successor continues the numbers its
+    # predecessor's key signed, and its stream is both ids' records. A
+    # shipping unit compromised from the start strips every number under
+    # both credentials: only the mark, carried over, makes that a finding.
+    var pred = newHost(root, "rekey-old", sink)
+    pred.withSequence()
+    sink.enrol(pred)
+    var succ = newHost(root, "rekey-new", sink)
+    succ.withSequence()
+    succ.evidence.numbering.dir = pred.evidence.numbering.dir
+    succ.site.numbering.dir = pred.evidence.numbering.dir
+    sink.enrol(succ)
+    pred.writeOne()
+    pred.writeOne()
+    pred.stripNumbers()
+    let hv = KeyHandover(host: "rekey-old", oldKey: pred.attestationKey,
+      newKey: succ.attestationKey, newCredentialHost: succ.credentialHost,
+      atMs: nowMs())
+    let signed = signHandover(hv, pred.evidence.attestationKey)
+    writeOutboxRecord(pred.site.outbox, newEvidenceRecord(ecAudit, $edKeys,
+      "rekey-handover", [("handover", signed.statement),
+      ("handoverSignature", signed.signature)], nowMs = nowMs()), "handover")
+    pred.ship()
+    let followed = enrolFromStore(@[pred.enrolled(some(1'u64))], sink.storeDir)
+    check followed.hosts.len == 2
+    if followed.hosts.len == 2:
+      check followed.hosts[0].successor == succ.credentialHost
+      check followed.hosts[1].hostId == succ.credentialHost
+      check followed.hosts[1].numberedFrom == some(1'u64)
+      succ.writeOne()
+      succ.stripNumbers()
+      succ.ship()
+      # The mark as --update-hosts copied it, and only on the retired
+      # predecessor's line (a hosts file from before the copy, or a re-key
+      # by hand): either way the successor's stream is judged.
+      var onlyPred = followed.hosts
+      onlyPred[1].numberedFrom = none(uint64)
+      onlyPred[1].numberedSince = none(uint64)
+      for hosts in [followed.hosts, onlyPred]:
+        let r = checkHosts(sink, hosts, PastBound)
+        check seqAlerts(r, succ).mapIt(it.trigger) ==
+          @["evidence-seq-unnumbered"]
+        check seqStatus(r, succ) == "incomplete"
+      # Neither line marked: not judged.
+      var neither = onlyPred
+      neither[0].numberedFrom = none(uint64)
+      neither[0].numberedSince = none(uint64)
+      let u = checkHosts(sink, neither, PastBound)
+      check seqAlerts(u, succ).len == 0
+      check seqStatus(u, succ) == "not-numbered"
+
   sink.server.stop()
+
+suite "the numbered@ mark and the sink's retention":
+  # Tiny segments and a one-second retention, so retention deletes the
+  # records of a host enrolled early, and a host enrolled after it shows
+  # whether the check still expects its first records.
+  let sink = startSink(root / "retention", segmentMaxEntries = 4,
+                       retentionSeconds = 1)
+  var early = newHost(root, "early", sink)
+  early.withSequence()
+  sink.enrol(early)
+  for i in 0 .. 5:
+    early.writeOne()
+    early.ship()
+  let earlyMark = enrolFromStore(@[early.enrolled()], sink.storeDir).hosts[0]
+  sleep(2500)
+  let deleted = sink.server.store.enforceRetention()
+  early.writeOne()
+  early.ship()
+  # Enrolled after retention ran: numbered@1 by hand, and its shipping
+  # unit drops its first two records.
+  var late = newHost(root, "late", sink)
+  late.withSequence()
+  sink.enrol(late)
+  for i in 0 .. 4: late.writeOne()
+  late.dropNumber(1)
+  late.dropNumber(2)
+  late.ship()
+  proc lowestOf(h: HostFixture): uint64 =
+    sink.entries.filterIt(it.kind == ekRecord and
+      $it.senderHostId == h.credentialHost and
+      seqOf(it.record).present).mapIt(seqOf(it.record).n).min
+
+  test "retention deleted the early host's first numbers (the premise)":
+    check deleted > 0
+    check earlyMark.numberedFrom == some(1'u64)
+    check earlyMark.numberedSince.isSome
+    check lowestOf(early) > 1'u64
+    check lowestOf(late) == 3'u64
+
+  test "a marked host's first records dropped after retention ran for others are reported":
+    let r = checkHosts(sink, @[late.enrolled(some(1'u64))], PastBound)
+    let a = seqAlerts(r, late)
+    check a.mapIt(it.trigger) == @["evidence-seq-skipped"]
+    check a.len == 1 and "incomplete from number 1 on" in a[0].detail
+    check seqStatus(r, late) == "incomplete"
+
+  test "a marked host whose own records retention deleted is judged from the lowest retained":
+    # The mark --update-hosts wrote before retention names the sink
+    # sequence of its first record, inside the deleted range: numbers
+    # below the lowest retained went with those records, not a drop.
+    let r = checkHosts(sink, @[earlyMark], PastBound)
+    check seqAlerts(r, early).len == 0
+    check seqStatus(r, early) == "complete"
+    # A mark without that sequence cannot tell: it keeps expecting from 1
+    # (a false alarm after retention, never a silent hole).
+    let h = checkHosts(sink, @[early.enrolled(some(1'u64))], PastBound)
+    check seqAlerts(h, early).mapIt(it.trigger) == @["evidence-seq-skipped"]
+    # Unmarked, as before the mark: the lowest received is the start.
+    check seqAlerts(checkHosts(sink, @[early.enrolled()], PastBound),
+                    early).len == 0
+
+  sink.server.stop()
+
+suite "the hosts file's numbered@ mark":
+  let id = "ab".repeat(32)
+  let succ = "cd".repeat(32)
+
+  test "round trip with and without the mark; older lines parse unchanged":
+    let old = parseHosts(id & " t1 04aa g0 retired@5:" & succ & "\n")
+    check old[0].numberedFrom.isNone and old[0].numberedSince.isNone
+    check old[0].attestationKey == "04aa" and old[0].generation0 == "g0"
+    check parseHosts(renderHosts(old)) == old
+    check renderHosts(old).splitLines().filterIt(not it.startsWith("#")).allIt(
+      "numbered@" notin it)
+    for line in [id & " t1 04aa g0 numbered@1",
+                 id & " numbered@1 t1 04aa g0",
+                 id & " t1 numbered@1 04aa g0"]:
+      let h = parseHosts(line)
+      check h[0].numberedFrom == some(1'u64)
+      check h[0].numberedSince.isNone
+      check h[0].target == "t1" and h[0].attestationKey == "04aa" and
+        h[0].generation0 == "g0"
+      check parseHosts(renderHosts(h)) == h
+    let full = parseHosts(id & " - - - retired@0:" & succ &
+                          " numbered@12:345\n")
+    check full[0].numberedFrom == some(12'u64)
+    check full[0].numberedSince == some(345'u64)
+    check full[0].retiredAt == some(0'u64)
+    check parseHosts(renderHosts(full)) == full
+
+  test "a malformed numbered@ value is refused":
+    for bad in ["numbered@", "numbered@x", "numbered@0", "numbered@-1",
+                "numbered@1:", "numbered@1:x", "numbered@1 numbered@2"]:
+      checkpoint bad
+      expect EvidenceCheckError:
+        discard parseHosts(id & " t1 " & bad & "\n")
 
 removeDir(root)

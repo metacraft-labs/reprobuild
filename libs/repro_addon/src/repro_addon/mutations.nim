@@ -1604,6 +1604,20 @@
 ##                                            shipping unit's reported
 ##                                            heartbeat interval uncapped
 ##                                            (DET-AO-11)
+## ``evidence-seq-mark-ignored``             the check ignores a host's
+##                                            ``numbered@`` mark: a host
+##                                            none of whose records is
+##                                            numbered is not judged, and
+##                                            the start is 1 or the lowest
+##                                            retained (DET-AO-11, F4)
+## ``evidence-seq-retention-store-wide``      for a marked host, any
+##                                            retention in the store makes
+##                                            the lowest number received
+##                                            the start (DET-AO-11, F5)
+## ``update-hosts-renumbers``                 ``--update-hosts`` rewrites a
+##                                            host's ``numbered@`` mark to
+##                                            the lowest number the store
+##                                            holds now (DET-AO-11)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -1633,6 +1647,9 @@ const
                           "evidence-seq-unnumbered-ignored",
                           "evidence-seq-one-alert-per-kind",
                           "evidence-seq-bound-from-shipper",
+                          "evidence-seq-mark-ignored",
+                          "evidence-seq-retention-store-wide",
+                          "update-hosts-renumbers",
                           # Not a falsifier: a failure injected once
                           # (while /var/tmp/repro-addon-fail-before-ledger
                           # exists) after the flip and before the ledger
