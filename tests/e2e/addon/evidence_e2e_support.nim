@@ -33,7 +33,11 @@ const
     "sink-cli-equals-only", "sink-payload-unescaped", "check-ignores-acks",
     "check-ignores-containment", "check-ignores-probe-announcement",
     # A11 code review rounds 1 and 2: acknowledgements by kind, of any record.
-    "ack-by-sequence-only", "ack-detections-only"]
+    "ack-by-sequence-only", "ack-detections-only",
+    # A19: the off-host check of the host's evidence sequence (DET-AO-11),
+    # which ``e2e_addon_evidence_gap_detected`` runs as the sink's
+    # ``addon-check``.
+    "evidence-gap-not-detected", "evidence-seq-forgery-accepted"]
     ## Falsifying builds that live in the sink, not in the add-on binary.
   GuestSinkCa* = "/root/addon/evidence-sink.crt"
   GuestCredentialCert* = "/var/lib/repro/evidence/host-ca.crt"

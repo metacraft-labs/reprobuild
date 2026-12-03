@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22616,
+      "case": 22618,
       "suite": 5319
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26910,
+      "nim-unittest": 26912,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27935,
+    "itemsTotal": 27937,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -379,21 +379,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22616,
-    "casesAddressableThroughTheSurface": 21297,
+    "caseItemsInCatalog": 22618,
+    "casesAddressableThroughTheSurface": 21299,
     "collidingIdentities": 20,
-    "distinctCaseIdentities": 22594,
+    "distinctCaseIdentities": 22596,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3419,
-      "compared": 3428,
+      "agree": 3421,
+      "compared": 3430,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3428,
+    "sourcesAddressableThroughTheSurface": 3430,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3436,
-    "trackedStaticCaseCount": 21713
+    "trackedNimSuiteSources": 3438,
+    "trackedStaticCaseCount": 21715
   },
   "schemaVersion": 2,
   "surface": {
@@ -2016,6 +2016,7 @@
     "tests/e2e/addon/t_e2e_addon_engine_agent_enforces_a8.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_credential_is_append_only.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_enrol.nim",
+    "tests/e2e/addon/t_e2e_addon_evidence_gap_detected.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_migration.nim",
     "tests/e2e/addon/t_e2e_addon_exclusive_never_overlaps.nim",
     "tests/e2e/addon/t_e2e_addon_fetch_substitutes_only_from_bootstrap_anchors.nim",
@@ -2030,6 +2031,7 @@
     "tests/e2e/addon/t_e2e_addon_hostile_archive_cannot_escape_staging.nim",
     "tests/e2e/addon/t_e2e_addon_hostile_deb_cannot_escape_its_prefix.nim",
     "tests/e2e/addon/t_e2e_addon_induced_health_failure_cannot_revert_below_floor.nim",
+    "tests/e2e/addon/t_e2e_addon_lost_floor_refuses_older_manifest.nim",
     "tests/e2e/addon/t_e2e_addon_net_sysctl_applies_in_host_namespace.nim",
     "tests/e2e/addon/t_e2e_addon_no_plaintext_secret_on_disk.nim",
     "tests/e2e/addon/t_e2e_addon_preflight_is_zero_write.nim",

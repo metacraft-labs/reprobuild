@@ -47,6 +47,16 @@
 ## renamed; renamed, its directory not fsync'd).
 ## A switch that is a revert prefixes its points with ``revert:``, and a
 ## replay (a recovery) with ``replay:``.
+##
+## One seam is not a pause: ``test-ship-drop`` under the SHIPPING unit's
+## state directory (``<shipping state>/addon/``) holds a detector name, and
+## while it is there every shipping run discards each queued detection of
+## that detector instead of appending it, keeps a copy of its entry in
+## ``test-ship-dropped/`` beside it, and ships everything else, heartbeats
+## included (``seamShipDropDetector``). It stands for a compromised shipping
+## unit, which owns the outbox and so has exactly that power (threat model
+## G57): the gate ``e2e_addon_evidence_gap_detected`` turns it on to show
+## that the off-host check sees the hole, and off for its negative control.
 
 import std/os
 when defined(reproAddonTestSeams):
@@ -103,3 +113,35 @@ proc seamSleepCommand*(seconds: int): int =
     0
   else:
     2
+
+const
+  ShipDropControl* = "test-ship-drop"
+    ## Under ``seamControlDir(<shipping state>)``: the detector whose
+    ## detections a seam build's shipping run discards.
+  ShipDroppedDir* = "test-ship-dropped"
+    ## Beside it: a copy of each discarded entry, for the gate.
+
+proc seamShipDropDetector*(stateDir: string): string =
+  ## The detector named by ``<stateDir>/addon/test-ship-drop`` in a seam
+  ## build, "" when there is none (and always in a product build: the
+  ## shipping unit of a published artefact drops nothing).
+  when AddonTestSeams:
+    try: readFile(seamControlDir(stateDir) / ShipDropControl).strip()
+    except IOError, OSError: ""
+  else:
+    ""
+
+proc seamKeepDropped*(stateDir, entry: string) =
+  ## Copy the outbox entry ``entry`` a seam build discards into
+  ## ``<stateDir>/addon/test-ship-dropped/`` under its own name. A copy that
+  ## fails is reported, never raised: the gate then sees no copy.
+  when AddonTestSeams:
+    let dir = seamControlDir(stateDir) / ShipDroppedDir
+    try:
+      createDir(dir)
+      copyFile(entry, dir / extractFilename(entry))
+    except CatchableError as e:
+      stderr.writeLine("repro-addon test seam: cannot keep " & entry & ": " &
+                       e.msg)
+  else:
+    discard

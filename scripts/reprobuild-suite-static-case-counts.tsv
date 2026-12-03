@@ -1627,6 +1627,7 @@ tests/e2e/addon/t_e2e_addon_egress_observer.nim	nim	1
 tests/e2e/addon/t_e2e_addon_engine_agent_enforces_a8.nim	nim	1
 tests/e2e/addon/t_e2e_addon_evidence_credential_is_append_only.nim	nim	1
 tests/e2e/addon/t_e2e_addon_evidence_enrol.nim	nim	1
+tests/e2e/addon/t_e2e_addon_evidence_gap_detected.nim	nim	1
 tests/e2e/addon/t_e2e_addon_evidence_migration.nim	nim	1
 tests/e2e/addon/t_e2e_addon_exclusive_never_overlaps.nim	nim	1
 tests/e2e/addon/t_e2e_addon_fetch_substitutes_only_from_bootstrap_anchors.nim	nim	1
@@ -1641,6 +1642,7 @@ tests/e2e/addon/t_e2e_addon_hook_reports_new_file_on_ledger_path.nim	nim	1
 tests/e2e/addon/t_e2e_addon_hostile_archive_cannot_escape_staging.nim	nim	1
 tests/e2e/addon/t_e2e_addon_hostile_deb_cannot_escape_its_prefix.nim	nim	1
 tests/e2e/addon/t_e2e_addon_induced_health_failure_cannot_revert_below_floor.nim	nim	1
+tests/e2e/addon/t_e2e_addon_lost_floor_refuses_older_manifest.nim	nim	1
 tests/e2e/addon/t_e2e_addon_net_sysctl_applies_in_host_namespace.nim	nim	1
 tests/e2e/addon/t_e2e_addon_no_plaintext_secret_on_disk.nim	nim	1
 tests/e2e/addon/t_e2e_addon_preflight_is_zero_write.nim	nim	1

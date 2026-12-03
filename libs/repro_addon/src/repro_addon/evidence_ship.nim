@@ -50,6 +50,7 @@ import ./host_exec
 import ./record_dir
 import ./ledger
 import ./mutations
+import ./seams
 
 type
   EvidenceConf* = object
@@ -659,6 +660,25 @@ proc runEvidenceShipOnce(site: ShipSite; conf: EvidenceConf; host: string;
         nowMs = int64(epochTime() * 1000))
       records.add(r)
       shippable.add(p)
+  when AddonTestSeams:
+    # The seam build's stand-in for a compromised shipping unit
+    # (``seams.seamShipDropDetector``): the named detector's detections are
+    # removed from the queue unshipped, everything else goes out.
+    let drop = seamShipDropDetector(site.stateDir)
+    if drop.len > 0:
+      var keptRecords: seq[EvidenceRecord]
+      var keptPaths: seq[string]
+      for i, r in records:
+        if r.detector == drop and r.category == ecDetection:
+          seamKeepDropped(site.stateDir, shippable[i])
+          try: removeFile(shippable[i]) except OSError: discard
+          stderr.writeLine("repro-addon test seam: dropped " & r.detector &
+            " / " & r.trigger & " (" & extractFilename(shippable[i]) & ")")
+        else:
+          keptRecords.add(r)
+          keptPaths.add(shippable[i])
+      records = keptRecords
+      shippable = keptPaths
   let now = int64(epochTime() * 1000)
   # How long the oldest record waited to leave (its writer's clock against
   # this run's): a path unit that stopped starting this unit shows up here,
