@@ -330,12 +330,28 @@ suite "the engine agent's --secrets-dir is a ramfs sink (A20)":
     check not credentialSourcesUnder("""{"type":"a(ss)","data":[["token",""" &
       """"/var/lib/repro/agent/secrets-x/t"]]}""", dir)
     check not credentialSourcesUnder("""{"type":"a(ss)","data":[]}""", dir)
+    # A directory credential: the source is the directory itself.
+    check credentialSourcesUnder("""{"type":"a(ss)","data":[["all",""" &
+      """"/var/lib/repro/agent/secrets"]]}""", dir)
     check not credentialSourcesUnder("", dir)
     # What `systemctl show -P LoadCredential` prints for this a(ss)
     # property: it names no source, and must not be taken for one.
     check not credentialSourcesUnder("[unprintable]", dir)
     check not credentialSourcesUnder(
       "token:/var/lib/repro/agent/secrets/svc/token", dir)
+
+  test "only a unit that failed setting up its credentials is started again":
+    # `systemctl show -p Result -p ExecMainStatus` of a unit whose
+    # LoadCredential= file was missing (measured, systemd 260).
+    check failedForMissingCredential("Result=exit-code\nExecMainStatus=243\n")
+    check failedForMissingCredential("ExecMainStatus=243\nResult=start-limit-hit\n")
+    # An operator's stop that ended in a non-zero exit (SIGTERM -> 143).
+    check not failedForMissingCredential("Result=exit-code\nExecMainStatus=143\n")
+    # A crash, and a unit that ran and failed on its configuration.
+    check not failedForMissingCredential("Result=signal\nExecMainStatus=11\n")
+    check not failedForMissingCredential("Result=exit-code\nExecMainStatus=1\n")
+    check not failedForMissingCredential("Result=timeout\nExecMainStatus=243\n")
+    check not failedForMissingCredential("")
 
   test "a unit's object path is read from busctl's GetUnit answer":
     check unitObjectPath("""{"type":"o","data":""" &

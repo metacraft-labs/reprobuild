@@ -36,7 +36,7 @@
 ## boot are this verb's, which a host runs before the agent's ticks (its
 ## unit's ``ExecStartPre=``, or a boot unit of its own).
 
-import std/[algorithm, json, os, posix, strutils]
+import std/[algorithm, json, os, posix, strutils, times]
 
 import repro_deploy_agent/agent
 import repro_deploy_agent/manifest
@@ -318,9 +318,16 @@ proc mountFreshRamfs(o: SinkOptions; at: string) =
   let mkdirExe = hostTool(["/usr/bin/mkdir", "/bin/mkdir"], "mkdir(1)")
   inHost([mkdirExe, "-p", "-m", "0700", at], "creating " & at)
   # A staging mount a killed run left behind: taken off, never reused.
-  while ramfsMountError(o.hostRoot & at).len == 0:
+  for _ in 0 ..< 4:
+    if ramfsMountError(o.hostRoot & at).len > 0: break
     let r = runInHostNamespaces([umnt, at], timeoutSec = 60)
-    if r.exitCode != 0: break
+    if r.exitCode != 0:
+      raise newException(EngineSinkError, "cannot unmount a staging mount " &
+        "a killed run left at " & at & " (exit " & $r.exitCode & "): " &
+        r.output.strip() & "; a fresh ramfs is not mounted over it")
+  if ramfsMountError(o.hostRoot & at).len == 0:
+    raise newException(EngineSinkError, at & " is still a ramfs mount " &
+      "after four unmounts; a fresh ramfs is not mounted over it")
   inHost([mnt, "-t", "ramfs", "-o",
           "mode=0700,uid=0,gid=0,nosuid,nodev,noexec",
           "repro-engine-secrets", at], "mounting a ramfs on " & at)
@@ -341,7 +348,11 @@ proc takeStagingMountAway*(o: SinkOptions; at: string) =
       raise newException(EngineSinkError, "cannot unmount the staging " &
         "mount " & at & " (exit " & $r.exitCode & "): " & r.output.strip() &
         "; it is a second mount of the live secrets and is left in place")
-  if ramfsMountError(o.hostRoot & at).len > 0 and dirExists(o.hostRoot & at):
+  if ramfsMountError(o.hostRoot & at).len == 0:
+    raise newException(EngineSinkError, "the staging point " & at & " is " &
+      "still a ramfs mount after four unmounts; it is a second mount of " &
+      "the live secrets and is left in place")
+  if dirExists(o.hostRoot & at):
     discard posix.rmdir(cstring(o.hostRoot & at))
 
 proc bindOver(o: SinkOptions; src, dst: string) =
@@ -475,17 +486,18 @@ proc scrubInHost*(engineExe, dir: string):
 # ---------------------------------------------------------------------------
 
 proc credentialSourcesUnder*(busctlJson, dir: string): bool =
-  ## Whether a unit's ``LoadCredential=`` (or ``LoadCredentialEncrypted=``)
-  ## property, as ``busctl --json=short get-property`` prints it
-  ## (``{"type":"a(ss)","data":[["id","/path"],...]}``), names a source
-  ## under ``dir``. The property is read over D-Bus because
+  ## Whether a unit's ``LoadCredential=`` property, as
+  ## ``busctl --json=short get-property`` prints it
+  ## (``{"type":"a(ss)","data":[["id","/path"],...]}``), names ``dir``
+  ## itself (a directory credential) or a source under it. The property is read over D-Bus because
   ## ``systemctl show`` cannot print an ``a(ss)`` value: it prints
   ## ``LoadCredential=[unprintable]`` (measured with systemd 260), so a
   ## match on its output never succeeds. Anything that does not parse as
   ## that shape names no source.
   ## https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html
-  ## (``Service`` interface, ``LoadCredential`` and
-  ## ``LoadCredentialEncrypted``, both ``a(ss)``).
+  ## (``Service`` interface, ``LoadCredential``, ``a(ss)``). The switch
+  ## accepts only ``LoadCredential=ID:PATH`` for a legacy directory (spec
+  ## §10.3), so ``LoadCredentialEncrypted=`` is not read.
   if busctlJson.strip().len == 0: return false
   var node: JsonNode
   try: node = parseJson(busctlJson)
@@ -496,7 +508,8 @@ proc credentialSourcesUnder*(busctlJson, dir: string): bool =
   for pair in node["data"]:
     if pair.kind != JArray or pair.len != 2 or pair[1].kind != JString:
       continue
-    if pair[1].getStr().startsWith(dir & "/"): return true
+    let src = pair[1].getStr()
+    if src == dir or src.startsWith(dir & "/"): return true
   false
 
 proc unitObjectPath*(busctlJson: string): string =
@@ -526,35 +539,74 @@ proc failedServiceUnits*(listUnits: string): seq[string] =
         if f notin result: result.add(f)
         break
 
+const
+  ExitCredentials* = 243
+    ## systemd's ``EXIT_CREDENTIALS``: the service manager could not set up
+    ## a unit's credentials, so its main process never ran (systemd.exec(5),
+    ## *Process Exit Codes*;
+    ## https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Process%20Exit%20Codes).
+  RestartBudgetSec* = 60
+    ## The whole restart pass, every unit included: it runs inside the
+    ## agent unit's ``ExecStartPre=``, whose start timeout it must not use up.
+
+proc failedForMissingCredential*(showOutput: string): bool =
+  ## Whether a ``failed`` unit's ``Result`` and ``ExecMainStatus``, as
+  ## ``systemctl show -p Result -p ExecMainStatus`` prints them
+  ## (``Key=Value`` lines, in systemd's order, not the arguments'), say it
+  ## failed setting up its credentials: status 243, ended as ``exit-code``
+  ## or, after repeated attempts, ``start-limit-hit``. Anything else -- an operator's stop
+  ## that ended in a non-zero exit, a crash, a bad configuration -- is not
+  ## this sink's to undo (spec §10.3, *A consumer that failed is started
+  ## again*: an operator's stop is kept).
+  var unitResult, status = ""
+  for line in showOutput.splitLines():
+    let eq = line.find('=')
+    if eq <= 0: continue
+    case line[0 ..< eq]
+    of "Result": unitResult = line[eq + 1 .. ^1].strip()
+    of "ExecMainStatus": status = line[eq + 1 .. ^1].strip()
+    else: discard
+  unitResult in ["exit-code", "start-limit-hit"] and
+    status == $ExitCredentials
+
 proc restartCredentialConsumers*(dir: string): seq[string] =
-  ## Start again every failed service whose ``LoadCredential=`` reads from
-  ## under ``dir``: it failed because its file was not there yet (a boot
-  ## that started it before the sink was filled). Queued, not waited for.
+  ## Start again every failed service that failed setting up its
+  ## credentials (``failedForMissingCredential``) and whose
+  ## ``LoadCredential=`` reads ``dir`` or a source under it: a boot started
+  ## it before the sink was filled. Queued, not waited for. The pass stops
+  ## at ``RestartBudgetSec``; a unit it did not reach is started by the next
+  ## run.
   let systemctl = resolveHostTool(["/usr/bin/systemctl", "/bin/systemctl"])
   let busctl = resolveHostTool(["/usr/bin/busctl", "/bin/busctl"])
   if systemctl.len == 0 or busctl.len == 0: return
+  let deadline = epochTime() + RestartBudgetSec.float
+  proc left(): int = max(0, int(deadline - epochTime()))
   let failed = runHostTool([systemctl, "list-units", "--state=failed",
     "--type=service", "--plain", "--no-legend", "--no-pager"],
     mergeStderr = false, timeoutSec = 30)
   if failed.exitCode != 0: return
   const Systemd = "org.freedesktop.systemd1"
   for unit in failedServiceUnits(failed.output):
-    let obj = runHostTool([busctl, "--json=short", "call", Systemd,
+    if left() < 5: break
+    let why = runHostTool([systemctl, "show", "-p", "Result", "-p",
+      "ExecMainStatus", "--", unit], mergeStderr = false, timeoutSec = left())
+    if why.exitCode != 0 or not failedForMissingCredential(why.output):
+      continue
+    let obj = runHostTool([busctl, "--json=short", "call", "--", Systemd,
       "/org/freedesktop/systemd1", Systemd & ".Manager", "GetUnit", "s", unit],
-      mergeStderr = false, timeoutSec = 30)
+      mergeStderr = false, timeoutSec = left())
     let path = if obj.exitCode == 0: unitObjectPath(obj.output) else: ""
     if path.len == 0: continue
-    var reads = false
-    for prop in ["LoadCredential", "LoadCredentialEncrypted"]:
-      let lc = runHostTool([busctl, "--json=short", "get-property", Systemd,
-        path, Systemd & ".Service", prop], mergeStderr = false, timeoutSec = 30)
-      if lc.exitCode == 0 and credentialSourcesUnder(lc.output, dir):
-        reads = true
-        break
-    if not reads: continue
-    discard runHostTool([systemctl, "reset-failed", unit], timeoutSec = 30)
-    let r = runHostTool([systemctl, "start", "--no-block", unit],
-                        timeoutSec = 30)
+    let lc = runHostTool([busctl, "--json=short", "get-property", "--",
+      Systemd, path, Systemd & ".Service", "LoadCredential"],
+      mergeStderr = false, timeoutSec = left())
+    if lc.exitCode != 0 or not credentialSourcesUnder(lc.output, dir):
+      continue
+    if left() < 2: break
+    discard runHostTool([systemctl, "reset-failed", "--", unit],
+                        timeoutSec = left())
+    let r = runHostTool([systemctl, "start", "--no-block", "--", unit],
+                        timeoutSec = max(1, left()))
     if r.exitCode == 0: result.add(unit)
 
 # ---------------------------------------------------------------------------

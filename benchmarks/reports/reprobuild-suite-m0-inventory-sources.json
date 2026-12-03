@@ -10544,7 +10544,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_engine_agent_split_and_sink.nim",
       "sourceSuiteCount": 3,
-      "staticCaseCount": 18,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
