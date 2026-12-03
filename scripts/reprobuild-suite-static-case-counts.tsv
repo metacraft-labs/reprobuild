@@ -117,6 +117,7 @@ libs/repro_addon/tests/t_addon_review_round3.nim	nim	8
 libs/repro_addon/tests/t_addon_review_round4.nim	nim	6
 libs/repro_addon/tests/t_addon_review_round5.nim	nim	5
 libs/repro_addon/tests/t_addon_review_round8.nim	nim	41
+libs/repro_addon/tests/t_addon_rollback_pauses_before_commit.nim	nim	12
 libs/repro_addon/tests/t_addon_secret_declarations.nim	nim	5
 libs/repro_addon/tests/t_addon_secret_files_created_private_and_never_through_symlinks.nim	nim	6
 libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim	nim	14
@@ -1647,6 +1648,7 @@ tests/e2e/addon/t_e2e_addon_refused_recovery_keeps_its_record.nim	nim	1
 tests/e2e/addon/t_e2e_addon_removal_respects_ledger.nim	nim	1
 tests/e2e/addon/t_e2e_addon_reproos_service_parity.nim	nim	1
 tests/e2e/addon/t_e2e_addon_revert_keeps_earlier_drift.nim	nim	1
+tests/e2e/addon/t_e2e_addon_rollback_pauses_before_commit.nim	nim	1
 tests/e2e/addon/t_e2e_addon_secrets_follow_generations.nim	nim	1
 tests/e2e/addon/t_e2e_addon_secrets_without_memory_controller.nim	nim	1
 tests/e2e/addon/t_e2e_addon_sequence_floor_survives_and_is_root_only.nim	nim	1

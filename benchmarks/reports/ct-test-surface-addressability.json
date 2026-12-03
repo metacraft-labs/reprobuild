@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22520,
-      "suite": 5296
+      "case": 22533,
+      "suite": 5297
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26791,
+      "nim-unittest": 26805,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27816,
+    "itemsTotal": 27830,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -349,28 +349,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22520,
-    "casesAddressableThroughTheSurface": 21201,
+    "caseItemsInCatalog": 22533,
+    "casesAddressableThroughTheSurface": 21214,
     "collidingIdentities": 18,
-    "distinctCaseIdentities": 22500,
+    "distinctCaseIdentities": 22513,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3407,
-      "compared": 3416,
+      "agree": 3409,
+      "compared": 3418,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3416,
+    "sourcesAddressableThroughTheSurface": 3418,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3424,
-    "trackedStaticCaseCount": 21617
+    "trackedNimSuiteSources": 3426,
+    "trackedStaticCaseCount": 21630
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c4b001d5c5b3ac3a7a25875d33cef8d1e874a2a46acd420846b15728c2394455"
+    "sha256": "cad81d83a0da775633998ddfddeeba4790e99bd5fa6eeacc695520069b5e83a8"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -476,6 +476,7 @@
     "libs/repro_addon/tests/t_addon_review_round4.nim",
     "libs/repro_addon/tests/t_addon_review_round5.nim",
     "libs/repro_addon/tests/t_addon_review_round8.nim",
+    "libs/repro_addon/tests/t_addon_rollback_pauses_before_commit.nim",
     "libs/repro_addon/tests/t_addon_secret_declarations.nim",
     "libs/repro_addon/tests/t_addon_secret_files_created_private_and_never_through_symlinks.nim",
     "libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim",
@@ -2006,6 +2007,7 @@
     "tests/e2e/addon/t_e2e_addon_removal_respects_ledger.nim",
     "tests/e2e/addon/t_e2e_addon_reproos_service_parity.nim",
     "tests/e2e/addon/t_e2e_addon_revert_keeps_earlier_drift.nim",
+    "tests/e2e/addon/t_e2e_addon_rollback_pauses_before_commit.nim",
     "tests/e2e/addon/t_e2e_addon_secrets_follow_generations.nim",
     "tests/e2e/addon/t_e2e_addon_secrets_without_memory_controller.nim",
     "tests/e2e/addon/t_e2e_addon_sequence_floor_survives_and_is_root_only.nim",

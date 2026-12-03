@@ -820,8 +820,9 @@ type CrashPointKill* = object of CatchableError
 var crashPointHook*: proc (point: string) {.nimcall.} = nil
   ## Tests only: called at each point a run of the drop or legacy-state move
   ## may be killed at, so a test can stop it there (by raising) and run the
-  ## move again, as a host does after a crash. Nil in every build that runs
-  ## on a host.
+  ## move again, as a host does after a crash; a local rollback's
+  ## ``between-pause-markers`` and ``after-commit`` too (``addon_rollback``).
+  ## Nil in every build that runs on a host.
 
 type
   DropEntry* = tuple[name: string; bytes: string]

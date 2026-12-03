@@ -1077,6 +1077,12 @@ proc runAgentTickCommand*(sources: seq[string]; target = "";
 
 proc runResumeCommand*(): int =
   ## ``repro system addon resume``: clear the pause marker (spec §9.3).
+  # Under the host apply lock, which a rollback holds from its first marker
+  # to its commit: a resume during a rollback would otherwise clear markers
+  # the rollback is about to commit behind, or be undone by a rollback that
+  # fails and puts an earlier marker back.
+  var hostLock = acquireHostApplyLock("repro system addon resume")
+  defer: hostLock.release()
   # The configured agent's marker, and every agent the add-on's rollback
   # pauses (registered with it, or at a well-known state directory).
   var resumed = resumeAgents(DefaultStateDir)
@@ -1089,8 +1095,3 @@ proc runResumeCommand*(): int =
     stdout.write("the deploy agent was not paused\n")
   0
 
-proc pauseAfterRollback*(generation: string) =
-  ## An operator rollback on a host whose deploy agent is configured
-  ## pauses it (spec §9.3), naming the generation and the operator.
-  if not fileExists(AgentConfPath): return
-  writePauseMarker(AgentStateDir, generation, currentOperator())

@@ -1114,22 +1114,20 @@ proc runAddonRollbackCommand*(target: string; reconcileDrift: bool): int =
                                   hostIdentity: readHostname(),
                                   target: target,
                                   reconcileDrift: reconcileDrift)
+  # A configured A8 agent is paused too before its first apply has created
+  # or registered its state (spec §9.3).
+  if fileExists(AgentConfPath): opts.alsoPause.add(AgentStateDir)
   try:
     let r = runAddonRollback(opts)
     stdout.write("rolled back from " & r.fromGeneration & " to " &
       r.toGeneration & " (applied as generation " & r.apply.generationId &
       ")\n")
     # The deploy agent only moves forward: a local rollback pauses it
-    # until `repro system addon resume` (spec §9.3). The rollback itself
-    # paused every agent registered with the add-on (`pausedAgents`);
-    # A8's pause covers a configured agent that has not applied yet.
-    pauseAfterRollback(r.apply.generationId)
+    # until `repro system addon resume` (spec §9.3). The rollback paused
+    # every agent of the host before it committed (`pausedAgents`).
     if r.pausedAgents.len > 0:
       stdout.write("paused the deploy agent of " & r.pausedAgents.join(", ") &
         " (spec §9.3); `repro system addon resume` lets it apply again\n")
-    elif fileExists(AgentConfPath):
-      stdout.write("the deploy agent is paused (aoPaused) until " &
-        "`repro system addon resume`\n")
     0
   except AddonApplyError as e:
     stderr.write("repro system rollback: " & e.msg & "\n")

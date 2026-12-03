@@ -16,7 +16,9 @@ import std/[os, posix, strutils]
 import repro_deploy_agent/agent
 import repro_infra
 
+import ./etc_write
 import ./ledger
+import ./record_dir
 
 const
   AgentRecordName* = "addon-agent"
@@ -189,6 +191,92 @@ proc resumeAgents*(stateDir: string): seq[string] =
   ## ``repro system addon resume``: the agent states whose pause was lifted.
   for d in agentStatesToPause(stateDir):
     if clearPauseMarker(d): result.add(d)
+
+# ---------------------------------------------------------------------------
+# A rollback's pause, before its commit (§9.3, milestone A18).
+#
+# `repro system rollback` writes every agent's marker durably, under the host
+# apply lock, BEFORE its switch commits, and takes them back only when the
+# switch fails without committing. Each marker is written as every other
+# add-on record is: never through a link (`O_NOFOLLOW` on every component, a
+# fresh `O_EXCL` temporary renamed over the leaf), the file fsynced before
+# the rename and its directory after it (`etc_write.writeFileNoFollow`). A
+# marker an agent already had (an earlier rollback's) is remembered, so a
+# failed rollback puts it back rather than unpausing that agent.
+# ---------------------------------------------------------------------------
+
+type PausedAgent* = object
+  ## One agent state directory a rollback paused, and what its marker held
+  ## before, so the pause can be taken back exactly.
+  dir*: string
+  hadMarker*: bool   ## a marker was there before this rollback wrote its own
+  prior*: string     ## that marker's bytes
+
+const PauseMarkerMode = 0o644
+  ## The mode the deploy agent's own ``writeStateFileDurably`` gives it.
+
+proc pauseAgentDurably*(dir, generation, operator: string): PausedAgent =
+  ## Write the pause marker of the agent whose state is ``dir`` naming
+  ## ``generation`` and ``operator``, durably and never through a link;
+  ## returns what it replaced. Raises (``SymlinkOnPath``, ``OSError``) with
+  ## the marker unchanged.
+  result.dir = dir
+  let path = pauseMarkerPath(dir)
+  createDirsNoFollow(parentDir(path))
+  case leafNoFollow(path).kind
+  of lkAbsent: discard
+  of lkFile:
+    result.hadMarker = true
+    result.prior = readRecordFileNoFollow(path)
+  else:
+    # A link (or anything but a file) where the marker goes: the deploy
+    # agent reads it as paused, and the write below would refuse it anyway.
+    raise newException(SymlinkOnPath, path & " is not a regular file; " &
+      "the agent's pause marker is not written through it")
+  writeFileNoFollow(path, pauseMarkerText(generation, operator),
+                    PauseMarkerMode)
+
+proc unpauseAgentDurably*(p: PausedAgent) =
+  ## Take back ``pauseAgentDurably``: the earlier marker's bytes again, or
+  ## no marker. Durable as the pause was.
+  let path = pauseMarkerPath(p.dir)
+  if p.hadMarker:
+    writeFileNoFollow(path, p.prior, PauseMarkerMode)
+  else:
+    discard removeLeafNoFollow(path)
+
+proc unpauseAgentsDurably*(paused: openArray[PausedAgent]): seq[string] =
+  ## ``unpauseAgentDurably`` for each, every one attempted; the failures,
+  ## one line each (empty when all were taken back).
+  for p in paused:
+    try:
+      unpauseAgentDurably(p)
+    except CatchableError as e:
+      result.add(pauseMarkerPath(p.dir) & ": " & e.msg)
+
+proc pauseAgentsDurably*(dirs: openArray[string]; generation, operator: string;
+                         between: proc (point: string) = nil):
+    seq[PausedAgent] =
+  ## Pause every agent in ``dirs`` (``pauseAgentDurably``), in order.
+  ## ``between`` is called after each marker but the last with
+  ## ``"between-pause-markers"``: the rollback's test seam and crash point.
+  ## A marker that cannot be written takes back the ones written before it
+  ## and raises: the rollback is refused before it commits. A
+  ## ``CrashPointKill`` (a test standing for the process being killed) is
+  ## let through with everything written so far left in place, as a kill
+  ## would leave it.
+  for i, d in dirs:
+    try:
+      result.add(pauseAgentDurably(d, generation, operator))
+      if between != nil and i < dirs.high: between("between-pause-markers")
+    except CrashPointKill:
+      raise
+    except CatchableError as e:
+      let left = unpauseAgentsDurably(result)
+      e.msg = "cannot pause the deploy agent of " & d & ": " & e.msg &
+        (if left.len > 0: "; and could not take back the pause of " &
+           left.join("; ") else: "")
+      raise
 
 # ---------------------------------------------------------------------------
 # The legacy secrets directory of a full-engine agent (§10.3, "Legacy

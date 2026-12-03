@@ -46,7 +46,10 @@
 ## through the restore: the new receipt written and fsync'd but not
 ## renamed; renamed, its directory not fsync'd).
 ## A switch that is a revert prefixes its points with ``revert:``, and a
-## replay (a recovery) with ``replay:``.
+## replay (a recovery) with ``replay:``. A local rollback
+## (``addon_rollback``, spec §9.3) adds two of its own around its switch:
+## ``between-pause-markers`` (after each agent's pause marker but the last)
+## and ``after-commit`` (its generation committed and its switch finished).
 
 import std/os
 when defined(reproAddonTestSeams):

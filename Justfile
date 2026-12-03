@@ -272,6 +272,12 @@ e2e_addon_engine_agent_enforces_a8:
 e2e_addon_sequence_floor_survives_and_is_root_only:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_sequence_floor_survives_and_is_root_only
 
+# A18 (spec §9.3): a local rollback pauses every deploy agent before it
+# commits; killed between two marker writes and after its commit (seam
+# build). Falsifier: REPRO_ADDON_MUTATION=rollback-pauses-after-commit.
+e2e_addon_rollback_pauses_before_commit:
+    bash ./scripts/run_addon_gate.sh t_e2e_addon_rollback_pauses_before_commit
+
 e2e_addon_tick_observes_a_fresh_cycle:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_tick_observes_a_fresh_cycle
 

@@ -368,11 +368,16 @@ proc readPauseMarker*(stateDir: string):
   except CatchableError:
     discard   # unreadable: still paused, which is the safe direction
 
+proc pauseMarkerText*(generation, operator: string): string =
+  ## The bytes of a pause marker naming ``generation`` and ``operator``
+  ## (``readPauseMarker`` reads them back), stamped with the time now.
+  "generation=" & generation & "\noperator=" & operator & "\nat=" &
+    now().utc.format("yyyy-MM-dd'T'HH:mm:ss'Z'") & "\n"
+
 proc writePauseMarker*(stateDir, generation, operator: string) =
   let path = pauseMarkerPath(stateDir)
   createDir(parentDir(path))
-  writeStateFileDurably(path, "generation=" & generation & "\noperator=" &
-    operator & "\nat=" & now().utc.format("yyyy-MM-dd'T'HH:mm:ss'Z'") & "\n")
+  writeStateFileDurably(path, pauseMarkerText(generation, operator))
 
 proc clearPauseMarker*(stateDir: string): bool =
   ## Remove the marker; true when there was one.

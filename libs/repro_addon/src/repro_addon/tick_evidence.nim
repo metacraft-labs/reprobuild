@@ -19,6 +19,8 @@
 
 import std/[strutils, times]
 
+import repro_core/file_lock
+import repro_core/host_apply_lock
 import repro_infra
 import repro_infra/addon_diagnostics
 import repro_peer_cache/auth as peerAuth
@@ -216,6 +218,22 @@ proc engineAgentTick*(cfg: AgentConfig; deps: AgentDeps;
       message: "contained by an operator (" &
         containedMarkerPath(site.stateDir) & "); nothing was fetched or applied")
     return
+  # The tick decides whether it is paused under the host apply lock, as the
+  # add-on's own agent does (``agent_split.runAddonAgentTick``): a rollback
+  # writes every agent's pause marker under this lock before it commits
+  # (spec §9.3), so a tick that read "not paused" outside it could apply
+  # the producer's next sequence over a rollback that finished in between.
+  # The lock is re-entrant, so the apply hook's own acquisition (the
+  # add-on switch) nests inside this one. An operator apply that still
+  # holds it after the wait is a raised tick (exit 1, retried by the next
+  # tick), as any other failure of the tick is.
+  var hostLock: HostApplyLock
+  when not mutated("engine-tick-pause-check-unlocked"):
+    try:
+      hostLock = acquireHostApplyLock("repro deploy-agent (add-on host)")
+    except ELockTimeout as e:
+      return RecordedTick(exitCode: 1, raised: true, error: e.msg)
+  defer: hostLock.release()
   result = runAgentTickRecorded(cfg, deps)
   when not mutated("engine-tick-unrecorded"):
     recordTickEvidence(result, TickRefusal(), site, cfg.anchors)
