@@ -594,4 +594,27 @@ suite "M0 — audit":
     refuses(arAuditCorrupt):
       discard newAuditLog(scratch / "audit" / "corrupt.log")
 
+  test "two writers appending at once never chain to the same record":
+    # Spec §"Audit": every append holds the log's lock from reading the
+    # last record to the durable write. Two threads, each with its own
+    # handle on one file (as two processes would have), append at once.
+    const PerWriter = 200
+    let path = scratch / "audit" / "shared.log"
+    removeFile(path)
+    proc writer(args: (string, string)) {.thread.} =
+      {.cast(gcsafe).}:
+        let log = newAuditLog(args[0])
+        for i in 0 ..< PerWriter:
+          discard log.append(AuditRecord(time: 1, family: "test",
+            kind: args[1], decision: "allowed", reason: $i))
+    var threads: array[2, Thread[(string, string)]]
+    createThread(threads[0], writer, (path, "a"))
+    createThread(threads[1], writer, (path, "b"))
+    joinThreads(threads)
+    let merged = newAuditLog(path)
+    check merged.verify()
+    check merged.records.len == 2 * PerWriter
+    check merged.records.countIt(it.kind == "a") == PerWriter
+    check merged.records.countIt(it.kind == "b") == PerWriter
+
 removeDir(scratch)

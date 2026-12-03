@@ -75,6 +75,15 @@ type
       ## Results this session's executions produced, by hex result id. A
       ## plan may cite only these as evidence.
     expiresAt*: int64
+      ## Fixed by the host when it grants the session, returned with the
+      ## secret, and measured on the host's clock (§"Session states").
+    attachment: Connection
+      ## The connection that last proved the secret, nil when none is
+      ## attached. Never persisted: a restart leaves every session without
+      ## one.
+    attachGen*: uint64
+      ## The attachment generation: how many times a connection has
+      ## proved the secret.
     running*: string
       ## The operation kind executing right now, "" when idle.
     lastResults*: seq[EvidenceRecord]
@@ -144,6 +153,10 @@ type
     families*: set[Family]
     helloDone*: bool
     sessionId*: string
+    closer*: proc () {.gcsafe.}
+      ## Installed by the transport: closes this connection. The host
+      ## calls it when another connection replaces this one as its
+      ## session's attachment.
 
   PlanReceipt* = object
     planId*: Digest32
@@ -368,15 +381,23 @@ proc requireChannel(conn: Connection; ch: AgentChannel; what: string) =
     refuse(arWrongChannel, what & " is only accepted on the " & $ch &
       " channel")
 
+proc expireIfDue(h: Host; s: Session) =
+  ## At its expiry a session closes from any non-terminal state.
+  if s.state in {ssActive, ssSuspended} and h.clock() >= s.expiresAt:
+    s.state = ssClosed
+    inc s.epoch
+    s.attachment = nil
+
 proc requireLive(h: Host; sid: string): Session =
   if not h.sessions.hasKey(sid):
     refuse(arSessionUnknown, "no session " & sid)
   result = h.sessions[sid]
+  let wasOpen = result.state in {ssActive, ssSuspended}
+  h.expireIfDue(result)
+  if wasOpen and result.state == ssClosed:
+    refuse(arSessionNotLive, "session " & sid & " expired")
   if result.state != ssActive:
     refuse(arSessionNotLive, "session " & sid & " is " & $result.state)
-  if h.clock() >= result.expiresAt:
-    result.state = ssClosed
-    refuse(arSessionNotLive, "session " & sid & " expired")
 
 proc attachedSession(h: Host; conn: Connection): Session =
   conn.requireChannel(chProvider, "a provider request")
@@ -637,7 +658,10 @@ proc checkPlan(h: Host; conn: Connection; s: Session;
 proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
   ## Bind a provider connection to a session. The secret is the one the
   ## consent surface handed the provider at session creation; a
-  ## connection can be attached once.
+  ## connection can be attached once. A session has at most one
+  ## attachment (§"Session states"): a connection that proves the secret
+  ## while another is attached replaces it, with the effects of a
+  ## suspension followed by a resume, and the older connection is closed.
   h.audited(conn, "session", "attach"):
     conn.requireChannel(chProvider, "attach")
     if not conn.helloDone:
@@ -649,13 +673,37 @@ proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
     let s = h.sessions[sessionId]
     if not ctEqual(secretDigestOf(secret), s.secretDigest):
       refuse(arSessionSecretMismatch, sessionId)
+    if s.state in {ssActive, ssSuspended} and h.clock() >= s.expiresAt:
+      h.expireIfDue(s)
+      h.persist()
+      refuse(arSessionNotLive, "session " & sessionId & " expired")
+    let old = s.attachment
+    if not old.isNil and old != conn and s.state == ssActive:
+      # The suspension half of a replacement: recorded before it takes
+      # effect, it voids the session's approvals and cancels its running
+      # operation exactly as the loss of the connection would.
+      conn.sessionId = sessionId
+      discard h.record(conn, "session", "attach", "replace",
+                       reason = "attachment " & $s.attachGen)
+      s.state = ssSuspended
+      h.bumpEpoch(s)
+      h.cancelRunning(conn, s.id, "the replacement of the provider's connection")
+      conn.sessionId = ""
+    if not old.isNil and old != conn:
+      s.attachment = nil
+      old.sessionId = ""
+      if not old.closer.isNil:
+        old.closer()
     if s.state == ssSuspended:
       s.state = ssActive
       conn.sessionId = sessionId
       discard h.record(conn, "session", "attach", "recover")
     discard h.requireLive(sessionId)
     conn.sessionId = sessionId
-    discard h.record(conn, "session", "attach", "allowed")
+    inc s.attachGen
+    s.attachment = conn
+    discard h.record(conn, "session", "attach", "allowed",
+                     reason = "attachment " & $s.attachGen)
     h.persist()
 
 proc submitPlan*(h: Host; conn: Connection; plan: Plan): PlanReceipt =
@@ -935,10 +983,14 @@ proc disconnect*(h: Host; conn: Connection) =
   ## The provider's connection closed (cleanly or by a crash). Its session
   ## is suspended, its approvals voided until it re-attaches, and its
   ## running operation cancelled.
+  ## Only the loss of the session's CURRENT attachment suspends it; a
+  ## connection that was replaced is already detached and changes nothing.
   if conn.channel != chProvider or conn.sessionId.len == 0:
     return
   if h.sessions.hasKey(conn.sessionId):
     let s = h.sessions[conn.sessionId]
+    if s.attachment == conn:
+      s.attachment = nil
     if s.state == ssActive:
       s.state = ssSuspended
       h.bumpEpoch(s)

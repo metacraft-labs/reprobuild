@@ -85,7 +85,8 @@ proc handleMessage*(h: Host; conn: Connection;
         grants.add decodeGrant(g)
       let (sid, secret) = h.createSession(conn,
         asText(req.field("provider"), "provider"), grants)
-      h.okResponse(rid, [tp("session", cText(sid)), tp("secret", cText(secret))])
+      h.okResponse(rid, [tp("session", cText(sid)), tp("secret", cText(secret)),
+        tp("expiresAt", cUInt(uint64(max(h.session(sid).expiresAt, 0))))])
     of "intent.capture":
       var items: seq[Grant]
       let ctx = req.field("context")

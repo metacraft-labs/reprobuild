@@ -41,6 +41,8 @@ when defined(windows):
 else:
   import std/[asyncnet, nativesockets, posix]
 
+import repro_core/file_lock
+
 import ./[types, host, wire]
 
 type
@@ -71,6 +73,9 @@ type
     provider, consent: Listener
     consentPeer*: ConsentPeerCheck
     ownSid: string ## Windows: the host's user SID
+    lock: ReproFileLock
+      ## `host.lock` in `dir`, held from before the channels are created
+      ## until after they are removed: only its holder touches them.
     closed: bool
 
 when defined(posix):
@@ -222,6 +227,16 @@ proc serve(s: HostServer; sock: Stream; channel: AgentChannel;
   ## read (on Windows, the frame whose header was read to identify it).
   let st = ConnState(server: s, sock: sock, conn: newConnection(channel),
                      queue: initDeque[seq[byte]]())
+  st.conn.closer = proc () {.gcsafe.} =
+    # Another connection replaced this one as its session's attachment.
+    # Queued requests are dropped; shutting the socket down ends the read
+    # below, which closes it.
+    st.closed = true
+    st.queue.clear()
+    when defined(windows):
+      sock.closeStream()
+    else:
+      discard posix.shutdown(sock.getFd, SHUT_RDWR)
   try:
     if first.len > 0:
       st.enqueue(first)
@@ -312,6 +327,10 @@ when not defined(windows):
     result.bindUnix(path)
     result.listen()
 
+proc hostLockPath*(dir: string): string = dir / "host.lock"
+  ## The lock a serving host holds (spec §"Encoding and transport",
+  ## Transport).
+
 proc startServer*(h: Host; dir: string;
                   consentPeer: ConsentPeerCheck = nil;
                   pipeNonce = ""; pipeSecurity = ""): HostServer =
@@ -327,8 +346,23 @@ proc startServer*(h: Host; dir: string;
   ## owner-only DACL with another SDDL string, which exists for tests that
   ## show the identity check holds without the DACL's help. Raises OSError
   ## when either name already exists. Both parameters are ignored on POSIX.
+  ##
+  ## One live host per endpoint: the server first takes `host.lock` in
+  ## `dir` and raises OSError, touching nothing, when another host holds
+  ## it. Only the holder creates, removes or replaces the channels, so a
+  ## second host never takes over a live host's sockets; a socket a dead
+  ## host left behind is replaced.
   createDir(dir)
-  result = HostServer(host: h, dir: dir, consentPeer: consentPeer)
+  when not defined(windows):
+    setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
+  var lock: ReproFileLock
+  let held =
+    try: tryAcquireExclusiveFileLock(hostLockPath(dir), lock)
+    except IOError as e: raise newException(OSError, e.msg)
+  if not held:
+    raise newException(OSError, "another integration host serves " & dir &
+      " (it holds " & hostLockPath(dir) & ")")
+  result = HostServer(host: h, dir: dir, consentPeer: consentPeer, lock: lock)
   h.pump = proc (waitMs: int) {.gcsafe.} =
     {.cast(gcsafe).}:
       try: poll(waitMs)
@@ -341,20 +375,29 @@ proc startServer*(h: Host; dir: string;
       if pipeSecurity.len > 0: pipeSecurity else: ownerOnlySddl(result.ownSid)
     result.providerPath = base & ProviderSuffix
     result.consentPath = base & ConsentSuffix
-    result.provider = listenPipe(result.providerPath, sddl)
     try:
-      result.consent = listenPipe(result.consentPath, sddl)
+      result.provider = listenPipe(result.providerPath, sddl)
+      try:
+        result.consent = listenPipe(result.consentPath, sddl)
+      except OSError:
+        result.provider.close()
+        raise
     except OSError:
-      result.provider.close()
+      releaseExclusiveFileLock(result.lock)
       raise
   else:
     discard pipeNonce
     discard pipeSecurity
-    setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
     result.providerPath = providerSocketPath(dir)
     result.consentPath = consentSocketPath(dir)
-    result.provider = listenUnix(result.providerPath)
-    result.consent = listenUnix(result.consentPath)
+    try:
+      result.provider = listenUnix(result.providerPath)
+      result.consent = listenUnix(result.consentPath)
+    except CatchableError:
+      if not result.provider.isNil:
+        result.provider.close()
+      releaseExclusiveFileLock(result.lock)
+      raise
   asyncCheck result.acceptLoop(result.provider, chProvider)
   asyncCheck result.acceptLoop(result.consent, chConsent)
 
@@ -366,6 +409,7 @@ proc stop*(s: HostServer) =
   when not defined(windows):
     removeFile(s.providerPath)
     removeFile(s.consentPath)
+  releaseExclusiveFileLock(s.lock)
 
 # ---------------------------------------------------------------------
 # A minimal client, for the consent surface, tests and Nim providers.

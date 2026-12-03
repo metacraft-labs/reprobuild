@@ -5,10 +5,21 @@
 ## host appends a record BEFORE making the decision's effect visible
 ## (I-AGT-6), and, when the log has a file, the record is on disk before
 ## `append` returns.
+##
+## Appends to a file are serialised across processes: each holds an
+## exclusive lock (`<log>.lock`) from reading the last record to the
+## durable write of the new one, and first takes in whatever another
+## writer appended since, so two writers of one log never chain to the
+## same `prevDigest`.
 
 import std/os
 
 import cbor
+
+import repro_core/file_lock
+
+when defined(posix):
+  import std/posix
 
 import ./[types, canonical]
 
@@ -36,6 +47,7 @@ type
     records*: seq[AuditRecord]
     digests: seq[Digest32]
     path: string ## "" for an in-memory log
+    consumed: int ## bytes of the file already in `records`
 
 proc encodeRecord*(r: AuditRecord): seq[byte] =
   encodeDeterministic(cMap([
@@ -78,15 +90,31 @@ proc decodeAuditRecord*(bytes: openArray[byte]): AuditRecord =
 proc recordDigest*(r: AuditRecord): Digest32 =
   id(AuditContext, encodeRecord(r))
 
-proc newAuditLog*(path = ""): AuditLog =
-  ## A log, empty or loaded from `path`. A file that does not verify is
-  ## refused (`audit-corrupt`): the host must not extend a broken chain.
-  result = AuditLog(path: path)
-  if path.len == 0 or not fileExists(path):
+proc head*(log: AuditLog): Digest32 =
+  if log.digests.len > 0: log.digests[^1] else: default(Digest32)
+
+proc catchUp(log: AuditLog) =
+  ## Take in the records appended to the file beyond what `log` holds,
+  ## verifying that they continue its chain. A file that does not verify
+  ## is refused (`audit-corrupt`): the host must not extend a broken chain.
+  if log.path.len == 0 or not fileExists(log.path):
     return
-  let data = readFile(path)
-  var pos = 0
-  var prev: Digest32
+  # Only what lies beyond the records already held is read.
+  let size = int(getFileSize(log.path))
+  if size < log.consumed:
+    refuse(arAuditCorrupt, "the log is shorter than the records held")
+  if size == log.consumed:
+    return
+  var data = newString(log.consumed)
+  block:
+    let f = open(log.path, fmRead)
+    try:
+      f.setFilePos(log.consumed)
+      data.add f.readAll()
+    finally:
+      f.close()
+  var pos = log.consumed
+  var prev = log.head
   while pos < data.len:
     if pos + 4 > data.len:
       refuse(arAuditCorrupt, "truncated frame header")
@@ -100,34 +128,68 @@ proc newAuditLog*(path = ""): AuditLog =
       try: decodeAuditRecord(data[pos ..< pos + int(n)].toBytes)
       except AgentRefusal as e: refuse(arAuditCorrupt, e.msg)
     pos += int(n)
-    if rec.seq != uint64(result.records.len) or rec.prevDigest != prev:
-      refuse(arAuditCorrupt, "chain broken at record " & $result.records.len)
+    if rec.seq != uint64(log.records.len) or rec.prevDigest != prev:
+      refuse(arAuditCorrupt, "chain broken at record " & $log.records.len)
     prev = recordDigest(rec)
-    result.records.add rec
-    result.digests.add prev
+    log.records.add rec
+    log.digests.add prev
+    log.consumed = pos
 
-proc head*(log: AuditLog): Digest32 =
-  if log.digests.len > 0: log.digests[^1] else: default(Digest32)
+proc lockPath(log: AuditLog): string = log.path & ".lock"
+
+proc newAuditLog*(path = ""): AuditLog =
+  ## A log, empty or loaded from `path` (`audit-corrupt` when it does not
+  ## verify).
+  result = AuditLog(path: path)
+  if path.len > 0 and fileExists(path):
+    var lock = acquireExclusiveFileLock(result.lockPath)
+    try:
+      result.catchUp()
+    finally:
+      releaseExclusiveFileLock(lock)
+
+proc writeDurably(path, data: string) =
+  ## Append `data` to `path` and return only once it is on stable storage.
+  let f = open(path, fmAppend)
+  try:
+    f.write(data)
+    f.flushFile()
+    when defined(posix):
+      if fsync(getOsFileHandle(f)) != 0:
+        raise newException(IOError, "fsync of " & path & " failed")
+  finally:
+    f.close()
 
 proc append*(log: AuditLog; r: AuditRecord): uint64 =
   ## Append `r` (its `seq` and `prevDigest` are assigned here) and return
-  ## its sequence number. With a file, the frame is flushed before
-  ## returning.
+  ## its sequence number. With a file, the record is durable before
+  ## returning, and the whole step, from reading the last record to that
+  ## write, holds the log's lock.
   var rec = r
-  rec.seq = uint64(log.records.len)
-  rec.prevDigest = log.head
-  let bytes = encodeRecord(rec)
+  var bytes: seq[byte]
   if log.path.len > 0:
     createDir(log.path.parentDir)
-    let f = open(log.path, fmAppend)
+    var lock = acquireExclusiveFileLock(log.lockPath)
     try:
+      log.catchUp()
+      rec.seq = uint64(log.records.len)
+      rec.prevDigest = log.head
+      bytes = encodeRecord(rec)
       let n = uint32(bytes.len)
-      f.write(char((n shr 24) and 0xff), char((n shr 16) and 0xff),
-              char((n shr 8) and 0xff), char(n and 0xff))
-      f.write(bytes.toStr)
-      f.flushFile()
+      var data = newStringOfCap(4 + bytes.len)
+      data.add char((n shr 24) and 0xff)
+      data.add char((n shr 16) and 0xff)
+      data.add char((n shr 8) and 0xff)
+      data.add char(n and 0xff)
+      data.add bytes.toStr
+      writeDurably(log.path, data)
+      log.consumed += data.len
     finally:
-      f.close()
+      releaseExclusiveFileLock(lock)
+  else:
+    rec.seq = uint64(log.records.len)
+    rec.prevDigest = log.head
+    bytes = encodeRecord(rec)
   log.records.add rec
   log.digests.add id(AuditContext, bytes)
   rec.seq
