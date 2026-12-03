@@ -44,6 +44,7 @@ import repro_peer_cache/types
 
 import ./apt_hook
 import ./evidence
+import ./evidence_seq
 import ./generation0
 import ./host_exec
 import ./record_dir
@@ -86,6 +87,13 @@ type
       ## check for it runs in the shipping unit's confinement, as its
       ## dynamic user (``runConfined``; §13 decision 181), never in the
       ## calling root process. Test sites are run in process.
+    numbering*: EvidenceNumbering
+      ## The host's evidence counter, with which the privileged harvest
+      ## numbers what it puts into the outbox (the apt hook wrapper's
+      ## events, the egress check's drop entries, the earlier outbox's
+      ## entries; spec §10.4 "The host's evidence sequence"). Its ``dir``
+      ## is "" in the shipping unit's own view: the dynamic user cannot
+      ## reach the counter, and its own records carry no number.
 
   ShipResult* = object
     shipped*: int             ## outbox entries the sink acknowledged
@@ -122,7 +130,8 @@ proc defaultShipSite*(): ShipSite =
     outbox: EvidenceOutboxPath, aptHookLog: AptHookLogPath,
     dpkgLog: "/var/log/dpkg.log", dropDir: EgressDropDir,
     legacyOutbox: LegacyOutboxPath, legacyStateDir: EvidenceStateDir,
-    bootIdPath: "/proc/sys/kernel/random/boot_id")
+    bootIdPath: "/proc/sys/kernel/random/boot_id",
+    numbering: hostNumbering())
 
 proc unitShipSite*(): ShipSite =
   ## The host's site as the shipping unit and its transient runs see it:
@@ -141,6 +150,7 @@ proc unitShipSite*(): ShipSite =
   result.dropDir = ""
   result.legacyOutbox = ""
   result.legacyStateDir = ""
+  result.numbering = EvidenceNumbering()
 
 proc parseEvidenceConf*(text: string): EvidenceConf =
   ## ``key = value`` lines (``generation0.renderEvidenceConf``).
@@ -210,14 +220,32 @@ proc lastHeartbeatMs(site: ShipSite): int64 =
   try: parseBiggestInt(readFile(site.stateDir / "last-heartbeat").strip())
   except CatchableError: 0'i64
 
-proc writeOutboxRecord*(outbox: string; r: EvidenceRecord; kind: string) =
-  ## An entry the shipping unit itself writes (it holds no attestation key,
-  ## so these are unattested): the hook wrapper's events.
-  let t = getTime()
-  let ns = t.toUnix() * 1_000_000_000 + int64(t.nanosecond)
-  let name = align($ns, 20, '0') & "-" & $getCurrentProcessId() & "-" &
-             kind & ".evr"
-  writeOutboxEntry(outbox, name, cast[string](encodeEvidenceRecord(redact(r))))
+proc writeOutboxRecord*(outbox: string; r: EvidenceRecord; kind: string;
+                        numbering = EvidenceNumbering()) =
+  ## An entry the shipping unit writes (it holds no attestation key, so
+  ## these are unattested): the hook wrapper's events, written by its
+  ## privileged first step, which numbers them with ``numbering`` (the
+  ## host's counter); its own records about itself carry no number.
+  writeNumberedEntry(outbox, kind, redact(r), numbering)
+
+proc takeNumbered(outbox: string; e: DropEntry; numbering: EvidenceNumbering) =
+  ## A root-written entry moved into the outbox by the privileged harvest
+  ## (the egress check's drop entries, the earlier outbox's), under its own
+  ## name, numbered on the way when it carries no number yet (spec §10.4
+  ## "The host's evidence sequence"): the egress check cannot number its
+  ## own, and an engine from before the sequence did not. Bytes that do
+  ## not decode are moved as they are: the shipping run reports them
+  ## (``outbox-entry-unreadable``), and a number would prove nothing.
+  var rec: EvidenceRecord
+  try: rec = decodeEvidenceRecord(cast[seq[byte]](e.bytes))
+  except CatchableError:
+    writeOutboxEntry(outbox, e.name, e.bytes)
+    return
+  when mutated("harvest-leaves-unnumbered"):
+    # FALSIFYING BUILD: the harvest moves the entries as they are.
+    writeOutboxEntry(outbox, e.name, e.bytes)
+  else:
+    writeNumberedEntry(outbox, "", redact(rec), numbering, name = e.name)
 
 proc harvestHookWrapperEvents*(site: ShipSite; host: string): int =
   ## The apt hook wrapper's ``verify-*`` lines since the last run, each as a
@@ -235,7 +263,7 @@ proc harvestHookWrapperEvents*(site: ShipSite; host: string): int =
       [("kind", parts[1]), ("message", line), ("host", host)],
       nowMs = int64(epochTime() * 1000))
     r.senderPid = int32(getCurrentProcessId())
-    writeOutboxRecord(site.outbox, r, parts[1])
+    writeOutboxRecord(site.outbox, r, parts[1], site.numbering)
     inc result
 
 proc escapeControl*(s: string): string
@@ -249,7 +277,8 @@ const DropLeftName* = "drop-left"
 proc dropLeftPath*(stateDir: string): string = stateDir / "harvest" / DropLeftName
 
 proc harvestDropEntries*(dropDir, outbox: string; stateDir = "";
-                         otherLeft = 0): DropHarvest =
+                         otherLeft = 0;
+                         numbering = EvidenceNumbering()): DropHarvest =
   ## The egress check's entries in its root drop directory, each moved into
   ## the outbox (§13 decision 188): run as root, by the shipping unit's
   ## privileged first step and by a root caller before its confined run.
@@ -258,10 +287,11 @@ proc harvestDropEntries*(dropDir, outbox: string; stateDir = "";
   ## was moved aside and what could not be moved is printed, every name
   ## escaped (it is a name the writer chose). With ``stateDir`` (the shipping
   ## unit's state as root sees it), the count left behind is written there
-  ## for the shipping run's backoff (``dropLeftPath``).
+  ## for the shipping run's backoff (``dropLeftPath``). Each entry is
+  ## numbered on its way in with ``numbering`` (``takeNumbered``).
   if dropDir.len == 0: return
   result = takeDropEntries(dropDir, DropEntryMaxBytes,
-    take = proc (e: DropEntry) = writeOutboxEntry(outbox, e.name, e.bytes))
+    take = proc (e: DropEntry) = takeNumbered(outbox, e, numbering))
   for r in result.asideNames & result.left:
     stderr.write("repro-addon evidence: drop entry " & escapeControl(r) & "\n")
   for r in displacedAsideNotes:
@@ -472,7 +502,7 @@ proc moveLegacyShipState*(site: ShipSite;
         try:
           result.entries = takeDropEntries(site.legacyOutbox, MaxRecordBytes,
             take = proc (e: DropEntry) =
-              writeOutboxEntry(site.outbox, e.name, e.bytes))
+              takeNumbered(site.outbox, e, site.numbering))
         except OSError as e:
           # The directory could not be opened: nothing was handed over, so
           # nothing can leave twice; reported, and shipping goes on.
@@ -939,7 +969,8 @@ proc shipFor*(site: ShipSite; conf: EvidenceConf; host: string;
   var dropLeftOver = 0
   try:
     dropLeftOver = harvestDropEntries(site.dropDir, site.outbox,
-                                      site.stateDir, legacyNotMoved).left.len
+                                      site.stateDir, legacyNotMoved,
+                                      site.numbering).left.len
   except CatchableError as e:
     # A drop directory that cannot be opened (a link or a file in its
     # place) ships nothing from it, and says so; the outbox still ships.
@@ -1005,7 +1036,7 @@ proc runHarvest*(site: ShipSite; host: string): int =
   try:
     # The egress check's entries (§13 decision 188).
     let h = harvestDropEntries(site.dropDir, site.outbox, site.stateDir,
-                               legacyNotMoved)
+                               legacyNotMoved, site.numbering)
     if h.moved > 0: stdout.write("evidence: " & $h.moved & " egress check entr" &
                                  (if h.moved == 1: "y" else: "ies") & "\n")
   except CatchableError as e:

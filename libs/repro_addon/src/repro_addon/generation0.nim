@@ -219,6 +219,16 @@ const
   AttestationPubPath* = "/var/lib/repro/agent/attestation.pub"
   EvidenceDirPath* = "/var/lib/repro/system/addon/evidence"
     ## The local records (one JSON document per event, spec §10.4).
+  EvidenceSeqDirPath* = "/var/lib/repro/system/addon/evidence-seq"
+    ## The host's evidence sequence (spec §10.4 "The host's evidence
+    ## sequence", threat model G57): root's ``0700`` directory holding the
+    ## counter (``last``, the last number assigned) and the lock every root
+    ## writer of a record takes while it numbers one (``evidence_seq``).
+    ## Beside the local records, not inside them: the egress check writes
+    ## ``EvidenceDirPath`` and nothing else (``egressCheckUnit``), so it
+    ## cannot rewind the counter, and the shipping unit's dynamic user has
+    ## ``/var/lib/repro`` hidden. Every other root writer runs with ``/var``
+    ## writable (``PrivilegedWritablePaths``) or unconfined.
   EvidenceShipUser* = "repro-addon-evidence"
     ## The shipping unit's dynamic user (``DynamicUser=``, §13 decision
     ## 181): no account in ``/etc/passwd``, so bootstrap adds none (T23).

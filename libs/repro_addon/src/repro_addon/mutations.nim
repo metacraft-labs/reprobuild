@@ -1568,6 +1568,42 @@
 ## ``check-ignores-controls``                 the off-host check never
 ##                                            judges a positive control
 ##                                            (DET-4)
+## ``evidence-seq-not-assigned``              a root writer ships its
+##                                            record without a host
+##                                            evidence number (G57)
+## ``evidence-seq-unsigned``                  the number is signed over
+##                                            other bytes than its
+##                                            statement (G57)
+## ``evidence-counter-unlocked``              writers number without the
+##                                            counter's lock (G57)
+## ``evidence-counter-restarts``              a counter that is empty or
+##                                            not a number restarts the
+##                                            sequence at 1 (G57)
+## ``tick-without-seq-last``                  a tick heartbeat carries no
+##                                            ``evidenceSeqLast`` (G57)
+## ``harvest-leaves-unnumbered``              the privileged harvest moves
+##                                            the egress check's and the
+##                                            earlier outbox's entries
+##                                            unnumbered (G57)
+## ``evidence-gap-not-detected``              the off-host check ignores a
+##                                            missing number (DET-AO-11)
+## ``evidence-seq-reuse-not-detected``        the check ignores a number
+##                                            two different records carry
+##                                            (DET-AO-11)
+## ``evidence-seq-forgery-accepted``          the check takes a number
+##                                            without verifying its
+##                                            signature (DET-AO-11)
+## ``evidence-seq-unnumbered-ignored``        the check ignores an
+##                                            unnumbered record from a
+##                                            numbered host (DET-AO-11)
+## ``evidence-seq-one-alert-per-kind``        the check raises one gap and
+##                                            one unnumbered alert per host
+##                                            and kind, so acknowledging it
+##                                            hides later ones (DET-AO-11)
+## ``evidence-seq-bound-from-shipper``        the check's bound takes the
+##                                            shipping unit's reported
+##                                            heartbeat interval uncapped
+##                                            (DET-AO-11)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -1582,6 +1618,21 @@ const
                           "egress-control-not-sent",
                           "manifest-control-skipped",
                           "hook-control-skipped", "check-ignores-controls",
+                          # The host's evidence sequence (spec §10.4,
+                          # threat model G57, DET-AO-11; milestone A19):
+                          # t_addon_evidence_sequence.
+                          "evidence-seq-not-assigned",
+                          "evidence-seq-unsigned",
+                          "evidence-counter-unlocked",
+                          "evidence-counter-restarts",
+                          "tick-without-seq-last",
+                          "harvest-leaves-unnumbered",
+                          "evidence-gap-not-detected",
+                          "evidence-seq-reuse-not-detected",
+                          "evidence-seq-forgery-accepted",
+                          "evidence-seq-unnumbered-ignored",
+                          "evidence-seq-one-alert-per-kind",
+                          "evidence-seq-bound-from-shipper",
                           # Not a falsifier: a failure injected once
                           # (while /var/tmp/repro-addon-fail-before-ledger
                           # exists) after the flip and before the ledger

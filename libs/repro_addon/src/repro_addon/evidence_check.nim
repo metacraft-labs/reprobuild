@@ -38,7 +38,17 @@
 ##   record: the latest must say ``tripped``;
 ## * DET-AO-10, lag: a host whose applied sequence is behind the producer's
 ##   latest published sequence for its target while that manifest is older
-##   than its own maximum age.
+##   than its own maximum age;
+## * DET-AO-11, the host's evidence sequence (spec §10.4 "The host's
+##   evidence sequence", threat model G57; ``checkEvidenceSequence``): a
+##   number missing below one the sink received, past the bound DET-AO-8's
+##   silence uses, as ``evidence-seq-unacknowledged`` when the latest tick
+##   says it was assigned and ``evidence-seq-skipped`` otherwise; a number
+##   two different records carry (``evidence-seq-reused``); a number whose
+##   signature does not verify under the host's enrolled key
+##   (``evidence-seq-forged``: it fills no gap); and, once the host numbers
+##   its records, a record that should carry a number and does not
+##   (``evidence-seq-unnumbered``).
 ##
 ## What it cannot see is threat model deviation D4: root on a host holds
 ## the attestation key and the sink credential, and can ship records that
@@ -57,6 +67,8 @@ import repro_peer_cache/types
 import repro_deploy_agent/manifest
 
 import ./attestation
+import ./evidence_seq
+import ./generation0
 import ./mutations
 
 type
@@ -102,7 +114,10 @@ type
     status*: string
       ## live-idle | live-detecting | silent | never-reported | stalled |
       ## contained (by an operator, decision 51) | retired | self-test |
-      ## unproven (alive, and no positive control tripped: DET-4)
+      ## unproven (alive, and no positive control tripped: DET-4); for the
+      ## ``evidence-seq`` row (DET-AO-11): complete | incomplete (a
+      ## DET-AO-11 alert stands for the host) | not-numbered (no record of
+      ## the host carries a number: a host from before the sequence)
     detections*: int
     detail*: string
 
@@ -487,9 +502,208 @@ proc successorChainLive*(hosts: seq[EnrolledHost]; h: EnrolledHost): bool =
     if cur.retiredAt.isNone: return true
   false
 
+proc predecessorsOf*(hosts: openArray[EnrolledHost];
+                     h: EnrolledHost): seq[EnrolledHost] =
+  ## The hosts whose keys were handed over, directly or along a chain of
+  ## hand-overs, to ``h`` (decision 52): the same machine under its earlier
+  ## sink credentials. Bounded by the number of hosts, so a loop ends.
+  for x in hosts:
+    if x.hostId == h.hostId or x.successor.len == 0: continue
+    var cur = x
+    for step in 0 .. hosts.len:
+      if cur.successor == h.hostId:
+        result.add(x)
+        break
+      var found = false
+      for y in hosts:
+        if y.hostId == cur.successor:
+          cur = y
+          found = true
+          break
+      if not found or cur.successor.len == 0: break
+
+proc enrolledKeyOf(h: EnrolledHost; entries: openArray[EvidenceEntry]): string =
+  ## ``h``'s attestation key: enrolled, or the one its first bootstrap record
+  ## names, as the main loop takes it.
+  if h.attestationKey.len > 0: return h.attestationKey.toLowerAscii()
+  for e in entries:
+    if e.kind == ekRecord and e.record.detector == "addon-bootstrap":
+      return e.record.field("attestationKey").toLowerAscii()
+
+proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
+                            hostIds, keys: openArray[string];
+                            nowMs, boundMs: int64; retained: bool):
+    tuple[alerts: seq[Alert]; status: DetectorStatus] =
+  ## DET-AO-11 for one host (spec §10.4 "The host's evidence sequence";
+  ## threat model T64, G57): its records from the sink's store, in the
+  ## sink's order (``stream``: its own and those of the ids it took over
+  ## from, ``hostIds``), each number verified under one of ``keys`` (the
+  ## enrolled attestation keys of those ids; ``evidence_seq.
+  ## verifyEvidenceSeq``). Times are the sink's receipt times.
+  ##
+  ## * ``evidence-seq-forged``: a number whose signature does not verify.
+  ##   The record fills no gap: only a verified number counts as received.
+  ## * ``evidence-seq-reused``: a verified number carried by two records
+  ##   whose digests differ -- a counter rewound (a disk restore) or a
+  ##   record re-signed by root. The identical record received twice
+  ##   (shipping is at least once) is not reuse.
+  ## * ``evidence-seq-unacknowledged`` / ``evidence-seq-skipped``: a number
+  ##   below one the sink received, itself not received within ``boundMs``
+  ##   of the receipt of the first record numbered above it -- at or below
+  ##   the ``evidenceSeqLast`` of the latest tick the sink had received when
+  ##   the record just above the gap arrived (the tick vouches that it was
+  ##   assigned), or above it. One alert per gap (a run of missing numbers)
+  ##   and kind, raised at the sink sequence of the record just above the
+  ##   gap, naming the gap's lowest number: the host's evidence stream is
+  ##   incomplete from it on. Per gap, not per host, because an operator's
+  ##   acknowledgement handles one alert (its sink sequence, detector and
+  ##   trigger): a single alert naming the lowest gap would, once
+  ##   acknowledged, hide every later gap. And the classification is taken
+  ##   at the record above the gap, not at the latest tick, so it never
+  ##   changes once raised: the next tick would otherwise turn every
+  ##   acknowledged ``skipped`` into a new ``unacknowledged`` alert. The
+  ##   expectation starts at 1, the first number a counter hands out, so
+  ##   records dropped before the first one received are seen too; on a
+  ##   store whose retention has deleted segments (``retained``) the lowest
+  ##   number received is the start instead, since older numbers may have
+  ##   been deleted with them.
+  ## * ``evidence-seq-unnumbered``: once a host's records carry verified
+  ##   numbers, a record that should carry one and does not
+  ##   (``evidence_seq.mustNumber``): one alert per run of such records,
+  ##   at the first of each run, a run ending at the next verified number.
+  ##   Not once per host: after the first was acknowledged, a shipping unit
+  ##   that later strips every number (so no later gap can show) would go
+  ##   unreported. A counter that stays unusable is still one run, one
+  ##   alert. Before the first
+  ##   numbered record a host is one from before the sequence (its
+  ##   unnumbered records are its history), and nothing is expected.
+  ##
+  ## The status (``evidence-seq``) never contradicts an alert: ``incomplete``
+  ## when any DET-AO-11 alert stands, ``complete`` for a numbered host
+  ## without one, ``not-numbered`` for a host none of whose records carries
+  ## a number.
+  template alertAt(trig: string; s: uint64; d: string) =
+    result.alerts.add(Alert(host: host, detector: "DET-AO-11", trigger: trig,
+                            sinkSeq: some(s), detail: d))
+  var got = initTable[uint64, tuple[digest: string; ms: int64; sinkSeq: uint64]]()
+  var numbered = false
+  var unnumberedReported = false
+    ## Whether the current run of unnumbered records was reported; a
+    ## verified number ends the run.
+  var reusedReported = initHashSet[uint64]()
+  var ticks: seq[tuple[sinkSeq, last: uint64]]
+    ## The verified ticks, in sink order: what each vouched was assigned.
+  var order = @stream
+  order.sort(proc (a, b: EvidenceEntry): int = cmp(a.seq, b.seq))
+  for e in order:
+    if e.kind != ekRecord: continue
+    let r = e.record
+    if not r.detector.startsWith("addon-"): continue
+    let s = seqOf(r)
+    if not s.present:
+      if numbered and mustNumber(r.detector, r.trigger) and
+          not unnumberedReported and
+          not mutated("evidence-seq-unnumbered-ignored"):
+        unnumberedReported = true
+        let why = r.field(EvidenceSeqErrorField)
+        alertAt("evidence-seq-unnumbered", e.seq, r.detector & " / " &
+          r.trigger & " record without a number from a host whose records " &
+          "are numbered: " & (if why.len > 0: "the host could not number " &
+            "it (" & why & ")"
+          else: "written by a writer that does not number (an engine " &
+            "from before the sequence) or by something other than the host"))
+      continue
+    let v = verifyEvidenceSeq(r, hostIds, keys)
+    if not v.ok:
+      alertAt("evidence-seq-forged", e.seq, v.why & "; it fills no gap")
+      continue
+    numbered = true
+    when not mutated("evidence-seq-one-alert-per-kind"):
+      unnumberedReported = false
+    let d = recordDigest(r)
+    if v.n in got:
+      if got[v.n].digest != d and v.n notin reusedReported and
+          not mutated("evidence-seq-reuse-not-detected"):
+        reusedReported.incl(v.n)
+        alertAt("evidence-seq-reused", e.seq, "number " & $v.n & " is " &
+          "carried by two different records (sink sequences " &
+          $got[v.n].sinkSeq & " and " & $e.seq & "): the host's evidence " &
+          "stream is incomplete from number " & $v.n & " on (a counter " &
+          "rewound, or a record re-signed on the host)")
+      continue
+    got[v.n] = (d, e.receivedAtMs, e.seq)
+    if r.detector == "addon-agent-tick" and r.category == ecHeartbeat:
+      ticks.add((e.seq, seqLastOf(r)))
+  if got.len > 0 and not mutated("evidence-gap-not-detected"):
+    var ns: seq[uint64]
+    for n in got.keys: ns.add(n)
+    ns.sort()
+    # When the sink first learnt that a number below ns[i] was assigned:
+    # the earliest receipt of any record numbered ns[i] or above.
+    var revealMs = newSeq[int64](ns.len)
+    var revealSeq = newSeq[uint64](ns.len)
+    for i in countdown(ns.high, 0):
+      let g = got[ns[i]]
+      if i == ns.high or g.ms <= revealMs[i + 1]:
+        revealMs[i] = g.ms
+        revealSeq[i] = g.sinkSeq
+      else:
+        revealMs[i] = revealMs[i + 1]
+        revealSeq[i] = revealSeq[i + 1]
+    let start = if retained: ns[0] else: 1'u64
+    proc tickLastAt(sinkSeq: uint64): uint64 =
+      ## The last number the ticks the sink had received by ``sinkSeq``
+      ## vouched for.
+      for t in ticks:
+        if t.sinkSeq <= sinkSeq: result = max(result, t.last)
+    let boundS = $(boundMs div 1000)
+    var prev = start - 1
+    var reported = [false, false]     # [unacknowledged, skipped]: one-per-kind
+    for i, n in ns:
+      if n > prev + 1 and nowMs - revealMs[i] > boundMs:
+        let lo = prev + 1
+        let hi = n - 1
+        let above = got[n].sinkSeq    # the record just above the gap
+        when mutated("evidence-seq-one-alert-per-kind"):
+          # FALSIFYING BUILD: one alert per kind, at the lowest gap, keyed
+          # at the latest tick (an acknowledgement then hides later gaps).
+          let vouched = tickLastAt(high(uint64))
+          let key = revealSeq[i]
+        else:
+          let vouched = tickLastAt(above)
+          let key = above
+        if lo <= vouched and not reported[0]:
+          when mutated("evidence-seq-one-alert-per-kind"): reported[0] = true
+          let top = min(hi, vouched)
+          alertAt("evidence-seq-unacknowledged", key, "the host's evidence " &
+            "stream is incomplete from number " & $lo & " on: number(s) " &
+            $lo & ".." & $top & " (" & $(top - lo + 1) & "), at or below " &
+            $vouched & ", the last a tick said was assigned, not received " &
+            "within " & boundS & " s")
+        if hi > vouched and not reported[1]:
+          when mutated("evidence-seq-one-alert-per-kind"): reported[1] = true
+          let from0 = max(lo, vouched + 1)
+          alertAt("evidence-seq-skipped", key, "the host's evidence stream " &
+            "is incomplete from number " & $from0 & " on: number(s) " &
+            $from0 & ".." & $hi & " (" & $(hi - from0 + 1) & ") skipped " &
+            "below a number received, not received within " & boundS & " s")
+      prev = n
+  var hi = 0'u64
+  for n in got.keys: hi = max(hi, n)
+  result.status = DetectorStatus(host: host, detector: "evidence-seq",
+    detections: result.alerts.len,
+    status: (if result.alerts.len > 0: "incomplete"
+             elif numbered: "complete"
+             else: "not-numbered"),
+    detail: (if numbered: $got.len & " number(s) received, highest " & $hi
+             else: "no record carries a host evidence number"))
+
 proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
   let factor = if inp.silenceFactor > 0: inp.silenceFactor else: 3
   let entries = readEvidenceStore(inp.storeDir)
+  let retained = entries.anyIt(it.kind == ekRetention)
+    ## The sink's retention deleted segments: a host's oldest evidence
+    ## numbers may have gone with them (DET-AO-11's start).
   var byHost = initTable[string, seq[EvidenceEntry]]()
   for e in entries:
     byHost.mgetOrPut($e.senderHostId, @[]).add(e)
@@ -981,6 +1195,39 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
     let shipInterval = if "addon-evidence-ship" in lastBeat:
                          lastBeat["addon-evidence-ship"].interval
                        else: 0'i64
+    # DET-AO-11: the host's evidence sequence (spec §10.4). Its stream is the
+    # records of this id and of every id whose keys were handed over to it
+    # (one machine, one counter); the bound is DET-AO-8's silence bound,
+    # ``factor`` shipping heartbeat intervals.
+    block evidenceSequence:
+      var ids = @[h.hostId]
+      var keys: seq[string]
+      if key.len > 0: keys.add(key.toLowerAscii())
+      var stream = mine
+      for x in predecessorsOf(inp.hosts, h):
+        ids.add(x.hostId)
+        let k = enrolledKeyOf(x, byHost.getOrDefault(x.hostId, @[]))
+        if k.len > 0: keys.add(k)
+        stream.add(byHost.getOrDefault(x.hostId, @[]))
+      # The interval is the shipping unit's own word (its heartbeat's
+      # ``intervalMs``), and the shipping unit is the party this detector
+      # watches: taken as reported, a compromised unit announcing a huge
+      # interval would push every gap past any bound and drop records
+      # unseen. So it may shorten the bound, never lengthen it beyond the
+      # default interval's: records ship in number order the moment they
+      # land, so a lower number arriving later than a higher one is a
+      # failed run's retry, not a configured wait.
+      let defaultBeatMs = int64(DefaultEvidenceHeartbeatSec) * 1000
+      let beatMs =
+        when mutated("evidence-seq-bound-from-shipper"):
+          if shipInterval > 0: shipInterval else: defaultBeatMs
+        else:
+          if shipInterval > 0: min(shipInterval, defaultBeatMs)
+          else: defaultBeatMs
+      let sq = checkEvidenceSequence(h.hostId, stream, ids, keys, inp.nowMs,
+                                     beatMs * int64(factor), retained)
+      result.alerts.add(sq.alerts)
+      result.statuses.add(sq.status)
     if lastShipDelay[0] > ShipStallMs:
       shipStalled = true
       alert("DET-AO-8", "shipping-stalled", lastShipDelay[1], "a record " &

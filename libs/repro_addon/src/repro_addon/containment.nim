@@ -33,7 +33,6 @@
 
 import std/[os, strutils, times]
 
-import repro_peer_cache/identity
 import repro_peer_cache/types
 
 import repro_core/host_apply_lock
@@ -41,6 +40,7 @@ import repro_core/host_apply_lock
 import ./attestation
 import ./contain_marker
 import ./evidence
+import ./evidence_seq
 import ./evidence_ship
 import ./generation0
 import ./host_exec
@@ -232,11 +232,7 @@ proc nextContainmentSequence*(stateDir: string; nowMs = 0'i64): uint64 =
 proc credentialHostId(): string =
   ## The sink credential's host id (the id the sink stamps), "" when the
   ## host has no credential.
-  if not (fileExists(EvidenceCredentialCertPath) and
-          fileExists(EvidenceCredentialKeyPath)): return ""
-  try: $loadOrCreateHostIdentity(EvidenceCredentialCertPath,
-                                 EvidenceCredentialKeyPath).hostId
-  except CatchableError: ""
+  credentialHostIdOf(EvidenceCredentialCertPath, EvidenceCredentialKeyPath)
 
 proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
                           operator, reason: string; sequence: uint64;

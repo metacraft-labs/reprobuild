@@ -138,7 +138,48 @@ finding. It exits 1 when there is at least one alert. The findings are:
 - a host still behind the producer's latest manifest after that manifest's
   maximum age;
 - a detector that reports in, but whose positive control has not tripped
-  (`control-missing`, status `unproven`): see below.
+  (`control-missing`, status `unproven`): see below;
+- a gap in a host's evidence sequence (`DET-AO-11`): see below.
+
+Every record a host's root processes write is numbered, from 1, by a
+counter only root can write (`/var/lib/repro/system/addon/evidence-seq`),
+and the number is signed together with the record's digest by the host's
+attestation key before the shipping unit can see the record. The shipping
+unit holds neither, so it can delay records but cannot drop one, renumber
+one or forge one to fill a gap without the command noticing. Each deploy
+agent tick also carries the last number the host assigned. The command
+raises, for each host:
+
+- `evidence-seq-skipped` when a number below one it received has not
+  arrived within three shipping heartbeat intervals of that later record,
+  and `evidence-seq-unacknowledged` when the missing number is at or below
+  the last number a tick had reported by the time that later record
+  arrived. Each gap (a run of missing numbers) is its own alert, raised on
+  the record just above it and naming the gap's lowest number: the host's
+  evidence is incomplete from there on. Acknowledging one gap therefore
+  leaves any other gap reported. The heartbeat interval is the one the
+  shipping unit reports, but never more than the default (300 s): the
+  shipping unit is what this check watches, so its word may shorten the
+  wait, not lengthen it;
+- `evidence-seq-reused` when two different records carry the same number,
+  which is what a counter restored from a backup produces. The same record
+  received twice is not reuse;
+- `evidence-seq-forged` for a numbered record whose signature does not
+  verify under the host's enrolled attestation key. It does not fill a gap;
+- `evidence-seq-unnumbered` for a host whose records are numbered and that
+  sent a record without a number, once per run of such records (a run ends
+  at the next numbered record): written by a binary from before
+  the sequence, by something other than the host's own writers, or, when
+  the record says why (`evidenceSeqError`), because the host could not
+  number it (a counter that is empty or not a number is never restarted).
+
+The shipping unit's own records (`addon-evidence-ship`) carry no number. A
+host whose records carry none at all (one set up before the sequence) is
+reported as `evidence-seq not-numbered` and is not judged. Once a host
+numbers its records, every number from 1 on is expected, except on a sink
+whose retention has already deleted old records: there the lowest number
+it still holds is the start. The status row `evidence-seq` reads
+`complete` or `incomplete`.
 
 Three detectors test themselves on the host every time they run, because
 what they depend on there can stop working while they keep reporting:

@@ -146,7 +146,7 @@ proc validIdentity*(s: string): bool =
 
 proc writeInCheckedDir*(path, text: string; mode = 0o600;
                         replace = false; create = true)
-proc readInCheckedDir*(path: string): string
+proc readInCheckedDir*(path: string; ownedOnly = false): string
 
 const RecordsDirIdentityName* = "records-dir.identity"
 
@@ -558,9 +558,12 @@ proc readRecordFileNoFollow*(path: string): string =
   defer: discard posix.close(fd)
   readRegularBounded(fd, path)
 
-proc readInCheckedDir*(path: string): string =
+proc readInCheckedDir*(path: string; ownedOnly: bool): string =
   ## ``path``'s bytes, read through its directory's checked descriptor
   ## without following a link; raises ``OSError`` when they cannot be.
+  ## With ``ownedOnly`` the file must also be owned by the user running the
+  ## add-on (root), as the directory is: the evidence sequence's counter
+  ## (``evidence_seq``) refuses one another user left there.
   let dir = parentDir(path)
   let dfd = openCheckedDir(dir, create = false)
   if dfd < 0: raise newException(OSError, dir & " is absent")
@@ -573,6 +576,12 @@ proc readInCheckedDir*(path: string): string =
                    (when mutated("record-read-blocking"): 0 else: ONonBlock))
   if fd < 0: raiseOSError(osLastError(), "open " & path)
   defer: discard posix.close(fd)
+  if ownedOnly:
+    var st: Stat
+    if fstat(fd, st) != 0: raiseOSError(osLastError(), "stat " & path)
+    if st.st_uid != geteuid():
+      raise newException(OSError, path & " is owned by uid " & $st.st_uid &
+        ", not " & $geteuid())
   readRegularBounded(fd, path)
 
 # ---------------------------------------------------------------------------
