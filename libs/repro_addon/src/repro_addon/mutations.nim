@@ -1932,6 +1932,15 @@
 ##                                            addOnTool directory, and its
 ##                                            ledger record, after the last
 ##                                            tool left (decision 204)
+## ``rollback-pauses-after-commit``           a local rollback writes the
+##                                            agents' pause markers after
+##                                            its generation commits, not
+##                                            before it (spec §9.3, A18)
+## ``engine-tick-pause-check-unlocked``       the full engine's agent tick
+##                                            reads its pause marker
+##                                            without the host apply lock,
+##                                            taking it only at its apply
+##                                            (spec §9.3, A18)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3305,7 +3314,18 @@ const
                           # directory, keeps the directory and its ledger
                           # record after the last tool left (decision 204;
                           # t_addon_tool_launcher_unlink_on_empty).
-                          "launcher-link-blocks-tool-dir"]
+                          "launcher-link-blocks-tool-dir",
+                          # A local rollback pauses its agents only after
+                          # it committed (spec §9.3; A18,
+                          # t_addon_rollback_pauses_before_commit and
+                          # e2e_addon_rollback_pauses_before_commit).
+                          "rollback-pauses-after-commit",
+                          # The full engine's agent tick decides whether it
+                          # is paused outside the host apply lock, so a
+                          # rollback can commit between its check and its
+                          # apply (spec §9.3, A18; caught by
+                          # t_addon_rollback_pauses_before_commit).
+                          "engine-tick-pause-check-unlocked"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

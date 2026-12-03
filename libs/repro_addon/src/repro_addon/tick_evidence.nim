@@ -19,6 +19,7 @@
 
 import std/[options, strutils, times]
 
+import repro_core/file_lock
 import repro_core/host_apply_lock
 import repro_infra
 import repro_infra/addon_diagnostics
@@ -242,13 +243,24 @@ proc engineAgentTick*(cfg: AgentConfig; deps: AgentDeps;
   var cfg = cfg
   cfg.floorRequired = true
   # The host apply lock for the whole tick, as the add-on's own agent holds
-  # it (``agent_split.runAddonAgentTick``): the tick reads the floor before
-  # it fetches and writes it after the apply, and ``repro system addon
-  # floor-recover`` reads, compares and writes the same file under this
-  # lock, so neither can lower what the other wrote. The switch the apply
-  # runs takes it again, re-entrantly, in this process.
-  var hostLock = acquireHostApplyLock("repro deploy-agent (target " &
+  # it (``agent_split.runAddonAgentTick``). The tick decides whether it is
+  # paused under it: a rollback writes every agent's pause marker under this
+  # lock before it commits (spec §9.3), so a tick that read "not paused"
+  # outside it could apply the producer's next sequence over a rollback that
+  # finished in between. The tick also reads the floor before it fetches and
+  # writes it after the apply, and ``repro system addon floor-recover``
+  # reads, compares and writes the same file under this lock, so neither can
+  # lower what the other wrote. The switch the apply runs takes it again,
+  # re-entrantly, in this process. An operator apply that still holds it
+  # after the wait is a raised tick (exit 1, retried by the next tick), as
+  # any other failure of the tick is.
+  var hostLock: HostApplyLock
+  when not mutated("engine-tick-pause-check-unlocked"):
+    try:
+      hostLock = acquireHostApplyLock("repro deploy-agent (target " &
                                       cfg.target & ")")
+    except ELockTimeout as e:
+      return RecordedTick(exitCode: 1, raised: true, error: e.msg)
   defer: hostLock.release()
   result = runAgentTickRecorded(cfg, deps)
   when not mutated("engine-tick-unrecorded"):

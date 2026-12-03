@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3656,
+    "nimTestBinaries": 3658,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 934,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3721
+    "testEntries": 3723
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2122,10 +2122,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2080,
+      "integration": 2081,
       "platform/destructive": 229,
       "pure unit": 934,
-      "unclassified": 444
+      "unclassified": 445
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2357,9 +2357,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3656,
+    "nimTestBinaryCount": 3658,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3721
+    "testEntryCount": 3723
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -12422,6 +12422,28 @@
       "source": "libs/repro_addon/tests/t_addon_review_round8.nim",
       "sourceSuiteCount": 8,
       "staticCaseCount": 41,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_rollback_pauses_before_commit",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_core",
+        "repro_deploy_agent",
+        "repro_infra",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_rollback_pauses_before_commit.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -42925,6 +42947,23 @@
       "owner": "tests/e2e",
       "requiresReproBinary": false,
       "source": "tests/e2e/addon/t_e2e_addon_revert_keeps_earlier_drift.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_addon_rollback_pauses_before_commit",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/addon/t_e2e_addon_rollback_pauses_before_commit.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
