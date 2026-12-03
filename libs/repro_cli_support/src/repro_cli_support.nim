@@ -28234,17 +28234,36 @@ proc endProgressItems(mode: BuildProgressMode; isTty: bool) {.gcsafe.} =
     stderr.write("\r\27[2K")
     stderr.flushFile()
 
+proc workspaceLeafScope(workspaceRoot: string;
+                        repos: openArray[ResolvedRepo]): seq[string] =
+  ## The participating checkouts of the workspace at ``workspaceRoot``: the
+  ## leaves a shared-pool refresh made by a command run in that workspace
+  ## checks afterwards (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a
+  ## refresh checks"). Every declared path, checked out or not and whatever
+  ## URL it borrows: ``refreshSharedBare`` intersects the list with the
+  ## refreshed pool's registry, which skips the rest. Pass the participating
+  ## set BEFORE ``--only`` / ``--except`` / tag narrowing: the scope is the
+  ## workspace, not the repos a run selects.
+  for repo in repos:
+    if repo.path.len > 0:
+      result.add(absolutePath(workspaceRoot / repo.path))
+
 proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
                                 label, purpose: string; emitProgress: bool;
-                                mode: BuildProgressMode): SharedCloneResult =
+                                mode: BuildProgressMode;
+                                leafScope: openArray[string]):
+    SharedCloneResult =
   ## ``refreshSharedBare`` for a command that reports progress. ``label``
   ## prefixes every line (``workspace sync``); ``purpose`` says what the
-  ## refresh is for (``to clone <path>``).
+  ## refresh is for (``to clone <path>``); ``leafScope`` names the checkouts
+  ## the command reads or writes, the only ones the post-refresh detector
+  ## runs in (``workspaceLeafScope``).
   ##
   ## Why it exists: a refresh fetches (or clones) into the shared bare and
-  ## then runs the leaf detector in every checkout on the host that borrows
-  ## from it (Shared-Clone-Pool-Integrity.md §4.2). On a host with a few
-  ## dozen sibling workspaces that is minutes of work with nothing on stderr:
+  ## then runs the leaf detector in the command's own checkouts that borrow
+  ## from it (Shared-Clone-Pool-Integrity.md §4.2). Before that was confined
+  ## to them it ran in every borrower on the host, and on a host with a few
+  ## dozen sibling workspaces that was minutes of work with nothing on stderr:
   ## `repro sync --only <repo>` for a repo with no checkout printed
   ## ``checking 1 repositories...`` and then nothing until the clone was
   ## done, which a user cannot tell from a hang. CLI/sync.md "Progress and
@@ -28254,7 +28273,8 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
   ## announcement is a phase line, printed in every progress mode; the
   ## borrowers are per-item lines (``emitProgressItem``).
   if not emitProgress:
-    return refreshSharedBare(gitBin, cacheRoot, fetchUrl)
+    return refreshSharedBare(gitBin, cacheRoot, fetchUrl,
+      leafScope = leafScope)
   let isTty = isatty(stderr)
   let hook: SharedBareProgressHook =
     proc (event: SharedBareProgress) {.closure, gcsafe.} =
@@ -28271,7 +28291,7 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
         emitProgressItem(mode, isTty, label &
           ": checking borrowing checkout [" & $event.index & "/" &
           $event.total & "] " & event.leaf & "...")
-  result = refreshSharedBare(gitBin, cacheRoot, fetchUrl, hook)
+  result = refreshSharedBare(gitBin, cacheRoot, fetchUrl, hook, leafScope)
   endProgressItems(mode, isTty)
 
 proc runManifestRefreshHookCommand*(hookName, currentRepo: string;
@@ -47011,6 +47031,12 @@ type
       ## of ``repro branch`` from its ``--except`` (CLI/branch.md §"--except"),
       ## whose excluded repos stay members of the new workspace but must get no
       ## checkout there. The membership this init records is unaffected.
+    sourceLeafScope: seq[string]
+      ## Internal, no command-line flag: the checkouts of the workspace the
+      ## fork form of ``repro branch`` cuts from. A shared-pool refresh this
+      ## init makes checks those leaves as well as the new workspace's
+      ## (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a refresh
+      ## checks"); a plain ``init`` leaves it empty.
 
   WorkspaceInitResolution = object
     project: ResolvedProject
@@ -48872,6 +48898,10 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
   # standalone (no ``--reference``) and the accelerator is a no-op for it.
   let cacheRoot = cloneObjectsRoot(args.cloneObjects, args.workspaceRoot)
   var sharedBareByUrl = initTable[string, string]()
+  # The leaves a refresh checks (§4.2): this workspace's, and, for a fork, the
+  # source workspace's. Never another workspace's.
+  let leafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos) &
+    args.sourceLeafScope
   #
   # ``init`` has no ``--progress`` flag; it reports like the default
   # single-line mode (``refreshSharedBareAnnounced``): the refresh is
@@ -48882,7 +48912,8 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
     if sharedBareByUrl.hasKey(fetchUrl):
       return sharedBareByUrl[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
-      fetchUrl, "workspace init", "to clone " & path, not args.json, bpmLine)
+      fetchUrl, "workspace init", "to clone " & path, not args.json, bpmLine,
+      leafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -56045,11 +56076,17 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
                              workspaceRoot, cacheRoot: string;
                              repos: seq[ResolvedRepo];
                              emitProgress: bool;
-                             progressMode: BuildProgressMode):
+                             progressMode: BuildProgressMode;
+                             leafScope: seq[string]):
     Table[int, RepoRelocationOutcome] =
   ## Decide and perform the relocation for every declared repo that has a
   ## `previously` list. Per-repo atomicity throughout: one repo awaiting a
   ## decision must not block the other hundred.
+  ##
+  ## ``leafScope`` is the workspace's participating checkouts
+  ## (``workspaceLeafScope``); the checkouts at declared previous paths are
+  ## added to it, since this pass reads them. A refresh made here runs the
+  ## leaf detector in those only (Shared-Clone-Pool-Integrity.md §4.2).
   ##
   ## MUTATING, and therefore NOT called under `--dry-run`. The dry run's
   ## relocation line comes from the plan preview in `executeWorkspaceSync`
@@ -56078,6 +56115,11 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     if repo.path notin liveByPath:
       liveByPath[repo.path] = repo.name
   var bareForUrl = initTable[string, string]()
+  var relocationLeafScope = leafScope
+  for repo in repos:
+    for prior in repo.previously:
+      if prior.path.len > 0:
+        relocationLeafScope.add(absolutePath(workspaceRoot / prior.path))
 
   for repoIdx, repo in repos:
     if repo.previously.len == 0:
@@ -56395,11 +56437,11 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     if cacheRoot.len > 0 and newCloneUrl.len > 0:
       if newCloneUrl notin bareForUrl:
         # Announced like the clone-path refresh: it runs the same leaf
-        # detector over every borrower on the host.
+        # detector over this workspace's borrowers.
         let refreshed = refreshSharedBareAnnounced(identity.binaryPath,
           cacheRoot, newCloneUrl, "workspace sync",
           "to verify the relocation of '" & repo.name & "'", emitProgress,
-          progressMode)
+          progressMode, relocationLeafScope)
         emitLeafReports(refreshed.leafReports)
         bareForUrl[newCloneUrl] =
           if refreshed.ok: refreshed.sharedBarePath else: ""
@@ -56771,6 +56813,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   report.project = resolved.projectName
   report.scopeProjects = args.scopeProjects
   report.dryRun = args.dryRun
+  # The leaves a shared-pool refresh made by this sync checks: every
+  # participating checkout of this workspace, taken before the narrowing
+  # below, and never another workspace's (Shared-Clone-Pool-Integrity.md
+  # §4.2, "The leaves a refresh checks"; CLI/sync.md phase 3).
+  let syncLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
 
   # Narrow the participating set: scope projects, then RA-18 manifest tags,
   # then ``--only`` / ``--except`` / ``--filter``. All three go through
@@ -56846,7 +56893,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   let relocations = relocateDeclaredRenames(identity, args.workspaceRoot,
     cloneObjectsRoot(args.cloneObjects, args.workspaceRoot), resolved.repos,
     emitProgress = not args.json and args.progressMode != bpmQuiet,
-    progressMode = args.progressMode)
+    progressMode = args.progressMode, leafScope = syncLeafScope)
 
   alignWorkspaceRemotes(args.workspaceRoot, resolved.repos, identity)
 
@@ -56957,7 +57004,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   # removes remote-tracking refs whose commit exists nowhere (message A) and
   # explains, without touching anything, a branch of the user's that depends
   # on a commit that is gone (message B). The pool refreshes below run it
-  # again, for every registered leaf, once the refresh has moved the pool.
+  # again once the refresh has moved the pool, in this workspace's leaves of
+  # that pool only (``syncLeafScope``); a leaf of another workspace is left
+  # to its own next touch (Shared-Clone-Pool-Integrity §4.2).
   block sharedCloneLeaves:
     var reports: seq[LeafCheckReport]
     # One set for the whole pass: a repository that is a submodule of more
@@ -57048,7 +57097,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
         var ra = gitRefreshBareAction(rid, identity,
           remoteUrl = cloneUrl, barePath = barePath,
           receiptPath = ".repro" / "workspace" / "receipts" /
-            (rid & ".receipt"))
+            (rid & ".receipt"), leafScope = syncLeafScope)
         ra.cwd = args.workspaceRoot
         ra.pool = SyncFetchPool
         ra.poolUnits = 1'u32
@@ -57279,7 +57328,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
       return sharedBareForClone[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
       fetchUrl, "workspace sync", "to clone " & path, emitProgress,
-      args.progressMode)
+      args.progressMode, syncLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -58008,6 +58057,9 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
 
   var resolved = resolveSyncBaseProject(args, "repro workspace sync")
   result.project = resolved.projectName
+  # The leaves a clone-phase refresh checks (§4.2), as in
+  # ``executeWorkspaceSync``: the whole participating set, before narrowing.
+  let syncLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
 
   resolved.repos = narrowSyncRepoSet(args, args.workspaceRoot, resolved.repos,
     "repro workspace sync")
@@ -58169,7 +58221,7 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     # Announced for the same reason as in ``executeWorkspaceSync``.
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath,
       clonePoolRoot, fetchUrl, "workspace sync", "to clone " & path,
-      emitProgress, args.progressMode)
+      emitProgress, args.progressMode, syncLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -59311,6 +59363,9 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
 
   let cacheRoot = cloneObjectsRoot(args.cloneObjects, args.workspaceRoot)
   var sharedBareByUrl = initTable[string, string]()
+  # The leaves a refresh checks (§4.2): this workspace's participating
+  # checkouts, never another workspace's.
+  let pullLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
   # ``pull`` has neither ``--progress`` nor ``--json``; its refresh is
   # announced as ``init``'s is (``refreshSharedBareAnnounced``).
   proc sharedReferenceFor(fetchUrl, path: string): string =
@@ -59319,7 +59374,8 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
     if sharedBareByUrl.hasKey(fetchUrl):
       return sharedBareByUrl[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
-      fetchUrl, "workspace pull", "to clone " & path, true, bpmLine)
+      fetchUrl, "workspace pull", "to clone " & path, true, bpmLine,
+      pullLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     sharedBareByUrl[fetchUrl] = reference
@@ -94823,6 +94879,11 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
   # `--except`: the excluded repos stay members (init records the whole set)
   # but get no checkout.
   initArgs.excludedRepos = parsed.exceptRepos
+  # A shared-pool refresh during the cut checks the source workspace's
+  # checkouts as well as the new ones, and no other workspace's
+  # (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a refresh checks").
+  for state in states:
+    initArgs.sourceLeafScope.add(absolutePath(state.srcPath))
   var initOutcome: WorkspaceInitOutcome
   try:
     initOutcome = executeWorkspaceInit(initArgs)
