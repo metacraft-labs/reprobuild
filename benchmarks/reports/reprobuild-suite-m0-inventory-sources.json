@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3441,
+    "nimTestBinaries": 3443,
     "pureUnitConsolidationGroups": 100,
     "pureUnitTests": 871,
     "staticallyDetectedRuntimeCompilerFlowTests": 168,
-    "testEntries": 3505
+    "testEntries": 3507
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1924,7 +1924,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 32,
-      "integration": 1970,
+      "integration": 1972,
       "platform/destructive": 213,
       "pure unit": 871,
       "unclassified": 419
@@ -2147,9 +2147,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3441,
+    "nimTestBinaryCount": 3443,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3505
+    "testEntryCount": 3507
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -57584,6 +57584,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_realise_is_a_monitored_process",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_nix_realise_is_a_monitored_process.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_realise_unsandboxed_not_publishable",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -64979,6 +65000,27 @@
       "source": "tests/integration/t_tool_consumer_declares_provisioning_receipt.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_tool_edges_run_in_the_command_graph",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_tool_edges_run_in_the_command_graph.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

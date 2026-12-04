@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22588,
-      "suite": 5319
+      "case": 22594,
+      "suite": 5321
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26882,
+      "nim-unittest": 26890,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27907,
+    "itemsTotal": 27915,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -394,21 +394,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22588,
-    "casesAddressableThroughTheSurface": 21269,
+    "caseItemsInCatalog": 22594,
+    "casesAddressableThroughTheSurface": 21275,
     "collidingIdentities": 21,
-    "distinctCaseIdentities": 22565,
+    "distinctCaseIdentities": 22571,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3424,
-      "compared": 3433,
+      "agree": 3426,
+      "compared": 3435,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3433,
+    "sourcesAddressableThroughTheSurface": 3435,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3441,
-    "trackedStaticCaseCount": 21685
+    "trackedNimSuiteSources": 3443,
+    "trackedStaticCaseCount": 21691
   },
   "schemaVersion": 2,
   "surface": {
@@ -3006,6 +3006,7 @@
     "tests/integration/t_nix_daemon_provisioner.nim",
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
     "tests/integration/t_nix_expression_closure_keys.nim",
+    "tests/integration/t_nix_realise_is_a_monitored_process.nim",
     "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
     "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",
@@ -3412,6 +3413,7 @@
     "tests/integration/t_ti3_fingerprint_split.nim",
     "tests/integration/t_tool_acquisition_does_not_inherit_the_loader_env.nim",
     "tests/integration/t_tool_consumer_declares_provisioning_receipt.nim",
+    "tests/integration/t_tool_edges_run_in_the_command_graph.nim",
     "tests/integration/t_tool_prefix_cache_round_trip_post_extract.nim",
     "tests/integration/t_tool_probe_stdin.nim",
     "tests/integration/t_tool_realize_cli.nim",

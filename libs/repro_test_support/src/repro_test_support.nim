@@ -1363,6 +1363,24 @@ proc graphArtifactPath*(repoRelative: string;
   ## edge instead of failing as a bare "file not found".
   repoRoot / repoRelative
 
+proc useGraphBuiltEngine*(repoRoot = ReprobuildRepoRoot): string =
+  ## Make the graph-built engine (``build/bin/reprobuild``) the image this
+  ## test process names as "the engine that is running"
+  ## (``REPRO_PUBLIC_CLI_PATH``, read by ``publicCliImagePath``), and return
+  ## it. For a test that runs, in process, a graph edge whose process is the
+  ## graph helper image beside the engine. A Nix tool's ``nix-realise`` edge
+  ## is one (campaign M19 deliverable 5b). The running image is otherwise
+  ## the test binary, and no helper sits beside it.
+  ##
+  ## The engine is resolved as every graph-built artifact is, through
+  ## ``graphArtifactPath`` and asserted by ``requireBinary``; the helper is
+  ## its sibling (``repro_core/cli_images.graphHelperImagePath``). The caller
+  ## restores the previous value when it must.
+  result = requireBinary(graphArtifactPath(
+    when defined(windows): "build/bin/reprobuild.exe"
+    else: "build/bin/reprobuild", repoRoot), "reprobuild.apps.reprobuild")
+  putEnv("REPRO_PUBLIC_CLI_PATH", result)
+
 const CtShimFixtureDir* = "build/test-fixtures/ct-test-unittest-parallel"
   ## Graph-Owned-Test-Artifacts M3: where the ``ct_test_unittest_parallel``
   ## protocol fixtures are built. Deliberately NOT ``build/test-bin``: one of

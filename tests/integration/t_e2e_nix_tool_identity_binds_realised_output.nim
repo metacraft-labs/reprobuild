@@ -49,6 +49,7 @@ import repro_cli_support
 import repro_core/nix_realise
 import repro_core/nix_receipt
 import repro_interface_artifacts
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
 import repro_tool_profiles
@@ -128,6 +129,9 @@ suite "the tool identity binds the realised Nix output":
     putEnv("REPROBUILD_NIX_DAEMON_BIN", findRepoRoot() / "tools" /
       "reprobuild-nix-daemon" / "reprobuild-nix-daemon")
     forgetWarmBuildCaches()
+    # The realisation's process is the graph helper beside this engine,
+    # run under the monitor that engine names.
+    discard useGraphBuiltEngine()
   teardown:
     setCurrentDir(savedDir)
     forgetWarmBuildCaches()

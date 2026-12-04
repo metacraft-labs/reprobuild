@@ -35,6 +35,7 @@ import repro_core/nix_store_roots
 import repro_hash
 import repro_interface_artifacts
 import repro_local_store
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
 import repro_tool_profiles
@@ -79,16 +80,31 @@ proc oracleNarHash(storePath: string): string =
   doAssert c2 == 0, sri
   sri.strip()
 
+proc otherStoreMarker(root: string): string =
+  ## While this file exists, `otherStoreNix` answers as the other store.
+  root / "other-store-on"
+
 proc otherStoreNix(root: string): string =
-  ## A `nix` that answers `nix path-info` as another store holding other
-  ## bytes under the same paths would: every `narHash` is replaced.
+  ## A `nix` that, while `otherStoreMarker` exists, answers `nix path-info`
+  ## as another store holding other bytes under the same paths would: every
+  ## `narHash` is replaced. Otherwise, and for every other command, it is
+  ## the host's `nix`.
+  ##
+  ## One fixed path for the whole case, switched by the marker: a Nix tool's
+  ## realisation names the `nix` it runs in its argv when its edge is built,
+  ## so swapping the executable afterwards would make another edge, not
+  ## another store under the same edge.
   let real = hostNixExecutable()
+  doAssert getEnv("REPRO_FOREIGN_ENV_NIX").len == 0,
+    "the wrapper must wrap the host's nix, not itself"
   result = root / "other-store-nix"
   writeFile(result, "#!/bin/sh\n" &
+    "if [ -e " & quoteShell(otherStoreMarker(root)) & " ]; then\n" &
     "case \" $* \" in *\" path-info \"*) \"" & real & "\" \"$@\" | " &
     "sed -e 's#\"narHash\":\"[^\"]*\"#\"narHash\":\"" & OtherNarHash &
-    "\"#g';;\n" &
-    "*) exec \"" & real & "\" \"$@\";; esac\n")
+    "\"#g'; exit;; esac\n" &
+    "fi\n" &
+    "exec \"" & real & "\" \"$@\"\n")
   setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec})
 
 proc consumerRun(receipt, root: string): ActionResult =
@@ -105,6 +121,13 @@ proc consumerRun(receipt, root: string): ActionResult =
   config.maxParallelism = 1
   let run = runBuild(graph(@[action], newSeq[BuildPool]()), config)
   run.results[0]
+
+
+# A Nix tool's realisation is the graph helper image's `internal
+# nix-realise` process, run under the monitor the engine names; both sit
+# beside the graph-built engine, which this process therefore names as the
+# running one.
+discard useGraphBuiltEngine()
 
 suite "a Nix receipt and profile bind each output's NAR hash":
   var root, store, expression: string
@@ -173,6 +196,10 @@ suite "a Nix receipt and profile bind each output's NAR hash":
       if findExe("nix").len == 0:
         skip(NoNixReason)
       else:
+        # The wrapper is this case's Nix from the start, answering as this
+        # store until the marker is written.
+        putEnv("REPRO_FOREIGN_ENV_NIX", otherStoreNix(root))
+        defer: delEnv("REPRO_FOREIGN_ENV_NIX")
         let edges = nixToolProvisioningEdges(toolUse(expression), store, root)
         discard runProvisioningEdges(edges, store)
         let first = readFile(edges.rootReceipt)
@@ -182,9 +209,9 @@ suite "a Nix receipt and profile bind each output's NAR hash":
         check consumerRun(edges.rootReceipt, root).cacheDecision == cdHit
         # The same derivation realised against a store that registered
         # other bytes under the same paths.
-        putEnv("REPRO_FOREIGN_ENV_NIX", otherStoreNix(root))
+        writeFile(otherStoreMarker(root), "")
         discard runProvisioningEdges(edges, store, forceRebuild = true)
-        delEnv("REPRO_FOREIGN_ENV_NIX")
+        removeFile(otherStoreMarker(root))
         let second = readFile(edges.rootReceipt)
         check readNixReceiptPaths(edges.rootReceipt) == firstPaths
         check second != first
@@ -203,12 +230,14 @@ suite "a Nix receipt and profile bind each output's NAR hash":
       if findExe("nix").len == 0:
         skip(NoNixReason)
       else:
+        putEnv("REPRO_FOREIGN_ENV_NIX", otherStoreNix(root))
+        defer: delEnv("REPRO_FOREIGN_ENV_NIX")
         let edges = nixToolProvisioningEdges(toolUse(expression), store, root)
         # A record written against a store that holds other bytes under the
         # same paths: on disk and in the edge's cache.
-        putEnv("REPRO_FOREIGN_ENV_NIX", otherStoreNix(root))
+        writeFile(otherStoreMarker(root), "")
         discard runProvisioningEdges(edges, store)
-        delEnv("REPRO_FOREIGN_ENV_NIX")
+        removeFile(otherStoreMarker(root))
         for entry in parseNixReceipt(readFile(edges.rootReceipt)):
           require entry.narHash == OtherNarHash
         # This store's next build must not serve it. The provisioning engine
@@ -224,6 +253,11 @@ suite "a Nix receipt and profile bind each output's NAR hash":
             realise = item
         check realise.status == asSucceeded
         check realise.launched
+        # The re-realisation's record is what the next build is served from;
+        # a withheld one says why here.
+        checkpoint "re-realisation's publish skip: " &
+          realise.cachePublishSkipReason
+        check realise.cachePublishSkipReason == ""
         var refused = false
         for event in run.trace:
           if event.actionId == edges.rootId and
