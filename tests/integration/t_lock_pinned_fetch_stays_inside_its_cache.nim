@@ -21,6 +21,13 @@
 ## revision and the `..` name deleted their sentinels (and the name case
 ## checked the producer out into it), and no value was refused.
 ##
+## A second case puts a committed symbolic link below the workspace: the
+## producer's directory (`.repro/cross-repo-producers/<name>`), or `.repro`
+## itself, links to a directory outside the workspace that holds a stale
+## `<revision>` directory. Before the containment check resolved links, the
+## "start clean" `removeDir` deleted that outside directory; now the fetch is
+## refused and the outside directory survives.
+##
 ## No mock: real git repositories and the production fetch and
 ## materialization.
 
@@ -105,3 +112,43 @@ suite "a lock-pinned producer checkout stays inside its cache":
             check sentinelIntact(sentinel)
             check not fileExists(sentinel & ".materialize.lock")
           check entries(root) == before
+
+  test "a committed symlink below the workspace does not steer the delete outside":
+    when defined(windows):
+      skip("POSIX symlinks")
+    else:
+      let root = createTempDir("lock-pinned-symlink-", "")
+      defer: removeDir(root)
+      let (origin, head) = makeOrigin(root)
+      # Layout A: <ws>/.repro/cross-repo-producers/lib -> <root>/outside-a
+      # Layout B: <ws>/.repro -> <root>/outside-b
+      let wsA = root / "ws-a"
+      createDir(wsA / ".repro" / "cross-repo-producers")
+      createSymlink(root / "outside-a",
+        wsA / ".repro" / "cross-repo-producers" / "lib")
+      plantSentinel(root / "outside-a" / head)
+      let wsB = root / "ws-b"
+      createDir(wsB)
+      createSymlink(root / "outside-b", wsB / ".repro")
+      plantSentinel(root / "outside-b" / "cross-repo-producers" / "lib" / head)
+      let dep = LockedDep(name: "lib", coordinates: Coordinates(kind: ckVcs,
+        url: origin, revision: head))
+      for (ws, sentinel) in [(wsA, root / "outside-a" / head),
+          (wsB, root / "outside-b" / "cross-repo-producers" / "lib" / head)]:
+        for viaLocked in [false, true]:
+          var said = ""
+          try:
+            if viaLocked:
+              discard materializeLockedRevision(dep, ws, origin)
+            else:
+              discard fetchLockPinnedProducer(dep, ws)
+            said = "<returned without refusing>"
+          except CatchableError as e:
+            said = e.msg
+          checkpoint((if viaLocked: "materializeLockedRevision" else:
+            "fetchLockPinnedProducer") & " ws=" & ws & ": " & said)
+          check "REFUSED" in said
+          check "symbolic link" in said
+          check sentinelIntact(sentinel)
+          check not dirExists(sentinel / ".git")
+          check not fileExists(sentinel & ".materialize.lock")

@@ -51361,7 +51361,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_develop_reset_and_prune_delete_only_what_they_own.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -55919,7 +55919,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_lock_pinned_fetch_stays_inside_its_cache.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
