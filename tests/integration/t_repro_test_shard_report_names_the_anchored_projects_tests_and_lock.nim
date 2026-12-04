@@ -26,6 +26,11 @@
 ##      shard). The fragment-less ``./sub`` is ``sub``'s ``test`` collection
 ##      (CLI/test.md §"Alias Semantics"), sharded or not:
 ##      ``t_repro_test_of_a_project_path_runs_that_projects_tests`` covers it.
+##   4. ``repro test --shard 1/1 --write-report unit-suite`` writes the
+##      shard's report at its default path and no build report: the flag
+##      names the shard's report, so the shard's build is not handed it. A
+##      ``repro build --write-report`` of one of those commands, which does
+##      write a build report, is the positive control.
 ##
 ## Runs with ``--no-certify``: what is under test is selection and the lock
 ## provenance, not issuance (``t_repro_test_shard_certifies_only_nodes_it_ran_whole``
@@ -149,3 +154,36 @@ suite "a sharded repro test anchors on its selectors":
       check unknown.code == 2
       check "no-such-suite" in unknown.output
       check fx.executedOutputs().len == before
+
+      # ---- 4. the shard's build is not handed `--write-report` -------------
+      # On a sharded run the flag names the shard's own report. Bare, it
+      # asks the shard for its default path (`test-logs/shard-K-of-N.json`),
+      # and handed on to the build it would make the build write its own
+      # `<out dir>/build-report.json` as well. The shard must write only its
+      # report: this checks the words the run really hands its build, not
+      # only the helper that computes them.
+      proc buildReports(root: string): seq[string] =
+        for path in walkDirRec(root):
+          if path.extractFilename == "build-report.json":
+            result.add(path)
+        result.sort()
+      let reportsBefore = buildReports(fx.app)
+      let bareRun = fx.reproIn(["test", "--tool-provisioning=path",
+        "--no-certify", "--shard", "1/1", "--write-report", "unit-suite"])
+      checkpoint(bareRun.output)
+      check bareRun.code == 0
+      let bareReport = fx.app / "test-logs" / "shard-1-of-1.json"
+      check fileExists(bareReport)
+      if fileExists(bareReport):
+        check reportTestIds(parseJson(readFile(bareReport))) ==
+          @["unit_a", "unit_b"]
+      check buildReports(fx.app) == reportsBefore
+      # Positive control: the same bare flag on a build of one of those
+      # test commands does write a build report under `app`, so the absence
+      # above is the shard leaving the flag out, not a scan that cannot see
+      # one.
+      let built = fx.reproIn(["build", "--tool-provisioning=path",
+        "--write-report", ".#unit_a"])
+      checkpoint(built.output)
+      check built.code == 0
+      check buildReports(fx.app).len > reportsBefore.len

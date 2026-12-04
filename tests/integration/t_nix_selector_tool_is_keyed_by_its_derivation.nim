@@ -53,6 +53,7 @@ import repro_build_engine
 import repro_cli_support
 import repro_core/nix_evaluation_policy
 import repro_interface_artifacts
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
 import repro_tool_profiles
@@ -177,6 +178,10 @@ proc realise(selector, store, workspace: string): Realised =
       result.evalLaunched = item.launched
     if item.id == edges.rootId:
       result.realiseDecision = item.cacheDecision
+      # A withheld record says why, so a later miss is attributable.
+      if item.cachePublishSkipReason.len > 0:
+        checkpoint "realisation's publish skip: " &
+          item.cachePublishSkipReason
   let receipt = readFile(edges.rootReceipt)
   for line in receipt.splitLines():
     if line.strip().len > 0:
@@ -191,6 +196,13 @@ proc realise(selector, store, workspace: string): Realised =
 
 proc prints(r: Realised): string =
   execProcess(r.storePath / Executable).strip()
+
+
+# A Nix tool's realisation is the graph helper image's `internal
+# nix-realise` process, run under the monitor the engine names; both sit
+# beside the graph-built engine, which this process therefore names as the
+# running one.
+discard useGraphBuiltEngine()
 
 suite "a Nix selector tool is keyed by its derivation, not its text":
   var root, workspace, store, registry, flakeA, flakeB: string

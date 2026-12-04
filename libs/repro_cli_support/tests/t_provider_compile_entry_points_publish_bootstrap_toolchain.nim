@@ -69,24 +69,33 @@ suite "provider-compile entry points publish the bootstrap toolchain":
 
   for entry in ["executeBuildTarget", "runDevelopCommand",
                 "computePublicDevEnv"]:
-    test entry & " calls ensureBootstrapToolchainEnv":
+    # `ensureBootstrapToolchain` runs the compilers' bootstrap graph, then
+    # `ensureBootstrapToolchainEnv` (campaign M19 deliverable 5, part 5c-ii).
+    test entry & " calls ensureBootstrapToolchain":
       let body = procBody(source, entry)
       check body.len > 0
-      check callSite(body, "ensureBootstrapToolchainEnv") >= 0
+      check callSite(body, "ensureBootstrapToolchain") >= 0
 
   test "computePublicDevEnv publishes it BEFORE computing the dev-env edge":
     # Order matters: the edge is where the provider compile happens, so a call
     # placed after it would satisfy the test above and still compile from PATH.
     let body = procBody(source, "computePublicDevEnv")
-    let bootstrap = callSite(body, "ensureBootstrapToolchainEnv")
+    let bootstrap = callSite(body, "ensureBootstrapToolchain")
     let edge = callSite(body, "computeDevEnvEdge")
     check bootstrap >= 0
     check edge >= 0
     check bootstrap < edge
 
+  test "ensureBootstrapToolchain publishes it after the compilers' graph":
+    let body = procBody(source, "ensureBootstrapToolchain")
+    let graph = callSite(body, "runToolProvisioningGraph")
+    let publish = callSite(body, "ensureBootstrapToolchainEnv")
+    check graph >= 0
+    check publish > graph
+
   test "computePublicDevEnv hands the edge the mode it bootstrapped for":
     # A second, independent resolution would let the bootstrap and the edge
     # disagree about which toolchain they are provisioning.
     let body = procBody(source, "computePublicDevEnv")
-    check "ensureBootstrapToolchainEnv(toolProvisioning," in body
+    check "ensureBootstrapToolchain(toolProvisioning," in body
     check "toolProvisioning: toolProvisioning" in body

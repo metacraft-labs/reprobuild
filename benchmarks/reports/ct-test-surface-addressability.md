@@ -49,19 +49,19 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Measure | Value |
 |---|---|
-| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `63fb8caa750f…` |
+| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `27562feabd5e…` |
 | Surface provenance | not declared ($CT_TEST_PROVENANCE was empty when this was measured) |
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 27,895 — 22,580 cases, 5,315 suites |
+| Items returned | 27,924 — 22,600 cases, 5,324 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,438 |
-| …addressable through the surface | **3,430 (99.77%)** |
-| Tracked static case count | 21,677 |
-| …addressable through the surface | **21,261 (98.08%)** |
-| Per-source case-count agreement | 3,421 of 3,430 agree with the independent scanner |
-| Distinct case identities vs case items | 22,558 distinct for 22,580 items — **20** colliding identities |
+| Tracked Nim suite sources | 3,446 |
+| …addressable through the surface | **3,438 (99.77%)** |
+| Tracked static case count | 21,697 |
+| …addressable through the surface | **21,281 (98.08%)** |
+| Per-source case-count agreement | 3,429 of 3,438 agree with the independent scanner |
+| Distinct case identities vs case items | 22,577 distinct for 22,600 items — **21** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -85,7 +85,7 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Source | Inventory | Surface |
 |---|---|---|
-| `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 3 | 2 |
+| `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 4 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim` | 5 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim` | 2 | 0 |
 | `libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim` | 38 | 34 |

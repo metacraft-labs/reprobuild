@@ -1,8 +1,8 @@
 {
   "caseCountDisagreements": [
     {
-      "ctTestCaseCount": 2,
-      "inventoryStaticCaseCount": 3,
+      "ctTestCaseCount": 3,
+      "inventoryStaticCaseCount": 4,
       "source": "libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim"
     },
     {
@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22580,
-      "suite": 5315
+      "case": 22600,
+      "suite": 5324
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26870,
+      "nim-unittest": 26899,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27895,
+    "itemsTotal": 27924,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -303,6 +303,21 @@
     },
     {
       "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim::the-pre-push-gate's-recipe-compiles-wait-for-host-memory::t_a_recipe_compile_is_held_while_host_memory_is_short",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
+          "startLine": 255
+        },
+        {
+          "file": "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
+          "startLine": 346
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
       "id": "nim-unittest/nim/std/unittest/tests/integration/t_r2_iso_boot.nim::t_r2_iso_boot::r2-iso-boots-under-hyper-v-gen-2-uefi;-kernel-+-initramfs-reach-userspace",
       "occurrences": 2,
       "sites": [
@@ -379,28 +394,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22580,
-    "casesAddressableThroughTheSurface": 21261,
-    "collidingIdentities": 20,
-    "distinctCaseIdentities": 22558,
+    "caseItemsInCatalog": 22600,
+    "casesAddressableThroughTheSurface": 21281,
+    "collidingIdentities": 21,
+    "distinctCaseIdentities": 22577,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3421,
-      "compared": 3430,
+      "agree": 3429,
+      "compared": 3438,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3430,
+    "sourcesAddressableThroughTheSurface": 3438,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3438,
-    "trackedStaticCaseCount": 21677
+    "trackedNimSuiteSources": 3446,
+    "trackedStaticCaseCount": 21697
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "63fb8caa750f5040c1441b9e184849879269d200a7230beb5f3743cf3f00a9a8"
+    "sha256": "27562feabd5e2245f3a55ff060c898bb052c5fe35716a397160062679bc253de"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -797,7 +812,6 @@
     "libs/repro_cli_support/tests/t_materialized_restore_stages_under_a_private_name.nim",
     "libs/repro_cli_support/tests/t_nimble_index_catalog_import.nim",
     "libs/repro_cli_support/tests/t_nimble_index_git_source_sizes_before_reading.nim",
-    "libs/repro_cli_support/tests/t_partition_history_key_ignores_windows_exe_suffix.nim",
     "libs/repro_cli_support/tests/t_partition_plan_json_round_trip.nim",
     "libs/repro_cli_support/tests/t_partition_planner_degrades_gracefully_on_cold_cache.nim",
     "libs/repro_cli_support/tests/t_partition_planner_reads_runquota_estimates.nim",
@@ -2615,6 +2629,7 @@
     "tests/integration/t_derived_daemon_ipc_trust.nim",
     "tests/integration/t_dev_env_allow.nim",
     "tests/integration/t_dev_env_artifact.nim",
+    "tests/integration/t_dev_env_resolves_each_nix_tool_once.nim",
     "tests/integration/t_dev_shell_one_glibc_reaches_subprocesses.nim",
     "tests/integration/t_dev_shell_override_guards.nim",
     "tests/integration/t_develop_all_clones_deps_at_locked_revisions.nim",
@@ -2834,6 +2849,7 @@
     "tests/integration/t_interface_extraction_copy_names_its_own_nix_expression_files.nim",
     "tests/integration/t_interface_extraction_follows_the_selected_catalog.nim",
     "tests/integration/t_interface_extraction_is_served_to_a_copy_at_another_path.nim",
+    "tests/integration/t_interface_extraction_is_served_under_another_loader_path.nim",
     "tests/integration/t_interface_extraction_reuses_library_objects.nim",
     "tests/integration/t_interface_extraction_sibling_shim_c_names_do_not_grow_with_the_consumer_path.nim",
     "tests/integration/t_interface_extraction_sibling_shim_name_does_not_grow_with_the_action_cache_root.nim",
@@ -2916,10 +2932,12 @@
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
     "tests/integration/t_lock_store_backend_roundtrip_each_backend.nim",
     "tests/integration/t_lock_store_inside_another_repo_is_not_publishable.nim",
+    "tests/integration/t_lock_update_moves_a_pin_in_a_nested_projects_lock.nim",
     "tests/integration/t_lock_update_node_does_not_wait_behind_its_own_leases.nim",
     "tests/integration/t_lock_update_node_failure_withholds_only_the_certificate.nim",
     "tests/integration/t_lock_update_node_refreshes_the_flake_lock_through_repro_test.nim",
     "tests/integration/t_lock_update_node_refusal_withholds_only_the_certificate.nim",
+    "tests/integration/t_lock_update_refuses_lock_values_git_would_read_as_options.nim",
     "tests/integration/t_lock_update_rewrites_exact_pin_in_both_recipes.nim",
     "tests/integration/t_lock_url_spelling_does_not_depend_on_the_writing_clone.nim",
     "tests/integration/t_lock_validate_root_provenance_survives_commit.nim",
@@ -2991,6 +3009,7 @@
     "tests/integration/t_nix_daemon_provisioner.nim",
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
     "tests/integration/t_nix_expression_closure_keys.nim",
+    "tests/integration/t_nix_realise_is_a_monitored_process.nim",
     "tests/integration/t_nix_realise_unsandboxed_not_publishable.nim",
     "tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim",
     "tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim",
@@ -3068,6 +3087,7 @@
     "tests/integration/t_pre_push_public_only_writes_no_manifest_lock.nim",
     "tests/integration/t_pre_push_publishes_only_when_publish_locks_opted_in.nim",
     "tests/integration/t_pre_push_publishes_verified_range_drafts.nim",
+    "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
     "tests/integration/t_pre_push_refuses_on_unreachable_team_backend.nim",
     "tests/integration/t_pre_push_refuses_stale_committed_sibling_pin.nim",
     "tests/integration/t_pre_push_refuses_when_lock_publish_fails.nim",
@@ -3257,6 +3277,7 @@
     "tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim",
     "tests/integration/t_runquota_hold_covers_the_whole_invocation.nim",
     "tests/integration/t_runquota_long_temp_rendezvous.nim",
+    "tests/integration/t_runquota_pin_and_daemon_beside.nim",
     "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
     "tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim",
     "tests/integration/t_runquota_test_threads_follow_grant.nim",
@@ -3395,6 +3416,7 @@
     "tests/integration/t_ti3_fingerprint_split.nim",
     "tests/integration/t_tool_acquisition_does_not_inherit_the_loader_env.nim",
     "tests/integration/t_tool_consumer_declares_provisioning_receipt.nim",
+    "tests/integration/t_tool_edges_run_in_the_command_graph.nim",
     "tests/integration/t_tool_prefix_cache_round_trip_post_extract.nim",
     "tests/integration/t_tool_probe_stdin.nim",
     "tests/integration/t_tool_realize_cli.nim",
@@ -3416,6 +3438,7 @@
     "tests/integration/t_two_checkouts_share_a_static_library_edge_macos.nim",
     "tests/integration/t_two_projects_share_a_library_built_with_the_same_flags.nim",
     "tests/integration/t_two_repos_on_different_policy_pins_resolve_different_rules.nim",
+    "tests/integration/t_two_runquota_images_do_not_retire_each_other.nim",
     "tests/integration/t_unavailable_package_does_not_fall_through_to_path.nim",
     "tests/integration/t_unavailable_package_fails_with_platform_reason.nim",
     "tests/integration/t_undeclared_role_is_a_usage_error_before_any_fetch.nim",

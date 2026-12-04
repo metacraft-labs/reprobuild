@@ -132,6 +132,11 @@ proc validateBinaryReceipt(prefix: string;
 # ---------------------------------------------------------------------------
 
 suite "e2e_local_store_unified_across_adapters":
+  setup:
+    # The Nix adapter's realisation is the graph helper beside this engine,
+    # run under the monitor that engine names.
+    discard useGraphBuiltEngine()
+
   test "all_available_adapters_publish_into_unified_store_layout":
     when defined(windows):
       # Prefer Windows' built-in bsdtar (System32) over MSYS-flavoured

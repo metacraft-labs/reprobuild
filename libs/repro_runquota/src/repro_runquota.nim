@@ -1623,6 +1623,49 @@ proc isRunQuotaDaemonReachable*(): bool =
   ## must tell the two apart use `probeRunQuotaDaemon`.
   probeRunQuotaDaemon().answer == rdaAnswered
 
+# ---------------------------------------------------------------------------
+# A per-user daemon BESIDE the one at the per-user socket.
+#
+# A daemon at the per-user socket that refuses this client's
+# handshake can be neither asked to make way nor used, and stopping it would
+# end every other client of the user. So `repro` starts its own beside it, on
+# a socket named by its candidate's image: every invocation of that image
+# computes the same name and finds the same daemon. It is a per-user daemon
+# like the other (idle exit, hold, lifetime lock), in the same verified
+# directory, with a log of its own.
+# ---------------------------------------------------------------------------
+
+const besideSocketPrefix = "runquotad-"
+const besideDigestChars = 12
+
+proc besideUserSocketName*(digest: string): string =
+  ## `runquotad-<first 12 hex of digest>.sock` for an image digest
+  ## (`sha256:<hex>`); empty for a digest that is not one.
+  if not digest.startsWith(ImageDigestPrefix) or
+      digest.len < ImageDigestPrefix.len + besideDigestChars:
+    return ""
+  besideSocketPrefix &
+    digest[ImageDigestPrefix.len ..< ImageDigestPrefix.len + besideDigestChars] &
+    ".sock"
+
+proc isBesideUserSocket*(path, userSocket: string): bool =
+  ## Whether `path` is a daemon-beside socket in the per-user directory of
+  ## `userSocket`: what a nested `repro` inherits from one that started one.
+  let name = path.extractFilename
+  path.parentDir == userSocket.parentDir and
+    name.startsWith(besideSocketPrefix) and name.endsWith(".sock") and
+    name.len == besideSocketPrefix.len + besideDigestChars + ".sock".len
+
+when defined(posix):
+  proc userDaemonLogPath*(socket: string): string =
+    ## The log of the per-user daemon at `socket`: `runquotad.log` beside the
+    ## per-user socket, and `runquotad-<digest12>.log` beside a daemon-beside
+    ## socket, so two daemons of one user never write one file.
+    if socket.extractFilename.startsWith(besideSocketPrefix):
+      socket.changeFileExt("log")
+    else:
+      socket.parentDir / userEndpointLogName
+
 type
   RunQuotaHandover* = enum
     ## What became of a running ``runquotad`` this invocation would adopt.
@@ -2030,6 +2073,22 @@ proc decideRunQuotaHandover*(candidate: string;
       ") is from another build than " & candidate & " and did not make " &
       "way: " & answer.detail
     return
+  of retirementDeclined:
+    # A BUSY DAEMON IS JOINED, NOT RETIRED: two current builds of one user
+    # must not retire each other's daemon in turn, under work in flight.
+    # Another client is using it, so it stays, and nothing marks it
+    # retiring: when this build and the others leave, it idles out as any
+    # per-user daemon does, and the next build after that starts this
+    # install's. Held like `current`, so it cannot idle out under this build
+    # before its session opens.
+    holdAdoptedDaemon(client)
+    result.note = "the running runquotad (pid " & $answer.daemonProcessId &
+      ", image " & answer.daemonImageDigest & ") is from another build " &
+      "than " & candidate & " (" & digest & ") and is serving other " &
+      "clients, so this build joins it; once it is idle, the next build " &
+      "starts this install's. `runquota daemon pin` makes every session of " &
+      "this user name one runquotad"
+    return
   of retirementRetiring:
     if answer.otherConnections > 0'u32:
       # ADOPTED, AND HELD: this connection stays open until the invocation is
@@ -2072,10 +2131,14 @@ proc decideRunQuotaHandover*(candidate: string;
         else:
           probe.close()
         return
-      if asked and again.decision == retirementRetiring and
-          again.otherConnections > 0'u32:
+      if asked and ((again.decision == retirementRetiring and
+          again.otherConnections > 0'u32) or
+          again.decision == retirementDeclined):
         # Another client reached the retiring daemon before it went, so it
         # serves on; adopt it and hold it, as above, without waiting longer.
+        # A daemon at `DeclinedRetirementMinor` answers this second request
+        # `declined` (it is busy again); it was already marked retiring by
+        # the first, which stands, so it is the same case.
         holdAdoptedDaemon(probe)
         result.note = "the running runquotad (pid " &
           $again.daemonProcessId & ") is from another build than " &
@@ -2627,7 +2690,9 @@ proc locatedRunQuotaDaemonBinary*(): string =
 
 proc sessionUsesUserEndpoint*(): bool =
   ## Whether the session connects to the shared per-user socket: an
-  ## inherited or published `RUNQUOTA_SOCKET` equal to `userEndpoint()`.
+  ## inherited or published `RUNQUOTA_SOCKET` equal to `userEndpoint()`, or
+  ## a daemon-beside socket in its directory (`isBesideUserSocket`), which
+  ## the per-user adopt-or-start starts and recovers the same way.
   when defined(windows):
     false
   else:
@@ -2635,7 +2700,8 @@ proc sessionUsesUserEndpoint*(): bool =
     if socket.len == 0:
       return false
     try:
-      socket == userEndpoint().path
+      let userSocket = userEndpoint().path
+      socket == userSocket or isBesideUserSocket(socket, userSocket)
     except CatchableError:
       # A malformed `RUNQUOTA_USER_ENDPOINT_DIR`: the adopt-or-start would
       # refuse it too, and the connect error already stands.
@@ -2750,7 +2816,7 @@ proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
   let perUserLog =
     when defined(posix):
       if sessionUsesUserEndpoint() and endpoint.len > 0:
-        endpoint.parentDir / userEndpointLogName
+        userDaemonLogPath(endpoint)
       else: ""
     else: ""
   if perUserLog.len > 0:
