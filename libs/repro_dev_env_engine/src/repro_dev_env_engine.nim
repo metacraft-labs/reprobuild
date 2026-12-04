@@ -893,14 +893,18 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
       if acquisition in seen:
         continue
       seen.add(acquisition)
-      let provision = nixToolProvisioningEdges(useDef, outDir / "tool-store",
-        selectorRoot)
       # Build-time acquisition deliberately replaces one tool request's
       # receipt when its selector changes. An activation can request several
       # selectors for that package together, so retain its per-acquisition
       # namespace while sharing the builder's execution and cache contract.
       let identity = hexDigest(fingerprintText([
         "reprobuild.dev-env.nix-provision.v3", acquisition]))
+      # The realisation is a process that writes the receipt its argv names,
+      # so the activation's receipt path is given to the edge's constructor,
+      # never substituted into its outputs afterwards.
+      let provision = nixToolProvisioningEdges(useDef, outDir / "tool-store",
+        selectorRoot, receiptPath = outDir / "tool-store" / "nix-provision" /
+          (identity & ".receipt"))
       # The `nix-eval` edges come first, then the one foreign edge that
       # realises what they evaluated. Two acquisitions of one expression file
       # or one selector share its evaluation, so each of those edges is added
@@ -912,8 +916,6 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
           result.add(evaluation)
       var edge = provision.actions[^1]
       edge.id = "nix-provision." & identity
-      edge.outputs = @[outDir / "tool-store" / "nix-provision" /
-        (identity & ".receipt")]
       # Its own record: build-time resolution realises the same derivation
       # under another id and writes another receipt, so the two must not
       # answer for each other.
