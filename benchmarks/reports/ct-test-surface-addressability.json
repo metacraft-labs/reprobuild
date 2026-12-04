@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22626,
-      "suite": 5334
+      "case": 22631,
+      "suite": 5335
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26932,
+      "nim-unittest": 26938,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 27960,
+    "itemsTotal": 27966,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -363,16 +363,16 @@
     },
     {
       "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
-      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::a-daemon-whose-own-connect-is-refused-declines;-auto-falls-back",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::a-daemon-whose-own-connect-is-refused-declines;-auto-falls-back;-a-bypassing-build-is-hosted",
       "occurrences": 2,
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 213
+          "startLine": 299
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 303
+          "startLine": 408
         }
       ]
     },
@@ -383,11 +383,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 180
+          "startLine": 233
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 299
+          "startLine": 402
         }
       ]
     },
@@ -398,11 +398,26 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 200
+          "startLine": 286
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 301
+          "startLine": 406
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::the-group-hint-offers-a-new-session-and-sg-to-members-only",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 263
+        },
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 404
         }
       ]
     },
@@ -453,22 +468,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22626,
-    "casesAddressableThroughTheSurface": 21304,
-    "collidingIdentities": 25,
-    "distinctCaseIdentities": 22599,
+    "caseCoveragePercent": 98.09,
+    "caseItemsInCatalog": 22631,
+    "casesAddressableThroughTheSurface": 21309,
+    "collidingIdentities": 26,
+    "distinctCaseIdentities": 22603,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3437,
-      "compared": 3446,
+      "agree": 3438,
+      "compared": 3447,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3446,
+    "sourcesAddressableThroughTheSurface": 3447,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3454,
-    "trackedStaticCaseCount": 21720
+    "trackedNimSuiteSources": 3455,
+    "trackedStaticCaseCount": 21725
   },
   "schemaVersion": 2,
   "surface": {
@@ -3423,6 +3438,7 @@
     "tests/integration/t_store_copy_cli.nim",
     "tests/integration/t_store_daemon_client_refuses_a_daemon_of_another_user.nim",
     "tests/integration/t_store_daemon_m66_dev.nim",
+    "tests/integration/t_store_root_bash_edge_is_observed_and_cached.nim",
     "tests/integration/t_store_root_rustc_links_through_the_store_root_c_driver.nim",
     "tests/integration/t_store_roots_resolve_or_report_unresolved.nim",
     "tests/integration/t_suite_artifact_generator_refuses_arguments_it_cannot_honour.nim",

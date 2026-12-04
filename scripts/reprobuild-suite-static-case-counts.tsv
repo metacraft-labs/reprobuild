@@ -2959,6 +2959,7 @@ tests/integration/t_store_bundle_cli.nim	nim	1
 tests/integration/t_store_copy_cli.nim	nim	1
 tests/integration/t_store_daemon_client_refuses_a_daemon_of_another_user.nim	nim	5
 tests/integration/t_store_daemon_m66_dev.nim	nim	6
+tests/integration/t_store_root_bash_edge_is_observed_and_cached.nim	nim	3
 tests/integration/t_store_root_rustc_links_through_the_store_root_c_driver.nim	nim	3
 tests/integration/t_store_roots_resolve_or_report_unresolved.nim	nim	1
 tests/integration/t_suite_artifact_generator_refuses_arguments_it_cannot_honour.nim	nim	6

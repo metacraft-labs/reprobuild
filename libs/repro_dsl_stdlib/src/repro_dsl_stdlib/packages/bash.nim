@@ -1,5 +1,6 @@
 import repro_project_dsl
 import repro_dsl_stdlib/nixpkgs_pin
+import repro_dsl_stdlib/linux_toolchain_pin
 
 ## PROVISIONING ONLY -- there is no `executable bash:` / `cli:` block here,
 ## so `bash` names no build edge and carries no dependency or non-determinism
@@ -16,19 +17,36 @@ package bash:
     nixPackage "nixpkgs#bash", executablePath = "bin/bash",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
-    # linux x86_64: the static (musl) build from robxu9/bash-static -- one
-    # self-contained executable, so the realization needs no host
-    # libncurses or libc. A from-source bash is `local-only` and links the
-    # host's ncurses, so it cannot be shared through the binary cache.
-    tarball url = "https://github.com/robxu9/bash-static/releases/download/5.2.015-1.2.3-2/bash-linux-x86_64",
-      sha256 = "64469a9512a00199c85622ec56f870f97d50457a4e06e0cfa39bae7adf0cc8f2",
-      archiveType = "raw",
+    # linux x86_64: GNU bash 5.2.37 built with the pinned Bootlin gcc
+    # against bash's bundled readline and termcap, so its only `DT_NEEDED`
+    # is `libc.so.6` (a metacraft-labs/reprobuild-packages release asset;
+    # its release notes give the build). It MUST be dynamically linked: the
+    # monitor enters a program through its loader (`LD_PRELOAD`), so a
+    # static bash -- the musl robxu9/bash-static build this arm used to
+    # be -- is an `uninjectable image`, and every `bash -c` edge that ran it
+    # was a monitor loss that published nothing and disabled the action
+    # cache for the rest of its build. Like rust-lang's toolchain it ships no
+    # C library, so it is relocated onto the loader and glibc of the
+    # catalog's Linux C toolchain, the realized `gcc` prefix
+    # (`linux_toolchain_pin`), and reads no C library outside the store root.
+    # An archive rather than the from-source recipe: a from-source
+    # realization is `local-only`, while an archive arm is substitutable from
+    # the shared binary cache. `t_store_root_bash_edge_is_observed_and_cached`
+    # guards it.
+    tarball url = "https://github.com/metacraft-labs/reprobuild-packages/releases/download/bash-5.2.37-linux-x86_64/bash-5.2.37-linux-x86_64.tar.xz",
+      sha256 = "bc2559355997dc0db3150c0d93b74c237ec504cd01a0ae481eef744450b14456",
+      archiveType = "tar.xz",
+      stripComponents = 1,
       executablePath = "bin/bash",
-      version = "5.2.15",
-      packageId = "bash-static@5.2.15",
+      elfRuntimePackage = LinuxToolchainRuntimePackage,
+      elfInterpreter = LinuxToolchainLoader,
+      elfRunpath = LinuxToolchainRuntimeDir,
+      elfPatchDir = "bin",
+      version = "5.2.37",
+      packageId = "bash@5.2.37",
       cpu = "x86_64",
       os = "linux",
-      lockIdentity = "tarball:bash-static@5.2.15:linux-x86_64:sha256:64469a9512a00199c85622ec56f870f97d50457a4e06e0cfa39bae7adf0cc8f2"
+      lockIdentity = "tarball:bash@5.2.37:linux-x86_64:sha256:bc2559355997dc0db3150c0d93b74c237ec504cd01a0ae481eef744450b14456"
     # Windows: there is no standalone `bash` Scoop package; bash is the
     # MSYS shell Git for Windows ships at `usr/bin/bash.exe`, through
     # Scoop's `main/git` or the pinned PortableGit archive. NOT

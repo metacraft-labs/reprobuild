@@ -35425,6 +35425,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker isMainModule"),
   TestSpec(
+    source: "tests/integration/t_store_root_bash_edge_is_observed_and_cached.nim",
+    binary: "build/test-bin/t_store_root_bash_edge_is_observed_and_cached",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g16",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_store_root_rustc_links_through_the_store_root_c_driver.nim",
     binary: "build/test-bin/t_store_root_rustc_links_through_the_store_root_c_driver",
     defines: @[],
@@ -35902,7 +35914,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g16",
+    group: "t_group_tests_integration_g17",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_tdx_quote_fixture_verify.nim",
@@ -36682,7 +36694,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g17",
+    group: "t_group_tests_integration_g18",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_verdict_enumerates_checks.nim",
