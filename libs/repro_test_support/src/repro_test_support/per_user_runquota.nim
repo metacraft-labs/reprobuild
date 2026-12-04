@@ -49,9 +49,36 @@ when defined(posix):
     (major: ((dev shr 8) and 0xfff'u64) or ((dev shr 32) and not 0xfff'u64),
      minor: (dev and 0xff'u64) or ((dev shr 12) and not 0xff'u64))
 
+  proc pidHasFileOpen(pid: int; info: Stat): bool =
+    ## Whether process ``pid`` has a descriptor open on the file ``info``
+    ## describes, compared by ``stat(2)`` through ``/proc/<pid>/fd``: the
+    ## same call that produced ``info``, so the device numbers agree on every
+    ## filesystem. The holders this module asks about run as the caller's
+    ## user, so their ``fd`` directories are readable.
+    try:
+      for kind, path in walkDir("/proc/" & $pid & "/fd"):
+        var opened: Stat
+        if stat(cstring(path), opened) == 0 and
+            opened.st_ino == info.st_ino and opened.st_dev == info.st_dev:
+          return true
+    except OSError:
+      discard
+    false
+
   proc lifetimeLockHolderPid*(socket: string): int =
     ## The pid holding ``socket``'s lifetime lock exclusively, or 0 when
     ## nobody does (or, off Linux, when it cannot be read).
+    ##
+    ## WHY THE DEVICE IS NOT ENOUGH. ``/proc/locks`` names the locked file
+    ## by the device of its superblock and its inode. ``stat(2)`` reports
+    ## the same device on most filesystems, but on btrfs it reports the
+    ## subvolume's anonymous device (``0:40`` where ``/proc/locks`` prints
+    ## ``00:20``), so a device match found no holder at all whenever the
+    ## scratch endpoint was on btrfs. A line whose device matches is
+    ## taken as before. A line whose inode matches on another device is
+    ## taken only when its pid has the lock file itself open, which an
+    ## unrelated file sharing the inode number on another device never
+    ## does.
     when defined(linux):
       var info: Stat
       if stat(cstring(lifetimeLockPath(socket)), info) != 0:
@@ -66,13 +93,13 @@ when defined(posix):
         if fields[1] == "FLOCK" and fields[3] == "WRITE":
           # The device is MAJOR:MINOR in hex, the inode in decimal.
           let parts = fields[5].split(':')
-          if parts.len == 3:
+          if parts.len == 3 and parts[2] == $uint64(info.st_ino):
             try:
-              let same = parseHexInt(parts[0]) == int(dev.major) and
-                parseHexInt(parts[1]) == int(dev.minor) and
-                parts[2] == $uint64(info.st_ino)
-              if same:
-                return parseInt(fields[4])
+              let pid = parseInt(fields[4])
+              let sameDevice = parseHexInt(parts[0]) == int(dev.major) and
+                parseHexInt(parts[1]) == int(dev.minor)
+              if sameDevice or pidHasFileOpen(pid, info):
+                return pid
             except ValueError:
               discard
       0
