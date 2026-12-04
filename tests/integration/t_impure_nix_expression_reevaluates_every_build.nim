@@ -203,6 +203,7 @@ suite "an impure Nix expression re-evaluates every build":
             if "no longer in the store" in event.detail and
                 firstOut in event.detail:
               declined = true
+        checkpoint "fourth realisation: " & $realiseFourth.cacheDecision
         check declined
         check readFile(realise.outputs[0]) == receiptFirst
         check execProcess(firstOut / "bin" / "t").strip().startsWith("first-")

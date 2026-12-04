@@ -13,8 +13,10 @@
 ## derivation build, named by its derivation path in the key"), exactly
 ## when the store's realisation policy keeps a record:
 ##   * `sandbox = true`: the record is kept, is not host-bound, and may be
-##     published (the operator's decision of 2026-12-02;
-##     `t_nix_realise_unsandboxed_not_publishable` asserts the publication);
+##     published (the operator's decision of 2026-12-02). It is not
+##     published yet: the Nix client reads its system configuration, which
+##     is under no logical root, so the record has no portable fingerprint
+##     (`t_nix_realise_unsandboxed_not_publishable` asserts that state);
 ##   * `sandbox = false`: the record is kept, host-bound (the operator's
 ##     option (A));
 ##   * `relaxed`, or impure derivations: no record.

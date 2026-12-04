@@ -7992,6 +7992,25 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     evaluation.outputsFile, plan.declaredExecutablePath, receipt, nixExe)
   if helper.len > 0 and fileExists(extendedPath(helper)):
     inputs.add(helper)
+  # Nix's system configuration files, bound by content: `nix.conf` and
+  # every file it includes, as the evaluation edge binds them. The monitor
+  # below ignores what Nix reads for itself on every run (`nixOwnReadRoots`,
+  # which names this file too), so without this declaration those files
+  # would be in no key at all. A user's configuration files are still
+  # captured by the monitor. `NIX_CONFIG` reaches this edge only through
+  # the sandbox setting the key binds (`nixRealiseKeyText`); a setting it
+  # carries beyond that, such as `extra-sandbox-paths`, is a known residual
+  # of the sandbox reading, not bound here.
+  let conf =
+    try: nixConfigFiles(nixConfDir())
+    except IOError, OSError:
+      raise newException(OSError, "tool-resolution failed: cannot read " &
+        "the Nix configuration under " & nixConfDir() & " (" &
+        getCurrentExceptionMsg() & "), which every realisation of " &
+        selector & " reads")
+  for file in conf.present:
+    if file notin inputs:
+      inputs.add(file)
   var realisation = action(id, argv,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = storeRoot,
@@ -8017,6 +8036,14 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     entropyBlessedImages = [EntropyBlessedTool(image: "nix",
       spec: "Edge-Derived-Identities.md §5.4, the 5b amendment",
       justification: NixRealiseEntropyJustification)],
+    # What Nix reads for itself on every run, whatever the derivation: its
+    # store and database, its caches, its system configuration (declared
+    # above, by content), TLS roots and kernel interfaces. The same set the
+    # evaluation edge ignores. A capture that kept them would name host
+    # files outside every root, and no record of a realisation could be
+    # portable.
+    dependencyPolicy = DependencyGatheringPolicy(kind: dgAutomaticMonitor,
+      ignoredInputPrefixes: nixOwnReadRoots()),
     actionCachePolicy = ffpChecksum)
   # What the receipt's consumers and the engine's receipt checks read: which
   # derivation this edge realises, and the executable it puts first.
