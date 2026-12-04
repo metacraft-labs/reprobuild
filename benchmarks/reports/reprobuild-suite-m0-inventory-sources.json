@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3453,
+    "nimTestBinaries": 3454,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 872,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3517
+    "testEntries": 3518
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1937,7 +1937,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1980,
+      "integration": 1981,
       "platform/destructive": 213,
       "pure unit": 872,
       "unclassified": 419
@@ -2160,9 +2160,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3453,
+    "nimTestBinaryCount": 3454,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3517
+    "testEntryCount": 3518
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -16078,6 +16078,29 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_project_dsl",
+        "repro_provider_runtime",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,

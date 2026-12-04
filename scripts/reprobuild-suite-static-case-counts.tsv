@@ -342,6 +342,7 @@ libs/repro_cli_support/tests/t_a_failing_producer_fetch_reports_why.nim	nim	1
 libs/repro_cli_support/tests/t_a_lock_rewrite_that_does_not_parse_is_refused.nim	nim	6
 libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim	nim	4
 libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim	nim	1
+libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim	nim	1
 libs/repro_cli_support/tests/t_absence_is_accepted_by_the_judge.nim	nim	2
 libs/repro_cli_support/tests/t_absence_observations.nim	nim	6
 libs/repro_cli_support/tests/t_action_cache_root_resolution.nim	nim	3

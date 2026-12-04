@@ -2793,15 +2793,27 @@ proc monitorEvidenceForContentCheckedDepfileEdge*(
   ## (validated-by-monitor) record stays local under the same decision.
   ##
   ## Nothing is waived to make the record publishable: the monitored kind
-  ## carries exactly the ignored prefixes, capture breadth and shim-seed
-  ## setting the recipe declared for the depfile kind. The compiler still
-  ## writes its ``.d`` file (it is in the argv); nothing reads it.
-  ## ``timestamp`` edges keep their depfile unchanged.
+  ## carries exactly the ignored prefixes and capture breadth the recipe
+  ## declared for the depfile kind. The compiler still writes its ``.d``
+  ## file (it is in the argv); nothing reads it. ``timestamp`` edges keep
+  ## their depfile unchanged.
+  ##
+  ## An edge whose depfile policy sets ``suppressMonitorShimSeed`` is never
+  ## switched. That flag is the recipe saying the action must not run under
+  ## the monitor at all (it interposes on its own, or asserts its children's
+  ## exact environment), and the engine honours it by declining both the
+  ## monitor wrap and the shim seed. Both refusals key on the policy KIND
+  ## the lowering hands over: switched to the automatic monitor, the edge
+  ## would keep the seed suppressed but be wrapped anyway, and every child it
+  ## starts would inherit the monitor's preload. Such an edge keeps its
+  ## depfile evidence, and with it the local-only publication rule a depfile
+  ## record has (Edge-Derived-Identities.md §10 decision 23).
   if action.kind != bakProcess or policy notin {ffpChecksum, ffpHybrid}:
     return false
   let current = action.dependencyPolicy
   if current.kind != dgRecognizedFormat or
-      current.recognizedReports.len == 0:
+      current.recognizedReports.len == 0 or
+      current.suppressMonitorShimSeed:
     return false
   for report in current.recognizedReports:
     if string(report.formatName) != MakeDepfileFormatName:
@@ -2810,7 +2822,6 @@ proc monitorEvidenceForContentCheckedDepfileEdge*(
     completeness: decComplete)
   monitored.ignoredInputPrefixes = current.ignoredInputPrefixes
   monitored.captureBreadth = current.captureBreadth
-  monitored.suppressMonitorShimSeed = current.suppressMonitorShimSeed
   action.dependencyPolicy = monitored
   action.depfile = ""
   true

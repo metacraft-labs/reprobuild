@@ -4021,6 +4021,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim",
+    binary: "build/test-bin/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_absence_is_accepted_by_the_judge.nim",
     binary: "build/test-bin/t_absence_is_accepted_by_the_judge",
     defines: @[],
