@@ -10255,6 +10255,27 @@ const ProviderCompileIsolatedPassthrough* = [
   ## Names an ISOLATED provider-compile launch still takes from the host, on
   ## top of `ProviderCompileEnvironmentPassthrough`.
 
+const RecipeCompileMemoryReservationBytes* = 1'u64 shl 30
+  ## The memory each recipe compile reserves for its RunQuota lease: 1 GiB,
+  ## passed as the action's `memoryBytes` (a reservation, not a client
+  ## estimate) by every constructor of the two recipe-compile edges, the
+  ## interface extraction (`repro interface extract edge`) and the provider
+  ## compile (`repro provider compile edge`). Every path that reads a recipe
+  ## builds them through those constructors: `repro build`, `repro lock
+  ## refresh`, dev-env activation and the pre-push gate's dependency-set
+  ## stage, which on a cold cache compiles every recipe in the pushed repo's
+  ## closure.
+  ##
+  ## Without it the client sent its 128 MiB default, below RunQuota's
+  ## memory-heavy threshold (default 512 MiB), so the host's available
+  ## memory never held a recipe compile, and a gate over a large closure ran
+  ## a host out of memory. Measured peaks are about 0.5-1.0 GiB per compile.
+  ## At 1 GiB the memory-fit rule governs every recipe compile: one is
+  ## granted only while the host's available memory covers it plus the
+  ## floor. Being a reservation, a learned estimate under the compile's
+  ## stats id still raises it. Scheduling metadata only: `memoryBytes` is
+  ## not part of any action's cache identity.
+
 const ProjectDslRuntimeLibStem* = "librepro_project_dsl_runtime"
   ## The shared DSL runtime library's file stem, without the platform's
   ## dynamic-library extension. Named once so the resolver below and the

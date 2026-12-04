@@ -271,6 +271,7 @@ proc providerCompileBuildAction(plan: ProviderCompilePlan;
     inputs = inputs,
     outputs = providerCompileOutputs(artifactPath, plan.outputBinaryPath),
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     # Same monitor-injectability gate the CLI edge uses: on Linux a static-ELF
     # compiler cannot be LD_PRELOAD-injected, so its evidence is incomplete and
     # the edge must not publish. This was hard-coded ``true`` here.

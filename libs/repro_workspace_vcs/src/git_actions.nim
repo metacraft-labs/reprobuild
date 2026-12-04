@@ -147,6 +147,13 @@ type
       ## fingerprint: the resolved tree at the pin is unchanged; only the
       ## set of remote-tracking refs differs.
     baseSha*: string
+    leafScope*: seq[string]
+      ## Refresh-bare only: the checkouts of the command's workspace, the
+      ## leaves whose detector run follows the refresh
+      ## (Shared-Clone-Pool-Integrity §4.2, "The leaves a refresh checks").
+      ## Empty checks none. Encoded as one ``leaf-scope=`` line per path. NOT
+      ## fingerprinted: the action is never cached, and which leaves are
+      ## checked afterwards does not change what the bare holds.
 
   GitQueryKind* = enum
     gqkHeadSha
@@ -282,6 +289,8 @@ proc encodePayload(payload: GitVcsPayload): string =
   result.add("depth=" & $payload.depth & "\n")
   result.add("single-branch=" & (if payload.singleBranch: "1" else: "0") & "\n")
   result.add("base-sha=" & esc(payload.baseSha) & "\n")
+  for leaf in payload.leafScope:
+    result.add("leaf-scope=" & esc(leaf) & "\n")
 
 proc decodePayload(text: string): GitVcsPayload =
   proc unesc(value: string): string =
@@ -333,6 +342,7 @@ proc decodePayload(text: string): GitVcsPayload =
       except ValueError: result.depth = 0
     of "single-branch": result.singleBranch = value.strip() == "1"
     of "base-sha": result.baseSha = value
+    of "leaf-scope": result.leafScope.add(value)
     else:
       # Forward-compatible: ignore unknown keys so a payload written
       # by a newer M2.x build still decodes.
@@ -1915,14 +1925,16 @@ proc executeRefreshBare(payload: GitVcsPayload;
                "): " & byId.output.trimmed
              else: ", which succeeded without bringing it") & ")")
   # Shared-Clone-Pool-Integrity §4.2: a refresh is what strands a rewritten
-  # upstream's old commits, so every leaf registered with this pool is
-  # checked right after it (outside the bare lock so lock ordering remains
-  # strictly checkout -> pool). The fetches that depend on this action
-  # therefore run in leaves that have already been repaired. The messages
-  # travel on stdout; ``repro sync`` prints them.
+  # upstream's old commits, so the leaves of the payload's scope (the
+  # caller's workspace) registered with this pool are checked right after it
+  # (outside the bare lock so lock ordering remains strictly checkout ->
+  # pool), and no leaf of another workspace is. The fetches that depend on
+  # this action therefore run in leaves that have already been repaired. The
+  # messages travel on stdout; ``repro sync`` prints them.
   var leafMessages: seq[string]
   if checkLeaves:
-    leafMessages = messages(checkRegisteredLeaves(payload.binaryPath, bare))
+    leafMessages = messages(checkRegisteredLeaves(payload.binaryPath, bare,
+      payload.leafScope))
   var receipt = RefreshBareReceiptHeader & "\n"
   receipt.add("kind\t" & WorkspaceVcsKind & "\n")
   receipt.add("operation\trefresh-bare\n")
@@ -2698,7 +2710,8 @@ proc gitRefreshBareAction*(id: string; identity: GitToolIdentity;
                            remoteUrl, barePath, receiptPath: string;
                            cwd = ""; deps: openArray[string] = [];
                            cacheable = false;
-                           pinnedRevision = ""): BuildAction =
+                           pinnedRevision = "";
+                           leafScope: openArray[string] = []): BuildAction =
   ## RA-27 — engine action for the RA-5 shared-bare warm-up, so the per-URL
   ## network work runs on the ``vcs/fetch`` pool instead of a serial loop.
   ## ``cacheable = false``: the bare's freshness is live remote state, not a
@@ -2707,8 +2720,12 @@ proc gitRefreshBareAction*(id: string; identity: GitToolIdentity;
   ## ``pinnedRevision`` (a full commit id) makes it the home-profile catalog
   ## fetch: the action succeeds only with that commit in the bare (see
   ## ``executeRefreshBare``). It is part of the payload, so it is fingerprinted.
-  let payload = buildPayload(identity, gvoRefreshBare, remoteUrl, "", "",
+  ##
+  ## ``leafScope`` names the checkouts whose detector runs after the refresh
+  ## (``GitVcsPayload.leafScope``); the default checks none.
+  var payload = buildPayload(identity, gvoRefreshBare, remoteUrl, "", "",
     pinnedRevision, barePath, receiptPath)
+  payload.leafScope = @leafScope
   result = builtinAction(bakWorkspaceVcs, id, cwd = cwd,
     deps = deps, outputs = @[receiptPath], cacheable = cacheable,
     weakFingerprint = actionFingerprint(payload),

@@ -130,14 +130,15 @@ type
       ## without parsing prose. ``mceUnknown`` on every other proc's result.
     leafReports*: seq[LeafCheckReport]
       ## Set by ``refreshSharedBare``: the detector's report for every leaf
-      ## registered with the refreshed pool (Shared-Clone-Pool-Integrity
-      ## §4.2). The caller prints their messages.
+      ## of the caller's ``leafScope`` that is registered with the refreshed
+      ## pool and borrows from it (Shared-Clone-Pool-Integrity §4.2, "The
+      ## leaves a refresh checks"). The caller prints their messages.
 
   SharedBareProgressKind* = enum
     ## The potentially slow step ``refreshSharedBare`` is about to start.
     sbpFetch      ## fetching into the existing shared bare
     sbpClone      ## creating the shared bare (``git clone --bare``)
-    sbpLeafCheck  ## running the leaf detector in one registered borrower
+    sbpLeafCheck  ## running the leaf detector in one borrower of the scope
 
   SharedBareProgress* = object
     ## One event for a ``SharedBareProgressHook``.
@@ -1290,7 +1291,9 @@ proc ensureSharedBareRefspec*(gitBin, barePath: string): bool =
 
 proc poolIntegrityConfig*(gitBin, pool: string; readinessPass: bool;
                           notReadyReason: var string): seq[(string, string)] {.gcsafe.}
-proc checkRegisteredLeaves*(gitBin, pool: string; mode = lcmRepair;
+proc checkRegisteredLeaves*(gitBin, pool: string;
+                            leafScope: openArray[string];
+                            mode = lcmRepair;
                             progress: SharedBareProgressHook = nil):
     seq[LeafCheckReport] {.gcsafe.}
 proc registerLeafWithPool*(gitBin, leaf, pool: string): string {.gcsafe.}
@@ -1626,7 +1629,8 @@ proc onlyPoolBookkeeping(dir: string): bool =
   sawAny
 
 proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
-                        progress: SharedBareProgressHook = nil):
+                        progress: SharedBareProgressHook = nil;
+                        leafScope: openArray[string] = []):
     SharedCloneResult =
   ## Clone-if-missing / fetch-if-present the shared bare for ``fetchUrl``.
   ## Returns ``ok = true`` with the bare path populated, or ``ok = false``
@@ -1639,6 +1643,15 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
   ##
   ## ``progress``, when set, is told before the fetch or clone starts and
   ## before each borrower's leaf check (``SharedBareProgressHook``).
+  ##
+  ## ``leafScope`` names the checkouts the calling command reads or writes
+  ## (Shared-Clone-Pool-Integrity §4.2, "The leaves a refresh checks"): after
+  ## a fetch the detector runs in those of them that are registered with the
+  ## pool and borrow from it, and in no other. The default, none, is right
+  ## for every refresh that is not part of a workspace command (a gateway's,
+  ## the reset of a gateway's refs, the §4.5 repair, the catalog fetch). The
+  ## caller passes every checkout of its workspace, whatever URL it borrows:
+  ## the intersection with this pool's registry does the per-URL filtering.
   let bare = sharedBarePath(cacheRoot, fetchUrl)
   var checkLeaves = false
   template announce(step: SharedBareProgressKind) =
@@ -1732,11 +1745,12 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
             diagnostic: "cloned the shared bare but " & prepared)
   if checkLeaves:
     # A refresh is what makes a rewritten upstream's old commits unreachable
-    # here, so it is also the moment to look at every leaf that borrows them
-    # (Shared-Clone-Pool-Integrity §4.2). Run outside the bare lock so lock
-    # acquisition stays strictly checkout -> pool.
+    # here, so it is also the moment to look at the leaves of the calling
+    # command that borrow them (Shared-Clone-Pool-Integrity §4.2). Run outside
+    # the bare lock so lock acquisition stays strictly checkout -> pool.
     return SharedCloneResult(ok: true, sharedBarePath: bare,
-      leafReports: checkRegisteredLeaves(gitBin, bare, progress = progress))
+      leafReports: checkRegisteredLeaves(gitBin, bare, leafScope,
+        progress = progress))
   SharedCloneResult(ok: true, sharedBarePath: bare)
 
 # ---- bootstrap manifest cache population (RA-11) ---------------------------
@@ -4850,20 +4864,73 @@ proc checkLeaf*(gitBin, leaf: string; mode: LeafCheckMode;
         message: messageStaleRemoteRef(leaf, thePool, t.refName, t.id,
           logPath, removed)))
 
-proc checkRegisteredLeaves*(gitBin, pool: string; mode = lcmRepair;
+proc leafScopeKey(path: string): string =
+  ## One spelling of a checkout path as a lookup key: the lexical canonical
+  ## path ``registerBorrower`` writes, folded the way ``samePathOnDisk``
+  ## folds, so the lookup agrees with it.
+  result = canonicalLeafPath(path)
+  when defined(windows) or defined(macosx):
+    result = result.toLowerAscii()
+
+proc resolvedLeafScopeKey(path: string): string =
+  ## ``leafScopeKey`` of ``path`` with its symlinks resolved, or "" when it
+  ## cannot be resolved (a path that no longer exists). Resolving reads no
+  ## file of the checkout and takes no lock.
+  try:
+    leafScopeKey(expandFilename(path))
+  except OSError:
+    ""
+
+proc leafScopeKeys(leafScope: openArray[string]): HashSet[string] =
+  ## The spellings a checkout of ``leafScope`` may have been registered under
+  ## (§3.2): its lexical canonical path and, for a checkout reached through a
+  ## symlink, its resolved path too.
+  for leaf in leafScope:
+    if leaf.len == 0:
+      continue
+    result.incl(leafScopeKey(leaf))
+    let resolved = resolvedLeafScopeKey(leaf)
+    if resolved.len > 0:
+      result.incl(resolved)
+
+proc inLeafScope(leaf: string; keys: HashSet[string]): bool =
+  ## Whether the registry entry ``leaf`` names a checkout of the scope. The
+  ## entry keeps the spelling the registering command used, which may run
+  ## through a symlink the scope's spelling does not (macOS's ``/var`` is
+  ## ``/private/var``; a workspace cut through a linked directory), so the
+  ## entry's resolved path is compared too. Otherwise the command's own
+  ## checkout would be silently skipped.
+  if leafScopeKey(leaf) in keys:
+    return true
+  let resolved = resolvedLeafScopeKey(leaf)
+  resolved.len > 0 and resolved in keys
+
+proc checkRegisteredLeaves*(gitBin, pool: string;
+                            leafScope: openArray[string];
+                            mode = lcmRepair;
                             progress: SharedBareProgressHook = nil):
     seq[LeafCheckReport] {.gcsafe.} =
-  ## §4.2: after a refresh of ``pool``, run the detector in every leaf
-  ## registered with it that still borrows from it.
+  ## §4.2, "The leaves a refresh checks": after a refresh of ``pool``, run
+  ## the detector in each leaf of ``leafScope`` that is registered with the
+  ## pool and still borrows from it. An empty scope checks nothing.
+  ##
+  ## The registry lists checkouts in every workspace on the host, and the
+  ## detector configures a leaf, takes its checkout lock and may refill it
+  ## through lazy fetches. Run over the whole registry it wrote the git
+  ## configuration of workspaces in use by other sessions and took one lock
+  ## per borrower per pool, so a registered leaf outside the scope is not
+  ## read here (its path may be resolved, but no ``dirExists``, no alternates
+  ## read, no lock): it is repaired on
+  ## its own next touch, by ``shared-clones migrate`` or by ``health --fix``.
   ##
   ## The leaves are selected before any is checked so ``progress`` can
-  ## number them ``[i/N]``: this pass visits a checkout in every workspace on
-  ## the host that borrows the pool, and a caller reporting it as a count is
-  ## what tells a user the command is moving.
+  ## number them ``[i/N]``.
+  let keys = leafScopeKeys(leafScope)
   var leaves: seq[string]
-  for leaf in readBorrowers(pool):
-    if dirExists(leaf) and isWiredTo(leaf, pool):
-      leaves.add(leaf)
+  if keys.len > 0:
+    for leaf in readBorrowers(pool):
+      if inLeafScope(leaf, keys) and dirExists(leaf) and isWiredTo(leaf, pool):
+        leaves.add(leaf)
   for i, leaf in leaves:
     if progress != nil:
       progress(SharedBareProgress(kind: sbpLeafCheck, bare: pool, leaf: leaf,

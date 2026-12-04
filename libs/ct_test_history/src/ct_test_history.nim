@@ -90,6 +90,7 @@ import runquota_client
 import runquota_protocol
 
 when defined(linux):
+  import runquota_host
   import runquota_host_linux
 elif defined(windows):
   import runquota_host_windows
@@ -260,7 +261,7 @@ proc sampleProcessTreeRss*(rootPid: uint64): uint64 =
   ## never fire).
   let sample =
     when defined(linux):
-      sampleLinuxProcessTreeTelemetry(rootPid)
+      sampleLinuxProcessTreeTelemetry(procRootFromEnvironment(), rootPid)
     elif defined(windows):
       sampleWindowsProcessTreeTelemetry(rootPid)
     else:

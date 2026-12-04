@@ -3073,8 +3073,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         flag to is string,
           help = "The target revision (default: the sibling checkout's HEAD)"
         flag repoRoot is string,
-          help = "The repo whose recipes and locks are updated (default: the " &
-            "git top level of the current directory)"
+          help = "The project whose recipes and locks are updated " &
+            "(default: the nearest directory holding a repro.lock, from " &
+            "the current directory up to its git top level; else the top " &
+            "level)"
         flag allowPinRegression is seq[string],
           help = "Allow a target behind, or diverged from, a current " &
             "resolution (comma-separated; `$REPRO_ALLOW_PIN_REGRESSION` is " &

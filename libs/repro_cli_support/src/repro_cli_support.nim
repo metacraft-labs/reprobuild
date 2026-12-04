@@ -179,6 +179,8 @@ import repro_runquota
 import repro_runquota/stats_query
 import repro_runquota/store_status
 import runquota_cli_support/launcher_enforcement
+import runquota_ipc/daemon_pin
+from runquota_core/image_digest import imageDigestOf
 import runquota_daemon/host_config
 import runquota_process/enforcement
 import runquota_process/memory_cap_unit
@@ -8532,6 +8534,7 @@ proc providerCompileBuildAction(plan: ProviderCompilePlan;
     inputs = inputs,
     outputs = providerCompileOutputs(artifactPath, plan.outputBinaryPath),
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = providerCompileCacheable(plan),
     # `actionFingerprint` covers the inner `nim c`; the helper's own command
     # line (where it writes, which libraries it compiles against) is keyed
@@ -13313,6 +13316,7 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
     outputs = @[edge.edgePlan.outputBinaryPath, edge.edgeArtifactPath,
       recipeRelativeProviderVerdictPath(edge.edgeArtifactPath)],
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = keyedOnArgv(edge.edgePlan.providerCompileActionKey,
       keyedCommand),
@@ -13834,6 +13838,17 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
   # this does not go through `actionPathDecision`; the entry is composed in
   # the one place both recipe compiles share.
   extractEnv.add(recipeCompilePathEnvForModule(modulePath))
+  # `LD_LIBRARY_PATH` declared empty. The extraction links its runner, and
+  # GNU ld reads the variable to find the libraries a linked shared library
+  # needs, so an inherited one was recorded by value: a test harness or a
+  # Nix dev shell that sets it re-extracted every interface of an
+  # up-to-date build (measured, `environment: LD_LIBRARY_PATH`). Nothing the
+  # extraction runs needs it: its programs carry their library paths in
+  # their RPATH, and the extraction succeeds with an unrelated value.
+  # Declaring the value keeps it out of the caller's hands, as `PATH` above.
+  # (macOS's loader and linker do not read it.)
+  when not defined(windows):
+    extractEnv.add("LD_LIBRARY_PATH=")
   # The temporary directory, declared inside the extraction's own scratch
   # (an ignored input prefix below), as the provider compile declares one in
   # its home: the C compiler writes its temporaries there and the compile
@@ -13871,6 +13886,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
     inputs = inputs,
     outputs = interfaceExtractionOutputs(edgeArtifact, edgeStub),
     commandStatsId = "repro interface extract edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = edgeIdentity,
     # A copy of the recipe carries new mtimes; HYBRID compares its content
@@ -28233,17 +28249,36 @@ proc endProgressItems(mode: BuildProgressMode; isTty: bool) {.gcsafe.} =
     stderr.write("\r\27[2K")
     stderr.flushFile()
 
+proc workspaceLeafScope(workspaceRoot: string;
+                        repos: openArray[ResolvedRepo]): seq[string] =
+  ## The participating checkouts of the workspace at ``workspaceRoot``: the
+  ## leaves a shared-pool refresh made by a command run in that workspace
+  ## checks afterwards (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a
+  ## refresh checks"). Every declared path, checked out or not and whatever
+  ## URL it borrows: ``refreshSharedBare`` intersects the list with the
+  ## refreshed pool's registry, which skips the rest. Pass the participating
+  ## set BEFORE ``--only`` / ``--except`` / tag narrowing: the scope is the
+  ## workspace, not the repos a run selects.
+  for repo in repos:
+    if repo.path.len > 0:
+      result.add(absolutePath(workspaceRoot / repo.path))
+
 proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
                                 label, purpose: string; emitProgress: bool;
-                                mode: BuildProgressMode): SharedCloneResult =
+                                mode: BuildProgressMode;
+                                leafScope: openArray[string]):
+    SharedCloneResult =
   ## ``refreshSharedBare`` for a command that reports progress. ``label``
   ## prefixes every line (``workspace sync``); ``purpose`` says what the
-  ## refresh is for (``to clone <path>``).
+  ## refresh is for (``to clone <path>``); ``leafScope`` names the checkouts
+  ## the command reads or writes, the only ones the post-refresh detector
+  ## runs in (``workspaceLeafScope``).
   ##
   ## Why it exists: a refresh fetches (or clones) into the shared bare and
-  ## then runs the leaf detector in every checkout on the host that borrows
-  ## from it (Shared-Clone-Pool-Integrity.md §4.2). On a host with a few
-  ## dozen sibling workspaces that is minutes of work with nothing on stderr:
+  ## then runs the leaf detector in the command's own checkouts that borrow
+  ## from it (Shared-Clone-Pool-Integrity.md §4.2). Before that was confined
+  ## to them it ran in every borrower on the host, and on a host with a few
+  ## dozen sibling workspaces that was minutes of work with nothing on stderr:
   ## `repro sync --only <repo>` for a repo with no checkout printed
   ## ``checking 1 repositories...`` and then nothing until the clone was
   ## done, which a user cannot tell from a hang. CLI/sync.md "Progress and
@@ -28253,7 +28288,8 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
   ## announcement is a phase line, printed in every progress mode; the
   ## borrowers are per-item lines (``emitProgressItem``).
   if not emitProgress:
-    return refreshSharedBare(gitBin, cacheRoot, fetchUrl)
+    return refreshSharedBare(gitBin, cacheRoot, fetchUrl,
+      leafScope = leafScope)
   let isTty = isatty(stderr)
   let hook: SharedBareProgressHook =
     proc (event: SharedBareProgress) {.closure, gcsafe.} =
@@ -28270,7 +28306,7 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
         emitProgressItem(mode, isTty, label &
           ": checking borrowing checkout [" & $event.index & "/" &
           $event.total & "] " & event.leaf & "...")
-  result = refreshSharedBare(gitBin, cacheRoot, fetchUrl, hook)
+  result = refreshSharedBare(gitBin, cacheRoot, fetchUrl, hook, leafScope)
   endProgressItems(mode, isTty)
 
 proc runManifestRefreshHookCommand*(hookName, currentRepo: string;
@@ -29247,6 +29283,16 @@ proc findRunQuotaDaemonBin*(): string =
   ##   1. ``$RUNQUOTAD_BIN`` env override (highest priority — operator
   ##      explicit choice; used by the nix dev-shell flake.nix to point
   ##      at the locally-built daemon).
+  ##   1b. The PER-USER PIN (``runquota daemon pin``;
+  ##      ``runquota_ipc/daemon_pin``), POSIX only: every session of the
+  ##      user that sets no ``RUNQUOTAD_BIN`` names the same candidate, so
+  ##      two dev shells carrying different images no longer ask each
+  ##      other's per-user daemon to make way. A pin that no longer applies
+  ##      raises
+  ##      ``DaemonPinError`` -- deliberately not an ``OSError``, so the
+  ##      callers that fall back to "no candidate" on an unusable
+  ##      ``RUNQUOTAD_BIN`` do not swallow it: a pin that quietly stopped
+  ##      applying would restart the war.
   ##   2. ``runquotad`` on ``$PATH`` (``findExe``). Covers nix dev-shells,
   ##      direnv-managed shells, system installs.
   ##   3. Sibling-repo discovery: ``../runquota/build/bin/runquotad{.exe}``
@@ -29265,6 +29311,9 @@ proc findRunQuotaDaemonBin*(): string =
       raise newException(OSError, "RUNQUOTAD_BIN is not executable: " & result)
     if executableFile(result):
       return
+  let pinned = readDaemonPin()
+  if pinned.isSome:
+    return pinned.get
   result = findExe("runquotad")
   if result.len > 0:
     return
@@ -29924,7 +29973,7 @@ when not defined(windows):
     if carried.args.len == 0:
       args.add(["--idle-exit-after", $idleSeconds])
     args.add(withCarriedSettings(budget.args, carried.args))
-    let logPath = socket.parentDir / userEndpointLogName
+    let logPath = userDaemonLogPath(socket)
     let logFd = openUserDaemonLog(logPath)
     var launch: UserDaemonLaunch
     try:
@@ -30043,7 +30092,14 @@ when not defined(windows):
       "`RUNQUOTA_SOCKET=<its socket> RUNQUOTA_ENDPOINT_SCOPE=private`), or " &
       "without RunQuota (`" & RunQuotaBypassFlag & "`)"
 
-  proc adoptOrStartUserRunQuota(runquotad: string): owned(Process) =
+  type UserDaemonRefusedError = object of OSError
+    ## The daemon at a per-user socket answered this client's `Hello` with a
+    ## refusal. Carries the socket and the daemon's own words, so the caller
+    ## can start a daemon beside it (`adoptOrStartUserRunQuota`).
+    socket: string
+    refusal: string
+
+  proc adoptOrStartUserRunQuotaOn(runquotad, socket: string): owned(Process) =
     ## THE SHARED PER-USER DAEMON (reprobuild-pm
     ## `spec/RunQuota-Host-Configuration.md`, "The shared per-user daemon
     ## (POSIX)"). On a host with no provisioned service, every invocation of
@@ -30086,11 +30142,17 @@ when not defined(windows):
     ## every other client and not help, so the loop fails at once, quoting
     ## the daemon's diagnostic (`probeRunQuotaDaemon`, `rdaRefused`). Before
     ## the probe kept the two apart, a refusal read as case 3: the loop
-    ## waited out the deadline and then advised stopping the daemon.
+    ## waited out the deadline and then advised stopping the daemon. It
+    ## raises `UserDaemonRefusedError`, an `OSError` carrying the socket and
+    ## the refusal, after leaving the start lock and the environment as it
+    ## found them; `adoptOrStartUserRunQuota` then starts one beside it.
+    ##
+    ## `socket` is the per-user socket, or a daemon-beside socket in the same
+    ## verified directory (`besideUserSocketName`).
+    # The idle period is validated BEFORE anything is created: an invalid one
+    # is an error with nothing left behind, the directory included.
     let idleSeconds = autoRunQuotaIdleExitSeconds()
-    let directory = userEndpointDir()
-    ensureUserEndpointDir(directory)
-    let socket = directory / endpointSocketName
+    ensureUserEndpointDir(socket.parentDir)
     let previous = saveRunQuotaEnvironment()
     # PUBLISHED BEFORE THE LOOP, so every probe below -- the reachability
     # check, the handover, the hold -- addresses this endpoint under the
@@ -30126,8 +30188,11 @@ when not defined(windows):
           if present: probeRunQuotaDaemon()
           else: RunQuotaDaemonProbe(answer: rdaUnreachable)
         if probe.answer == rdaRefused:
-          raise newException(OSError, refusedUserDaemonMessage(socket,
-            probe.refusal))
+          var refused = newException(UserDaemonRefusedError,
+            refusedUserDaemonMessage(socket, probe.refusal))
+          refused.socket = socket
+          refused.refusal = probe.refusal
+          raise refused
         if probe.answer == rdaAnswered:
           let report = decideRunQuotaHandover(runquotad)
           if report.note.len > 0:
@@ -30163,6 +30228,41 @@ when not defined(windows):
     finally:
       if not published:
         restoreRunQuotaEnvironment(previous)
+
+  proc adoptOrStartUserRunQuota(runquotad: string): owned(Process) =
+    ## The per-user adopt-or-start (`adoptOrStartUserRunQuotaOn`) on this
+    ## user's per-user socket. When the daemon there REFUSES this client's
+    ## handshake, start or adopt this install's daemon BESIDE it, on the
+    ## socket named by the candidate's image (`besideUserSocketName`). The
+    ## refusing daemon is left alone: it serves the user's
+    ## other clients, and neither asking nor waiting changes its answer. Two
+    ## daemons of one user each admit against the whole budget, which is why
+    ## the choice is said on stderr every time. Without a candidate to digest
+    ## there is no beside socket to name, and the refusal stands as before.
+    # Computed only: `adoptOrStartUserRunQuotaOn` creates and verifies the
+    # directory once it has validated its inputs.
+    let directory = userEndpointDir()
+    let socket = directory / endpointSocketName
+    try:
+      return adoptOrStartUserRunQuotaOn(runquotad, socket)
+    except UserDaemonRefusedError as refused:
+      let digest = if runquotad.len > 0: imageDigestOf(runquotad) else: ""
+      let besideName = besideUserSocketName(digest)
+      if besideName.len == 0:
+        raise
+      let beside = directory / besideName
+      try:
+        stderr.writeLine("repro: note: runquotad at " & refused.socket &
+          " refused this client (" & refused.refusal & "); it is left " &
+          "serving its other clients, and this build uses " & runquotad &
+          " beside it at " & beside & ". Two daemons of this user each " &
+          "admit against the whole budget until one of them idles out; " &
+          "`runquota daemon pin` makes every session of this user name one " &
+          "runquotad")
+        stderr.flushFile()
+      except IOError, OSError:
+        discard
+      return adoptOrStartUserRunQuotaOn(runquotad, beside)
 
 when defined(windows):
   proc spawnDetachedRunQuotaDaemon*(runquotad: string;
@@ -30524,7 +30624,12 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     let runquotad = invocationRunQuotaDaemonBinFor(
       try: findRunQuotaDaemonBin()
       except OSError: "")
-    if inheritedSocket.len > 0 and inheritedSocket == userSocket:
+    # A DAEMON-BESIDE socket an outer `repro` published is per-user too
+    # (`isBesideUserSocket`): the nested one runs the same adopt-or-start,
+    # is refused at the per-user socket the same way, and so names the same
+    # beside socket.
+    if inheritedSocket.len > 0 and (inheritedSocket == userSocket or
+        isBesideUserSocket(inheritedSocket, userSocket)):
       return adoptOrStartUserRunQuota(runquotad)
     if getEnv("RUNQUOTA_ENDPOINT_SCOPE") == "private":
       try:
@@ -47010,6 +47115,12 @@ type
       ## of ``repro branch`` from its ``--except`` (CLI/branch.md §"--except"),
       ## whose excluded repos stay members of the new workspace but must get no
       ## checkout there. The membership this init records is unaffected.
+    sourceLeafScope: seq[string]
+      ## Internal, no command-line flag: the checkouts of the workspace the
+      ## fork form of ``repro branch`` cuts from. A shared-pool refresh this
+      ## init makes checks those leaves as well as the new workspace's
+      ## (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a refresh
+      ## checks"); a plain ``init`` leaves it empty.
 
   WorkspaceInitResolution = object
     project: ResolvedProject
@@ -48871,6 +48982,10 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
   # standalone (no ``--reference``) and the accelerator is a no-op for it.
   let cacheRoot = cloneObjectsRoot(args.cloneObjects, args.workspaceRoot)
   var sharedBareByUrl = initTable[string, string]()
+  # The leaves a refresh checks (§4.2): this workspace's, and, for a fork, the
+  # source workspace's. Never another workspace's.
+  let leafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos) &
+    args.sourceLeafScope
   #
   # ``init`` has no ``--progress`` flag; it reports like the default
   # single-line mode (``refreshSharedBareAnnounced``): the refresh is
@@ -48881,7 +48996,8 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
     if sharedBareByUrl.hasKey(fetchUrl):
       return sharedBareByUrl[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
-      fetchUrl, "workspace init", "to clone " & path, not args.json, bpmLine)
+      fetchUrl, "workspace init", "to clone " & path, not args.json, bpmLine,
+      leafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -56044,11 +56160,17 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
                              workspaceRoot, cacheRoot: string;
                              repos: seq[ResolvedRepo];
                              emitProgress: bool;
-                             progressMode: BuildProgressMode):
+                             progressMode: BuildProgressMode;
+                             leafScope: seq[string]):
     Table[int, RepoRelocationOutcome] =
   ## Decide and perform the relocation for every declared repo that has a
   ## `previously` list. Per-repo atomicity throughout: one repo awaiting a
   ## decision must not block the other hundred.
+  ##
+  ## ``leafScope`` is the workspace's participating checkouts
+  ## (``workspaceLeafScope``); the checkouts at declared previous paths are
+  ## added to it, since this pass reads them. A refresh made here runs the
+  ## leaf detector in those only (Shared-Clone-Pool-Integrity.md §4.2).
   ##
   ## MUTATING, and therefore NOT called under `--dry-run`. The dry run's
   ## relocation line comes from the plan preview in `executeWorkspaceSync`
@@ -56077,6 +56199,11 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     if repo.path notin liveByPath:
       liveByPath[repo.path] = repo.name
   var bareForUrl = initTable[string, string]()
+  var relocationLeafScope = leafScope
+  for repo in repos:
+    for prior in repo.previously:
+      if prior.path.len > 0:
+        relocationLeafScope.add(absolutePath(workspaceRoot / prior.path))
 
   for repoIdx, repo in repos:
     if repo.previously.len == 0:
@@ -56394,11 +56521,11 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     if cacheRoot.len > 0 and newCloneUrl.len > 0:
       if newCloneUrl notin bareForUrl:
         # Announced like the clone-path refresh: it runs the same leaf
-        # detector over every borrower on the host.
+        # detector over this workspace's borrowers.
         let refreshed = refreshSharedBareAnnounced(identity.binaryPath,
           cacheRoot, newCloneUrl, "workspace sync",
           "to verify the relocation of '" & repo.name & "'", emitProgress,
-          progressMode)
+          progressMode, relocationLeafScope)
         emitLeafReports(refreshed.leafReports)
         bareForUrl[newCloneUrl] =
           if refreshed.ok: refreshed.sharedBarePath else: ""
@@ -56770,6 +56897,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   report.project = resolved.projectName
   report.scopeProjects = args.scopeProjects
   report.dryRun = args.dryRun
+  # The leaves a shared-pool refresh made by this sync checks: every
+  # participating checkout of this workspace, taken before the narrowing
+  # below, and never another workspace's (Shared-Clone-Pool-Integrity.md
+  # §4.2, "The leaves a refresh checks"; CLI/sync.md phase 3).
+  let syncLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
 
   # Narrow the participating set: scope projects, then RA-18 manifest tags,
   # then ``--only`` / ``--except`` / ``--filter``. All three go through
@@ -56845,7 +56977,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   let relocations = relocateDeclaredRenames(identity, args.workspaceRoot,
     cloneObjectsRoot(args.cloneObjects, args.workspaceRoot), resolved.repos,
     emitProgress = not args.json and args.progressMode != bpmQuiet,
-    progressMode = args.progressMode)
+    progressMode = args.progressMode, leafScope = syncLeafScope)
 
   alignWorkspaceRemotes(args.workspaceRoot, resolved.repos, identity)
 
@@ -56956,7 +57088,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   # removes remote-tracking refs whose commit exists nowhere (message A) and
   # explains, without touching anything, a branch of the user's that depends
   # on a commit that is gone (message B). The pool refreshes below run it
-  # again, for every registered leaf, once the refresh has moved the pool.
+  # again once the refresh has moved the pool, in this workspace's leaves of
+  # that pool only (``syncLeafScope``); a leaf of another workspace is left
+  # to its own next touch (Shared-Clone-Pool-Integrity §4.2).
   block sharedCloneLeaves:
     var reports: seq[LeafCheckReport]
     # One set for the whole pass: a repository that is a submodule of more
@@ -57047,7 +57181,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
         var ra = gitRefreshBareAction(rid, identity,
           remoteUrl = cloneUrl, barePath = barePath,
           receiptPath = ".repro" / "workspace" / "receipts" /
-            (rid & ".receipt"))
+            (rid & ".receipt"), leafScope = syncLeafScope)
         ra.cwd = args.workspaceRoot
         ra.pool = SyncFetchPool
         ra.poolUnits = 1'u32
@@ -57278,7 +57412,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
       return sharedBareForClone[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
       fetchUrl, "workspace sync", "to clone " & path, emitProgress,
-      args.progressMode)
+      args.progressMode, syncLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -58007,6 +58141,9 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
 
   var resolved = resolveSyncBaseProject(args, "repro workspace sync")
   result.project = resolved.projectName
+  # The leaves a clone-phase refresh checks (§4.2), as in
+  # ``executeWorkspaceSync``: the whole participating set, before narrowing.
+  let syncLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
 
   resolved.repos = narrowSyncRepoSet(args, args.workspaceRoot, resolved.repos,
     "repro workspace sync")
@@ -58168,7 +58305,7 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     # Announced for the same reason as in ``executeWorkspaceSync``.
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath,
       clonePoolRoot, fetchUrl, "workspace sync", "to clone " & path,
-      emitProgress, args.progressMode)
+      emitProgress, args.progressMode, syncLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -59310,6 +59447,9 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
 
   let cacheRoot = cloneObjectsRoot(args.cloneObjects, args.workspaceRoot)
   var sharedBareByUrl = initTable[string, string]()
+  # The leaves a refresh checks (§4.2): this workspace's participating
+  # checkouts, never another workspace's.
+  let pullLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
   # ``pull`` has neither ``--progress`` nor ``--json``; its refresh is
   # announced as ``init``'s is (``refreshSharedBareAnnounced``).
   proc sharedReferenceFor(fetchUrl, path: string): string =
@@ -59318,7 +59458,8 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
     if sharedBareByUrl.hasKey(fetchUrl):
       return sharedBareByUrl[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
-      fetchUrl, "workspace pull", "to clone " & path, true, bpmLine)
+      fetchUrl, "workspace pull", "to clone " & path, true, bpmLine,
+      pullLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     sharedBareByUrl[fetchUrl] = reference
@@ -94822,6 +94963,11 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
   # `--except`: the excluded repos stay members (init records the whole set)
   # but get no checkout.
   initArgs.excludedRepos = parsed.exceptRepos
+  # A shared-pool refresh during the cut checks the source workspace's
+  # checkouts as well as the new ones, and no other workspace's
+  # (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a refresh checks").
+  for state in states:
+    initArgs.sourceLeafScope.add(absolutePath(state.srcPath))
   var initOutcome: WorkspaceInitOutcome
   try:
     initOutcome = executeWorkspaceInit(initArgs)
@@ -111364,6 +111510,28 @@ proc lockUpdateGitTopLevel(dir: string): string =
     discard
   ""
 
+proc lockUpdateProjectRoot*(dir: string): string =
+  ## The project `repro lock update` run in ``dir`` operates on: the nearest
+  ## directory from ``dir`` up to its git top-level that holds a committed
+  ## `repro.lock`, so a nested project (its own `repro.nim` and `repro.lock`
+  ## below the repository root) is updated in its own lock, as `repro lock
+  ## refresh .` is. Without one, the top-level (else ``dir``), which may hold
+  ## only a `flake.lock`.
+  let start = os.normalizedPath(absolutePath(dir))
+  let top = lockUpdateGitTopLevel(start)
+  let stop = if top.len > 0: os.normalizedPath(absolutePath(top)) else: start
+  var cur = start
+  while true:
+    if fileExists(extendedPath(cur / CommittedLockFileName)):
+      return cur
+    if cur == stop: break
+    let parent = parentDir(cur)
+    if parent.len == 0 or parent == cur or
+        not (cur.startsWith(stop & DirSep) or cur == stop):
+      break
+    cur = parent
+  stop
+
 proc runLockUpdateNix(root: string; inputs: openArray[string]):
     tuple[ok: bool; output: string] =
   ## `nix flake update <inputs…> --flake <root>`: re-lock exactly the named
@@ -111452,6 +111620,32 @@ proc nixSaid(output: string): string =
   for line in output.splitLines():
     if line.strip().len > 0: result.add("\n  nix: " & line)
 
+proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
+    revisions: openArray[string]; dir: string): string =
+  ## A bare, blob-less mirror of ``url`` at ``dir`` holding the commits of
+  ## ``revisions``, for judging the direction of a move when this machine has
+  ## no checkout of the repository. Returns "" on success, else why not.
+  ##
+  ## Only history is needed (`git rev-list` over commits), so no blob is
+  ## fetched. The revisions are asked for by id first; a server that refuses
+  ## an unadvertised id is asked for its branches and tags instead.
+  if url.len == 0:
+    return "the lock records no url to fetch it from"
+  let init = gitRunPlain(git, ["init", "-q", "--bare", dir])
+  if init.code != 0:
+    return "`git init --bare " & dir & "` failed (" & init.output.strip() & ")"
+  var wanted: seq[string]
+  for r in revisions:
+    if r.len > 0 and r notin wanted: wanted.add(r)
+  let byId = gitRunPlain(git, @["-C", dir, "fetch", "-q",
+    "--filter=blob:none", "--no-tags", url] & wanted)
+  if byId.code == 0: return ""
+  let byRefs = gitRunPlain(git, ["-C", dir, "fetch", "-q",
+    "--filter=blob:none", url, "+refs/heads/*:refs/heads/*",
+    "+refs/tags/*:refs/tags/*"])
+  if byRefs.code == 0: return ""
+  "fetching " & url & " failed (" & byRefs.output.strip() & ")"
+
 proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   ## The whole of `repro lock update` (see the section comment). Never
   ## raises; every outcome is in the result, and every file is either fully
@@ -111462,9 +111656,18 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   let flakeLockPath = root / "flake.lock"
   let reproNimPath = root / "repro.nim"
   let reproLockPath = root / CommittedLockFileName
+  # Every refusal names the lock it read, so a refusal shows which project
+  # the command resolved (a nested project's lock or its repository's).
+  let lockReadLine =
+    if fileExists(extendedPath(reproLockPath)):
+      "the lock this update read: " & reproLockPath
+    else:
+      "no " & CommittedLockFileName & " at " & root & " (the project this " &
+        "update resolved)"
   template refuseNow(code: int; line: string) =
     result.exitCode = code
     result.refusal.add(line)
+    result.refusal.add(lockReadLine)
     return
   if req.dependency.len == 0:
     refuseNow(LockUpdateExitUsage, "missing <dependency>")
@@ -111723,8 +111926,45 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         ": compare them with git and restore them by hand")
     else:
       result.refusal.add("nothing was written: every file is as it was")
+    result.refusal.add(lockReadLine)
     result.written = @[]
     return
+  # No checkout to judge a direction in: a blob-less mirror fetched from the
+  # url the lock records, made only when a resolution would actually move,
+  # and removed when the update ends.
+  var mirror = ""
+  var mirrorTried = false
+  var mirrorDetail = ""
+  defer:
+    if mirror.len > 0:
+      try: removeDir(extendedPath(parentDir(mirror)))
+      except CatchableError: discard
+  proc judgeIn(): string =
+    if checkout.len > 0: return checkout
+    if mirrorTried: return mirror
+    mirrorTried = true
+    var url = ""
+    var revs = @[target]
+    for i in reproOfRepo:
+      if url.len == 0: url = ld.deps[i].coordinates.url
+      revs.add(ld.deps[i].coordinates.revision.toLowerAscii())
+    for r in flakeOfRepo:
+      if url.len == 0 and r.url.len > 0 and not r.url.startsWith("path:"):
+        url = r.url
+      revs.add(r.lockedRev.toLowerAscii())
+    let fetchUrl =
+      if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
+    try:
+      let scratch = createTempDir("repro-lock-update-", "")
+      let dir = scratch / "mirror.git"
+      mirrorDetail = fetchLockUpdateMirror(git, fetchUrl, revs, dir)
+      if mirrorDetail.len == 0:
+        mirror = dir
+      else:
+        removeDir(scratch)
+    except CatchableError as err:
+      mirrorDetail = "no mirror could be made (" & err.msg & ")"
+    mirror
   try:
     if branchTip:
       # No checkout and every flake resolution follows a branch: the target
@@ -111769,8 +112009,12 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
           var aheadBy, behindBy = 0
           var detail = "there is no checkout of " & identity & " here to " &
             "decide the direction in"
-          if checkout.len > 0:
-            let cls = classifySiblingPin(git, checkout, cur, target)
+          let judgeDir = judgeIn()
+          if judgeDir.len == 0 and mirrorDetail.len > 0:
+            detail = detail & ", and a mirror fetched to judge it in " &
+              "could not be made: " & mirrorDetail
+          if judgeDir.len > 0:
+            let cls = classifySiblingPin(git, judgeDir, cur, target)
             relation = cls.relation
             aheadBy = cls.aheadBy
             behindBy = cls.behindBy
@@ -112251,8 +112495,7 @@ proc runReproLockUpdate*(c: ReproCommandLineLockUpdate): int =
       "`repro lock update --help`)")
     return LockUpdateExitUsage
   if req.repoRoot.len == 0:
-    let top = lockUpdateGitTopLevel(getCurrentDir())
-    req.repoRoot = if top.len > 0: top else: getCurrentDir()
+    req.repoRoot = lockUpdateProjectRoot(getCurrentDir())
   let envAllowance = parsePinRegressionAllowance(getEnv(PinRegressionAllowEnv))
   for n in envAllowance.names:
     if n notin req.allowRegression: req.allowRegression.add(n)
