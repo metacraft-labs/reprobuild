@@ -1628,6 +1628,25 @@
 ## ``bootstrap-skips-floor``                  bootstrap writes no floor for
 ##                                            the target the agent is
 ##                                            enrolled for (G58)
+## ``harvest-numbers-any-detector``           the privileged harvest numbers
+##                                            and signs whatever a source
+##                                            holds, whichever detector
+##                                            wrote it (G57, G58)
+## ``floor-carrier-harvested-accepted``       a floor is taken from a tick
+##                                            heartbeat the harvest numbered
+##                                            (G58)
+## ``floor-regression-ignored``               the off-host check ignores a
+##                                            tick reporting a lower floor
+##                                            than an earlier one (G58)
+## ``floor-initial-overwrites``               ``floor-recover --initial``
+##                                            writes 0 over a floor that is
+##                                            there (G58)
+## ``evidence-counter-mode-unchecked``        a counter writable by its
+##                                            group or others still assigns
+##                                            numbers (G57)
+## ``evidence-seq-empty-complete``            a marked host from which no
+##                                            number was received reads
+##                                            ``complete`` (DET-AO-11)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -1668,6 +1687,16 @@ const
                           "floor-recovery-unverified",
                           "floor-recovery-lowers-floor",
                           "bootstrap-skips-floor",
+                          # The review of both (G57, G58): what the harvest
+                          # may number, the floor's carriers and regression,
+                          # the initial floor, the counter's mode, and the
+                          # status of an empty marked stream.
+                          "harvest-numbers-any-detector",
+                          "floor-carrier-harvested-accepted",
+                          "floor-regression-ignored",
+                          "floor-initial-overwrites",
+                          "evidence-counter-mode-unchecked",
+                          "evidence-seq-empty-complete",
                           # Not a falsifier: a failure injected once
                           # (while /var/tmp/repro-addon-fail-before-ledger
                           # exists) after the flip and before the ledger

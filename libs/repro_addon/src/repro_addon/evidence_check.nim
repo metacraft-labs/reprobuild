@@ -69,6 +69,7 @@ import repro_deploy_agent/manifest
 
 import ./attestation
 import ./evidence_seq
+import ./floor_record
 import ./generation0
 import ./mutations
 
@@ -138,8 +139,10 @@ type
       ## contained (by an operator, decision 51) | retired | self-test |
       ## unproven (alive, and no positive control tripped: DET-4); for the
       ## ``evidence-seq`` row (DET-AO-11): complete | incomplete (a
-      ## DET-AO-11 alert stands for the host) | not-numbered (no record of
-      ## the host carries a number: a host from before the sequence)
+      ## DET-AO-11 alert stands for the host) | none-received (a marked
+      ## host from which the sink has received no number yet: nothing to
+      ## call complete) | not-numbered (a host without a ``numbered@``
+      ## mark)
     detections*: int
     detail*: string
 
@@ -733,8 +736,10 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
   ##   carried one (G57 review finding F4).
   ##
   ## The status (``evidence-seq``) never contradicts an alert: ``incomplete``
-  ## when any DET-AO-11 alert stands; otherwise ``complete`` only for a
-  ## marked host (its detail names the number it is judged from), and
+  ## when any DET-AO-11 alert stands; otherwise ``none-received`` for a
+  ## marked host the sink has no number from yet (a stream with nothing in
+  ## it is not a complete one), ``complete`` for a marked host with numbers
+  ## (its detail names the number it is judged from), and
   ## ``not-numbered`` for a host without a mark. Completeness cannot be
   ## claimed for an unmarked host even when its records carry numbers: its
   ## shipping unit may have stripped or dropped every record before the
@@ -884,6 +889,8 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
   result.status = DetectorStatus(host: host, detector: "evidence-seq",
     detections: result.alerts.len,
     status: (if result.alerts.len > 0: "incomplete"
+             elif marked and got.len == 0 and
+                 not mutated("evidence-seq-empty-complete"): "none-received"
              elif marked: "complete"
              else: "not-numbered"),
     detail: (if marked: $got.len & " number(s) received" &
@@ -896,6 +903,66 @@ proc checkEvidenceSequence*(host: string; stream: openArray[EvidenceEntry];
              else: "no record carries a host evidence number, and the " &
                "hosts file has no numbered@ mark for the host: not judged " &
                "(nothing shows whether records were dropped)"))
+
+proc checkFloorRegression*(host: string; stream: openArray[EvidenceEntry];
+                           hostIds, keys: openArray[string]): seq[Alert] =
+  ## DET-AO-7 ``floor-regressed`` for one host (spec §9.1, threat model T2,
+  ## G58): a deploy-agent tick heartbeat reporting a sequence floor for a
+  ## target LOWER than the floor an earlier heartbeat of the same host
+  ## stream reported for it. The floor only ever rises on a host, so a
+  ## lower one is a floor that was lost and written again lower -- a
+  ## re-bootstrap that wrote 0 because the operator did not pass
+  ## ``--floor-from`` (bootstrap cannot tell a re-bootstrap from a first
+  ## one), a restored older floor file -- and the host will now apply a
+  ## replayed older manifest above the lower floor. Detective, off the host:
+  ## preventing it depends on the operator re-establishing the floor.
+  ##
+  ## * The stream is the host's, merged across key hand-overs
+  ##   (``sequenceStream``), in the sink's order; only heartbeats whose
+  ##   evidence number verifies under the host's enrolled keys count, and
+  ##   only those a floor may be taken from (``floor_record.
+  ##   floorCarrierRefusal``: a tick of that target, numbered by the tick,
+  ##   not by the harvest).
+  ## * A heartbeat with a decimal ``floor`` is judged. One without the field
+  ##   (an engine from before it) only raises the expectation, by its
+  ##   ``appliedSequence``, a lower bound of the floor it held; it is not
+  ##   judged, since an operator rollback lowers the applied sequence while
+  ##   the floor stays. A ``missing`` or ``unreadable`` floor is DET-AO-7's
+  ##   ``floor-missing``, not this.
+  ## * One alert per regression: raised at the first heartbeat that reports
+  ##   a lower floor, and again only when a later one reports a floor lower
+  ##   still than the last judged (a second loss), not on every later tick
+  ##   that goes on reporting the lowered floor.
+  when mutated("floor-regression-ignored"):
+    return
+  var high = initTable[string, tuple[value, sinkSeq: uint64]]()
+  var last = initTable[string, uint64]()
+  var order = @stream
+  order.sort(proc (a, b: EvidenceEntry): int = cmp(a.seq, b.seq))
+  for e in order:
+    if e.kind != ekRecord: continue
+    let r = e.record
+    let target = r.field("target")
+    if target.len == 0 or floorCarrierRefusal(r, target).len > 0: continue
+    if not seqOf(r).present or not verifyEvidenceSeq(r, hostIds, keys).ok:
+      continue
+    let judged = r.field(FloorField).len > 0
+    let f = floorValueOf(r)
+    if not f.ok: continue
+    if judged and target in high and f.value < high[target].value and
+        (target notin last or f.value < last[target]):
+      result.add(Alert(host: host, detector: "DET-AO-7",
+        trigger: "floor-regressed", sinkSeq: some(e.seq),
+        detail: "target " & target & ": the tick reported sequence floor " &
+          $f.value & ", lower than the " & $high[target].value & " an " &
+          "earlier tick of the host reported (sink sequence " &
+          $high[target].sinkSeq & "): the floor was lost and written again " &
+          "lower (a re-bootstrap without --floor-from, a restored floor " &
+          "file), and an older signed manifest above it would apply; " &
+          "re-establish it with `repro system addon floor-recover --from`"))
+    if judged: last[target] = f.value
+    if target notin high or f.value > high[target].value:
+      high[target] = (f.value, e.seq)
 
 proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
   let factor = if inp.silenceFactor > 0: inp.silenceFactor else: 3
@@ -1427,6 +1494,9 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
                                      mark.n, mark.since)
       result.alerts.add(sq.alerts)
       result.statuses.add(sq.status)
+      # DET-AO-7: a sequence floor lower than one the host reported before
+      # (spec §9.1), over the same merged stream.
+      result.alerts.add(checkFloorRegression(h.hostId, stream, ids, keys))
     if lastShipDelay[0] > ShipStallMs:
       shipStalled = true
       alert("DET-AO-8", "shipping-stalled", lastShipDelay[1], "a record " &

@@ -661,7 +661,7 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
     of AddonVerb.floorRecover:
       let f = c.floorRecover
       return runFloorRecoverCommand(f.target, f.fromFile, f.attestationKey,
-                                    f.stateDir)
+                                    f.stateDir, f.initial)
     of AddonVerb.migrate:
       let m = migrateStaleOwnObjects(DefaultStateDir)
       stdout.write((if m.len > 0: m else: "generation 0 is current; nothing " &

@@ -47,7 +47,7 @@
 ## recovery response the spec names as the other source (§9.1) would close
 ## this; it is not built yet.
 
-import std/[options, os, strutils]
+import std/[options, os, posix, strutils]
 
 import repro_peer_cache/evidence_record
 import repro_deploy_agent/agent
@@ -162,10 +162,20 @@ proc floorValueOf*(r: EvidenceRecord): tuple[ok: bool; value: uint64;
 
 proc floorCarrierRefusal*(r: EvidenceRecord; target: string): string =
   ## Why ``r`` is not a record a floor of ``target`` is taken from, or "":
-  ## it must be a deploy-agent tick heartbeat for exactly that target.
+  ## it must be a deploy-agent tick heartbeat for exactly that target, and
+  ## numbered by the root writer that made it -- the deploy agent's tick --
+  ## not by the privileged harvest (``evidence_seq.harvested``). The
+  ## harvest numbers records it found in a place a less trusted writer can
+  ## write (the egress check's drop directory, the earlier outbox), so its
+  ## signature says only that root saw the record there; a floor taken from
+  ## one would be the egress check's word (spec §10.4, §9.1).
   if r.detector != TickDetectorName or r.category != ecHeartbeat:
     return "the record is a " & r.detector & " " & $r.category &
       " record, not a deploy-agent tick heartbeat"
+  if harvested(r) and not mutated("floor-carrier-harvested-accepted"):
+    return "the record was numbered by the evidence harvest (from the " &
+      r.field(EvidenceSeqSourceField) & "), not by the deploy agent's " &
+      "tick: it carries no floor the host vouches for"
   if r.field("target") != target:
     return "the record is for target " & r.field("target") & ", not " & target
   ""
@@ -253,3 +263,36 @@ proc recoverFloor*(cfg: AgentConfig; exportText: string;
       boundHostIds.join(", ") & ")")
   result.verdict = verifyFloorRecord(result.record, cfg.target, keys)
   result.raised = raiseFloorTo(cfg, result.verdict.value)
+
+proc floorPresent*(cfg: AgentConfig): bool =
+  ## Whether anything at all is at ``cfg``'s floor path, judged without
+  ## following a link: a file (readable or not), a link (dangling or not),
+  ## a directory, a FIFO. A path that cannot be examined (a parent that
+  ## cannot be searched) counts as present: nothing is written over what
+  ## could not be seen.
+  var st: Stat
+  if lstat(sequenceStatePath(cfg).cstring, st) == 0: return true
+  errno != ENOENT
+
+proc initialiseFloor*(cfg: AgentConfig): string =
+  ## ``repro system addon floor-recover --initial``: write floor 0 for a
+  ## target whose floor is ABSENT, durably (``writeStateFileDurably``), and
+  ## return its path. For a host enrolled before the floor existed, which
+  ## never applied and so has no floor and no record to recover one from
+  ## (spec §9.1). Raises ``FloorRecordError``, having written nothing, when
+  ## anything is at the path (``floorPresent``): an initial floor never
+  ## replaces one, whatever its form. The caller holds the host apply lock
+  ## and records the assertion (``tick_evidence.recordFloorInitialised``).
+  let path = sequenceStatePath(cfg)
+  when not mutated("floor-initial-overwrites"):
+    if floorPresent(cfg):
+      raise newException(FloorRecordError, "the floor " & path & " is " &
+        "there (in some form); --initial writes a floor only where there is " &
+        "none, and this one is left as it is: recover it with --from, or " &
+        "remove it first if it is not the agent's")
+  for d in [cfg.stateDir, parentDir(path)]:
+    if not dirExists(d):
+      createDir(d)
+      setFilePermissions(d, {fpUserRead, fpUserWrite, fpUserExec})
+  writeLastAppliedSequence(cfg, 0)
+  path

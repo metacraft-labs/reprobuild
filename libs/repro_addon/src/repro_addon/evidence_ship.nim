@@ -229,24 +229,129 @@ proc writeOutboxRecord*(outbox: string; r: EvidenceRecord; kind: string;
   ## host's counter); its own records about itself carry no number.
   writeNumberedEntry(outbox, kind, redact(r), numbering)
 
-proc takeNumbered(outbox: string; e: DropEntry; numbering: EvidenceNumbering) =
+proc escapeControl*(s: string): string
+
+type
+  HarvestSource* = enum
+    ## Where the privileged harvest takes a record from, which bounds what
+    ## it may number (``harvestRefusal``), and the value of the
+    ## ``evidenceSeqSource`` field it puts on the record it numbers.
+    hsEgressCheck = "egress-check"
+      ## The egress check's root drop directory (§13 decision 188).
+    hsAptHookWrapper = "apt-hook-wrapper"
+      ## The apt hook wrapper's ``verify-*`` lines, made into records by the
+      ## harvest itself (``harvestHookWrapperEvents``).
+    hsLegacyOutbox = "legacy-outbox"
+      ## The outbox from before §13 decision 181 (``LegacyOutboxPath``).
+
+proc harvestRefusal*(source: HarvestSource; r: EvidenceRecord): string =
+  ## Why the harvest must not number ``r`` taken from ``source``, or "".
+  ##
+  ## WHY. The number the harvest assigns is signed with the attestation key,
+  ## which the egress check -- uid 0 with ``CAP_NET_ADMIN``, its records
+  ## directory writable, and no attestation key by design -- cannot read. A
+  ## harvest that signed whatever it found would lend that key to the
+  ## egress check: a forged deploy-agent tick heartbeat (a ``floor`` of
+  ## 2^64-1, an ``evidenceSeqLast`` of its choosing) would leave the host
+  ## signed, and the sink would export it as the floor to recover. So each
+  ## source is held to what its legitimate writer writes:
+  ##
+  ## * the egress check's drop directory: ``addon-egress`` detections and
+  ##   heartbeats (``egress_observer.recordEgressCheck``), nothing else;
+  ## * the apt hook wrapper's events: ``addon-apt-hook`` detections with
+  ##   one of ``HookWrapperKinds`` as their trigger (the harvest builds
+  ##   them itself, so this only restates what it builds);
+  ## * the earlier outbox: a record of any of the add-on's detectors. It is
+  ##   inside the records directory the egress check may write, so its
+  ##   content is no more trusted than the drop directory's; but the engine
+  ##   units that keep the bootstrap engine (store verification, secrets,
+  ##   the apt hook, an earlier full engine's agent) write every kind of
+  ##   record there for the host's life, and refusing them would lose real
+  ##   detections off the host. What keeps a forgery there from doing harm
+  ##   is the rest: every harvested record carries ``evidenceSeqSource``,
+  ##   inside its signed digest, and is never taken as a floor
+  ##   (``floor_record.floorCarrierRefusal``); and none may carry a field of
+  ##   the sequence itself.
+  ##
+  ## And from every source: a record that already carries an
+  ## ``evidenceSeq*`` field. None of these writers numbers (the egress check
+  ## cannot, the earlier engine did not), so such a field is a forgery --
+  ## an ``evidenceSeqLast`` the harvest would sign, or a number it would
+  ## leave in place.
+  when mutated("harvest-numbers-any-detector"):
+    # FALSIFYING BUILD: the harvest numbers whatever it finds.
+    return ""
+  let f = carriesSeqFields(r)
+  if f.len > 0:
+    return "it carries " & f & ", which no writer of the " & $source &
+      " numbers"
+  case source
+  of hsEgressCheck:
+    if r.detector != $edEgress or r.category notin {ecDetection, ecHeartbeat}:
+      return "a " & r.detector & " " & $r.category & " record; the egress " &
+        "check writes " & $edEgress & " detections and heartbeats only"
+  of hsAptHookWrapper:
+    if r.detector != $edAptHook or r.category != ecDetection or
+        r.trigger notin HookWrapperKinds:
+      return "a " & r.detector & " " & $r.category & " " & r.trigger &
+        " record; the apt hook wrapper's events are " & $edAptHook &
+        " detections " & HookWrapperKinds.join(", ")
+  of hsLegacyOutbox:
+    var known = false
+    for d in AddonDetector:
+      if r.detector == $d: known = true
+    if not known:
+      return "a record of detector " & r.detector & ", none of the add-on's"
+  ""
+
+proc harvestKind(r: EvidenceRecord): string =
+  ## The kind in a harvested entry's outbox name: its trigger (or detector),
+  ## reduced to letters, digits and dashes and bounded, since the writer of
+  ## the source chose it.
+  for c in (if r.trigger.len > 0: r.trigger else: r.detector):
+    if c in {'a'..'z', 'A'..'Z', '0'..'9', '-'}: result.add(c)
+    if result.len >= 48: break
+  if result.len == 0: result = "harvested"
+
+proc takeNumbered(outbox: string; e: DropEntry; numbering: EvidenceNumbering;
+                  source: HarvestSource) =
   ## A root-written entry moved into the outbox by the privileged harvest
-  ## (the egress check's drop entries, the earlier outbox's), under its own
-  ## name, numbered on the way when it carries no number yet (spec §10.4
-  ## "The host's evidence sequence"): the egress check cannot number its
-  ## own, and an engine from before the sequence did not. Bytes that do
-  ## not decode are moved as they are: the shipping run reports them
-  ## (``outbox-entry-unreadable``), and a number would prove nothing.
+  ## (the egress check's drop entries, the earlier outbox's), numbered on
+  ## the way (spec §10.4 "The host's evidence sequence"): the egress check
+  ## cannot number its own, and an engine from before the sequence did not.
+  ##
+  ## Only what ``source``'s writer may write is numbered
+  ## (``harvestRefusal``); anything else raises ``DropEntryRefused``, and
+  ## ``takeDropEntries`` sets it aside unshipped and reports it. A numbered
+  ## record carries ``evidenceSeqSource``, and takes a new outbox name,
+  ## chosen under the counter's lock like every root writer's
+  ## (``writeNumberedEntry``): the outbox ships in name order, and an entry
+  ## that kept its older name would ship ahead of lower numbers already
+  ## queued, a gap at the sink until they follow. (A move killed after the
+  ## hand-over and run again then queues the record twice, under two
+  ## numbers: delivered twice, never a false gap.) Bytes that do not decode
+  ## are moved as they are, under their own name: the shipping run reports
+  ## them (``outbox-entry-unreadable``), and a number would prove nothing.
+  ## So is a record that is not numbered here (no counter, a host without
+  ## an attestation key, a record ``mustNumber`` exempts).
   var rec: EvidenceRecord
   try: rec = decodeEvidenceRecord(cast[seq[byte]](e.bytes))
   except CatchableError:
     writeOutboxEntry(outbox, e.name, e.bytes)
     return
+  let why = harvestRefusal(source, rec)
+  if why.len > 0:
+    raise newException(DropEntryRefused, "not numbered or shipped: " & why)
   when mutated("harvest-leaves-unnumbered"):
     # FALSIFYING BUILD: the harvest moves the entries as they are.
     writeOutboxEntry(outbox, e.name, e.bytes)
   else:
-    writeNumberedEntry(outbox, "", redact(rec), numbering, name = e.name)
+    if not numbers(numbering) or not mustNumber(rec.detector, rec.trigger):
+      writeNumberedEntry(outbox, "", redact(rec), numbering, name = e.name)
+      return
+    var r = rec
+    r.fields.add((EvidenceSeqSourceField, $source))
+    writeNumberedEntry(outbox, harvestKind(r), redact(r), numbering)
 
 proc harvestHookWrapperEvents*(site: ShipSite; host: string): int =
   ## The apt hook wrapper's ``verify-*`` lines since the last run, each as a
@@ -264,10 +369,18 @@ proc harvestHookWrapperEvents*(site: ShipSite; host: string): int =
       [("kind", parts[1]), ("message", line), ("host", host)],
       nowMs = int64(epochTime() * 1000))
     r.senderPid = int32(getCurrentProcessId())
+    # Built here from the wrapper's line, so only the trigger came from it
+    # (and is one of ``HookWrapperKinds``); held to the same rule as the
+    # other sources all the same, and marked as harvested.
+    let why = harvestRefusal(hsAptHookWrapper, r)
+    if why.len > 0:
+      stderr.write("repro-addon evidence: apt hook wrapper event not " &
+        "numbered or shipped: " & escapeControl(why) & "\n")
+      continue
+    if numbers(site.numbering):
+      r.fields.add((EvidenceSeqSourceField, $hsAptHookWrapper))
     writeOutboxRecord(site.outbox, r, parts[1], site.numbering)
     inc result
-
-proc escapeControl*(s: string): string
 
 const DropLeftName* = "drop-left"
   ## Under ``<shipping state>/harvest``: how many of the egress check's drop
@@ -292,7 +405,8 @@ proc harvestDropEntries*(dropDir, outbox: string; stateDir = "";
   ## numbered on its way in with ``numbering`` (``takeNumbered``).
   if dropDir.len == 0: return
   result = takeDropEntries(dropDir, DropEntryMaxBytes,
-    take = proc (e: DropEntry) = takeNumbered(outbox, e, numbering))
+    take = proc (e: DropEntry) =
+      takeNumbered(outbox, e, numbering, hsEgressCheck))
   for r in result.asideNames & result.left:
     stderr.write("repro-addon evidence: drop entry " & escapeControl(r) & "\n")
   for r in displacedAsideNotes:
@@ -503,7 +617,7 @@ proc moveLegacyShipState*(site: ShipSite;
         try:
           result.entries = takeDropEntries(site.legacyOutbox, MaxRecordBytes,
             take = proc (e: DropEntry) =
-              takeNumbered(site.outbox, e, site.numbering))
+              takeNumbered(site.outbox, e, site.numbering, hsLegacyOutbox))
         except OSError as e:
           # The directory could not be opened: nothing was handed over, so
           # nothing can leave twice; reported, and shipping goes on.

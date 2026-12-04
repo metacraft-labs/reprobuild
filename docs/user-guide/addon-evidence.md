@@ -189,6 +189,21 @@ raises, for each host:
 The shipping unit's own records (`addon-evidence-ship`) and a key
 hand-over (`rekey-handover`) carry no number.
 
+Three kinds of record are not written by a process that can sign: the
+egress check's (it runs without access to the attestation key), the apt
+hook wrapper's `verify-*` events, and records an earlier Reprobuild left
+in the outbox it used before. Root numbers them as it moves them into the
+outbox, and marks each with `evidenceSeqSource` (`egress-check`,
+`apt-hook-wrapper`, `legacy-outbox`). It numbers only what that source's
+writer writes: from the egress check, its own `addon-egress` detections
+and heartbeats; from the wrapper, its `verify-*` events; from the earlier
+outbox, records of the add-on's own detectors. Anything else, and any
+record that already carries an `evidenceSeq*` field, is not numbered or
+shipped: it is moved aside, beside the directory it was found in (for
+example `/var/lib/repro/system/addon/evidence/egress-drop-rejected`), and
+named in the shipping unit's journal. Look at what is there: on a healthy
+host it stays empty.
+
 **Enrol each host with `numbered@`.** From the sink's side, a host whose
 records carry no number at all looks the same whether it was set up before
 the sequence or its shipping unit strips the number off every record
@@ -227,7 +242,9 @@ Where the expectation starts:
 
 The status row `evidence-seq` reads `incomplete` while an alert above
 stands for the host. Otherwise it reads `complete` for a host with
-`numbered@`, and `not-numbered` for a host without it, even one whose
+`numbered@` from which the sink has received numbers, `none-received` for
+a host with `numbered@` from which it has received none yet, and
+`not-numbered` for a host without the mark, even one whose
 records carry numbers: without the mark, nothing shows what its shipping
 unit stripped or dropped before the first number the sink received. The
 row's detail names the number the host is judged from.
@@ -595,6 +612,43 @@ repro system addon bootstrap --plan <digest> --target web-1 \
 A full-engine `repro deploy-agent` on an add-on host keeps its floor in its
 own `--state-dir`; pass the same directory to `floor-recover` with
 `--state-dir`.
+
+`floor-recover` reads and writes the floor while it holds the host's apply
+lock, which the agent's tick also holds, so a tick that applies a newer
+sequence at the same moment is never undone. The floor is only ever taken
+from a heartbeat the deploy agent's tick numbered itself, never from a
+record root numbered on the egress check's or an earlier outbox's behalf.
+
+**Bootstrap cannot tell a re-bootstrap from a first bootstrap.** Without
+`--floor-from` it writes 0, and the host then applies an older signed
+manifest above 0. `addon-check` shows it: when a tick reports a floor
+lower than one an earlier tick of the same host (or of a host whose keys
+were handed over to it) reported for the target, it raises a `DET-AO-7`
+`floor-regressed` alert, once for each time the floor goes down. Recover
+the floor with `floor-recover --from` when you see one. A heartbeat from a
+release before the floor field is compared by its applied sequence, which
+only raises what later ticks are expected to report.
+
+### A host that never applied
+
+A host enrolled before its release wrote a floor, and that has never
+applied a manifest, has no floor and no tick that ever reported one: its
+heartbeats say `floor=missing`, and there is nothing to export. The same
+goes for a full-engine `repro deploy-agent` with a `--state-dir` of its
+own on a host where it has never applied. For such a target, as root:
+
+```sh
+repro system addon floor-recover --target web-1 --initial [--state-dir <dir>]
+```
+
+It writes floor 0 only when nothing at all is at the floor's path -- not a
+file, empty or not, nor a link, a directory or anything else -- and refuses
+otherwise, writing nothing. It takes neither `--from` nor
+`--attestation-key`. Because 0 is your assertion that the host never
+applied anything for the target, it is recorded as a `floor-initialised`
+detection, numbered and shipped like any other, and `addon-check` reports
+it as a `DET-AO-7` alert for someone to confirm. If the record cannot be
+written, the floor stays written and the command exits 1.
 
 What the signature proves is that the host itself once reported that floor,
 not that it never reported a higher one later. The export is the highest

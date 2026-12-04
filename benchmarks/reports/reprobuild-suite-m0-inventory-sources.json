@@ -10740,8 +10740,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_evidence_sequence.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 30,
+      "sourceSuiteCount": 6,
+      "staticCaseCount": 36,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -10850,8 +10850,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_floor_missing.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 20,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

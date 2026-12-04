@@ -232,7 +232,7 @@ proc nextContainmentSequence*(stateDir: string; nowMs = 0'i64): uint64 =
 proc credentialHostId(): string =
   ## The sink credential's host id (the id the sink stamps), "" when the
   ## host has no credential.
-  credentialHostIdOf(EvidenceCredentialCertPath, EvidenceCredentialKeyPath)
+  credentialHostIdOf(EvidenceCredentialCertPath)
 
 proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
                           operator, reason: string; sequence: uint64;

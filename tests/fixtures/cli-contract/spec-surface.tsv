@@ -2264,6 +2264,7 @@ command	repro system addon resume
 command	repro system addon floor-recover
 flag	repro system addon floor-recover	--attestation-key
 flag	repro system addon floor-recover	--from
+flag	repro system addon floor-recover	--initial
 flag	repro system addon floor-recover	--state-dir
 flag	repro system addon floor-recover	--target
 command	repro system addon migrate

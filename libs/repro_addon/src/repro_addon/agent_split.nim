@@ -1129,12 +1129,13 @@ proc runResumeCommand*(): int =
   0
 
 proc runFloorRecoverCommand*(target, fromPath, attestationKey: string;
-                             stateDir = ""): int =
-  ## ``repro system addon floor-recover --target T --from FILE
-  ## [--attestation-key HEX] [--state-dir D]`` (spec §9.1, threat model
-  ## G58): re-establish the lost sequence floor of ``target`` from the
-  ## Evidence sink's export (``repro-evidence-sink addon-floor``).
+                             stateDir = ""; initial = false): int =
+  ## ``repro system addon floor-recover --target T (--from FILE
+  ## [--attestation-key HEX] | --initial) [--state-dir D]`` (spec §9.1,
+  ## threat model G58).
   ##
+  ## With ``--from``: re-establish the lost sequence floor of ``target``
+  ## from the Evidence sink's export (``repro-evidence-sink addon-floor``).
   ## The export's evidence number must verify under the host's attestation
   ## key: by default this host's own (``AttestationPubPath``), for the id of
   ## this host's own sink credential, so a record of any other host is
@@ -1143,43 +1144,91 @@ proc runFloorRecoverCommand*(target, fromPath, attestationKey: string;
   ## re-bootstrapped since (its key and credential are new) -- and the
   ## signature is then checked for the id the export names, which it binds.
   ## The floor is never lowered: one that is there and higher is kept.
+  ##
+  ## With ``--initial``: write floor 0 where there is NO floor at all
+  ## (``floor_record.initialiseFloor``), for a host enrolled before the
+  ## floor existed that never applied a manifest, and so has nothing to
+  ## recover from. It refuses a floor that is there in any form. The
+  ## operator's assertion is recorded as a DET-AO-7 detection
+  ## (``floor-initialised``), so the off-host check shows it.
+  ##
+  ## Both read and write the floor under the host apply lock, which the
+  ## deploy agent's tick holds while it reads and writes the same file, so a
+  ## tick that applies meanwhile cannot have its floor lowered.
   ## ``--state-dir`` is the agent's state directory (default the add-on
   ## agent's; the full engine's agent keeps its floor in its own).
   ##
-  ## Exit 0 when the floor holds the recovered value or more, 2 on a usage
-  ## error or a refusal (nothing written), 1 when it could not be written.
+  ## Exit 0 when the floor holds the recovered value or more (or the
+  ## initial 0 and its record were written), 2 on a usage error or a
+  ## refusal (nothing written), 1 when it, or the initial floor's record,
+  ## could not be written.
   # A producer-signed recovery response (spec §9.1, the other source) is
-  # not built yet; the sink's record is the one source this takes.
-  if target.len == 0 or fromPath.len == 0:
-    stderr.write("repro system addon floor-recover: --target and --from " &
-      "are required\n")
+  # not built yet; the sink's record is the one source ``--from`` takes.
+  const Me = "repro system addon floor-recover"
+  if target.len == 0:
+    stderr.write(Me & ": --target is required\n")
+    return 2
+  if initial and (fromPath.len > 0 or attestationKey.len > 0):
+    stderr.write(Me & ": --initial writes floor 0 where there is none; it " &
+      "takes no --from or --attestation-key\n")
+    return 2
+  if not initial and fromPath.len == 0:
+    stderr.write(Me & ": one of --from FILE (recover the floor from the " &
+      "sink's record) or --initial (a host that never applied) is required\n")
     return 2
   if posix.geteuid() != 0:
-    stderr.write("repro system addon floor-recover: run it as root (the " &
-      "floor is root's, under " & AgentDir & ")\n")
+    stderr.write(Me & ": run it as root (the floor is root's, under " &
+      AgentDir & ")\n")
     return 2
   let cfg = AgentConfig(target: target,
     stateDir: (if stateDir.len > 0: stateDir else: AgentStateDir))
   var keys, bound: seq[string]
-  if attestationKey.len > 0:
-    keys = @[attestationKey.strip().toLowerAscii()]
-  else:
-    let own = credentialHostIdOf(EvidenceCredentialCertPath,
-                                 EvidenceCredentialKeyPath)
-    if own.len == 0 or not fileExists(AttestationPubPath):
-      stderr.write("repro system addon floor-recover: this host has no " &
-        "attestation key or sink credential of its own (" &
-        AttestationPubPath & ", " & EvidenceCredentialCertPath & "); give " &
-        "the key the sink's hosts file enrols for the host the record " &
-        "names with --attestation-key\n")
-      return 2
-    keys = @[readFile(AttestationPubPath).strip().toLowerAscii()]
-    bound = @[own]
   var text = ""
-  try: text = readFile(fromPath)
+  if not initial:
+    if attestationKey.len > 0:
+      keys = @[attestationKey.strip().toLowerAscii()]
+    else:
+      let own = credentialHostIdOf(EvidenceCredentialCertPath)
+      if own.len == 0 or not fileExists(AttestationPubPath):
+        stderr.write(Me & ": this host has no attestation key or sink " &
+          "credential of its own (" & AttestationPubPath & ", " &
+          EvidenceCredentialCertPath & "); give the key the sink's hosts " &
+          "file enrols for the host the record names with " &
+          "--attestation-key\n")
+        return 2
+      keys = @[readFile(AttestationPubPath).strip().toLowerAscii()]
+      bound = @[own]
+    try: text = readFile(fromPath)
+    except CatchableError as e:
+      stderr.write(Me & ": " & e.msg & "\n")
+      return 2
+  var hostLock: HostApplyLock
+  try:
+    hostLock = acquireHostApplyLock(Me)
   except CatchableError as e:
-    stderr.write("repro system addon floor-recover: " & e.msg & "\n")
-    return 2
+    stderr.write(Me & ": nothing was written: " & e.msg & "\n")
+    return 1
+  defer: hostLock.release()
+  if initial:
+    var path = ""
+    try:
+      path = initialiseFloor(cfg)
+    except FloorRecordError as e:
+      stderr.write(Me & ": refused, nothing was written: " & e.msg & "\n")
+      return 2
+    except CatchableError as e:
+      stderr.write(Me & ": " & e.msg & "\n")
+      return 1
+    let operator = currentOperator()
+    let failed = recordFloorInitialised(target, path, operator)
+    stdout.write("floor: " & path & "\nnow: 0 (initialised by " & operator &
+      ")\n")
+    if failed.len > 0:
+      stderr.write(Me & ": the floor is written, but its floor-initialised " &
+        "record is not, so the off-host check does not see it: " & failed &
+        "\n")
+      return 1
+    return 0
   try:
     let r = recoverFloor(cfg, text, keys, bound)
     let path = sequenceStatePath(cfg)
@@ -1196,11 +1245,10 @@ proc runFloorRecoverCommand*(target, fromPath, attestationKey: string;
            "down)\n"))
     0
   except FloorRecordError as e:
-    stderr.write("repro system addon floor-recover: refused, nothing was " &
-      "written: " & e.msg & "\n")
+    stderr.write(Me & ": refused, nothing was written: " & e.msg & "\n")
     2
   except CatchableError as e:
-    stderr.write("repro system addon floor-recover: " & e.msg & "\n")
+    stderr.write(Me & ": " & e.msg & "\n")
     1
 
 proc pauseAfterRollback*(generation: string) =

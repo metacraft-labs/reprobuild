@@ -309,10 +309,16 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
       help "Let the deploy agent converge again after a " &
           "local rollback paused it"
     subcmd "floor-recover", help = "Re-establish a lost sequence floor " &
-        "from the Evidence sink's record of it; never lowers a floor":
+        "from the Evidence sink's record of it (never lowers a floor), or " &
+        "write the first floor of a host that never applied":
       flag target is string, required = true, help = "The deploy target"
-      flag fromFile is string, required = true, perSource = [cli = "from"],
-        help = "The export `repro-evidence-sink addon-floor` wrote"
+      flag fromFile is string, perSource = [cli = "from"],
+        help = "The export `repro-evidence-sink addon-floor` wrote " &
+          "(this or --initial is required)"
+      boolFlag initial is bool,
+        help = "Write floor 0 where the target has no floor at all, for a " &
+          "host that never applied a manifest; refused when any floor is " &
+          "there, and recorded off the host as an operator's assertion"
       flag attestationKey is string,
         help = "The attestation key the record is signed with, as hex " &
           "(default: this host's own)"

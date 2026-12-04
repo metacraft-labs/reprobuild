@@ -562,8 +562,10 @@ proc readInCheckedDir*(path: string; ownedOnly: bool): string =
   ## ``path``'s bytes, read through its directory's checked descriptor
   ## without following a link; raises ``OSError`` when they cannot be.
   ## With ``ownedOnly`` the file must also be owned by the user running the
-  ## add-on (root), as the directory is: the evidence sequence's counter
-  ## (``evidence_seq``) refuses one another user left there.
+  ## add-on (root), as the directory is, and writable by nobody else (no
+  ## group or other write bit): the evidence sequence's counter
+  ## (``evidence_seq``) refuses one another user left there or could
+  ## rewrite.
   let dir = parentDir(path)
   let dfd = openCheckedDir(dir, create = false)
   if dfd < 0: raise newException(OSError, dir & " is absent")
@@ -582,6 +584,10 @@ proc readInCheckedDir*(path: string; ownedOnly: bool): string =
     if st.st_uid != geteuid():
       raise newException(OSError, path & " is owned by uid " & $st.st_uid &
         ", not " & $geteuid())
+    when not mutated("evidence-counter-mode-unchecked"):
+      if (st.st_mode.int and 0o022) != 0:
+        raise newException(OSError, path & " is writable by its group or " &
+          "others (mode " & toOct(st.st_mode.int and 0o7777, 4) & ")")
   readRegularBounded(fd, path)
 
 # ---------------------------------------------------------------------------
@@ -834,6 +840,12 @@ var crashPointHook*: proc (point: string) {.nimcall.} = nil
 
 type
   DropEntry* = tuple[name: string; bytes: string]
+  DropEntryRefused* = object of CatchableError
+    ## Raised by a ``takeDropEntries`` taker for an entry it read and will
+    ## not hand over (its content is not something the directory's writer
+    ## may write): the entry is moved aside like an entry that is not a
+    ## regular file, kept for the operator and reported, never left to be
+    ## taken again.
   DropHarvest* = object
     ## What one emptying of a drop directory did.
     moved*: int              ## entries handed over and unlinked
@@ -1064,6 +1076,9 @@ proc takeDropEntries*(dir: string; maxBytes: int; suffix = ".evr";
       if crashPointHook != nil: crashPointHook("handed-over:" & name)
     try:
       take((name, bytes))
+    except DropEntryRefused as e:
+      aside(name, "refused: " & e.msg)
+      continue
     except CatchableError as e:
       h.left.add(name & ": not moved (" & e.msg & "); left for the next run")
       continue

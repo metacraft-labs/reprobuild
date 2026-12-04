@@ -33,7 +33,8 @@
 ##    shipping unit's harvest reports moving it;
 ## 6. the sink accepts the host again, and every record queued in step 2
 ##    reaches it exactly once, numbered by the harvest on the way in (the
-##    host's evidence sequence, A19: compared without that number);
+##    host's evidence sequence, A19: compared without that number and the
+##    harvest's source mark);
 ## 7. (pre-181) with the shipping timer stopped, a record written into the
 ##    old outbox as the bootstrap engine writes it reaches the sink through
 ##    the path unit: the steady state of a migrated host.
@@ -101,7 +102,8 @@ proc unnumbered(body: openArray[byte]): string =
   try:
     var r = decodeEvidenceRecord(body)
     r.fields = r.fields.filterIt(it[0] notin [EvidenceSeqField,
-                                              EvidenceSeqSignatureField])
+                                              EvidenceSeqSignatureField,
+                                              EvidenceSeqSourceField])
     cast[string](encodeEvidenceRecord(r))
   except CatchableError:
     var raw = newString(body.len)
@@ -214,9 +216,17 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
       "test -e " & LegacyOutbox & " && echo legacy-outbox-present; " &
       "cat " & ShipState & "/harvest/legacy-left; true").stdout
     record["afterMove"] = %moved
-    var allMoved = true
+    # The harvest names each record it numbers anew, in number order
+    # (the outbox ships in name order), so the queued names are looked for
+    # in the earlier outbox, which must hold none of them, and the outbox
+    # must hold at least as many entries as were queued.
+    let legacyLeftNames = g.exec("ls -1 " & LegacyOutbox &
+      " 2>/dev/null; true").stdout
+    let inOutbox = moved.split("---")[0].splitLines().countIt(
+      it.endsWith(".evr"))
+    var allMoved = inOutbox >= queued.len
     for n in queued:
-      if n notin moved: allMoved = false
+      if n in legacyLeftNames: allMoved = false
     step("pre-181: the harvest moved every queued record into the dynamic user's outbox",
          allMoved and "legacy-outbox-present" notin moved, moved &
            (if allMoved: "" else: "\n" & g.exec("ls -la " & LegacyOutbox &

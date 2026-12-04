@@ -99,11 +99,13 @@ const
     # The host's evidence sequence (``repro_addon/evidence_seq``; ReproOS
     # add-on spec §10.4, threat model G57): the number a root writer gave
     # the record, the last number assigned (on a deploy-agent tick), the
-    # attestation key's signature over the number and the record's digest,
-    # and why a record that should carry a number does not. Numbers and
-    # hex, never content.
+    # attestation key's signature over the number and the record's digest
+    # (numbers and hex); the source the privileged harvest took a record
+    # it numbered from (a fixed word); and why a record that should carry a
+    # number does not -- free text, the writer's own error message (a path,
+    # an errno string), never record content.
     "evidenceSeq", "evidenceSeqLast", "evidenceSeqSignature",
-    "evidenceSeqError",
+    "evidenceSeqError", "evidenceSeqSource",
     # The deploy agent's sequence floor (ReproOS add-on spec §9.1, threat
     # model G58): the floor a tick left (a decimal, ``missing`` or
     # ``unreadable``), which a lost floor is re-established from, and the

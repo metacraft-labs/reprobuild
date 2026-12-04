@@ -85,16 +85,18 @@
 ## check's drop entries and the outbox from before §13 decision 181). Not
 ## numbered: the shipping unit's records about itself (``mustNumber``),
 ## the egress check's own writes (it cannot read the attestation key; the
-## harvest numbers them), and the key hand-over, which goes straight to
+## harvest numbers them -- only what each source's writer may write,
+## ``evidence_ship.harvestRefusal``, each marked ``evidenceSeqSource`` and
+## never taken as a floor), and the key hand-over, which goes straight to
 ## the sink (``evidence_enrol.shipHandover``) and carries a signed
 ## statement of its own. A host without an attestation key (bootstrapped
 ## without a sink) ships nothing and numbers nothing.
 
-import std/[algorithm, os, strutils]
+import std/[algorithm, os, strutils, times]
 
 import repro_core/file_lock
 import repro_peer_cache/evidence_record
-import repro_peer_cache/identity
+import repro_peer_cache/pki
 import repro_peer_cache/types
 
 import ./attestation
@@ -126,6 +128,15 @@ const
   EvidenceSeqSignatureField* = "evidenceSeqSignature"
   EvidenceSeqErrorField* = "evidenceSeqError"
     ## Why a record that should carry a number does not (``writeNumbered``).
+  EvidenceSeqSourceField* = "evidenceSeqSource"
+    ## On a record the privileged harvest numbered (``evidence_ship``), the
+    ## source it took the record from (``egress-check``, ``apt-hook-wrapper``,
+    ## ``legacy-outbox``), inside the signed digest. Absent on a record a
+    ## root writer numbered itself. The number of a harvested record says
+    ## only that root saw it in that source, whose writer is less trusted
+    ## than a root writer (the egress check holds no attestation key by
+    ## design), so such a record never carries the sequence floor
+    ## (``floor_record.floorCarrierRefusal``).
   EvidenceSeqCounterName* = "last"
   EvidenceSeqLockName* = "lock"
   EvidenceSeqLockWaitMs* = 30_000
@@ -148,18 +159,42 @@ proc mustNumber*(detector, trigger: string): bool =
   detector != ShipDetector and
     not (detector == "addon-evidence-keys" and trigger == "rekey-handover")
 
+proc harvested*(r: EvidenceRecord): bool =
+  ## Whether ``r`` was numbered by the privileged harvest rather than by the
+  ## root writer that made it (``EvidenceSeqSourceField`` present, whatever
+  ## its value).
+  for (k, _) in r.fields:
+    if k == EvidenceSeqSourceField: return true
+  false
+
+proc carriesSeqFields*(r: EvidenceRecord): string =
+  ## The first evidence-sequence field ``r`` carries (``evidenceSeq``,
+  ## ``evidenceSeqLast``, ``evidenceSeqSignature``, ``evidenceSeqError``,
+  ## ``evidenceSeqSource``, or any other of that prefix), "" when none.
+  for (k, _) in r.fields:
+    if k.startsWith(EvidenceSeqField): return k
+  ""
+
 proc numbers*(nb: EvidenceNumbering): bool =
   ## Whether a writer with ``nb`` assigns numbers: a counter directory, and
   ## an attestation key to sign them with (a host bootstrapped without a
   ## sink has none, and ships nothing).
   nb.dir.len > 0 and fileExists(nb.attestationKey)
 
-proc credentialHostIdOf*(cert, key: string): string =
+proc credentialHostIdOf*(cert: string): string =
   ## The sink credential's host id -- the id the sink stamps on every entry
-  ## it receives from this host -- or "" when the host has no credential.
-  ## Never creates one: both files must exist.
-  if cert.len == 0 or not (fileExists(cert) and fileExists(key)): return ""
-  try: $loadOrCreateHostIdentity(cert, key).hostId
+  ## it receives from this host -- or "" when the host has no credential or
+  ## its certificate does not read as a host CA. Derived from the
+  ## certificate's public key alone (``identity.loadOrCreateHostIdentity``
+  ## derives it the same way), so numbering a record never loads the
+  ## credential's private key, and never creates an identity: a writer that
+  ## raced bootstrap's creation of the credential could otherwise mint a
+  ## second one the sink does not know.
+  if cert.len == 0: return ""
+  try:
+    let der = certPemToDer(readFile(cert))
+    if not findIsCa(der): return ""
+    $derivePeerIdFromPublicKey(certPublicKey(der))
   except CatchableError: ""
 
 proc recordDigest*(r: EvidenceRecord): string =
@@ -280,6 +315,13 @@ proc numberRecord*(nb: EvidenceNumbering; rec: EvidenceRecord; n: uint64;
   ## redaction would change the numbered record (too many fields), which
   ## would make the signature fail at the sink.
   result = rec
+  # The sink's appender fills a zero sender time or pid before it sends
+  # (``repro_peer_cache/evidence``); both are in the digest, so they are
+  # filled here first, or the record the sink keeps would not be the one
+  # signed. A root writer's records always carry both; a record the harvest
+  # takes from another writer may not.
+  if result.senderTimeMs == 0: result.senderTimeMs = int64(epochTime() * 1000)
+  if result.senderPid == 0: result.senderPid = int32(getCurrentProcessId())
   result.fields.add((EvidenceSeqField, $n))
   if carryLast: result.fields.add((EvidenceSeqLastField, $n))
   let text = seqStatement(host, n, recordDigest(result))
@@ -315,7 +357,7 @@ proc numberAndWrite*(nb: EvidenceNumbering; rec: EvidenceRecord;
     raise newException(EvidenceSeqError, "cannot take the evidence " &
       "counter's lock in " & nb.dir & ": " & e.msg)
   defer: releaseExclusiveFileLock(lock)
-  let host = credentialHostIdOf(nb.credentialCert, nb.credentialKey)
+  let host = credentialHostIdOf(nb.credentialCert)
   if host.len == 0:
     raise newException(EvidenceSeqError, "no sink credential at " &
       nb.credentialCert & " names the host's id")

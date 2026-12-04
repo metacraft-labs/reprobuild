@@ -529,4 +529,124 @@ suite "the lost floor is re-established from the sink's record":
 
   sink.server.stop()
 
+proc floorAlerts(r: CheckReport; h: HostFixture; trigger: string): seq[Alert] =
+  r.alerts.filterIt(it.host == h.credentialHost and
+    it.detector == "DET-AO-7" and it.trigger == trigger)
+
+proc checkAt(sink: SinkFixture; h: HostFixture): CheckReport =
+  runEvidenceCheck(CheckInputs(storeDir: sink.storeDir,
+    hosts: @[enrolled(h)], nowMs: int64(epochTime() * 1000),
+    silenceFactor: 3, sinkHostId: sinkHostOf(sink.storeDir)))
+
+suite "a floor that went down is seen off the host":
+  # A host applied sequence 5; then it is re-bootstrapped without
+  # --floor-from (bootstrap cannot tell a re-bootstrap from a first one, so
+  # it writes 0), and a validly signed, unexpired, OLDER sequence 3 applies.
+  # Bootstrap cannot prevent it; the off-host check must show it.
+  let sink = startSink(root / "regressed-sink")
+  var h = newHost(root, "regressed-host", sink)
+  h.withSequence()
+  sink.enrol(h)
+  let st = h.root / "agent"
+  let cfg = AgentConfig(target: Target, anchors: anchors, stateDir: st)
+  let a = Applied()
+  discard writeBootstrapFloor(Target, BootstrapFloor(), st)
+  var c5 = cfg
+  c5.sources = @[manifestFile(h.root / "src", 5)]
+  discard engineAgentTick(c5, recordingDeps(a), h.evidence)
+  discard engineAgentTick(c5, recordingDeps(a), h.evidence)
+  h.ship()
+  let before = checkAt(sink, h)
+  removeFile(sequenceStatePath(cfg))
+  discard writeBootstrapFloor(Target, BootstrapFloor(), st)   # 0 again
+  var c3 = cfg
+  c3.sources = @[manifestFile(h.root / "src", 3)]
+  discard engineAgentTick(c3, recordingDeps(a), h.evidence)   # applies 3
+  discard engineAgentTick(c3, recordingDeps(a), h.evidence)   # floor 3 again
+  discard engineAgentTick(c3, recordingDeps(a), h.evidence)
+  h.ship()
+  let after = checkAt(sink, h)
+
+  test "a tick reporting a lower floor than an earlier one raises floor-regressed, once":
+    check a.sequences == @[5'u64, 3'u64]   # the replay the alert is about
+    check floorAlerts(before, h, "floor-regressed").len == 0
+    let r = floorAlerts(after, h, "floor-regressed")
+    check r.len == 1
+    if r.len == 1:
+      check "sequence floor 3, lower than the 5" in r[0].detail
+      check "target " & Target in r[0].detail
+
+  sink.server.stop()
+
+suite "the first floor of a host that never applied":
+  let sink = startSink(root / "initial-sink")
+  var h = newHost(root, "initial-host", sink)
+  h.withSequence()
+  sink.enrol(h)
+
+  test "--initial writes floor 0 only where there is no floor at all":
+    let fresh = AgentConfig(target: Target, stateDir: scratch("initial") / "st")
+    let path = initialiseFloor(fresh)
+    check path == sequenceStatePath(fresh)
+    check readFile(path) == "0\n"
+    check readLastAppliedSequence(AgentConfig(target: Target,
+      stateDir: fresh.stateDir, floorRequired: true)) == 0'u64
+    for d in [fresh.stateDir, parentDir(path)]:
+      check (getFilePermissions(d) * {fpGroupRead, fpGroupWrite, fpGroupExec,
+        fpOthersRead, fpOthersWrite, fpOthersExec}).card == 0
+    # Anything there, in any form, is refused and left as it is.
+    proc place(kind: string): AgentConfig =
+      result = AgentConfig(target: Target, stateDir: scratch("present-" & kind))
+      let p = sequenceStatePath(result)
+      createDir(parentDir(p))
+      case kind
+      of "floor": writeFile(p, "7\n")
+      of "empty": writeFile(p, "")
+      of "dangling": createSymlink(result.stateDir / "nowhere", p)
+      of "link":
+        writeFile(result.stateDir / "elsewhere", "9\n")
+        createSymlink(result.stateDir / "elsewhere", p)
+      of "dir": createDir(p)
+      of "fifo": doAssert mkfifo(p.cstring, 0o600) == 0
+    for kind in ["floor", "empty", "dangling", "link", "dir", "fifo"]:
+      let c = place(kind)
+      let p = sequenceStatePath(c)
+      var st0: Stat
+      doAssert lstat(p.cstring, st0) == 0
+      var refused = false
+      try: discard initialiseFloor(c)
+      except FloorRecordError: refused = true
+      checkpoint kind
+      check refused
+      var st1: Stat
+      check lstat(p.cstring, st1) == 0
+      check st1.st_ino == st0.st_ino and st1.st_mode == st0.st_mode
+      if kind == "floor": check readFile(p) == "7\n"
+      if kind == "link": check readFile(c.stateDir / "elsewhere") == "9\n"
+
+  test "the initial floor is recorded, numbered, and raised off the host":
+    let path = h.root / "agent" / "deploy-agent" / (Target & ".seq")
+    check recordFloorInitialised(Target, path, "alice", h.evidence) == ""
+    let rec = outboxRecords(h.site.outbox).filterIt(
+      it.trigger == "floor-initialised")
+    check rec.len == 1
+    check rec[0].detector == $edRollback
+    check rec[0].category == ecDetection
+    check rec[0].field("operator") == "alice"
+    check rec[0].field(FloorField) == "0"
+    check seqOf(rec[0]).valid
+    # An initialisation is never a floor carrier.
+    check floorCarrierRefusal(rec[0], Target).len > 0
+    h.ship()
+    let r = floorAlerts(checkAt(sink, h), h, "floor-initialised")
+    check r.len == 1
+
+  test "floor-recover takes --from or --initial, never both":
+    check runFloorRecoverCommand(Target, "", "") == 2
+    check runFloorRecoverCommand(Target, "x.floor", "", initial = true) == 2
+    check runFloorRecoverCommand(Target, "", "ab", initial = true) == 2
+    check runFloorRecoverCommand("", "", "", initial = true) == 2
+
+  sink.server.stop()
+
 removeDir(root)
