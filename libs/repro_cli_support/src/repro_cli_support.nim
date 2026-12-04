@@ -30871,12 +30871,22 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     # before directoryResolvesWithin can resolve the actual traversal.
     let selectedSlash = configuredEndpoint.path.rfind('/')
     let selectedDirectory = configuredEndpoint.path[0 .. selectedSlash]
+    let fromVariable =
+      if explicitSocket.len > 0: " (from RUNQUOTA_SOCKET)" else: ""
     var endpointExists = false
     try:
       discard getFileInfo(configuredEndpoint.path, followSymlink = false)
       endpointExists = true
     except OSError as error:
       if error.errorCode != ENOENT:
+        # NOT THE BARE OS ERROR. A directory this process may not search --
+        # the host's `/run/runquota` is 0750 to its group, and a session
+        # started before its user joined that group does not carry it --
+        # fails this `stat` with `EACCES`, whose text is only "Permission
+        # denied" and the path. It is classified and given the same hint as
+        # the build's warning, which names the group and the remedy.
+        error.msg = runQuotaEndpointErrorText(configuredEndpoint.path,
+          error, fromVariable & "; refusing per-user auto-start")
         raise
     if endpointExists:
       var client =
@@ -30889,11 +30899,14 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
           # that has exited -- exported to a nested `repro` by an older
           # build -- looked like a fault of the command being run. A private
           # selection additionally gets the same remedy as the other
-          # private-selection failures.
-          error.msg = "RunQuota endpoint " & configuredEndpoint.path &
-            (if explicitSocket.len > 0: " (from RUNQUOTA_SOCKET)" else: "") &
-            " exists but cannot be used: " & error.msg &
-            "; refusing per-user auto-start"
+          # private-selection failures. The reason is classified
+          # (`EACCES (Permission denied)`, ...) and carries the hint the
+          # build's warning gives, so a refused endpoint names the group the
+          # process lacks and the new-login / `sg` remedy.
+          error.msg = runQuotaEndpointErrorText(configuredEndpoint.path,
+            error, "; refusing per-user auto-start",
+            lead = "RunQuota endpoint " & configuredEndpoint.path &
+              fromVariable & " exists but cannot be used: ")
           addPrivateScopeRemedy(error)
           raise
       client.close()
@@ -46716,6 +46729,41 @@ proc installUserDaemonParentPrewarmer() =
     proc(request: UserDaemonBuildRequest): string =
       daemonRequestProjectRoot(request.rawArgs, request.workingDir))
 
+proc daemonRunQuotaEndpointDecline(command: string): string =
+  ## Why this daemon worker must not run a ``command`` request (``build``,
+  ## ``watch``) because its OWN credentials are refused by the RunQuota
+  ## endpoint the request names, or "" when nothing stands in the way.
+  ## The decline is "unsupported, fallback allowed" with the reason
+  ## ``runquota-endpoint``, the same shape as the cgroup and project-pin
+  ## declines, so a ``--daemon=auto`` client builds in its own process and
+  ## ``--daemon=require`` reports the decline as its error.
+  ##
+  ## THE DEFECT. The worker runs a request with the DAEMON's supplementary
+  ## groups, fixed when the service manager that started it logged in. A
+  ## user added to the rendezvous group after that has a caller that may use
+  ## the host socket (0750 directory, 0660 socket, both of that group) and a
+  ## daemon that may not, so every routed build failed with the daemon's
+  ## bare "Permission denied", whatever groups the caller carried. A refusal
+  ## by credentials is the one failure that depends on WHICH process
+  ## connects, so it is the one the request is declined for: the client
+  ## builds in its own process, under its own credentials, and a caller
+  ## without the group gets its own engine's classified diagnostic there.
+  ## Every other outcome (answered, absent, not listening, untrusted, a
+  ## refused Hello) is the same from either process and is left to the
+  ## build. Called after the request's environment is installed, so the
+  ## endpoint probed is the request's.
+  if runQuotaBypassedByEnv():
+    return ""
+  let probe = probeRunQuotaEndpoint()
+  if probe.kind != refRefused:
+    return ""
+  "daemon-hosted " & command & " declined: this repro-daemon (pid " &
+    $getCurrentProcessId() & ") " & runQuotaFailureReason(probe) & ". " &
+    runQuotaFailureHint(probe) & " The daemon's groups were fixed when the " &
+    "service manager that started it logged in, so only a new login " &
+    "session gives it the group; " & command & " in the caller's process " &
+    "instead"
+
 proc installUserDaemonBuildExecutor() =
   setUserDaemonBuildExecutor(proc(request: UserDaemonBuildRequest;
       emit: UserDaemonBuildEmit;
@@ -46784,6 +46832,12 @@ proc installUserDaemonBuildExecutor() =
         emit(bekUnsupported, "daemon-hosted build declined: " &
           pinVerdict.message, true, 64, "warning",
           "{\"fallbackAllowed\":true,\"reason\":\"project-pin\"}")
+        return 64
+      let runQuotaDecline = daemonRunQuotaEndpointDecline("build")
+      if runQuotaDecline.len > 0:
+        setUserDaemonWorkerNote("runquotaEndpoint=Refused")
+        emit(bekUnsupported, runQuotaDecline, true, 64, "warning",
+          "{\"fallbackAllowed\":true,\"reason\":\"runquota-endpoint\"}")
         return 64
       if pinVerdict.providerNim.len > 0:
         # The restore list replays in order, so the variable is recorded
@@ -46910,6 +46964,14 @@ proc installUserDaemonWatchExecutor() =
       # a hole closed for builds and left open for watch cycles reappears on
       # the next `repro watch` that spawns the same actions.
       ensureBuiltSourcePackageEnvironment()
+      # The build executor's RunQuota-credentials decline, for the same
+      # reason: watch cycles launch the same leased actions.
+      let runQuotaDecline = daemonRunQuotaEndpointDecline("watch")
+      if runQuotaDecline.len > 0:
+        emit(bekUnsupported, runQuotaDecline, true, 64, "warning",
+          "{\"fallbackAllowed\":true,\"reason\":\"runquota-endpoint\"}",
+          @[], "")
+        return 64
       let cliPath =
         if request.publicCliPath.len > 0: request.publicCliPath
         else: stablePublicCliPath()

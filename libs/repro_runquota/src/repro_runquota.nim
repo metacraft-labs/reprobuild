@@ -2566,9 +2566,111 @@ proc runQuotaStrictRequested*(): bool =
   let value = getEnv(RunQuotaStrictEnvVar).strip()
   value.len > 0 and value != "0"
 
-proc runQuotaFailureHint(failure: RunQuotaEndpointFailure): string =
+# ---------------------------------------------------------------------------
+# WHICH GROUP a refused endpoint admits, so the hint can name it.
+#
+# The host endpoint lives in a directory that only its group may search
+# (`/run/runquota`, 0750 `runquota:runquota`), and its socket is writable by
+# that group only (0660). A process whose credentials lack the group -- the
+# common case is a session started before its user was added to the group,
+# whose supplementary groups were fixed at login -- is refused by the mode
+# with `EACCES`, both when it `stat`s the socket and when it connects. The
+# hint names that group, the path that admits it and its mode, and the two
+# remedies that give a process the group: a new login session, or running
+# the one command under `sg <group>` (https://man7.org/linux/man-pages/man1/sg.1.html,
+# `newgrp(1)`'s one-command form), which works only once the user is a
+# member, which is exactly this case.
+#
+# Read from the filesystem and this process's own credentials, never
+# guessed: a group is named only when the path's mode grants the group what
+# it denies to others, this process is not the path's owner, and the group
+# is not among this process's effective and supplementary groups. Otherwise
+# the hint stays the generic one.
+# ---------------------------------------------------------------------------
+
+type
+  RunQuotaMissingGroup* = object
+    ## The group a refused endpoint admits and this process does not carry.
+    found*: bool
+    gid*: int64
+    name*: string
+      ## The group's name, or its number when the group database has none.
+    path*: string
+      ## The directory or socket whose mode admits the group.
+    mode*: int
+      ## That path's permission bits.
+
+when defined(posix):
+  proc processCarriesGid(gid: Gid): bool =
+    ## Whether `gid` is this process's effective group or one of its
+    ## supplementary groups (`getgroups(2)`).
+    if getegid() == gid:
+      return true
+    let count = getgroups(0, nil)
+    if count <= 0:
+      return false
+    var groups = newSeq[Gid](int(count))
+    let got = getgroups(count, cast[ptr array[0..255, Gid]](addr groups[0]))
+    for i in 0 ..< max(int(got), 0):
+      if groups[i] == gid:
+        return true
+    false
+
+  proc groupNameOf(gid: Gid): string =
+    let entry = getgrgid(gid)
+    if entry != nil and entry.gr_name != nil and entry.gr_name[0] != '\0':
+      $entry.gr_name
+    else:
+      $int64(gid)
+
+  proc groupOnlyAdmission(path: string; groupBit, otherBit: int):
+      RunQuotaMissingGroup =
+    ## `path`'s group, when its mode grants `groupBit` to the group and
+    ## withholds `otherBit` from everyone else, and this process is neither
+    ## its owner nor a member of its group.
+    var info: Stat
+    if lstat(path.cstring, info) != 0:
+      return
+    let mode = int(info.st_mode) and 0o7777
+    if (mode and groupBit) == 0 or (mode and otherBit) != 0:
+      return
+    if info.st_uid == geteuid() or processCarriesGid(info.st_gid):
+      return
+    RunQuotaMissingGroup(found: true, gid: int64(info.st_gid),
+      name: groupNameOf(info.st_gid), path: path, mode: mode)
+
+proc runQuotaMissingGroup*(endpoint: string): RunQuotaMissingGroup =
+  ## The group whose membership would admit this process to `endpoint`, or
+  ## `found: false` when the modes do not say (see the section above). The
+  ## directory is checked first: without search permission on it the
+  ## socket's own mode cannot even be read.
+  when defined(posix):
+    if endpoint.len == 0 or not endpoint.isAbsolute:
+      return
+    let directory = endpoint.parentDir
+    result = groupOnlyAdmission(directory, 0o010, 0o001)
+    if not result.found:
+      result = groupOnlyAdmission(endpoint, 0o020, 0o002)
+  else:
+    discard endpoint
+
+proc runQuotaMissingGroupHint*(missing: RunQuotaMissingGroup): string =
+  ## The refused hint that names the group, its path and the remedies.
+  "This process does not carry the group `" & missing.name & "` (gid " &
+    $missing.gid & ") that " & missing.path & " (mode " &
+    toOct(missing.mode, 4) & ") admits: its user was most likely added to " &
+    "the group after the session that started it began. Start a new login " &
+    "session, or run the command under `sg " & missing.name &
+    " -c '<command>'`."
+
+proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
+  ## What the failure usually means, and what to do about it ("" when there
+  ## is nothing to add to the error's own words).
   case failure.kind
   of refRefused:
+    let missing = runQuotaMissingGroup(failure.endpoint)
+    if missing.found:
+      return runQuotaMissingGroupHint(missing)
     "This process does not carry the group that may connect to the " &
       "socket (for example, its user was added to the group after the " &
       "session started); start a new login session."
@@ -2592,6 +2694,26 @@ proc runQuotaFailureReason*(failure: RunQuotaEndpointFailure): string =
 proc withRunQuotaHint(text: string; failure: RunQuotaEndpointFailure): string =
   let hint = runQuotaFailureHint(failure)
   if hint.len > 0: text & " " & hint else: text
+
+proc runQuotaEndpointErrorText*(endpoint: string; error: ref CatchableError;
+                                context = ""; lead = ""): string =
+  ## A failure to use the RunQuota endpoint, said the way the warning says
+  ## it: `cannot use the RunQuota daemon at <path>: EACCES (Permission
+  ## denied)<context>. <hint>`. Every error path that reaches the endpoint
+  ## outside the session open (`repro`'s auto-start, a daemon's own probe)
+  ## reports through this, so none of them surfaces the OS error's bare
+  ## `Permission denied` and the path alone.
+  ##
+  ## `lead`, when given, replaces the `cannot use the RunQuota daemon at
+  ## <path>: ` opening for a caller whose message already names the
+  ## endpoint; the classified reason, `context` and the hint follow it.
+  let failure = classifyRunQuotaFailure(endpoint, error)
+  var reason = runQuotaFailureReason(failure)
+  if lead.len > 0:
+    reason = lead & failure.errorName
+    if failure.detail.len > 0:
+      reason.add " (" & failure.detail & ")"
+  withRunQuotaHint(reason & context & ".", failure)
 
 proc runQuotaUnleasedFallback*(failure: RunQuotaEndpointFailure;
                                strict = runQuotaStrictRequested()):
@@ -2833,6 +2955,18 @@ proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
     result.add "(" & $char(ord('a') + i) & ") " & remedy
   if not result.endsWith("."):
     result.add "."
+
+proc runQuotaSessionRefusedMessage*(failure: RunQuotaEndpointFailure): string =
+  ## The build engine's error when it must have a lease and the endpoint
+  ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`). Unlike
+  ## `runQuotaSessionUnreachableMessage` it offers no daemon to build,
+  ## install or start -- one is there -- but the classified reason and the
+  ## hint that names the group this process lacks. The first sentence is
+  ## the same, because release smoke checks look for it.
+  "runquota daemon unreachable and bypass is disabled. Underlying error: " &
+    withRunQuotaHint(runQuotaFailureReason(failure) & ".", failure) &
+    " Otherwise bypass runquota explicitly with `" & RunQuotaBypassFlag &
+    "` or `REPROBUILD_NO_RUNQUOTA=1`."
 
 proc runQuotaEndpointText*(): string
   ## Defined below, with the queue diagnostics.

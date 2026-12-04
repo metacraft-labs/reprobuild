@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22600,
-      "suite": 5324
+      "case": 22607,
+      "suite": 5326
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26899,
+      "nim-unittest": 26908,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27924,
+    "itemsTotal": 27933,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -348,6 +348,51 @@
     },
     {
       "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::a-daemon-whose-own-connect-is-refused-declines;-auto-falls-back",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 213
+        },
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 303
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::lock-refresh,-a-directory-whose-group-this-process-lacks",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 180
+        },
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 299
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::lock-refresh,-a-socket-that-refuses-connect",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 200
+        },
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 301
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
       "id": "nim-unittest/nim/std/unittest/tests/integration/t_repro_test_runner_survives_its_binary_being_replaced.nim::repro-test-runner-survives-its-own-binary-being-replaced::cases-after-the-runner's-file-is-replaced-still-run",
       "occurrences": 2,
       "sites": [
@@ -394,21 +439,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22600,
-    "casesAddressableThroughTheSurface": 21281,
-    "collidingIdentities": 21,
-    "distinctCaseIdentities": 22577,
+    "caseItemsInCatalog": 22607,
+    "casesAddressableThroughTheSurface": 21288,
+    "collidingIdentities": 24,
+    "distinctCaseIdentities": 22581,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3429,
-      "compared": 3438,
+      "agree": 3430,
+      "compared": 3439,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3438,
+    "sourcesAddressableThroughTheSurface": 3439,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3446,
-    "trackedStaticCaseCount": 21697
+    "trackedNimSuiteSources": 3447,
+    "trackedStaticCaseCount": 21704
   },
   "schemaVersion": 2,
   "surface": {
@@ -3153,6 +3198,7 @@
     "tests/integration/t_record_store_preconditions_run_inside_the_lock_update_node.nim",
     "tests/integration/t_record_store_push_guard_tolerates_disagreeing_destination_refs.nim",
     "tests/integration/t_records_url_locates_the_lock_record_store.nim",
+    "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
     "tests/integration/t_refused_runquota_endpoint_warns_or_refuses.nim",
     "tests/integration/t_remedies_quote_paths_for_the_hook_shell.nim",
     "tests/integration/t_remote_alignment_never_strips_a_checkouts_remotes.nim",

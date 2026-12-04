@@ -32905,6 +32905,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g13",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+    binary: "build/test-bin/t_refused_runquota_endpoint_names_the_group_and_remedy",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g13",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_refused_runquota_endpoint_warns_or_refuses.nim",
     binary: "build/test-bin/t_refused_runquota_endpoint_warns_or_refuses",
     defines: @[],
@@ -33262,7 +33274,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g13",
+    group: "t_group_tests_integration_g14",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_repro_clean_keeps_what_a_container_output_holds.nim",

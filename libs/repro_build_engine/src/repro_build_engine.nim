@@ -25987,6 +25987,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             (ref ReproRunQuotaConnectError)(err).failure.endpoint
           else:
             ""
+        # A REFUSED endpoint is not one to build, install or start: the
+        # daemon is there and this process's credentials may not use it.
+        # The underlying error is then the classified reason and its hint
+        # (the group this process lacks, a new login or `sg`), never the
+        # OS error's bare "Permission denied".
+        if err of ReproRunQuotaConnectError and
+            (ref ReproRunQuotaConnectError)(err).failure.kind == refRefused:
+          let failure = (ref ReproRunQuotaConnectError)(err).failure
+          raise newException(ReproRunQuotaError,
+            runQuotaSessionRefusedMessage(failure))
         raise newException(ReproRunQuotaError,
           runQuotaSessionUnreachableMessage(err.msg, endpoint))
     finally:
