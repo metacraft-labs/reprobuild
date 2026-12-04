@@ -52284,6 +52284,13 @@ proc renderCoherenceTextLines*(report: CoherenceReport): seq[string] =
     return @[]
   result.add("lock coherence: " & $report.interrupting &
     " needing attention, " & $report.informational & " informational")
+  # The row paths below are relative to the workspace enumerated here. Name
+  # it absolutely: a stage that places siblings from another frame (a linked
+  # worktree's main-worktree position, §13.5) can print the same relative
+  # names for other checkouts.
+  if report.workspaceRoot.len > 0:
+    result.add("  checkouts of workspace " & report.workspaceRoot &
+      " (each path below is relative to it)")
   for finding in report.findings:
     let head =
       if finding.checkoutHead.len > 0: finding.checkoutHead
@@ -68607,6 +68614,14 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
   var cycle: PushCycleView
   var cycleResolved = false
   let identity = ensureGitToolResolvable(tpmPathOnly, getEnv("PATH"))
+  # A linked worktree places its lock's siblings from the main worktree's
+  # position (Workspace-Manifests.md schema-v3 placement), so the checkouts
+  # this stage reads are not the ones beside the tree being pushed, and a
+  # workspace enumerated around that tree (the coherence report) names other
+  # checkouts under the same relative names. The evidence says so.
+  let linkedFrame =
+    os.normalizedPath(pathBase) != os.normalizedPath(root)
+  var readDirs: seq[string]   ## the checkouts the offending rows read
   for o in obs.observations:
     if o.observed.len > 0 and o.pinned.len > 0 and o.observed != o.pinned:
       let dir = absolutePath(pathBase / o.path)
@@ -68645,10 +68660,27 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
           " [sibling=" & o.name & " pinned=" & o.pinned & " observed=" &
           o.observed & " relation=ahead unpublished=true deferred=mutual-pin]")
         continue
-      bad.add(o.name & " (" & o.path & "): repro.lock pins " & o.pinned &
-        ", checkout is at " & o.observed & " (" &
+      # Which checkout was read is said in absolute terms (§13.5, "Which
+      # checkout each statement names"): the relative spelling is relative to
+      # the lock's placement frame, which in a linked worktree is the MAIN
+      # worktree's position, so on its own it reads as the checkout beside
+      # the worktree being pushed.
+      var row = o.name & " (" & o.path & " = " & dir & "): repro.lock pins " &
+        o.pinned & ", checkout is at " & o.observed & " (" &
         siblingPinRelationTag(o.relation) & ")" &
-        (if headUnpublished: "; HEAD unpublished" else: ""))
+        (if headUnpublished: "; HEAD unpublished" else: "")
+      if linkedFrame:
+        let beside = os.normalizedPath(root / o.path)
+        if beside != os.normalizedPath(dir) and isGitCheckoutDir(beside):
+          let besideHead = gitRunPlainQuery(identity,
+            ["-C", beside, "rev-parse", "HEAD"])
+          row.add("; NOT compared: " & beside & " (the same name beside " &
+            "this linked worktree" &
+            (if besideHead.code == 0:
+               ", at " & besideHead.output.strip()
+             else: "") & ")")
+      bad.add(row)
+      readDirs.add(dir)
       if not siblingAwaitsThisPush(cycle, o.name, headUnpublished, dir):
         inc refreshable
         if flakeResolves(o.name): updatable.add(o.name)
@@ -68668,6 +68700,12 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
   if bad.len == 0: return
   result.stale = true
   result.evidence = bad.join("; ")
+  if linkedFrame:
+    result.evidence = "siblings placed from the main worktree's position " &
+      pathBase & " (repro.lock places a linked worktree's siblings from " &
+      "there), " &
+      "not beside the linked worktree being pushed, " & root & ": " &
+      result.evidence
   # The refresh is named only when some offending row is one it can fix; a
   # row whose sibling awaits this push gets its own sentence instead, because
   # the refresh would record that sibling's unpublished HEAD.
@@ -68696,6 +68734,16 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
         "repro.lock, then re-push (the managed pre-commit hook re-pins " &
         "siblings on every commit once it is installed: " &
         "`repro hooks ensure --vcs`)")
+  if linkedFrame:
+    # The named refresh re-pins from the same main-worktree checkouts, so
+    # from a linked worktree it can move a pin that matches the tree that
+    # was built onto a checkout that was not. Say so before it is run.
+    remedyParts.add("From this linked worktree `repro lock refresh` reads " &
+      "the same checkouts (" & readDirs.join(", ") & "), placed from the " &
+      "main worktree's position " & pathBase & ", not those beside " & root &
+      ": if the pins are the revisions this worktree was built against, " &
+      "those checkouts are the stale side; bring them to the pins (or push " &
+      "from the main worktree) instead of refreshing")
   result.remediation = remedyParts.join(" ")
   result.summary = "the committed repro.lock does not pin the sibling " &
     "revisions this repo is being pushed against: " & result.evidence
@@ -85300,7 +85348,11 @@ proc executeWorkspaceStatus(args: WorkspaceStatusArgs): WorkspaceStatusReport =
     entry.expectedRevision = repo.revision
     entry.manifestLayer = repo.manifestLayer
 
-    if not dirExists(repoAbsPath / ".git"):
+    # A linked worktree's `.git` is a pointer FILE, not a directory; it is a
+    # checkout all the same (`git worktree add`, and every workspace
+    # `repro branch` forks). Testing for the directory alone listed a present,
+    # clean worktree as "missing".
+    if not isGitCheckoutDir(repoAbsPath):
       entry.checkoutState = "missing"
       entry.hooks.state = "not-queried"
       entry.lockState =
