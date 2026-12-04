@@ -54,14 +54,14 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 27,916 — 22,595 cases, 5,321 suites |
+| Items returned | 27,919 — 22,597 cases, 5,322 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,443 |
-| …addressable through the surface | **3,435 (99.77%)** |
-| Tracked static case count | 21,692 |
-| …addressable through the surface | **21,276 (98.08%)** |
-| Per-source case-count agreement | 3,426 of 3,435 agree with the independent scanner |
-| Distinct case identities vs case items | 22,572 distinct for 22,595 items — **21** colliding identities |
+| Tracked Nim suite sources | 3,444 |
+| …addressable through the surface | **3,436 (99.77%)** |
+| Tracked static case count | 21,694 |
+| …addressable through the surface | **21,278 (98.08%)** |
+| Per-source case-count agreement | 3,427 of 3,436 agree with the independent scanner |
+| Distinct case identities vs case items | 22,574 distinct for 22,597 items — **21** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -85,7 +85,7 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Source | Inventory | Surface |
 |---|---|---|
-| `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 3 | 2 |
+| `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 4 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim` | 5 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim` | 2 | 0 |
 | `libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim` | 38 | 34 |

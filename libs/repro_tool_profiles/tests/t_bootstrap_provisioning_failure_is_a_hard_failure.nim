@@ -37,6 +37,7 @@ import repro_interface_artifacts
 import repro_local_store
 import repro_tool_profiles
 from repro_core/c_compiler import BuiltCCompilerPath
+import repro_test_support
 
 template withEnv(names: openArray[string]; body: untyped) =
   var saved: seq[tuple[name: string; present: bool; value: string]]
@@ -56,6 +57,12 @@ proc brokenStore(dir: string): string =
   ## A tool-store path that is a regular file: nothing can be created in it.
   result = dir / "tool-store-is-a-file"
   writeFile(result, "not a directory\n")
+
+# A Nix compiler's realisation is the graph helper image's process, run
+# under the monitor the engine names (since campaign M19 deliverable 5b;
+# without them the first case could not provision its working compiler); both sit beside the graph-built
+# engine, which this process therefore names as the running one.
+discard useGraphBuiltEngine()
 
 suite "a bootstrap provisioning failure is a hard failure":
 

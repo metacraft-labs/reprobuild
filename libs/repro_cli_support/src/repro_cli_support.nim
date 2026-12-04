@@ -10004,6 +10004,14 @@ const BootstrapToolGraphParallelism = 4'u32
   ## is a Nix build or an archive download and extraction; four keeps the
   ## independent ones overlapping without starting every tool's at once.
 
+proc runQuotaBypassedByEnv(): bool
+  ## Forward declaration -- see the definition.
+
+proc runToolProvisioningGraph(edges: BootstrapToolGraph; toolStore: string;
+                              config: BuildEngineConfig): BuildRunResult
+  ## Forward declaration -- see the definition, after
+  ## ``runBootstrapToolGraph``.
+
 proc runBootstrapToolGraph*(artifact: ProjectInterfaceArtifact;
                             outDir: string;
                             mode: ToolProvisioningMode;
@@ -10045,6 +10053,21 @@ proc runBootstrapToolGraph*(artifact: ProjectInterfaceArtifact;
     producerSelectors = producerSelectors)
   if edges.actions.len == 0:
     return
+  let toolStore =
+    if storeRootOverride.len > 0: storeRootOverride
+    else: outDir / "tool-store"
+  runToolProvisioningGraph(edges, toolStore, config)
+
+proc runToolProvisioningGraph(edges: BootstrapToolGraph; toolStore: string;
+                              config: BuildEngineConfig): BuildRunResult =
+  ## Run `edges`, provisioning edges whose receipts are under `toolStore`,
+  ## as ONE graph under `config`, the command's engine configuration, keep
+  ## their results and trace for the build report, and note each receipt
+  ## they realised (`noteCommandGraphReceipt`). The runner of both bootstrap
+  ## graphs: the tools' (`runBootstrapToolGraph`) and the compilers'
+  ## (`ensureBootstrapToolchain`).
+  if edges.actions.len == 0:
+    return
   # The executors are registered per thread (a daemon worker is a thread of
   # its own), so both are registered here, as `runProvisioningEdges` does.
   registerTarballProvisioner()
@@ -10059,9 +10082,6 @@ proc runBootstrapToolGraph*(artifact: ProjectInterfaceArtifact;
   #   * a bound on how many realisations run at once: each is a Nix build or
   #     an archive download, and under a RunQuota bypass nothing else bounds
   #     them.
-  let toolStore =
-    if storeRootOverride.len > 0: storeRootOverride
-    else: outDir / "tool-store"
   var engineConfig = config
   engineConfig.cacheRoot = provisioningStateRoot(absolutePath(toolStore)) /
     "scratch"
@@ -10094,6 +10114,43 @@ proc runBootstrapToolGraph*(artifact: ProjectInterfaceArtifact;
         action.outputs[0] in edges.receipts:
       noteCommandGraphReceipt(action.outputs[0],
         cacheHit = succeeded[action.id])
+
+proc ensureBootstrapToolchain*(mode: ToolProvisioningMode; storeRoot: string;
+                               publicCliPath = publicCliImagePath()) =
+  ## `ensureBootstrapToolchainEnv`, with the compilers it realises run first
+  ## as a bootstrap graph of their own (campaign M19 deliverable 5, part
+  ## 5c-ii; Edge-Derived-Identities.md §5.4, the amendment "5c, the plan",
+  ## item 5): their `nix-eval` / `nix-realise` or archive edges, through the
+  ## runner of the tools' bootstrap graph, under the RunQuota and monitor
+  ## settings a provider compile has, with the trace kept for a build
+  ## report. Their resolution in `ensureBootstrapToolchainEnv` then reads
+  ## the receipts the graph wrote instead of running a private provisioning
+  ## graph per compiler. A compiler the graph did not realise is realised
+  ## there as before, and a failure is reported there, with its own
+  ## diagnostic.
+  let toolStore =
+    if storeRoot.len > 0: storeRoot
+    else: getCurrentDir() / ".repro" / "tool-store"
+  let edges = bootstrapCompilerGraphEdges(toolStore)
+  if edges.actions.len > 0:
+    let config = BuildEngineConfig(
+      cacheRoot: provisioningStateRoot(absolutePath(toolStore)) / "scratch",
+      actionCacheRoot: currentActionCacheRoot(),
+      runQuotaCliPath: publicCliPath,
+      monitorCliPath: selfSpawnIoMonitorPath(publicCliPath),
+      monitorCliArgs: internalIoMonitorArgs,
+      stdoutLimit: 1024 * 1024,
+      stderrLimit: 1024 * 1024,
+      rebuildMissingOutputsOnCacheHit: true,
+      bypassRunQuota: runQuotaBypassedByEnv(),
+      fallbackToRunQuotaBypass: true,
+      inlineRunQuota: true,
+      dryRun: false,
+      # Kept: a build report lists these edges with their trace.
+      suppressTrace: false,
+      skipCacheHitEvidence: true)
+    discard runToolProvisioningGraph(edges, toolStore, config)
+  ensureBootstrapToolchainEnv(mode, storeRoot)
 
 proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
@@ -15483,7 +15540,7 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   # $CC for the interface-extract step. See `ensureBootstrapToolchainEnv`
   # for the rationale. Bootstrap toolchain is cached in the per-user
   # tool-store (shared across projects), not the per-build outDir.
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   let artifact = persistingExtractionFailure:
     extractInterfaceEdge(modulePath, interfacePath, stubPath,
       compileWorkDir, compileScratchDir, result.projectRoot, publicCliPath,
@@ -18267,7 +18324,6 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process)
   ## when a proc is declared before it is defined. See the definition for why
   ## it is public at all.
 proc releaseAutoRunQuotaProcess*(process: var owned(Process))
-proc runQuotaBypassedByEnv(): bool
 
 proc computePublicDevEnv(selection: DevEnvCliSelection;
                          publicCliPath: string;
@@ -18339,7 +18395,7 @@ proc computePublicDevEnv(selection: DevEnvCliSelection;
   # CLI compile helper can prepare the catalog. Fetch outside the isolated
   # compile so network access and credentials belong to preparation.
   discard ensureLockPinnedCatalog(selection.modulePath, selection.projectRoot)
-  ensureBootstrapToolchainEnv(toolProvisioning, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(toolProvisioning, resolveStoreRoot() / "tool-store")
   let monitor = publicDevEnvMonitor(publicCliPath)
   let config = DevEnvEdgeConfig(
     progressCallback: progressCallback,
@@ -36615,7 +36671,7 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
   # MR5 — see executeBuildTarget for the bootstrap toolchain rationale.
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   var inspectionStats: BuildStats
   # The interface edge follows the same runquota policy as the one
   # ``executeBuildTarget`` runs: an explicit or environment bypass skips the
@@ -36957,7 +37013,7 @@ proc refreshRecipeProviderSnapshot(target: string;
   let stubPath = outDir / "project-interface.nim"
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   var snapshotStats: BuildStats
   # Same runquota policy as ``prepareBuildGraphInspection``'s interface edge.
   let artifact = extractInterfaceEdge(modulePath, interfacePath, stubPath,
@@ -45185,7 +45241,7 @@ proc runDevelopCommand*(c: ReproCommandLineDevelop;
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
   # MR5 — see executeBuildTarget for the bootstrap toolchain rationale.
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   # The interface extraction below is a leased build edge that does NOT fall
   # back to the RunQuota bypass, so a host without a running daemon needs the
   # same automatic one every other edge-running command (`build`, `run`,
@@ -45349,7 +45405,7 @@ proc runToolRealizeCommand*(packageName, project, toolProvisioning: string;
   let outDir = projectRoot / ".repro" / "tool-realize"
   var artifact: ProjectInterfaceArtifact
   try:
-    ensureBootstrapToolchainEnv(requestedToolProvisioning(requested),
+    ensureBootstrapToolchain(requestedToolProvisioning(requested),
       resolveStoreRoot() / "tool-store")
     var autoRunQuota = startAutoRunQuotaIfNeeded(runQuotaBypassedByEnv())
     defer: releaseAutoRunQuotaProcess(autoRunQuota)
@@ -102543,7 +102599,7 @@ proc solverInputsFromCompiledProvider(projectDir: string;
       # before an interface extraction / provider compile). Keep this after
       # the durable probe: provisioning-mode environment is irrelevant when
       # the monitored artifacts validate, and changing it first defeats reuse.
-      ensureBootstrapToolchainEnv(tpmPathOnly,
+      ensureBootstrapToolchain(tpmPathOnly,
         resolveStoreRoot() / "tool-store")
     var compileStats: BuildStats
     let artifact =

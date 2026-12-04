@@ -107,7 +107,13 @@ proc isEval(item: JsonNode): bool =
   item{"id"}.getStr().startsWith("nix-eval.")
 
 proc isRealise(item: JsonNode): bool =
-  item{"id"}.getStr().startsWith("nix-tool-provision.")
+  ## The recipe's tool's realisation. Not the compilers that compile the
+  ## recipe: their bootstrap graph runs before this one, through the same
+  ## runner, and the report lists its edges too.
+  let id = item{"id"}.getStr()
+  id.startsWith("nix-tool-provision.") and
+    not id.startsWith("nix-tool-provision.gcc.") and
+    not id.startsWith("nix-tool-provision.nim.")
 
 proc toolItems(report: JsonNode): seq[JsonNode] =
   ## The Nix tool's two edges (its `nix-eval` and its `nix-realise`) among

@@ -1,8 +1,8 @@
 {
   "caseCountDisagreements": [
     {
-      "ctTestCaseCount": 2,
-      "inventoryStaticCaseCount": 3,
+      "ctTestCaseCount": 3,
+      "inventoryStaticCaseCount": 4,
       "source": "libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim"
     },
     {
@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22595,
-      "suite": 5321
+      "case": 22597,
+      "suite": 5322
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26891,
+      "nim-unittest": 26894,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27916,
+    "itemsTotal": 27919,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -394,21 +394,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22595,
-    "casesAddressableThroughTheSurface": 21276,
+    "caseItemsInCatalog": 22597,
+    "casesAddressableThroughTheSurface": 21278,
     "collidingIdentities": 21,
-    "distinctCaseIdentities": 22572,
+    "distinctCaseIdentities": 22574,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3426,
-      "compared": 3435,
+      "agree": 3427,
+      "compared": 3436,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3435,
+    "sourcesAddressableThroughTheSurface": 3436,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3443,
-    "trackedStaticCaseCount": 21692
+    "trackedNimSuiteSources": 3444,
+    "trackedStaticCaseCount": 21694
   },
   "schemaVersion": 2,
   "surface": {
@@ -2628,6 +2628,7 @@
     "tests/integration/t_derived_daemon_ipc_trust.nim",
     "tests/integration/t_dev_env_allow.nim",
     "tests/integration/t_dev_env_artifact.nim",
+    "tests/integration/t_dev_env_resolves_each_nix_tool_once.nim",
     "tests/integration/t_dev_shell_one_glibc_reaches_subprocesses.nim",
     "tests/integration/t_dev_shell_override_guards.nim",
     "tests/integration/t_develop_all_clones_deps_at_locked_revisions.nim",

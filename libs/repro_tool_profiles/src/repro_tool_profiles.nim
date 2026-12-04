@@ -13517,6 +13517,91 @@ proc bootstrapToolGraphEdges*(artifact: ProjectInterfaceArtifact;
     except CatchableError:
       continue
 
+proc nixMaterializationWouldServe(useDef: InterfaceToolUse;
+                                  storeRoot, workspaceRoot: string): bool =
+  ## Whether `resolveNixTool` would serve `useDef` from its materialization
+  ## record, running no process: a plan keyed without a realisation (a
+  ## content-locked selector), whose record is there and whose receipt still
+  ## names it, binding every output by its NAR hash. The same checks as that
+  ## resolver's, read-only: nothing is rooted, and nothing is realised.
+  try:
+    let plan = nixAcquisitionPlan(useDef)
+    let key = nixMaterializationCacheKey(useDef, plan, workspaceRoot)
+    if not key.cacheable:
+      return false
+    let cached = readCachedNixMaterialization(storeRoot, useDef, plan, key)
+    if not cached.hit:
+      return false
+    let receiptText =
+      try: readFile(extendedPath(nixToolProvisionReceipt(useDef, storeRoot)))
+      except IOError, OSError: ""
+    nixReceiptTextNamesProfile(receiptText, cached.profile) and
+      nixReceiptBindsEveryOutput(parseNixReceipt(receiptText)) and
+      cached.profile.cachePortability == cpPortable
+  except CatchableError:
+    false
+
+proc bootstrapCompilerGraphEdges*(storeRoot: string;
+                                  workspaceRoot = getCurrentDir()):
+    BootstrapToolGraph =
+  ## The provisioning edges `ensureBootstrapToolchainEnv` would run to
+  ## realise the compilers that compile the recipe, for a command to run as
+  ## a bootstrap graph of their own before it calls that proc (campaign M19
+  ## deliverable 5, part 5c-ii). Each compiler is given the route, the use
+  ## and the store `provisionBootstrapCCompiler` and `provisionBootstrapNim`
+  ## give it, so the receipts are the ones their resolution then reads
+  ## (`isCommandGraphReceipt`).
+  ##
+  ## Covered: the C compiler and Nim on their Nix and archive routes.
+  ## Nothing is realised for a compiler the caller named
+  ## (`$REPRO_BOOTSTRAP_CC`, `$REPRO_NIM_COMPILER`), for the Nim the running
+  ## image's prefix ships, for a system or Xcode compiler, or for Nim built
+  ## from source; and a compiler whose edges cannot be built is left to its
+  ## resolution, which reports the failure with its own diagnostic.
+  let root = absolutePath(
+    if storeRoot.len > 0: storeRoot
+    else: getCurrentDir() / ".repro" / "tool-store")
+  var uses: seq[tuple[useDef: InterfaceToolUse; archive: bool]]
+  if getEnv(bootstrapCCompilerEnv).len == 0:
+    case bootstrapCRoute()
+    of bcrNix: uses.add((useDef: bootstrapGccToolUse(), archive: false))
+    of bcrArchive: uses.add((useDef: bootstrapGccToolUse(), archive: true))
+    else: discard
+  if getEnv(bootstrapNimCompilerEnv).len == 0:
+    let shipped =
+      try:
+        findInstalledPrefixNim(runningImagePrefixCandidates(),
+          bootstrapNimToolUse().rawConstraint).exe
+      except CatchableError:
+        # `ensureBootstrapToolchainEnv` raises it, naming what it found.
+        "refused"
+    if shipped.len == 0:
+      case bootstrapNimRoute()
+      of bnrNix: uses.add((useDef: bootstrapNimToolUse(), archive: false))
+      of bnrArchive: uses.add((useDef: bootstrapNimToolUse(), archive: true))
+      of bnrSource: discard
+  var seen = initHashSet[string]()
+  for (useDef, archive) in uses:
+    # A pinned Nix compiler whose record its resolver would serve runs no
+    # process there; its edges would run an evaluation that is never cached
+    # (`nixSelectorEvalEdges`) on every command, for a receipt nobody reads.
+    if not archive and nixMaterializationWouldServe(useDef, root,
+        workspaceRoot):
+      continue
+    try:
+      let edges =
+        if archive: tarballProvisioningEdges(useDef, root, "direct", [])
+        else: nixToolProvisioningEdges(useDef, root, workspaceRoot,
+          allOutputs = false)
+      for action in edges.actions:
+        if action.id notin seen:
+          seen.incl(action.id)
+          result.actions.add(action)
+      if edges.rootReceipt notin result.receipts:
+        result.receipts.add(edges.rootReceipt)
+    except CatchableError:
+      continue
+
 proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
                             identity: PathOnlyBuildIdentity;
                             realiseAgain: bool;

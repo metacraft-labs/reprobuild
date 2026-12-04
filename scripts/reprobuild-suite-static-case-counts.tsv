@@ -415,7 +415,7 @@ libs/repro_cli_support/tests/t_peer_cache_tls_wiring_round_trip.nim	nim	2
 libs/repro_cli_support/tests/t_phase_g_cli_wiring.nim	nim	6
 libs/repro_cli_support/tests/t_portable_cache_roots.nim	nim	2
 libs/repro_cli_support/tests/t_profile_compile_refuses_a_state_dir_past_the_windows_path_budget.nim	nim	2
-libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim	nim	3
+libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim	nim	4
 libs/repro_cli_support/tests/t_provisioning_lock_reselect_and_diff.nim	nim	7
 libs/repro_cli_support/tests/t_publish_refuses_a_dirty_prefix.nim	nim	2
 libs/repro_cli_support/tests/t_refresh_flake_lock_text_writes_the_fields_nix_reports.nim	nim	11
@@ -2224,6 +2224,7 @@ tests/integration/t_der_nesting_is_bounded_by_the_parent.nim	nim	9
 tests/integration/t_derived_daemon_ipc_trust.nim	nim	10
 tests/integration/t_dev_env_allow.nim	nim	1
 tests/integration/t_dev_env_artifact.nim	nim	3
+tests/integration/t_dev_env_resolves_each_nix_tool_once.nim	nim	1
 tests/integration/t_dev_shell_one_glibc_reaches_subprocesses.nim	nim	7
 tests/integration/t_dev_shell_override_guards.nim	nim	25
 tests/integration/t_develop_all_clones_deps_at_locked_revisions.nim	nim	1
