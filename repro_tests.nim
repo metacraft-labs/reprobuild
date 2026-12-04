@@ -3961,6 +3961,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: privateAccess(ParsedBuildTarget)"),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_a_composed_gitlink_source_is_its_producers_own_nim_package.nim",
+    binary: "build/test-bin/t_a_composed_gitlink_source_is_its_producers_own_nim_package",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "program-wide pragma {.passC"),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_a_failing_producer_fetch_reports_why.nim",
     binary: "build/test-bin/t_a_failing_producer_fetch_reports_why",
     defines: @[],

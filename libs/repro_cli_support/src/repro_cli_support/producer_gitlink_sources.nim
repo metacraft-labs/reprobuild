@@ -43,6 +43,16 @@
 ## Nested gitlinks are not followed: one inside a required tree that is not
 ## already initialized refuses the projection.
 ##
+## Package boundary. The artifact also carries the producer's Nimble package
+## files (``*.nimble``) from the repository root and from every directory
+## between it and the exported root, at their own places. Nim assigns a
+## module to the package of the nearest ``.nimble`` above it, and the
+## artifact lives inside the consumer's checkout: without the producer's own
+## ``.nimble`` the producer's modules would be compiled as the CONSUMER's
+## package, so a consumer ``--styleCheck:usages --styleCheck:error`` (which
+## checks only the main package) failed on the producer's code. Each package
+## file's content is in the descriptor and in the artifact's content digest.
+##
 ## Snapshot consistency. The exported tree is digested (``treeContentDigest``)
 ## before it is copied, its copy is digested under the same label, and the
 ## source is digested again afterwards together with every Git authority
@@ -64,13 +74,15 @@ import git_tool
 import ./producer_channel_content
 
 const
-  GitlinkSourceArtifactVersion* = "reprobuild.gitlink-source-artifact.v1"
+  GitlinkSourceArtifactVersion* = "reprobuild.gitlink-source-artifact.v2"
     ## Leads every descriptor. It names the composition semantics (what is
     ## copied, how the gitlink is resolved), so changing them retires every
     ## artifact composed before.
-  GitlinkSourceCompositionChannelTag* = "gitlink-source-composition.v1"
+  GitlinkSourceCompositionChannelTag* = "gitlink-source-composition.v2"
     ## Folded into the producer-channel identity of a selector whose Nim
     ## root is a composed artifact (§4.2a.2a "Identity and invalidation").
+    ## v2: the artifact carries the producer's ``.nimble`` files, which
+    ## changes the Nim package its modules compile in.
 
 type
   GitlinkSourceError* = object of OSError
@@ -530,6 +542,38 @@ proc digestOf(selector, library, label, dir: string): string =
       "completely (" & content.failure & ")")
   content.digest
 
+proc nimblePackageFiles(selector, library, producerRoot,
+                        exportedRel: string): seq[string] =
+  ## The repository-relative paths of the producer's Nimble package files
+  ## that sit ABOVE the exported root: ``*.nimble`` in the repository root
+  ## and in each directory on the way down to (not including) the exported
+  ## root. Those are the files Nim's package search finds first from a module
+  ## of the exported tree, and the copied tree does not contain them. An
+  ## exported root equal to the repository root copies them with the tree.
+  if exportedRel.len == 0:
+    return
+  var dirs = @[""]
+  let parts = exportedRel.split('/')
+  for i in 0 ..< parts.len - 1:
+    dirs.add(parts[0 .. i].join("/"))
+  for dirRel in dirs:
+    let dir = if dirRel.len == 0: producerRoot else: producerRoot / dirRel
+    var names: seq[string] = @[]
+    for _, name in walkDir(extendedPath(dir), relative = true,
+                           checkDir = true):
+      if name.endsWith(".nimble"):
+        names.add(name)
+    names.sort()
+    for name in names:
+      let rel = if dirRel.len == 0: name else: dirRel & "/" & name
+      let path = producerRoot / rel
+      if symlinkExists(extendedPath(path)):
+        refuse(selector, library, "the Nimble package file " & path &
+          " is a symbolic link; it must be a regular file to be copied " &
+          "into the source artifact (symlink escape refused)")
+      if fileExists(extendedPath(path)):
+        result.add(rel)
+
 proc composeGitlinkSourceArtifact*(selector, library, producerRootAbs,
                                    exportedPath: string;
                                    requirements: openArray[GitlinkSourceRequirement];
@@ -540,7 +584,9 @@ proc composeGitlinkSourceArtifact*(selector, library, producerRootAbs,
   ## ``producerRootAbs``, resolve each gitlink (develop view or acquisition
   ## at the committed gitlink), and compose the owned read-only artifact at
   ## ``artifactDir``: the producer's exported tree at ``<artifactDir>/<exported>``
-  ## with every required tree at its declared place. Reuses an existing
+  ## with every required tree at its declared place, and the producer's
+  ## ``.nimble`` package files above the exported root at their own places
+  ## (see "Package boundary" in the module note). Reuses an existing
   ## artifact only when its descriptor and content both still match.
   ## Raises ``GitlinkSourceError`` (before any consumer compile) on every
   ## refusal the spec names; never falls back to the uncomposed tree.
@@ -598,12 +644,21 @@ proc composeGitlinkSourceArtifact*(selector, library, producerRootAbs,
       exportedRel, req, acquire))
 
   let sourceDigest = digestOf(selector, library, "exported", exportedSource)
+  let packageFiles = nimblePackageFiles(selector, library, producerRoot,
+    exportedRel)
+  var packageDigests: seq[string] = @[]
+  for rel in packageFiles:
+    packageDigests.add(digestOf(selector, library, "package-file",
+      producerRoot / rel))
   var descriptor = GitlinkSourceArtifactVersion & "\n" &
     "selector=" & selector & "\n" & "library=" & library & "\n" &
     "exported=" & exportedRel & "\n" &
     "source-root=" & producerRoot & "\n" &
     "source-head=" & headCommit(git, producerRoot) & "\n" &
     "source-content=" & sourceDigest & "\n"
+  for i, rel in packageFiles:
+    descriptor.add("package-file path=" & rel & " content=" &
+      packageDigests[i] & "\n")
   for link in resolved:
     descriptor.add("gitlink path=" & link.relativePath & " url=" & link.url &
       " committed=" & link.committedCommit & " view=" &
@@ -645,6 +700,15 @@ proc composeGitlinkSourceArtifact*(selector, library, producerRootAbs,
     # The copy must be the tree that was digested, and the source must not
     # have moved underneath it.
     let copiedDigest = digestOf(selector, library, "exported", stagedExported)
+    var packageFilesAgree = true
+    for i, rel in packageFiles:
+      copyFileWithPermissions(extendedPath(producerRoot / rel),
+        extendedPath(staging / rel))
+      if digestOf(selector, library, "package-file", staging / rel) !=
+          packageDigests[i] or
+          digestOf(selector, library, "package-file", producerRoot / rel) !=
+          packageDigests[i]:
+        packageFilesAgree = false
     for link in resolved:
       if link.view != gvAcquired:
         continue
@@ -660,7 +724,9 @@ proc composeGitlinkSourceArtifact*(selector, library, producerRootAbs,
       exportedSource)
     let authorityAfter = authoritySnapshot(git, producerRoot, requirements)
     if copiedDigest != sourceDigest or sourceDigestAfter != sourceDigest or
-        authorityAfter != authorityBefore:
+        authorityAfter != authorityBefore or not packageFilesAgree or
+        nimblePackageFiles(selector, library, producerRoot, exportedRel) !=
+          packageFiles:
       refuse(selector, library, "the selected source " & producerRoot &
         " changed while it was being snapshotted; nothing was composed. " &
         "Run the build again once the source is stable")
