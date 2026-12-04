@@ -23,6 +23,9 @@
 ## submodule's files through it and offers the version; letting a later
 ## entry replace an earlier one offers the duplicate-path version.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, strutils, tempfiles, unittest]
 
 import repro_domain_types/nimble_index

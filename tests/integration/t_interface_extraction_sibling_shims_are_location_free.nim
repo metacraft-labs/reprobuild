@@ -36,6 +36,9 @@
 ## Out-of-band corroboration: "served" is read from the action cache's
 ## directory tree, not from the CLI's own report.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, os, osproc, strtabs, strutils, unittest]
 
 const ProducerName = "locfreeprod"
@@ -116,8 +119,12 @@ suite "interface extraction sibling shims are location-free":
       checkpoint("missing " & reproBin & "; run `just build` first")
       fail()
     else:
-      # A short root: the provider compile's argv is part of its key.
-      let tempRoot = "/tmp/rb-locfree-" & $getCurrentProcessId()
+      # A short root: the provider compile's argv is part of its key. Under
+      # the host's temp dir rather than a literal `/tmp`: this file runs on
+      # every OS, and on Windows `/tmp` is a drive-relative path that does
+      # not exist; a short name under `getTempDir()` keeps the root short,
+      # and honours the `TMPDIR` the test runner points at its scratch.
+      let tempRoot = getTempDir() / ("rb-locfree-" & $getCurrentProcessId())
       # Everything a build writes lies OUTSIDE `tempRoot`, which is an
       # ancestor of both workspaces: the compiles observe its listing, so an
       # entry appearing there between builds would be a new computation.

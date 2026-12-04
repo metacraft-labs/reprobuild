@@ -45,6 +45,7 @@ import std/[os, osproc, sequtils, strutils, times, unittest]
 import std/posix except Time
 
 import repro_test_support/reasoned_skip
+import repro_test_support/self_reexec
 
 import repro_peer_cache/auth as peerAuth
 import repro_peer_cache/evidence
@@ -90,87 +91,111 @@ proc fetchUnitMain(procs, stagingRoot, refused: string) =
                         AgentDeps())
   sendUdp(refused)
 
-proc outerMain() =
+proc enterNamespaces() =
   ## Re-run this binary in a user and network namespace of its own, inside
-  ## a delegated scope where a systemd user manager gives one. The
-  ## namespace tools are required: a test the suite runs must run, so a
-  ## missing one is a failure with its reason.
+  ## a delegated scope where a systemd user manager gives one. The copy
+  ## replaces this process and runs the cases this one was asked to run
+  ## (``--run``, filters, or all of them). Called from the suite's ``setup``,
+  ## i.e. only when a case is about to run: a listing (``--list-json``) is
+  ## answered by this process and needs none of the tools (see
+  ## ``repro_test_support/self_reexec``). The namespace tools are required:
+  ## a test the suite runs must run, so a missing one fails the case with
+  ## its reason.
   for tool in ["unshare", "nft", "python3", "ip"]:
-    if findExe(tool).len == 0:
-      echo "t_addon_egress_control_proves_the_observer: ", tool,
-        " is required and not on PATH"
-      quit 1
+    doAssert findExe(tool).len > 0, "t_addon_egress_control_proves_the_observer: " &
+      tool & " is required and not on PATH"
   putEnv(ModeVar, "inside")
-  var args = @["-rn", getAppFilename()]
-  var exe = "unshare"
+  var wrapper = @["unshare", "-rn"]
   if findExe("systemd-run").len == 0:
     putEnv(DelegatedVar, "no systemd-run on PATH")
   else:
     let probe = execCmdEx("systemd-run --user --scope -q -p Delegate=yes -- true")
     if probe.exitCode == 0:
       putEnv(DelegatedVar, "1")
-      exe = "systemd-run"
-      args = @["--user", "--scope", "-q", "-p", "Delegate=yes", "--",
-               "unshare"] & args
+      wrapper = @["systemd-run", "--user", "--scope", "-q", "-p",
+                  "Delegate=yes", "--"] & wrapper
     else:
       putEnv(DelegatedVar, "no systemd user manager gives a delegated scope " &
         "here (" & probe.output.strip() & ")")
-  let p = startProcess(exe, args = args, options = {poUsePath, poParentStreams})
-  let code = p.waitForExit()
-  p.close()
-  quit code
+  reexecSelfUnder(wrapper)
 
 if getEnv(ModeVar) == "fetch":
   fetchUnitMain(paramStr(1), paramStr(2), paramStr(3))
   quit 0
-if getEnv(ModeVar) != "inside":
-  outerMain()
 
-let root = getTempDir() / ("addon-egress-control-" & $getCurrentProcessId())
-removeDir(root)
-createDir(root)
+# Everything below runs inside the namespaces, on the first case that runs
+# there (``setup``), not at module scope: module scope also runs for the
+# runner's ``--list-json`` probe, which must neither move this process
+# between cgroups nor load a table.
+var
+  insideBuilt = false
+  root, nft: string
+  delegated: bool
+  slice, rel, procs: string
+  level: int
+  tablePath: string
+  sink: SinkFixture
+  host: HostFixture
+  statePath, stagingRoot: string
 
 proc ownCgroup(): string =
   for l in readFile("/proc/self/cgroup").splitLines():
     if l.startsWith("0::/"): return l[3 .. ^1]
   ""
 
-let nft = findExe("nft")
-let delegated = getEnv(DelegatedVar) == "1"
-var slice, rel, procs: string
-if delegated:
-  let scopeCgroup = ownCgroup()    # before this process moves to the leaf
-  let scope = "/sys/fs/cgroup" & scopeCgroup
-  # This process leaves the scope's own cgroup for a leaf, so the scope may
-  # have children (cgroup v2: no processes in an inner node with
-  # controllers), and the slice holds the fetch unit alone.
-  createDir(scope / "leaf")
-  writeFile(scope / "leaf" / "cgroup.procs", $getCurrentProcessId())
-  slice = scope / "slice"
-  createDir(slice)
-  rel = (scopeCgroup & "/slice")[1 .. ^1]
-  procs = slice / "cgroup.procs"
-else:
-  # This process's own level-2 cgroup, which the fetch unit inherits.
-  let parts = ownCgroup()[1 .. ^1].split('/')
-  doAssert parts.len >= 2, ownCgroup()
-  rel = parts[0] & "/" & parts[1]
-let level = rel.split('/').len
-doAssert execCmdEx("ip link set lo up").exitCode == 0
-
-# The sink stands for the fetch unit's allowed origin: this process's
-# connections to it are not refused destinations (and, without a delegated
-# scope, this process is in the matched cgroup).
-let production = renderEgressNft(@["10.0.2.2", "127.0.0.1"])
-let matchOf = "socket cgroupv2 level 2 \"" & AgentSliceCgroup & "\""
-doAssert matchOf in production
-let tablePath = root / "egress.nft"
-writeFile(tablePath, production.replace(matchOf,
-  "socket cgroupv2 level " & $level & " \"" & rel & "\""))
-
 proc loadTable() =
   let r = execCmdEx(quoteShell(nft) & " -f " & quoteShell(tablePath))
   doAssert r.exitCode == 0, r.output
+
+proc buildInside() =
+  if insideBuilt:
+    return
+  insideBuilt = true
+  root = getTempDir() / ("addon-egress-control-" & $getCurrentProcessId())
+  removeDir(root)
+  createDir(root)
+  nft = findExe("nft")
+  delegated = getEnv(DelegatedVar) == "1"
+  if delegated:
+    let scopeCgroup = ownCgroup()    # before this process moves to the leaf
+    let scope = "/sys/fs/cgroup" & scopeCgroup
+    # This process leaves the scope's own cgroup for a leaf, so the scope may
+    # have children (cgroup v2: no processes in an inner node with
+    # controllers), and the slice holds the fetch unit alone.
+    createDir(scope / "leaf")
+    writeFile(scope / "leaf" / "cgroup.procs", $getCurrentProcessId())
+    slice = scope / "slice"
+    createDir(slice)
+    rel = (scopeCgroup & "/slice")[1 .. ^1]
+    procs = slice / "cgroup.procs"
+  else:
+    # This process's own level-2 cgroup, which the fetch unit inherits.
+    let parts = ownCgroup()[1 .. ^1].split('/')
+    doAssert parts.len >= 2, ownCgroup()
+    rel = parts[0] & "/" & parts[1]
+  level = rel.split('/').len
+  doAssert execCmdEx("ip link set lo up").exitCode == 0
+
+  # The sink stands for the fetch unit's allowed origin: this process's
+  # connections to it are not refused destinations (and, without a delegated
+  # scope, this process is in the matched cgroup).
+  let production = renderEgressNft(@["10.0.2.2", "127.0.0.1"])
+  let matchOf = "socket cgroupv2 level 2 \"" & AgentSliceCgroup & "\""
+  doAssert matchOf in production
+  tablePath = root / "egress.nft"
+  writeFile(tablePath, production.replace(matchOf,
+    "socket cgroupv2 level " & $level & " \"" & rel & "\""))
+
+  sink = startSink(root)
+  host = newHost(root, "h", sink)
+  sink.enrol(host)
+  writeFile(host.site.confPath, readFile(host.site.confPath).replace(
+    "tick-interval = 330", "tick-interval = " & $TickSec))
+  host.conf = loadEvidenceConf(host.site.confPath)
+  layGeneration(host.evidence.stateDir, "g0", "ledger 0\n", "")
+  statePath = root / "egress-refused.state"
+  stagingRoot = root / "fetch-staging"
+  loadTable()
 
 proc recreateSlice() =
   ## The matched cgroup removed and created again at the same path: what
@@ -180,16 +205,6 @@ proc recreateSlice() =
   doAssert posix.rmdir(slice.cstring) == 0, "rmdir " & slice & ": " &
     osErrorMsg(osLastError())
   createDir(slice)
-
-let sink = startSink(root)
-var host = newHost(root, "h", sink)
-sink.enrol(host)
-writeFile(host.site.confPath, readFile(host.site.confPath).replace(
-  "tick-interval = 330", "tick-interval = " & $TickSec))
-host.conf = loadEvidenceConf(host.site.confPath)
-layGeneration(host.evidence.stateDir, "g0", "ledger 0\n", "")
-let statePath = root / "egress-refused.state"
-let stagingRoot = root / "fetch-staging"
 
 var refusedNo = 0
 proc fetch(): string =
@@ -235,9 +250,12 @@ proc runFor(seconds: int): seq[tuple[refused: string; seen: bool]] =
     result.add((d, c.refused.anyIt(it.address == d)))
     sleep(1000)
 
-loadTable()
-
 suite "the egress observer proves on the host that it sees the fetch slice":
+  setup:
+    if getEnv(ModeVar) != "inside":
+      enterNamespaces()
+    buildInside()
+
   test "while it matches, the control trips and nothing is unproven":
     let runs = runFor(TickSec * 4)
     # Not vacuous: the observer counts what the slice sends.
@@ -282,5 +300,6 @@ suite "the egress observer proves on the host that it sees the fetch slice":
     check r.egressAlerts.anyIt(it.trigger == "control-missing")
     check r.egressStatus == "unproven"
 
-sink.server.stop()
-removeDir(root)
+if insideBuilt:
+  sink.server.stop()
+  removeDir(root)

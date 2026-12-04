@@ -295,7 +295,22 @@ when defined(reproProviderMode):
 const
   BuildActionPayloadMagic = [byte(ord('R')), byte(ord('B')), byte(ord('A')),
     byte(ord('P'))]
-  BuildActionPayloadVersion* = 38'u16
+  BuildActionPayloadVersion* = 41'u16
+    ## v41: ``scratchEnv`` -- the scratch-directory environment variables
+    ## (Edge-Derived-Identities.md §3.4, decision 20; ReproOS M17 deliverable
+    ## 12), a string list appended after ``isolateHostEnvironment``.
+    ## v40-and-earlier payloads decode with the list empty, which is what
+    ## every action declared before it.
+    ## v40: ``isolateHostEnvironment`` -- one strict sentinel byte appended
+    ## after ``packageToolIdentityRefKinds``. v39-and-earlier payloads
+    ## decode as not isolated, which is how every action was launched
+    ## before it.
+    ## v39: ``packageToolIdentityRefs`` and its parallel
+    ## ``packageToolIdentityRefKinds`` -- the tool references a ``shell``
+    ## edge takes from its package's declaration, a string list and one
+    ## strict enum byte per entry, appended after ``relocatable``.
+    ## v38-and-earlier payloads decode with both empty, which is what every
+    ## action declared before it carried.
     ## v38: ``relocatable`` -- one strict sentinel byte appended after
     ## ``canonicalWorkKey``. v37-and-earlier payloads decode as not
     ## relocatable, which is what every action declared before it.
@@ -1145,6 +1160,29 @@ type
     packageName*: string
     executable*: string
     program*: string
+
+  CliCompletionFile* = object
+    ## One shell's completion script of a ``cli:`` executable, as its
+    ## completion edge writes it.
+    shell*: string
+      ## ``bash``, ``zsh``, ``fish`` or ``powershell``.
+    path*: string
+      ## The file, relative to the recipe root.
+    fileName*: string
+      ## Its file name (``<program>.bash``, ``_<program>``,
+      ## ``<program>.fish``, ``<program>.ps1``).
+
+  CliCompletionFileSet* = object
+    ## The completion files of one executable of the package being built,
+    ## as ``cliCompletionFilesOf`` (provider mode) answers for a packaging
+    ## producer: empty (``program == ""``) when the executable has no
+    ## ``cli:`` section or no Nim compile builds it.
+    program*: string
+      ## The name the scripts complete and the files are named after.
+    edge*: BuildActionDef
+      ## The edge that writes the files; a staging step orders after it.
+    files*: seq[CliCompletionFile]
+      ## One per shell, in Bash, Zsh, Fish, PowerShell order.
 
 var cliProgramRegistry: seq[CliProgramRegistration] = @[]
 
@@ -2236,6 +2274,25 @@ proc builtinHcrCall(command: string; arguments: openArray[PublicCliArg]):
   publicCliCall(BuiltinPackageName, BuiltinHcrExecutable, command,
     BuiltinPackageName & "." & BuiltinHcrExecutable & "." & command, arguments)
 
+const
+  BuiltinCargoExecutable* = "cargo"
+  BuiltinCargoFetch* = "fetch"
+
+proc builtinCargoFetchCall*(name, version, cksum, receipt, storeRoot,
+                            originBase: string): PublicCliCall =
+  ## The call of a `cargo.fetch/<name>@<version>` edge: one crates.io crate
+  ## of a `Cargo.lock`, fetched into the store root (absolute) from
+  ## ``originBase`` and verified against ``cksum``, its receipt at
+  ## ``receipt``. Lowered to the engine's `bakSourceFetch` edge of
+  ## `repro_cargo_fetch` (`crateFetchAction`), which `repro build` executes
+  ## itself: no tool is run.
+  publicCliCall(BuiltinPackageName, BuiltinCargoExecutable, BuiltinCargoFetch,
+    BuiltinPackageName & "." & BuiltinCargoExecutable & "." &
+      BuiltinCargoFetch, [
+    cliArg("name", name), cliArg("version", version), cliArg("cksum", cksum),
+    outputArg("receipt", receipt), cliArg("storeRoot", storeRoot),
+    cliArg("originBase", originBase)])
+
 proc inlineExecCall*(argv: openArray[string]; cwd = ""): PublicCliCall {.dynOrStatic.} =
   ## Builds a PublicCliCall that, when lowered by the engine, runs `argv`
   ## directly via the OS spawn primitive without consulting any package
@@ -2312,7 +2369,9 @@ proc buildAction*(id: string; call: PublicCliCall;
                   sizedBy = "";
                   contentKeyedToolCaches: openArray[string] = [];
                   canonicalWorkKey = "";
-                  relocatable = false):
+                  relocatable = false;
+                  isolateHostEnvironment = false;
+                  scratchEnv: openArray[string] = []):
     BuildActionDef {.dynOrStatic.} =
   ## ``sizedBy``: the width flag of a command that is not a typed call but
   ## runs a parallel tool (``sized_tools.sizedWidthByFlag``). The edge then
@@ -2370,6 +2429,9 @@ proc buildAction*(id: string; call: PublicCliCall;
   ## at a path that names neither the checkout nor the user, and hands to
   ## the action as ``REPRO_CANONICAL_WORK_DIR``. Derive it with
   ## ``canonicalWorkKeyFor``; see the field in ``types.nim``.
+  ##
+  ## ``isolateHostEnvironment``: launch the action from its declared
+  ## environment alone; see the field in ``types.nim``.
   if canonicalWorkKey.len > 0 and not isValidCanonicalWorkKeyText(
       canonicalWorkKey):
     raise newException(ValueError, "action " & id & " declares an invalid " &
@@ -2397,6 +2459,13 @@ proc buildAction*(id: string; call: PublicCliCall;
       if entry[0] != "OUT_MIRROR":
         kept.add(entry)
     packageActionEnv = kept
+  if isolateHostEnvironment:
+    # An isolated action is launched from what its caller declared and
+    # nothing else (the rustc edges taken from cargo's plan, whose variables
+    # are the ones cargo set for the unit). The package defaults are for the
+    # package's own shell edges: ``OUT_MIRROR`` would name this checkout in
+    # the edge's key, and none of them is the caller's.
+    packageActionEnv = @[]
   let actionEnv = mergePackageActionEnv(packageActionEnv, env)
   # An action that starts a parallel tool is sized: it asks RunQuota for a
   # width range and names the flag that takes the grant (``sized_tools``).
@@ -2446,7 +2515,9 @@ proc buildAction*(id: string; call: PublicCliCall;
     removeBeforeRun: @removeBeforeRun,
     contentKeyedToolCaches: @contentKeyedToolCaches,
     canonicalWorkKey: canonicalWorkKey,
-    relocatable: relocatable)
+    relocatable: relocatable,
+    isolateHostEnvironment: isolateHostEnvironment,
+    scratchEnv: @scratchEnv)
   buildActionRegistry.add(result)
 
 proc buildPool*(name: string; capacity: uint32): BuildPoolDef {.discardable, dynOrStatic.} =
@@ -3314,6 +3385,27 @@ proc appendRegisteredActionToolIdentityRefs*(actionId: string;
           buildActionRegistry[i].toolIdentityRefs.add(refName)
       return
 
+proc setRegisteredActionPackageToolIdentityRefs*(
+    actionId: string;
+    refs: openArray[string];
+    kinds: openArray[ToolIdentityRefKind]) {.dynOrStatic.} =
+  ## Record, on an already-registered action, the tool references it takes
+  ## from its package's declaration (``BuildActionDef.packageToolIdentityRefs``)
+  ## with their parallel platform roles. Replaces whatever was recorded:
+  ## the list is a function of the package declaration, so a second call
+  ## states the same thing again rather than adding to it. ``kinds`` must be
+  ## as long as ``refs``. No-op when the id is absent (same shape as
+  ## ``appendRegisteredActionToolIdentityRefs``).
+  if refs.len != kinds.len:
+    raise newException(ValueError,
+      "setRegisteredActionPackageToolIdentityRefs: " & $refs.len &
+      " refs but " & $kinds.len & " kinds for action " & actionId)
+  for i in 0 ..< buildActionRegistry.len:
+    if buildActionRegistry[i].id == actionId:
+      buildActionRegistry[i].packageToolIdentityRefs = @refs
+      buildActionRegistry[i].packageToolIdentityRefKinds = @kinds
+      return
+
 proc appendRegisteredActionRemoveBeforeRun*(actionId: string;
                                             call: PublicCliCall;
                                             flags: openArray[string]) {.dynOrStatic.} =
@@ -3466,6 +3558,55 @@ proc appendRegisteredActionEnvPassthrough*(action: var BuildActionDef;
   for name in names:
     if name.len > 0 and name notin action.envPassthrough:
       action.envPassthrough.add(name)
+
+proc scratchEnvNameProblem*(name: string): string =
+  ## Why ``name`` cannot be declared a scratch-directory variable
+  ## (``scratchEnv`` in a tool's ``cli:`` block, or ``buildAction``'s
+  ## ``scratchEnv``), or "" when it can: an empty name, a name holding ``=``,
+  ## and ``PATH`` in any letter case (a search path, never a place for an
+  ## action's own files). The engine applies the same rule when the graph is
+  ## built (``scratchEnvProblem``), with the conflicts against ``env`` and
+  ## ``envPassthrough``. Not ``{.dynOrStatic.}``: the ``cli:`` macro
+  ## evaluates it at compile time.
+  if name.len == 0:
+    "scratchEnv cannot name an empty variable"
+  elif '=' in name:
+    "scratchEnv cannot name `" & name & "`: a variable name holds no `=`"
+  elif cmpIgnoreCase(name, "PATH") == 0:
+    "scratchEnv cannot name `" & name & "`: PATH is a search path, not a " &
+      "place for the action's own files"
+  else:
+    ""
+
+proc appendRegisteredActionScratchEnv*(actionId: string;
+                                       names: openArray[string]) {.dynOrStatic.} =
+  ## Name, on an already-registered action, environment variables the engine
+  ## gives a fresh directory of its own (``BuildActionDef.scratchEnv``;
+  ## Edge-Derived-Identities.md §3.4, decision 20). A TOOL declares them
+  ## once, with ``scratchEnv`` in its ``cli:`` block, and the typed wrapper
+  ## the block generates calls this on every edge it records. The union
+  ## applies: names are appended in the given order and deduplicated, so a
+  ## call site adds to its tool's names and can never drop one. No-op when
+  ## the id is absent. Searches from the END, as
+  ## ``appendRegisteredActionEnvPassthrough`` does.
+  for name in names:
+    let problem = scratchEnvNameProblem(name)
+    if problem.len > 0:
+      raise newException(ValueError, "action " & actionId & ": " & problem)
+  for i in countdown(buildActionRegistry.len - 1, 0):
+    if buildActionRegistry[i].id == actionId:
+      for name in names:
+        if name notin buildActionRegistry[i].scratchEnv:
+          buildActionRegistry[i].scratchEnv.add(name)
+      return
+
+proc appendRegisteredActionScratchEnv*(action: var BuildActionDef;
+                                       names: openArray[string]) {.dynOrStatic.} =
+  ## As above, for a constructor holding the handle it was returned.
+  appendRegisteredActionScratchEnv(action.id, names)
+  for name in names:
+    if name notin action.scratchEnv:
+      action.scratchEnv.add(name)
 
 proc classifyRegisteredActionToolIdentityRefs*(
     actionId: string;
@@ -4779,6 +4920,18 @@ proc encodeBuildActionPayloadAtVersion*(action: BuildActionDef;
   # v38: the action is relocatable.
   if version >= 38'u16:
     payload.writeByte(if action.relocatable: 1'u8 else: 0'u8)
+  # v39: the tool references the edge takes from its package's declaration.
+  if version >= 39'u16:
+    payload.writeStringSeq(action.packageToolIdentityRefs)
+    payload.writeU32Le(uint32(action.packageToolIdentityRefKinds.len))
+    for kind in action.packageToolIdentityRefKinds:
+      payload.writeByte(byte(ord(kind)))
+  # v40: the action is launched from its declared environment alone.
+  if version >= 40'u16:
+    payload.writeByte(if action.isolateHostEnvironment: 1'u8 else: 0'u8)
+  # v41: the scratch-directory environment variables.
+  if version >= 41'u16:
+    payload.writeStringSeq(action.scratchEnv)
 
   result.add(BuildActionPayloadMagic)
   result.writeU16Le(version)
@@ -5090,6 +5243,36 @@ proc decodeBuildActionPayload*(bytes: openArray[byte]): BuildActionDef {.dynOrSt
     result.relocatable = relocatableByte == 1'u8
   else:
     result.relocatable = false
+  if version >= 39'u16:
+    result.packageToolIdentityRefs = readStringSeq(bytes, pos)
+    let packageRefKindCount = readElementCount(bytes, pos,
+      ToolIdentityRefKindMinBytes, "package tool identity ref kind")
+    result.packageToolIdentityRefKinds =
+      newSeq[ToolIdentityRefKind](packageRefKindCount)
+    for i in 0 ..< packageRefKindCount:
+      let rawKind = readByte(bytes, pos)
+      if rawKind > byte(ord(high(ToolIdentityRefKind))):
+        raisePayload("invalid packageToolIdentityRefKind ordinal in " &
+          "build action payload")
+      result.packageToolIdentityRefKinds[i] = ToolIdentityRefKind(rawKind)
+  else:
+    # An older payload carries no package-derived refs: the edge named
+    # everything it declared itself.
+    result.packageToolIdentityRefs = @[]
+    result.packageToolIdentityRefKinds = @[]
+  if version >= 40'u16:
+    let isolateByte = readByte(bytes, pos)
+    if isolateByte > 1'u8:
+      raisePayload("invalid build action isolate-host-environment sentinel")
+    result.isolateHostEnvironment = isolateByte == 1'u8
+  else:
+    result.isolateHostEnvironment = false
+  if version >= 41'u16:
+    result.scratchEnv = readStringSeq(bytes, pos)
+  else:
+    # An older payload declares no scratch-directory variable: every
+    # variable reaches the action as it always did.
+    result.scratchEnv = @[]
   if pos != bytes.len:
     raisePayload("trailing build action payload bytes")
 

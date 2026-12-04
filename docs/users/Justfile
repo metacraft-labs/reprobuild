@@ -23,7 +23,13 @@ serve-docs:
 check-links:
     nim c -r --skipParentCfg --hints:off -o:build/check_links src/check_links.nim
 
-# Every check that does not need a browser: references, then the generated
-# command-equivalents table.
-check: check-links
+# Fails when a source or test file of the site uses IsoNim's retired resource,
+# suspense or transition API, or when the site's own code keeps hand-written
+# async state (see tests/test_no_legacy_apis.nim).
+test-no-legacy-apis:
+    nim c -r --skipParentCfg --hints:off -o:build/test_no_legacy_apis tests/test_no_legacy_apis.nim
+
+# Every check that does not need a browser: the retired-API gate, references,
+# then the generated command-equivalents table.
+check: test-no-legacy-apis check-links
     python3 ../../scripts/render_command_equivalents.py --check

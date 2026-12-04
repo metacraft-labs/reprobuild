@@ -302,6 +302,8 @@ esac
 # TMPDIR: the socket path must fit sun_path.
 # shellcheck source=scripts/lib/runquota_test_endpoint.sh
 . "${repo_root}/scripts/lib/runquota_test_endpoint.sh"
+# shellcheck source=scripts/lib/test_process_memory_limit.sh
+. "${repo_root}/scripts/lib/test_process_memory_limit.sh"
 REPRO_TEST_RUNQUOTA_DIR=""
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT)
@@ -550,9 +552,17 @@ if [[ -z "${REPROBUILD_MAX_PARALLELISM:-}" ]]; then
       "${available_cores}" "${available_mem_mb}"
   )"
 fi
-printf 'Building apps + test-helpers + test-builds via repro (%s cores, %s MiB available, REPROBUILD_MAX_PARALLELISM=%s)\n' \
+# The build phase consumes roughly 0.8 GB/min (measured on a CI runner:
+# 46 G free at start, 22 G after 31 min) and needs at least ~30 GiB of its own
+# headroom. Check it now: a full disk otherwise shows up half an hour later as
+# a killed engine with no failure report.
+available_disk_mb="$(reprobuild_available_disk_mb build)"
+min_free_disk_mb="${REPROBUILD_TEST_MIN_FREE_DISK_MB:-30720}"
+printf 'Building apps + test-helpers + test-builds via repro (%s cores, %s MiB memory available, %s MiB disk free (need %s), REPROBUILD_MAX_PARALLELISM=%s)\n' \
   "${available_cores}" "${available_mem_mb:-unknown}" \
+  "${available_disk_mb:-unknown}" "${min_free_disk_mb}" \
   "${REPROBUILD_MAX_PARALLELISM}" >&2
+reprobuild_require_free_disk build "${min_free_disk_mb}" || exit 1
 # A cold action cache has to compile every test binary from scratch. This
 # ceiling has now been raised twice by the same observation, because the graph
 # keeps growing and the backstop does not: 90m cut a cold run at 969/1168, and
@@ -749,6 +759,17 @@ python3 scripts/test_group_fallback.py --root . --bin-dir build/test-bin \
 REPROBUILD_BIN_ABS="$(cd build/bin && pwd)"
 export PATH="${REPROBUILD_BIN_ABS}:${PATH}"
 
+# THE TESTS DO NOT INHERIT THIS SHELL'S BINARY-CACHE ROUTE (CONTRIBUTING.md,
+# "Test fixtures: the binary-cache route is the test's own"): the caller's cache variables go and the cache is switched off, for
+# every test this script runs, shell tests and test binaries that do not
+# import repro_test_support included (scripts/lib/test_binary_cache_route.sh
+# says why both are needed). Done here, after the build phases above, which
+# may use the caller's caches as any build does, and before the first test.
+# A test that runs a cache of its own opts out for itself.
+# shellcheck source=scripts/lib/test_binary_cache_route.sh
+. "${repo_root}/scripts/lib/test_binary_cache_route.sh"
+repro_test_own_binary_cache_route
+
 # Step 4 (B5): run the Nim binaries via ct-test-runner when available or the
 # M3 fallback runner, then the Python tests.
 #
@@ -910,10 +931,13 @@ if [[ -n "${ct_test_runner}" && -x "${ct_test_runner}" ]]; then
   # No `--catalog-write`: this is a different program with a different CLI.
   # The inventory below therefore probes for itself on this branch, exactly
   # as it did before the runner learned to publish.
-  timeout --kill-after=30s "${RUNNER_TIMEOUT}" "${ct_test_runner}" run \
-    --bin-dir=build/test-bin \
-    --summary-json=test-logs/parallel-run.json \
-    --results-dir=test-logs/results || nim_phase_status=$?
+  # The subshell scopes the per-process memory limit to the test phase: a
+  # runaway case dies of its own failed allocation, not of the host's OOM killer.
+  ( repro_test_apply_process_data_limit || exit $?
+    exec timeout --kill-after=30s "${RUNNER_TIMEOUT}" "${ct_test_runner}" run \
+      --bin-dir=build/test-bin \
+      --summary-json=test-logs/parallel-run.json \
+      --results-dir=test-logs/results ) || nim_phase_status=$?
 else
   printf 'ct-test-runner not built; falling back to M3 internal runner (overall timeout %s)\n' \
     "${RUNNER_TIMEOUT}" >&2
@@ -926,14 +950,15 @@ else
   # already happened by the time the file is written, and the file is written
   # before the first case executes, so even a runner that later wedges or is
   # cut by RUNNER_TIMEOUT still leaves the inventory a usable catalog.
-  timeout --kill-after=30s "${RUNNER_TIMEOUT}" "${runner_bin}" \
-    --no-build \
-    --threads=${REPROBUILD_TEST_THREADS} \
-    --test-timeout=${TEST_TIMEOUT} \
-    --bin-dir=build/test-bin \
-    --catalog-write="${run_catalog}" \
-    --summary-json=test-logs/parallel-run.json \
-    --results-dir=test-logs/results || nim_phase_status=$?
+  ( repro_test_apply_process_data_limit || exit $?
+    exec timeout --kill-after=30s "${RUNNER_TIMEOUT}" "${runner_bin}" \
+      --no-build \
+      --threads=${REPROBUILD_TEST_THREADS} \
+      --test-timeout=${TEST_TIMEOUT} \
+      --bin-dir=build/test-bin \
+      --catalog-write="${run_catalog}" \
+      --summary-json=test-logs/parallel-run.json \
+      --results-dir=test-logs/results ) || nim_phase_status=$?
 fi
 
 # `.#test-builds` has just completed, so every test binary the checked-in

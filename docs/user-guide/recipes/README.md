@@ -46,24 +46,42 @@ know about — graduate that one package to **Tier 1** by adding a
 `build:` block:
 
 ```nim
+import reprobuild
+import reprobuild/dsl/packages/sh
+
 package my_special_pkg:
   uses:
+    "sh"
     "gcc >=11"
 
-  executable hello:
-    discard
-
   build:
-    # Imperative actions, executed verbatim. Same DSL as the engine
-    # internals use.
-    exec("my-codegen", argv = @["./codegen.sh", "src/gen.c"])
-    exec("compile", argv = @["gcc", "-O2", "src/main.c", "src/gen.c",
-                              "-o", ".repro/build/hello/hello"])
+    discard shell(
+      command = "./codegen.sh src/gen.c",
+      actionId = "my_special_pkg.codegen",
+      extraInputs = @["codegen.sh"],
+      extraOutputs = @["src/gen.c"])
+    discard shell(
+      command = "gcc -O2 src/main.c src/gen.c -o build/bin/hello",
+      actionId = "my_special_pkg.compile",
+      extraInputs = @["src/main.c", "src/gen.c"],
+      extraOutputs = @["build/bin/hello"])
 ```
 
-The standard provider stops trying to recognize the package and the
-`build:` block runs as written. Other packages in the workspace are
-unaffected — they stay in whatever mode they were in.
+The standard provider stops trying to recognize the package and uses
+the actions the `build:` block declares. Other packages in the workspace
+are unaffected — they stay in whatever mode they were in.
+
+The block declares actions; it does not run commands. Each `shell(...)`
+call adds one action to the build graph, and `repro build` runs them:
+
+- **Order.** An action whose declared input is another action's
+  declared output runs after it. Here the compile reads `src/gen.c`,
+  which the code generator writes.
+- **Rebuilds.** Each action is monitored, and the files it actually read
+  are recorded with its result. A later build reuses the result while
+  none of them has changed, and reruns the action when one has: editing
+  `codegen.sh` reruns the generator, and a changed `src/gen.c` then
+  reruns the compile.
 
 Use the escape hatch sparingly. Most of the time the convention will
 fit, or a small change to your source layout will let it fit. The

@@ -70,9 +70,10 @@ echo "2 + 3 = ", rustAdd(2.cint, 3.cint)
 echo "hello from nim-uses-rust-lib"
 ```
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 

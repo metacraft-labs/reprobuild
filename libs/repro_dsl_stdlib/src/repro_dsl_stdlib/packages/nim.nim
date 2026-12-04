@@ -43,9 +43,12 @@ import repro_dsl_stdlib/openssl_layout
 import repro_project_dsl/source_cache_identity
 import repro_dsl_stdlib/active_context
 import repro_dsl_stdlib/operations/zig_c
+import repro_dsl_stdlib/operations/buildtype
 from repro_core/scratch_env import ScratchLocationEnvNames
 from repro_core/nimble_path_env import NimblePathDirsEnvVar,
-  decodeNimblePathDirs
+  decodeNimblePathDirs, NimDevelopSiblingsEnvVar, decodeNimDevelopSiblings,
+  decodeNimDevelopSiblingNotes, NimDevelopLockedEnvVar
+import repro_nimble_reader
 
 var reproNimPathsEnabled {.threadvar.}: bool
 var reproConfigNimsFile {.threadvar.}: string
@@ -56,9 +59,17 @@ var reproConfigNimsFile {.threadvar.}: string
 
 package nim:
   provisioning:
+    # NOT the canonical pin. Recipe compilation requires Nim 2.2.10 (operator
+    # decision of 2026-11-24), and the canonical snapshot (addf7cf...) carries
+    # Nim 2.2.4, whose generated C file names grow with the recipe's depth
+    # until the compile dies with `cannot open`. This is the snapshot the engine's
+    # own Linux bootstrap already uses for its Nim
+    # (`repro_tool_profiles.BootstrapNimNixpkgsRev`), which carries 2.2.10;
+    # `t_catalog_nim_nix_arm_is_the_recipe_compiler_release` holds the two
+    # equal. Listed in `CanonicalPinExemptions` of the catalog audit.
     nixPackage "nixpkgs#nim", executablePath = "bin/nim",
-      nixpkgsRev = CanonicalNixpkgsRev,
-      nixpkgsNarHash = CanonicalNixpkgsNarHash
+      nixpkgsRev = "eec3e392d1862d49969beb75dd07a729002b6800",
+      nixpkgsNarHash = "sha256-Wp5g3mKC+QIjiO39yuiXkSMxzvH4PO4TAuEjCvyWvcI="
     # Windows / non-Nix Linux provisioning via Scoop's ScoopInstaller/Main
     # bucket. The bucket version is the source of truth — `preferredVersion`
     # is used here (vs. `version`) so any later 2.2.x publication satisfies
@@ -89,6 +100,29 @@ package nim:
       cpu = "x86_64",
       os = "windows",
       lockIdentity = "tarball:nim@2.2.10:sha256:e6eaf87df71f83629a8877ac496bcd8cdb7755f9e860b982bb0b886e38eac1c3",
+      version = "2.2.10",
+      extraExecutable = "bin\\atlas.exe",
+      extraExecutable = "bin\\nimble.exe",
+      extraExecutable = "bin\\nimgrab.exe",
+      extraExecutable = "bin\\nimgrep.exe",
+      extraExecutable = "bin\\nimpretty.exe",
+      extraExecutable = "bin\\nimsuggest.exe",
+      extraExecutable = "bin\\vccexe.exe",
+      extraExecutable = "bin\\testament.exe"
+    # The same maintenance source (8910b50d) built natively for Windows on
+    # Arm by the metacraft-labs/nim factory with llvm-mingw, tag
+    # `producer/nim-windows-arm64-prefixes/build-1` (run 45596049314), which
+    # qualified `--compilerArgsFile` on it too. The engine's bootstrap Nim
+    # on that cpu (`repro_tool_profiles.BootstrapNimTarballWindowsArm64Url`).
+    tarball url = "https://github.com/metacraft-labs/nim/releases/download/producer/nim-windows-arm64-prefixes/build-1/nim-2.2.10-vccexe-8910b50d-8910b50d2d21-windows-arm64.zip",
+      sha256 = "fc43b26b2bffff4a154f9c974deb509367789a459d18e42bb489e075127acb5e",
+      archiveType = "zip",
+      stripComponents = 1,
+      executablePath = "bin/nim.exe",
+      packageId = "nim@2.2.10",
+      cpu = "aarch64",
+      os = "windows",
+      lockIdentity = "tarball:nim@2.2.10:windows-aarch64:sha256:fc43b26b2bffff4a154f9c974deb509367789a459d18e42bb489e075127acb5e",
       version = "2.2.10",
       extraExecutable = "bin\\atlas.exe",
       extraExecutable = "bin\\nimble.exe",
@@ -383,6 +417,11 @@ package nim:
         # graph edge (the ``test-fixtures`` collection in ``repro.nim``)
         # instead of a per-test runtime ``nim c --app:lib`` shell-out.
         boolFlag appLib is bool, alias = "--app:lib"
+        # ``--app:staticlib`` produces a static archive instead:
+        # ``nim_library`` for a library whose ``api:`` block declares
+        # ``linkKind static`` (From-Source-Build-Recipes.md, the ``api:``
+        # block's ``linkKind`` field).
+        boolFlag appStaticLib is bool, alias = "--app:staticlib"
         # The user's configuration ($XDG_CONFIG_HOME/nim) is no source of
         # the tree: an edge that must not depend on it skips it.
         boolFlag skipUserCfg is bool, alias = "--skipUserCfg"
@@ -403,6 +442,15 @@ package nim:
           format = concat,
           repeated = true
         boolFlag debugInfo is bool, alias = "--debugInfo"
+        # ``debugInfo = full`` (``operations/buildtype``): Nim's switch for
+        # native debug information. It puts the C compiler's ``debug``
+        # options on every compile (``-g`` for clang, ``-g3 -Og`` for gcc,
+        # ``/Zi /FS /Od`` for vcc, from Nim's ``config/nim.cfg``) and line
+        # directives into the generated C, so the DWARF maps to the Nim
+        # sources (https://nim-lang.org/docs/nimc.html#debugging-with-native-debuggers).
+        # Nim places the ``-O`` of ``-d:release`` after them, so an
+        # optimized build keeps its level.
+        boolFlag debuggerNative is bool, alias = "--debugger:native"
         boolFlag lineDirOn is bool, alias = "--lineDir:on"
         boolFlag stacktraceOn is bool, alias = "--stacktrace:on"
         boolFlag linetraceOn is bool, alias = "--linetrace:on"
@@ -500,6 +548,48 @@ package nim:
 # additive. The cross-cutting ``Toolchain`` interface in M3 will
 # subsume this alias.
 # ---------------------------------------------------------------------------
+
+type
+  NimDebugInfoArgs* = object
+    ## What a ``nim c`` edge adds for the build's ``debugInfo`` choice
+    ## (``nimDebugInfoArgs``).
+    passC*: seq[string]       ## ahead of the caller's ``passC``
+    passL*: seq[string]       ## ahead of the caller's ``passL``
+    debuggerNative*: bool     ## ``--debugger:native``
+
+const NimGccFamilyCompilers* = ["", "gcc", "clang", "llvm_gcc"]
+  ## The ``--cc:`` values whose compile takes ``-g0`` and whose link takes
+  ## ``-Wl,-S``: gcc, clang and the drivers that are one of them. ``""`` is
+  ## Nim's default compiler, which is gcc (MinGW gcc on Windows) or clang on
+  ## macOS; a zig target's ``nim.c`` is ``clang`` pointed at ``zig cc``.
+
+proc nimDebugInfoArgs*(di: DebugInfo; cc: string): NimDebugInfoArgs =
+  ## The flags that carry ``di`` into a ``nim c`` compile whose C compiler
+  ## is ``cc`` (its ``--cc:``; ``""`` for Nim's default). Chosen by the
+  ## compiler family, never by the target: a native and a zig-target
+  ## compile of one edge get the same choice.
+  ##
+  ## * ``diNone``, gcc family: ``-g0`` on every C compile, so Nim's generated
+  ##   C gets no debug information whatever a project configuration added
+  ##   before it, and ``-Wl,-S`` on the link, so objects this build did not
+  ##   compile add none either -- under a zig target, the start-up objects
+  ##   and libc components zig compiles with DWARF of their own
+  ##   (``buildtype.NoDebugInfoLinkFlag`` has the measurement).
+  ## * ``diNone``, any other compiler (``vcc``, ``clang_cl``, ``tcc``,
+  ##   ``env``, ...): nothing. Neither flag is in their dialect, and none of
+  ##   them writes debug information unless asked (``/Zi`` / ``/DEBUG`` for
+  ##   MSVC, ``-g`` for tcc), which ``nim c`` does only under
+  ##   ``--debugger:native``.
+  ## * ``diFull``, every compiler: ``--debugger:native``, Nim's own switch,
+  ##   which picks the compiler's debug options itself. Nothing strips the
+  ##   result.
+  case di
+  of diNone:
+    if cc in NimGccFamilyCompilers:
+      result.passC = @[NoDebugInfoCompileFlag]
+      result.passL = @[NoDebugInfoLinkFlag]
+  of diFull:
+    result.debuggerNative = true
 
 proc defaultNimcacheDir(binary: string): string =
   let outputName = splitFile(binary).name
@@ -846,7 +936,18 @@ proc c*(pkg: NimPackage; source: string; binary: string;
                       else: defaultNimcacheDir(binary))
     elif nimcache.len > 0: nimcache
     else: defaultNimcacheDir(binary)
-  let effectivePassL = passL & opensslPassLForSsl(defines)
+  # The build's debug-information choice (``currentNimDebugInfo``:
+  # ``debugInfo`` if given, else an explicit ``buildType``, else Nim's own
+  # default, ``none``), carried by flags so that debug information that is
+  # not wanted is never generated. It does not depend on the target: a
+  # native and a zig-target compile of this edge get the same choice, and
+  # only the compiler family decides the spelling (``nimDebugInfoArgs``).
+  # The flags come ahead of the caller's own. A caller that picks its own
+  # compiler gets them for that compiler.
+  let debugArgs = nimDebugInfoArgs(currentNimDebugInfo(),
+    if threadZig: "clang" else: cc)
+  let effectivePassC = debugArgs.passC & passC
+  let effectivePassL = debugArgs.passL & passL & opensslPassLForSsl(defines)
   var inputs = @extraInputs
   if reproNimPathsEnabled and reproConfigNimsFile.len > 0:
     inputs.add(reproConfigNimsFile)
@@ -886,7 +987,8 @@ proc c*(pkg: NimPackage; source: string; binary: string;
     clangExe = (if threadZig: cross.ccExe else: ""),
     clangLinkerExe = (if threadZig: cross.ccExe else: ""),
     gccExe = gccExe, gccLinkerExe = gccLinkerExe, mm = mm,
-    paths = paths.mapIt(fromRunDir(it)), passC = passC,
+    debuggerNative = debugArgs.debuggerNative,
+    paths = paths.mapIt(fromRunDir(it)), passC = effectivePassC,
     passL = effectivePassL, nimcache = fromRunDir(cacheDir),
     appLib = appLib, skipUserCfg = skipUserCfg,
     # Every Nim edge, whatever ``noNimblePath`` says (NPC-AREQ22, threat
@@ -1028,21 +1130,59 @@ proc resolveNimPackagePaths(): seq[string] =
           seenPaths.incl(pkgExt.srcDir)
           result.add(pkgExt.srcDir)
 
-  # Check physical sibling directories next to the current project
+  # The workspace siblings a develop override records for a dependency
+  # that is not a Nimble catalog package. The CLI hands them over
+  # (``NimDevelopSiblingsEnvVar``); a `nimble:` package's override it
+  # applies itself, in the catalog roots ``nimRepropathsConfig`` appends.
+  # A sibling's source directory is read from its `.nimble` by the static
+  # reader (`srcDir`, Nimble's `realDir`); a sibling whose `.nimble` cannot
+  # be read that way contributes its `src`, else its root, as an
+  # unrecorded sibling does below.
+  proc srcElseRoot(siblingDir: string): string {.nimcall.} =
+    if dirExists(siblingDir / "src"): siblingDir / "src" else: siblingDir
+  template addPath(dir: string) =
+    let spelled = dir.replace('\\', '/')
+    if not seenPaths.contains(spelled):
+      seenPaths.incl(spelled)
+      result.add(spelled)
+  # A `--locked` build puts no working tree of a sibling here
+  # (Workspace-And-Develop-Mode.md §"A locked build sets aside every develop
+  # override"): the compile receives each locked dependency's tree through
+  # the producer channel, never a checkout's working tree.
+  #
+  # Both variables shape the graph, and the engine hands them over in this
+  # process's environment: each is reported as an evaluation input, so a
+  # cached provider graph is not served once either changes (an override
+  # recorded, dropped or applied in a `--locked` build changes only them).
+  providerEnvironmentInput(NimDevelopLockedEnvVar)
+  if getEnv(NimDevelopLockedEnvVar) == "1":
+    return
+  providerEnvironmentInput(NimDevelopSiblingsEnvVar)
+  var recorded = initHashSet[string]()
+  for (name, siblingDir) in decodeNimDevelopSiblings(
+      getEnv(NimDevelopSiblingsEnvVar)):
+    if name.startsWith("nimble:") or name notin depNames or
+        not dirExists(siblingDir):
+      continue
+    recorded.incl(name)
+    let reading = readPackageDir(siblingDir)
+    if reading.kind == prRead: providerFileInput(reading.nimbleFile)
+    addPath(
+      if reading.kind == prRead: sourceDir(reading.file, siblingDir)
+      else: srcElseRoot(siblingDir))
+
+  # Physical sibling directories next to the current project, matched by
+  # the dependency's name: a Reprobuild workspace package. A `nimble:`
+  # catalog package is never matched this way (Nimble-Package-Catalog
+  # NPC-AREQ27): its line is the lock's store tree, or the sibling a
+  # recorded override names, matched by origin identity.
   let parent = getCurrentDir().parentDir()
   for dep in depNames:
+    if dep.startsWith("nimble:") or dep in recorded:
+      continue
     let siblingDir = parent / dep
     if dirExists(siblingDir):
-      let srcDir = (siblingDir / "src").replace('\\', '/')
-      if dirExists(srcDir):
-        if not seenPaths.contains(srcDir):
-          seenPaths.incl(srcDir)
-          result.add(srcDir)
-      else:
-        let rootDir = siblingDir.replace('\\', '/')
-        if not seenPaths.contains(rootDir):
-          seenPaths.incl(rootDir)
-          result.add(rootDir)
+      addPath(srcElseRoot(siblingDir))
 
 proc nimRepropathsConfig*(pkg: NimPackage;
                            reproPathsFile = "repro.paths";
@@ -1062,9 +1202,34 @@ proc nimRepropathsConfig*(pkg: NimPackage;
   # resolved them. The lines differ between two hosts only in the store's
   # prefix. A path under `$HOME/.nimble` never appears: only store trees
   # do.
+  #
+  # A catalog package a develop sibling overrides (NPC-AREQ27) arrives as
+  # the sibling's source directory in its place; the file says so, with
+  # the sibling read through its `.nimble` as the CLI read it.
+  #
+  # The line before such a package's line says which override put it there
+  # (Nim-Package-Path-Handling.md § 5): `# develop override of nimble:<name>:
+  # <dir> (declared repo <repo>)` or `(recorded override)`.
+  #
+  # The roots and the overrides come in this process's environment: each
+  # variable is reported as an evaluation input (as is each overriding
+  # checkout's `.nimble`), so a cached provider graph whose `repro.paths`
+  # names other roots or another override is never served.
+  providerEnvironmentInput(NimblePathDirsEnvVar)
+  providerEnvironmentInput(NimDevelopSiblingsEnvVar)
+  var developed = initTable[string, string]()
+  for s in decodeNimDevelopSiblingNotes(getEnv(NimDevelopSiblingsEnvVar)):
+    if not s.name.startsWith("nimble:"): continue
+    let reading = readPackageDir(s.dir)
+    if reading.kind == prRead:
+      providerFileInput(reading.nimbleFile)
+      developed[sourceDir(reading.file, s.dir).replace('\\', '/')] =
+        s.name & ": " & (if s.note.len > 0: s.note else: s.dir)
   for p in decodeNimblePathDirs(getEnv(NimblePathDirsEnvVar)):
     let spelled = p.replace('\\', '/')
     if spelled notin paths:
+      if spelled in developed:
+        lines.add("# develop override of " & developed[spelled])
       lines.add("switch(\"path\", \"" & spelled & "\")")
   let pathsContent = lines.join("\n") & "\n"
   
@@ -1083,7 +1248,21 @@ proc nimRepropathsConfig*(pkg: NimPackage;
   # `repro:project:<package>:repro-paths-bootstrap`. Its sentinels are
   # rendered by the managed-file writer from the block id; a block an
   # earlier release wrote with a `:v1` suffix is replaced in place.
-  let snippet = "when withDir(thisDir(), system.fileExists(\"" & reproPathsFile & "\")):\n  include \"" & reproPathsFile & "\""
+  #
+  # NOT IN THE RECIPE'S OWN COMPILES. The provider compile
+  # (`-d:reproProviderMode`) and the interface extraction
+  # (`-d:reproInterfaceMode`) evaluate this `config.nims` too, but the file
+  # is an OUTPUT of the graph they compute: the first build compiles the
+  # provider before `generate_nim_paths_*` has written it, and the second
+  # finds it, so both provider edges recompiled on the first re-run of an
+  # unchanged checkout (reprobuild-specs issue 2026-11-26-a-second-build-in-
+  # the-same-checkout-compiles-the-provider-again-on-both-edges). Those
+  # compiles are handed their library paths by the engine, and the first
+  # build already compiles without the file.
+  let snippet = "when not defined(reproProviderMode) and " &
+    "not defined(reproInterfaceMode) and\n    withDir(thisDir(), " &
+    "system.fileExists(\"" & reproPathsFile & "\")):\n  include \"" &
+    reproPathsFile & "\""
   
   let snippetAction = fs.ensureSnippet(configNimsFile,
     blockId = "repro-paths-bootstrap",

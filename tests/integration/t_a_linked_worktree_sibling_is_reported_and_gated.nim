@@ -42,6 +42,9 @@
 ## real `git worktree add`. See the headers of `nf2_flake_lock_fixture.nim` and
 ## `nf3_override_state_fixture.nim`.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, strutils, unittest]
 
 import nf3_override_state_fixture

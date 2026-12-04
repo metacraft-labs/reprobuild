@@ -368,12 +368,13 @@ proc groupModuleText*(groupStem: string; members: openArray[string]): string =
 # ---------------------------------------------------------------------------
 
 const
-  SelfSpawnMarkers* = ["isMainModule", "getAppFilename"]
-    ## A source that names either re-executes its own binary as a worker or
-    ## guards code on being the main module. In a group binary
-    ## ``isMainModule`` is false in every member and ``getAppFilename`` names
-    ## the group, so neither would behave (spec M3 gives them a supported
-    ## path). Matched anywhere in the CODE, string literals included (a false
+  SelfSpawnMarkers* = ["isMainModule", "getAppFilename", "reexecSelfUnder"]
+    ## A source that names one of these re-executes its own binary as a
+    ## worker (``reexecSelfUnder`` from ``repro_test_support/self_reexec``
+    ## does it on the source's behalf) or guards code on being the main
+    ## module. In a group binary ``isMainModule`` is false in every member and
+    ## ``getAppFilename`` names the group, so neither would behave (spec M3
+    ## gives them a supported path). Matched anywhere in the CODE, string literals included (a false
     ## positive costs one single compile, a false negative a broken case),
     ## but not in comments: a comment that mentions ``getAppFilename`` runs
     ## nothing (see ``withoutComments``).

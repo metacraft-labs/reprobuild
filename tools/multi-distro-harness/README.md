@@ -1,8 +1,9 @@
 # Multi-distro WSL test harness
 
-A disposable per-distro WSL2 test environment for the
-[Linux-Distro-Recipe-Validation](../../reprobuild-specs/Linux-Distro-Recipe-Validation.milestones.org)
-campaign. Provisions clean Arch / Debian / Ubuntu / Fedora / openSUSE / Alpine
+A disposable per-distro WSL2 test environment for the Linux distro recipe
+validation campaign, which checks that `repro` builds and that its recipe model
+works on each mainstream Linux distribution, not just on the one it is developed
+on. Provisions clean Arch / Debian / Ubuntu / Fedora / openSUSE / Alpine
 instances under WSL2 from official upstream rootfs tarballs, installs a
 minimum build-prereq set (gcc, make, git, curl), installs Nim from upstream
 (choosenim) where the apt/dnf/zypper/pacman/apk repos lag, and runs a
@@ -10,6 +11,19 @@ hello-world smoke probe.
 
 This is the M0 milestone of the campaign. Subsequent milestones (M1-M4)
 build the `repro` binary inside each instance and exercise the recipe model.
+
+## Isolation scope
+
+An instance is disposable for its own filesystem only. WSL2 mounts the
+Windows drives into every instance read-write (`/mnt/c`, `/mnt/d`, ...),
+the bootstraps build from the Windows source tree at
+`/mnt/d/metacraft/reprobuild`, and the runner executes each test as
+`root`. Unregistering an instance does not undo anything written through
+those mounts. The harness therefore runs only this repository's own code
+and fixtures, never an untrusted build, and the scripts that run inside an
+instance write only to guest-local paths
+(`/tmp/reprobuild-bootstrap-<distro>/`, the instance's `$HOME`), never
+under `/mnt/`.
 
 ## What lives here
 
@@ -245,7 +259,7 @@ action cache (where the source-to-output digest mapping lives) is
 `~/.cache/repro/action-cache/cas/`. NOTE: this is the production
 layout as of 2026-06; it does NOT match the spec wording
 `$REPRO_STORE_ROOT/<algo>-<digest>-<name>/` from
-`Linux-Distro-Recipe-Validation.milestones.org` M1 verification clause.
+the distro-recipe validation plan's M1 verification clause.
 The content-addressability guarantee (same input -> same digest) holds
 under the actual layout but the surface name + per-output prefix
 convention is yet to be implemented.
@@ -658,7 +672,7 @@ The test driver:
 
 1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build short-circuit).
 2. Stages the fixture as `home.nim` under `${WORK_ROOT}/m6-home/profile/`.
-3. Exports `REPRO_HOME_STATE_DIR`, `REPRO_HOME_STORE_ROOT`,
+3. Exports `REPRO_HOME_STATE_DIR`, `REPRO_STORE_ROOT`,
    `REPRO_HOME_POSIX_PATH_RC`, and `REPRO_HOST=m6-test-host` so the
    apply lands in isolated test paths and the host-table lookup
    resolves to the fixture's `default` activity deterministically
@@ -670,8 +684,10 @@ The test driver:
 5. Runs `repro home apply` for real (the WSL instance IS the
    disposable sandbox per the M6 brief).
 6. Verifies on-disk materialization: marker file, hello.sh
-   executable + output, PATH contribution managed block, shell-
-   integration managed block (with `repro:home:` sentinels).
+   executable + output, PATH contribution managed block,
+   `env.userVariable` managed block (`export REPRO_M6_HOME_APPLY=...`
+   in the same rc file), shell-integration managed block (with
+   `repro:home:` sentinels). A missing one fails the gate.
 7. Re-runs `repro home apply --plan` and asserts the plan reports
    `plan status: no-op (matches the active generation)` + `0 drift`.
 
@@ -699,16 +715,13 @@ in the SYSTEM scope, which is M7's territory: Debian's
 `/usr/share/bash-completion/` vs Fedora's `/etc/bash_completion.d/`
 etc.).
 
-### Closed finding: `env.userVariable` POSIX arm landed
+### `env.userVariable` on POSIX
 
-Pre-fix: `applyUserVariableCreate` / `applyUserVariableUpdate` /
+`applyUserVariableCreate` / `applyUserVariableUpdate` /
 `applyUserVariableDestroy` in
 `libs/repro_home_resources/src/repro_home_resources/drivers/env_user.nim`
-were gated `when defined(windows):` and were no-ops on POSIX. The
-M6 step 6d soft-warned on the gap so it surfaced in the logs.
-
-The POSIX arm now writes `export <name>='<value>'` into a per-variable
-managed block (`repro-home-env-<name>`) in the same shell rc file the
+write `export <name>='<value>'` into a per-variable managed block
+(`repro-home-env-<name>`) in the same shell rc file the
 `env.userPath` driver owns
 (`defaultUserPathHostFile()`-resolved, overridable via
 `REPRO_HOME_POSIX_PATH_RC` for tests). The destroy direction removes
@@ -717,29 +730,26 @@ content intact. The post-apply digest matches the re-observed
 managed-block bytes so the lifecycle algorithm reports no-op on
 re-apply.
 
-Regression coverage:
+Unit coverage:
 `libs/repro_home_resources/tests/t_smoke_home_resources.nim` →
 `Recipe-Val side-finding: POSIX env.userVariable arm` (6 tests:
 render, escape, block-id stability, create round-trip, destroy
-round-trip, two-var coexistence).
-
-All 5 home-scope primitives (`fs.userFile` x2, `env.userPath`,
-`shell.integration`, `env.userVariable`) now materialize correctly
-on all 5 non-NixOS distros. M6 step 6d can be promoted from
-soft-warn to hard-assert at the next harness pass.
+round-trip, two-var coexistence). M6 step 6 checks the same block on
+each distro, after a real `repro home apply`.
 
 ### Running M6 acceptance
 
 ```bash
-bash scripts/run_multi_distro_tests.sh m6_home_apply --all       # 5/5 expected
+bash scripts/run_multi_distro_tests.sh m6_home_apply arch debian ubuntu fedora alpine   # 5/5
 bash scripts/run_multi_distro_tests.sh m6_home_apply arch        # 1/1
 ```
 
 opensuse is OUT of M6 scope (`opensuse-tumbleweed` is in the M0
 smoke-probe sweep but the M1-M9 milestones explicitly scope to
-arch/debian/ubuntu/fedora/alpine). The harness will report
-`opensuse` as FAIL with the message `unrecognized ID` when invoked
-via `--all`; this is by design.
+arch/debian/ubuntu/fedora/alpine), so the acceptance run names the
+five distros. `--all` also selects opensuse, which the test rejects
+with `unrecognized ID`, so an `--all` run reports 5/6 and exits
+non-zero.
 
 ## M7 — `repro infra plan` on non-NixOS Linux
 
@@ -774,8 +784,9 @@ Both are deferred to a future system-scope-apply milestone.
 
 The test driver:
 
-1. Re-runs the matching `bootstrap-<distro>.sh` (warm-build
-   short-circuits when the repro binary is already present).
+1. Re-runs the matching `bootstrap-<distro>.sh`. A warm run skips the
+   third-party builds, but `nim c` rebuilds `repro` from the mounted
+   source on every run, so the plan exercises the source under test.
 2. Stages the fixture as `system.nim` under `${WORK_ROOT}/m7-infra/profile/`.
 3. Runs `repro infra plan --profile=<...>/system.nim --state-dir=<...>`
    and captures the rendered plan.
@@ -858,14 +869,13 @@ divergence the M7 brief asks for.
 ### Running M7 acceptance
 
 ```bash
-bash scripts/run_multi_distro_tests.sh m7_infra_plan --all       # 5/5 expected
+bash scripts/run_multi_distro_tests.sh m7_infra_plan arch debian ubuntu fedora alpine   # 5/5
 bash scripts/run_multi_distro_tests.sh m7_infra_plan arch        # 1/1
 ```
 
 opensuse is OUT of M7 scope (consistent with M6 — M1-M9 explicitly
-covers arch/debian/ubuntu/fedora/alpine). The harness reports
-`opensuse` as FAIL with `unrecognized ID` when invoked via `--all`;
-this is by design.
+covers arch/debian/ubuntu/fedora/alpine), so the acceptance run names
+the five distros, as for M6.
 
 ## M9 — Generation switch + rollback demo
 
@@ -895,11 +905,10 @@ The test driver:
    `repro home history` and asserts the `[active]` marker is now
    on A's row (NOT on B's).
 8. Runs `repro home gc --dry-run --keep-generations 1`; asserts the
-   log contains `no orphaned prefixes` (the M9 profile is
-   package-free, so the M10 gc engine has nothing to reclaim —
-   the assertion confirms the engine ran against the right
-   state-dir + store-root + correctly computed the empty
-   live-prefix set).
+   log says it would drop exactly `${ID_B}` (A is active again and
+   always kept) and lists `0 prefix(es) no root would hold` (the M9
+   profile is package-free, so store GC has nothing to collect;
+   naming B confirms the gc read the run's state-dir).
 9. Runs `repro store gc`; asserts the `reclaimed: <N>` line is
    present and `repro store roots` still lists `${ID_A}` (the
    active generation MUST stay registered).
@@ -921,31 +930,28 @@ non-debian distros with a clear error message.
 
 ### Two env-var notes
 
-- **`REPRO_STORE_ROOT`, not `REPRO_HOME_STORE_ROOT`.** The home
-  apply pipeline reads `REPRO_STORE_ROOT` (the canonical M56
-  store-root env var, surfaced by
-  `libs/repro_local_store/src/repro_local_store/store.nim` as
-  `StoreRootEnvVar`). `REPRO_HOME_STORE_ROOT` (which M6's test
-  driver sets) is unused — verified via grep + a side-by-side
-  store-root comparison run. M9 deliberately uses the right env
-  var so the gc step asserts against the same store the apply
-  pipeline wrote to. The M6 pin is benign for the M6 gate (M6
-  never reads the store) but would silently leak realization into
-  the user's real `~/.cache/repro/store` if M6 ever started
-  asserting on store contents. Flagging for a future M6 cleanup.
+- **`REPRO_STORE_ROOT` selects the store.** The home apply pipeline
+  reads `REPRO_STORE_ROOT` (the canonical M56 store-root env var,
+  surfaced by `libs/repro_local_store/src/repro_local_store/store.nim`
+  as `StoreRootEnvVar`); there is no home-specific store variable.
+  M6 and M9 both set it to a per-run store under the run's work
+  root, so neither writes to the user's `~/.cache/repro/store`, and
+  M9's gc step asserts against the same store the apply pipeline
+  wrote to.
 
-- **Package-free profile + `no orphaned prefixes` assertion.** The
+- **Package-free profile + `0 prefix(es)` assertion.** The
   M9 fixtures declare a single `fs.userFile` resource with no
-  package realization. The M10 home-gc engine reclaims orphaned
-  content-addressed prefixes (i.e. realized packages); the
-  `fs.userFile` primitive is rolled back/forward via the
-  in-process file manager, not via store prefixes. So
-  `repro home gc --keep-generations 1` deterministically reports
-  `no orphaned prefixes — store is clean` on this profile shape.
-  Asserting that exact outcome IS the M9 gate for a package-free
-  profile — it confirms the engine runs against the right
-  state-dir + store-root + that it correctly computes the empty
-  live-prefix set across the kept generations. Package-realization
+  package realization. `repro home gc` drops the generations
+  outside its keep window and lets store GC collect the
+  content-addressed prefixes (i.e. realized packages) no root
+  holds; the `fs.userFile` primitive is rolled back/forward via
+  the in-process file manager, not via store prefixes. So
+  `repro home gc --dry-run --keep-generations 1` deterministically
+  proposes dropping B and collecting `0 prefix(es)` on this profile
+  shape. Asserting that exact outcome IS the M9 gate for a
+  package-free profile — it confirms the gc reads the run's
+  state-dir. An empty store says nothing about which store the gc
+  selected or what it keeps; package-realization
   gc IS exercised by the Nim e2e suite (`t_home_gc.nim`,
   `t_integration_local_store_gc.nim`,
   `t_e2e_repro_home_rollback_round_trip.nim`); that surface uses
@@ -975,11 +981,11 @@ repro multi-distro: 1/1 distros passed
 
 ## Sandbox-MVP (Linux-Third-Party-Sandbox-MVP M0)
 
-A second campaign reuses this harness for the Tier-3 FHS-view wrapper.
-See
-[`Linux-Third-Party-Sandbox-MVP.milestones.org`](../../../reprobuild-specs/Linux-Third-Party-Sandbox-MVP.milestones.org)
-for the full spec. The M0 deliverable is two probes, both POSIX-sh,
-sitting alongside the Recipe-Validation tests:
+A second campaign reuses this harness for the Tier-3 FHS-view wrapper,
+which runs third-party Linux binaries under bubblewrap in a standard
+filesystem layout (FHS) composed from realized packages. The M0
+deliverable is two probes, both POSIX-sh, sitting alongside the
+Recipe-Validation tests:
 
 | Test                          | Purpose                                                                  |
 | ----------------------------- | ------------------------------------------------------------------------ |
@@ -1087,13 +1093,23 @@ matching fetcher block (`debian|ubuntu` -> apt; `fedora` -> dnf;
 
 **Per-fetcher dedup verdict (verified):**
 
-- Per-fetcher dedup works as designed. The orchestrators' "if data
-  dir already exists" cache-hit branches (apt_mvp.sh L391, dnf_mvp.sh
-  L586, pacman_mvp.sh L563) short-circuit the second realize of the
-  same upstream sha256.
+- Per-fetcher dedup works as designed: the second realize of the same
+  upstream sha256 is a cache hit on the published prefix.
 - The composed FHS tree is ALSO cached by closure digest, and the
   per-fetcher index file (`Packages.gz` / `primary.xml.gz` / `desc`
   dir) is cached by its own upstream sha256.
+
+**Publication rule.** A prefix or composed tree is a cache hit only once
+it is complete. Each orchestrator fetches and verifies the package, unpacks
+it into a staging directory beside its destination
+(`sha256-<upstream-bytes-sha>-<pkg>.tmp-<pid>/`), and renames the staging
+directory onto `sha256-<upstream-bytes-sha>-<pkg>/` only after the unpack
+succeeds. The composed tree is linked into a staging directory and renamed
+onto `composed-<closure-digest>/` the same way. A realize treats only the
+renamed directory as a hit and ignores leftover staging directories, so an
+interrupted or concurrent realize never publishes, or reads, a partial
+prefix. When two realizes race, the first rename wins and the loser
+discards its staging copy.
 
 **Cross-fetcher dedup verdict (not possible by design):**
 
@@ -1107,11 +1123,10 @@ content-addressed by upstream BYTES, so the three realize into three
 distinct `sha256-<...>-libc6` / `sha256-<...>-glibc` prefixes. This is
 correct behaviour and matches Nix (a glibc derivation built via apt is
 a different store path from one built via dnf even when both are
-"logically glibc 2.36"). Cross-distro shared store paths are the
-[`Linux-Distro-Recipe-Validation.milestones.org`](../../../reprobuild-specs/Linux-Distro-Recipe-Validation.milestones.org)
-M5 problem space and require either Realize-Closure-style toolchain
-pinning or per-toolchain-tier keying — both out-of-scope for the
-Tier 3 sandbox consumption story.
+"logically glibc 2.36"). Cross-distro shared store paths are a separate,
+later problem (M5 of the recipe-validation campaign) and require
+either Realize-Closure-style toolchain pinning or per-toolchain-tier
+keying — both out-of-scope for the Tier 3 sandbox consumption story.
 
 **Peer-cache integration verdict (blocked):**
 
@@ -1156,7 +1171,5 @@ host measures.
 - M8: multi-output package realize (blocked on a cross-campaign
   Reprobuild-Development milestone — DSL, build graph, and
   content-addressed store do not yet partition a package's
-  outputs into independently-realized prefixes; see the
-  `Linux-Distro-Recipe-Validation.milestones.org` M8 "Blocker
-  Investigation" + "Cross-Campaign Dependency" sections for the
-  layer-by-layer gap analysis).
+  outputs into independently-realized prefixes, and each of
+  those layers needs its own change before M8 can land).

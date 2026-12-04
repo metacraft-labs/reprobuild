@@ -3,6 +3,9 @@
 ## role absent. Actual compilation and symbol validation are graph actions,
 ## never test-body helper compilation.
 ## This went red on f1f83dc4: no hcr-agent-lib target or producing edge existed.
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, os, osproc, strtabs, strutils, tempfiles, unittest]
 import repro_core/process_env
 import repro_core/ambient_execution

@@ -1,11 +1,18 @@
 ## Acquisition plans must select only realizations satisfying a recipe's range.
 ## No mocks: pure production planning over declared interface records; no
-## download. The last two suites drive path mode and nix mode end to end
+## download. The last three suites drive path mode and nix mode end to end
 ## against real executables on a temporary ``$PATH`` and a real archive
 ## realized through the realizer's own ``file://`` arm into a temporary store.
+## The last suite's C compiler drivers are scripts in front of this host's
+## real C compiler: one imitates gcc 2.95's handling of the depfile flags,
+## because gcc 2.95 cannot be run here (justified at that suite).
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[options, os, osproc, strutils, tempfiles, unittest]
 import repro_interface_artifacts
 import repro_tool_profiles
+from repro_core/c_compiler import resolveConfiguredCCompiler
 
 let macArm = realizationTargetFor(pcAArch64, poMacos)
 let windows = realizationTargetFor(pcX86_64, poWindows, mlX86_64_v1)
@@ -699,3 +706,167 @@ suite "a nix-mode fallback is logged by name and recorded in the profile":
     let profile = modeProfile(useDef, tpmTarball, "", store)
     check profile.installMethod == "tarball"
     check toolFallbackNotices().len == 0
+
+# ---------------------------------------------------------------------------
+# A C compiler driver taken from PATH is probed before it is used. The range
+# check above needs a range; a recipe that declares a bare `uses: "gcc"` has
+# none, so on the FPC host it still got gcc 2.95 and failed inside its first compile with gcc's own
+# "cannot specify -o with -c or -S and multiple compilations", naming no
+# compiler. Path mode now probes the driver the way the C conventions run it
+# and refuses one that fails, naming its path, its version and its failure.
+#
+# The fixture compilers are scripts that delegate to this host's real C
+# compiler, so the probe compiles real headers with a real compiler. The
+# FPC-style one does what gcc 2.95 does with the conventions' depfile flags:
+# it reads `-MD` as the old no-argument form, takes the `-MF` operand for a
+# second input and refuses `-o` with two compilations. Without `-MF` it
+# compiles, so what refuses it is the convention's command line, as on the
+# host in the issue. Only that argv handling is imitated: gcc 2.95 itself
+# cannot be run here.
+# ---------------------------------------------------------------------------
+
+proc hostCCompiler(): string =
+  ## The real C compiler the fixture drivers delegate to: the one
+  ## Reprobuild's own recipe compile selects (``$REPRO_BOOTSTRAP_CC``, an
+  ## absolute ``$CC``, ``cc`` on PATH, the compiler it was built with). Not
+  ## a bare ``gcc`` from PATH: on the Windows host in the issue that is the
+  ## very gcc 2.95 this suite imitates.
+  resolveConfiguredCCompiler()
+
+proc writeDriver(dir, name, versionOutput, realCc: string; fpcStyle: bool) =
+  ## A C compiler driver named ``name`` whose ``--version`` prints
+  ## ``versionOutput`` and which compiles with ``realCc``. ``fpcStyle``: it
+  ## fails the conventions' ``-MD -MF <file>`` the way gcc 2.95 does.
+  createDir(dir)
+  let path = dir / toolFileName(name)
+  when defined(windows):
+    var body = "@echo off\r\n" &
+      "if \"%~1\"==\"--version\" (echo " & versionOutput & "& exit /b 0)\r\n"
+    if fpcStyle:
+      body.add("echo %* | findstr /C:\"-MF\" >nul && (echo " &
+        name & ": cannot specify -o with -c or -S and multiple " &
+        "compilations 1>&2& exit /b 1)\r\n")
+    body.add("\"" & realCc & "\" %*\r\nexit /b %ERRORLEVEL%\r\n")
+    writeFile(path, body)
+  else:
+    var body = "#!/bin/sh\n" &
+      "if [ \"$1\" = --version ]; then echo '" & versionOutput &
+      "'; exit 0; fi\n"
+    if fpcStyle:
+      body.add("for arg in \"$@\"; do if [ \"$arg\" = -MF ]; then echo '" &
+        name & ": cannot specify -o with -c or -S and multiple " &
+        "compilations' >&2; exit 1; fi; done\n")
+    body.add("exec " & quoteShell(realCc) & " \"$@\"\n")
+    writeFile(path, body)
+    setFilePermissions(path, {fpUserRead, fpUserWrite, fpUserExec,
+      fpGroupRead, fpGroupExec, fpOthersRead, fpOthersExec})
+
+proc driverUse(name: string; constraint = ""): InterfaceToolUse =
+  InterfaceToolUse(packageSelector: name, executableName: name,
+    rawConstraint: if constraint.len > 0: name & " " & constraint else: name)
+
+suite "path mode probes the C compiler it finds on PATH":
+  setup:
+    let root = createTempDir("repro-path-cc-probe-", "")
+    let savedCacheDisable = getEnv("REPRO_CACHE_DISABLE")
+    putEnv("REPRO_CACHE_DISABLE", "1")
+    let store = root / "store"
+    let realCc = hostCCompiler()
+    let fpcBin = root / "fpc" / "bin"         # gcc 2.95, first on PATH
+    let currentBin = root / "current" / "bin" # a current gcc
+    let toolBin = root / "tool" / "bin"       # not a compiler driver
+    if realCc.len > 0:
+      for name in ["gcc", "g++", "cc"]:
+        writeDriver(fpcBin, name, "2.95", realCc, fpcStyle = true)
+        writeDriver(currentBin, name, name & " (GCC) 13.2.0", realCc,
+          fpcStyle = false)
+      writeDriver(toolBin, PathFixtureTool, "2.95", realCc, fpcStyle = true)
+
+  teardown:
+    if savedCacheDisable.len > 0:
+      putEnv("REPRO_CACHE_DISABLE", savedCacheDisable)
+    else:
+      delEnv("REPRO_CACHE_DISABLE")
+    removeDir(root)
+
+  test "a bare `gcc` that cannot compile the conventions' argv is refused":
+    require realCc.len > 0
+    var message = ""
+    try:
+      let profile = pathModeProfile(driverUse("gcc"), fpcBin, store)
+      checkpoint("expected a refusal, got " & profile.resolvedExecutablePath)
+      check false
+    except UnusableCCompilerOnPath as err:
+      message = err.msg
+    checkpoint("message: " & message)
+    check "uses \"gcc\"" in message                        # the selector
+    check (fpcBin / toolFileName("gcc")) in message        # the path
+    check "version 2.95" in message                        # its version
+    check "-MD -MF" in message                             # what it was asked
+    check "cannot specify -o with -c or -S" in message     # its own failure
+    check "ahead of it on PATH" in message                 # the PATH remedy
+    check "PATH only" in message                           # no fall-through
+    check storeHoldsNothing(store)
+
+  test "the refusal is an OSError and is final: later PATH entries are not tried":
+    require realCc.len > 0
+    expect UnusableCCompilerOnPath:
+      discard pathModeProfile(driverUse("gcc"),
+        fpcBin & $PathSep & currentBin, store)
+    # Every path-mode refusal is still an OSError for existing handlers.
+    expect OSError:
+      discard resolvePathOnlyTool(driverUse("gcc"), fpcBin)
+
+  test "a driver named by a PATH sidecar is probed too":
+    # A generator that knows the compiler's location (the CMake generator)
+    # drops `<name>.repro-tool-profile` on PATH instead of an executable;
+    # the driver the sidecar names is the one actions run, so it is the one
+    # probed.
+    require realCc.len > 0
+    let sidecarBin = root / "sidecar" / "bin"
+    createDir(sidecarBin)
+    writeFile(sidecarBin / "gcc.repro-tool-profile",
+      "reprobuild-tool-profile-v1\nresolvedExecutablePath=" &
+      (fpcBin / toolFileName("gcc")) & "\n")
+    var message = ""
+    try:
+      discard pathModeProfile(driverUse("gcc"), sidecarBin, store)
+      check false
+    except UnusableCCompilerOnPath as err:
+      message = err.msg
+    checkpoint("message: " & message)
+    check (fpcBin / toolFileName("gcc")) in message
+    check "cannot specify -o with -c or -S" in message
+    # Control: a sidecar naming a usable driver is taken.
+    writeFile(sidecarBin / "gcc.repro-tool-profile",
+      "reprobuild-tool-profile-v1\nresolvedExecutablePath=" &
+      (currentBin / toolFileName("gcc")) & "\n")
+    check pathModeProfile(driverUse("gcc"), sidecarBin, store).
+      resolvedExecutablePath == currentBin / toolFileName("gcc")
+
+  test "every C and C++ driver name is probed":
+    require realCc.len > 0
+    for name in ["g++", "cc"]:
+      checkpoint("driver: " & name)
+      expect UnusableCCompilerOnPath:
+        discard pathModeProfile(driverUse(name), fpcBin, store)
+
+  test "a declared range still refuses by version first":
+    require realCc.len > 0
+    expect UsesVersionOutOfRange:
+      discard pathModeProfile(driverUse("gcc", ">=12"), fpcBin, store)
+
+  test "controls: a usable gcc is taken, and a non-compiler is not probed":
+    require realCc.len > 0
+    let current = pathModeProfile(driverUse("gcc"), currentBin, store)
+    check current.installMethod == "path"
+    check current.resolvedExecutablePath == currentBin / toolFileName("gcc")
+    check pathModeProfile(driverUse("gcc", ">=12"), currentBin, store).
+      resolvedExecutablePath == currentBin / toolFileName("gcc")
+    check pathModeProfile(driverUse("g++"), currentBin, store).
+      resolvedExecutablePath == currentBin / toolFileName("g++")
+    # A tool that is not a C compiler driver is never compiled with, so a
+    # failing compile says nothing about it.
+    check pathModeProfile(driverUse(PathFixtureTool), toolBin, store).
+      resolvedExecutablePath == toolBin / toolFileName(PathFixtureTool)
+    check storeHoldsNothing(store)

@@ -1,8 +1,7 @@
 # DE-K1: KDE Plasma on ReproOS (Wayland-DEs PoC - Phase DE-K)
 
-**Status.** DE-K1 architecture decision - Phase DE-K of the
-[`ReproOS-Wayland-DEs-PoC`](../../reprobuild-specs/ReproOS-Wayland-DEs-PoC.milestones.org)
-campaign. Companion to
+**Status.** DE-K1 architecture decision - Phase DE-K (KDE Plasma) of the
+Wayland desktop-environments proof of concept for ReproOS. Companion to
 [`wayland-de-hyprland.md`](wayland-de-hyprland.md) (DE-H1) and
 [`wayland-de-gnome.md`](wayland-de-gnome.md) (DE-G1).
 
@@ -435,13 +434,13 @@ When DE-K-build-plasma6-from-source builds upstream Plasma 6:
    present, plant them instead of the jammy Plasma 5 .debs.
 3. `/etc/sddm.conf` is unchanged.
 4. `/etc/wayland-sessions/plasmawayland.desktop` is unchanged.
-5. `repro-start-plasma.sh` execs the new `startplasma6-wayland` binary
-   instead of `startplasma-wayland`; the env-export contracts are
-   compatible.
-6. The compositor swap is **invisible to the rest of the rootfs** - no
-   wayland-session.desktop change, no PAM change, no D-Bus change, no
-   ld.so.conf.d change. Validates that the DE0 foundation is correctly
-   isolated from the compositor identity.
+5. `repro-start-plasma.sh` is unchanged: Plasma 6's `plasma-workspace`
+   still installs `startplasma-wayland`, which the script execs.
+6. The compositor swap is designed to be **invisible to the rest of the
+   rootfs**: no wayland-session.desktop change, no PAM change, no D-Bus
+   change, no ld.so.conf.d change. Plasma 6 brings a new dependency
+   closure (Qt 6.5+, KF6), so only the DE-K2 boot test, run on the
+   Plasma 6 build with those files unchanged, shows that the DE0
+   foundation is isolated from the compositor identity.
 
-Same architecture-invariance property DE-H1 / DE-G1 established for
-their respective compositor swaps.
+DE-H1 / DE-G1 rely on the same property for their compositor swaps.

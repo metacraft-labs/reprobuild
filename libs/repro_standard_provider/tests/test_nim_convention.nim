@@ -1472,6 +1472,14 @@ proc primeEmitCache(conv: LanguageConvention; scratch: string;
   ## ordering"). It records what the run read, and the next emit stamps
   ## those paths before its run and stores its result. A test that needs a
   ## stored result calls this first.
+  ##
+  ## A run is stored only when the io monitor watched it, so this also
+  ## requires the graph-built shim (``useGraphBuiltMonitorShim``). Without
+  ## it the case would fail as an emit-cache miss and look like a convention
+  ## defect.
+  ## Naming it is also what makes this test's execute edge depend on
+  ## ``reprobuild.test_fixtures.monitor_shim``.
+  useGraphBuiltMonitorShim(ReprobuildRoot)
   discard conv.emitFragment(scratch, request)
 
 suite "nim convention emit cache: project config files":
@@ -2085,6 +2093,9 @@ suite "nim convention emit cache: reads Nim does not register":
     if not conv.recognize(scratch, request):
       skip("nim is not on PATH; the convention cannot emit")
     else:
+      # The reads below are what the io monitor saw, so this case needs it
+      # running from the first emit on.
+      useGraphBuiltMonitorShim(ReprobuildRoot)
       proc checkInputs(fragment: GraphFragment; stored: bool) =
         var sawVendored = false
         var sawAbsentProbe = false

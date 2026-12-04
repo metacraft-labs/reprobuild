@@ -29,8 +29,11 @@
 ##
 ##   dangling symlink   retired: ffkMissing(0, 0)   now: ffkUnresolvedSymlink
 ##                      (link's own size and mtime)
-##   FIFO / socket      retired: ffkMissing(0, 0)   now: ffkOther, and
-##                      therefore not a recorded input at all
+##   FIFO / socket      retired: ffkMissing(0, 0)   now: ffkOther(0, 0),
+##                      recorded and compared by its kind alone (it was not
+##                      recorded at all until the shared identity function,
+##                      Edge-Derived-Identities.md §3.5 decision 12, under
+##                      which every walk identifies it as `special`)
 ##   link to directory  retired: ffkDirectory(0, 0) now: ffkDirectory with
 ##                      `sizeBytes` = a digest of the link's target text
 ##                      (`linkedDirectoryIdentity`); the retired answer was
@@ -206,9 +209,9 @@ suite "fingerprintMetadata classifies every POSIX entity":
       check metadataOf(linkToDir).kind == ffkDirectory
       check metadataOf(linkToDir) != retiredGenericBranch(linkToDir)
 
-  test "a FIFO input is not recorded; a dangling symlink input is":
+  test "a FIFO input is recorded by its kind alone; a dangling symlink input is recorded":
     when not defined(posix):
-      skip()
+      skip("needs a POSIX FIFO and a dangling symbolic link")
     else:
       let t = makeTree()
       defer: removeDir(t.root)
@@ -231,15 +234,20 @@ suite "fingerprintMetadata classifies every POSIX entity":
       for input in record.inputs:
         recorded.incl(input.path)
 
-      # `ffkOther` is dropped: recording a FIFO as a comparable input would
-      # state a size and an mtime that mean nothing.
-      check (t.root / "fifo") notin recorded
-      # Everything else is recorded, INCLUDING the absent path (an absent-path
-      # probe is a real dependency) and the dangling link.
+      # A FIFO is recorded, by its kind alone: no size or mtime, which would
+      # mean nothing for it (Edge-Derived-Identities.md §3.5 decision 12: the
+      # local walk identifies it as the portable and peer walks do).
+      check (t.root / "fifo") in recorded
+      for input in record.inputs:
+        if input.path == t.root / "fifo":
+          check input.metadata ==
+            FileMetadata(kind: ffkOther, sizeBytes: 0, mtimeNs: 0)
+      # Everything else is recorded too, INCLUDING the absent path (an
+      # absent-path probe is a real dependency) and the dangling link.
       check (t.root / "file.txt") in recorded
       check (t.root / "dangling") in recorded
       check (t.root / "absent-entirely") in recorded
-      check record.inputs.len == 3
+      check record.inputs.len == 4
 
 suite "what the dangling-symlink classification buys and costs":
 

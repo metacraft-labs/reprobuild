@@ -52,6 +52,9 @@
 ## Skip rule: `sh`/`git` missing on PATH, `./build/bin/repro` unbuilt, or a
 ## non-Linux host (the SC fixtures this follows are Linux-only).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, unittest]
 
 import repro_lock

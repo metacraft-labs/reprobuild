@@ -638,6 +638,36 @@
 ##                                           hold (decisions 171 and 177)
 ## ``restart-success-by-exit-code``        a restart's exit code is taken as
 ##                                           its outcome (round 11, H1)
+## ``retire-without-confirmed-restore``
+##     a retire goes ahead without a confirmed restore (round 15, decision 195)
+## ``retire-leaves-requirements``
+##     a retire leaves the generations' requirement drop-ins behind (round 15, decision 195)
+## ``retire-requirements-first``
+##     a retire removes the requirements before the marker (round 15, decision 195)
+## ``self-named-link-read-as-alias``
+##     a unit file linked under its own name is read as an alias loop
+##     (round 15, ubuntu-26.04's dracut links)
+## ``unit-own-link-unfollowed``
+##     a unit that is itself a link is read under its own name only, so
+##     ``default.target -> multi-user.target`` loses multi-user.target's
+##     dependency directories (F1b, ``systemctl set-default``)
+## ``restore-requires-whole-set``
+##     a restore requires every unit of the set stopped, whatever it is
+##     about to write (round 15, decision 198)
+## ``secret-put-user-profile-only``
+##     a secret put judges its consumers in the user profile alone (round 15, decision 190)
+## ``secret-put-unjudged``
+##     a secret put restarts its consumers on what systemd loaded, unjudged (round 15, decision 190)
+## ``restore-holds-sysinit``
+##     the restore unit is ordered Before=sysinit.target again (round 15, decision 191)
+## ``restore-removes-filled-placeholder``
+##     the restore removes its target recursively before the rename (round 15, decision 191)
+## ``restore-unbounded``
+##     the restore unit has no TimeoutStartSec= (round 15, decision 191)
+## ``essential-restore-requirement-allowed``
+##     an apply that gives an essential unit the restore requirement is not refused (round 15, decision 192)
+## ``dropin-refusal-before-writes-skipped``
+##     the refusal of a prefix or template drop-in that re-points triggers is not called before writes (round 15)
 ## ``interrupted-apply-unrecorded``
 ##     an apply that raises between its hold and its release records nothing (round 14, the known gap closed)
 ## ``trigger-targets-by-name``
@@ -1349,6 +1379,97 @@
 ##                                            the unit, so the re-run leaves the
 ##                                            dynamic user's outbox (decision
 ##                                            181, A11 round 24)
+## ``apply-skips-egress-reload``             an apply leaves a missing egress
+##                                            table missing (decision 187: the
+##                                            table reloaded by the observer)
+## ``reassert-skips-egress-reload``          the boot re-assertion leaves a
+##                                            missing egress table missing
+##                                            (decision 187, the table)
+## ``read-only-commands-reload-egress``      plan, verify and the egress
+##                                            check reload a missing egress
+##                                            table (decision 187, read-only)
+## ``egress-reset-not-in-heartbeat``         the egress check's heartbeat
+##                                            leaves a counter reset out
+##                                            (decision 186, heartbeat)
+## ``egress-check-unlocked``                 two egress checks run on the
+##                                            state at once (decision 186,
+##                                            lock)
+## ``egress-check-dac-override``             the egress check keeps
+##                                            CAP_DAC_OVERRIDE and writes the
+##                                            outbox (decision 188, drop
+##                                            directory)
+## ``egress-drop-follows-links``             the drop harvest reads entries
+##                                            by path, following a planted
+##                                            link (decision 188, drop
+##                                            directory)
+## ``egress-drop-leaves-dirs``                 the drop harvest leaves a planted
+##                                            directory in the drop directory
+##                                            (decision 188, drop, round 26)
+## ``ship-backoff-ignores-drop``              the shipping run's backoff does
+##                                            not count drop entries the
+##                                            harvest could not move (decision
+##                                            188, drop, round 26)
+## ``harvest-failure-fails-step``             a harvest that cannot read the
+##                                            drop directory fails the shipping
+##                                            unit's first step (decision 188,
+##                                            drop, round 26)
+## ``uninstall-ignores-drop``                 uninstall's queued total leaves
+##                                            out the drop entries (decision
+##                                            188, drop, round 26)
+## ``migration-skips-egress-check``          the own-profile migration leaves
+##                                            the egress check unit as it was
+##                                            installed, CAP_DAC_OVERRIDE and
+##                                            all (owner decision 2026-11-26)
+## ``migration-skips-ship-identity``          the own-profile migration renews
+##                                            only the shipping unit's start
+##                                            timeout, so it stays root on a
+##                                            host bootstrapped before
+##                                            decision 181 (2026-11-26)
+## ``legacy-move-unlinks-first``              the legacy (and drop) move
+##                                            removes an entry before handing
+##                                            it over, so a crash loses it
+##                                            (2026-11-26)
+## ``legacy-move-skips-outbox``               the legacy move carries the
+##                                            state files and leaves the
+##                                            legacy outbox's records behind
+##                                            (2026-11-26)
+## ``legacy-ship-ungated``                    a shipping run ships while the
+##                                            legacy move is unfinished
+##                                            (2026-11-26)
+## ``legacy-left-not-rerun``                  a mark an unfinished legacy move
+##                                            left is not cleared by the next
+##                                            harvest (round 27, M1)
+## ``legacy-outbox-not-dir-raises``           a link or FIFO in the legacy
+##                                            outbox's place is not moved
+##                                            aside (round 27, M1)
+## ``legacy-state-newer-dropped``             the dynamic user's receipt is
+##                                            kept over a newer legacy one
+##                                            (round 27, L2)
+## ``legacy-move-ignores-ship-lock``          the move does not exclude the
+##                                            earlier engine's shipping run
+##                                            (round 27, L3)
+## ``path-unit-ignores-legacy-outbox``        the path unit does not start the
+##                                            shipping unit for the legacy
+##                                            outbox (round 27)
+## ``aside-failure-not-left``                 an entry neither moved aside nor
+##                                            removed is not counted as left
+##                                            (round 28, M-a)
+## ``aside-dir-planted-file-kept``            a file in the aside directory's
+##                                            place disables moving aside
+##                                            (round 28, M-a)
+## ``legacy-outbox-removed-when-empty``       the harvest removes the emptied
+##                                            legacy outbox under a writer
+##                                            (round 28, M-b)
+## ``legacy-move-ignores-confined-lock``      the move does not take this
+##                                            engine's shipping lock (round
+##                                            28, L3)
+## ``egress-units-unhardened``                the egress units carry no MDWE or
+##                                            syscall filter (round 28)
+## ``egress-check-sees-credential``           the egress check can read the
+##                                            sink credential (round 28)
+## ``egress-check-filter-without-network-io`` the egress check's syscall filter
+##                                            denies the netlink I/O its trace
+##                                            makes (the CONF-3 trace gate)
 ## ``outbox-listed-by-path``                  the outbox is listed by path,
 ##                                            through a link its dynamic user
 ##                                            planted (decision 181)
@@ -1435,6 +1556,9 @@
 ##                                            however old it is
 ##                                            (``repro_test_support/
 ##                                            fresh_binary``; round 4)
+## ``uninstall-skips-pending-check``          uninstall does not refuse over
+##                                            a pending switch marker (spec
+##                                            §6.4 step 0)
 ## ``egress-control-not-sent``                the fetch sends no DET-AO-3
 ##                                            control datagram (DET-4)
 ## ``manifest-control-skipped``               the tick never runs DET-AO-1's
@@ -1894,6 +2018,18 @@ const
                           # recovery starts a unit a revert holds and
                           # reports it started.
                           "recovery-starts-held-units",
+                          # recovery starts the units that run only at
+                          # boot (the boot-hold and boot-confirm units)
+                          # at run time (§13 decision 196).
+                          "recovery-starts-boot-only-units",
+                          # a switch starts a unit that runs only at boot
+                          # (the boot-hold or boot-confirm unit) when it
+                          # adds or changes it (§13 decision 196).
+                          "switch-starts-boot-only-units",
+                          # recovery starts again a run-once oneshot unit
+                          # that already succeeded this boot (§13
+                          # decision 197).
+                          "recovery-reruns-run-once-units",
                           # a passing switch that clears a revert hold
                           # removes its directory whenever it is left
                           # empty, an operator's too.
@@ -2089,6 +2225,10 @@ const
                           # the conservative branch ignores a failed
                           # ``ls`` and holds nothing.
                           "boot-hold-ls-failure-ignored",
+                          # A9 review round 22: a line of the conservative
+                          # list that cannot be written is hidden by the
+                          # loop's last status.
+                          "boot-hold-list-write-failure-ignored",
                           # the fetch unit drops MemoryDenyWriteExecute=.
                           "fetch-unit-without-mdwe",
                           # the record of none is written in two steps,
@@ -2240,6 +2380,20 @@ const
                           "post-reload-requirers-released",
                           # A13 review round 11.
                           "restart-success-by-exit-code",
+                          # A13 review round 15.
+                          "dropin-refusal-before-writes-skipped",
+                          "secret-put-unjudged",
+                          "secret-put-user-profile-only",
+                          "retire-without-confirmed-restore",
+                          "retire-leaves-requirements",
+                          "retire-requirements-first",
+                          "restore-requires-whole-set",
+                          "self-named-link-read-as-alias",
+                          "unit-own-link-unfollowed",
+                          "restore-holds-sysinit",
+                          "restore-removes-filled-placeholder",
+                          "restore-unbounded",
+                          "essential-restore-requirement-allowed",
                           # A13 review round 14.
                           "interrupted-apply-unrecorded",
                           "trigger-targets-by-name",
@@ -2496,6 +2650,34 @@ const
                           "contain-busy-unknown-is-idle",
                           "contain-resume-reports-already",
                           "uninstall-forgets-ship-state",
+                          "apply-skips-egress-reload",
+                          "reassert-skips-egress-reload",
+                          "read-only-commands-reload-egress",
+                          "egress-reset-not-in-heartbeat",
+                          "egress-check-unlocked",
+                          "egress-check-dac-override",
+                          "egress-drop-follows-links",
+                          "egress-drop-leaves-dirs",
+                          "ship-backoff-ignores-drop",
+                          "harvest-failure-fails-step",
+                          "uninstall-ignores-drop",
+                          "migration-skips-egress-check",
+                          "migration-skips-ship-identity",
+                          "legacy-move-unlinks-first",
+                          "legacy-move-skips-outbox",
+                          "legacy-ship-ungated",
+                          "legacy-left-not-rerun",
+                          "legacy-outbox-not-dir-raises",
+                          "legacy-state-newer-dropped",
+                          "legacy-move-ignores-ship-lock",
+                          "path-unit-ignores-legacy-outbox",
+                          "aside-failure-not-left",
+                          "aside-dir-planted-file-kept",
+                          "legacy-outbox-removed-when-empty",
+                          "legacy-move-ignores-confined-lock",
+                          "egress-units-unhardened",
+                          "egress-check-sees-credential",
+                          "egress-check-filter-without-network-io",
                           "outbox-listed-by-path",
                           "confined-output-unescaped",
                           "confined-copy-shared",
@@ -2520,6 +2702,9 @@ const
                           "discard-completion-failure-discards-key",
                           "discard-completion-sync-error-swallowed",
                           "fresh-ignores-listings",
+                          # Uninstall's step 0 (spec §6.4; §13 decision
+                          # 122): no uninstall over a pending marker.
+                          "uninstall-skips-pending-check",
                           "fresh-accepts-user-config",
                           "fresh-accepts-nimble-path",
                           # An agent apply may weaken a unit's confinement
@@ -2529,6 +2714,12 @@ const
                           # weakens the floor* closed
                           # (t_addon_agent_cannot_weaken_the_floor).
                           "agent-may-weaken-floor",
+                          # A legacy agent's take-over is judged by the
+                          # stored user profile's byte length, so the
+                          # bootstrapped host's stored empty profile counts
+                          # as an operator's generation and the take-over is
+                          # refused (t_addon_agent_cannot_weaken_the_floor).
+                          "agent-take-over-reads-stored-bytes",
                           # An agent apply may add, change or remove a
                           # drop-in over a unit the profile does not define
                           # (a package's, which may run as root) unattended

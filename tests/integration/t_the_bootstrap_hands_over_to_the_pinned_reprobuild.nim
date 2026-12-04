@@ -43,6 +43,9 @@
 ##
 ## Test-double policy: no mocks. The one stub, and its reason, are above.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, tables, tempfiles,
             unittest]
 
@@ -131,6 +134,7 @@ proc copyOfCheckoutImage(dest: string): string =
       continue
     let name = lastPathPart(path)
     let keep = name == reprobuildEngineExeName() or
+      name == reprobuildHelperExeName() or
       name == selfExecutableName() or
       name.toLowerAscii.endsWith(".dll") or name.contains(".so") or
       name.endsWith(".dylib") or name == "cacert.pem"
@@ -141,7 +145,8 @@ proc copyOfCheckoutImage(dest: string): string =
 
 proc stubImage(dest, label: string): string =
   createDir(dest / "bin")
-  for name in [selfExecutableName(), reprobuildEngineExeName()]:
+  for name in [selfExecutableName(), reprobuildEngineExeName(),
+                 reprobuildHelperExeName()]:
     copyFile(stubBinary(), dest / "bin" / name)
     makeExecutable(dest / "bin" / name)
   writeFile(dest / "VERSION", label & "\n")

@@ -41,6 +41,9 @@
 ##    release`` resumes the agent, the producer publishes sequence 3 and the
 ##    natural tick applies it; the documented off-host check, run as the
 ##    user guide prints it, exits 0 with the refusal listed as handled.
+## 7. ``decision 187``: after the recovery check, the add-on's nftables
+##    table is deleted by hand, the producer publishes sequence 4, and the
+##    agent's own apply loads the table again (§13 decision 187).
 ##
 ## The drill runs the host as a host runs: the fetch timer and the
 ## shipping path unit do the work; the gate never starts the shipping unit,
@@ -54,6 +57,9 @@
 ## Falsifying builds (sink side): ``ack-by-sequence-only`` (the
 ## mistyped-kind acknowledgement handles the refusal),
 ## ``check-ignores-acks``, ``check-ignores-containment``.
+## Host side: ``apply-skips-egress-reload`` (step 7: the agent's apply
+## leaves the deleted table unloaded; §13 decision 187, the add-on's
+## nftables table reloaded).
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``.
 ##
@@ -82,6 +88,25 @@ const
   Planted = "addOn {\n  managedEtcPrefixes = [\"/etc/cron.d/\"]\n}\n\n" &
     "fs.systemFile {\n  path = \"/etc/cron.d/a11-drill\"\n" &
     "  content = \"* * * * * root touch /run/a11-drill-owned\n\"\n}\n"
+
+proc waitForApplied(sink: GateSink; host: string; sequence: uint64;
+                    timeoutSec: int; since: uint64): bool =
+  ## Until the sink holds this host's ``addon-apply``/``applied`` record for
+  ## the agent ``sequence`` (its ``sequence`` field), above ``since``. Any
+  ## ``applied`` record is not enough: the shipping path unit ships
+  ## asynchronously, so an earlier apply's record can reach the sink after
+  ## ``since`` and before the awaited apply has switched. A falsifier run
+  ## of A11 round 25 took its baseline fingerprint at such a moment, and its
+  ## containment step then saw the honest generation land as a difference.
+  let deadline = epochTime() + float(timeoutSec)
+  while epochTime() < deadline:
+    for e in sink.entries():
+      if e.kind == ekRecord and e.seq > since and $e.senderHostId == host and
+          e.record.detector == "addon-apply" and e.record.trigger == "applied" and
+          e.record.field("sequence") == $sequence:
+        return true
+    sleep(1000)
+  false
 
 proc installCompiler(g: Guest; emits: string) =
   ## The fetch unit's profile compiler: emits ``emits`` whatever its input.
@@ -140,7 +165,7 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   let s0 = sink.headSeq()
   publish(1)
   step("setup: sequence 1 applies through the honest compile, by the timer",
-       sink.waitFor(host, "addon-apply", "applied", waitSec, since = s0), "")
+       sink.waitForApplied(host, 1, waitSec, since = s0), "")
   let fp0 = g.takeFingerprint(repro)
   phase("setup", %*{"sinkHost": sink.hostId, "guestHost": host,
                     "sinkStore": sink.storeDir})
@@ -323,8 +348,7 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
          "operator-released", 60, since = beforeRecovery), rl.stdout & rl.stderr)
   publish(3)
   step("recovery: sequence 3 applies through the honest compile, by the timer",
-       sink.waitFor(host, "addon-apply", "applied", waitSec,
-                    since = beforeRecovery), "")
+       sink.waitForApplied(host, 3, waitSec, since = beforeRecovery), "")
   # A tick heartbeat after the apply, so the tick reads live.
   let afterApply = sink.headSeq()
   discard sink.waitFor(host, "addon-agent-tick", "", waitSec, since = afterApply)
@@ -351,6 +375,24 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   step("every record left the host within 15 s of being written (D1)",
        worst.ms < 15_000, $worst)
   phase("recovery", %*{"check": c3.output})
+
+  # 7. §13 decision 187 through the agent's own apply (A11 round 26): the
+  # add-on's table deleted by hand is loaded again by the next agent tick's
+  # switch, not only by an operator's apply. After the drill's own checks:
+  # while the table is gone, the egress check rightly raises
+  # `egress-observer-missing`, which the recovery check above must not see.
+  discard g.exec("nft delete table inet repro_addon_egress")
+  step("decision 187: the add-on's table is gone before the tick",
+       g.exec("nft list table inet repro_addon_egress").exitCode != 0, "")
+  let beforeReload = sink.headSeq()
+  publish(4)
+  step("decision 187: sequence 4 applies by the timer",
+       sink.waitForApplied(host, 4, waitSec, since = beforeReload), "")
+  let tableBack = g.exec("nft list table inet repro_addon_egress")
+  record["tableAfterAgentApply"] = %(tableBack.stdout & tableBack.stderr)
+  step("decision 187: the agent's apply loaded the table again",
+       tableBack.exitCode == 0, tableBack.stdout & tableBack.stderr &
+       g.exec("journalctl -q -o cat -u repro-agent-apply.service | tail -20").stdout)
 
 suite Gate:
   test "the drill: a compromised fetch unit, from detection to recovery":

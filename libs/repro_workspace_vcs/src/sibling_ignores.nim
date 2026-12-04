@@ -74,6 +74,41 @@ const
     ## same tracked-probe rule as every sibling: a root that tracks it by
     ## mistake does NOT ignore it, so the mistake stays visible in
     ## ``git status`` and ``repro health`` reports it with its remedy.
+  GeneratedIndexIgnoreEntry* = "/workspace-projects.md"
+    ## The second NON-sibling entry: the project index reprobuild generates
+    ## at the workspace root (``workspace-projects.md``, which a workspace's
+    ## ``AGENTS.md`` imports). It is generated and never committed, and is
+    ## gitignored by the org root repo's tracked
+    ## ``.gitignore``, but a workspace root is not always that repo: a
+    ## product repo that commits ``repro.lock`` is its own workspace (MO-2),
+    ## and its ``.gitignore`` has no reason to name a reprobuild file. There
+    ## the index was written untracked and unignored, and the pre-push gate
+    ## then refused every push of that repo as dirty. Listing it here, per
+    ## clone, keeps the generated file out of ``git status`` wherever it is
+    ## written. Same tracked-probe rule as the settings file: a root that
+    ## TRACKS the index does not ignore it (the writer refuses to overwrite a
+    ## tracked copy instead, so the mistake is reported, not hidden).
+  RootFileIgnoreEntries*: array[2, string] =
+    [LocalSettingsIgnoreEntry, GeneratedIndexIgnoreEntry]
+    ## Every non-sibling root FILE the managed block lists. Files, so no
+    ## trailing slash, and the walk below only considers directories, so no
+    ## sibling can produce one of these entries.
+  ReproStateDirIgnoreEntry* = "/.repro/"
+    ## Reprobuild's per-root state directory. The full regeneration already
+    ## lists it (it is an untracked top-level directory like any sibling);
+    ## it is named here for the writers that file state into it BEFORE any
+    ## regeneration has run: a repository that commits ``repro.lock`` is its
+    ## own workspace root (MO-2), the managed commit hooks file their report
+    ## there on the first commit, and the root's ``.gitignore`` has no reason
+    ## to name a reprobuild directory. Left unignored, ``?? .repro/`` made the
+    ## pre-push gate refuse every push of that repository as dirty.
+  ReproDisposableTreeIgnoreEntry* = "/.repro/build/"
+    ## The fallback for a root whose git repository TRACKS something under
+    ## ``.repro/`` (the native-root layout commits its workspace marker
+    ## there). Ignoring the whole directory would not hide the tracked files,
+    ## but it would hide a new durable file a human means to commit beside
+    ## them, so only the disposable ``build/`` tree, where reports and logs
+    ## live, is ignored there.
 
 type
   SiblingIgnoreResult* = object
@@ -104,7 +139,7 @@ proc runGit(gitBin: string; args: openArray[string];
     env = scrubbedGitRepositoryEnv())
   (code: res.exitCode, output: res.output)
 
-proc isTracked(gitBin, workspaceRoot, relPath: string): bool =
+proc gitTracksPath*(gitBin, workspaceRoot, relPath: string): bool =
   ## ``git ls-files --error-unmatch <path>`` exits 0 when the pathspec
   ## matches at least one tracked file — for a directory, when git tracks
   ## anything beneath it. Property (1): such a path is NOT ignored.
@@ -126,8 +161,8 @@ proc collectSiblingIgnoreEntries*(gitBin, workspaceRoot: string;
   ## Sorted, de-duplicated managed entries for ``workspaceRoot``.
   ##
   ## Candidates are every top-level directory (or symlink-to-directory)
-  ## in the workspace root, the local settings file
-  ## (``LocalSettingsIgnoreEntry``, never a directory), plus each path in
+  ## in the workspace root, the root files reprobuild owns
+  ## (``RootFileIgnoreEntries``, never directories), plus each path in
   ## ``declaredPaths`` — the
   ## repo-relative checkout paths the caller's own workspace enumeration
   ## resolved, which is how *nested* checkouts (``a/references/b``) are
@@ -141,7 +176,7 @@ proc collectSiblingIgnoreEntries*(gitBin, workspaceRoot: string;
     if key.len == 0 or key in seen:
       return
     seen.add(key)
-    if isTracked(gitBin, workspaceRoot, key):
+    if gitTracksPath(gitBin, workspaceRoot, key):
       return
     entries.add(ignoreEntryFor(key, symlinked))
 
@@ -160,12 +195,13 @@ proc collectSiblingIgnoreEntries*(gitBin, workspaceRoot: string;
       continue
     consider(rel, symlinkExists(abs))
 
-  # The local settings file: the leading ``/`` anchors it at the root, and
-  # no trailing slash because it is a file. The walk above only considers
-  # directories, so no sibling can produce the same entry.
-  if not isTracked(gitBin, workspaceRoot,
-                   LocalSettingsIgnoreEntry.strip(chars = {'/'})):
-    entries.add(LocalSettingsIgnoreEntry)
+  # The root files (the local settings file, the generated project index):
+  # the leading ``/`` anchors each at the root, and no trailing slash because
+  # each is a file. The walk above only considers directories, so no sibling
+  # can produce the same entry.
+  for entry in RootFileIgnoreEntries:
+    if not gitTracksPath(gitBin, workspaceRoot, entry.strip(chars = {'/'})):
+      entries.add(entry)
 
   entries.sort()
   entries
@@ -211,6 +247,82 @@ proc renderSiblingIgnoreFile*(previous: string; hadFile: bool;
   finalLines.add(blockLines)
   finalLines.join("\n") & "\n"
 
+proc managedEntriesIn*(text: string): seq[string] =
+  ## The entries of the managed block already written in ``text`` (an
+  ## ``info/exclude`` body): every line between the markers that is neither
+  ## blank nor a comment, in file order. Empty when there is no block.
+  var inside = false
+  for line in text.splitLines():
+    if line == SiblingIgnoreBeginMarker:
+      inside = true
+      continue
+    if line == SiblingIgnoreEndMarker:
+      inside = false
+      continue
+    if inside and line.strip().len > 0 and not line.startsWith("#"):
+      result.add(line)
+
+proc resolveExcludeFile(gitBin, workspaceRoot: string;
+    outcome: var SiblingIgnoreResult): bool =
+  ## Resolve the ``info/exclude`` git reads for ``workspaceRoot`` into
+  ## ``outcome.excludeFile``. ``false`` (with ``outcome.diagnostic`` set) when
+  ## there is no git binary, no such directory, or it is not a git checkout.
+  ##
+  ## The file lives in the COMMON git dir, not the per-worktree one: in a
+  ## linked worktree (``git worktree add``) ``rev-parse --absolute-git-dir``
+  ## names ``.git/worktrees/<name>``, and git never reads an ``info/exclude``
+  ## there (gitrepository-layout(5): ``info/exclude`` is shared through
+  ## ``$GIT_COMMON_DIR``; https://git-scm.com/docs/gitrepository-layout).
+  if gitBin.len == 0:
+    outcome.diagnostic = "no git binary resolved"
+    return false
+  if workspaceRoot.len == 0 or not dirExists(workspaceRoot):
+    outcome.diagnostic = "workspace root does not exist: " & workspaceRoot
+    return false
+  # The path is git's stdout alone; a stderr line would otherwise lead it.
+  # ``--git-common-dir`` may print a path relative to the working directory,
+  # so it is resolved against the root rather than taken as given.
+  let commonDir = gitRunSeparated(gitBin, ["-C", workspaceRoot, "rev-parse",
+    "--git-common-dir"], scrubbedGitRepositoryEnv())
+  var commonDirPath = commonDir.output.strip()
+  if commonDir.code != 0 or commonDirPath.len == 0:
+    outcome.diagnostic = "workspace root is not a git checkout: " &
+      workspaceRoot
+    return false
+  if not isAbsolute(commonDirPath):
+    commonDirPath = absolutePath(commonDirPath, absolutePath(workspaceRoot))
+  outcome.excludeFile = normalizedPath(commonDirPath) / "info" / "exclude"
+  true
+
+proc repoRelativePrefix(gitBin, workspaceRoot: string): string =
+  ## ``workspaceRoot``'s path below its repository's top level, with a
+  ## trailing ``/`` (``rev-parse --show-prefix``); empty at the top level.
+  ## The block's entries are anchored at the top level, so an entry for a
+  ## file in a root nested below it has to carry this prefix.
+  let res = gitRunSeparated(gitBin, ["-C", workspaceRoot, "rev-parse",
+    "--show-prefix"], scrubbedGitRepositoryEnv())
+  if res.code == 0: res.output.strip() else: ""
+
+proc writeManagedBlock(outcome: var SiblingIgnoreResult) =
+  ## Render ``outcome.entries`` into ``outcome.excludeFile``, leaving the file
+  ## (and its mtime) alone when the bytes would not change.
+  let excludeFile = outcome.excludeFile
+  try:
+    let hadFile = fileExists(excludeFile)
+    let previous = if hadFile: readFile(excludeFile) else: ""
+    let rendered = renderSiblingIgnoreFile(previous, hadFile, outcome.entries)
+    if hadFile and previous == rendered:
+      outcome.ok = true
+      outcome.changed = false
+      return
+    createDir(parentDir(excludeFile))
+    writeFile(excludeFile, rendered)
+    outcome.ok = true
+    outcome.changed = true
+  except CatchableError as err:
+    outcome.ok = false
+    outcome.diagnostic = "could not update " & excludeFile & ": " & err.msg
+
 proc refreshWorkspaceSiblingIgnores*(gitBin, workspaceRoot: string;
     declaredPaths: openArray[string] = []): SiblingIgnoreResult =
   ## Regenerate the managed block in ``<workspaceRoot>/.git/info/exclude``.
@@ -222,38 +334,82 @@ proc refreshWorkspaceSiblingIgnores*(gitBin, workspaceRoot: string;
   ## idempotent, and an unchanged result does not touch the file (so the
   ## mtime stays put and nothing re-triggers a watcher).
   result.ok = false
-  if gitBin.len == 0:
-    result.diagnostic = "no git binary resolved"
+  if not resolveExcludeFile(gitBin, workspaceRoot, result):
     return
-  if workspaceRoot.len == 0 or not dirExists(workspaceRoot):
-    result.diagnostic = "workspace root does not exist: " & workspaceRoot
-    return
-
-  # The path is git's stdout alone; a stderr line would otherwise lead it.
-  let gitDir = gitRunSeparated(gitBin, ["-C", workspaceRoot, "rev-parse",
-    "--absolute-git-dir"], scrubbedGitRepositoryEnv())
-  let gitDirPath = gitDir.output.strip()
-  if gitDir.code != 0 or gitDirPath.len == 0:
-    result.diagnostic = "workspace root is not a git checkout: " & workspaceRoot
-    return
-
-  let excludeFile = gitDirPath / "info" / "exclude"
-  result.excludeFile = excludeFile
-
   try:
     result.entries = collectSiblingIgnoreEntries(gitBin, workspaceRoot,
       declaredPaths)
-    let hadFile = fileExists(excludeFile)
-    let previous = if hadFile: readFile(excludeFile) else: ""
-    let rendered = renderSiblingIgnoreFile(previous, hadFile, result.entries)
-    if hadFile and previous == rendered:
-      result.ok = true
-      result.changed = false
-      return
-    createDir(parentDir(excludeFile))
-    writeFile(excludeFile, rendered)
-    result.ok = true
-    result.changed = true
   except CatchableError as err:
-    result.ok = false
-    result.diagnostic = "could not update " & excludeFile & ": " & err.msg
+    result.diagnostic = "could not update " & result.excludeFile & ": " &
+      err.msg
+    return
+  writeManagedBlock(result)
+
+proc ensureRootFileIgnored*(gitBin, workspaceRoot, entry: string):
+    SiblingIgnoreResult =
+  ## Make sure the managed block lists ``entry`` (one of
+  ## ``RootFileIgnoreEntries``), adding it to the entries already written and
+  ## touching nothing else.
+  ##
+  ## This is the narrow form for a writer that is about to create that root
+  ## file. It deliberately does NOT re-walk the root the way
+  ## ``refreshWorkspaceSiblingIgnores`` does: a full refresh ignores every
+  ## untracked top-level directory, and a writer can run while a verb is
+  ## mid-edit, after it created a new manifest directory (``repos/`` on a
+  ## first ``repro ws repos add``) and before it ran ``git add`` on it. A full
+  ## refresh at that moment would ignore the directory and fail the verb's
+  ## own ``git add``. The next full refresh lists the siblings as before.
+  ##
+  ## Same tracked-probe rule as the full refresh: an entry git tracks is not
+  ## added. Best-effort in the same way: ``ok == false`` with a diagnostic,
+  ## never an exception.
+  ##
+  ## A root nested below its repository's top level gets the entry under its
+  ## prefix (``/sub/workspace-projects.md``), since the block is anchored at
+  ## the top level.
+  ##
+  ## A DIRECTORY entry (``ReproStateDirIgnoreEntry``, trailing ``/``) keeps
+  ## its trailing slash, the real-directory form property (2) prescribes.
+  result.ok = false
+  if not resolveExcludeFile(gitBin, workspaceRoot, result):
+    return
+  try:
+    let relPath = entry.strip(chars = {'/'})
+    if gitTracksPath(gitBin, workspaceRoot, relPath):
+      result.ok = true
+      return
+    let anchored = "/" & repoRelativePrefix(gitBin, workspaceRoot) & relPath &
+      (if entry.endsWith("/"): "/" else: "")
+    let previous =
+      if fileExists(result.excludeFile): readFile(result.excludeFile) else: ""
+    result.entries = managedEntriesIn(previous)
+    if anchored in result.entries:
+      result.ok = true
+      return
+    result.entries.add(anchored)
+    result.entries.sort()
+  except CatchableError as err:
+    result.diagnostic = "could not update " & result.excludeFile & ": " &
+      err.msg
+    return
+  writeManagedBlock(result)
+
+proc ensureReproStateIgnored*(gitBin, workspaceRoot: string):
+    SiblingIgnoreResult =
+  ## Make sure reprobuild's own state under ``<workspaceRoot>/.repro/`` can
+  ## never give ``git status`` anything to report: the narrow
+  ## (``ensureRootFileIgnored``) form, for a writer about to file state
+  ## there.
+  ##
+  ## ``/.repro/`` when git tracks nothing beneath it, which is every root
+  ## but the native-root layout. Where git does track something there, the
+  ## tracked files stay visible either way, so only the disposable tree
+  ## (``ReproDisposableTreeIgnoreEntry``) is ignored, under the same
+  ## tracked-probe rule. Best-effort like every other update of the block.
+  let entry =
+    if gitBin.len > 0 and dirExists(workspaceRoot) and
+        gitTracksPath(gitBin, workspaceRoot, ".repro"):
+      ReproDisposableTreeIgnoreEntry
+    else:
+      ReproStateDirIgnoreEntry
+  ensureRootFileIgnored(gitBin, workspaceRoot, entry)

@@ -374,6 +374,56 @@ proc parseOutputsBlock(packageName: string; node: NimNode;
     if calleeName(stmt).normalize == "output":
       outputs.add(parseOutputDef(packageName, stmt))
 
+proc parseSourceGitlinks(libraryName: string; stmt: NimNode):
+    seq[GitlinkSourceRequirement] =
+  ## Cross-Repo-Source-Consumption §4.2a.2a: the bounded ``sourceGitlinks``
+  ## form. It accepts ONLY a literal sequence of normalized
+  ## repository-relative paths::
+  ##
+  ##   sourceGitlinks:
+  ##     "src/isonim/layout/yoga"
+  ##
+  ## (or ``sourceGitlinks: "a"`` / ``sourceGitlinks "a"`` for one path).
+  ## Everything else is a compile error rather than the library body's
+  ## usual unknown-member warning: the declaration is mandatory source
+  ## semantics, so a statement inside it that does nothing must not compile.
+  ## In particular no action, command, script, pool, environment, output,
+  ## branch or revision field exists — the URL and commit come from the
+  ## selected source's ``.gitmodules`` and gitlink, and acquisition is the
+  ## engine's fixed operation, not a program the recipe supplies.
+  let ctx = "library " & libraryName & " sourceGitlinks"
+  if stmt.len < 2:
+    error(ctx & ": requires at least one literal gitlink path", stmt)
+  var items: seq[NimNode] = @[]
+  for i in 1 ..< stmt.len:
+    let arg = stmt[i]
+    if arg.kind == nnkStmtList:
+      for child in arg:
+        items.add(child)
+    else:
+      items.add(arg)
+  if items.len == 0:
+    error(ctx & ": requires at least one literal gitlink path", stmt)
+  for item in items:
+    case item.kind
+    of nnkStrLit, nnkRStrLit, nnkTripleStrLit:
+      let path = item.strVal
+      let problem = gitlinkRequirementPathProblem(path)
+      if problem.len > 0:
+        error(ctx & ": '" & path & "' " & problem & "; a gitlink path is " &
+          "a normalized repository-relative path such as " &
+          "\"src/vendor/lib\"", item)
+      result.add(GitlinkSourceRequirement(relativePath: path))
+    of nnkCommentStmt:
+      discard
+    else:
+      let member = calleeName(item)
+      error(ctx & ": only literal gitlink path strings are accepted" &
+        (if member.len > 0: ", not '" & member & "'" else: "") &
+        "; the URL and commit are derived from the source's .gitmodules " &
+        "and gitlink, and no action, command, script, pool, environment, " &
+        "output, branch or revision field exists", item)
+
 proc parseLibrary(packageName: string; node: NimNode): LibraryDef =
   ## Mirrors ``parseExecutable``. Accepts two shapes:
   ##
@@ -444,6 +494,16 @@ proc parseLibrary(packageName: string; node: NimNode): LibraryDef =
       # ``LibraryDef`` produced by the emitted literal it carries the evaluated
       # VALUE. They are different instances, and the emitter is the seam.
       result.exportedPath = pathNode.repr
+    of "sourcegitlinks":
+      result.sourceGitlinks.add(parseSourceGitlinks(result.name, stmt))
+      var seen: seq[string] = @[]
+      for req in result.sourceGitlinks:
+        let key = gitlinkPortableCaseKey(req.relativePath)
+        if key in seen:
+          error("library " & result.name & " sourceGitlinks: '" &
+            req.relativePath & "' is declared twice (paths are compared " &
+            "case-insensitively, as they collide on macOS and Windows)", stmt)
+        seen.add(key)
     of "discard":
       discard
     # Members this parser does not handle but ANOTHER pass does. The library
@@ -453,7 +513,8 @@ proc parseLibrary(packageName: string; node: NimNode): LibraryDef =
     #
     # The cross-pass inventory for a ``library <name>:`` body:
     #
-    #   kind, exportedPath, discard  → here
+    #   kind, exportedPath,
+    #   sourceGitlinks, discard      → here
     #   build                        → emitM4ArtifactBuildLowering, which
     #                                  re-classifies the body and claims
     #                                  soM4Build (macros_b.nim)
@@ -501,12 +562,13 @@ proc parseLibrary(packageName: string; node: NimNode): LibraryDef =
         let member = calleeName(stmt)
         if member.len > 0:
           warning("unknown library body member '" & member &
-            "' — recognised members are kind, exportedPath, build, cli and " &
-            "discard; this statement is ignored", stmt)
+            "' — recognised members are kind, exportedPath, " &
+            "sourceGitlinks, build, cli and discard; this statement is " &
+            "ignored", stmt)
         else:
           warning("this statement in a library body is not a recognised " &
             "member and is ignored; recognised members are kind, " &
-            "exportedPath, build, cli and discard", stmt)
+            "exportedPath, sourceGitlinks, build, cli and discard", stmt)
 
 proc selectorFromConstraint(value: string): string =
   let parts = value.strip().splitWhitespace()
@@ -1830,6 +1892,7 @@ proc zigCrossAutoInjectShellTools(pkg: var PackageDef) =
   for tool in ["sh", "install-file"]:
     if tool in declared:
       continue
+    pkg.generatedDeps.add("native\x00" & tool)
     pkg.nativeBuildDeps.add(PackageUseDef(
       rawConstraint: tool,
       packageSelector: tool,
@@ -1897,6 +1960,7 @@ proc m9r15pAutoInjectQt6Transitive(pkg: var PackageDef) =
     elif name == "mesa":
       hasMesa = true
   if not hasXkb:
+    pkg.generatedDeps.add("build\x00libxkbcommon >=1.5")
     pkg.toolUses.add(PackageUseDef(
       rawConstraint: "libxkbcommon >=1.5",
       packageSelector: "libxkbcommon",
@@ -1907,6 +1971,7 @@ proc m9r15pAutoInjectQt6Transitive(pkg: var PackageDef) =
       gateVariant: "",
       gateValue: ""))
   if not hasMesa:
+    pkg.generatedDeps.add("build\x00mesa >=23.3")
     pkg.toolUses.add(PackageUseDef(
       rawConstraint: "mesa >=23.3",
       packageSelector: "mesa",
@@ -2457,6 +2522,10 @@ proc parsePackageDef(name: NimNode; body: NimNode;
         error("runtimeLibrary os must be one of " &
           "any|windows|linux|macos|darwin; got '" & osText & "'", stmt)
       result.runtimeLibraries.add(lib)
+    elif calleeName(stmt).normalize == "pinned":
+      # Collected below, once ``resolvedUses`` is routed: whether an entry
+      # repeats a ``uses:`` selector is decided against the evaluated list.
+      discard
     elif calleeName(stmt).normalize == "usesimportpath":
       if stmt.len != 2:
         error("usesImportPath expects exactly one string literal", stmt)
@@ -2502,6 +2571,49 @@ proc parsePackageDef(name: NimNode; body: NimNode;
       result.runtimeDeps.add(entry)
     else:
       result.toolUses.add(entry)
+  # ``pinned:`` — lock-pinned siblings that are cloned, not built against
+  # (Unified-Locking-And-Hooks.md §14.2 item 4). Deliberately parsed apart
+  # from the dependency blocks above: an entry is a repository NAME, never a
+  # ``uses:`` selector, so it must not reach ``toolUses`` (which would import
+  # the sibling's recipe into this compile and fold it into lock generation,
+  # the cost this block exists to avoid).
+  for stmt in body:
+    if calleeName(stmt).normalize != "pinned":
+      continue
+    if stmt.kind notin {nnkCall, nnkCommand} or stmt.len < 2:
+      error("pinned expects a block of sibling repository names, e.g. " &
+        "`pinned:` followed by indented string literals", stmt)
+    var entries: seq[NimNode] = @[]
+    for i in 1 ..< stmt.len:
+      if stmt[i].kind == nnkStmtList:
+        for entry in stmt[i]:
+          entries.add(entry)
+      else:
+        entries.add(stmt[i])
+    if entries.len == 0:
+      error("pinned: names no sibling; list at least one repository name " &
+        "or remove the block", stmt)
+    for entry in entries:
+      if not entry.isStrLit:
+        error("pinned: an entry must be a string literal naming a " &
+          "repository (the lock records it by that name, so the macro " &
+          "has to read it at compile time)", entry)
+      let sibling = entry.strVal
+      let problem = pinnedSiblingNameProblem(sibling)
+      if problem.len > 0:
+        error("pinned: " & problem, entry)
+      if sibling in result.pinnedSiblings:
+        error("pinned: '" & sibling & "' is listed twice in package '" &
+          result.packageName & "'", entry)
+      for used in result.toolUses & result.nativeBuildDeps &
+          result.runtimeDeps:
+        if used.packageSelector == sibling:
+          error("pinned: '" & sibling & "' is also a `uses:` dependency of " &
+            "package '" & result.packageName & "'. A `uses:` already pins " &
+            "its sibling in repro.lock, so declare it once: keep the " &
+            "`uses:` if the build reads it, otherwise keep only `pinned:`",
+            entry)
+      result.pinnedSiblings.add(sibling)
   lintArmsAgainstDeclaredPlatforms(body, result)
   # DSL-port M9.R.15p.0.1 — after all user-declared deps are
   # collected, auto-inject the Qt6Gui transitive ``find_dependency``
@@ -2566,6 +2678,17 @@ proc envPassthroughCode(actionRef, site: string;
     result.add("    {.error: " & problemCall & ".}\n")
     result.add("  appendRegisteredActionEnvPassthrough(" & actionRef & ", " &
       refCode & ")\n")
+
+proc scratchEnvCode(actionRef: string; names: openArray[string]): string =
+  ## The statement a generated typed wrapper runs after it records its edge:
+  ## the tool's scratch-directory variables (``scratchEnv`` in its ``cli:``
+  ## block) go on the registered edge and on the handle it returns
+  ## (``appendRegisteredActionScratchEnv``'s ``var`` overload). Spliced, never
+  ## a formal, for the reason ``envPassthroughCode`` gives: the declaration
+  ## is the tool's, and a call site may add names but not drop one.
+  if names.len > 0:
+    result.add("  appendRegisteredActionScratchEnv(" & actionRef & ", [" &
+      escapedCodeList(names) & "])\n")
 
 proc inputCheckPolicyCode(policy: ActionCacheFingerprintPolicy): string =
   ## The source text of a typed wrapper's ``actionCachePolicy`` default
@@ -2842,6 +2965,11 @@ proc packageLiteral(pkg: PackageDef): string =
     if pathIndex > 0:
       result.add(", ")
     result.add(escForCode(path))
+  result.add("], pinnedSiblings: @[")
+  for pinnedIndex, sibling in pkg.pinnedSiblings:
+    if pinnedIndex > 0:
+      result.add(", ")
+    result.add(escForCode(sibling))
   result.add("], publicSignatureDependencies: @[], sourceFile: " & escForCode(
       pkg.sourceFile) &
     ", sourceLine: " & $pkg.sourceLine &
@@ -2907,6 +3035,8 @@ proc packageLiteral(pkg: PackageDef): string =
       # Reprobuild's extension of the clispec command (``cli_extension``).
       result.add("], ext: ReproCliCommandExt(providerEntrypointId: " &
           escForCode(cmd.ext.providerEntrypointId) &
+        ", sourceFile: " & escForCode(cmd.ext.sourceFile) &
+        ", sourceLine: " & $cmd.ext.sourceLine &
         ", dependencyPolicy: " & dependencyPolicyCode(cmd.ext.dependencyPolicy) &
         ", nonDeterminism: " & $cmd.ext.nonDeterminism &
         # The tool's declared input-check policy. The typed wrapper takes it
@@ -2941,23 +3071,22 @@ proc packageLiteral(pkg: PackageDef): string =
         result.add("], pathExpr: " & escForCode(td.pathExpr) &
           ", sourceFile: " & escForCode(td.sourceFile) &
           ", sourceLine: " & $td.sourceLine & ")")
-      result.add("]), sourceFile: " & escForCode(cmd.sourceFile) &
-        ", sourceLine: " & $cmd.sourceLine & ", params: @[")
+      result.add("]), params: @[")
       for paramIndex, param in cmd.params:
         if paramIndex > 0:
           result.add(", ")
         result.add("CliParamDef(name: " & escForCode(param.name) &
           ", nimType: " & escForCode(param.nimType) &
           ", kind: " & $param.kind &
-          ", ext: ReproCliParamExt(role: " & $param.ext.role & ")" &
+          ", ext: ReproCliParamExt(role: " & $param.ext.role &
+            ", sourceFile: " & escForCode(param.ext.sourceFile) &
+            ", sourceLine: " & $param.ext.sourceLine & ")" &
           ", format: " & $param.format &
           ", placement: " & $param.placement &
           ", repeated: " & $param.repeated &
           ", position: " & $param.position &
           ", alias: " & escForCode(param.alias) &
-          ", required: " & $param.required &
-          ", sourceFile: " & escForCode(param.sourceFile) &
-          ", sourceLine: " & $param.sourceLine & ")")
+          ", required: " & $param.required & ")")
       result.add("])")
     result.add("])")
   result.add("], libraries: @[")
@@ -2976,10 +3105,22 @@ proc packageLiteral(pkg: PackageDef): string =
     # literal empty string rather than nothing, or the constructor breaks.
     let exportedPathCode =
       if lib.exportedPath.len == 0: "\"\"" else: lib.exportedPath
+    # §4.2a.2a: literals only (the parser refused anything else), so each
+    # path is re-quoted rather than inlined.
+    var sourceGitlinksCode = "@["
+    for gitlinkIndex, req in lib.sourceGitlinks:
+      if gitlinkIndex > 0:
+        sourceGitlinksCode.add(", ")
+      sourceGitlinksCode.add("GitlinkSourceRequirement(relativePath: " &
+        escForCode(req.relativePath) & ")")
+    sourceGitlinksCode.add("]")
+    if lib.sourceGitlinks.len == 0:
+      sourceGitlinksCode = "newSeq[GitlinkSourceRequirement]()"
     result.add("LibraryDef(name: " & escForCode(lib.name) &
       ", kind: " & $lib.kind &
       ", lockFile: " & escForCode(lib.lockFile) &
       ", exportedPath: " & exportedPathCode &
+      ", sourceGitlinks: " & sourceGitlinksCode &
       ", sourceFile: " & escForCode(lib.sourceFile) &
       ", sourceLine: " & $lib.sourceLine & ")")
   # Producer-side runtime library declarations. `dir` / `cpu` / `os` hold
@@ -3427,6 +3568,7 @@ proc toolActionWrapperCode(pkg: PackageDef): string =
     result.add(envPassthroughCode(actionRef,
       exe.exportName & "." & (if cmd.name.len > 0: cmd.name else: "call"),
       cmd.ext.envPassthrough, cmd.ext.envPassthroughRefs))
+    result.add(scratchEnvCode(actionRef, cmd.ext.scratchEnv))
     if cmd.ext.removeBeforeRunFlags.len > 0:
       result.add("  appendRegisteredActionRemoveBeforeRun(" & actionRef &
         ".id, call, [" & escapedCodeList(cmd.ext.removeBeforeRunFlags) & "])\n")
@@ -3477,8 +3619,8 @@ proc toolActionWrapperCode(pkg: PackageDef): string =
         actionRef & ".id, implicitNames)\n")
       result.add(wiringIndent & "  registerImplicitTargetExports(" &
         actionRef & ".id, " & escForCode(pkg.packageName) &
-        ", implicitNames, " & escForCode(cmd.sourceFile) & ", " &
-        $cmd.sourceLine & ")\n")
+        ", implicitNames, " & escForCode(cmd.ext.sourceFile) & ", " &
+        $cmd.ext.sourceLine & ")\n")
 
 proc wrapperCode(pkg: PackageDef; recordActions = false): string =
   if recordActions:
@@ -3567,6 +3709,25 @@ proc wrapperCode(pkg: PackageDef; recordActions = false): string =
           escForCode(cmd.ext.providerEntrypointId) & ", @[" & argCalls.join(", ") &
           "])\n")
 
+var declaredRootRecipeOfThisCompile {.compileTime.} = ""
+  ## The recipe this compile is FOR, when its main module is not that recipe
+  ## (the interface-extraction runner imports the recipe it extracts). Set by
+  ## ``declareRootRecipeOfThisCompile``; empty means the main module itself.
+
+proc declareRootRecipeOfThisCompile*(recipePath: string) {.compileTime.} =
+  ## Name the recipe a generated main module compiles for, BEFORE it imports
+  ## that recipe, so a ``uses:`` back-edge reached through a sibling resolves
+  ## to it (`workspaceProducerLocation`). A runner that imports a recipe calls
+  ## this in a ``static:`` block ahead of the import.
+  declaredRootRecipeOfThisCompile = recipePath
+
+proc rootRecipeOfThisCompile(): string {.compileTime.} =
+  ## The recipe whose compile this is: the declared one, else the main module.
+  if declaredRootRecipeOfThisCompile.len > 0:
+    declaredRootRecipeOfThisCompile
+  else:
+    querySetting(projectFull)
+
 proc workspaceProducerLocation(selector, consumerSourceFile: string):
     tuple[workspaceRoot, modulePath: string] =
   ## Cross-Repo-Source-Consumption SC-9 — compile-time discovery of a
@@ -3617,6 +3778,21 @@ proc workspaceProducerLocation(selector, consumerSourceFile: string):
   # without a project file is not walked past to a farther checkout.
   let sibling = nearestWorkspaceSibling(consumerSourceFile.parentDir, selector)
   if sibling.dir.len == 0:
+    return
+  # A ``uses:`` back-edge to the recipe this compile is for. Found from a
+  # sibling's directory, the name can land on ANOTHER checkout of the root's
+  # repository (the shared main checkout beside the sibling, while the root
+  # is a linked worktree): importing that recipe would compile revision Y's
+  # package declarations and ranges into revision X's provider, and its solve
+  # would take Y's constraints. The back-edge resolves to the root recipe itself, exactly as it does when the
+  # directory beside the sibling IS the root. The engine's lock fold applies
+  # the same rule (`isAnotherCheckoutOf`).
+  let rootRecipe = rootRecipeOfThisCompile()
+  if rootRecipe.len > 0 and rootRecipe.endsWith(".nim") and
+      isAnotherCheckoutOf(sibling.dir, rootRecipe.parentDir):
+    result.modulePath =
+      rootRecipe[0 ..< rootRecipe.len - ".nim".len].replace('\\', '/')
+    result.workspaceRoot = sibling.workspaceRoot
     return
   for base in ["repro.nim", "reprobuild.nim"]:
     let candidate = sibling.dir / base
@@ -4375,6 +4551,39 @@ proc gemBuildToolUses(pkg: PackageDef): seq[PackageUseDef] =
         result.add(PackageUseDef(rawConstraint: selector,
           packageSelector: selector, executableName: selector))
 
+const
+  reproEngineImage* {.strdefine.} = ""
+    ## The engine image running this recipe compile, handed in by the engine
+    ## (`engineIdentityDefines` in `repro_interface_artifacts`); empty for a
+    ## plain `nim c` of a recipe. Only diagnostics read it.
+  reproEngineRevision* {.strdefine.} = ""
+    ## That image's source revision (`ReprobuildSourceRevision`); empty when
+    ## the engine does not know it or did not say.
+
+proc refuseProducerNewerThanThisDsl(selector, consumerSourceFile: string) =
+  ## Cross-Repo-Source-Consumption.md §9.2a: a workspace producer that is a
+  ## reprobuild source tree newer than the DSL compiling this recipe is
+  ## refused HERE, before its include is emitted, so the sibling's recipe is
+  ## never compiled against a DSL that lacks what it calls. Checked against
+  ## this compile's own DSL tree (`DslSourceRoot` / `DslVersion`), so a
+  ## compile whose DSL is that sibling is not refused. The message ends with
+  ## the record line the engine reads back (`parseEngineRecipeSkew`).
+  let location = workspaceProducerLocation(selector, consumerSourceFile)
+  if location.modulePath.len == 0:
+    return
+  let found = detectEngineRecipeSkew(DslSourceRoot, DslVersion,
+    location.modulePath.parentDir)
+  if not found.skewed:
+    return
+  var skew = found.skew
+  skew.engineRevision = reproEngineRevision
+  skew.enginePath = (if reproEngineImage.len > 0: reproEngineImage
+                     else: reproBin)
+  skew.selector = selector
+  skew.consumerRecipe = consumerSourceFile
+  skew.workspaceRoot = location.workspaceRoot
+  error(engineOlderThanSiblingRecipeMessage(skew))
+
 proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
   # `uses:` AND `nativeBuildDeps:` import a package's typed command surface;
   # `runtimeDeps:` imports its marker alone (Provisioning-Contributions.md
@@ -4518,6 +4727,8 @@ proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
         if not catalogSeen:
           producerModules.add((catalogAlias, selector, catalogModule & ".nim"))
       continue
+    # Before either branch below reaches the producer's recipe.
+    refuseProducerNewerThanThisDsl(selector, consumerSourceFile)
     if workspaceProducerDeclaresResourceType(selector, consumerSourceFile):
       # RP5a: resource producer — DO NOT import its module (driver closure).
       # Route to the accessor-emission branch; skip the module-import path.
@@ -5131,9 +5342,16 @@ proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
       result.add(accessorSrc)
       result.add("\n")
 
-proc parseInterfaceParam(node: NimNode;
+proc parseInterfaceParam(node: NimNode; locations: var CliParamLocations;
                          defaultPlacement = capAfterSubcommand): CliParamDef =
+  ## One ``defineCliInterface`` parameter. ``locations`` is set to where the
+  ## statement and each value expression in it were written, as the
+  ## compiler read them, for clispec's type checks of those expressions
+  ## (``cliCommandsTypeChecks``): clispec's model records no location, so
+  ## they are kept beside it, as ``parseCliModel`` keeps them for a ``cli:``
+  ## block.
   let kindName = calleeName(node).normalize
+  locations = CliParamLocations(at: cliLocationOf(node))
   if node.len < 2:
     error("CLI parameter requires a name", node)
   let head = parseCliTypedHead(node[1], "CLI parameter")
@@ -5171,8 +5389,8 @@ proc parseInterfaceParam(node: NimNode;
     error("CLI command bodies accept pos/flag/boolFlag statements", node)
 
   let loc = lineFile(node)
-  result.sourceFile = loc.file
-  result.sourceLine = loc.line
+  result.ext.sourceFile = loc.file
+  result.ext.sourceLine = loc.line
   for i in optionStart ..< node.len:
     let aliasValue = namedValue(node[i], "alias")
     if not aliasValue.isNil:
@@ -5202,11 +5420,13 @@ proc parseInterfaceParam(node: NimNode;
     let defaultValue = namedValue(node[i], "default")
     if not defaultValue.isNil:
       result.default = cliExprOf(defaultValue)
+      locations.default = cliExprLocationOf(defaultValue)
     let optionalValueNode = namedValue(node[i], "optionalValue")
     if not optionalValueNode.isNil:
       if result.kind != cpkFlag:
         error("optionalValue belongs on a flag", optionalValueNode)
       result.optionalValue = cliExprOf(optionalValueNode)
+      locations.optionalValue = cliExprLocationOf(optionalValueNode)
     let valuesNode = namedValue(node[i], "values")
     if not valuesNode.isNil:
       if valuesNode.kind != nnkBracket or valuesNode.len == 0:
@@ -5214,6 +5434,7 @@ proc parseInterfaceParam(node: NimNode;
           valuesNode.repr, valuesNode)
       for item in valuesNode:
         result.values.add(cliExprOf(item))
+        locations.values.add(cliExprLocationOf(item))
     # `implies = [<param> = <value>, ...]`, written as in a `cli:` block.
     # Whether each target is a parameter of the command is checked once the
     # command's parameters are all known (`checkInterfaceImplications`).
@@ -5229,6 +5450,7 @@ proc parseInterfaceParam(node: NimNode;
             item.repr, item)
         result.implies.add(CliImplication(param: identText(item[0]),
           value: cliExprOf(item[1])))
+        locations.implies.add(cliExprLocationOf(item[1]))
 
 proc checkInterfaceImplications(declared: openArray[(CliParamDef, NimNode)];
                                 visible: openArray[CliParamDef];
@@ -5313,12 +5535,21 @@ proc parseInterfaceDependencyPolicy(node: NimNode;
 proc parseInterfaceCommand(toolId: string; node: NimNode;
                            paramGroups: CliParamGroups;
                            commonParams: openArray[CliParamDef];
+                           commonLocations: openArray[CliParamLocations];
                            defaultPolicy: BuildActionDependencyPolicy;
                            defaultNonDeterminism: NonDeterminismDecl;
                            defaultEnvPassthrough,
-                             defaultEnvPassthroughRefs: seq[string]):
+                             defaultEnvPassthroughRefs: seq[string];
+                           defaultScratchEnv: seq[string];
+                           locations: var CliCommandLocations):
     CliCommandDef =
+  ## One ``call:`` or ``subcmd`` of a ``defineCliInterface``, starting with
+  ## the interface's top-level flags (``commonParams``, written where
+  ## ``commonLocations`` says). ``locations`` is set to where the command
+  ## and each of its parameters were written, entry for entry.
   let loc = lineFile(node)
+  locations = CliCommandLocations(at: cliLocationOf(node),
+    params: @commonLocations)
   let head = calleeName(node).normalize
   case head
   of "call":
@@ -5336,9 +5567,10 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
   result.ext.nonDeterminismJustification = defaultNonDeterminism.justification
   result.ext.envPassthrough = defaultEnvPassthrough
   result.ext.envPassthroughRefs = defaultEnvPassthroughRefs
+  result.ext.scratchEnv = defaultScratchEnv
   result.params = @commonParams
-  result.sourceFile = loc.file
-  result.sourceLine = loc.line
+  result.ext.sourceFile = loc.file
+  result.ext.sourceLine = loc.line
   let body = node[node.len - 1]
   # This command's own parameters with their statements, for
   # `checkInterfaceImplications` once every parameter is known.
@@ -5355,6 +5587,10 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
       # interface's top level declared.
       parseEnvPassthroughDecl(stmt, result.ext.envPassthrough,
         result.ext.envPassthroughRefs)
+      continue
+    if calleeName(stmt).normalize == "scratchenv":
+      # As in the ``package`` door: a subcommand adds to the top level's.
+      parseScratchEnvDecl(stmt, result.ext.scratchEnv)
       continue
     if calleeName(stmt).normalize == "nondeterminism":
       # M6: same statement, same meaning, in the second parser. The two CLI
@@ -5420,8 +5656,10 @@ proc parseInterfaceCommand(toolId: string; node: NimNode;
     for expandedStmt in expandCliParamGroups(stmt, paramGroups, stack):
       let name = calleeName(expandedStmt).normalize
       if name in ["pos", "flag", "boolflag"]:
-        let param = parseInterfaceParam(expandedStmt)
+        var paramLocations: CliParamLocations
+        let param = parseInterfaceParam(expandedStmt, paramLocations)
         result.params.add(param)
+        locations.params.add(paramLocations)
         declared.add((param, expandedStmt))
       else:
         error("CLI command bodies accept pos/flag/boolFlag statements",
@@ -5562,6 +5800,7 @@ proc defineCliInterfaceCode(toolSymbol, toolId: string;
     result.add(envPassthroughCode(actionRef,
       toolId & "." & (if command.name.len > 0: command.name else: "call"),
       command.ext.envPassthrough, command.ext.envPassthroughRefs))
+    result.add(scratchEnvCode(actionRef, command.ext.scratchEnv))
     # Typed-Outputs M1: bind typed fields against the call-site flag
     # values via the shared helper (the ``package``-block wrapper uses
     # the same one).
@@ -5593,8 +5832,8 @@ proc defineCliInterfaceCode(toolSymbol, toolId: string;
           ".id, implicitNames)\n")
         result.add("    registerImplicitTargetExports(" & actionRef &
           ".id, " & escForCode(toolId) & ", implicitNames, " &
-          escForCode(command.sourceFile) & ", " &
-          $command.sourceLine & ")\n")
+          escForCode(command.ext.sourceFile) & ", " &
+          $command.ext.sourceLine & ")\n")
     else:
       result.add(emitTargetNameWiring(
         packageNameLit = escForCode(toolId),
@@ -5602,8 +5841,8 @@ proc defineCliInterfaceCode(toolSymbol, toolId: string;
         params = command.params,
         hookProcName = "",
         hookCallTypeRepr = "",
-        sourceFileLit = escForCode(command.sourceFile),
-        sourceLineLit = $command.sourceLine))
+        sourceFileLit = escForCode(command.ext.sourceFile),
+        sourceLineLit = $command.ext.sourceLine))
 
 macro defineCliInterface*(toolSymbol: untyped;
                           toolId: static string;
@@ -5617,10 +5856,12 @@ macro defineCliInterface*(toolSymbol: untyped;
       let group = collectCliParamGroup(stmt)
       paramGroups[group.name] = group.statements
   var commonParams: seq[CliParamDef] = @[]
+  var commonLocations: seq[CliParamLocations] = @[]
   var defaultPolicy = defaultDependencyPolicy()
   # M6: unblessed until the interface says otherwise, with a reason.
   var defaultNonDeterminism: NonDeterminismDecl = (ndpUnblessed, "")
   var defaultEnvPassthrough, defaultEnvPassthroughRefs: seq[string]
+  var defaultScratchEnv: seq[string]
   # The top-level flags with their statements, for
   # `checkInterfaceImplications`.
   var commonDeclared: seq[(CliParamDef, NimNode)] = @[]
@@ -5629,8 +5870,11 @@ macro defineCliInterface*(toolSymbol: untyped;
     for expandedStmt in expandCliParamGroups(stmt, paramGroups, stack):
       let head = calleeName(expandedStmt).normalize
       if head in ["flag", "boolflag"]:
-        let param = parseInterfaceParam(expandedStmt, capBeforeSubcommand)
+        var paramLocations: CliParamLocations
+        let param = parseInterfaceParam(expandedStmt, paramLocations,
+          capBeforeSubcommand)
         commonParams.add(param)
+        commonLocations.add(paramLocations)
         commonDeclared.add((param, expandedStmt))
       elif head == "pos":
         error("top-level CLI parameters before subcommands must be flags",
@@ -5654,6 +5898,8 @@ macro defineCliInterface*(toolSymbol: untyped;
     elif head == "envpassthrough":
       parseEnvPassthroughDecl(stmt, defaultEnvPassthrough,
         defaultEnvPassthroughRefs)
+    elif head == "scratchenv":
+      parseScratchEnvDecl(stmt, defaultScratchEnv)
     else:
       refuseBareEnvPassthrough(stmt)
   # A top-level flag may imply only another top-level flag, as a root
@@ -5663,15 +5909,21 @@ macro defineCliInterface*(toolSymbol: untyped;
   checkInterfaceImplications(commonDeclared, commonParams,
     "the interface's top level")
   var commands: seq[CliCommandDef] = @[]
+  # Where each command and its parameters were written, mirroring
+  # `commands`, for clispec's type checks (`cliCommandsTypeChecks`).
+  var commandLocations: seq[CliCommandLocations] = @[]
   for stmt in body:
     let head = calleeName(stmt).normalize
     case head
     of "call", "subcmd":
+      var locations: CliCommandLocations
       commands.add(parseInterfaceCommand(toolId, stmt, paramGroups,
-        commonParams, defaultPolicy, defaultNonDeterminism,
-        defaultEnvPassthrough, defaultEnvPassthroughRefs))
+        commonParams, commonLocations, defaultPolicy, defaultNonDeterminism,
+        defaultEnvPassthrough, defaultEnvPassthroughRefs, defaultScratchEnv,
+        locations))
+      commandLocations.add(locations)
     of "flag", "boolflag", "pos", "dependencypolicy", "nondeterminism",
-        "envpassthrough":
+        "envpassthrough", "scratchenv":
       discard
     of "":
       if stmt.kind == nnkTemplateDef:
@@ -5690,4 +5942,4 @@ macro defineCliInterface*(toolSymbol: untyped;
   # clispec's type checks (`cliModelTypeChecks`): a wrong-typed `default`,
   # `optionalValue`, `values` entry or `implies` value is a compile error
   # naming the parameter, as it is in a package's `cli:` block.
-  result.add(cliCommandsTypeChecks(commands))
+  result.add(cliCommandsTypeChecks(commands, commandLocations))

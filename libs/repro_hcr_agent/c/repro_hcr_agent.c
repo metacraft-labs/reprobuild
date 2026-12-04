@@ -41,6 +41,13 @@
 #define REPRO_HCR_AGENT_CAPABILITY_UNSUPPORTED_CLANG_FCF_PROTECTION \
   "unsupported-target-clang-fcf-protection"
 
+/* HCR-Overview §4.3.1: this agent reads `targetSymbolRefs` (patch-request.v2)
+ * and never retries a qualified miss by name. A coordinator sends v2 only to an
+ * agent that advertises it, because an older agent would ignore the refs and
+ * fall back to the bare name. Mirrors `HcrPatchTargetSymbolRefsCapability`. */
+#define REPRO_HCR_AGENT_CAPABILITY_PATCH_TARGET_SYMBOL_REFS \
+  "patch-target-symbol-refs"
+
 #if defined(REPRO_HCR_TARGET_APPLE_ARM64)
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -469,6 +476,56 @@ static char *repro_hcr_json_first_array_string_after(const char *json,
   return NULL;
 }
 
+/* The first element of the array under `key`, when it is an object, copied
+ * out whole (braces included) so its fields can be read with
+ * `repro_hcr_json_string_after` without reaching into the rest of the frame.
+ * NULL when the key is absent, the array is empty or its first element is not
+ * an object. Strings are skipped with their escapes, so a brace inside a
+ * value does not end the object early. */
+static char *repro_hcr_json_first_array_object_after(const char *json,
+                                                     const char *key) {
+  const char *p = strstr(json, key);
+  const char *start;
+  int depth = 0;
+  int in_string = 0;
+  if (p == NULL) {
+    return NULL;
+  }
+  p = repro_hcr_skip_ws(p + strlen(key));
+  if (*p != ':') {
+    return NULL;
+  }
+  p = repro_hcr_skip_ws(p + 1);
+  if (*p != '[') {
+    return NULL;
+  }
+  p = repro_hcr_skip_ws(p + 1);
+  if (*p != '{') {
+    return NULL;
+  }
+  start = p;
+  for (; *p != '\0'; ++p) {
+    if (in_string) {
+      if (*p == '\\' && p[1] != '\0') {
+        ++p;
+      } else if (*p == '"') {
+        in_string = 0;
+      }
+      continue;
+    }
+    if (*p == '"') {
+      in_string = 1;
+    } else if (*p == '{') {
+      ++depth;
+    } else if (*p == '}') {
+      if (--depth == 0) {
+        return repro_hcr_strdup_range(start, p + 1);
+      }
+    }
+  }
+  return NULL;
+}
+
 static char *repro_hcr_json_payload_field(const char *json,
                                           const char *payload_key,
                                           const char *field_key) {
@@ -544,6 +601,11 @@ static uint64_t repro_hcr_lx_target_function_size = 0;
 static void *repro_hcr_find_symbol(repro_hcr_agent_thread_args *args,
                                    const char *target_symbol,
                                    const char *changed_function) {
+#if defined(REPRO_HCR_TARGET_LINUX_X86_64)
+  /* Reset before ANY return: a registered-table hit carries no size, and a
+   * value left from the previous request would mislead on-stack detection. */
+  repro_hcr_lx_target_function_size = 0;
+#endif
   for (size_t i = 0; i < args->symbol_count; ++i) {
     if (repro_hcr_symbol_matches(args->symbols[i].name, target_symbol) ||
         repro_hcr_symbol_matches(args->symbols[i].name, changed_function)) {
@@ -612,6 +674,65 @@ static void *repro_hcr_find_symbol(repro_hcr_agent_thread_args *args,
       repro_hcr_elf_last_symbol_refusal = refusal;
     }
   }
+#endif
+  return NULL;
+}
+
+/*
+ * HCR-Overview §4.3: resolve the patch target a v2 request names by its
+ * `SymbolRef`. Unlike `repro_hcr_find_symbol` there is no second name to fall
+ * back to: the `changedFunctions` entry is not retried, and a qualified miss is
+ * final, because the bare name is exactly what cannot tell two same-named
+ * `static` functions apart. The registered table names a definition by name
+ * alone, so it answers only an unqualified global or weak target.
+ */
+static void *repro_hcr_find_symbol_ref(repro_hcr_agent_thread_args *args,
+                                       const char *symbol_name,
+                                       const char *binding,
+                                       const char *translation_unit,
+                                       const char *image,
+                                       uint64_t link_value) {
+  int local = binding != NULL && strcmp(binding, "local") == 0;
+  int qualified = local || (image != NULL && image[0] != '\0') ||
+                  link_value != 0;
+#if defined(REPRO_HCR_TARGET_LINUX_X86_64)
+  repro_hcr_lx_target_function_size = 0;
+  repro_hcr_elf_last_symbol_refusal = REPRO_HCR_ELF_OK;
+#endif
+  if (symbol_name == NULL || symbol_name[0] == '\0') {
+    return NULL;
+  }
+  if (!qualified) {
+    for (size_t i = 0; i < args->symbol_count; ++i) {
+      if (repro_hcr_symbol_matches(args->symbols[i].name, symbol_name)) {
+        return args->symbols[i].address;
+      }
+    }
+  }
+#if defined(REPRO_HCR_TARGET_APPLE_ARM64)
+  /* How same-named locals are told apart on Mach-O is not yet specified
+   * (Incremental-Linker-Algorithm.md §2.1), and `dlsym` cannot see them. A
+   * qualified target is refused rather than resolved by name. */
+  if (!qualified) {
+    return dlsym(RTLD_DEFAULT, symbol_name);
+  }
+#elif defined(REPRO_HCR_TARGET_LINUX_X86_64)
+  {
+    uint64_t resolved;
+    int refusal = REPRO_HCR_ELF_OK;
+    repro_hcr_elf_last_symbol_refusal = REPRO_HCR_ELF_OK;
+    repro_hcr_lx_target_function_size = 0;
+    repro_hcr_elf_last_resolved_size = &repro_hcr_lx_target_function_size;
+    resolved = repro_hcr_elf_resolve_function_address_qualified(
+        symbol_name, local ? translation_unit : NULL, image, link_value,
+        &refusal);
+    repro_hcr_elf_last_symbol_refusal = refusal;
+    if (resolved != 0) {
+      return (void *)(uintptr_t)resolved;
+    }
+  }
+#else
+  (void)translation_unit;
 #endif
   return NULL;
 }
@@ -1580,12 +1701,29 @@ static void *repro_hcr_lx_map_anonymous(void *hint, size_t length,
   if ((protection & REPRO_HCR_LX_PROT_EXEC) != 0) {
     prot |= PROT_EXEC;
   }
-  mapped = mmap(hint, length, prot,
-                MAP_PRIVATE | MAP_ANONYMOUS | extra_flags, -1, 0);
+  /* Inside the tier-2 window (a §5.1 page replacement's anonymous fallback)
+   * this must be a raw system call: design §6.2 allows only those between
+   * signalling and release, and libc entry points are interposed when MCR is
+   * loaded (§5.1). Outside the window it stays libc's `mmap`, so a recorder
+   * sees the provider's ordinary data and probe pages as it always has. */
+  if (repro_hcr_lx_quiesce_is_held()) {
+    long raw = repro_hcr_lx_syscall6(
+        REPRO_HCR_LX_NR_MMAP, (long)(uintptr_t)hint, (long)length, (long)prot,
+        (long)(MAP_PRIVATE | MAP_ANONYMOUS | extra_flags), -1L, 0L);
+    return raw < 0 && raw > -4096 ? NULL : (void *)(uintptr_t)raw;
+  }
+  mapped = mmap(hint, length, prot, MAP_PRIVATE | MAP_ANONYMOUS | extra_flags,
+                -1, 0);
   return mapped == MAP_FAILED ? NULL : mapped;
 }
 
 static int repro_hcr_lx_unmap(void *address, size_t length) {
+  /* Raw inside the tier-2 window, libc outside it, as just above. */
+  if (repro_hcr_lx_quiesce_is_held()) {
+    return repro_hcr_lx_raw_munmap((uint64_t)(uintptr_t)address, length) == 0
+               ? 0
+               : -1;
+  }
   return munmap(address, length);
 }
 
@@ -1649,10 +1787,21 @@ static int32_t repro_hcr_lx_on_stack_threads = -1;
  *
  * `repro_hcr_apply_direct_patch` is now the composition of the two, so there is
  * ONE implementation rather than a second copy for the ABI path to drift away
- * from. Quiescence spans both halves exactly as it did before this split —
- * moving it would have changed what every existing HLX-M4 gate measures, and
- * suspending threads slightly earlier than step 21 is a superset of what
- * Phase G requires, not a reordering of it.
+ * from.
+ *
+ * WHERE QUIESCENCE STARTS AND ENDS (design §6.2 "Deadlock hazards", §11.2).
+ * Quiescence is acquired as the LAST step of prepare, after the transaction
+ * prepare has claimed the window and mapped the body, and every rollback step
+ * other than re-publishing saved words runs after it is released. Until
+ * 2026-11-18 it was taken BEFORE the transaction prepare, so every tier-2
+ * publication called the claim map — `ct_claimed_guest_text_claim`, or the
+ * recorder call, either of which may take a lock — with the other threads
+ * parked, and a prepare or commit failure released claims and unmapped bodies
+ * inside the window too. A thread parked while holding that lock deadlocked
+ * the publication: the parked thread can only release the lock once it runs
+ * again, and it runs again only when the publication finishes. The regression
+ * gate is `tests/integration/test_hcr_linux_claim_map_is_never_called_with_
+ * threads_parked.sh`.
  */
 typedef struct repro_hcr_direct_patch_txn {
   void *entry;
@@ -1734,16 +1883,53 @@ static int repro_hcr_prepare_direct_patch(repro_hcr_direct_patch_txn *txn,
       repro_hcr_lx_quiesce_scratch_a, REPRO_HCR_LX_MAX_QUIESCE_THREADS);
   repro_hcr_lx_last_publication_tier =
       REPRO_HCR_PUBLICATION_TIER_NO_QUIESCENCE;
+  repro_hcr_lx_on_stack_threads = -1;
 
-  /* A failed enumeration is treated as "multithreaded", never as "probably
-   * fine": the whole point of the rule is that an unobserved thread is the
-   * dangerous case. */
+  /*
+   * HLX-M3 (design §11.2): rollback has to "unregister JIT symfiles and
+   * `.eh_frame` sections". The registration functions live in this translation
+   * unit and the transaction lives in a header the test probe also includes,
+   * so the two are joined by pointers installed here rather than by name.
+   *
+   * HLX-M5 made this REACHABLE. Both registrations now succeed on Linux and
+   * `repro_hcr_lx_txn_record_registration` writes the per-site fields
+   * (`jit_entry_address`, `eh_frame_payload_address`), so a rollback after a
+   * registered patch actually calls back through here. The hooks are the
+   * unwind header's own functions rather than agent wrappers around them:
+   * one owner per behaviour, so there is no second copy to drift.
+   */
+  repro_hcr_lx_unregister_jit_hook = repro_hcr_lxu_unregister_jit_symfile;
+  repro_hcr_lx_unregister_eh_frame_hook = repro_hcr_lxu_unregister_eh_frame;
+
+  /* Phase F (§3.2: the in-memory link). Provider-owned memory only; target
+   * text is untouched until the commit below. A refusal here is what §3.3
+   * step 38 is about.
+   *
+   * It runs with every thread RUNNING (§6.2 "Deadlock hazards", §11.2): it
+   * claims the window through the claim map and maps the body, and a prepare
+   * failure releases both again, all of which may take a lock a parked thread
+   * holds. A failed enumeration is treated as "multithreaded", never as
+   * "probably fine": the whole point of the rule is that an unobserved thread
+   * is the dangerous case. So tier 2 is PLANNED here and acquired below. */
+  repro_hcr_lx_quiesce_planned = thread_count != 1;
+  prepare_rc = repro_hcr_lx_prepare_direct_patch_at(entry_address, sled_address,
+                                                    patch_bytes, patch_len);
+  repro_hcr_lx_quiesce_planned = 0;
+  if (prepare_rc != REPRO_HCR_LX_OK) {
+    return prepare_rc;
+  }
+
+  /* The last step of prepare: acquire quiescence. Nothing below allocates,
+   * frees, claims or releases until the threads are released again. */
   if (thread_count != 1) {
     int status = repro_hcr_lx_quiesce_begin(0);
     if (status != REPRO_HCR_LX_QUIESCE_OK) {
       /* §6.3: bounded wait, then release all parked threads, write nothing,
-       * and report. Nothing has touched target text at this point, so the
-       * abort is safe by construction rather than by cleanup. */
+       * and report. `repro_hcr_lx_quiesce_begin` has already released every
+       * thread it parked, so the prepared transaction — its claim and its
+       * body page — is discarded with the threads running (§11.2). Nothing
+       * has touched target text, so the abort is safe by construction. */
+      repro_hcr_lx_discard_direct_patch();
       memset(&repro_hcr_lx_last_report, 0, sizeof(repro_hcr_lx_last_report));
       repro_hcr_lx_last_report.refusal =
           REPRO_HCR_LX_REFUSED_QUIESCENCE_FAILED;
@@ -1765,38 +1951,9 @@ static int repro_hcr_prepare_direct_patch(repro_hcr_direct_patch_txn *txn,
     if (repro_hcr_lx_target_function_size > 0) {
       repro_hcr_lx_on_stack_threads = repro_hcr_lx_quiesce_threads_on_stack_in(
           entry_address, entry_address + repro_hcr_lx_target_function_size);
-    } else {
-      repro_hcr_lx_on_stack_threads = -1;
     }
-  } else {
-    repro_hcr_lx_on_stack_threads = -1;
   }
-
-  /*
-   * HLX-M3 (design §11.2): rollback has to "unregister JIT symfiles and
-   * `.eh_frame` sections". The registration functions live in this translation
-   * unit and the transaction lives in a header the test probe also includes,
-   * so the two are joined by pointers installed here rather than by name.
-   *
-   * HLX-M5 made this REACHABLE. Both registrations now succeed on Linux and
-   * `repro_hcr_lx_txn_record_registration` writes the per-site fields
-   * (`jit_entry_address`, `eh_frame_payload_address`), so a rollback after a
-   * registered patch actually calls back through here. The hooks are the
-   * unwind header's own functions rather than agent wrappers around them:
-   * one owner per behaviour, so there is no second copy to drift.
-   */
-  repro_hcr_lx_unregister_jit_hook = repro_hcr_lxu_unregister_jit_symfile;
-  repro_hcr_lx_unregister_eh_frame_hook = repro_hcr_lxu_unregister_eh_frame;
-
-  /* Phase F (§3.2: the in-memory link). Provider-owned memory only; target
-   * text is untouched until the commit below. A refusal here is what §3.3
-   * step 38 is about. */
-  prepare_rc = repro_hcr_lx_prepare_direct_patch_at(entry_address, sled_address,
-                                                    patch_bytes, patch_len);
   txn->quiesced = quiesced;
-  if (prepare_rc != REPRO_HCR_LX_OK) {
-    return prepare_rc;
-  }
   txn->prepared = 1;
   return REPRO_HCR_LX_OK;
 }
@@ -1805,12 +1962,16 @@ static int repro_hcr_prepare_direct_patch(repro_hcr_direct_patch_txn *txn,
 static void *repro_hcr_commit_direct_patch(repro_hcr_direct_patch_txn *txn) {
   void *patch_page = NULL;
   if (txn->prepared) {
-    patch_page = repro_hcr_lx_commit_direct_patch();
+    /* Under tier 2 a commit failure restores the published words with the
+     * threads parked and leaves the rest of the rollback to after release. */
+    patch_page = repro_hcr_lx_commit_direct_patch_ex(txn->quiesced);
   }
   if (txn->quiesced) {
     (void)repro_hcr_lx_quiesce_release();
     txn->quiesced = 0;
   }
+  /* §11.2: unregistration, claim release and unmapping, threads running. */
+  repro_hcr_lx_finish_direct_patch_cleanup();
   if (patch_page != NULL) {
     repro_hcr_notify_did_patch(txn->entry, patch_page, txn->patch_len);
   }
@@ -1818,12 +1979,18 @@ static void *repro_hcr_commit_direct_patch(repro_hcr_direct_patch_txn *txn) {
 }
 
 /* Release whatever the prepare half acquired without touching target text.
- * `repro_hcr_lx_txn_prepare` has already discarded any site it prepared before
- * the one that refused, so the only thing left to undo here is quiescence. */
+ * Both callers abort only after a refused prepare, which has already discarded
+ * what it prepared, with the threads running, and holds no quiescence. The
+ * branches below are defensive: a caller that abandoned a SUCCESSFUL prepare
+ * would hold quiescence, a claim and a body, and must release the threads
+ * before discarding (§11.2). */
 static void repro_hcr_abort_direct_patch(repro_hcr_direct_patch_txn *txn) {
   if (txn->quiesced) {
     (void)repro_hcr_lx_quiesce_release();
     txn->quiesced = 0;
+  }
+  if (txn->prepared) {
+    repro_hcr_lx_discard_direct_patch();
   }
   txn->prepared = 0;
 }
@@ -2235,6 +2402,7 @@ static const char *repro_hcr_capabilities_json_array(void) {
   snprintf(buffer, sizeof(buffer),
            "\"hcr-agent-protocol\"%s,\"debug-object-payloads\","
            "\"unwind-metadata-payloads\",\"source-generation-metadata\","
+           "\"" REPRO_HCR_AGENT_CAPABILITY_PATCH_TARGET_SYMBOL_REFS "\","
            "\"linux-x86_64-elf-direct-hcr\",\"%s\",\"%s\"%s",
            direct_patch ? ",\"direct-patch-injection\"" : "",
            caps->membarrier_sync_core ? "membarrier-sync-core"
@@ -2435,17 +2603,20 @@ static const char *repro_hcr_capabilities_json_array(void) {
     snprintf(buffer, sizeof(buffer),
              "\"hcr-agent-protocol\",\"debug-object-payloads\","
              "\"unwind-metadata-payloads\",\"source-generation-metadata\","
+           "\"" REPRO_HCR_AGENT_CAPABILITY_PATCH_TARGET_SYMBOL_REFS "\","
              "\"" REPRO_HCR_AGENT_CAPABILITY_UNSUPPORTED_CLANG_FCF_PROTECTION "\"");
     return buffer;
   }
 #if defined(_WIN32) || defined(_WIN64) || defined(REPRO_HCR_TARGET_WINDOWS_X86_64)
   return "\"hcr-agent-protocol\",\"debug-object-payloads\","
          "\"unwind-metadata-payloads\",\"source-generation-metadata\","
+           "\"" REPRO_HCR_AGENT_CAPABILITY_PATCH_TARGET_SYMBOL_REFS "\","
          "\"windows-x86_64-pe-direct-hcr\"";
 #else
   return "\"hcr-agent-protocol\",\"direct-patch-injection\","
          "\"debug-object-payloads\",\"unwind-metadata-payloads\","
-         "\"source-generation-metadata\"";
+         "\"source-generation-metadata\","
+         "\"" REPRO_HCR_AGENT_CAPABILITY_PATCH_TARGET_SYMBOL_REFS "\"";
 #endif
 }
 
@@ -4035,6 +4206,15 @@ typedef struct {
   char *patch_id;
   char *changed_function;
   char *target_symbol;
+  /* HCR-Overview §4.3, patch-request.v2: the first `targetSymbolRefs` entry.
+   * `target_ref_present` is 0 for a v1 (bare-name) request. */
+  int schema_v2;
+  int target_ref_present;
+  char *target_ref_name;
+  char *target_ref_binding;
+  char *target_ref_translation_unit;
+  char *target_ref_image;
+  char *target_ref_link_value;
   char *patch_hex;
   char *debug_hex;
   char *unwind_hex;
@@ -4054,6 +4234,11 @@ static void rb_hcr_request_release(rb_hcr_reload_request *req) {
   free(req->patch_id);
   free(req->changed_function);
   free(req->target_symbol);
+  free(req->target_ref_name);
+  free(req->target_ref_binding);
+  free(req->target_ref_translation_unit);
+  free(req->target_ref_image);
+  free(req->target_ref_link_value);
   free(req->patch_hex);
   free(req->debug_hex);
   free(req->unwind_hex);
@@ -4402,8 +4587,66 @@ static void rb_hcr_run_lifecycle(rb_hcr_reload_request *req) {
     return;
   }
 
-  entry = repro_hcr_find_symbol(req->args, req->target_symbol,
-                                req->changed_function);
+  if (req->target_ref_present) {
+    const char *binding = req->target_ref_binding;
+    const char *unit = req->target_ref_translation_unit;
+    int has_unit = unit != NULL && unit[0] != '\0';
+    if (req->target_ref_name == NULL || binding == NULL) {
+      rb_hcr_reject(req, "target-ref-malformed: targetSymbolRefs[0] lacks "
+                         "symbolName or binding");
+      return;
+    }
+    if (req->target_symbol == NULL ||
+        strcmp(req->target_ref_name, req->target_symbol) != 0) {
+      rb_hcr_reject(req, "target-ref-malformed: targetSymbolRefs[0] does not "
+                         "name targetSymbols[0]");
+      return;
+    }
+    if (strcmp(binding, "local") == 0) {
+      if (!has_unit) {
+        rb_hcr_reject(req, "target-ref-unqualified-local: a local target "
+                           "without its translationUnit is refused, not "
+                           "resolved by name");
+        return;
+      }
+    } else if (strcmp(binding, "global") == 0 ||
+               strcmp(binding, "weak") == 0) {
+      if (has_unit) {
+        rb_hcr_reject(req, "target-ref-malformed: a global or weak target "
+                           "carries a translationUnit");
+        return;
+      }
+    } else {
+      rb_hcr_reject(req, "target-ref-malformed: unknown binding");
+      return;
+    }
+    {
+      uint64_t link_value = 0;
+      const char *link_text = req->target_ref_link_value;
+      if (link_text != NULL && link_text[0] != '\0') {
+        char *end = NULL;
+        if (strncmp(link_text, "0x", 2) != 0 || link_text[2] == '\0') {
+          rb_hcr_reject(req, "target-ref-malformed: linkValue is not 0x hex");
+          return;
+        }
+        link_value = (uint64_t)strtoull(link_text + 2, &end, 16);
+        if (end == NULL || *end != '\0') {
+          rb_hcr_reject(req, "target-ref-malformed: linkValue is not 0x hex");
+          return;
+        }
+      }
+      entry = repro_hcr_find_symbol_ref(req->args, req->target_ref_name,
+                                        binding, unit, req->target_ref_image,
+                                        link_value);
+    }
+  } else if (req->schema_v2) {
+    rb_hcr_reject(req, "target-ref-missing: a patch-request.v2 names its "
+                       "targets by targetSymbolRefs and carries none");
+    return;
+  } else {
+    entry = repro_hcr_find_symbol(req->args, req->target_symbol,
+                                  req->changed_function);
+  }
   if (entry == NULL) {
     const char *symbol_detail = repro_hcr_symbol_failure_detail();
     if (symbol_detail != NULL && symbol_detail[0] != '\0' &&
@@ -4842,6 +5085,24 @@ static void repro_hcr_handle_patch_frame(repro_hcr_agent_thread_args *args,
   request.patch_id = patch_id;
   request.changed_function = changed_function;
   request.target_symbol = target_symbol;
+  request.schema_v2 =
+      strstr(patch, "\"reprobuild.hcr.agent-protocol.patch-request.v2\"") !=
+      NULL;
+  {
+    char *ref = repro_hcr_json_first_array_object_after(patch,
+                                                        "\"targetSymbolRefs\"");
+    if (ref != NULL) {
+      request.target_ref_present = 1;
+      request.target_ref_name = repro_hcr_json_string_after(ref, "\"symbolName\"");
+      request.target_ref_binding = repro_hcr_json_string_after(ref, "\"binding\"");
+      request.target_ref_translation_unit =
+          repro_hcr_json_string_after(ref, "\"translationUnit\"");
+      request.target_ref_image = repro_hcr_json_string_after(ref, "\"image\"");
+      request.target_ref_link_value =
+          repro_hcr_json_string_after(ref, "\"linkValue\"");
+      free(ref);
+    }
+  }
   request.patch_hex = patch_hex;
   request.debug_hex = debug_hex;
   request.unwind_hex = unwind_hex;

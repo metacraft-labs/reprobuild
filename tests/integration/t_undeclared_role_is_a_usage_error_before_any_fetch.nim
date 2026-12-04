@@ -104,10 +104,18 @@ suite "undeclared_role_is_a_usage_error_before_any_fetch":
       noFetch()
 
       # ---- 5. direction is part of the flag -------------------------------------
+      # CLI/branch.md §"`--from=<role>` and the shorthands": `--to=` is an
+      # unknown flag on `branch`, as `--from=` is on `sync`. The refusal comes
+      # from the shared command-line parser, which names the flag without the
+      # value it was given (`unknown flag '--from' for 'repro sync'`), so the
+      # check is on the flag name, the verb and the unknown-flag wording, not
+      # on the `flag=value` token.
       let syncFrom = run(@["sync", rootArg, "--from=unstable"])
-      check syncFrom.code != 0
-      check "--from=unstable" in syncFrom.stderr
+      check syncFrom.code == 2
+      check syncFrom.stdout.len == 0
+      check "unknown flag '--from' for 'repro sync'" in syncFrom.stderr
       let branchTo = run(@["branch", rootArg, dest, "--to=unstable"])
-      check branchTo.code != 0
-      check "--to=unstable" in branchTo.stderr
+      check branchTo.code == 2
+      check branchTo.stdout.len == 0
+      check "unknown flag '--to' for 'repro branch'" in branchTo.stderr
       noFetch()

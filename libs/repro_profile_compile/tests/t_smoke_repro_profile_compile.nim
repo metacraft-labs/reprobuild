@@ -48,6 +48,9 @@
 ## the helper subprocess) lives at
 ## `tests/e2e/m83/t_e2e_repro_profile_compile_via_action.nim`.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
@@ -312,7 +315,7 @@ suite "M83 Phase C: profileCompileBuildAction":
       profileRoot = "/profile/home.nim",
       binaryPath = "/cache/abc.profile-build",
       nimcacheDir = "/cache/nimcache/abc",
-      publicCliPath = "/bin/repro",
+      helperImage = "/bin/repro",
       workDir = "/profile",
       repoRoot = "/repo",
       weak = weak,
@@ -396,7 +399,7 @@ suite "M83 Phase C: profileCompileBuildAction":
       profileRoot = "/profile/home.nim",
       binaryPath = "/cache/abc.profile-build",
       nimcacheDir = "/cache/nimcache/abc",
-      publicCliPath = "/bin/repro",
+      helperImage = "/bin/repro",
       workDir = "/profile",
       repoRoot = "/repo",
       weak = weakFingerprintFromText("smoke.blessed"))
@@ -421,7 +424,7 @@ suite "M83 Phase C: profileCompileBuildAction":
       profileRoot = "/profile/home.nim",
       binaryPath = "/cache/abc.profile-build",
       nimcacheDir = "/cache/nimcache/abc",
-      publicCliPath = "/bin/repro",
+      helperImage = "/bin/repro",
       workDir = "/profile",
       repoRoot = "/repo",
       weak = weakFingerprintFromText("smoke.policy"))
@@ -430,7 +433,7 @@ suite "M83 Phase C: profileCompileBuildAction":
       absProfile = "/profile/home.nim",
       outPath = "/cache/abc.platforms.json",
       scratch = "/cache/platform-probe/abc",
-      publicCliPath = "/bin/repro",
+      helperImage = "/bin/repro",
       workDir = "/profile",
       repoRoot = "/repo",
       weak = weakFingerprintFromText("smoke.policy.probe"))
@@ -460,7 +463,7 @@ suite "M83 Phase C: profileCompileBuildAction":
       profileRoot = "/p/home.nim",
       binaryPath = "/c/a.profile-build",
       nimcacheDir = "/c/nc",
-      publicCliPath = "/bin/repro",
+      helperImage = "/bin/repro",
       workDir = "",
       repoRoot = "/repo",
       weak = weak,

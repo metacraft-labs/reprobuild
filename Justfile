@@ -5,9 +5,20 @@ REPOMIX_OUT_DIR := env('REPOMIX_OUT_DIR', 'repomix')
 default:
     just lint
 
+# Each `nim c` runs at most N C compilers (`--parallelBuild:N`). N is
+# REPRO_BUILD_JOBS when set, else a RunQuota grant, else NIX_BUILD_CORES in a
+# real Nix build only (the dev shell overwrites that variable with its own),
+# else min(cores / 2, GiB available, 8). The first line of the log says which:
+# scripts/lib/build_width.sh. `REPRO_BUILD_JOBS=4 just build` lowers it.
 build:
     mkdir -p test-logs
     bash ./scripts/build_apps.sh 2>&1 | tee test-logs/build.log
+
+# scripts/build_apps.sh's own control flow -- artifact accounting, the
+# verdict line, and the C-compile width each `nim c` receives -- driven in
+# throwaway sandboxes against a fake `nim`. About half a minute; no toolchain.
+test-build-apps-script:
+    bash ./tests/unit/t_build_apps_reports_failure.sh
 
 # Bootstrap-And-Self-Build B5: materialise the host's ./build/bin/repro
 # artefact from nim when it is not already on disk, of this platform's
@@ -43,6 +54,13 @@ build:
 # calling this one: it must build BOTH, or it leaves the other image at
 # whatever the last recipe or `build_apps.sh` run happened to leave behind.
 # See `libs/repro_core/src/repro_core/cli_images.nim` for the two names.
+#
+# AND THE ENGINE'S GRAPH HELPER IMAGE, `build/bin/reprobuild-helper`
+# (`apps/reprobuild-helper`). The engine runs the build graph's own helper
+# commands (provider compile, interface extraction, profile compile and
+# probe, dev-env introspection and rendering, CMake regeneration) with it and
+# refuses to run them itself when it is missing, so the guard requires it too,
+# and a recipe that compiles the engine compiles the helper beside it.
 bootstrap:
     @decision="$(bash ./scripts/bootstrap_guard.sh decide .)"; \
     case "${decision}" in \
@@ -208,6 +226,13 @@ e2e_addon_recovery_never_holds_up_boot:
 e2e_addon_refused_recovery_keeps_its_record:
     REPRO_ADDON_BASES="${REPRO_ADDON_BASES:-debian-12-amd64,debian-13-amd64,ubuntu-24.04-amd64}" bash ./scripts/run_addon_gate.sh t_e2e_addon_refused_recovery_keeps_its_record
 
+# §6.4 step 0 / §13 decision 122 (milestone A11): uninstall refuses with
+# EAddOnSwitchPending while a switch's pending marker exists. The switch
+# is paused after its marker by the seam build and its apply SIGKILLed,
+# with no reboot (a boot's re-assert would recover the marker first).
+e2e_addon_uninstall_refuses_pending_switch:
+    REPRO_ADDON_BASES="${REPRO_ADDON_BASES:-debian-13-amd64,ubuntu-24.04-amd64}" bash ./scripts/run_addon_gate.sh t_e2e_addon_uninstall_refuses_pending_switch
+
 e2e_addon_net_sysctl_applies_in_host_namespace:
     REPRO_ADDON_BASES="${REPRO_ADDON_BASES:-debian-13-amd64,ubuntu-24.04-amd64}" bash ./scripts/run_addon_gate.sh t_e2e_addon_net_sysctl_applies_in_host_namespace
 
@@ -339,17 +364,59 @@ list-standalone-gates:
 # Enters the dev shell repeatedly and lints twice, so it is not part of
 # `just test`. The commit hook's shell holds a permanent GC root for its
 # closure (a local probe shell; `just lint` runs only its wiring check).
+# A push of a commit whose tree-derived suite artifacts, or generated user
+# docs, are stale is refused by the installed pre-push hook, which judges the
+# pushed commit.
 dev-shell-hooks:
     bash ./tests/test_dev_shell_entry_roots_its_closure.sh
     bash ./tests/test_dev_shell_writes_nothing_elsewhere.sh
     bash ./tests/test_dev_shell_hooks_warning_names_the_command_it_ran.sh
     bash ./tests/test_pre_commit_runs_lint_in_dev_shell.sh
+    bash ./tests/test_pre_push_refuses_stale_suite_artifacts.sh
+    bash ./tests/test_pre_push_refuses_stale_generated_user_docs.sh
 
 # The test runner uses the host's RunQuota daemon, and keeps a private
 # per-user endpoint only where no host service answers. Needs `runquota` and
 # `runquotad`; see tests/test_run_tests_runquota_endpoint.sh.
 test-run-tests-runquota-endpoint:
     bash ./tests/test_run_tests_runquota_endpoint.sh
+
+# The tests that start a real `runquotad` stop it when they end early on an
+# OS with no /proc (macOS), emulated on Linux by hiding /proc in a user and
+# mount namespace. Needs `runquota`, `runquotad` and, on Linux, unprivileged
+# user namespaces; see
+# tests/test_runquota_daemon_tests_stop_their_daemon_without_proc.sh.
+test-runquota-daemon-tests-stop-their-daemon-without-proc:
+    bash ./tests/test_runquota_daemon_tests_stop_their_daemon_without_proc.sh
+
+# The `nim check` sweep in `just lint` leases each check from RunQuota, and
+# runs at most four at a time where no daemon answers, instead of one per
+# processor. Needs `runquota` and `runquotad`; see
+# tests/test_lint_nim_checks_are_admitted.sh.
+test-lint-nim-checks-are-admitted:
+    bash ./tests/test_lint_nim_checks_are_admitted.sh
+
+# The test phase of `just test` bounds every process's memory, so a runaway
+# case dies of its own failed allocation rather than the host's OOM killer.
+# Allocates up to 3 GiB in the control case; see
+# tests/test_run_tests_bounds_process_memory.sh.
+test-run-tests-bounds-process-memory:
+    bash ./tests/test_run_tests_bounds_process_memory.sh
+
+# VM gates started together in one tree share one checkout of the pinned
+# gosti, made once under a lock; runs the real scripts/run_addon_gate.sh up
+# to its backend check (no KVM, no guest). A few seconds; see
+# tests/test_run_addon_gate_shares_one_gosti_worktree.sh.
+test-run-addon-gate-gosti-worktree:
+    bash ./tests/test_run_addon_gate_shares_one_gosti_worktree.sh
+
+# The lint's `nim check` sweep runs no more checks at once than the memory
+# available to it (a cgroup `memory.max`, or MemAvailable) holds, and names
+# a check that is killed. Runs the real sweep in transient user scopes with
+# `nim` replaced by a recorder; needs `systemd-run --user`. About a minute;
+# see tests/test_check_nim_sources_fan_out_fits_memory.sh.
+test-check-nim-sources-fan-out:
+    bash ./tests/test_check_nim_sources_fan_out_fits_memory.sh
 
 dev-env-full-regression:
     mkdir -p test-logs
@@ -745,6 +812,13 @@ lint:
     # Windows runner. A few minutes for both targets, nearly all of it Nim's
     # codegen; the C stage is seconds. See the script header.
     bash ./scripts/check_portable_engine_closure.sh 2>&1 | tee -a test-logs/lint.log
+    # The host-side counterpart: library code that no entry point reaches is
+    # compiled to C only by the tests that call it, hours into `just test`.
+    # This compiles those test files (C compiler included, no link) so a C
+    # error there fails here. It exists because t_execution_lease_confinement
+    # stopped compiling under gcc 15 and nothing earlier noticed. See the
+    # script header.
+    bash ./scripts/check_host_c_compile_of_unreached_code.sh 2>&1 | tee -a test-logs/lint.log
     # The commit hook enters its dev shell through a profile, so the closure
     # this lint runs from -- the MinGW compiler above among it -- has a
     # permanent GC root and an automatic Nix GC cannot collect it mid-commit.
@@ -762,6 +836,20 @@ lint:
     # contributor to edit a copy nobody reads; the published page under
     # docs/users/content/ goes stale. Pure grep, no build needed.
     bash ./scripts/check_superseded_doc_pointers.sh 2>&1 | tee -a test-logs/lint.log
+    # A link `page.md#fragment` under docs/ must name a heading the page
+    # produces on github.com. Ten user-guide links to the Mode 1 section used
+    # an anchor its heading did not produce and opened the page at its top;
+    # the docs/users site gate (`just check-links`) does not read these pages.
+    # The test first, so a check that has lost its power cannot pass the tree.
+    # Python only, under a second.
+    python3 ./tests/unit/test_check_doc_anchors.py 2>&1 | tee -a test-logs/lint.log
+    python3 ./scripts/check_doc_anchors.py 2>&1 | tee -a test-logs/lint.log
+    # The generated user-docs regions (command tables, the `repro health`
+    # check table, installer help, llms.txt) must match the sources they are
+    # rendered from. Before this line only the docs build ran `--check`, so a
+    # health check added to the engine without a row in the generator's table
+    # landed on `agents` and broke the next docs build. Python only, seconds.
+    python3 ./scripts/render_user_docs_generated.py --check 2>&1 | tee -a test-logs/lint.log
     # The private-reference ratchet, beside the pointer gate above because it
     # guards the same thing one level out: a comment that sends a public reader
     # somewhere they cannot go. This repository is public and its
@@ -771,6 +859,20 @@ lint:
     # count may fall (the baseline is rewritten smaller) but never rise. Pure
     # git grep over tracked files, no build needed.
     python3 ./scripts/check_private_pm_references.py 2>&1 | tee -a test-logs/lint.log
+    # Its Markdown-link counterpart, and zero-tolerance rather than a ratchet:
+    # a relative link that resolves outside this repository works only in a
+    # checkout that has that sibling directory, and when the sibling is
+    # private it points a public reader somewhere they cannot go. Link to a
+    # public URL or state the fact in the document. Pure Python over tracked
+    # Markdown, no build needed.
+    python3 ./scripts/check_markdown_links_stay_in_repo.py 2>&1 | tee -a test-logs/lint.log
+    # Its in-repository half: every relative link that stays inside this
+    # repository must name a tracked path. Design documents copied here from
+    # beside their planning documents kept links to files this repository
+    # never held, dead for every reader. It shares the line above's Markdown
+    # parser, so the two agree on what a link is. Pure Python over tracked
+    # Markdown, no build needed.
+    python3 ./scripts/check_markdown_link_targets.py 2>&1 | tee -a test-logs/lint.log
     # Distributed-Execution M7 (deployment-security-architecture.md CONF-1,
     # CONF-3, CONF-4): the worker unit carries the confinement floor (every
     # omission argued in the unit), its syscall additions are the derived
@@ -837,6 +939,13 @@ lint:
     # `drainStream`. Self-test first. Source scan, no compiler.
     python3 ./scripts/check_process_stream_readall.py --self-test 2>&1 | tee -a test-logs/lint.log
     python3 ./scripts/check_process_stream_readall.py 2>&1 | tee -a test-logs/lint.log
+    # Refuse importing C's `environ` from <unistd.h> outside a branch that
+    # macOS does not take: macOS's <unistd.h> does not declare it, and one
+    # such declaration in the cargo plan edge broke every macOS build of the
+    # engine. Read it through `_NSGetEnviron()` there. Self-test first.
+    # Source scan, no compiler.
+    python3 ./scripts/check_environ_import.py --self-test 2>&1 | tee -a test-logs/lint.log
+    python3 ./scripts/check_environ_import.py 2>&1 | tee -a test-logs/lint.log
     # Refuse a case-sensitive copy of the inherited environment in a file
     # that names `PATH`: Windows names are case-insensitive and the inherited
     # one is spelled `Path`, so the child gets both and the `PATH` the caller
@@ -932,7 +1041,7 @@ lint:
     # hour ceiling). Reads one file, under a second; beside actionlint because
     # both grade the workflow.
     python3 ./scripts/check_ci_test_budget.py 2>&1 | tee -a test-logs/lint.log
-    # The four suite-description gates, LAST, and that position is the point.
+    # The five suite-description gates, LAST, and that position is the point.
     # They hold tracked bookkeeping -- the case-count baseline, the inventory
     # entry set, the edge table -- to the tree, and bookkeeping goes stale
     # whenever anyone lands a test without regenerating it: the check can be
@@ -974,6 +1083,13 @@ lint:
     # so the disagreement surfaces when the RULE is edited rather than when
     # the first file of a new shape lands on it.
     python3 ./scripts/reprobuild_suite_inventory.py --check-shape-parity 2>&1 | tee -a test-logs/lint.log
+    # The ADDRESSABILITY-LEDGER gate, last of the suite-description gates and
+    # for the same reason. It holds benchmarks/reports/ct-test-surface-
+    # addressability.{json,md} to the inventory the lines above hold to the
+    # tree: a source the ledger never measured, a disagreement computed against
+    # another inventory, or a markdown figure the JSON no longer carries. It is
+    # build-free; regenerating the ledger is not (it needs `ct-test`).
+    python3 ./scripts/ct_test_surface_addressability.py --check 2>&1 | tee -a test-logs/lint.log
     # The canonical `reprobuild/dsl/<module>` re-export tree against the
     # standard library it is generated from. Same class as the suite gates
     # above -- a tracked artifact that is a pure function of the tree, red
@@ -1399,6 +1515,20 @@ e2e_hcr_linux_repatch_code_patch_event_reports_the_replaced_word:
         tests/e2e/hcr-linux-direct/t_e2e_hcr_linux_repatch_code_patch_event_reports_the_replaced_word.nim \
         2>&1 | tee test-logs/e2e_hcr_linux_repatch_code_patch_event_reports_the_replaced_word.log
 
+# HCR-Overview §4.3.1 — the wire request names a `static` patch target by its
+# SymbolRef (binding + governing STT_FILE), and the agent's qualified lookup
+# patches the right one of two same-named definitions; a qualified miss is
+# final. Before this, a bare-name request was refused `elf-symbol-ambiguous`
+# and a miss was retried by `changedFunctions[0]`, patching an unrelated global.
+e2e_hcr_linux_wire_request_names_static_target_by_translation_unit:
+    mkdir -p test-logs build/test-bin build/nimcache
+    nim c -r \
+        --threads:on \
+        --nimcache:build/nimcache/e2e_hcr_linux_wire_request_names_static_target_by_translation_unit \
+        --out:build/test-bin/e2e_hcr_linux_wire_request_names_static_target_by_translation_unit \
+        tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim \
+        2>&1 | tee test-logs/e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.log
+
 # HLX-M2 — a function inside a `dlopen`ed shared library is patched.
 # Campaign: reprobuild-specs/HCR-Linux-ELF-Provider.milestones.org, HLX-M2.
 # Carries its own falsifier arm, which rebuilds the provider with the pre-M2
@@ -1813,6 +1943,18 @@ integration_hx_s10_a_zero_case_result_is_not_a_pass *args:
     bash tests/integration/test_hx_s10_a_zero_case_result_is_not_a_pass.sh {{args}} \
         2>&1 | tee test-logs/integration_hx_s10_a_zero_case_result_is_not_a_pass.log
 
+# Linux HCR provider, design §6.2 "Deadlock hazards" / §11.2: no claim-map or
+# libc mapping call while tier-2 quiescence holds other threads parked. Runs
+# the production agent compiled whole into a C driver; no Nim needed.
+# A shebang recipe so `pipefail` holds and `tee` cannot turn a red gate green;
+# `.github/workflows/hcr-lanes.yml` runs it in the Linux lane.
+integration_hcr_linux_claim_map_is_never_called_with_threads_parked:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p test-logs
+    bash tests/integration/test_hcr_linux_claim_map_is_never_called_with_threads_parked.sh \
+        2>&1 | tee test-logs/integration_hcr_linux_claim_map_is_never_called_with_threads_parked.log
+
 e2e_scoop_adapter_realize_and_launch:
     mkdir -p test-logs build/test-bin build/nimcache
     nim c -r \
@@ -2137,7 +2279,8 @@ e2e_repro_home_intent_commands:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2149,6 +2292,12 @@ e2e_repro_home_intent_commands:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_intent_commands.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_intent_commands.build.log
     nim c -r \
         --threads:on \
@@ -2162,7 +2311,8 @@ integration_pointer_envelope_and_history_enumeration:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2174,6 +2324,12 @@ integration_pointer_envelope_and_history_enumeration:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_pointer_envelope_and_history_enumeration.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_pointer_envelope_and_history_enumeration.build.log
     nim c -r \
         --threads:on \
@@ -2211,7 +2367,8 @@ integration_remote_apply_activation_bundle_phase_a:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2223,6 +2380,12 @@ integration_remote_apply_activation_bundle_phase_a:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_remote_apply_activation_bundle_phase_a.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_remote_apply_activation_bundle_phase_a.build.log
     nim c -r \
         --threads:on \
@@ -2236,7 +2399,8 @@ integration_remote_apply_cross_host_evaluation_phase_b:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2248,6 +2412,12 @@ integration_remote_apply_cross_host_evaluation_phase_b:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_remote_apply_cross_host_evaluation_phase_b.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_remote_apply_cross_host_evaluation_phase_b.build.log
     nim c -r \
         --threads:on \
@@ -2261,7 +2431,8 @@ integration_remote_apply_ssh_transfer_phase_c:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2273,6 +2444,12 @@ integration_remote_apply_ssh_transfer_phase_c:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_remote_apply_ssh_transfer_phase_c.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_remote_apply_ssh_transfer_phase_c.build.log
     nim c -r \
         --threads:on \
@@ -2286,7 +2463,8 @@ integration_remote_apply_remote_activation_phase_d:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2298,6 +2476,12 @@ integration_remote_apply_remote_activation_phase_d:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_remote_apply_remote_activation_phase_d.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_remote_apply_remote_activation_phase_d.build.log
     nim c -r \
         --threads:on \
@@ -2311,7 +2495,8 @@ e2e_remote_apply_home_profile_phase_e:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2323,6 +2508,12 @@ e2e_remote_apply_home_profile_phase_e:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_remote_apply_home_profile_phase_e.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_remote_apply_home_profile_phase_e.build.log
     nim c -r \
         --threads:on \
@@ -2336,7 +2527,8 @@ e2e_repro_home_apply_fresh_install:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2348,6 +2540,12 @@ e2e_repro_home_apply_fresh_install:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_apply_fresh_install.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_apply_fresh_install.build.log
     nim c -r \
         --threads:on \
@@ -2361,7 +2559,8 @@ e2e_repro_home_apply_noop:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2373,6 +2572,12 @@ e2e_repro_home_apply_noop:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_apply_noop.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_apply_noop.build.log
     nim c -r \
         --threads:on \
@@ -2386,7 +2591,8 @@ e2e_repro_home_apply_partial_recovery:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2398,6 +2604,12 @@ e2e_repro_home_apply_partial_recovery:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_apply_partial_recovery.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_apply_partial_recovery.build.log
     nim c -r \
         --threads:on \
@@ -2411,7 +2623,8 @@ e2e_repro_home_add_remove_immediate:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2423,6 +2636,12 @@ e2e_repro_home_add_remove_immediate:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_add_remove_immediate.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_add_remove_immediate.build.log
     nim c -r \
         --threads:on \
@@ -2436,7 +2655,8 @@ e2e_stow_auto_discovery_and_materialization:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2448,6 +2668,12 @@ e2e_stow_auto_discovery_and_materialization:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_stow_auto_discovery_and_materialization.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_stow_auto_discovery_and_materialization.build.log
     nim c -r \
         --threads:on \
@@ -2461,7 +2687,8 @@ e2e_stow_suppression_and_warnings:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2473,6 +2700,12 @@ e2e_stow_suppression_and_warnings:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_stow_suppression_and_warnings.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_stow_suppression_and_warnings.build.log
     nim c -r \
         --threads:on \
@@ -2486,7 +2719,8 @@ e2e_repro_home_rollback_round_trip:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2498,6 +2732,12 @@ e2e_repro_home_rollback_round_trip:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_rollback_round_trip.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_rollback_round_trip.build.log
     nim c -r \
         --threads:on \
@@ -2511,7 +2751,8 @@ e2e_repro_home_rollback_user_edit_protection:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2523,6 +2764,12 @@ e2e_repro_home_rollback_user_edit_protection:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_rollback_user_edit_protection.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_rollback_user_edit_protection.build.log
     nim c -r \
         --threads:on \
@@ -2536,7 +2783,8 @@ e2e_repro_home_set_triggers_focused_rebuild:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2548,6 +2796,12 @@ e2e_repro_home_set_triggers_focused_rebuild:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_home_set_triggers_focused_rebuild.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_home_set_triggers_focused_rebuild.build.log
     nim c -r \
         --threads:on \
@@ -2561,7 +2815,8 @@ e2e_home_resource_lifecycle_create_update_destroy:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2573,6 +2828,12 @@ e2e_home_resource_lifecycle_create_update_destroy:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_home_resource_lifecycle_create_update_destroy.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_home_resource_lifecycle_create_update_destroy.build.log
     nim c -r \
         --threads:on \
@@ -2588,7 +2849,8 @@ e2e_home_registry_typed_value_kinds:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2600,6 +2862,12 @@ e2e_home_registry_typed_value_kinds:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_home_registry_typed_value_kinds.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_home_registry_typed_value_kinds.build.log
     nim c -r \
         --threads:on \
@@ -2615,7 +2883,8 @@ e2e_home_resource_rollback_preserves_unrelated:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2627,6 +2896,12 @@ e2e_home_resource_rollback_preserves_unrelated:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_home_resource_rollback_preserves_unrelated.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_home_resource_rollback_preserves_unrelated.build.log
     nim c -r \
         --threads:on \
@@ -2642,7 +2917,8 @@ e2e_macos_user_default_restart_target:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2654,6 +2930,12 @@ e2e_macos_user_default_restart_target:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_macos_user_default_restart_target.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_macos_user_default_restart_target.build.log
     nim c -r \
         --threads:on \
@@ -2669,7 +2951,8 @@ integration_resource_move:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2681,6 +2964,12 @@ integration_resource_move:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_resource_move.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_resource_move.build.log
     nim c -r \
         --threads:on \
@@ -2696,7 +2985,8 @@ integration_prevent_destroy:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2708,6 +2998,12 @@ integration_prevent_destroy:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_prevent_destroy.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_prevent_destroy.build.log
     nim c -r \
         --threads:on \
@@ -2723,7 +3019,8 @@ e2e_dotfiles_replacement_on_real_host:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2735,6 +3032,12 @@ e2e_dotfiles_replacement_on_real_host:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_dotfiles_replacement_on_real_host.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_dotfiles_replacement_on_real_host.build.log
     nim c -r \
         --threads:on \
@@ -2750,7 +3053,8 @@ integration_production_package_catalog:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2762,6 +3066,12 @@ integration_production_package_catalog:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_production_package_catalog.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_production_package_catalog.build.log
     nim c -r \
         --threads:on \
@@ -2777,7 +3087,8 @@ e2e_apply_plan_dry_run:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2789,6 +3100,12 @@ e2e_apply_plan_dry_run:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_apply_plan_dry_run.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_apply_plan_dry_run.build.log
     nim c -r \
         --threads:on \
@@ -2804,7 +3121,8 @@ integration_stow_non_destructive_over_existing:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2816,6 +3134,12 @@ integration_stow_non_destructive_over_existing:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_stow_non_destructive_over_existing.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_stow_non_destructive_over_existing.build.log
     nim c -r \
         --threads:on \
@@ -2831,7 +3155,8 @@ integration_stow_gnu_package_layout:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2843,6 +3168,12 @@ integration_stow_gnu_package_layout:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_stow_gnu_package_layout.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_stow_gnu_package_layout.build.log
     nim c -r \
         --threads:on \
@@ -2880,7 +3211,8 @@ integration_stow_byte_identical_target_is_cache_hit:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2892,6 +3224,12 @@ integration_stow_byte_identical_target_is_cache_hit:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_stow_byte_identical_target_is_cache_hit.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_stow_byte_identical_target_is_cache_hit.build.log
     nim c -r \
         --threads:on \
@@ -2925,7 +3263,8 @@ e2e_profile_declared_resources_apply:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2937,6 +3276,12 @@ e2e_profile_declared_resources_apply:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_profile_declared_resources_apply.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_profile_declared_resources_apply.build.log
     nim c -r \
         --threads:on \
@@ -2952,7 +3297,8 @@ integration_shell_integration_replan_idempotent:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2964,6 +3310,12 @@ integration_shell_integration_replan_idempotent:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_shell_integration_replan_idempotent.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_shell_integration_replan_idempotent.build.log
     nim c -r \
         --threads:on \
@@ -2979,7 +3331,8 @@ integration_plan_classifier_bucket_drift_is_cache_hit:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -2991,6 +3344,12 @@ integration_plan_classifier_bucket_drift_is_cache_hit:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_plan_classifier_bucket_drift_is_cache_hit.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_plan_classifier_bucket_drift_is_cache_hit.build.log
     nim c -r \
         --threads:on \
@@ -3006,7 +3365,8 @@ integration_privileged_broker_single_prompt:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3018,6 +3378,12 @@ integration_privileged_broker_single_prompt:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/integration_privileged_broker_single_prompt.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/integration_privileged_broker_single_prompt.build.log
     nim c -r \
         --threads:on \
@@ -3033,7 +3399,8 @@ e2e_windows_registry_system_scope:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3045,6 +3412,12 @@ e2e_windows_registry_system_scope:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_windows_registry_system_scope.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_windows_registry_system_scope.build.log
     nim c -r \
         --threads:on \
@@ -3060,7 +3433,8 @@ e2e_repro_infra_plan_apply_convergent:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3072,6 +3446,12 @@ e2e_repro_infra_plan_apply_convergent:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_infra_plan_apply_convergent.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_infra_plan_apply_convergent.build.log
     nim c -r \
         --threads:on \
@@ -3087,7 +3467,8 @@ e2e_windows_optional_feature_and_capability:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3099,6 +3480,12 @@ e2e_windows_optional_feature_and_capability:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_windows_optional_feature_and_capability.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_windows_optional_feature_and_capability.build.log
     nim c -r \
         --threads:on \
@@ -3114,7 +3501,8 @@ e2e_repro_system_command_family:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3126,6 +3514,12 @@ e2e_repro_system_command_family:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_system_command_family.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_system_command_family.build.log
     nim c -r \
         --threads:on \
@@ -3141,7 +3535,8 @@ e2e_windows_vs_installer:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3153,6 +3548,12 @@ e2e_windows_vs_installer:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_windows_vs_installer.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_windows_vs_installer.build.log
     nim c -r \
         --threads:on \
@@ -3168,7 +3569,8 @@ e2e_repro_infra_passwd_user_safe_destroy:
     # BOTH CLI images (see the note on `bootstrap` above): `repro` is the
     # thin daemon client a test drives and `reprobuild` is the engine it
     # hands over to. Building only one leaves the other at whatever the
-    # last recipe or `build_apps.sh` run left behind.
+    # last recipe or `build_apps.sh` run left behind. The engine's graph
+    # helper image is built beside them for the same reason.
     nim c \
         --hints:off \
         --nimcache:build/nimcache/reprobuild \
@@ -3180,6 +3582,12 @@ e2e_repro_infra_passwd_user_safe_destroy:
         --nimcache:build/nimcache/repro \
         --out:build/bin/repro \
         apps/repro-client/repro_client.nim \
+        2>&1 | tee -a test-logs/e2e_repro_infra_passwd_user_safe_destroy.build.log
+    nim c \
+        --hints:off \
+        --nimcache:build/nimcache/reprobuild-helper \
+        --out:build/bin/reprobuild-helper \
+        apps/reprobuild-helper/reprobuild_helper.nim \
         2>&1 | tee -a test-logs/e2e_repro_infra_passwd_user_safe_destroy.build.log
     nim c -r \
         --threads:on \
@@ -3371,11 +3779,12 @@ e2e_hcr_linux_registration_payloads_travel_over_the_production_wire:
         tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.nim \
         2>&1 | tee test-logs/e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.log
 
-# The Nim 2.2.4 lane: the async suites that once awaited inside a `finally`,
-# built and run with the lowest Nim repro.nim's `uses:` range admits (owner
-# decision 2026-11-07). Needs the dev shell.
-test-nim224 *tests:
-    bash scripts/run_nim224_lane.sh {{tests}}
+# The Nim floor lane: the async suites that once awaited inside a `finally`,
+# built and run with the lowest Nim this repository supports, 2.2.10 (owner
+# decision 2026-11-07, moved from 2.2.4 by the operator decision of
+# 2026-11-24). Needs the dev shell.
+test-nim-floor *tests:
+    bash scripts/run_nim_floor_lane.sh {{tests}}
 
 # Exercise the actual fork parser and independent script publication guard.
 test-format:

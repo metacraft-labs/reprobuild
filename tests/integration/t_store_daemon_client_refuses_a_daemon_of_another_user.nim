@@ -69,12 +69,16 @@
 ## Linux only: macOS's ``getpeereid`` path and Windows' named-pipe owner SID
 ## cannot be exercised on a Linux host, and macOS has no user namespaces.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import repro_test_support/reasoned_skip
 import std/[os, osproc, sequtils, strutils, tempfiles, unittest]
 
 when defined(linux):
   import std/posix
   import repro_store_daemon
+  import repro_test_support/self_reexec
 
   const
     InUsernsEnv = "REPRO_T_STORE_PEER_IN_USERNS"
@@ -93,11 +97,19 @@ when defined(linux):
 
   var usernsUnavailable = ""
     ## Why the cases cannot run here; empty when they can.
+  var usernsTried = false
 
-  if getEnv(InUsernsEnv) != "1":
-    # Re-execute under a user namespace with subordinate ids mapped, so that
-    # the attacker can be a different kernel uid. The outer process runs no
-    # test and writes nothing; the inner one answers every runner flag.
+  proc enterUserNamespace() =
+    ## Re-execute under a user namespace with subordinate ids mapped, so that
+    ## the attacker can be a different kernel uid. Called from the suite's
+    ## ``setup``, i.e. only when a case is about to run: a listing is
+    ## answered by this process (see ``repro_test_support/self_reexec``).
+    ## The copy replaces this process and runs the cases it was asked to;
+    ## when the namespace cannot be created this returns with
+    ## ``usernsUnavailable`` set and the cases skip.
+    if usernsTried or getEnv(InUsernsEnv) == "1":
+      return
+    usernsTried = true
     let unshare = findExe("unshare")
     let probe =
       if unshare.len == 0: (output: "unshare is not on PATH", exitCode: 127)
@@ -105,10 +117,8 @@ when defined(linux):
         "--map-root-user", "--map-auto", "true"]))
     if probe.exitCode == 0:
       putEnv(InUsernsEnv, "1")
-      let inner = startProcess(unshare, args = @["--user", "--map-root-user",
-        "--map-auto", "--", getAppFilename()] & commandLineParams(),
-        options = {poParentStreams})
-      quit(inner.waitForExit())
+      reexecSelfUnder([unshare, "--user", "--map-root-user", "--map-auto",
+        "--"])
     usernsUnavailable = "needs a Linux user namespace with subordinate " &
       "uid/gid ranges (`unshare --user --map-root-user --map-auto`) to run " &
       "the attacker as a second real uid; the probe failed: " &
@@ -304,6 +314,10 @@ when defined(linux):
     getCurrentDir() / "build" / "bin" / addFileExt("repro", ExeExt)
 
 suite "dev store-daemon client refuses a daemon of another user":
+  when defined(linux):
+    setup:
+      enterUserNamespace()
+
   test "an attacker on the default endpoint is refused and its path is never used":
     when defined(linux):
       if usernsUnavailable.len > 0:

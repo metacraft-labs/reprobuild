@@ -80,6 +80,9 @@
 ## expression). Without either the case is skipped with the reason, unless
 ## `REPRO_GO_CACHE_TRUST_REQUIRED=1`, which makes their absence a failure.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, unittest]
 
 import repro_build_engine
@@ -200,6 +203,11 @@ proc publishingConfig(project, cacheRoot: string;
   result.maxParallelism = 1
   result.bypassRunQuota = true
   result.fallbackToRunQuotaBypass = true
+  # Portable caching launches actions with the allowlisted environment. An
+  # edge that inherits the build's whole environment is refused by the peer
+  # publisher for that reason before its class is judged, so the refusal
+  # under test, the cache's, would never be the one traced.
+  result.hermeticEnv = true
   # The edge's script runs under a shell and Go from the host's tool store,
   # and a read outside every logical root makes the portable fingerprint
   # unavailable (`portable-fingerprint-unavailable`), which would leave the

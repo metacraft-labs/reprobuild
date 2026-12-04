@@ -32,6 +32,9 @@
 ##      and names exactly what is missing; the engine's own outcome is
 ##      asserted, never classified from its diagnostic text.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, tempfiles, unittest]
 
 const RepoRootMarker = "repro.nim"

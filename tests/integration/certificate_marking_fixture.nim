@@ -10,7 +10,10 @@
 ## is mocked.
 ##
 ## The tool copies ``--input`` to ``--output`` and appends the output path to
-## ``--marker``, so a case can tell which edges a build ran.
+## ``--marker``, so a case can tell which edges a build ran. When the input
+## contains ``FAIL`` it exits 1 after marking and before writing its output,
+## so a case can make one edge fail by editing its input and still see that
+## it ran.
 
 import std/[json, os, osproc, strutils, tempfiles]
 
@@ -42,9 +45,11 @@ proc writeCertTool*(binDir: string) =
     "    *) echo \"unknown arg $1\" >&2; exit 64 ;;\n" &
     "  esac\n" &
     "done\n" &
-    "mkdir -p \"$(dirname \"$output\")\" \"$(dirname \"$marker\")\"\n" &
-    "cp \"$input\" \"$output\"\n" &
-    "printf '%s\\n' \"$output\" >> \"$marker\"\n")
+    "mkdir -p \"$(dirname \"$marker\")\"\n" &
+    "printf '%s\\n' \"$output\" >> \"$marker\"\n" &
+    "if grep -q FAIL \"$input\"; then echo \"cert-tool: $input asks to fail\" >&2; exit 1; fi\n" &
+    "mkdir -p \"$(dirname \"$output\")\"\n" &
+    "cp \"$input\" \"$output\"\n")
 
 const certToolInterface = "import repro_project_dsl\n\n" &
   "defineCliInterface certTool, \"cert-tool\":\n" &

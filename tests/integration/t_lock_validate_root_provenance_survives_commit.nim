@@ -1,3 +1,6 @@
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, unittest]
 import repro_lock
 import repro_multihash
@@ -257,9 +260,7 @@ suite "committed root provenance validation":
     withFixture("malformed-v3"):
       refresh(project)
       let generated = readFile(project / "repro.lock")
-      var depsLine = ""
-      for line in generated.splitLines():
-        if line.startsWith("deps = ["): depsLine = line
+      let depsLine = lockStatementSource(generated, "deps")
       doAssert depsLine.len > 0
       for entries in [
           "{ name = \"same\", coord_kind = \"vcs\" }, { name = \"same\", coord_kind = \"vcs\" }",

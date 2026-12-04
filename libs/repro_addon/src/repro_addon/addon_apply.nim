@@ -89,6 +89,7 @@ import repro_local_store/store
 
 import ./agent_record
 import ./collision
+import ./egress_converge
 import ./own_profile
 import ./boot_holds
 import ./contain_marker
@@ -307,6 +308,9 @@ type
       ## the host's namespaces after step 6.
     retentionDropped*: seq[string] ## generations whose store roots the
                                    ## retention policy released
+    egressConverged*: seq[string]  ## what the apply did about a missing
+                                   ## egress table (§13 decision 187,
+                                   ## ``egress_converge``)
     planId*: string                ## the add-on plan id (spec §7.1): the
                                    ## digest of everything the plan was
                                    ## computed from (``planIdOf``)
@@ -338,6 +342,13 @@ type
     failedAtFloor*: seq[string]
       ## Non-empty when the switch failed after its flip and the rollback
       ## floor kept it in place: what failed (spec §7.5, ``failed-at-floor``).
+    ownMigrated*: seq[string]
+      ## Generation 0's units this engine renders differently and the switch
+      ## rewrites (``own_profile.migrateOwnProfile``), for the operator's
+      ## review: the plan lists them. The shipping and egress check units
+      ## lose privilege where they decode (the operator's decision of
+      ## 2026-11-26); on a host from before §13 decision 181 the shipping
+      ## unit gains the privileged harvest step, the engine's own code.
     repointSkipped*: string
       ## Non-empty when the engine units were not re-pointed because the
       ## running engine is not the static add-on image and no matching
@@ -1024,9 +1035,9 @@ proc agentApplyRefusal*(r: AddonApplyResult; migration = false): string =
   ## agent wrote and refuses one that differs:
   ## ``agent_switch.migrateLegacyAgentState``), so nothing is weakened: the
   ## weakening half does not apply, as for a pre-floor unit now waived.
-  ## The caller passes it only then: over a stored generation (an
-  ## operator's) the switch can rewrite that generation's units, and is
-  ## judged against it like any agent apply.
+  ## The caller passes it only then (``isLegacyAgentTakeOver``): over a
+  ## stored generation (an operator's) the switch can rewrite that
+  ## generation's units, and is judged against it like any agent apply.
   var parts: seq[string]
   if r.floorIntroduced.len > 0:
     parts.add("the hardening floor (serviceFloor) would change " &
@@ -1044,6 +1055,32 @@ proc agentApplyRefusal*(r: AddonApplyResult; migration = false): string =
   "operator action required: " & parts.join("; and ") & ". Review " &
     "`repro system addon plan` and apply this profile once as an " &
     "operator. Nothing was changed"
+
+proc isLegacyAgentTakeOver*(migratedFrom, storedUserText: string;
+                            stateDir = ""): bool =
+  ## Whether an agent apply is the take-over ``agentApplyRefusal`` exempts
+  ## from the weakening half (its ``migration``, spec §10.1): the switch
+  ## commits what a legacy agent applied (``migratedFrom`` names that
+  ## agent's generation) onto a host with no stored add-on user generation.
+  ## ``storedUserText`` is the stored user profile (``user.profile``; ""
+  ## when there is none).
+  ##
+  ## "No stored generation" is judged by what the stored profile declares,
+  ## not by its bytes. Bootstrap stores generation 0 by applying the empty
+  ## user profile, and the stored form of that (``renderProfileText``) is
+  ## a lone newline, so a byte-length test never exempts a take-over on a
+  ## bootstrapped host -- every host a take-over happens on. A stored
+  ## profile that declares no resource has no unit the switch could
+  ## rewrite, which is the reason the exemption is safe; one that declares
+  ## any (an operator's apply) is judged like every other agent apply.
+  if migratedFrom.len == 0:
+    return false
+  when mutated("agent-take-over-reads-stored-bytes"):
+    # Falsifying build: the stored profile's byte length decides, so the
+    # bootstrapped host's stored empty profile counts as a generation.
+    return storedUserText.len == 0
+  storedUserText.len == 0 or
+    parseStoredUserProfile(storedUserText, stateDir).resources.len == 0
 
 # ---------------------------------------------------------------------------
 # Scope (spec §4.1, §4.4; threat model G8).
@@ -3217,6 +3254,49 @@ proc unitInvocation*(unit: string): tuple[id: string; start: int64] =
   ## (``unitRun``).
   let r = unitRun(unit)
   (r.id, r.start)
+
+proc revertUnitsToStop*(held: openArray[string];
+                        isActive: proc (u: string): bool;
+                        runningInstances: proc (tmpl: string): seq[string]): seq[string] =
+  ## What a revert records as stopping (§13 decision 155; A9 review rounds
+  ## 16 and 17, findings 5 and 7): every held unit that is active, and for
+  ## a held template each of its running instances by name, so the switch
+  ## that clears the holds starts exactly these again. ``isActive`` and
+  ## ``runningInstances`` are ``unitIsActive`` and ``hostRunningInstances``
+  ## in the switch.
+  for u in held:
+    if '@' notin u:
+      if isActive(u) and u notin result: result.add(u)
+    else:
+      when not mutated("revert-stopped-instances-unrecorded"):
+        for i in runningInstances(u):
+          if i notin result: result.add(i)
+
+proc planRevertStoppedStarts*(stateDir: string; generationUnits: HashSet[string];
+                              planned: openArray[string];
+                              isActive: proc (u: string): bool;
+                              socketActivated: proc (u: string): bool = nil):
+    tuple[starts, problems: seq[string]] =
+  ## The units the passing switch starts again from the revert's record
+  ## (``revertStoppedToStart``). The record stays: it is cleared only once
+  ## step 7's starts have succeeded (``finishRevertStopped``), so a crash or
+  ## a failed start before then leaves it, and the next switch starts them
+  ## (A9 review round 17, finding 7).
+  result.starts = revertStoppedToStart(readRevertStopped(stateDir), generationUnits,
+                                       planned, isActive, socketActivated)
+  when mutated("revert-stopped-cleared-early"):
+    # FALSIFYING MUTATION: cleared before the starts.
+    try: writeRevertStopped(stateDir, [])
+    except CatchableError as ex: result.problems.add(ex.msg)
+
+proc finishRevertStopped*(stateDir: string; planned, startsSucceeded: bool): seq[string] =
+  ## After step 7: the revert's record goes once every start it planned
+  ## succeeded (``planned``, ``startsSucceeded``), and stays otherwise.
+  ## Returns the problem of a record that cannot be removed.
+  if planned and startsSucceeded:
+    when not mutated("revert-stopped-cleared-early"):
+      try: writeRevertStopped(stateDir, [])
+      except CatchableError as ex: result.add(ex.msg)
 
 proc hostRunningInstances*(tmpl: string): seq[string] =
   ## The instances of the template ``tmpl`` (``a@.service``) systemd reports
@@ -5903,6 +5983,10 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       "not an add-on host: " & ownProfilePath(stateDir) & " is missing")
   let migratedOwn =
     if replaying: targetOwn else: migrateOwnProfile(targetOwn)
+  for u in MigratedOwnUnits:
+    let was = unitContentOf(targetOwn, u)
+    if was.len > 0 and was != unitContentOf(migratedOwn, u):
+      result.ownMigrated.add(u)
   # The objects this build added to generation 0 are installed by every
   # switch that finds them missing (§13 decision 159: a host bootstrapped
   # by an earlier engine gets the boot-hold unit at its next apply). Here,
@@ -5953,6 +6037,17 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     if sel.skipped.len > 0:
       result.repointSkipped = sel.skipped
       stderr.writeLine("repro-addon: re-point skipped: " & sel.skipped)
+    # The shipping and egress check units in the shape this build's
+    # migration renders run only on an engine with §13 decisions 181 and
+    # 188 (the owner's decision of 2026-11-26): an apply that cannot
+    # re-point at its own static image keeps them as they are installed,
+    # and a later apply with the static binary migrates them.
+    if engineExe.len == 0:
+      ownText = keepUnitsFrom(ownText, targetOwn, ShapeMigratedUnits)
+      var kept: seq[string]
+      for u in result.ownMigrated:
+        if u notin ShapeMigratedUnits: kept.add(u)
+      result.ownMigrated = kept
     try:
       let rp = repointEngine(ownText, engineExe, known, ownPathProbe,
         proc (path: string): string =
@@ -7163,6 +7258,11 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         # sysinit.target -- every service with default dependencies
         # (systemd.unit(5), Requires=). It only runs at boot.
         restartHeld: r.suRestartHeld or r.suName == BootHoldUnit,
+        # Nor started, whether added (an upgrade installs it on a host an
+        # older engine bootstrapped, decision 159) or changed (a migration
+        # renders it again): it runs only at boot (§13 decision 196), as
+        # the boot-confirm unit does.
+        bootOnly: r.suName in BootOnlyUnits,
         reloadIfChanged: r.suReloadIfChanged,
         stopHeld: r.suStopHeld or r.suName == BootHoldUnit,
         credentialsChanged: r.suCredentials.len > 0 and
@@ -7389,8 +7489,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # not refused.
   if opts.agentSequence > 0'u64 and purpose == "apply" and not replaying:
     let why = agentApplyRefusal(result,
-      migration = opts.agentRecord.migratedFrom.len > 0 and
-                  previousUserText.len == 0)
+      migration = isLegacyAgentTakeOver(opts.agentRecord.migratedFrom,
+                                        previousUserText, stateDir))
     if why.len > 0:
       raise newException(AddonNeedsOperator, why)
 
@@ -8413,14 +8513,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
               # exactly these again (A9 review round 16, finding 5).
               # A template's running instances are recorded by name (A9
               # review round 17, finding 7), so the enabled ones come back.
-              var stopping: seq[string]
-              for u in held:
-                if '@' notin u:
-                  if unitIsActive(u): stopping.add(u)
-                else:
-                  when not mutated("revert-stopped-instances-unrecorded"):
-                    for i in hostRunningInstances(u):
-                      if i notin stopping: stopping.add(i)
+              let stopping = revertUnitsToStop(held, unitIsActive,
+                                               hostRunningInstances)
               if stopping.len > 0:
                 try: writeRevertStopped(stateDir, readRevertStopped(stateDir) & stopping)
                 except CatchableError as ex:
@@ -8509,7 +8603,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
               let acceptTemplates = acceptSocketTemplates(composed,
                 proc (sk: string): bool =
                   runSystemctl(["show", "-p", "Accept", "--value", "--", sk]).output.strip() == "yes")
-              for u in revertStoppedToStart(readRevertStopped(stateDir), genUnits,
+              let rplan = planRevertStoppedStarts(stateDir, genUnits,
                                             plannedUnits, unitIsActive,
                                             proc (v: string): bool =
                                               instanceSocketActivated(v, acceptTemplates,
@@ -8517,17 +8611,12 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                                                   try:
                                                     runSystemctl(["show", "-p", "TriggeredBy",
                                                       "--value", "--", w]).output.splitWhitespace()
-                                                  except CatchableError: @[])):
+                                                  except CatchableError: @[]))
+              for u in rplan.starts:
                 stepTransitions.add(Transition(unit: u, verb: tvStart,
                   reason: "a revert stopped it while it held it; its hold is cleared"))
+              for pr in rplan.problems: problems.add(pr)
               revertStoppedPlanned = true
-              # The record is cleared once step 7's starts succeed, not
-              # here: a crash or a failed start before then leaves it, and
-              # the next switch starts them (A9 review round 17, finding 7).
-              when mutated("revert-stopped-cleared-early"):
-                # FALSIFYING MUTATION: cleared before the starts.
-                try: writeRevertStopped(stateDir, [])
-                except CatchableError as ex: problems.add(ex.msg)
             if startHolds.len > 0 or stale.len > 0 or revertStale.len > 0:
               try: daemonReload()
               except CatchableError as ex: problems.add(ex.msg)
@@ -8633,10 +8722,9 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # What a revert stopped is off the record once step 7 started it
       # (A9 review round 17, finding 7): not before, so a crash or a failed
       # start leaves the record for the next switch.
-      if revertStoppedPlanned and clean and problems.len == 0:
-        when not mutated("revert-stopped-cleared-early"):
-          try: writeRevertStopped(stateDir, [])
-          except CatchableError as ex: problems.add(ex.msg)
+      for pr in finishRevertStopped(stateDir, revertStoppedPlanned,
+                                    clean and problems.len == 0):
+        problems.add(pr)
       marker.step = ssStart
       writePendingMarker(stateDir, marker)
       seamPause(stateDir, seamPrefix & "step-7")
@@ -9319,12 +9407,29 @@ proc runAddonApply*(opts: AddonApplyOptions): AddonApplyResult =
   ## nothing and record nothing.
   inc applyDepth
   defer: dec applyDepth
-  if applyDepth > 1 or opts.planOnly or opts.recordOnly:
-    return applyGenerationUnrecorded(opts)
   let stateDir = if opts.stateDir.len > 0: opts.stateDir else: DefaultStateDir
+  if applyDepth > 1 or opts.planOnly or opts.recordOnly:
+    result = applyGenerationUnrecorded(opts)
+    if opts.planOnly and applyDepth == 1:
+      # A plan is read-only: a missing egress table is reported, never
+      # reloaded (§13 decision 187).
+      try:
+        result.egressConverged =
+          readOnlyMustNotReload(readLedger(ledgerCopyPath(stateDir)))
+      except CatchableError: discard
+    return
   try:
     result = applyGenerationUnrecorded(opts)
   except CatchableError as e:
     recordApplyEvidence(opts, stateDir, AddonApplyResult(), e)
     raise
   recordApplyEvidence(opts, stateDir, result, nil)
+  # §13 decision 187: an apply converges a live lcNftTable "missing" drift
+  # (a start of nftables.service, or any flush, while the observer is
+  # active) by reloading the observer unit; PID 1 does the load.
+  when not mutated("apply-skips-egress-reload"):
+    try:
+      result.egressConverged =
+        convergeEgressTable(readLedger(ledgerCopyPath(stateDir)))
+    except CatchableError as e:
+      result.egressConverged.add("the egress table was not checked: " & e.msg)

@@ -49,6 +49,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# The test owns its binary-cache route: none of the caller's cache variables,
+# and the cache switched off (scripts/lib/test_binary_cache_route.sh).
+# shellcheck source=scripts/lib/test_binary_cache_route.sh
+. "${REPO_ROOT}/scripts/lib/test_binary_cache_route.sh"
+repro_test_own_binary_cache_route
 WORK_DIR="${TEST_WORK_DIR:-$(mktemp -d /tmp/hax_m3_gate_XXXXXX)}"
 
 INCLUDE_FALSIFIER=0

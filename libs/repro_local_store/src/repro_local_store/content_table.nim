@@ -178,6 +178,20 @@ proc lookupContentHash*(v: ContentVersion; key: string): string =
     let hashStartedNs = parseBiggestInt(lines[3])
     if v.mtimeUnixNs <= 0 or v.mtimeUnixNs >= hashStartedNs - RacyWindowNs:
       return ""
+    # The quiescence that matters is that of the VERSION, not of the mtime:
+    # userspace sets the mtime (`utimensat`), so a file whose mtime was put
+    # back an hour and then rewritten at the same size, with the mtime
+    # restored, in the same coarse-clock tick as the stamp's version, kept
+    # every stamp field and was served its OLD hash -- a wrong hit for a
+    # content-keyed policy (`t_content_table`, "a same-size rewrite with the
+    # old modification time is seen"; measured on ZFS, Linux 6.18). On POSIX
+    # the version is the change time in nanoseconds, which only the kernel
+    # moves, so it gets the same racy-window rule. On Windows it is a USN
+    # journal position, not a time, and every write moves it.
+    when defined(posix):
+      if int64(v.version) <= 0 or
+          int64(v.version) >= hashStartedNs - RacyWindowNs:
+        return ""
     lines[4]
   except CatchableError:
     ""

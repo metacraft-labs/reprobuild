@@ -40,6 +40,7 @@ import std/[options, os, strutils]
 
 import repro_build_engine
 import repro_local_store
+import repro_local_store/nix_store_resolver
 import repro_binary_cache_client/portable_memo_cache
 
 proc portableCacheEnabled*(): bool =
@@ -147,6 +148,27 @@ proc wireFilesystemRoots*(config: var BuildEngineConfig;
   if buildSourceTreesOf != nil and projectRoot.len > 0:
     config.sourceTrees = buildSourceTreesOf(absolutePath(projectRoot))
 
+proc wireHostBindings*(config: var BuildEngineConfig) =
+  ## Bind what a portable record reads outside its roots to this host, as
+  ## every build's portable configuration does (`wirePortableCache`): the
+  ## Nix store paths and the OS build. A caller that declares its own
+  ## roots calls it to get the same bindings `repro build` has.
+  ##
+  ## A Nix store path a record reads is bound by the NAR hash this host's
+  ## store registered, through one resolver per build, on the recording side,
+  ## the lookup and `cache key` alike (Edge-Derived-Identities.md §3.2, the
+  ## amendment "the Nix store root"). Without it every store path keeps its
+  ## record on this host, which is also what a host whose store is not at
+  ## `/nix/store` gets: its resolver would refuse every name.
+  let nixStore = hostNixStoreResolution()
+  if nixStore.binds:
+    config.portableNixStore = nixStore.resolver
+    config.portableNixStorePrefetch = nixStore.prefetch
+  # The OS build a record's system reads are bound by, read once here so
+  # the recording side, the lookup and `cache key` see the same one.
+  (config.portableHostIdentity, config.portableHostClassifier) =
+    hostSystemBindingHere()
+
 proc wirePortableCache*(config: var BuildEngineConfig;
                         projectRoot, workRoot: string) =
   ## Attach portable caching to an engine configuration.
@@ -167,6 +189,7 @@ proc wirePortableCache*(config: var BuildEngineConfig;
     return
   config.portableRoots = config.filesystemRoots
   config.portableLookup = true
+  wireHostBindings(config)
   if not portableCacheEnabled():
     config.portableContentCheckedOnly = true
     return
@@ -180,9 +203,11 @@ proc wirePortableCache*(config: var BuildEngineConfig;
     return
   let target = remote.get()
   config.portableMemoLookup = proc (roots: seq[LogicalRoot]; weakHex: string;
-      resolve: IdentityResolver): Option[PortableMemoRecord] =
+      resolve: IdentityResolver; nixStore: NixStoreResolver;
+      nixStorePrefetch: NixStorePrefetch): Option[PortableMemoRecord] =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve).hit
+      result = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch).hit
   config.portableMemoRestorer = proc (roots: seq[LogicalRoot];
       record: PortableMemoRecord): string =
     {.cast(gcsafe).}:

@@ -351,8 +351,8 @@ proc trunkNameFor(resolved: ResolvedRepo): string =
 
 proc interruptedRecoveryMessage(path, target: string): string =
   "checkout has compatible interrupted fast-forward content; left untouched" &
-    "; complete it with 'git -C " & remedyPathWord(path) & " reset --hard " &
-    quoteShellPosix(target) & "'"
+    "; complete it with `git -C " & remedyPathWord(path) & " reset --hard " &
+    quoteShellPosix(target) & "`"
 
 proc classifyRepoState*(resolved: ResolvedRepo;
                         observation: RepoSyncObservation;
@@ -461,9 +461,9 @@ proc classifyRepoState*(resolved: ResolvedRepo;
          " (" & observation.fetchDiagnostic & ")"
        else: "") &
       "; refused -- restore access to '" & resolved.fetchUrl &
-      "' (auth / network / credentials), confirm with 'git -C " &
+      "' (auth / network / credentials), confirm with `git -C " &
       remedyPathWord(resolved.path) &
-      " fetch --all --prune', then re-run 'repro sync'"
+      " fetch --all --prune`, then re-run 'repro sync'"
     result.message = "refusing to classify '" & resolved.path &
       "' on unfetched data"
     return
@@ -485,9 +485,9 @@ proc classifyRepoState*(resolved: ResolvedRepo;
     # the remedy is to clear the working tree (commit or stash) then re-run
     # sync, or to overwrite it deliberately with ``--force-sync``.
     result.refusalReason =
-      "working tree has uncommitted changes; refused — run 'git -C " &
-      remedyPathWord(resolved.path) & " stash' (or 'git -C " &
-      remedyPathWord(resolved.path) & " commit -a') then 'repro sync', or 'repro sync --force-sync' to discard"
+      "working tree has uncommitted changes; refused — run `git -C " &
+      remedyPathWord(resolved.path) & " stash` (or `git -C " &
+      remedyPathWord(resolved.path) & " commit -a`) then 'repro sync', or 'repro sync --force-sync' to discard"
     result.message = "refusing to sync dirty checkout at '" & resolved.path & "'"
     return
 
@@ -570,16 +570,16 @@ proc classifyRepoState*(resolved: ResolvedRepo;
         "upstream was rewritten and this checkout still carries the old " &
         "history. Refused — do NOT push, that republishes the removed " &
         "history. Rebase the work you own onto the new history " &
-        "('git -C " & remedyPathWord(resolved.path) &
-        " fetch --all --prune' then " &
-        "'git -C " & remedyPathWord(resolved.path) & " rebase --onto " &
+        "(`git -C " & remedyPathWord(resolved.path) &
+        " fetch --all --prune` then " &
+        "`git -C " & remedyPathWord(resolved.path) & " rebase --onto " &
         quoteShellPosix(gitRemoteFor(resolved) & "/" &
           trunkNameFor(resolved)) &
         " <your branch point> " &
         (if observation.currentBranch.len > 0:
            quoteShellPosix(observation.currentBranch)
          else: "HEAD") &
-        "')" &
+        "`)" &
         (if replayRemedyApplies: ", or run " & replayRemedy else: "") &
         ", or run " & discardRemedy
       result.message = "refusing to sync '" & resolved.path &
@@ -590,13 +590,13 @@ proc classifyRepoState*(resolved: ResolvedRepo;
         "run " &
         (if replayRemedyApplies: replayRemedy
          else:
-           "'git -C " & remedyPathWord(resolved.path) & " rebase --onto " &
+           "`git -C " & remedyPathWord(resolved.path) & " rebase --onto " &
            quoteShellPosix(gitRemoteFor(resolved) & "/" &
              trunkNameFor(resolved)) &
            " <your branch point> " &
            (if observation.currentBranch.len > 0:
               quoteShellPosix(observation.currentBranch)
-            else: "HEAD") & "' to replay the commits you own by hand") &
+            else: "HEAD") & "` to replay the commits you own by hand") &
         ", or run " & discardRemedy
       result.message = "refusing to sync force-pushed checkout at '" & resolved.path & "'"
       return
@@ -639,14 +639,14 @@ proc classifyRepoState*(resolved: ResolvedRepo;
     result.refusalReason =
       "local commits are not present on any remote-tracking branch; refused — " &
       "first confirm the remote history was not rewritten under you " &
-      "('git -C " & remedyPathWord(resolved.path) &
-      " fetch --all --prune' then 'git -C " & remedyPathWord(resolved.path) &
-      " log --oneline @{u}..HEAD'). If it is intact, publish " &
-      "with 'git -C " & remedyPathWord(resolved.path) &
-      " push' then re-run 'repro sync'. If " &
+      "(`git -C " & remedyPathWord(resolved.path) &
+      " fetch --all --prune` then `git -C " & remedyPathWord(resolved.path) &
+      " log --oneline @{u}..HEAD`). If it is intact, publish " &
+      "with `git -C " & remedyPathWord(resolved.path) &
+      " push` then re-run 'repro sync'. If " &
       "it was rewritten, do NOT push — that republishes the removed history; " &
-      "rebase onto the new history ('git -C " &
-      remedyPathWord(resolved.path) & " pull --rebase') or run 'repro sync --rebase-on-force-push'"
+      "rebase onto the new history (`git -C " &
+      remedyPathWord(resolved.path) & " pull --rebase`) or run 'repro sync --rebase-on-force-push'"
     result.message = "refusing to sync unpublished checkout at '" & resolved.path & "'"
     return
 
@@ -982,10 +982,10 @@ proc classifyMainlineSync*(resolved: ResolvedRepo;
     result.syncCase = mscConflict
     result.refusalReason = "integrating '" & obs.roleBranch & "' into '" &
       obs.currentBranch & "' in repo '" & remedyProsePath(resolved.path) &
-      "' would conflict; the repo is UNTOUCHED. Resolve it there (git -C " &
+      "' would conflict; the repo is UNTOUCHED. Resolve it there (`git -C " &
       remedyPathWord(resolved.path) & " " &
       (if flavor == msfRebase: "rebase" else: "merge") & " " &
-      quoteShellPosix(obs.roleBranch) & "), then re-run."
+      quoteShellPosix(obs.roleBranch) & "`), then re-run."
     result.message = result.refusalReason
     return
 

@@ -63,8 +63,10 @@ because the key is pinned. It passes nothing when the value equals the file's.
 When a daemon is already running the variable cannot apply, and reprobuild
 says so, naming the budget in force, unless the two agree. The setting is
 forwarded into daemon-hosted and nested builds so they use the same capacity.
-See `reprobuild-specs/RunQuota-Host-Configuration.md`, *What the auto-spawn
-passes* and *Pools a build declares*.
+A flag given to `runquotad` pins its key: it overrides the host file and
+the built-in default, and a reload applies it again. That is why the
+auto-spawn passes no budget flag, and why this variable, which somebody sets
+on purpose for one daemon, is the one exception.
 
 On an unprovisioned POSIX host (no `runquotad` service running), reprobuild
 uses **one shared daemon per user**. The first invocation that needs RunQuota
@@ -173,17 +175,26 @@ Concretely:
    for admission; bypassing it would race against the leases the daemon
    has already granted to other clients and break shared-pool fairness.
 
-6. When the entire build can make no further progress *only* because
-   every remaining action's lease is being denied, reprobuild surfaces
-   that as a build-engine deadlock — distinct from a per-action failure
-   — so operators can recognise "the daemon's machine capacity is too
+6. When a lease is still denied at the deadline, reprobuild surfaces
+   that as a static-capacity deadlock — distinct from a failed command —
+   so operators can recognise "the daemon's machine capacity is too
    small for this build" as a configuration problem rather than a code
-   problem.
+   problem. The deadlock fails the action it stopped without starting it:
+   its `reason` is `runquota static-capacity deadlock`
+   (`RunQuotaStaticCapacityDeadlockReason`) and its stderr is the deadlock
+   diagnostic, which names the budget and the remedies. Its dependents are
+   blocked, independent actions go on, and the build ends failed. It is
+   reported like any other failed build: the failed action is printed, the
+   failure report is written, and `--write-report` writes the full report.
+   The engine does not raise it out of `runBuild`: a raise would replace
+   the build's result, and with it every report the CLI writes from that
+   result.
 
 The implementation MUST NOT exit with an ordinary `ReproRunQuotaError` on a
-denial. Once the bounded denial deadline expires it raises the distinct
-`ReproRunQuotaDeadlockError`; protocol-level failures continue to use
-`ReproRunQuotaError`.
+denial. Once the bounded denial deadline expires the client library raises
+the distinct `ReproRunQuotaDeadlockError`; protocol-level failures continue
+to use `ReproRunQuotaError`. The build engine catches the deadlock and turns
+it into the failed action described in point 6.
 
 ## Examples
 
@@ -219,7 +230,8 @@ Each step is attempted even when an earlier one fails. The raised error
 keeps the initiating failure's text and kind (a deadlock stays a
 `ReproRunQuotaDeadlockError`), then says what was rolled back, and names
 the lease ids and child pids of anything it could not resolve. The
-scheduler marks the staged actions failed with that text, and the
+scheduler marks the staged actions failed with that text (for a deadlock,
+with the deadlock reason of point 6), and the
 session close at the end of the build succeeds instead of being refused
 with `session still owns leases`.
 
@@ -228,17 +240,16 @@ the session close is guarded on its own; when the build is already
 unwinding, the exception that started it stays the one raised and the
 teardown failures are appended to its message. A close the daemon
 refuses is never swallowed: with nothing else in flight it is the
-build's failure, exactly as the daemon worded it. The governing text is
-`RunQuota-Protocol-And-Client-Libraries.md`, "Ownership Across a Batched
-Client Launch"; `tests/integration/t_batched_launch_partial_failure_keeps_ownership.nim`
+build's failure, exactly as the daemon worded it.
+`tests/integration/t_batched_launch_partial_failure_keeps_ownership.nim`
 pins both halves against a real `runquotad`.
 
 ### Static capacity exceeded forever
 
 If the request statically exceeds the daemon's machine budget (for example a
 build that asks for 32 GiB on a 16 GiB host), reprobuild retries with visible
-backoff until the denial deadline expires, then reports a distinct
-`static-capacity deadlock`. The fix is to grow the daemon's configured budget,
+backoff until the denial deadline expires, then fails the action with a
+distinct `static-capacity deadlock` (point 6). The fix is to grow the daemon's configured budget,
 lower the recipe's request, or run the build on a larger host. Reprobuild does
 not autonomously down-scale or bypass the caller's resource declaration.
 
@@ -255,6 +266,85 @@ build's diagnostic stream:
 * The first successful grant after one or more denials emits a single
   `runquota.granted-after-retry` event with the total attempt count so
   post-hoc analysis can spot pressure hotspots.
+
+## Memory caps on actions
+
+RunQuota grants each host lease a memory cap: a factor (2 by default) times
+the largest peak a successful run of the same command id reached, a size
+declared with `runquota expect-growth`, or, while no successful run is
+recorded, the memory that was free when the lease was granted. Reprobuild
+applies it to each action it launches under a lease, as `runquota run` does
+for its command. It is on (`kill`) by default on Linux and macOS and off
+by default on Windows. The host file's `[enforcement] memoryCap` (`"off"`,
+`"advisory"` or `"kill"`) chooses otherwise, and `RUNQUOTA_MEMORY_CAP`
+overrides both for one build: a mode or a size, `off` to lift the cap
+(each action still measured), or `none` to run with no cap at all. On
+Linux the cap applies only where RunQuota has a cgroup root (below).
+
+When the host file does not choose a mode, the default is narrowed for
+each build, never widened. The cap needs RunQuota's placement on Linux,
+which is on by default there wherever the host can place trees under
+`runquota.slice`; so the default cap is enforced on such a host. Where
+placement is off (the host file's `[enforcement] cgroups = "off"`,
+`RUNQUOTA_CGROUP_ROOT=off`, or a host that cannot place, which a default
+placement quietly accepts) the cap is off too, and the build header says
+why; where the host file or `RUNQUOTA_CGROUP_ROOT` asks for placement that
+has no usable root, the cap stays on and the header says it is not
+enforced. On Linux below a systemd unit whose policy
+could stop the whole unit after one action's cap kill (no `Delegate=yes`,
+or `OOMPolicy=stop` or `kill`, or a policy that cannot be read), it is
+`advisory`: measured and reported, never killed. RunQuota asks systemd
+about this at most every ten minutes and keeps the answer in between.
+Each action has a command id of its own, so the rule that makes
+`runquota run` advisory for a command id derived from the program name
+does not apply to Reprobuild's actions.
+
+* **Resolved once per build**, from the environment of the process running
+  the build (for a build handed to the Reprobuild daemon, the caller's
+  environment, which the daemon installs for the request), never from an
+  action's own declared environment. With the cap off and the variable
+  unset, or the variable `none`, launching an action reads no file and
+  touches no cgroup for it.
+* **Where it is enforced.** Linux: each capped action's process tree
+  leaves the build's own cgroup for a cgroup v2 leaf of its own under the
+  cgroup root RunQuota's launchers use (`RUNQUOTA_CGROUP_ROOT`, or the host
+  file's `[enforcement] cgroups`, on by default on Linux):
+  `<root>/memory-capped/cap-<pid>-<n>`.
+  `memory-capped` is a sibling of RunQuota's session-group directories under
+  that root, and Reprobuild writes no CPU setting there (no `cpu.weight`,
+  no `cpu.max`), so it competes at the kernel's default weight; actions
+  with no cap stay in the build's cgroup. When the build runs inside a
+  cgroup with a limit its caller set on purpose (for example `systemd-run
+  --user --scope -p Delegate=yes -p MemoryMax=16G -- repro build`), the root
+  is that cgroup's `runquota` child, so the caller's limit and each
+  action's cap both hold. Windows: a Job Object. macOS: a walk of the
+  tree's memory footprint. An engine that
+  itself runs inside a leased tree (`RUNQUOTA_PARENT_LEASE` set) applies
+  no cap: its own launcher's cap already covers its actions.
+* **A killed action fails**, with the reason `memory cap exceeded` and a
+  report on its stderr: the cap and how it was computed, the peak, both ways
+  to declare that the growth is expected (`RUNQUOTA_MEMORY_CAP=off` for one
+  run, `runquota expect-growth <id> --to <size>` from then on), and the
+  suggestion to report it to the project that owns the action. The engine
+  never retries it and publishes none of its outputs. A cap computed from
+  the free memory says that it is not a regression.
+* **A cap reached without a kill, or passed in advisory mode**, on an
+  action that otherwise succeeded, is a warning in the build output and in
+  the run report (`runQuota.reprobuildActionsMemoryCap.warnings`).
+* **A cap that applies but is not enforced** (on Linux, no cgroup root) is
+  said once per build, not once per action. The build header states the
+  cap's state for Reprobuild's actions either way, and says it "will be"
+  enforced until an action has run with it in place.
+* **An invalid `RUNQUOTA_MEMORY_CAP`** refuses the build at its first
+  leased process launch, before any lease is asked for. A build that runs
+  its actions without RunQuota (`--no-runquota`, or the fallback when no
+  daemon is reachable) has no grant and so no cap: it ignores the variable,
+  and its header says the cap does not apply.
+* **The RunQuota helper** (the launch path that starts `repro internal
+  runquota-helper` per action) gets the build's resolved policy on its
+  command line (`--memory-cap`); a helper image older than the engine
+  rejects that option as an unknown flag, and each action's failure then
+  says so. Any other helper failure is reported in the helper's own words.
 
 ## Test surface
 

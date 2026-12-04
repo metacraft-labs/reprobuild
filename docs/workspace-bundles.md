@@ -269,10 +269,12 @@ captures differ.
   any other. So a writer of a local bundle directory cannot replace
   `latest.json` once `restore.sh` has verified the Nix half, and choose
   through it the sources half or the primary shell environment `--activate`
-  installs. The native half's own manifest is still read from that
-  directory, so a writer can still swap in another native half, and with it
-  the frozen environment `--activate` sources (reprobuild-pm issue
-  `2026-11-18-native-half-import-reads-native-store-json-from-the-source-unbound-to-latest-json.md`).
+  installs. The native half is held to it too: the restore takes the native
+  manifest from that `latest.json`, which inlines it, never from the copy
+  beside the parts, refuses a manifest naming another bundle id before any
+  part is read, and checks the imported id again before activation. So the
+  writer cannot swap in another native half either, nor with it the frozen
+  environment `--activate` sources.
   Fetched from a URL, a publish that lands between the two fetches is refused
   the same way; run `restore.sh` again. When a bundle carries no `repro` in
   its Nix half, `restore.sh` hands over to the `repro` on `PATH`, which must

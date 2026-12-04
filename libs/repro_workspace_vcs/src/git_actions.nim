@@ -36,7 +36,7 @@
 ## bind the executor to a fresh ``GitToolIdentity`` for hermetic
 ## fixtures can call ``installGitVcsExecutor(identity)`` explicitly.
 
-import std/[os, osproc, strutils]
+import std/[os, osproc, strtabs, strutils]
 
 import repro_build_engine
 import repro_core/codec
@@ -51,10 +51,13 @@ import repro_hash
 
 import git_tool
 import git_fast_forward
+import clone_integrity
 from shared_clones import prepareSharedBare, sharedBareFetchArgs,
+  sharedBareSafetyArgs, canonicalRemoteIdentity,
   checkRegisteredLeaves, messages, registerLeafWithPool,
   withCacheEntryVcsLock, withCheckoutVcsLock, isTransientGitLockContention,
-  leafFetchNeedsPromisor
+  leafFetchNeedsPromisor, checkSubmoduleLeaves, defaultCacheRoot,
+  LeafCheckMode
 
 export GitToolIdentity, EGitToolUnresolved, ensureGitToolResolvable,
   resolveGitTool, digestHex, ToolProvisioningMode
@@ -593,6 +596,36 @@ proc gitVersionStringMatches(identityVersion: string;
   observedVersion.len > 0 and identityVersion.len > 0 and
     observedVersion == identityVersion
 
+proc isPinnedRefresh(payload: GitVcsPayload): bool =
+  ## A refresh-bare action that carries a pinned commit: the home-profile
+  ## catalog fetch (Federated-Catalog-Imports.md § Home profiles, "Fetching
+  ## the pin"). ``repro ws sync`` builds its refreshes with no revision.
+  payload.op == gvoRefreshBare and payload.revision.len > 0
+
+proc gitEnvFor(payload: GitVcsPayload): StringTableRef =
+  ## The environment git runs in: the ambient one without the repository-
+  ## local bindings (``scrubbedGitRepositoryEnv``). The user's own git
+  ## configuration, credential helpers and transport variables stay, which is
+  ## how a private remote is reached. A pinned refresh additionally sets
+  ## ``GIT_TERMINAL_PROMPT=0``: a ``repro home`` verb must never block on a
+  ## credential prompt, and a refusal names the import instead (manager
+  ## ruling gnm-mgr 2026-11-29, recorded in Federated-Catalog-Imports.md
+  ## § Home profiles). ``repro ws sync``'s refreshes are left as they were.
+  ##
+  ## A pinned refresh also sets ``GIT_NO_LAZY_FETCH=1``. The pool is a
+  ## partial clone (``prepareSharedBare`` makes ``origin`` a promisor), and a
+  ## lazy fetch would answer "is the pin here?" by quietly fetching the
+  ## commit alone: unreferenced, and without the blobs a filtered pool lacks.
+  ## Every fetch this action makes is explicit instead. This is defence in
+  ## depth: the one presence probe, ``rev-list --missing=print``
+  ## (``pinPresent``), already never lazy-fetches, so no test fails when the
+  ## variable is dropped (PN7 mutation M6). It guards any git read added to
+  ## the pinned path later, as a ``cat-file -e`` probe here once did.
+  result = scrubbedGitRepositoryEnv()
+  if payload.isPinnedRefresh:
+    result["GIT_TERMINAL_PROMPT"] = "0"
+    result["GIT_NO_LAZY_FETCH"] = "1"
+
 proc runGit(payload: GitVcsPayload; args: openArray[string];
             workingDir = ""): tuple[exitCode: int; output: string] =
   # git-merged-reader: clone/fetch/checkout, whose stderr IS the payload
@@ -616,7 +649,7 @@ proc runGit(payload: GitVcsPayload; args: openArray[string];
     cmd.add(" ")
     cmd.add(quoteShell(arg))
   let res = execCmdExCloseOnce(cmd, workingDir = workingDir,
-    env = scrubbedGitRepositoryEnv())
+    env = gitEnvFor(payload))
   (exitCode: res.exitCode, output: res.output)
 
 proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
@@ -635,7 +668,7 @@ proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
   discard exactStdout
   try:
     let run = runSeparated(payload.binaryPath, args,
-      scrubbedGitRepositoryEnv(), workingDir = workingDir)
+      gitEnvFor(payload), workingDir = workingDir)
     (exitCode: run.code, stdoutText: run.stdoutText,
      stderrText: run.stderrText)
   except CatchableError as err:
@@ -693,6 +726,100 @@ proc workingTreeIsClean(payload: GitVcsPayload; repoPath: string): tuple[ok: boo
         res.diagnostic)
   (ok: true, clean: res.output.strip.len == 0, diagnostic: "")
 
+proc remoteTrackingRefGlob(remote: string): string =
+  ## The ``--glob`` naming the remote-tracking refs a publication question is
+  ## scoped to: ``refs/remotes/<remote>/*`` for one remote, and
+  ## ``refs/remotes/*/*`` for every remote.
+  ##
+  ## Ref globs follow ``git rev-parse --glob`` (https://git-scm.com/docs/git-rev-parse#Documentation/git-rev-parse.txt---globltglob-patterngt):
+  ## a ``*`` also matches ``/``, so ``refs/remotes/origin/*`` covers
+  ## ``origin/users/a/b`` exactly as the ``startsWith("origin/")`` test it
+  ## replaces did. The any-remote form demands a ``/`` after the remote's name
+  ## for the same reason the old parser did: a bare ``refs/remotes/<name>`` is
+  ## not a ``<remote>/<branch>`` tracking ref. Glob metacharacters cannot occur
+  ## in a valid ref name (``git check-ref-format``), so a remote name carrying
+  ## one matches nothing; escaping it keeps that true instead of letting it
+  ## widen the scope.
+  if remote.len == 0:
+    return "refs/remotes/*/*"
+  var escaped = newStringOfCap(remote.len)
+  for ch in remote:
+    if ch in {'*', '?', '[', '\\'}:
+      escaped.add('\\')
+    escaped.add(ch)
+  "refs/remotes/" & escaped & "/*"
+
+proc revisionOnRemoteTrackingRef(payload: GitVcsPayload;
+                                 repoPath, revision, remote: string):
+    tuple[ok: bool; contained: bool; diagnostic: string] =
+  ## Is ``revision`` reachable from a remote-tracking ref of ``remote`` (every
+  ## remote when ``remote`` is empty; see ``remoteTrackingRefGlob``)?
+  ##
+  ## Asked as ONE history walk: ``git rev-list -n1 <revision> --not
+  ## --glob=<scope>`` prints ``revision`` exactly when no ref in the scope
+  ## reaches it, and prints nothing when one does. That is the same predicate
+  ## ``git branch -r --contains`` and ``git for-each-ref --contains`` compute,
+  ## but those decide containment ONE REF AT A TIME, each a walk of its own, so
+  ## their cost is the number of remote-tracking refs times the depth of the
+  ## history between them and ``revision``. ``--count=1`` does not bound it:
+  ## the filter still runs for every ref before the count is applied.
+  ##
+  ## On a llvm-project checkout (1,439 remote-tracking refs) whose pool has no
+  ## commit-graph, measured with git 2.54 for a commit on no remote branch:
+  ## ``branch -r --contains`` 43 s, ``for-each-ref --count=1 --contains`` 45 s,
+  ## this walk 4.3 s. On a host with a colder and larger object store the
+  ## per-ref form never finished inside seven minutes and took `repro health`,
+  ## which asks this of every participating checkout, down with it.
+  ##
+  ## ``ok`` is false when git fails — an unborn HEAD, a revision that is not a
+  ## commit, an unreadable ref — and the caller must not read ``contained``
+  ## then: a failed probe is never evidence of publication.
+  if revision.len == 0 or revision.startsWith("-"):
+    # ``rev-list`` would read it as an option; no caller passes one.
+    return (ok: false, contained: false,
+      diagnostic: "not a revision: '" & revision & "'")
+  # The revision is resolved to a commit that is PRESENT before the walk, and
+  # the walk is then given ``--ignore-missing``. The two go together:
+  #
+  # * ``--ignore-missing`` keeps a remote-tracking ref that names a missing
+  #   object (a stale ref into a shared pool that has since pruned
+  #   pre-rewrite history) from failing the whole probe. ``branch -r
+  #   --contains`` skipped such a ref with an error line and still answered;
+  #   without the flag ``rev-list`` dies with ``bad object`` and every push
+  #   from that checkout is refused.
+  # * The flag also drops a missing POSITIVE revision, and ``rev-list`` then
+  #   prints nothing — which reads as "contained". Verifying the revision
+  #   first is what keeps that from ever becoming a false "published".
+  let resolved = runGitQuery(payload, ["-C", repoPath, "rev-parse",
+    "--verify", "--quiet", revision & "^{commit}"])
+  let commit = resolved.output.strip()
+  if resolved.exitCode != 0 or commit.len == 0:
+    return (ok: false, contained: false,
+      diagnostic: "'" & revision & "' does not name a commit in this " &
+        "checkout (git rev-parse --verify exited " & $resolved.exitCode & ")")
+  let walk = runGitQuery(payload, ["-C", repoPath, "rev-list", "-n1",
+    "--ignore-missing", commit, "--not",
+    "--glob=" & remoteTrackingRefGlob(remote), "--"])
+  if walk.exitCode != 0:
+    return (ok: false, contained: false,
+      diagnostic: "git rev-list " & revision & " --not --glob=" &
+        remoteTrackingRefGlob(remote) & " failed (" & $walk.exitCode & "): " &
+        walk.diagnostic)
+  (ok: true, contained: walk.output.strip().len == 0, diagnostic: "")
+
+proc revisionOnRemoteTrackingRef*(identity: GitToolIdentity;
+                                  repoPath, revision, remote: string):
+    tuple[ok: bool; contained: bool; diagnostic: string] =
+  ## ``revisionOnRemoteTrackingRef`` against the identity-bound git binary,
+  ## for callers outside this module that ask the publication question of a
+  ## revision other than HEAD. Every "is this on a remote-tracking branch"
+  ## probe goes through here so that none of them can reintroduce the per-ref
+  ## walk.
+  revisionOnRemoteTrackingRef(GitVcsPayload(
+    identityDigestHex: identity.digestHex(),
+    identityVersion: identity.version,
+    binaryPath: identity.binaryPath), repoPath, revision, remote)
+
 proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
                               localOnly = false):
     tuple[ok: bool; published: bool; scopedRemote: string;
@@ -722,12 +849,6 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   ## caller that hardcoded ``origin`` against such a worktree saw every commit
   ## as unpublished, including commits sitting on the remote's own default
   ## branch, and blocked pushes on that basis.
-  let lookup = runGitQuery(payload,
-    ["-C", repoPath, "branch", "-r", "--contains", "HEAD"])
-  if lookup.exitCode != 0:
-    return (ok: false, published: false, scopedRemote: remote,
-      diagnostic: "git branch -r --contains HEAD failed (" &
-        $lookup.exitCode & "): " & lookup.diagnostic)
   # A named remote that this checkout does not actually have is a GUESS, not a
   # constraint. `gitRemoteNameFor` falls back to "origin" whenever the manifest
   # entry carries no remote name, so callers routinely arrive here asking about
@@ -737,6 +858,10 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   # own default branch. Scoping is worth keeping when the caller names a remote
   # that IS configured; when it names one that is not, fall back to accepting
   # any remote-tracking branch rather than reporting a confident falsehood.
+  #
+  # The scope is settled BEFORE the containment walk because the walk is told
+  # which refs to subtract: there is no list of containing branches to filter
+  # afterwards any more (see ``revisionOnRemoteTrackingRef``).
   var anyRemote = remote.len == 0
   if not anyRemote:
     let remotes = runGitQuery(payload, ["-C", repoPath, "remote"])
@@ -752,53 +877,62 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   # remote-tracking branch was accepted" — either because the caller asked for
   # that, or because the name it asked for is not a remote of this checkout.
   let answeredScope = if anyRemote: "" else: remote
-  let needle = remote & "/"
-  proc matches(candidate: string): bool =
-    if anyRemote:
-      # Any ``<remote>/<branch>`` line qualifies. Require the separator so a
-      # malformed bare line cannot be mistaken for a tracking ref.
-      candidate.len > 0 and '/' in candidate
-    else:
-      candidate.startsWith(needle)
-  for raw in lookup.output.splitLines:
-    let line = raw.strip()
-    if line.len == 0:
-      continue
-    # Lines look like ``  origin/main`` or ``* origin/HEAD -> origin/main``.
-    let normalized = line.replace("* ", "").strip()
-    # ``HEAD -> origin/main`` form: prefer the target of the arrow, since the
-    # left side is a symbolic name rather than a branch that contains HEAD.
-    let arrowIndex = normalized.find(" -> ")
-    if arrowIndex >= 0:
-      let tail = normalized[arrowIndex + 4 .. ^1].strip()
-      if matches(tail):
-        return (ok: true, published: true, scopedRemote: answeredScope,
-          diagnostic: "")
-      continue
-    if matches(normalized):
-      return (ok: true, published: true, scopedRemote: answeredScope,
-        diagnostic: "")
+  let contained = revisionOnRemoteTrackingRef(payload, repoPath, "HEAD",
+    answeredScope)
+  if not contained.ok:
+    return (ok: false, published: false, scopedRemote: remote,
+      diagnostic: contained.diagnostic)
+  if contained.contained:
+    return (ok: true, published: true, scopedRemote: answeredScope,
+      diagnostic: "")
   # A checkout materialized by fetching ONE commit by SHA (``git fetch origin
-  # <sha>``) has no remote-tracking ref, so the lookup above is empty even when
-  # that commit is the tip of a branch on the remote. Ask the remote directly:
-  # HEAD is published when it is exactly the tip of one of the remote's branches.
-  # Only tips are matched, so the check needs no objects beyond HEAD itself.
+  # <sha>``) has no remote-tracking ref, so the walk above finds none even when
+  # that commit is the tip of a branch on the remote. Ask the remote directly
+  # (below): HEAD is published when it is a remote branch's tip or an ancestor
+  # of one.
   if localOnly:
     return (ok: true, published: false, scopedRemote: answeredScope,
       diagnostic: "")
+  # A commit is published when it is the tip of a remote branch OR an ancestor
+  # of one. A detached sibling pinned at a commit that the remote branch has
+  # since moved past (the common case for a pinned dependency) is HEAD of no
+  # branch, but it is still reachable from the remote, so it is published.
+  # Tips alone answer "is HEAD exactly a branch tip?", which is the wrong
+  # question for a pinned commit.
+  #
+  # The ancestry test needs the remote tip's objects locally. A tip whose
+  # object is absent is fetched by SHA (a targeted fetch, not a whole-remote
+  # fetch). If the remote cannot be listed at all the answer is unknown, and
+  # that is reported as a probe error, never as "not published".
   let queryRemote = if answeredScope.len > 0: answeredScope else: "origin"
   let head = runGitQuery(payload, ["-C", repoPath, "rev-parse", "HEAD"])
   if head.exitCode == 0:
     let headSha = head.output.strip()
     let tips = runGitQuery(payload,
       ["-C", repoPath, "ls-remote", "--heads", queryRemote])
-    if tips.exitCode == 0:
-      for raw in tips.output.splitLines:
-        # ``ls-remote`` lines are ``<sha>\trefs/heads/<branch>``.
-        let fields = raw.splitWhitespace()
-        if fields.len > 0 and fields[0] == headSha:
-          return (ok: true, published: true, scopedRemote: answeredScope,
-            diagnostic: "")
+    if tips.exitCode != 0:
+      return (ok: false, published: false, scopedRemote: answeredScope,
+        diagnostic: "cannot reach remote '" & queryRemote &
+          "' to check whether HEAD is published: " & tips.output.strip())
+    for raw in tips.output.splitLines:
+      # ``ls-remote`` lines are ``<sha>\trefs/heads/<branch>``.
+      let fields = raw.splitWhitespace()
+      if fields.len == 0:
+        continue
+      let tipSha = fields[0]
+      if tipSha == headSha:
+        return (ok: true, published: true, scopedRemote: answeredScope,
+          diagnostic: "")
+      # Is HEAD an ancestor of this remote tip? Make the tip's object present
+      # first (a targeted fetch of that one commit), then test ancestry.
+      if runGitQuery(payload, ["-C", repoPath, "cat-file", "-e",
+          tipSha & "^{commit}"]).exitCode != 0:
+        discard runGitQuery(payload, ["-C", repoPath, "fetch", "--no-tags",
+          "--quiet", queryRemote, tipSha])
+      if runGitQuery(payload, ["-C", repoPath, "merge-base",
+          "--is-ancestor", headSha, tipSha]).exitCode == 0:
+        return (ok: true, published: true, scopedRemote: answeredScope,
+          diagnostic: "")
   (ok: true, published: false, scopedRemote: answeredScope, diagnostic: "")
 
 proc writeReceipt(receiptPath, content: string) =
@@ -821,6 +955,10 @@ proc renderFetchReceipt(payload: GitVcsPayload; headSha, fetchOutput: string): s
   result.add("operation\tfetch\n")
   result.add("remote-name\t" & payload.remoteName & "\n")
   result.add("repo-path\t" & payload.repoPath & "\n")
+  # Only a branch-scoped fetch names its branch, so the receipt of an
+  # ordinary whole-remote fetch is byte-identical to what it always was.
+  if payload.branchName.len > 0:
+    result.add("branch\t" & payload.branchName & "\n")
   result.add("head-sha\t" & headSha & "\n")
   result.add("git-version\t" & payload.identityVersion & "\n")
   result.add("git-identity\t" & payload.identityDigestHex & "\n")
@@ -1146,7 +1284,18 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     let registered = registerLeafWithPool(payload.binaryPath, target,
       payload.referencePath)
     if registered.len > 0 and not registered.startsWith("could not write"):
-      let copied = runGit(payload, ["-C", target, "repack", "-a", "-d", "-q"])
+      # The copy is a repack, so a stale multi-pack-index is rewritten first,
+      # and the repack does not run when it cannot be (a stale index is
+      # rewritten, never trusted). The checkout then keeps borrowing, and
+      # the reset below decides whether it can.
+      let staleIndex = refuseOnStaleMultiPackIndex(payload.binaryPath,
+        target / ".git")
+      let copied =
+        if staleIndex.len > 0: (exitCode: 1, output: staleIndex)
+        else: runGit(payload, ["-C", target, "repack", "-a", "-d", "-q"])
+      if staleIndex.len > 0:
+        notice = target & " could not copy the objects it uses: " &
+          staleIndex
       if copied.exitCode == 0:
         try: removeFile(target / ".git" / "objects" / "info" / "alternates")
         except OSError: discard
@@ -1271,6 +1420,22 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     return partial
   succeeded()
 
+proc branchFetchRefspec*(remoteName, branchName: string): string =
+  ## The refspec that refreshes ``refs/remotes/<remoteName>/<branchName>``
+  ## from the remote's ``refs/heads/<branchName>`` and nothing else.
+  "+refs/heads/" & branchName & ":refs/remotes/" & remoteName & "/" &
+    branchName
+
+proc remoteLacksBranch(payload: GitVcsPayload;
+                       target, remoteName, branchName: string): bool =
+  ## Whether ``remoteName`` answered and has no ``refs/heads/<branchName>``.
+  ## False when it has the branch AND when the probe itself failed (exit 128:
+  ## unreachable, unknown remote), so a caller never reads a network failure
+  ## as an absent branch.
+  let probe = runGit(payload, ["-C", target, "ls-remote", "--exit-code",
+    "--heads", remoteName, "refs/heads/" & branchName])
+  probe.exitCode == 2
+
 proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
   let target = absoluteRepoPath(payload, cwd)
   if not hasGitEntry(target):
@@ -1293,6 +1458,19 @@ proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     fetchArgs.add("--depth")
     fetchArgs.add($payload.depth)
   fetchArgs.add(payload.remoteName)
+  # A branch-scoped fetch names the branch it refreshes as an explicit
+  # refspec. Without one, ``git fetch <remote>`` fetches whatever the
+  # checkout's ``remote.<remote>.fetch`` configuration says, and a narrow
+  # (``clone --single-branch``) refspec naming a branch the remote has since
+  # renamed or deleted fails the whole fetch with "couldn't find remote ref",
+  # even though the branch the caller asked for is there. The explicit refspec
+  # makes the result independent of that configuration and of the current
+  # branch's upstream. Leading ``+``: a remote-tracking ref follows the remote
+  # even across a force-push, as the default refspec does
+  # (https://git-scm.com/docs/git-fetch#_configured_remote_tracking_branches).
+  let branchScoped = payload.branchName.len > 0
+  if branchScoped:
+    fetchArgs.add(branchFetchRefspec(payload.remoteName, payload.branchName))
   withCheckoutVcsLock(target,
       (block: return failed("fetch-lock-failed", "could not lock checkout: " & target))):
     var res: tuple[exitCode: int; output: string]
@@ -1304,39 +1482,38 @@ proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
         break
       sleep(25 * (attempt + 1))
     if res.exitCode != 0:
-      return failed("fetch-failed",
-        "git fetch exited " & $res.exitCode & ": " & res.output.trimmed)
+      # An explicit refspec whose source the remote does not have is a fetch
+      # error in git, but for a branch-scoped fetch it is an answer, not a
+      # failure: the branch is absent, and the caller decides what an absent
+      # branch means from the remote-tracking ref it reads next (a declared
+      # role refuses as ``no_role_ref`` / ``mainline_unresolved``,
+      # Workspace-Branch-Roles.md §2.2). ``ls-remote --exit-code`` tells the
+      # two apart without parsing git's message: it exits 2 exactly when the
+      # remote answered and no ref matched
+      # (https://git-scm.com/docs/git-ls-remote#Documentation/git-ls-remote.txt---exit-code),
+      # so an unreachable remote still fails the fetch below.
+      if not branchScoped or not remoteLacksBranch(payload, target,
+          payload.remoteName, payload.branchName):
+        return failed("fetch-failed",
+          "git fetch exited " & $res.exitCode & ": " & res.output.trimmed)
+      # The remote has no such branch, so a remote-tracking ref left by an
+      # earlier fetch names a branch that no longer exists. Remove it, as
+      # ``git fetch --prune`` would: otherwise the caller reads that stale
+      # tip and reconciles with, switches to or cuts from a deleted branch
+      # instead of refusing it (Workspace-Branch-Roles.md §2.2).
+      let staleRef = "refs/remotes/" & payload.remoteName & "/" &
+        payload.branchName
+      let stale = runGit(payload, ["-C", target, "update-ref", "-d", staleRef])
+      if stale.exitCode != 0:
+        return failed("fetch-prune-failed",
+          "git update-ref -d " & staleRef & " exited " & $stale.exitCode &
+          ": " & stale.output.trimmed)
     let headRes = resolveHeadSha(payload, target)
     if not headRes.ok:
       return failed("fetch-head-probe-failed", headRes.diagnostic)
     let receipt = renderFetchReceipt(payload, headRes.sha, res.output)  # git-merged-text: the receipt is content-addressed on fetch's report
     writeReceipt(receiptPath, receipt)
     return succeeded()
-
-proc executeSwitch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
-  let target = absoluteRepoPath(payload, cwd)
-  if not hasGitEntry(target):
-    return failed("switch-target-missing",
-      "switch target is not a git working tree: " & target)
-  # Refuse on a dirty tree BEFORE invoking git switch — the contract
-  # field is ``reason = "dirty"``, not a string match on git's output
-  # (M2 design rule 4).
-  let cleanRes = workingTreeIsClean(payload, target)
-  if not cleanRes.ok:
-    return failed("switch-status-probe-failed", cleanRes.diagnostic)
-  if not cleanRes.clean:
-    return failed("dirty",
-      "git switch refused: working tree is dirty at " & target)
-  let res = runGit(payload, ["-C", target, "switch", payload.branchName])
-  if res.exitCode != 0:
-    return failed("switch-failed",
-      "git switch exited " & $res.exitCode & ": " & res.output.trimmed)
-  let headRes = resolveHeadSha(payload, target)
-  if not headRes.ok:
-    return failed("switch-head-probe-failed", headRes.diagnostic)
-  let receipt = renderSwitchReceipt(payload, headRes.sha)
-  writeReceipt(receiptPath, receipt)
-  succeeded()
 
 proc resolveBranchSha(payload: GitVcsPayload; repoPath, branchName: string):
     tuple[exists: bool; sha: string; diagnostic: string] =
@@ -1365,6 +1542,63 @@ proc resolveBranchSha(payload: GitVcsPayload; repoPath, branchName: string):
   (exists: false, sha: "",
     diagnostic: "git rev-parse --verify failed (" & $res.exitCode & "): " &
       res.diagnostic)
+
+proc executeSwitch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
+  let target = absoluteRepoPath(payload, cwd)
+  if not hasGitEntry(target):
+    return failed("switch-target-missing",
+      "switch target is not a git working tree: " & target)
+  # Refuse on a dirty tree BEFORE invoking git switch — the contract
+  # field is ``reason = "dirty"``, not a string match on git's output
+  # (M2 design rule 4).
+  let cleanRes = workingTreeIsClean(payload, target)
+  if not cleanRes.ok:
+    return failed("switch-status-probe-failed", cleanRes.diagnostic)
+  if not cleanRes.clean:
+    return failed("dirty",
+      "git switch refused: working tree is dirty at " & target)
+  # A switch that names ``remoteName`` creates a missing local branch from
+  # ``refs/remotes/<remoteName>/<branch>`` explicitly and records its
+  # upstream itself. A bare ``git switch <branch>`` would guess that remote
+  # branch instead, and git's guess goes through the remote's CONFIGURED
+  # fetch refspecs: in a ``clone --single-branch`` checkout they map no
+  # other branch, so the guess fails with "invalid reference" although the
+  # remote-tracking ref the preceding fetch wrote is right there
+  # (https://git-scm.com/docs/git-switch#Documentation/git-switch.txt---guess).
+  let local = resolveBranchSha(payload, target, payload.branchName)
+  if local.diagnostic.len > 0:
+    return failed("switch-probe-failed", local.diagnostic)
+  if payload.remoteName.len > 0 and not local.exists:
+    let remoteRef = "refs/remotes/" & payload.remoteName & "/" &
+      payload.branchName
+    let create = runGit(payload, ["-C", target, "switch", "--no-track",
+      "-c", payload.branchName, remoteRef])
+    if create.exitCode != 0:
+      return failed("switch-failed",
+        "git switch -c " & payload.branchName & " " & remoteRef &
+        " exited " & $create.exitCode & ": " & create.output.trimmed)
+    # The upstream ``git switch --track`` would have written, written
+    # directly: ``--track`` validates the start point against the same
+    # configured refspecs (https://git-scm.com/docs/git-config#Documentation/git-config.txt-branchltnamegtremote).
+    for (key, value) in [("remote", payload.remoteName),
+                         ("merge", "refs/heads/" & payload.branchName)]:
+      let cfg = runGit(payload, ["-C", target, "config",
+        "branch." & payload.branchName & "." & key, value])
+      if cfg.exitCode != 0:
+        return failed("switch-track-failed",
+          "git config branch." & payload.branchName & "." & key &
+          " exited " & $cfg.exitCode & ": " & cfg.output.trimmed)
+  else:
+    let res = runGit(payload, ["-C", target, "switch", payload.branchName])
+    if res.exitCode != 0:
+      return failed("switch-failed",
+        "git switch exited " & $res.exitCode & ": " & res.output.trimmed)
+  let headRes = resolveHeadSha(payload, target)
+  if not headRes.ok:
+    return failed("switch-head-probe-failed", headRes.diagnostic)
+  let receipt = renderSwitchReceipt(payload, headRes.sha)
+  writeReceipt(receiptPath, receipt)
+  succeeded()
 
 proc executeBranchCreate(payload: GitVcsPayload;
                          cwd, receiptPath: string): ActionResult =
@@ -1485,6 +1719,81 @@ proc executeForkBranch(payload: GitVcsPayload;
   writeReceipt(receiptPath, renderForkBranchReceipt(payload, wanted, outcome))
   succeeded()
 
+const CatalogPinRefPrefix* = "refs/reprobuild/catalog-pins/"
+  ## Where a pinned refresh keeps a commit it had to fetch by id. A commit no
+  ## branch of the remote advertises would otherwise be referenced by nothing
+  ## in the pool (only ``FETCH_HEAD``), and a later manual ``git gc`` would
+  ## prune it. ``repro ws sync``'s ``fetch --all --prune`` prunes only under
+  ## its own refspec, so the ref survives it.
+
+proc pinPresent(payload: GitVcsPayload; bare: string): bool =
+  ## Whether the shared bare holds the pinned commit AND every object of its
+  ## tree, answered from the local store alone (lazy fetch is off, see
+  ## ``gitEnvFor``), so an offline host with the pin present is served
+  ## without the network. The tree matters, not only the commit: in a
+  ## filtered (``blob:none``) pool a refresh brings commits and trees and no
+  ## blobs, and discovery, which never fetches, reads the artifact blobs.
+  ## ``--missing=print`` lists each absent object as ``?<oid>``, the commit
+  ## included; ``--no-walk`` keeps it to this one commit, not its history.
+  let res = runGitQuery(payload, ["--git-dir=" & bare, "rev-list",
+    "--objects", "--no-walk", "--missing=print", payload.revision])
+  if res.exitCode != 0:
+    return false
+  for line in res.output.splitLines():
+    if line.startsWith("?"):
+      return false
+  true
+
+proc pinOriginDefect(payload: GitVcsPayload; bare: string): string =
+  ## Why an EXISTING shared bare must not be fetched into for this pin, or
+  ## "". It must say it is a clone of the import's remote: exactly one
+  ## ``remote.origin.url``, with the remote's canonical identity
+  ## (Federated-Catalog-Imports.md § Where the objects come from). Discovery
+  ## repeats the full check, URL shape and ``insteadOf`` included, before it
+  ## reads anything; this one only keeps the fetch out of a clone of another
+  ## repository, which it would otherwise fill with that repository's objects.
+  ##
+  ## It deliberately does not check the ``insteadOf``-applied URL
+  ## (``remote get-url``). That URL is what the fetch uses, and the fetch is
+  ## specified to honour the user's git configuration (manager ruling 2), so
+  ## a transport rewrite there is the user's choice; discovery refuses a
+  ## rewritten origin on its own read, before and after this action.
+  let res = runGitQuery(payload, ["--git-dir=" & bare, "config", "--get-all",
+    "remote.origin.url"])
+  var urls: seq[string] = @[]
+  for line in res.output.splitLines():
+    if line.strip().len > 0:
+      urls.add(line.strip())
+  if urls.len != 1:
+    return "the shared clone at " & bare & " names " & $urls.len &
+      " remote.origin.url values, not exactly one"
+  if canonicalRemoteIdentity(urls[0]) !=
+      canonicalRemoteIdentity(payload.remoteUrl):
+    return "the shared clone at " & bare & " is a clone of " & urls[0] &
+      ", not of " & payload.remoteUrl & "; it is not fetched into"
+  ""
+
+proc fetchPinById(payload: GitVcsPayload; bare: string):
+    tuple[exitCode: int; output: string] =
+  # git-merged-reader: a fetch, whose stderr is the diagnostic; the caller only quotes it in a refusal
+  ## Fetch the pinned commit by id from ``origin`` into
+  ## ``CatalogPinRefPrefix & <commit>``, never shallow, and complete. Run only
+  ## when the refresh left the pin incomplete: no advertised branch reaches
+  ## the commit, or the pool's filter left its blobs behind.
+  ##
+  ## ``--no-filter`` overrides the pool's ``partialclonefilter``.
+  ## ``--refetch`` is needed as well: a pool that has the commit without its
+  ## blobs tells the remote it "has" that commit, and the remote then sends
+  ## nothing, so a plain unfiltered fetch repairs nothing (measured with git
+  ## 2.54). ``--refetch`` ignores what the pool claims to have and receives
+  ## everything reachable from the pin, which is the full history and never
+  ## a shallow one. https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---refetch
+  var args = sharedBareSafetyArgs()
+  args.add(["-C", bare, "fetch", "--refetch", "--no-filter", "--no-tags",
+    "--quiet", "origin",
+    "+" & payload.revision & ":" & CatalogPinRefPrefix & payload.revision])
+  runGit(payload, args)
+
 proc executeRefreshBare(payload: GitVcsPayload;
                         cwd, receiptPath: string): ActionResult {.gcsafe.} =
   ## RA-27 — clone-if-missing / fetch-if-present the RA-5 shared bare for
@@ -1502,12 +1811,40 @@ proc executeRefreshBare(payload: GitVcsPayload;
   ## expire objects that checkouts in other workspaces still borrow, and
   ## rewrite the commit-graph layers they chain onto). One preparation proc
   ## for every refresh path is what keeps the two from drifting apart again.
+  ##
+  ## With a pinned ``revision`` (``isPinnedRefresh``, the home-profile catalog
+  ## fetch), the same refresh is bracketed by the pin: an existing bare is
+  ## checked to be a clone of ``remoteUrl`` first and is never fetched into
+  ## otherwise; a bare that already holds the commit is left alone with no
+  ## network use (outcome ``present``); after the refresh, a commit still
+  ## missing is fetched by id (``fetchPinById``), and one the remote does not
+  ## serve fails the action. Federated-Catalog-Imports.md § Home profiles,
+  ## "Fetching the pin"; Edge-Derived-Identities.md § 6.1.
   let bare = payload.repoPath
+  let pinned = payload.isPinnedRefresh
+  if pinned and not isCommitSha(payload.revision):
+    return failed("refresh-bare-bad-pin", "the pinned revision " &
+      payload.revision.escape() & " is not a full 40-hex commit id")
   var outcome = "fetched"
   var checkLeaves = false
   withCacheEntryVcsLock(bare,
       (block: return failed("refresh-bare-lock-failed", "could not lock shared bare: " & bare))):
-    if dirExists(bare / "objects") or dirExists(bare / ".git"):
+    let existed = dirExists(bare / "objects") or dirExists(bare / ".git")
+    if pinned and not existed and dirExists(bare):
+      # Something that is not a clone sits at the clone's path. The clone arm
+      # below removes the directory after a failed clone, which is right for
+      # a half-made clone of its own and wrong for whatever this is: refuse
+      # and leave it alone.
+      return failed("refresh-bare-not-a-clone", "the path " & bare &
+        " exists and is not a git repository; it is left alone. Move it " &
+        "aside and re-run")
+    if pinned and existed:
+      let defect = pinOriginDefect(payload, bare)
+      if defect.len > 0:
+        return failed("refresh-bare-foreign-origin", defect)
+    if pinned and existed and pinPresent(payload, bare):
+      outcome = "present"
+    elif existed:
       let prepared = prepareSharedBare(payload.binaryPath, bare)
       if prepared.len > 0:
         return failed("refresh-bare-prepare-failed", prepared)
@@ -1565,6 +1902,18 @@ proc executeRefreshBare(payload: GitVcsPayload;
           return failed("refresh-bare-prepare-failed",
             "cloned the shared bare but " & prepared)
         outcome = "cloned"
+    if pinned and outcome != "present" and not pinPresent(payload, bare):
+      let byId = fetchPinById(payload, bare)
+      if byId.exitCode == 0 and pinPresent(payload, bare):
+        outcome &= "+pin-by-id"
+      else:
+        return failed("refresh-bare-commit-unserved",
+          "the remote " & payload.remoteUrl & " did not serve commit " &
+            payload.revision & " with its complete tree (a full refresh, " &
+            "then an unfiltered fetch of that commit by id" &
+            (if byId.exitCode != 0: ", which failed (" & $byId.exitCode &
+               "): " & byId.output.trimmed
+             else: ", which succeeded without bringing it") & ")")
   # Shared-Clone-Pool-Integrity §4.2: a refresh is what strands a rewritten
   # upstream's old commits, so every leaf registered with this pool is
   # checked right after it (outside the bare lock so lock ordering remains
@@ -1579,6 +1928,8 @@ proc executeRefreshBare(payload: GitVcsPayload;
   receipt.add("operation\trefresh-bare\n")
   receipt.add("remote-url\t" & payload.remoteUrl & "\n")
   receipt.add("bare-path\t" & bare & "\n")
+  if pinned:
+    receipt.add("pinned-revision\t" & payload.revision & "\n")
   receipt.add("outcome\t" & outcome & "\n")
   receipt.add("git-version\t" & payload.identityVersion & "\n")
   writeReceipt(receiptPath, receipt)
@@ -1682,7 +2033,27 @@ proc executeMergeFf(payload: GitVcsPayload;
   # effort — a submodule-update failure must NOT fail the fast-forward itself
   # (the superproject IS fast-forwarded), mirroring how ``git pull`` treats
   # submodule recursion.
+  #
+  # A submodule that borrows from a partial shared pool, directly or through
+  # a leaf of it, reads the new commit's trees through its alternates but can
+  # fetch a blob the pool only promises only through a promisor remote of its
+  # own. Without one git's checkout leaves those files out of the work tree
+  # (Shared-Clone-Pool-Integrity §3.4, "Submodules"), so each populated
+  # submodule gets the refetch chain first. Only pools under the host's
+  # shared-clone cache are configured, as the detector only ever writes into
+  # pools reprobuild owns; the cache root is resolved from this checkout's
+  # path, as ``defaultCacheRoot`` resolves it for the workspace (the
+  # payload does not carry it). Report mode: nothing in the work tree is
+  # written here; restoring files an earlier checkout left out is the
+  # detector's repair (sync, ``repro health --fix``).
   if fileExists(target / ".gitmodules"):
+    # ``defaultCacheRoot`` reads the process environment through a closure,
+    # which the effect system cannot prove GC-safe; it touches no GC'd global.
+    var cacheRoot = ""
+    {.cast(gcsafe).}:
+      cacheRoot = defaultCacheRoot(target)
+    discard checkSubmoduleLeaves(payload.binaryPath, target, lcmReport,
+      cacheRoot)
     discard runGit(payload,
       ["-C", target, "submodule", "update", "--recursive"])
   let headRes = resolveHeadSha(payload, target)
@@ -1964,9 +2335,9 @@ proc executeForcePushRebase(payload: GitVcsPayload;
             preRewriteHead.sha & " and is UNCHANGED"
         else:
           "; the checkout could NOT be restored automatically (" &
-            restoreRes.output.trimmed & ") — recover it with 'git -C " &
+            restoreRes.output.trimmed & ") — recover it with `git -C " &
             remedyPathWord(target) & " reset --hard " &
-            quoteShellPosix(backupRef) & "'"
+            quoteShellPosix(backupRef) & "`"
       return failed("cherry-pick-failed",
         "git cherry-pick " & commit & " failed: " & cpRes.output.trimmed &
           " (replaying " & $commitsToCherryPick.len &
@@ -1990,8 +2361,8 @@ proc executeForcePushRebase(payload: GitVcsPayload;
     ", replaying " & $commitsToCherryPick.len & " local commit(s) (" &
     $alreadyUpstream & " already upstream); the pre-rewrite tip " &
     preRewriteHead.sha & " is kept at " & backupRef &
-    " (recover with 'git -C " & remedyPathWord(payload.repoPath) &
-    " reset --hard " & quoteShellPosix(backupRef) & "')"
+    " (recover with `git -C " & remedyPathWord(payload.repoPath) &
+    " reset --hard " & quoteShellPosix(backupRef) & "`)"
   done
 
 type
@@ -2143,13 +2514,23 @@ proc buildPayload(identity: GitToolIdentity; op: GitVcsOp;
 proc gitCloneAction*(id: string; identity: GitToolIdentity;
                      remoteUrl, repoPath, receiptPath: string;
                      revision = ""; cwd = ""; deps: openArray[string] = [];
-                     cacheable = true; referencePath = "";
+                     cacheable = false; referencePath = "";
                      cloneFilter = ""; depth = 0;
                      singleBranch = false): BuildAction =
-  ## Construct a cacheable clone action. The receipt path is the
-  ## action's declared output and the unit of caching (per M2 design
-  ## rule 1). ``revision``, when non-empty, is passed as ``--branch``
-  ## to ``git clone``.
+  ## Construct a clone action. The receipt path is the action's declared
+  ## output. ``revision``, when non-empty, is passed as ``--branch`` to
+  ## ``git clone``.
+  ##
+  ## ``cacheable`` defaults to ``false`` (like ``gitSwitchAction``): the
+  ## clone's EFFECT is the working tree at ``repoPath``, which is not a
+  ## declared output and which the action cache does not hold. A cache hit
+  ## restores only the receipt, so a clone served from the cache after the
+  ## checkout was deleted would report success while no checkout exists,
+  ## and a re-run of a workspace verb would not recreate the deleted
+  ## checkout. Every caller schedules a clone only for a checkout that is
+  ## missing, so caching never saves real work: a completed repo is skipped
+  ## before any action is built. ``cacheable = true`` remains available for
+  ## a caller that only needs the receipt.
   ##
   ## The action fingerprint folds the ``GitToolIdentity.digest`` so
   ## two workspaces resolving to different git binaries cannot share
@@ -2186,17 +2567,28 @@ proc gitFetchAction*(id: string; identity: GitToolIdentity;
                      remoteName, repoPath, receiptPath: string;
                      cwd = ""; deps: openArray[string] = [];
                      cacheable = true;
-                     cloneFilter = ""; depth = 0): BuildAction =
+                     cloneFilter = ""; depth = 0;
+                     branchName = ""): BuildAction =
   ## Construct a cacheable fetch action. The fingerprint includes the
   ## ``repoPath`` because a fetch is a working-tree-local operation:
   ## two workspaces with the same remote name but different working
   ## trees must NOT share a cache entry.
   ##
+  ## ``branchName``, when set, scopes the fetch to that one branch: it fetches
+  ## ``+refs/heads/<branchName>:refs/remotes/<remoteName>/<branchName>``
+  ## explicitly instead of the checkout's configured refspecs, and a remote
+  ## that has no such branch is not a failure (the remote-tracking ref is
+  ## simply not refreshed). A caller that refreshes one known branch -- a
+  ## branch role's, or a switch target's -- passes it, so a narrow or stale
+  ## ``remote.<name>.fetch`` in the checkout cannot fail the refresh
+  ## (CLI/branch.md §"Fetching"). It is part of the fingerprint: a
+  ## branch-scoped fetch and a whole-remote fetch refresh different refs.
+  ##
   ## RA-14 — ``cloneFilter``/``depth`` carry the partial/shallow knobs
   ## onto the fetch (``--filter``/``--depth``) for develop-mode
   ## deepen-on-demand. They are excluded from the fingerprint (they do
   ## not change the resolved tree).
-  let payload = buildPayload(identity, gvoFetch, "", remoteName, "",
+  let payload = buildPayload(identity, gvoFetch, "", remoteName, branchName,
     "", repoPath, receiptPath, cloneFilter = cloneFilter, depth = depth)
   result = builtinAction(bakWorkspaceVcs, id, cwd = cwd,
     deps = deps, outputs = @[receiptPath], cacheable = cacheable,
@@ -2212,7 +2604,8 @@ proc gitFetchAction*(id: string; identity: GitToolIdentity;
 proc gitSwitchAction*(id: string; identity: GitToolIdentity;
                       branchName, repoPath, receiptPath: string;
                       cwd = ""; deps: openArray[string] = [];
-                      cacheable = false): BuildAction =
+                      cacheable = false;
+                      trackRemote = ""): BuildAction =
   ## Construct a switch action. The executor refuses on a dirty working
   ## tree and surfaces ``reason = "dirty"`` via the ``ActionResult`` (per
   ## M2 design rule 4).
@@ -2227,7 +2620,13 @@ proc gitSwitchAction*(id: string; identity: GitToolIdentity;
   ## would report ``switched`` while HEAD never moved. ``git switch`` is
   ## idempotent (already-on-branch is a safe no-op), so always executing is
   ## both correct and cheap.
-  let payload = buildPayload(identity, gvoSwitch, "", "", branchName,
+  ##
+  ## ``trackRemote``, when set, is the remote whose
+  ## ``refs/remotes/<trackRemote>/<branchName>`` a MISSING local branch is
+  ## created from, with that remote's branch recorded as its upstream. It is
+  ## explicit, so it does not depend on the checkout's configured fetch
+  ## refspecs the way ``git switch``'s own remote-branch guess does.
+  let payload = buildPayload(identity, gvoSwitch, "", trackRemote, branchName,
     "", repoPath, receiptPath)
   result = builtinAction(bakWorkspaceVcs, id, cwd = cwd,
     deps = deps, outputs = @[receiptPath], cacheable = cacheable,
@@ -2298,13 +2697,18 @@ proc gitForkBranchAction*(id: string; identity: GitToolIdentity;
 proc gitRefreshBareAction*(id: string; identity: GitToolIdentity;
                            remoteUrl, barePath, receiptPath: string;
                            cwd = ""; deps: openArray[string] = [];
-                           cacheable = false): BuildAction =
+                           cacheable = false;
+                           pinnedRevision = ""): BuildAction =
   ## RA-27 — engine action for the RA-5 shared-bare warm-up, so the per-URL
   ## network work runs on the ``vcs/fetch`` pool instead of a serial loop.
   ## ``cacheable = false``: the bare's freshness is live remote state, not a
   ## function of the declared inputs.
+  ##
+  ## ``pinnedRevision`` (a full commit id) makes it the home-profile catalog
+  ## fetch: the action succeeds only with that commit in the bare (see
+  ## ``executeRefreshBare``). It is part of the payload, so it is fingerprinted.
   let payload = buildPayload(identity, gvoRefreshBare, remoteUrl, "", "",
-    "", barePath, receiptPath)
+    pinnedRevision, barePath, receiptPath)
   result = builtinAction(bakWorkspaceVcs, id, cwd = cwd,
     deps = deps, outputs = @[receiptPath], cacheable = cacheable,
     weakFingerprint = actionFingerprint(payload),

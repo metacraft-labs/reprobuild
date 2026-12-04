@@ -6,9 +6,11 @@
 ## emit), and ``collectFingerprint`` runs against a real fixture directory
 ## tree in a temporary directory with ``live = false``, which reads only
 ## files. The live components (units, sysctl, mounts, listeners) are
-## exercised end to end by the VM gates under ``tests/e2e/addon``.
+## exercised end to end by the VM gates under ``tests/e2e/addon``; the
+## memory-derived sysctl fields (``withoutMemoryDerived``) are a pure
+## function tested here.
 
-import std/[os, strutils, unittest]
+import std/[os, strutils, tempfiles, unittest]
 
 import repro_addon/fingerprint
 
@@ -121,6 +123,83 @@ session-4.scope loaded active running Session 4 of User root
     check isVolatileSysctl("fs.binfmt_misc.status")
     check not isVolatileSysctl("kernel.random.poolsize")
     check not isVolatileSysctl("net.ipv4.ip_forward")
+  test "memory-derived sysctl fields are dropped, the others kept":
+    # The maximum of tcp_rmem/tcp_wmem and the whole of tcp_mem/udp_mem
+    # follow the boot's free memory (MemoryDerivedSysctlFields).
+    check withoutMemoryDerived("net.ipv4.tcp_rmem", "4096 131072 14894464") ==
+      (true, "4096 131072 -")
+    check withoutMemoryDerived("net.ipv4.tcp_rmem", "4096 131072 14894496") ==
+      withoutMemoryDerived("net.ipv4.tcp_rmem", "4096 131072 14894464")
+    # A change to a field that is not memory-derived still shows.
+    check withoutMemoryDerived("net.ipv4.tcp_rmem", "8192 131072 1") !=
+      withoutMemoryDerived("net.ipv4.tcp_rmem", "4096 131072 1")
+    check withoutMemoryDerived("net.ipv4.tcp_wmem", "4096 16384 4194304") ==
+      (true, "4096 16384 -")
+    check not withoutMemoryDerived("net.ipv4.tcp_mem", "21816 29090 43632").keep
+    check not withoutMemoryDerived("net.ipv4.udp_mem", "1 2 3").keep
+    check withoutMemoryDerived("net.ipv4.ip_forward", "1") == (true, "1")
+    check not withoutMemoryDerived("kernel.threads-max", "15437").keep
+  test "every sysctl a stock base sizes from memory is dropped":
+    # Measured 2026-11-29: on debian-12-amd64 (no add-on) each of these
+    # differed between 2 GiB and 4 GiB of memory, e.g. kernel.threads-max
+    # 15657 / 31243, fs.inotify.max_user_watches 15268 / 30467,
+    # vm.min_free_kbytes 45056 / 67584, user.max_net_namespaces 7828 / 15621,
+    # net.ipv4.tcp_mem "22692 30259 45384" / "45675 60903 91350"; and on
+    # ubuntu-26.04 the tcp_rmem maximum moved between two boots at 2 GiB
+    # (14894432, 14894496). The same keys moved on debian-13 and
+    # ubuntu-24.04.
+    for k in ["kernel.threads-max", "fs.inotify.max_user_watches",
+              "fs.fanotify.max_user_marks", "fs.epoll.max_user_watches",
+              "user.max_inotify_watches", "user.max_fanotify_marks",
+              "user.max_net_namespaces", "user.max_user_namespaces",
+              "vm.min_free_kbytes", "net.ipv4.tcp_mem", "net.ipv4.udp_mem",
+              "net.ipv4.tcp_max_orphans", "net.ipv4.tcp_ehash_entries",
+              "net.ipv4.udp_hash_entries", "net.ipv4.tcp_max_syn_backlog",
+              "net.ipv4.tcp_max_tw_buckets"]:
+      check isMemoryDerivedSysctl(k)
+    check withoutMemoryDerived("net.ipv4.tcp_rmem", "4096 131072 14894432") ==
+      withoutMemoryDerived("net.ipv4.tcp_rmem", "4096 131072 14894496")
+    # A configuration value that did not move is still recorded.
+    check not isMemoryDerivedSysctl("net.ipv4.ip_forward")
+    check not isMemoryDerivedSysctl("kernel.pid_max")
+  test "/dev's devtmpfs limits count only when the host configures them":
+    # Measured 2026-11-29 on a stock debian-12-amd64 guest (no add-on, no
+    # /etc/fstab entry for /dev, no dev.mount unit): size=1002092k,
+    # nr_inodes=250523 with 2 GiB of memory and size=1999588k,
+    # nr_inodes=499897 with 4 GiB; and 2026-11-27 on ubuntu-24.04,
+    # size=987968k,nr_inodes=246992 and size=987964k,nr_inodes=246991 one
+    # boot apart.
+    let d2g = "22 30 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev " &
+              "rw,size=1002092k,nr_inodes=250523,mode=755,inode64"
+    let d4g = d2g.replace("size=1002092k,nr_inodes=250523",
+                          "size=1999588k,nr_inodes=499897")
+    check parseMountinfo(d2g, devConfigured = false) ==
+      @[(key: "/dev", value: "devtmpfs udev rw,nosuid,relatime rw,mode=755,inode64")]
+    check parseMountinfo(d2g, devConfigured = false) ==
+      parseMountinfo(d4g, devConfigured = false)
+    check withoutDevtmpfsDefaults("rw,size=987968k,nr_inodes=246992,mode=755,inode64") ==
+      withoutDevtmpfsDefaults("rw,size=987964k,nr_inodes=246991,mode=755,inode64")
+    # Configured (an fstab line or a dev.mount unit): every option counts.
+    check "size=1002092k" in parseMountinfo(d2g, devConfigured = true)[0].value
+    check parseMountinfo(d2g, devConfigured = true) !=
+      parseMountinfo(d4g, devConfigured = true)
+    # Only /dev's devtmpfs is affected.
+    let other = d2g.replace(" /dev ", " /mnt/d ")
+    check "size=1002092k" in parseMountinfo(other, devConfigured = false)[0].value
+  test "an fstab entry for /dev is recognised, a comment or another mount is not":
+    check fstabMountsDev("devtmpfs /dev devtmpfs size=4m,mode=755 0 0\n")
+    check not fstabMountsDev("# devtmpfs /dev devtmpfs size=4m 0 0\n" &
+                             "UUID=x / ext4 defaults 0 1\n")
+    check not fstabMountsDev("tmpfs /dev/shm tmpfs defaults 0 0\n")
+    # A fixture tree with neither: not configured; with a dev.mount drop-in
+    # or an fstab line: configured.
+    let root = createTempDir("fp-dev-", "")
+    defer: removeDir(root)
+    createDir(root / "etc")
+    writeFile(root / "etc/fstab", "UUID=x / ext4 defaults 0 1\n")
+    check not devMountConfigured(root)
+    createDir(root / "etc/systemd/system/dev.mount.d")
+    check devMountConfigured(root)
 
 suite "canonical text, diff and expectations":
   proc sample(): Fingerprint =

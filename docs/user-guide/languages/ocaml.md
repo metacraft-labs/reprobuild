@@ -19,13 +19,13 @@ Layout:
 
 ```text
 my-ocaml-pkg/
-  reprobuild.nim
+  repro.nim
   dune-project
   dune
   hello.ml
 ```
 
-Minimal `reprobuild.nim`:
+Minimal `repro.nim`:
 
 ```nim
 import repro_project_dsl
@@ -107,11 +107,3 @@ A follow-up provisioning milestone will automate this.
 - **No `dune utop` / REPL integration.**
 - **No interface (`.mli`) tracking in reprobuild's graph.** Dune
   handles it; reprobuild's view is opaque.
-
-## See also
-
-- `Language-Conventions/OCaml.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

@@ -36,6 +36,9 @@
 ## on every execution, so "was re-run" is a fact about the filesystem
 ## and not merely the engine's bookkeeping agreeing with itself.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import repro_build_engine

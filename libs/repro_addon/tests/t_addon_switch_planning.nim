@@ -10,11 +10,11 @@
 ## primitives on a temporary tree. The switch's behaviour against a real
 ## systemd, kernel and store is the VM gates' job (``tests/e2e/addon``).
 
-import std/[os, posix, strutils, tables, unittest]
+import std/[os, posix, sequtils, strutils, tables, unittest]
 
 import repro_elevation/nofollow_write
 import repro_infra
-import repro_addon/[fingerprint, ledger, static_tree, transitions]
+import repro_addon/[fingerprint, generation0, ledger, static_tree, transitions]
 
 proc facts(unit: string; active = true; enabled = true): UnitFacts =
   UnitFacts(unit: unit, address: "systemUnit:" & unit, owned: true,
@@ -77,6 +77,42 @@ suite "transition planning (§7.3)":
     f.restartHeld = true
     let ts = planTransitions(@[f])
     check ts.len == 1 and ts[0].verb == tvLeave and "pending restart" in ts[0].reason
+
+  test "a unit that runs only at boot is never started by a switch":
+    # §10.1, §13 decision 196: the boot-hold and boot-confirm units are
+    # oneshots conditioned on the pending marker the switch has written,
+    # inactive once they have run. Added (an upgrade installs them on a
+    # host an older engine bootstrapped) or changed (a migration renders
+    # them again), the row "inactive, enabled: start" would run their
+    # boot-time script at run time; they are left alone instead, and the
+    # reason says why. Red under ``switch-starts-boot-only-units``.
+    check BootHoldUnit in BootOnlyUnits and BootConfirmUnit in BootOnlyUnits
+    for unit in BootOnlyUnits:
+      var added = facts(unit, active = false)
+      added.isNew = true
+      added.fileChanged = true
+      added.bootOnly = true
+      var ts = planTransitions(@[added])
+      check verbsOf(ts) == @["leave " & unit]
+      check ts.len == 1 and not ts[0].isEffective and
+        "runs only at boot" in ts[0].reason and ts[0].reason.startsWith("added")
+      var changed = facts(unit, active = false)
+      changed.fileChanged = true
+      changed.restartHeld = true
+      changed.bootOnly = true
+      ts = planTransitions(@[changed])
+      check verbsOf(ts) == @["leave " & unit]
+      check ts.len == 1 and ts[0].reason.startsWith("changed")
+      check startEntries(ts).allIt(not it.isEffective)
+      # Unchanged, it needs no transition at all, as any other unit.
+      var same = facts(unit, active = false)
+      same.bootOnly = true
+      check planTransitions(@[same]).len == 0
+    # The same facts without the flag are what a switch started before.
+    var plain = facts(BootHoldUnit, active = false)
+    plain.isNew = true
+    plain.fileChanged = true
+    check verbsOf(planTransitions(@[plain])) == @["start " & BootHoldUnit]
 
   test "reloadIfChanged reloads when only a dependency changed":
     var f = facts("x.service")

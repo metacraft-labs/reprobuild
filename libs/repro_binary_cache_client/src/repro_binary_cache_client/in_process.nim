@@ -35,6 +35,7 @@ when defined(ssl):
 import blake3
 
 import ./types
+import ./app_prefix_guard
 import ./http_pool
 import ./scheduler_executor
 import ./closure_walk
@@ -65,6 +66,12 @@ type
       ## across every endpoint tried, so a trust refusal on a higher-priority
       ## cache followed by a plain miss on a lower one is still reported as a
       ## trust refusal; `reason` alone keeps only the last endpoint's text.
+    rootAbsent*: bool
+      ## Every endpoint tried answered that the root's key does not exist
+      ## (`ClosureWalkAbsentError`). False on success and whenever any
+      ## endpoint failed in another way (transport, trust, verification, a
+      ## broken closure), so a miss that is not known to be an absence is
+      ## never read as one.
 
   PublishInProcessRequest* = object
     ## M9.L.4-refactor Step A. Self-contained request carrying every
@@ -666,6 +673,38 @@ proc extractPrefixRaw(archive: openArray[byte]; outDir: string): seq[ExtractedEn
         setFilePermissions(
           directoryModes[i][0], modeFilePermissions(directoryModes[i][1]))
 
+proc renameIntoPlace*(source, dest: string) =
+  ## Move ``source`` to ``dest`` by one ``rename(2)``, or not at all. Raises
+  ## ``IOError`` when the rename fails, leaving both paths as they were.
+  ##
+  ## This is the move every binary-cache substitute makes into its final
+  ## place, so a substitute is either wholly in place or not there at all.
+  ## ``rename(2)`` never follows a link at either path: a link at ``source``
+  ## moves as the link, and a link at ``dest`` is replaced, not written
+  ## through. Nim's ``moveDir``/``moveFile`` fall back to copy-and-remove
+  ## when the rename fails (``EXDEV``, for one), and a copy that fails half
+  ## way leaves exactly the partial tree a substitute must never leave; the
+  ## fallback also writes through whatever is at ``dest``.
+  ## https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html
+  when defined(posix):
+    if cRename(source.cstring, dest.cstring) != 0:
+      raise newException(IOError,
+        "cannot move " & source & " to " & dest & ": " &
+        osErrorMsg(osLastError()))
+  else:
+    # Windows has no rename that replaces a directory; the move below is the
+    # behaviour this module has always had there.
+    try:
+      if dirExists(dest):
+        removeDir(dest)
+      if dirExists(source):
+        moveDir(source, dest)
+      else:
+        moveFile(source, dest)
+    except CatchableError as e:
+      raise newException(IOError,
+        "cannot move " & source & " to " & dest & ": " & e.msg)
+
 proc extractPrefixInto*(archive: openArray[byte]; outDir: string) =
   ## Extract into ``outDir`` all or nothing. The archive is extracted into a
   ## fresh staging directory beside ``outDir`` first and renamed into place
@@ -704,18 +743,10 @@ proc extractPrefixInto*(archive: openArray[byte]; outDir: string) =
         "cannot create a staging directory beside " & outDir & ": " & e.msg)
   try:
     extractPrefix(archive, tmp)
-    when defined(posix):
-      # rename(2) replaces an empty directory atomically and never follows
-      # a link at the destination; Nim's moveDir would fall back to copying
-      # when the rename fails, which is exactly the partial state refused here.
-      if cRename(tmp.cstring, outAbs.cstring) != 0:
-        raise newException(IOError,
-          "cannot move the extracted prefix into place at " & outDir & ": " &
-          osErrorMsg(osLastError()))
-    else:
-      if dirExists(outAbs):
-        removeDir(outAbs)
-      moveDir(tmp, outAbs)
+    # rename(2) replaces an empty directory atomically and never follows a
+    # link at the destination; a copy fallback is exactly the partial state
+    # refused here.
+    renameIntoPlace(tmp, outAbs)
   except CatchableError as e:
     try: removeDir(tmp) except CatchableError: discard
     if e of IOError: raise
@@ -765,6 +796,7 @@ proc substituteInProcess*(rootEntryKeyHex: string;
   defer: pool.close()
   let idx = openClientIndex(storeRoot)
 
+  var absentEverywhere = true
   for endpoint in endpoints:
     try:
       let plan = planClosure(ctx, pool, endpoint, rootEntryKeyHex)
@@ -788,6 +820,7 @@ proc substituteInProcess*(rootEntryKeyHex: string;
         try: idx.flush() except CatchableError: discard
         return
       else:
+        absentEverywhere = false
         result.outcomes = outcomes
         # Name the substitute that failed and why: "failed" alone leaves an
         # operator nothing to act on.
@@ -795,13 +828,19 @@ proc substituteInProcess*(rootEntryKeyHex: string;
           (if outcomes.len > 0 and outcomes[^1].reason.len > 0:
              ": " & outcomes[^1].reason else: "")
     except ClosureWalkTrustError as e:
+      absentEverywhere = false
       result.trustRejected = true
       result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
       continue
+    except ClosureWalkAbsentError as e:
+      result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
+      continue
     except CatchableError as e:
+      absentEverywhere = false
       result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
       continue
   # Fall-through: every endpoint failed.
+  result.rootAbsent = absentEverywhere
   if result.reason.len == 0:
     result.reason = "no endpoint produced a usable manifest"
 
@@ -874,6 +913,15 @@ proc publishInProcess*(req: PublishInProcessRequest): PublishInProcessResult =
       p.cpu & "/" & p.os & "/" & p.abi & "/" & p.libcVariant &
       "), so nothing is published (the object check):\n  " &
       mismatches.join("\n  ")
+    return
+
+  # An application prefix is published only while it still is the bundle it
+  # was realized as: an updater that rewrote the copy in place must not reach
+  # every host that substitutes this key (Store-And-Installation-Layout.md,
+  # macOS application bundles, "Cached prefixes").
+  let appRefusal = appPrefixPublishRefusal(req.prefixDir)
+  if appRefusal.len > 0:
+    result.error = "publish: " & appRefusal & "; nothing is published"
     return
 
   let archivePlan =

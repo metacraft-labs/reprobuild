@@ -30,7 +30,8 @@
 ## Needs the forked `cmake` (`REPROBUILD_FORKED_CMAKE` or the sibling
 ## `reprobuild-cmake` build) and a C compiler (`REPROBUILD_TEST_CC`, else
 ## `cc`/`gcc`/`clang` on PATH), which also compiles the stub. Skipped
-## otherwise.
+## otherwise. Each configure runs with no native make on PATH, so the probes
+## go through `repro` off Windows too (see `pathWithoutNativeMake`).
 
 import std/[json, os, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
@@ -133,6 +134,25 @@ let source = root / "src"
 createDir(source)
 writeFile(source / "CMakeLists.txt", ProjectSource)
 
+proc pathWithoutNativeMake(): string =
+  ## PATH minus every directory holding `gmake`, `make` or `smake`. Off
+  ## Windows the fork hands a try_compile build to the first of those it
+  ## finds on PATH instead of to `repro` (`ReprobuildFindNativeMakeOnPath`;
+  ## spec/CMake-Reprobuild-Generator.md §"Engine dispatch"), and the
+  ## envelope is then written but never read, so nothing this test owns
+  ## would run. The compiler and `cmake` are named absolutely, so dropping
+  ## those directories costs the configure nothing it needs.
+  var kept: seq[string]
+  for dir in getEnv("PATH").split(PathSep):
+    var hasMake = false
+    when not defined(windows):
+      for name in ["gmake", "make", "smake"]:
+        if dir.len > 0 and fileExists(dir / name):
+          hasMake = true
+    if not hasMake:
+      kept.add(dir)
+  kept.join($PathSep)
+
 proc configure(buildDir, makeProgram, store, statsDir: string): CmdResult =
   createDir(statsDir)
   # REPROBUILD_REPRO is cleared so the generator takes CMAKE_MAKE_PROGRAM,
@@ -140,7 +160,8 @@ proc configure(buildDir, makeProgram, store, statsDir: string): CmdResult =
   runShell(shellCommand(@[cmakeBin, "-S", source, "-B", buildDir,
       "-G", "Reprobuild", "-DCMAKE_MAKE_PROGRAM=" & makeProgram,
       "-DCMAKE_C_COMPILER=" & cc, "--debug-trycompile"],
-    @[(name: "REPROBUILD_STORE_ROOT", value: store),
+    @[(name: "PATH", value: pathWithoutNativeMake()),
+      (name: "REPROBUILD_STORE_ROOT", value: store),
       (name: "REPRO_STATS_DIR", value: statsDir),
       (name: "REPROBUILD_REPRO", value: ""),
       (name: "REPRO_TEST_REAL_REPRO", value: reproBin),

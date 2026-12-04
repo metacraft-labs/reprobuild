@@ -33,6 +33,9 @@
 ## typed form missed in every new shell until the `nim` tool declared the
 ## passthrough itself (`envPassthrough` in its `cli:` block).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, times, unittest]
 
@@ -149,8 +152,12 @@ proc observeBuildsFromTwoShells(compileCall: string): ShellTempObservations =
     return
 
   # A short root: the compile's argv is in its action key, and a deep root
-  # makes the fixture needlessly fragile.
-  let tempRoot = "/tmp/rb-nimtemp-" & $getCurrentProcessId()
+  # makes the fixture needlessly fragile. Under the host's temp dir rather
+  # than a literal `/tmp`: this file runs on every OS, and on Windows `/tmp`
+  # is a drive-relative path that does not exist; the short name under
+  # `getTempDir()` keeps the root short, and honours the `TMPDIR` the test
+  # runner points at its per-checkout scratch.
+  let tempRoot = getTempDir() / ("rb-nimtemp-" & $getCurrentProcessId())
   removeDir(tempRoot)
   createDir(tempRoot)
   defer: removeDir(tempRoot)

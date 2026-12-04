@@ -34,7 +34,22 @@
 ##      new workspace when `sh` runs it;
 ##   6. the shared-clone recovery messages' `displayPath` is one word;
 ##   7. the pre-push protocol refusal's `repro hooks ensure --vcs <repo>`
-##      (`prePushProtocolRemediation`) keeps the repository whole.
+##      (`prePushProtocolRemediation`) keeps the repository whole;
+##   8. the managed hook body's escape hatch (`REPROBUILD_REPRO=<author> git
+##      push`), run through the real `sh` from the body itself: the author is
+##      one word, spelled with `/` when the body is rendered for Windows, and
+##      the body is a fixed point of what `managedHookBodyIsCurrent` does
+##      (read the author back, render again: same bytes), so the new spelling
+##      does not make the bodies this build writes read as stale;
+##   9. the `repro ws add|remove` tip (`refuseWorkspaceFlags`) spells
+##      `--workspace-root=<root>` with `/` for Windows;
+##  10. the `health --fix` plan names the root for `direnv allow` with `/`
+##      for Windows (`direnvAllowPlanStep`, prose, so not quoted);
+##  11. the sync refusals (and the `--to=<role> --rebase|--merge` conflict
+##      refusal) set each `git -C <path> …` they name in backticks, not `'…'`
+##      or bare parentheses (a quoted path inside `'…'` printed
+##      `'git -C '/a b' …'`), and each such command splits under `sh` with
+##      the path whole.
 ##
 ## ## Mutations
 ##
@@ -42,17 +57,28 @@
 ##   * drop `remedyPathWord` from `workspaceLockCommand` ⇒ RED on (4);
 ##   * return `quoteShell(shown)` from `displayPath` ⇒ RED on (6) on Windows,
 ##     and returning `shown` bare ⇒ RED on (6) everywhere;
-##   * drop the separator rewrite from `remedyProsePath` ⇒ RED on (1).
+##   * drop the separator rewrite from `remedyProsePath` ⇒ RED on (1);
+##   * spell the author with `quoteShellPosix(site.authorBin)` again in
+##     `vcsManagedHookBody` ⇒ RED on (8) (backslashes on the Windows
+##     rendering); respell only the echo line ⇒ RED on (8)'s fixed point;
+##   * splice the root raw in `workspaceRootFlagWord` ⇒ RED on (9);
+##   * splice the root raw in `direnvAllowPlanStep` ⇒ RED on (10);
+##   * wrap a sync refusal's `git -C` command in `'…'` again ⇒ RED on (11).
 ##
 ## Test-double policy: NO mocks, doubles or fakes. Every message is built by
 ## the production function that prints it, and every command is split and run
 ## by the real `sh` and the real `git` found on PATH.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 import repro_cli_support
 import repro_cli_support/push_hook_protocol
 import shared_clones
+import repro_workspace_manifests/resolver       # ResolvedRepo
+import repro_workspace_manifests/sync_planner   # classifyRepoState
 import repro_test_support/reasoned_skip
 
 proc q(value: string): string = quoteShellPosix(value)
@@ -187,6 +213,106 @@ suite "remedies outside the flake-pin family quote paths for the hook shell":
         let command = tail[0 ..< tail.rfind("` and retry")]
         check shellWords(command, elsewhere) ==
           @["repro", "hooks", "ensure", "--vcs", repo]
+
+      # ---- (8) the managed hook body's escape hatch ----------------------
+      # Rendered for each host spelling, from an author path with a space.
+      for (windowsHost, author, expected) in [
+          (false, spaced / "bin" / "repro", spaced / "bin" / "repro"),
+          (true, "C:\\Users\\a b\\bin\\repro.exe",
+           "C:/Users/a b/bin/repro.exe")]:
+        let body = managedHookBodyWrittenBy("pre-push", author, windowsHost)
+        let read = managedHookAuthorBin(body)
+        checkpoint("windowsHost=" & $windowsHost & " author read back: " & read)
+        check read == expected
+        check '\\' notin read
+        # `managedHookBodyIsCurrent`'s question, asked of this body: reading
+        # the author back and rendering again gives the same bytes.
+        check managedHookBodyWrittenBy("pre-push", read, windowsHost) == body
+        # Every line that bakes the author spells it the same way.
+        check ("[ -x " & q(expected) & " ]") in body
+        var echoLine = ""
+        for line in body.splitLines():
+          if "REPROBUILD_REPRO=" in line and line.strip().startsWith("echo ") and
+              line.endsWith(" git push' >&2"):
+            check echoLine.len == 0       # the body carries exactly one
+            echoLine = line.strip()
+        check echoLine.len > 0
+        if echoLine.len > 0:
+          # The body's own `echo`, run by `sh`, prints the message; the
+          # command in it is what the operator pastes.
+          let printed = run("sh -c " & q(echoLine), elsewhere)
+          checkpoint("sh -c `" & echoLine & "`:\n" & printed.output)
+          check printed.code == 0
+          let pasted = printed.output.strip().split("repro hooks:", 1)
+          check pasted.len == 2
+          if pasted.len == 2:
+            check shellWords(pasted[1].strip(), elsewhere) ==
+              @["REPROBUILD_REPRO=" & expected, "git", "push"]
+
+      # ---- (9) the `repro ws add|remove` tip -----------------------------
+      check workspaceRootFlagWord("C:\\m\\a b", windowsHost = true) ==
+        "--workspace-root=C:/m/a b"
+      check shellWords(q(workspaceRootFlagWord(spaced)), elsewhere) ==
+        @["--workspace-root=" & spaced]
+
+      # ---- (10) the `health --fix` plan's direnv step --------------------
+      check direnvAllowPlanStep("direnv", "M:\\m\\ws", windowsHost = true) ==
+        "direnv: run `direnv allow` in M:/m/ws"
+      check direnvAllowPlanStep("direnv", spaced, windowsHost = false) ==
+        "direnv: run `direnv allow` in " & spaced
+
+      # ---- (11) the sync refusals' `git -C <path> …` commands ------------
+      let resolved = ResolvedRepo(name: "my repo", path: repo,
+        fetchUrl: "https://example.invalid/my-repo.git", revision: "dev")
+      var reasons: seq[string]
+      reasons.add(classifyRepoState(resolved, RepoSyncObservation(
+        exists: true, fetchFailed: true)).refusalReason)
+      reasons.add(classifyRepoState(resolved, RepoSyncObservation(
+        exists: true, isClean: false)).refusalReason)
+      reasons.add(classifyRepoState(resolved, RepoSyncObservation(
+        exists: true, isClean: false,
+        interruptedFastForwardTarget: "abc123")).refusalReason)
+      reasons.add(classifyRepoState(resolved, RepoSyncObservation(
+        exists: true, isClean: true, currentBranch: "dev",
+        hasUnpublishedCommits: true)).refusalReason)
+      reasons.add(classifyRepoState(resolved, RepoSyncObservation(
+        exists: true, isClean: true, currentBranch: "dev",
+        remoteHistoryDisjoint: true)).refusalReason)
+      reasons.add(classifyRepoState(resolved, RepoSyncObservation(
+        exists: true, isClean: true, currentBranch: "dev",
+        hasForcePushedCommits: true)).refusalReason)
+      # `sync --to=<role> --rebase|--merge` refusing a predicted conflict
+      # names its `git -C <path> rebase|merge` in parentheses: running text,
+      # so in backticks too.
+      for flavor in [msfRebase, msfMerge]:
+        reasons.add(classifyMainlineSync(resolved, MainlineSyncObservation(
+          exists: true, isClean: true, currentBranch: "feature",
+          role: "mainline", roleBranch: "dev", roleTip: "origin/dev",
+          integrationConflicts: true), flavor).refusalReason)
+      var gitCommands = 0
+      for reason in reasons:
+        checkpoint("sync refusal: " & reason)
+        check reason.len > 0
+        check "'git -C" notin reason
+        var i = 0
+        while true:
+          let open = reason.find("`git -C ", i)
+          if open < 0: break
+          let close = reason.find('`', open + 1)
+          check close > open
+          if close <= open: break
+          # The rebase remedy names a placeholder the operator fills in
+          # before pasting; fill it the same way.
+          let words = shellWords(reason[open + 1 ..< close].replace(
+            "<your branch point>", "0123abc"), elsewhere)
+          check words.len >= 4
+          if words.len >= 4:
+            check words[0 .. 2] == @["git", "-C", repo]
+          inc gitCommands
+          i = close + 1
+      # Every refusal above names at least one; a count that drops means a
+      # command left the backticks rather than that it became correct.
+      check gitCommands >= reasons.len
 
       # And no command printed above leaves a fragment of a split path.
       for command in [ensure, direct, workspaceLockCommand(spaced),

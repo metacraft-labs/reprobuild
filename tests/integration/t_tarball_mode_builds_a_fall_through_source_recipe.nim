@@ -15,6 +15,9 @@
 ## selects. Both recipes use only builtin actions, so the run needs no host
 ## tool. Nothing is mocked.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, unittest]
 import source_producer_fixture
 
@@ -42,8 +45,6 @@ suite "tarball mode builds a fall-through source recipe":
     # `repro build --tool-provisioning=tarball` realizes tools into the
     # user's tool store under the store root; this test gets its own.
     env["REPRO_STORE_ROOT"] = root / "store-root"
-    # A cold interface-extraction compile outruns the default 1800 s cap on a loaded Windows host; the cap stays finite.
-    env["REPRO_INTERFACE_COMPILE_TIMEOUT_SECONDS"] = "7200"
     let res = execCmdEx(quoteShellCommand([binary, "build", "--daemon=off",
       "--tool-provisioning=tarball", "--progress=quiet", "--log=actions"]),
       env = env, workingDir = root / "consumer")

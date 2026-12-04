@@ -6,9 +6,12 @@
 ## reads every per-session variable of the shell that ran `repro build`, and
 ## two hosts building the same thing can never agree on a key. With the switch
 ## on, the child gets exactly what the engine composed: its declared entries,
-## its passthrough names resolved from the host, and the host's OS-essential
-## set — and nothing else.
+## its passthrough names resolved from the host, and the OS-essential set --
+## pinned on POSIX, the host's system set on Windows -- and nothing else.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 
@@ -77,8 +80,13 @@ suite "an allowlisted action environment":
       check (LeakVar & "=<unset>") in seen
       check (DeclaredVar & "=declared") in seen
       check (PassthroughVar & "=passed-through") in seen
-      if existsEnv(EssentialVar):
-        check (EssentialVar & "=" & getEnv(EssentialVar)) in seen
+      when defined(windows):
+        if existsEnv(EssentialVar):
+          check (EssentialVar & "=" & getEnv(EssentialVar)) in seen
+      else:
+        # The pinned home, never the host's (Edge-Derived-Identities.md
+        # §3.4, decision 24).
+        check (EssentialVar & "=" & PinnedHome) in seen
 
   test "the key reads a host variable as unset and passes the essentials":
     let a = action("hermetic/key", ["tool"],
@@ -94,9 +102,25 @@ suite "an allowlisted action environment":
       keyed.add(variable.name & "|" & $variable.present & "|" &
         variable.value)
     # The leak is keyed as what the child saw -- unset -- so two hosts with
-    # different values for it agree; the essential is keyed by name only
-    # (not at all, here), like any passthrough.
-    check keyed == @[DeclaredVar & "|true|declared", LeakVar & "|false|"]
+    # different values for it agree. On Windows the essential is the host's
+    # system set, keyed by name only (not at all, here), like any
+    # passthrough. On POSIX it is pinned, and the read is keyed by the
+    # pinned value, which is the same for every host and user
+    # (Edge-Derived-Identities.md §3.4, decision 24).
+    when defined(windows):
+      check keyed == @[DeclaredVar & "|true|declared", LeakVar & "|false|"]
+    else:
+      check keyed == @[EssentialVar & "|true|" & PinnedHome,
+        DeclaredVar & "|true|declared", LeakVar & "|false|"]
+      # Falsifier: the host's own value changes nothing in the key.
+      let savedHome = getEnv(EssentialVar)
+      putEnv(EssentialVar, "/home/someone-else")
+      var other: seq[string] = @[]
+      for variable in a.cacheEnvInputs(evidence, addr config):
+        other.add(variable.name & "|" & $variable.present & "|" &
+          variable.value)
+      putEnv(EssentialVar, savedHome)
+      check other == keyed
     config.hermeticEnv = false
     var inherited: seq[string] = @[]
     for variable in a.cacheEnvInputs(evidence, addr config):

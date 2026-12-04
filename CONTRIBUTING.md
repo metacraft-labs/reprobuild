@@ -1,19 +1,39 @@
 # Contributing to Reprobuild
 
 This repository is the public `metacraft-labs/reprobuild` product repository.
-The architecture is specified in a separate, non-public specification
-repository (`reprobuild-specs`); when a change alters behavior described
-there, update the spec together with the code. If you do not have access to
-it, describe the behavior change in your pull request and a maintainer will
-carry it into the spec — the public counterpart of those documents is
-[`docs/`](./docs), which should be updated in the same change whenever it
-covers the behavior you touched.
+When your change alters behavior, describe the change in your pull request,
+so that a maintainer can review it against the intended design. The
+documentation of that behavior is [`docs/`](./docs); update it in the same
+change whenever it covers the behavior you touched.
 
 ## Local Tooling
 
 - `just build` compiles all app entry points listed in `apps/entrypoints.txt`.
 - `just test` runs the local Nim test suite.
 - `just lint` runs repository requirement and Nim source checks.
+
+### How many C compilers `just build` runs
+
+Each `nim c` in `just build` runs at most N C compilers at once
+(`--parallelBuild:N`). `scripts/lib/build_width.sh` chooses N. It takes the
+first of these that applies:
+
+1. `REPRO_BUILD_JOBS`, if you set it. A value that is not a positive integer
+   stops the build before anything compiles.
+2. `RUNQUOTA_RUN_WIDTH`, the width granted to a build that runs under a
+   RunQuota lease.
+3. `NIX_BUILD_CORES`, but only in a real Nix build. The `nix develop` shell
+   (and direnv) overwrites `NIX_BUILD_CORES` with its own value, which is the
+   CPU count when Nix's `cores` setting is `0`. That value is not used.
+4. `min(cores / 2, GiB of available memory, 8)`, and at least 1.
+
+The first line of the build log names the width and where it came from. To
+change it, set the variable inside the shell, or export it before you enter
+the shell, which leaves it untouched:
+
+```sh
+REPRO_BUILD_JOBS=4 nix develop --command just build
+```
 
 ## Test-helper dependency lists, and hosts that deny ptrace
 
@@ -273,6 +293,43 @@ acquires fixtures the gate can attribute (under `$TMPDIR`/`$HOME`, or named
 with the pid). `repro_test_support/per_case_runs` is the runner emulation it
 uses.
 
+## Test fixtures: the binary-cache route is the test's own
+
+A developer's, release or CI shell is often a binary-cache publisher: it
+exports `REPRO_BINARY_CACHE_URL`, an operator keypair
+(`REPRO_BINARY_CACHE_KEY_PATH`, `REPRO_BINARY_CACHE_CERT_PATH`) and, for an
+apply, `REPRO_APPLY_PUBLISH`. A `repro` that a test starts must not inherit
+that role, or it can publish what the test realized into a scratch store to
+the shared cache, signed with the operator's key.
+
+- **Importing `repro_test_support` handles it.** Its
+  `binary_cache_route` module runs on import. It removes every
+  `REPRO_BINARY_CACHE_*` variable, `REPRO_CACHES_CONFIG` and
+  `REPRO_APPLY_PUBLISH` from the test process, and sets
+  `REPRO_CACHE_DISABLE=1`. The switch is needed as well, because the client
+  also reads a `caches.conf` it finds by location, such as the system file.
+  Every child that inherits the environment gets the same route.
+- **A test that runs the built `repro` must import it**, either
+  `repro_test_support` or `repro_test_support/binary_cache_route`.
+  `tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim`
+  fails and names each test that does not, so the rule also holds when you
+  run a test binary by hand. A test that runs another build of `repro`, such
+  as a release bundle or a Nix package, imports it too. When it builds the
+  child's environment from nothing, it also sets `REPRO_CACHE_DISABLE=1`
+  there.
+- **`scripts/run_tests.sh` applies the same rule** to the whole suite after
+  its build phases (`scripts/lib/test_binary_cache_route.sh`). A standalone
+  shell gate that runs `repro` sources that file and calls
+  `repro_test_own_binary_cache_route`.
+- **A test that runs a cache of its own opts out.** It holds the result of
+  `useTestOwnedBinaryCache()` (`let ownCache = useTestOwnedBinaryCache()`)
+  while it sets and uses its own variables. The switch comes back when the
+  holder goes out of scope. Or it names
+  `REPRO_CACHE_DISABLE` empty (or `0`) in the environment it builds for its
+  child. All of its cache files live under its scratch root. A test that
+  copies the caller's environment into a table calls
+  `withoutCallerCacheRoute` on that table.
+
 ## Why these refreshes are enforced
 
 Forgetting either refresh used to be somebody else's problem: `just lint` went
@@ -280,8 +337,15 @@ red for everyone, and the next branch had to carry the regeneration in order
 to land. `scripts/check_suite_case_counts.sh` runs all three checks at four
 points, so it cannot get that far:
 
-- as a **pre-push hook** installed by the Nix dev shell (`flake.nix`,
-  `pre-commit-check`), which refuses the push and prints the commands above;
+- as a **pre-push hook**, the `suite-description` hook of the committed
+  `.pre-commit-config.yaml`, which entering the Nix dev shell installs
+  (`scripts/install-git-hooks.sh`; under a Reprobuild dispatcher it is
+  `.git/hooks/pre-push.repro-local`, run before the publication gate).
+  `scripts/pre_push_suite_checks.sh` runs it on the **pushed commit**, in the
+  dev shell, and the refusal names `just regen-suite-artifacts`. `agents` has
+  no CI, so on `agents` this hook is the gate. Until 2026-11-27 the hook was
+  declared only in `flake.nix`'s `pre-commit-check`, which is never installed,
+  so no push ran it;
 - as its own hosted workflow, `.github/workflows/suite-case-counts.yml`, which
   has no concurrency cancellation and so reaches a verdict on every commit;
 - as an early step of the CI lint job, ahead of the whole-tree compile;
@@ -339,6 +403,27 @@ a historical tree, which is exactly why nothing caught them.
 failure, asserts the refusal against this repository's own `.gitattributes`,
 and derives the protected set from the generators' path constants — so a fifth
 generated artifact cannot arrive without a mark.
+
+## Changing the CLI: regenerate the user docs in the same commit
+
+The command tables in `docs/users/content/reference/commands/index.md`, the
+`repro health` check table, the installer help and `llms.txt` are rendered from
+their sources (the CLI description in
+`libs/repro_cli_support/src/repro_cli_support/cli_description.nim`, the health
+checks, the installers and the docs front matter) by
+`scripts/render_user_docs_generated.py`. A commit that changes one of those
+sources runs it and commits the result:
+
+```bash
+python3 scripts/render_user_docs_generated.py
+```
+
+`just lint` and the docs build run its `--check`, and so does the pre-push
+hook above (`scripts/pre_push_suite_checks.sh`), on the pushed commit. Before
+the push ran it, a CLI change that skipped the regeneration reached `agents`,
+and every later commit was refused by `just lint` until someone else
+regenerated the page. When the drift is inherited, regenerate in a
+`chore(docs)` commit of its own.
 
 ## Nix Dev Shell
 

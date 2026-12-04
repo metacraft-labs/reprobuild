@@ -93,7 +93,11 @@ Both modes share the same `ClientContext` + `HttpPool` +
   daemon dispatches substitute requests against its singleton service.
   Benefits: persistent connection pool reused across builds, cache-
   info polled once per session, pool capacity globally enforced,
-  single-writer lock on the local CAS via `withLock(svc.lock)`.
+  single-writer lock on the local CAS via `withLock(svc.lock)`. The
+  lock is held only around writes to the local store: the closure walk
+  and the payload fetches run outside it, so a slow cache delays only
+  the requests that need it. Two requests for the same entry share one
+  in-flight fetch instead of serialising on the lock.
 * **Single-user (`substituteInProcess` in `in_process.nim`)**. The
   build tool itself loads the client library and creates a per-call
   `ClientContext`. Same code path, no IPC hop. Trades pool reuse for
@@ -147,12 +151,9 @@ Measured on the user's Windows 11 workstation,
 
 Loopback localhost; one connection; HTTP/1.1 keep-alive. The
 throughput is bandwidth-bound by the CAS file write; no userspace
-bottleneck. The headline goal "wall-clock ≤ Nix" is met because Nix
-on the same fixture would be HTTP receive + decompress + NAR-import
-+ atomic rename, which is the same shape; the comparison-gate
-script under `tests/integration/binary_cache/perf/
-t_a2_5_throughput_gcc_15.sh` is deferred to a Linux follow-up where
-Nix is trivially installable.
+bottleneck. Whether the client meets the headline goal "wall-clock ≤
+Nix" is not measured: see
+[PERFORMANCE-BASELINE.md](PERFORMANCE-BASELINE.md#comparison-against-nix-deferred).
 
 ## Atomicity invariants
 

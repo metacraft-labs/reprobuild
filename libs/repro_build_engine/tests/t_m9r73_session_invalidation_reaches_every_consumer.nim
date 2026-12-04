@@ -230,7 +230,7 @@ suite "M9.R.73.2 session invalidation reaches every consumer":
     ## consumer would miss on its input fingerprint and this file would
     ## grade nothing. The hit is legitimate on every axis the lookup can
     ## check, and must still be refused, because the evidence the producer
-    ## published alongside those bytes is known to be incomplete.
+    ## captured alongside those bytes is known to be incomplete.
     let f = makeFixture("loss-undeclared")
     var config = f.testConfig()
 

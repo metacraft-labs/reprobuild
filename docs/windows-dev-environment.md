@@ -157,10 +157,12 @@ runquota.denied repro provider compile edge attempt=N backoffMs=5000 \
 That check is `possible()` in `runquota_daemon.nim` — a **static feasibility**
 test comparing the request against the machine's *declared* capacity. It is
 not a report of memory pressure, and it is not leaked leases: you can see it
-on an idle box with 100+ GB free. The build then retries on a 5-second backoff
-**forever** rather than failing, so the first symptom is a process sitting at
-0 CPU with an empty log. Check for `runquota.denied` in the log before
-concluding anything is hung.
+on an idle box with 100+ GB free. The build re-offers the lease until the
+denial deadline expires and then fails the action as a `runquota
+static-capacity deadlock` ([runquota-policy.md](runquota-policy.md#policy),
+points 3 and 6), so the first symptom is a process sitting at 0 CPU with an
+empty log. Check for `runquota.denied` in the log before concluding anything
+is hung.
 
 Two related traps while you are here:
 
@@ -195,7 +197,7 @@ rebuild. It has been introduced by agents without approval more than once
 `REPRO_MACOS_DISABLE_ACTION_MONITOR`) and removed each time. See the NOTE in
 `repro_core/dependency_gathering.nim` and `repro_build_engine.nim`. An action
 that genuinely cannot be monitored must FAIL or be NON-CACHEABLE
-(`Monitor-Hook-Shim.md:501`) — never marked complete-on-declared-inputs.
+— never marked complete-on-declared-inputs.
 
 If this signature returns, first sync `io-mon`, stop any running Reprobuild
 daemon, and run `just build` so `build/lib/librepro_monitor_shim.dll` is rebuilt

@@ -312,15 +312,17 @@ desync the snapshot). The lifecycle:
      appropriate VM env var (`REPRO_M69_FEATURE_VM=1` or
      `REPRO_M69_VSINSTALLER_VM=1`) and `REPRO_TEST_BIN_DIR=C:\harness\repro`.
      Capture stdout / stderr / exit.
-  5. **Write artifacts** to the host's per-test output dir:
-     `01-<gate>-build.log` (skipped - host pre-builds), `02-<gate>-run.txt`,
-     `RESULT.txt`, then the `DONE` sentinel **last**.
-  6. **Harvest VM-side diagnostic logs** while the VM is still up and
+  5. **Harvest VM-side diagnostic logs** while the VM is still up and
      the logs are static (see "Diagnostic artifacts" below). Wrapped
      in a `try / catch` so a harvest failure cannot prevent the
      `finally` block from stopping the VM.
-  7. **Stop** the VM (`Stop-VM -TurnOff -Force`). The snapshot remains
+  6. **Stop** the VM (`Stop-VM -TurnOff -Force`). The snapshot remains
      untouched; the per-run mutations evaporate.
+  7. **Write artifacts** to the host's per-test output dir:
+     `01-<gate>-build.log` (skipped - host pre-builds), `02-<gate>-run.txt`,
+     `RESULT.txt` (with the harvest's and the stop's outcome), then the
+     `DONE` sentinel **last**. A stop that failed is a `stop-vm` row of
+     `RESULT.txt`, so `DONE` never stands for a VM still running.
 
 ## PowerShell Direct (no SSH, no networking acrobatics)
 
@@ -439,10 +441,10 @@ hooks surface what Windows is actually doing:
         events from the `Microsoft-Windows-DISM/Operational`,
         `System`, and `Setup` channels (`Export-Clixml`-encoded so a
         host-side `Import-Clixml` round-trips the structured records).
-    The guest then compresses the diagnostic directory to
-    `C:\Users\User\AppData\Local\Temp\m69-diag.zip` and the runner
-    pulls it out via `Copy-VMFile -FileSource Guest` to
-    `<per-test-out>\m69-vm-diag.zip`. The whole harvest is wrapped in
+    The guest then compresses the diagnostic directory and returns the
+    zip's bytes to the host through the same PowerShell Direct
+    `Invoke-Command` (`Copy-VMFile` copies host to guest only), and the
+    runner writes them to `<per-test-out>\m69-vm-diag.zip`. The whole harvest is wrapped in
     a `try / catch`; if it fails the `finally` block still stops the
     VM, and `RESULT.txt`'s `harvest-vm-diag` row records the reason
     (`OK`, `SKIPPED: <why>`, or `FAILED: <error>`).

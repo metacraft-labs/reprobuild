@@ -43,15 +43,25 @@ proc packageNamed(name: string): PackageDef =
       return pkg
   raise newException(KeyError, "no catalog package " & name)
 
-proc expressionText(arm: NixPackageProvisioningDef): string =
+proc shimText(arm: NixPackageProvisioningDef): string =
+  ## The declared `default.nix`: the non-flake entry point, which only
+  ## supplies the stdlib's nixpkgs pin to `package.nix`.
   let file = arm.expressionFile
   check file.isAbsolute
   check fileExists(file)
   readFile(file)
 
+proc expressionText(arm: NixPackageProvisioningDef): string =
+  ## The release itself: its version and its archive per platform. Both the
+  ## flake and `default.nix` evaluate this file.
+  let file = arm.expressionFile.parentDir / "package.nix"
+  check fileExists(file)
+  readFile(file)
+
 proc builderText(arm: NixPackageProvisioningDef): string =
-  ## The shared builder each release's expression calls.
-  let file = arm.expressionFile.parentDir.parentDir / "rust-release.nix"
+  ## The builder the release calls. Each release carries its own copy, which
+  ## the stdlib audit holds equal across releases.
+  let file = arm.expressionFile.parentDir / "release.nix"
   check fileExists(file)
   readFile(file)
 
@@ -138,8 +148,9 @@ suite "rustc / cargo: the Nix channel is rust-lang's release archive":
 
   test "on Linux the binaries are pointed at the pinned glibc, not the FHS loader":
     for nix in packageNamed("rustc").nixProvisioning:
-      check "import ../nixpkgs.nix" in expressionText(nix)
-      check "import ../rust-release.nix" in expressionText(nix)
+      check "import ../nixpkgs.nix" in shimText(nix)
+      check "import ./package.nix" in shimText(nix)
+      check "import ./release.nix" in expressionText(nix)
       let text = builderText(nix)
       check "patchelf --set-interpreter" in text
       check "nix-support/dynamic-linker" in text

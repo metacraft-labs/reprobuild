@@ -26,6 +26,8 @@ when defined(posix):
   import std/[monotimes, os, osproc, strutils, times]
   import std/importutils
   import std/posix
+  from repro_daemon_core/detached_working_directory import
+    detachedDaemonWorkingDirectory
   from repro_core/descriptor_inheritance import
     markInheritableDescriptorsCloseOnExec, restoreInheritableDescriptors
 
@@ -49,9 +51,122 @@ when defined(posix):
       ## the environment of the daemon started here: it must outlive its
       ## parent, and a caller's environment can still carry the variables
       ## (a ``runquotad`` that was itself started with them, say).
+    invocationOwnershipEnvVars = ["REPRO_TEST_RUNNER_OWNER_TOKEN"]
+      ## Markers that tie a process to the invocation that started it, so
+      ## that whoever owns that invocation can find and end it. The test
+      ## runner ends every process whose environment carries a finished
+      ## case's ``REPRO_TEST_RUNNER_OWNER_TOKEN`` (``ownedProcessIds``). A
+      ## per-user daemon is SHARED by every invocation of the user, so it
+      ## must not carry the token of whichever case happened to start it:
+      ## when that case ended, the runner killed the daemon under every
+      ## other case's live lease, and their next frame failed with
+      ## ``Broken pipe`` (full run 52, the dev-env e2e cluster). The run's
+      ## daemon is stopped by ``run_tests.sh`` at the end of the run, and
+      ## idles out on its own otherwise.
 
   var oNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
     ## Not exported by ``std/posix``.
+
+  const
+    startLockTimeoutEnvVar* = "REPRO_RUNQUOTA_START_LOCK_TIMEOUT"
+      ## Seconds a launcher waits for ANOTHER launcher's start lock before it
+      ## fails, naming the holder. Default ``defaultStartLockTimeoutSeconds``.
+    defaultStartLockTimeoutSeconds* = 300
+      ## A holder's own adopt-or-start loop ends within
+      ## ``userDaemonReadinessCeiling`` (120 s), and a daemon it starts is
+      ## waited for for as long again; past twice that, plus margin, the
+      ## holder is not making progress.
+    startLockAnnounceAfterMs* = 2_000
+      ## A start lock held for less than this is an ordinary concurrent
+      ## start and says nothing.
+    startLockHeartbeatMs* = 30_000
+
+  var lockEx {.importc: "LOCK_EX", header: "<sys/file.h>".}: cint
+  var lockNb {.importc: "LOCK_NB", header: "<sys/file.h>".}: cint
+  proc startLockFlock(fd: cint; operation: cint): cint {.
+    importc: "flock", header: "<sys/file.h>".}
+
+  proc startLockTimeoutMs*(): int =
+    ## ``REPRO_RUNQUOTA_START_LOCK_TIMEOUT`` (seconds) when it is a positive
+    ## integer, otherwise the default.
+    let raw = getEnv(startLockTimeoutEnvVar, "").strip()
+    if raw.len > 0:
+      try:
+        let parsed = parseInt(raw)
+        if parsed > 0:
+          return parsed * 1000
+      except ValueError:
+        discard
+    defaultStartLockTimeoutSeconds * 1000
+
+  proc holderText(pids: seq[int]): string =
+    if pids.len == 0:
+      return "a process /proc/locks does not name"
+    var parts: seq[string] = @[]
+    for pid in pids:
+      var cmd = ""
+      try:
+        cmd = readFile("/proc/" & $pid & "/cmdline").replace('\0', ' ').strip()
+      except IOError, OSError:
+        discard
+      if cmd.len > 160:
+        cmd = cmd[0 ..< 160] & "..."
+      parts.add("pid " & $pid & (if cmd.len > 0: " (" & cmd & ")" else: ""))
+    parts.join(", ")
+
+  proc waitForStartLock*(fd: cint; lockPath, socket: string;
+                         timeoutMs: int;
+                         holders: proc (fd: cint): seq[int];
+                         announce: proc (line: string)) =
+    ## Takes the start lock open at ``fd`` (``flock(LOCK_EX)``), waiting for
+    ## another launcher that holds it -- LOUDLY AND BOUNDED.
+    ##
+    ## This used to be one blocking ``flock(LOCK_EX)``: a launcher behind a
+    ## holder that never let go waited forever and said nothing, and every
+    ## later ``repro`` of the user queued behind it the same way. Now the wait
+    ## is announced once it lasts ``startLockAnnounceAfterMs``, naming the
+    ## endpoint, the lock and its holder, repeated every
+    ## ``startLockHeartbeatMs``, and after ``timeoutMs`` it raises
+    ## ``OSError`` with the same facts and the remedies. ``fd`` is left open
+    ## either way; the caller closes it.
+    let start = getMonoTime()
+    var announced = false
+    var lastReport = start
+    while true:
+      if startLockFlock(fd, lockEx or lockNb) == 0:
+        if announced:
+          announce("repro: runquota: got the start lock of " & socket &
+            " after " & $((getMonoTime() - start).inMilliseconds div 1000) &
+            " s")
+        return
+      let code = errno
+      if code == EINTR:
+        continue
+      if code != EWOULDBLOCK and code != EAGAIN:
+        raise newException(OSError, "runquota lock file " & lockPath &
+          ": cannot be locked (" & $strerror(code) & ")")
+      let now = getMonoTime()
+      let waitedMs = int((now - start).inMilliseconds)
+      if waitedMs >= timeoutMs:
+        raise newException(OSError, "runquota: another launcher has held " &
+          "the start lock " & lockPath & " of the per-user runquotad at " &
+          socket & " for " & $(waitedMs div 1000) & " s without finishing " &
+          "(holder: " & holderText(holders(fd)) & "). A launcher adopts or " &
+          "starts the daemon within a few minutes, so this one is stuck. " &
+          "End that process, or run with a runquotad of your own " &
+          "(`RUNQUOTA_SOCKET=<its socket> RUNQUOTA_ENDPOINT_SCOPE=private`), " &
+          "or raise " & startLockTimeoutEnvVar & " (seconds)")
+      if (not announced and waitedMs >= startLockAnnounceAfterMs) or
+          (announced and
+           (now - lastReport).inMilliseconds >= startLockHeartbeatMs):
+        announce("repro: runquota: waiting for another launcher to finish " &
+          "adopting or starting the per-user runquotad at " & socket &
+          " (start lock " & lockPath & " held by " &
+          holderText(holders(fd)) & "; waited " & $(waitedMs div 1000) &
+          " s, giving up after " & $(timeoutMs div 1000) & " s)")
+        announced = true
+        lastReport = now
+      sleep(100)
 
   proc autoRunQuotaIdleExitSeconds*(): int =
     ## ``REPROBUILD_RUNQUOTA_IDLE_EXIT_SECONDS``, default 600. A POSITIVE
@@ -391,7 +506,9 @@ when defined(posix):
     ## * a NEW SESSION (the intermediate's ``setsid``): a terminal's
     ##   ``SIGINT`` / ``SIGHUP`` addressed to the invocation's process group
     ##   does not reach it;
-    ## * working directory ``/``: it pins no caller directory;
+    ## * working directory ``/`` (``detachedDaemonWorkingDirectory``, the rule
+    ##   every detached daemon ``repro`` starts follows): it pins no caller
+    ##   directory and not the directory of its own image;
     ## * stdin ``/dev/null``, stdout and stderr appended to ``logFd``
     ##   (``runquotad.log``);
     ## * NO DESCRIPTOR ABOVE 2. ``osproc`` and other code in this process
@@ -411,7 +528,9 @@ when defined(posix):
     ##   ``SIGCHLD`` makes the kernel reap children unasked, and their exit
     ##   status is lost) -- and so that the daemon does not inherit that
     ##   setting across ``execve`` either;
-    ## * the invocation's environment without ``RUNQUOTA_EXIT_WITH_PARENT*``.
+    ## * the invocation's environment without ``RUNQUOTA_EXIT_WITH_PARENT*``
+    ##   and without the test runner's ownership token
+    ##   (``invocationOwnershipEnvVars``).
     ##   The caller has already published ``RUNQUOTA_SOCKET`` and
     ##   ``RUNQUOTA_ENDPOINT_SCOPE=private`` into it.
     ##
@@ -427,7 +546,8 @@ when defined(posix):
     argv.add(args)
     var environment: seq[string] = @[]
     for key, value in envPairs():
-      if key notin exitWithParentEnvVars:
+      if key notin exitWithParentEnvVars and
+          key notin invocationOwnershipEnvVars:
         environment.add(key & "=" & value)
     let cargv = allocCStringArray(argv)
     defer: deallocCStringArray(cargv)
@@ -440,7 +560,9 @@ when defined(posix):
         $strerror(errno) & ")")
     let devNull = atLeastThree(devNullOpened, "/dev/null")
     defer: discard posix.close(devNull)
-    let root = "/".cstring
+    # Held by a named variable for as long as `root` points into it.
+    let rootDir = detachedDaemonWorkingDirectory(resolved)
+    let root = rootDir.cstring
     var defaultChild: Sigaction
     defaultChild.sa_handler = SIG_DFL
     discard sigemptyset(defaultChild.sa_mask)

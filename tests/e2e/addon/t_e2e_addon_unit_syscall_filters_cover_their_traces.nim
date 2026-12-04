@@ -7,7 +7,8 @@
 ##
 ## **Check (the default).** On a bootstrapped add-on host each of the
 ## add-on's own service units -- the deploy agent's fetch and apply units,
-## the re-assert and the secrets unit -- keeps its committed
+## the re-assert and the secrets unit, and the egress observer and its
+## check -- keeps its committed
 ## ``SystemCallFilter=``, and a drop-in turns the filter's action from
 ## failing the call (``SystemCallErrorNumber=EPERM``, what the units ship
 ## with) to killing the process (``SystemCallErrorNumber=`` reset;
@@ -15,7 +16,9 @@
 ## (``type=1326 ... sig=31``). The gate drives the units through their work
 ## -- deploy-agent ticks that apply and change files, a unit, a system
 ## account, tmpfiles and sysctl fragments, a re-assertion and a boot
-## secrets run -- and requires every tick and run to succeed and no kill
+## secrets run, the egress observer's table loaded, reloaded and deleted
+## and its check reading the counters -- and requires every tick and run
+## to succeed and no kill
 ## record to appear: the trace of every unit is inside its committed
 ## filter. The kill makes a call outside the filter both fail the work and
 ## leave a record naming it, where EPERM could be swallowed by a caller.
@@ -25,8 +28,8 @@
 ## the deployment policy's recipe (``@system-service``, then
 ## ``~@privileged ~@resources ~@obsolete``). What it logs, attributed to the
 ## unit whose run it fell in, is what each unit's filter had to add back:
-## how ``PrivilegedSyscallFilter`` and ``FetchSyscallFilter`` in
-## ``generation0.nim`` were derived. The record lists it and the gate does
+## how ``PrivilegedSyscallFilter``, ``FetchSyscallFilter`` and
+## ``EgressUnitsFloor`` in ``generation0.nim`` were derived. The record lists it and the gate does
 ## not fail on it. The log also sees the calls systemd's own executor makes
 ## after installing the logging filter (``capset`` when it applies the
 ## capability set), which an enforced filter always allows.
@@ -78,13 +81,40 @@
 ## credential; an apt closure realised from the ``.deb`` cache; a package
 ## conffile diverted; a system account, tmpfiles and sysctl fragments --
 ## seven generations (past the retention policy's five), a generation that
-## fails its confirm and is reverted by the apply unit, a switch killed
+## fails its confirm (a health check that cannot pass, given to a unit the
+## host already runs, beside a new ``.target`` the switch installs and the
+## revert removes) and is reverted by the apply unit, a switch killed
 ## after step 4 (seam build) and recovered by the re-assert unit, and the
-## boot secrets and re-assert units run again.
+## boot secrets and re-assert units run again. The profile's two fixture
+## units run the base's own binaries under the fixture floor waiver, and an
+## agent apply never adds a whole-floor waiver to a new unit (spec §10.1,
+## *An agent apply never weakens the floor*; threat model C102): an
+## operator's apply deploys both first, with a placeholder command, no
+## credential and no closure, so the agent's ticks still materialise the
+## secret and realise the closure.
 ##
 ## Falsifying mutation (``REPRO_ADDON_MUTATION=privileged-filter-without-mount-chown``):
 ## the root units' filter without the traced ``@mount`` and ``@chown``;
 ## the apply unit is killed at its first store write or ``fchown``: red.
+##
+## **The egress observer.** Its two units had their filter set without a
+## trace; they are traced here as the others are. The host is bootstrapped with an Evidence sink, so the observer is installed
+## as on a host that ships evidence: ``repro-addon-egress.service`` loads
+## the add-on's nftables table, and ``repro-addon-egress-check.service``
+## reads its counters after every fetch. The fetch unit then runs in the
+## observer's slice (``generation0.AgentSliceCgroup``), and the sampler
+## reads it there. Under the drop-ins the observer is restarted (its
+## ``ExecStop=`` deletes the table, its ``ExecStart=`` loads it), reloaded
+## (``ExecReload=``) and restarted again, and the check runs after every
+## tick and once more on its own. Derived on Debian 13, neither unit made a
+## call outside the recipe, so their filter (``EgressUnitsFloor``) is the
+## recipe, as the fetch unit's is. Falsifying mutation
+## (``REPRO_ADDON_MUTATION=egress-check-filter-without-network-io``): the
+## check's filter denies ``@network-io``, which it reads the counters with;
+## the check is killed on its first run under the gate: red. (The check is
+## the unit narrowed because bootstrap never starts it; the observer loads
+## its table during bootstrap, where a filter narrower than its trace
+## already fails bootstrap and ``e2e_addon_egress_observer``.)
 ##
 ## Vacuity guards: a transient unit that logs ``uname`` produces a record
 ## naming ``uname``'s number (63 on x86_64, 122 on ARM EABI), and one whose filter denies
@@ -111,6 +141,7 @@ import repro_addon/generation0
 import ./addon_testbed
 import ./agent_e2e_support
 import ./deb_fixture_support
+import ./evidence_e2e_support
 
 proc fixtureDeb(work, name, debArch: string):
     tuple[path: string; lock: AptClosureLock] =
@@ -124,8 +155,8 @@ proc fixtureDeb(work, name, debArch: string):
 
 const
   Gate = "e2e_addon_unit_syscall_filters_cover_their_traces"
-  Units = ["repro-agent-fetch.service", "repro-agent-apply.service",
-           "repro-addon-reassert.service", "repro-addon-secrets.service"]
+  Units = [AgentFetchUnit, AgentApplyUnit, ReassertUnit, SecretsUnit,
+           EgressUnit, EgressCheckUnit]
   BaselineFilter = @["@system-service", "~@privileged @resources @obsolete"]
     ## The deployment policy's recipe (CONF-1's SystemCallFilter row).
   DropInName = "90-a9-syscall-profile.conf"
@@ -288,6 +319,13 @@ const
   SamplerPeriodUs = 1000
   SamplerOut = "/run/a9-lifetimes"
 
+proc unitCgroup(unit: string): string =
+  ## ``unit``'s control group under ``/sys/fs/cgroup``: the fetch unit runs
+  ## in the egress observer's slice (``observeFetchUnit``), every other
+  ## unit here in ``system.slice``.
+  if unit == AgentFetchUnit: AgentSliceCgroup & "/" & unit
+  else: "system.slice/" & unit
+
 proc startSampler(g: Guest; units: openArray[string]) =
   ## The process-lifetime sampler (header), built for the guest's
   ## architecture with the static toolchain the add-on is built with.
@@ -300,7 +338,8 @@ proc startSampler(g: Guest; units: openArray[string]) =
   g.copyTo(bin, "/root/a9-cgroup-sampler")
   discard g.run("chmod 0755 /root/a9-cgroup-sampler; rm -f " & SamplerOut &
     "; nohup /root/a9-cgroup-sampler " & SamplerOut & " " & $SamplerPeriodUs &
-    " " & units.join(" ") & " >/dev/null 2>&1 & echo $! > /run/a9-sampler.pid")
+    " " & units.mapIt(unitCgroup(it)).join(" ") &
+    " >/dev/null 2>&1 & echo $! > /run/a9-sampler.pid")
 
 proc stopSampler(g: Guest): seq[ProcLifetime] =
   ## What it saw (it writes on SIGTERM).
@@ -310,6 +349,18 @@ proc stopSampler(g: Guest): seq[ProcLifetime] =
 
 proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
           producer: var Producer) =
+  # Bootstrapped with an Evidence sink (header): the egress observer and
+  # its check are installed, as on every host that ships evidence.
+  var sink = startGateSink(g)
+  defer: sink.stop()
+  g.provideSinkCa(sink)
+  let bs = g.bootstrapWithAgent(repro, step, extraFlags = sink.evidenceFlags)
+  producer = bs.producer
+  if not bs.ok: return
+  discard g.enrol(sink)
+  let observer = g.exec("systemctl is-active " & EgressUnit).stdout.strip()
+  step("the egress observer is installed and active", observer == "active",
+       observer)
   let names = syscallNames(g.base.debArch)
   let unameNr = names.numberOf("uname")
   record["unameSyscall"] = %unameNr
@@ -389,11 +440,21 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     let t = runTick(seqNo, text)
     step("tick " & $seqNo & " applies", t.outcome == "aoApplied",
          $t & "\n" & t.fetchLog & t.applyLog)
-  proc restartUnit(u: string) =
+  proc unitVerb(verb, u: string) =
     let a = g.now()
-    let r = g.exec("systemctl restart " & u)
+    let r = g.exec("systemctl " & verb & " " & u)
     windows.add((unit: u, a: a, b: g.now()))
-    step(u & " runs", r.exitCode == 0, r.stdout & r.stderr)
+    step(u & " " & verb & "s", r.exitCode == 0, r.stdout & r.stderr)
+  proc restartUnit(u: string) = unitVerb("restart", u)
+  proc egressWork() =
+    ## The egress observer's three commands and its check (header).
+    restartUnit(EgressUnit)
+    unitVerb("reload", EgressUnit)
+    restartUnit(EgressUnit)
+    let tables = g.exec("nft list tables").stdout
+    step("the observer's table is loaded after its restart and reload",
+         "table inet repro_addon_egress" in tables, tables)
+    restartUnit(EgressCheckUnit)
 
   # What the apply unit has to do, as wide as the add-on's classes go:
   # an operator-provided secret it materialises for a unit's credential;
@@ -436,6 +497,19 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     "linux.sysctl {\n  key = \"vm.swappiness\"\n  value = \"33\"\n}\n"
   proc gen(n: int): string =
     common & canonicalFile("/etc/repro/a9-trace", "gen " & $n & "\n")
+  # The waived units' first deployment, an operator's (header): the same
+  # waiver and account, nothing the apply unit's work below needs.
+  let operatorUnits = "addOn {\n  managedEtcPrefixes = []\n" &
+    "  confirmTimeout = 15\n}\n" &
+    "systemd.systemUnit {\n" & FixtureFloorWaiver &
+      "  name = \"a9-trace.service\"\n  content = \"[Service]\n" &
+      "ExecStart=/bin/sleep infinity\n\n[Install]\nWantedBy=multi-user.target\n\"\n}\n" &
+    "systemd.systemUnit {\n" & FixtureFloorWaiver &
+      "  name = \"a9-closure.service\"\n  content = \"[Service]\n" &
+      "Type=oneshot\nExecStart=/usr/bin/true\n\"\n  enabled = false\n}\n"
+  if not g.operatorDeploysWaived(repro, "a9-operator", operatorUnits, step):
+    return
+  g.recordTimerBaseline()
   # Attribution (header): which process was in which unit, sampled from
   # here to the end of the work; and a foreign unit that logs its own
   # calls the whole time.
@@ -455,16 +529,26 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     " -p SystemCallLog=clock_nanosleep -p SystemCallLog=nanosleep " &
     "/bin/sh -c 'while :; do /usr/local/libexec/" & ForeignComm &
     " 0.05; done'")
+  # The observer runs under its drop-in only once restarted: it is a
+  # oneshot that stays active.
+  egressWork()
   tick(1, gen(1))
   # Generations past the retention policy's five: the apply releases the
   # store roots of those it drops (§5.2).
   for n in 2 .. 7: tick(uint64(n), gen(n))
-  # A confirm failure: a unit whose health check cannot pass; the apply
-  # unit reverts to the previous generation and the agent quarantines it.
-  let failing = gen(8) & "systemd.systemUnit {\n" & FixtureFloorWaiver &
-    "  name = \"a9-fails.service\"\n  content = \"[Service]\n" &
-    "ExecStart=/bin/sleep infinity\n\n[Install]\nWantedBy=multi-user.target" &
-    "\n\"\n  healthCheck = \"tcp:127.0.0.1:18997\"\n}\n"
+  # A confirm failure: a health check that cannot pass, given to the unit
+  # the host already runs (a new waived unit would be refused before any
+  # switch: header); the apply unit reverts to the previous generation and
+  # the agent quarantines it. The generation also adds a target, which runs
+  # no command and so is outside the floor: the apply unit still installs,
+  # enables and starts a new unit, and the revert removes it.
+  const TraceCreds = "  credentials = [\"tok\"]\n}\n"
+  doAssert gen(8).count(TraceCreds) == 1
+  let failing = gen(8).replace(TraceCreds, "  credentials = [\"tok\"]\n" &
+    "  healthCheck = \"tcp:127.0.0.1:18997\"\n}\n") &
+    "systemd.systemUnit {\n  name = \"a9-fails.target\"\n  content = " &
+    "\"[Unit]\nDescription=A9 trace target\n\n[Install]\n" &
+    "WantedBy=multi-user.target\n\"\n}\n"
   let tf = runTick(8, failing)
   step("tick 8 fails its confirm and is reverted", tf.outcome == "aoRolledBack",
        $tf & "\n" & tf.applyLog)
@@ -485,13 +569,14 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   windows.add((unit: "repro-agent-apply.service", a: a9, b: g.now()))
   step("the switch left its pending marker",
        g.exec("test -e /var/lib/repro/system/addon/pending").exitCode == 0, "")
-  restartUnit("repro-addon-reassert.service")
+  restartUnit(ReassertUnit)
   step("the recovery resolved the switch",
        g.exec("test -e /var/lib/repro/system/addon/pending").exitCode != 0,
        g.exec("cat " & ReassertReportPath).stdout)
-  restartUnit("repro-addon-secrets.service")
-  restartUnit("repro-addon-reassert.service")
+  restartUnit(SecretsUnit)
+  restartUnit(ReassertUnit)
   tick(10, gen(10))
+  egressWork()
 
   discard g.run("systemctl stop " & ForeignUnit & " 2>/dev/null; true")
   let lifetimes = g.stopSampler()
@@ -582,6 +667,7 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   for u in Units:
     discard g.run("rm -f /run/systemd/system/" & u & ".d/" & DropInName)
   discard g.run("systemctl daemon-reload")
+  restartUnit(EgressUnit)
   tick(11, gen(11))
 
 suite Gate:
@@ -589,4 +675,4 @@ suite Gate:
     if not gatesEnabled():
       skip("add-on VM gate: set REPRO_ADDON_VM_GATES=1 (just " & Gate & ")")
     else:
-      check gateMain(Gate, body).len == 0
+      check gateMain(Gate, body, bootstrap = false).len == 0

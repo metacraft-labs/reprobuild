@@ -27,9 +27,12 @@
 #                                    lookup result, then returns 2: no build
 #                                    product was produced. Use cache_lookup
 #                                    directly for lookup-only diagnostics.
-#   REPRO_CACHE_DISABLE           — when "1", lookups are forced to miss
-#                                    and publishes are no-ops. Useful for
-#                                    smoke-testing the build path.
+#   REPRO_CACHE_DISABLE           — when "1", "true" or "yes" (case and
+#                                    surrounding whitespace ignored),
+#                                    lookups are forced to miss and
+#                                    publishes are no-ops. Any other value,
+#                                    including "0", leaves both on. Useful
+#                                    for smoke-testing the build path.
 
 # Resolve the repo root from the sourcing script's $BASH_SOURCE.
 _cache_helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,9 +68,28 @@ cache_helper_sha256_file() {
 }
 export -f cache_helper_sha256_file
 
+# --- internal: is REPRO_CACHE_DISABLE set? ---
+# Mirrors ``binaryCacheDisabled`` in
+# libs/repro_binary_cache_client/src/repro_binary_cache_client/caches_config.nim,
+# the one reading every in-process path uses; this shell helper cannot call
+# it, so it repeats it. Keep the two identical:
+# libs/repro_binary_cache_client/tests/t_repro_cache_disable_has_one_reading.nim
+# checks that they agree.
+cache_helper_disabled() {
+  local value="${REPRO_CACHE_DISABLE:-}"
+  # Strip surrounding whitespace, then fold ASCII case.
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
+  case "$value" in
+    1|true|yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 cache_lookup_and_substitute() {
   local hex="$1" outPrefix="$2"
-  if [[ "${REPRO_CACHE_DISABLE:-0}" == "1" ]]; then
+  if cache_helper_disabled; then
     return 1
   fi
   local bin
@@ -81,7 +103,7 @@ cache_lookup_and_substitute() {
 cache_publish() {
   local hex="$1"; shift
   local prefix="$1"; shift
-  if [[ "${REPRO_CACHE_DISABLE:-0}" == "1" ]]; then
+  if cache_helper_disabled; then
     return 0
   fi
   if [[ -z "${REPRO_BINARY_CACHE_KEY_PATH:-}" ||

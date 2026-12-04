@@ -68,9 +68,11 @@ type AlivenessFn* = proc (unit: string): UnitAliveness {.closure.}
 proc defaultAliveness*(): AlivenessFn =
   result = proc (unit: string): UnitAliveness = unitAliveness(unit)
 
-proc requireStopped(units: seq[string]; alive: AlivenessFn; what: string) =
+proc requireStopped(units: seq[string]; alive: AlivenessFn; what: string;
+                    recovery = "") =
   ## Every unit confirmed stopped by its control group; "unknown" is not
-  ## stopped (fail closed).
+  ## stopped (fail closed). ``recovery``, when given, is appended to the
+  ## refusal: why the units must be stopped and how to go on.
   when mutated("state-units-not-checked"):
     return
   var running: seq[string]
@@ -81,7 +83,8 @@ proc requireStopped(units: seq[string]; alive: AlivenessFn; what: string) =
   if running.len > 0:
     raise newException(StateSetError, what & ": " & running.join(", ") &
       " not confirmed stopped; stop " &
-      (if running.len == 1: "it" else: "them") & " first")
+      (if running.len == 1: "it" else: "them") & " first" &
+      (if recovery.len > 0: " (" & recovery & ")" else: ""))
 
 proc holdPath(unit: string): string =
   ## Where the hold of ``unit`` is written (``carried_state``'s path).
@@ -552,32 +555,104 @@ proc isEmptyDir(path: string): bool =
   for _ in walkDir(path): return false
   true
 
+proc cRename(a, b: cstring): cint {.importc: "rename", header: "<stdio.h>".}
+  ## C's ``rename(2)``: for a directory it replaces only an empty one.
+
+proc placeStagedTree*(staging, target, path: string) =
+  ## Rename the verified ``staging`` tree onto ``target``. The restore runs
+  ## beside other units at boot (§13 decision 191), so the empty placeholder
+  ## it checked before reading the archive may have been written since:
+  ## that is refused, never removed. ``target`` is checked again just
+  ## before the rename, and the rename itself is ``rename(2)``, which
+  ## replaces only an empty directory and fails on a non-empty one, so a
+  ## file written between the check and the rename refuses too.
+  when mutated("restore-removes-filled-placeholder"):
+    # FALSIFYING MUTATION: the placeholder is removed with whatever a
+    # concurrent unit wrote into it.
+    if dirExists(target): removeDir(target)
+    moveFile(staging, target)
+  else:
+    if symlinkExists(target) or fileExists(target):
+      raise newException(StateSetError, path & " became something other " &
+        "than a directory while it was restored; refusing to replace it")
+    if dirExists(target) and not isEmptyDir(target):
+      raise newException(StateSetError, path & " was written to while it " &
+        "was restored; refusing to replace what is there")
+    if cRename(staging.cstring, target.cstring) != 0:
+      let err = osLastError()
+      if err.int32 in [ENOTEMPTY, EEXIST]:
+        raise newException(StateSetError, path & " was written to while it " &
+          "was restored; refusing to replace what is there")
+      raiseOSError(err, "rename " & staging & " -> " & target)
+
+proc identifiedByReceipt(e: ManifestEntry;
+                         receipt: Table[string, ReceiptEntry];
+                         root: string): bool =
+  ## Whether the receipt identifies the directory now at ``e``'s path as
+  ## the one a restore at ``root`` wrote: same manifest digest, same root,
+  ## same directory (``sameDirectory``: device, inode, creation time and,
+  ## where kept, generation). Restored here before, into the very directory
+  ## still in place: its service has used it since, so its tree is no
+  ## longer the manifest's, and that is not a reason to restore it again
+  ## (the restore runs at every boot). The answer rests on the directory's
+  ## identity alone -- one ``statx`` of the directory -- which a unit
+  ## writing into it does not change; only replacing the directory does,
+  ## and a replaced directory is not identified (it is pending).
+  if e.path notin receipt: return false
+  let rc = receipt[e.path]
+  rc.digest == e.digest and rootOf(rc.root) == rootOf(root) and
+    sameDirectory(rc.id, dirIdentity(under(root, e.path)))
+
+proc restorePendingEntries*(m: StateManifest;
+                            receipt: Table[string, ReceiptEntry];
+                            root = "/"): seq[ManifestEntry] =
+  ## The carry entries of ``m`` a restore at ``root`` is about to write:
+  ## every carry entry whose directory the receipt does not identify
+  ## (``identifiedByReceipt``). One whose directory may already hold the
+  ## manifest's tree is among them: that tree is compared only after the
+  ## entry's units are confirmed stopped, so a unit writing during the
+  ## comparison cannot make it pass (§13 decision 198). Keep entries are
+  ## never written by a restore and are never pending here.
+  for e in m.entries:
+    if e.disposition != sdCarry: continue
+    if not identifiedByReceipt(e, receipt, root): result.add(e)
+
 proc restoreStateSet*(dir: string; alive: AlivenessFn = defaultAliveness();
                       root = "/"): seq[string] =
   ## Restore every carried directory of the manifest in ``dir`` and return
-  ## the paths restored now. Refuses while a unit of the set runs; checks
-  ## each archive before reading it and each staged tree before it is
-  ## renamed into place. Idempotent: a directory already holding the
-  ## manifest's tree is recorded and left alone.
+  ## the paths restored now. Refuses while a unit of a carried directory it
+  ## is about to restore runs (§13 decision 198, which narrowed "a unit of
+  ## the set": a keep entry's units never block it, and a restore with
+  ## nothing pending succeeds whatever runs -- after a boot whose restore
+  ## failed, keep units run, and the whole-set rule then refused every
+  ## later restore although it had nothing to write). Checks each archive
+  ## before reading it and each staged tree before it is renamed into
+  ## place. Idempotent: a directory the receipt identifies is left alone,
+  ## and one already holding the manifest's tree is recorded and left
+  ## alone (compared only with its units stopped).
   let m = readStateManifest(dir)
-  var units: seq[string]
-  for e in m.entries:
-    for u in e.units:
-      if u notin units: units.add(u)
-  requireStopped(units, alive, "state restore")
   var receipt = readReceipt(dir)
-  for e in m.entries:
-    if e.disposition != sdCarry: continue
+  let pending = restorePendingEntries(m, receipt, root)
+  var units: seq[string]
+  when mutated("restore-requires-whole-set"):
+    # FALSIFYING MUTATION: the whole set's units must be stopped, whatever
+    # is pending (the rule decision 198 narrowed).
+    for e in m.entries:
+      for u in e.units:
+        if u notin units: units.add(u)
+  else:
+    for e in pending:
+      for u in e.units:
+        if u notin units: units.add(u)
+  requireStopped(units, alive, "state restore",
+    recovery = "the restore writes " &
+      pending.mapIt(it.path).join(", ") & ", so its units must be " &
+      "stopped first: stop them and start " & CarriedRestoreUnit &
+      " again (or apply again), or reboot (the boot starts the restore " &
+      "before them)")
+  for e in pending:
     let archive = dir / e.archive
     let target = under(root, e.path)
-    # Restored here before, into the very directory still in place: its
-    # service has used it since, so its tree is no longer the manifest's,
-    # and that is not a reason to refuse (the restore runs at every boot).
-    if e.path in receipt:
-      let rc = receipt[e.path]
-      if rc.digest == e.digest and rootOf(rc.root) == rootOf(root) and
-          sameDirectory(rc.id, dirIdentity(target)):
-        continue
     if dirExists(target) and not symlinkExists(target) and
         not isEmptyDir(target):
       if treeDigest(target) == e.digest:
@@ -623,8 +698,7 @@ proc restoreStateSet*(dir: string; alive: AlivenessFn = defaultAliveness();
           raise newException(StateSetError, "the restored tree of " &
             e.path & " has digest " & got & ", not the manifest's " &
             e.digest)
-      if dirExists(target): removeDir(target)   # an empty placeholder
-      moveFile(staging, target)
+      placeStagedTree(staging, target, e.path)
     except CatchableError:
       if dirExists(staging): removeDir(staging)
       raise

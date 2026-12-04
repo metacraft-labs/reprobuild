@@ -15,7 +15,8 @@
 ##
 ## THE EVIDENCE THE CHECKER HAS. A solve that saw a recipe records that
 ## recipe's package in the lock (`buildPackageDecls` gives every parent package
-## a synthetic `0.1.0` candidate, and the solved graph carries it). So a
+## a candidate — the synthetic `0.1.0`, or its own version when it is also a
+## dependency — and the solved graph carries it). So a
 ## conflicting edge whose PARENT is absent from the lock's pins is an edge the
 ## writing solve never had: the lock is a partial solve, not a relaxed one. A
 ## parent that IS in the lock means the writer saw the constraint and the lock

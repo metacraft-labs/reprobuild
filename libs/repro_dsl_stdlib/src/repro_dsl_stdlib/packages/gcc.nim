@@ -222,6 +222,11 @@ package gcc:
       call:
         boolFlag pic is bool, alias = "-fPIC"
         boolFlag debug3 is bool, alias = "-g3"
+        # The ``debugInfo = none`` half of the axis (``operations/buildtype``):
+        # ``-g0`` at the compile, ``-S`` at the link, so no debug section is
+        # generated rather than one stripped afterwards.
+        boolFlag noDebugInfo is bool, alias = "-g0"
+        boolFlag linkNoDebugInfo is bool, alias = "-Wl,-S"
         boolFlag compileOnly is bool, alias = "-c"
         boolFlag preprocessOnly is bool, alias = "-E"
         boolFlag makeDeps is bool, alias = "-M"
@@ -332,7 +337,9 @@ proc apiLinks(api: LibraryApi): seq[string] =
 proc gccCompile*(opts: CompileOptions): BuildActionDef =
   ## gcc-shaped compile action. Optimization and debug-info default from the
   ## active ``buildType`` (Standard-Configurations.md): debug → ``-O0 -g3``,
-  ## release → ``-O2``, relWithDebInfo → ``-O2 -g3``, minSizeRel → ``-Os``.
+  ## release → ``-O2 -g0``, relWithDebInfo → ``-O2 -g3``, minSizeRel →
+  ## ``-Os -g0``. An explicit ``debugInfo`` variant decides the ``-g`` part
+  ## instead (``buildtype.currentDebugInfo``).
   ## A recipe can still override per build via ``--release`` / the
   ## ``buildType`` variant, or append its own ``-O``/``-g`` through
   ## ``opts.extra`` (gcc honours the last ``-O``).
@@ -344,6 +351,11 @@ proc gccCompile*(opts: CompileOptions): BuildActionDef =
   for d in opts.defines: defs.add(d)
   let std = opts.standard
   let bt = currentCompileFlags()
+  # Debug information follows the build's ``debugInfo`` choice
+  # (``currentDebugInfo``: ``debugInfo`` if given, else an explicit
+  # ``buildType``, else the implicit ``debug``'s ``full``), and ``none`` says
+  # ``-g0`` rather than leaving the flag out, so the choice is explicit.
+  let di = currentDebugInfo()
   gcc(source = opts.source, output = opts.target,
     compileOnly = true,
     pic = opts.pic,
@@ -351,7 +363,8 @@ proc gccCompile*(opts: CompileOptions): BuildActionDef =
     defines = defs,
     standard = std,
     optimization = bt.optimization,
-    debug3 = bt.debugInfo)
+    debug3 = di == diFull,
+    noDebugInfo = di == diNone)
 
 proc gccLink*(opts: LinkOptions): BuildActionDef =
   ## gcc-shaped link action.
@@ -377,6 +390,9 @@ proc gccLink*(opts: LinkOptions): BuildActionDef =
     soname = (if opts.kind == lokShared: opts.soname else: ""),
     libs = libs,
     libDirs = libDirs,
+    # ``debugInfo = none``: the linker writes no debug section, so objects
+    # this build did not compile (the C library's start-up files) add none.
+    linkNoDebugInfo = currentDebugInfo() == diNone,
     # Order after the objects and after the edges of every library
     # ``-l`` names, so the link cannot start before those edges have run.
     after = opts.objects & linkPrerequisites(opts.deps))
@@ -394,9 +410,12 @@ proc gccArchive*(opts: ArchiveOptions): BuildActionDef =
 proc gccStrip*(opts: StripOptions): BuildActionDef =
   ## The canonical ``strip`` package's typed call and provisioning identity,
   ## as ``gccArchive`` does for ``ar``: the aggregate binutils selector
-  ## declares no ``strip`` and may resolve to ld. An empty ``target`` strips
-  ## in place (no ``-o``, no declared output). The edge runs after the edge
-  ## that produces its input.
+  ## declares no ``strip`` and may resolve to ld. ``target`` must name a
+  ## path other than the input: an in-place strip would rewrite the
+  ## producing edge's declared output, so it raises ``ValueError``
+  ## (``separateStripOutput``). The edge runs after the edge that produces
+  ## its input.
   let input = if opts.input.outputs.len > 0: opts.input.outputs[0] else: ""
-  binutilsModule.strip(output = opts.target, keepSymbols = opts.keepSymbols,
-    input = input, after = [opts.input])
+  binutilsModule.strip(
+    output = binutilsModule.separateStripOutput(input, opts.target),
+    keepSymbols = opts.keepSymbols, input = input, after = [opts.input])

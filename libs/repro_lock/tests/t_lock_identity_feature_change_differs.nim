@@ -37,6 +37,9 @@
 ## `…lock.v2` files, the product's reader and key function, the engine's real
 ## constructors, and a real `runBuild` against a real shared on-disk cache.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import repro_build_engine

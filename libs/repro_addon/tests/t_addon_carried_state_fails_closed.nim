@@ -68,7 +68,8 @@ import repro_infra/systemd_syntax
 import repro_infra/start_holds
 from repro_test_support import testCaseScratchSlug
 import repro_elevation
-import repro_addon/[addon_apply, adoption_cli, reassert, state_sets, transitions]
+from repro_elevation/posix_system_parse import systemdUnitNameError
+import repro_addon/[addon_apply, adoption_cli, reassert, secrets_ops, state_sets, static_tree, transitions]
 import repro_addon/agent_checks
 
 const
@@ -151,6 +152,39 @@ proc carriedDir(): string =
 
 proc refusal(text: string; root: string): string =
   carriedStateRefusal(parseSystemProfile(text), carriedDir(), root)
+
+const PendingPrefix = "ECarriedStatePending: carried state is not restored yet: " &
+  "/var/lib/ethereum/validator ("
+
+proc pendingDecision(text, why, resource, reason: string): bool =
+  ## The oracle both refusal helpers share. ``why`` is ``refusal``'s answer;
+  ## ``refusal`` itself is called outside any ``try``, so a parse or fixture
+  ## error propagates and fails the test instead of counting as a refusal
+  ## (or, through ``check not``, as an admission).
+  ##
+  ## Admission is an empty answer, and only that. Any other answer must be a
+  ## pending refusal of the carried path ``/var/lib/ethereum/validator``,
+  ## naming a resource the case itself declares; anything else is an error
+  ## the case did not intend, and raises. ``resource`` (``kind:name``) and
+  ## ``reason`` pin the refusal further: when given, a refusal of another
+  ## resource or for another reason is not the one the case asserts.
+  checkpoint "refusal: " & why
+  if why.len == 0: return false
+  if not why.startsWith(PendingPrefix):
+    raise newException(ValueError, "not a carried-state refusal: " & why)
+  let named = why[PendingPrefix.len .. ^1]
+  let colon = named.find(':')
+  if colon < 0:
+    raise newException(ValueError, "a refusal naming no resource: " & why)
+  var stop = colon + 1
+  while stop < named.len and named[stop] notin {':', ')'}: inc stop
+  let name = named[colon + 1 ..< stop]
+  if ("\"" & name & "\"") notin text:
+    raise newException(ValueError, "a refusal of " & named[0 ..< stop] &
+      ", which the case does not declare: " & why)
+  if resource.len > 0 and named[0 ..< stop] != resource: return false
+  if reason.len > 0 and reason notin named[stop .. ^1]: return false
+  true
 
 suite "carried state fails closed":
   test "a directory replaced in place is pending, whatever its inode":
@@ -330,7 +364,7 @@ suite "carried state fails closed":
     # ... and the restore unit orders itself before each carried unit by
     # name, for one without default dependencies.
     let unitText = readFile(d / RestoreUnitName)
-    check "Before=sysinit.target shutdown.target eth-validator.service" in unitText
+    check "Before=shutdown.target eth-validator.service" in unitText
     check "ConditionPathExists" notin unitText
     # The installation is recorded beside the carried directory.
     check fileExists(installedMarkerPath(rooted))
@@ -433,16 +467,18 @@ suite "carried state fails closed":
     check not dirExists(src / "out2")
 
 suite "reach is default-deny":
-  proc refused(text: string): bool =
-    var why = ""
-    try: why = refusal(text, fresh("dst-dd"))
-    except CatchableError as e: why = "PARSE: " & e.msg
-    checkpoint "refusal: " & why
-    why.startsWith("ECarriedStatePending")
+  proc refused(text: string; resource = ""; reason = ""): bool =
+    pendingDecision(text, refusal(text, fresh("dst-dd")), resource, reason)
 
   proc confinedWith(name, extra: string): string =
     unit(name, "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\n" & extra &
       "ExecStart=/bin/true\n")
+
+  test "this suite's helper lets a parse error through, as a failure":
+    # An unterminated stanza is the parser's error, not a decision: it must
+    # neither count as a refusal nor, through ``check not``, as admission.
+    expect ESystemProfileInvalid:
+      discard refused("systemd.systemUnit {\n  name = \"m.service\"\n")
 
   test "an optional (-) path reaches as the plain form does":
     # The gate's round-6 probes widen a unit to the carried directory with
@@ -578,16 +614,14 @@ suite "reach is default-deny":
 # (t_rev_a13r5_probe.nim, F1-F6), plus each host drop-in source.
 # ---------------------------------------------------------------------------
 
-proc pendingRefused(text: string; prepare: proc (root: string) = nil): bool =
+proc pendingRefused(text: string; prepare: proc (root: string) = nil;
+                    resource = ""; reason = ""): bool =
   ## Whether an apply of ``text`` is refused while the validator's carried
   ## directory is pending, on a scratch host ``prepare`` may add files to.
+  ## ``pendingDecision`` says what counts.
   let root = fresh("dst-r4")
   if prepare != nil: prepare(root)
-  var why = ""
-  try: why = refusal(text, root)
-  except CatchableError as e: why = "PARSE: " & e.msg
-  checkpoint "refusal: " & why
-  why.startsWith("ECarriedStatePending") or why.startsWith("PARSE")
+  pendingDecision(text, refusal(text, root), resource, reason)
 
 proc confinedR(name, extra: string): string =
   unit(name, "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\n" & extra &
@@ -597,6 +631,35 @@ proc hostFile(root, path, content: string) =
   createDir((root & path).parentDir)
   writeFile(root & path, content)
 
+suite "the refusal oracle counts only the refusal a case intends":
+  # A malformed profile: the parser rejects it before any carried-state
+  # decision. It must fail the case, never pass for a refusal or admission.
+  const Malformed = "systemd.systemUnit {\n  name = \"m.service\"\n  content = \"x\"\n"
+
+  test "an unrelated parse error propagates through both helpers":
+    # The parser's own error, so the case cannot pass on some other failure.
+    expect ESystemProfileInvalid:
+      discard pendingRefused(Malformed)
+    expect ESystemProfileInvalid:
+      discard pendingDecision(Malformed, refusal(Malformed, fresh("dst-or")), "", "")
+
+  test "a genuine refusal counts only for its own resource and reason":
+    let text = unit("or1.service",
+      "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nUser=root\nExecStart=/bin/true\n")
+    check pendingRefused(text)
+    check pendingRefused(text, resource = "systemUnit:or1.service",
+                         reason = "runs as root (root)")
+    check not pendingRefused(text, resource = "systemUnit:other.service")
+    check not pendingRefused(text, reason = "holds the root group")
+
+  test "admission is an empty answer, and any other answer is an error":
+    let text = unit("or2.service", "[Service]\nExecStart=/bin/true\n")
+    check not pendingDecision(text, "", "", "")
+    expect ValueError:
+      discard pendingDecision(text, "ESomethingElse: no", "", "")
+    expect ValueError:
+      discard pendingDecision(text, PendingPrefix & "systemUnit:undeclared.service)", "", "")
+
 suite "reach judges the account systemd will use (round 4)":
   test "control: a confined unit of a non-root account elsewhere is let in":
     check not pendingRefused(confinedR("c0.service",
@@ -604,20 +667,25 @@ suite "reach judges the account systemd will use (round 4)":
 
   test "F1: DynamicUser=yes with User=root runs as root":
     check pendingRefused(unit("f1.service",
-      "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nUser=root\nExecStart=/bin/true\n"))
+      "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nUser=root\nExecStart=/bin/true\n"),
+      resource = "systemUnit:f1.service", reason = "runs as root (root)")
 
   test "F1b: DynamicUser=yes with Group=root holds gid 0":
     check pendingRefused(unit("f1b.service",
-      "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nUser=app\nGroup=root\nExecStart=/bin/true\n"))
+      "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nUser=app\nGroup=root\nExecStart=/bin/true\n"),
+      resource = "systemUnit:f1b.service", reason = "holds the root group (root)")
 
   test "F2: User=%U is the system manager's uid, 0":
     check pendingRefused(unit("f2.service",
-      "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=%U\nExecStart=/bin/true\n"))
+      "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=%U\nExecStart=/bin/true\n"),
+      resource = "systemUnit:f2.service", reason = "runs as root (0)")
 
   test "F2b: a template's User=%i names no account (DefaultInstance=root)":
     check pendingRefused(unit("f2b@.service",
       "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=%i\nExecStart=/bin/true\n" &
-      "[Install]\nWantedBy=multi-user.target\nDefaultInstance=root\n"))
+      "[Install]\nWantedBy=multi-user.target\nDefaultInstance=root\n"),
+      resource = "systemUnit:f2b@.service",
+      reason = "its account does not resolve: User=%i")
 
   test "a uid alias of root, and an account the host does not have, reach everything":
     check pendingRefused(confinedR("al.service", "ReadWritePaths=/var/lib/other\n"),
@@ -638,14 +706,17 @@ suite "reach reads every drop-in systemd applies (round 4)":
       "  content = \"[Timer]\nOnActiveSec=1\nUnit=c0.service\n\"\n}\n" &
       confinedR("c0.service", "") &
       "systemd.systemDropIn {\n  unit = \"t3.timer\"\n  name = \"20-retarget\"\n" &
-      "  content = \"[Timer]\nUnit=apt-daily.service\n\"\n}\n")
+      "  content = \"[Timer]\nUnit=apt-daily.service\n\"\n}\n",
+      resource = "systemTimer:t3.timer",
+      reason = "it starts apt-daily.service, which the profile does not define")
 
   test "F3b: a profile timer's drop-in with a section not understood":
     check pendingRefused("systemd.systemTimer {\n  name = \"t4.timer\"\n" &
       "  content = \"[Timer]\nOnActiveSec=1\nUnit=c0.service\n\"\n}\n" &
       confinedR("c0.service", "") &
       "systemd.systemDropIn {\n  unit = \"t4.timer\"\n  name = \"20-x\"\n" &
-      "  content = \"[X-Unknown]\nFoo=bar\n\"\n}\n")
+      "  content = \"[X-Unknown]\nFoo=bar\n\"\n}\n",
+      resource = "systemTimer:t4.timer", reason = "[X-Unknown] Foo= (not understood here)")
 
   test "control: a profile timer on a confined profile service is let in":
     check not pendingRefused("systemd.systemTimer {\n  name = \"t5.timer\"\n" &
@@ -724,7 +795,8 @@ suite "a path unit reaches the paths it watches (round 4)":
   test "F4: MakeDirectory= creates inside the carried directory":
     check pendingRefused(unit("f4.path",
       "[Path]\nDirectoryNotEmpty=/var/lib/ethereum/validator/spool\n" &
-      "MakeDirectory=yes\nUnit=c0.service\n") & confinedR("c0.service", ""))
+      "MakeDirectory=yes\nUnit=c0.service\n") & confinedR("c0.service", ""),
+      resource = "systemUnit:f4.path")
 
   test "a glob reaches the directory it is anchored in":
     check pendingRefused(unit("g.path",
@@ -3140,3 +3212,502 @@ Service=genalias.service
     check acceptTemplateOf("foo@x.socket", accept) == "foo@.service"
     check acceptTemplateOf("foo.socket", accept) == "foo@.service"
     check acceptTemplateOf("foo.socket", {"Accept": "no"}.toTable) == ""
+
+  # --- A13 review round 15 (the reviewer's probes P1-P10 as cases) ------
+  proc di15(unit, body: string): string =
+    "systemd.systemDropIn {\n  unit = \"" & unit & "\"\n  name = \"p\"\n  content = \"" & body & "\"\n}\n"
+  const Gen15 = "systemd.systemUnit {\n  name = \"gen.service\"\n  content = \"[Service]\nExecStart=/bin/true\n\"\n}\n"
+  proc refusal15(unit, body: string): seq[string] =
+    triggerDropInRefusal(parseSystemProfile(Gen15 & di15(unit, body)))
+
+  test "round 15: prefix and template drop-ins that re-point triggers are refused, -.socket, timers and paths included":
+    check refusal15("-.socket", "[Socket]\nService=gen.service\n").len == 1
+    check refusal15("systemd-.service", "[Service]\nSockets=sshd.socket\n").len == 1
+    check refusal15("bk-.timer", "[Timer]\nUnit=gen.service\n").len == 1
+    check refusal15("pp-.path", "[Path]\nUnit=gen.service\n").len == 1
+    check refusal15("pp@.path", "[Path]\nUnit=gen.service\n").len == 1
+    check refusal15("systemd-.socket", "[Socket]\nService = gen.service\n").len == 1
+
+  test "round 15: resource limits, comments and a named unit's drop-in are not refused here":
+    check refusal15("systemd-.service", "[Service]\nMemoryMax=1G\nCPUQuota=50%\n").len == 0
+    check refusal15("app@.service", "[Service]\nLimitNOFILE=4096\n").len == 0
+    check refusal15("x-.socket", "[Socket]\nBacklog=16\n# Service=gen.service\n").len == 0
+    check refusal15("ssh.socket", "[Socket]\nService=gen.service\n").len == 0
+
+  test "round 15: a type-wide drop-in is refused by the unit-name validation, never reaching the refusal":
+    check systemdUnitNameError("u", "socket").len > 0
+    check systemdUnitNameError("u", "-.socket").len == 0
+
+  test "P9: a dashed prefix that keeps an instance (app-@x.socket) setting Service= is refused":
+    check dropInApplies("app-@x.socket", "app-a@x.socket")
+    let r = refusal15("app-@x.socket", "[Socket]\nService=gen.service\n")
+    checkpoint $r
+    check r.len == 1 and "app-@x.socket sets Service=" in r[0]
+
+  test "P10: the same for Sockets= on gen-@x.service":
+    let r = refusal15("gen-@x.service", "[Service]\nSockets=sshd.socket\n")
+    checkpoint $r
+    check r.len == 1 and "gen-@x.service sets Sockets=" in r[0]
+
+# --- A13 review round 15: the owner's decisions of 2026-11-25 ------------
+suite "the restore beside other units (§13 decision 191)":
+  test "decision 191: the restore unit is not before sysinit.target, and is bounded":
+    # Falsifiers: restore-holds-sysinit (the ordering back) and
+    # restore-unbounded (no start timeout).
+    let t = stateRestoreUnitText("/usr/bin/repro", @["eth-validator.service"])
+    checkpoint t
+    var before = ""
+    for l in t.splitLines():
+      if l.startsWith("Before="): before = l
+    check before == "Before=shutdown.target eth-validator.service"
+    check "sysinit.target" notin before
+    check ("TimeoutStartSec=" & RestoreStartTimeout & "\n") in t
+    check RestoreStartTimeout == "90min"
+    # Still pulled in at sysinit, and still never conditioned.
+    check "WantedBy=sysinit.target" in t
+    check "DefaultDependencies=no" in t
+
+  test "decision 191: a placeholder written to during the restore is refused, not removed":
+    # Falsifier: restore-removes-filled-placeholder (the round-14 recursive
+    # removal), under which the concurrent unit's file is lost.
+    let base = fresh("r15-place")
+    let staging = base / ".repro-restore-v-1"
+    let target = base / "v"
+    createDir(staging)
+    writeFile(staging / "validator.db", "history\n")
+    createDir(target)
+    writeFile(target / "written-meanwhile", "a concurrent unit's\n")
+    expect StateSetError:
+      placeStagedTree(staging, target, "/var/lib/v")
+    check readFile(target / "written-meanwhile") == "a concurrent unit's\n"
+    check fileExists(staging / "validator.db")
+    # Control: an empty placeholder, and none at all, take the tree.
+    removeFile(target / "written-meanwhile")
+    placeStagedTree(staging, target, "/var/lib/v")
+    check readFile(target / "validator.db") == "history\n"
+    check not dirExists(staging)
+    let staging2 = base / ".repro-restore-w-1"
+    createDir(staging2)
+    writeFile(staging2 / "x", "y\n")
+    placeStagedTree(staging2, base / "w", "/var/lib/w")
+    check readFile(base / "w" / "x") == "y\n"
+
+proc installed15(name: string): (string, string) =
+  ## As ``installedR6``, from a backup of its own (the shared one may have
+  ## been consumed by the suites before).
+  let src = fresh(name & "-src")
+  createDir(src / "var/lib/ethereum/validator")
+  writeFile(src / "var/lib/ethereum/validator/validator.db", "history\n")
+  let d = src / "carried"
+  discard backupStateSet(parseSystemProfile(Validator), d, "h", stopped(),
+                         hold = false, root = src)
+  let root = fresh(name)
+  discard restoreStateSet(d, stopped(), root = root)
+  writeFile(installedMarkerPath(d), d & "\n")
+  (root, d)
+
+suite "an essential unit never requires the restore (§13 decision 192)":
+  # Each unit is resolved by its Id= (decision 177): a stub systemd that
+  # knows an alias of logind and an instance of a getty template.
+  proc ids(aliases: Table[string, string]): LiveHost =
+    LiveHost(show: proc (u: string): Table[string, string] =
+      if u in aliases: {"Id": aliases[u]}.toTable
+      else: {"Id": u}.toTable)
+  let none = ids(initTable[string, string]())
+  proc refusals192(text: string; root, d: string; host: LiveHost): seq[string] =
+    result = essentialRequirementRefusal(parseSystemProfile(text), d, root, host)
+    checkpoint $result
+
+  test "decision 192, route 1: a profile drop-in over sshd.service":
+    let (root, d) = installed15("r15-ess1")
+    let r = refusals192("systemd.systemDropIn {\n  unit = \"sshd.service\"\n" &
+      "  name = \"harden\"\n  content = \"[Service]\nEnvironment=A=1\n\"\n}\n",
+      root, d, none)
+    check r.len == 1
+    check "sshd.service is essential and would require the carried-state " &
+      "restore: a profile drop-in over it (harden)" in r[0]
+
+  test "decision 192, route 2: a profile that defines an essential unit reaching everything":
+    let (root, d) = installed15("r15-ess2")
+    let r = refusals192(unit("dbus.service",
+      "[Service]\nExecStart=/bin/true\n"), root, d, none)
+    check r.len == 1 and "dbus.service is essential" in r[0] and
+      "the profile defines it" in r[0]
+
+  test "decision 192, route 3: a unit a profile unit starts, the boot's included":
+    let (root, d) = installed15("r15-ess3")
+    hostFile(root, "/lib/systemd/system/default.target",
+      "[Unit]\nWants=systemd-networkd.service\n")
+    hostFile(root, "/lib/systemd/system/systemd-networkd.service",
+      "[Service]\nExecStart=/bin/true\n")
+    let starter = unit("st.service", "[Unit]\nWants=systemd-networkd.service\n" &
+      "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\n" &
+      "ReadWritePaths=/var/lib/other\nExecStart=/bin/true\n")
+    let r = refusals192(starter, root, d, none)
+    # A directly started unit gets the requirement whatever the boot says
+    # (route 3, as §11.1 now reads), so it is refused though the boot
+    # starts it too.
+    check r.len == 1 and "systemd-networkd.service is essential" in r[0] and
+      "the profile's st.service starts it" in r[0]
+
+  test "decision 192, route 4: decision 60's onward dependency closure":
+    let (root, d) = installed15("r15-ess4")
+    hostFile(root, "/lib/systemd/system/default.target", "[Unit]\n")
+    hostFile(root, "/lib/systemd/system/online.target",
+      "[Unit]\nWants=systemd-networkd-wait-online.service\n")
+    hostFile(root, "/lib/systemd/system/systemd-networkd-wait-online.service",
+      "[Service]\nExecStart=/bin/true\n")
+    let starter = unit("on.service", "[Unit]\nWants=online.target\n" &
+      "[Service]\nProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\n" &
+      "ReadWritePaths=/var/lib/other\nExecStart=/bin/true\n")
+    let r = refusals192(starter, root, d, none)
+    check r.len == 1 and "systemd-networkd-wait-online.service is essential" in r[0] and
+      "decision 60's onward dependency closure" in r[0]
+
+  test "decision 192: an alias and a template instance are matched by Id=":
+    let (root, d) = installed15("r15-ess5")
+    let host = ids({"dbus-org.freedesktop.login1.service":
+                    "systemd-logind.service"}.toTable)
+    let r = refusals192("systemd.systemDropIn {\n  unit = " &
+      "\"dbus-org.freedesktop.login1.service\"\n  name = \"x\"\n  content = " &
+      "\"[Service]\nEnvironment=A=1\n\"\n}\n" &
+      "systemd.systemDropIn {\n  unit = \"getty@tty3.service\"\n  name = \"y\"\n" &
+      "  content = \"[Service]\nEnvironment=A=1\n\"\n}\n", root, d, host)
+    check r.len == 2
+    check "dbus-org.freedesktop.login1.service (systemd-logind.service) is essential" in r[0] or
+      "dbus-org.freedesktop.login1.service (systemd-logind.service) is essential" in r[1]
+    check "getty@tty3.service is essential" in r[0] or
+      "getty@tty3.service is essential" in r[1]
+
+  test "decision 192 (control): no carried state installed, or no essential unit, refuses nothing":
+    let (root, d) = installed15("r15-ess6")
+    check refusals192(unit("ok.service", "[Service]\nExecStart=/bin/true\n"),
+      root, d, none).len == 0
+    removeFile(installedMarkerPath(d))
+    check refusals192("systemd.systemDropIn {\n  unit = \"sshd.service\"\n" &
+      "  name = \"harden\"\n  content = \"[Service]\nEnvironment=A=1\n\"\n}\n",
+      root, d, none).len == 0
+
+suite "a secret put is a switch for the carried-state check (§13 decision 190)":
+  test "decision 190: a put judges the consumers it restarts, and refuses one loaded as root":
+    # Falsifier: secret-put-unjudged (nothing is judged).
+    let judged = secretPutJudged(["a.service", "tpl@1.service", "other.service"],
+                                 ["a.service", "tpl@.service"])
+    check judged == @["a.service", "tpl@1.service"]
+    var reloads = 0
+    let p = parseSystemProfile(unit("a.service",
+      "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nExecStart=/bin/true\n"))
+    let rootShow = proc (u: string): Table[string, string] =
+      {"ProtectSystem": "strict", "DynamicUser": "no", "NoNewPrivileges": "yes",
+       "User": "root", "Group": "root", "SupplementaryGroups": ""}.toTable
+    let problems = secretPutLiveProblems(["a.service"], p, rootShow,
+      proc () = inc reloads)
+    checkpoint $problems
+    check reloads == 1
+    check problems.len == 1 and "a.service as systemd loaded it is not confined" in problems[0]
+    # Control: nothing to judge, nothing reloaded.
+    check secretPutLiveProblems([], p, rootShow, proc () = inc reloads).len == 0
+    check reloads == 1
+
+  test "decision 190: a put judges its consumers in the composed profile, own and user":
+    # Falsifier: secret-put-user-profile-only. A credential consumer
+    # starts repro-addon-secrets.service, which only the add-on's own
+    # profile defines: in the user profile alone it reaches everything and
+    # is never judged (the first measurement at a491dae2cc).
+    let (root, d) = installed15("r15-put-compose")
+    let user = "secrets.secretFile {\n  service = \"a13p\"\n  name = \"token\"\n}\n" &
+      unit("a13p.service", "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\n" &
+        "ExecStart=/bin/sleep infinity\n", "  credentials = [\"token\"]\n" &
+        "  floorExceptions = [\"serviceFloor: the decision-190 probe\"]\n")
+    let own = unit("repro-addon-secrets.service",
+      "[Service]\nType=oneshot\nExecStart=/bin/true\n")
+    let composed = composedLiveProfile(own, user)
+    checkpoint $liveReachUnits(composed, d, root)
+    check "a13p.service" in liveReachUnits(composed, d, root)
+    # Control: the user profile alone leaves the consumer unjudged.
+    check "a13p.service" notin liveReachUnits(composedLiveProfile("", user), d, root)
+
+suite "carried state is retired once a restore has succeeded (§13 decision 195)":
+  # A converted host as install-unit leaves it after a successful restore:
+  # the carried directory restored (its receipt), the marker, the restore
+  # unit and its link, install-unit's drop-ins, and a generation's.
+  proc retireHost(name: string; restored = true): tuple[root, d, state: string] =
+    let src = fresh(name & "-src")
+    createDir(src / "var/lib/ethereum/validator")
+    writeFile(src / "var/lib/ethereum/validator/validator.db", "history\n")
+    let d = src / "carried"
+    discard backupStateSet(parseSystemProfile(Validator), d, "h", stopped(),
+                           hold = false, root = src)
+    let root = fresh(name)
+    if restored: discard restoreStateSet(d, stopped(), root = root)
+    discard installRestoreUnit(d, "/usr/bin/repro", root)
+    hostFile(root, "/etc/systemd/system/gen.service.d/50-repro-state-restore.conf",
+             restoreRequirementText())
+    let state = root / "var/lib/repro/system"
+    createDir(state)
+    (root, d, state)
+
+  proc protection(root, d: string): tuple[marker, unit: bool; reqs: int] =
+    (fileExists(installedMarkerPath(d)),
+     fileExists(root / "etc/systemd/system" / RestoreUnitName),
+     requirementDropIns(root).len)
+
+  test "decision 195: a retire refuses without a confirmed restore":
+    # Falsifier: retire-without-confirmed-restore.
+    let h = retireHost("r15-ret-unconfirmed", restored = false)
+    expect StateSetError:
+      discard retireCarriedState(h.d, h.root, h.state)
+    check retireRefusal(h.d, h.root, h.state).startsWith("no confirmed restore of ")
+    check protection(h.root, h.d).marker
+
+  test "decision 195: a retire refuses while a switch or a dead full apply is pending":
+    let h = retireHost("r15-ret-pending")
+    createDir(parentDir(pendingMarkerPath(h.state)))
+    writeFile(pendingMarkerPath(h.state), "")
+    check "an add-on switch is pending" in retireRefusal(h.d, h.root, h.state)
+    removeFile(pendingMarkerPath(h.state))
+    writeFile(h.state / LiveCheckUnitsFile, "eth-validator.service\n")
+    check "a full apply died under its carried-state hold" in
+      retireRefusal(h.d, h.root, h.state)
+    removeFile(h.state / LiveCheckUnitsFile)
+    check retireRefusal(h.d, h.root, h.state) == ""
+
+  test "decision 195: a retire removes the marker, the restore unit and every requirement":
+    # Falsifier: retire-leaves-requirements (the generation's drop-in stays).
+    let h = retireHost("r15-ret-all")
+    check protection(h.root, h.d) == (true, true, 2)
+    var reloads = 0
+    let removed = retireCarriedState(h.d, h.root, h.state,
+                                     reload = proc () = inc reloads)
+    checkpoint $removed
+    check protection(h.root, h.d) == (false, false, 0)
+    check not symlinkExists(h.root / "etc/systemd/system/sysinit.target.wants" /
+                            RestoreUnitName)
+    check not fileExists(h.root / "etc/systemd/system/gen.service.d/" &
+                         "50-repro-state-restore.conf")
+    check reloads == 1
+    check readFile(retiredRecordPath(h.d)).startsWith("retired ")
+    # The archive and manifest stay.
+    check fileExists(h.d / ManifestFileName)
+    # And decision 192 no longer refuses.
+    check essentialRequirementRefusal(parseSystemProfile(
+      "systemd.systemDropIn {\n  unit = \"sshd.service\"\n  name = \"x\"\n" &
+      "  content = \"[Service]\nEnvironment=A=1\n\"\n}\n"), h.d, h.root,
+      LiveHost()).len == 0
+
+  test "decision 195: a crash at any step leaves the full protection or none":
+    # Falsifier: retire-requirements-first (a crash between its first two
+    # steps leaves the marker with no requirement: a boot then starts the
+    # carried units without waiting for a restore).
+    for point in ["record-written", "requirements-removed", "marker-removed",
+                  "unit-removed"]:
+      let h = retireHost("r15-ret-crash-" & point)
+      try:
+        discard retireCarriedState(h.d, h.root, h.state,
+          crashAt = proc (p: string) =
+            if p == point: raise newException(IOError, "crash at " & p))
+      except IOError: discard
+      let pr = protection(h.root, h.d)
+      checkpoint point & ": " & $pr
+      # Fail closed: while the marker stands, every requirement and the
+      # restore unit stand with it.
+      if pr.marker: check pr.unit and pr.reqs == 2
+      # A second run finishes from wherever the crash left it.
+      discard retireCarriedState(h.d, h.root, h.state)
+      check protection(h.root, h.d) == (false, false, 0)
+
+  test "decision 198: a failed restore leaves its reason, and the apply names it":
+    # The restore verb: carried state installed (the marker) but its
+    # manifest gone -- a boot's restore fails, and says why beside where
+    # the manifest belongs; a successful restore removes it.
+    let d = fresh("r15-d198-fail") / "carried"
+    createDir(d)
+    writeFile(installedMarkerPath(d), d & "\n")
+    check runStateCommand(StateCommand(verb: "restore", fromDir: d,
+                                       boot: true)) != 0
+    check fileExists(d / RestoreFailureName)
+    check "but its manifest is missing" in readFile(d / RestoreFailureName)
+    # The apply: a start failed on a dependency while the restore unit has
+    # failed -- the problem names the restore unit and that reason.
+    let failedRestore = LiveHost(
+      show: proc (u: string): Table[string, string] =
+        if u == CarriedRestoreUnit:
+          {"ActiveState": "failed", "Result": "exit-code"}.toTable
+        else: {"ActiveState": "inactive"}.toTable)
+    let problems = @["systemctl start eth-r10-sock.socket (a trigger " &
+      "stopped for the carried-state check's hold, §13 decision 151): A " &
+      "dependency job for eth-r10-sock.socket failed. See 'journalctl -xe' " &
+      "for details."]
+    let why = restoreDependencyExplanation(problems, failedRestore, d)
+    check CarriedRestoreUnit & " has failed" in why
+    check "Result=exit-code" in why
+    check "but its manifest is missing" in why
+    # Without the record, the journal is named instead.
+    removeFile(d / RestoreFailureName)
+    check ("journalctl -u " & CarriedRestoreUnit) in
+      restoreDependencyExplanation(problems, failedRestore, d)
+    # Nothing to explain: no dependency failure, or the restore did not fail.
+    check restoreDependencyExplanation(@["systemctl start x: Job failed"],
+                                       failedRestore, d) == ""
+    let okRestore = LiveHost(
+      show: proc (u: string): Table[string, string] =
+        {"ActiveState": "active", "Result": "success"}.toTable)
+    check restoreDependencyExplanation(problems, okRestore, d) == ""
+
+suite "a unit file linked under its own name is not an alias (round 15)":
+  # ubuntu-26.04 ships dracut, whose units are links of their own name into
+  # /usr/lib/dracut (``dracut-pre-udev.service -> ../../dracut/modules.d/
+  # 77dracut-systemd/dracut-pre-udev.service``). systemd loads such a link
+  # as the unit it points at; read as an alias it looked like a loop, and
+  # every service of the host became "an alias that cannot be read".
+  # Falsifier: self-named-link-read-as-alias. Each case has carried state of
+  # its own (the suite's shared backup may have been consumed by now).
+  proc dracutLinks(root: string) =
+    hostFile(root, "/usr/lib/dracut/modules.d/77dracut-systemd/dracut-pre-udev.service",
+             "[Unit]\nDescription=dracut pre-udev hook\n")
+    createDir(root / "usr/lib/systemd/system")
+    createSymlink("../../dracut/modules.d/77dracut-systemd/dracut-pre-udev.service",
+                  root / "usr/lib/systemd/system/dracut-pre-udev.service")
+  proc pendingOwn(name: string): (string, string) =
+    ## A carried validator directory backed up and not restored: pending.
+    let src = fresh(name & "-src")
+    createDir(src / "var/lib/ethereum/validator")
+    writeFile(src / "var/lib/ethereum/validator/validator.db", "history\n")
+    let d = src / "carried"
+    discard backupStateSet(parseSystemProfile(Validator), d, "h", stopped(),
+                           hold = false, root = src)
+    (fresh(name), d)
+  const Dyn = "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nExecStart=/bin/true\n"
+
+  test "a self-named link elsewhere leaves a confined unit confined":
+    let (root, d) = pendingOwn("r15-selflink")
+    dracutLinks(root)
+    let why = carriedStateRefusal(parseSystemProfile(unit("c4.service", Dyn)), d, root)
+    checkpoint why
+    check why == ""
+
+  test "control: the same unit is refused when it is not confined":
+    let (root, d) = pendingOwn("r15-selflink-ctl")
+    dracutLinks(root)
+    let why = carriedStateRefusal(parseSystemProfile(unit("c4.service",
+      "[Service]\nExecStart=/bin/true\n")), d, root)
+    check "c4.service" in why
+
+  test "a link to /dev/null under another name still adds nothing":
+    let (root, d) = pendingOwn("r15-selflink-null")
+    dracutLinks(root)
+    createDir(root / "etc/systemd/system")
+    createSymlink("/dev/null", root / "etc/systemd/system/c4m.service")
+    check carriedStateRefusal(parseSystemProfile(unit("c4.service", Dyn)), d,
+                              root) == ""
+
+  test "decision 192: on a host with self-named links the boot closure is read, and no essential unit is pulled in":
+    # Modelled on ubuntu-26.04 (measured over a copy of its unit files at
+    # 23fcab2e08): a profile service that wants network-online.target, which
+    # the boot already starts -- through a service -- together with
+    # systemd-networkd-wait-online.service. With the self-named links read as
+    # alias loops, no service of the host could be read, the boot closure
+    # stopped short of wait-online, and decision 192 refused the apply as
+    # giving an essential unit the requirement.
+    let (root, d) = installed15("r15-selflink-192")
+    dracutLinks(root)
+    # As both bases ship it: default.target is a link to graphical.target,
+    # which requires multi-user.target.
+    hostFile(root, "/usr/lib/systemd/system/graphical.target",
+             "[Unit]\nDescription=Graphical\nRequires=multi-user.target\n")
+    hostFile(root, "/usr/lib/systemd/system/multi-user.target",
+             "[Unit]\nDescription=Multi-User\n")
+    createSymlink("graphical.target", root / "usr/lib/systemd/system/default.target")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd.service",
+             "[Unit]\nWants=network-online.target\n\n[Service]\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/multi-user.target.wants")
+    createSymlink("../systemd-networkd.service",
+      root / "usr/lib/systemd/system/multi-user.target.wants/systemd-networkd.service")
+    hostFile(root, "/usr/lib/systemd/system/network-online.target",
+             "[Unit]\nDescription=Network is Online\n")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd-wait-online.service",
+             "[Service]\nType=oneshot\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/network-online.target.wants")
+    createSymlink("../systemd-networkd-wait-online.service",
+      root / "usr/lib/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service")
+    let text = unit("a13x.service", "[Unit]\nWants=network-online.target\n" &
+      "After=network-online.target\n\n" & Dyn)
+    let host = LiveHost(show: proc (u: string): Table[string, string] =
+      {"Id": u}.toTable)
+    let r = essentialRequirementRefusal(parseSystemProfile(text), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+suite "a unit that is itself a link is read as the unit it loads (F1b)":
+  # ``systemctl set-default multi-user.target`` makes default.target a link
+  # to multi-user.target. systemd loads multi-user.target under both names
+  # and reads the dependency directories and drop-ins of each
+  # (``unit_file_find_fragment()``, src/shared/unit-file.c); read only as
+  # default.target, the boot closure missed multi-user.target.wants/ and
+  # stopped short of what the boot starts. Falsifier: unit-own-link-unfollowed.
+  proc networkdHost(root, default: string) =
+    ## The units of the decision-192 case below, with default.target a link
+    ## to ``default``.
+    hostFile(root, "/usr/lib/systemd/system/graphical.target",
+             "[Unit]\nDescription=Graphical\nRequires=multi-user.target\n")
+    hostFile(root, "/usr/lib/systemd/system/multi-user.target",
+             "[Unit]\nDescription=Multi-User\n")
+    createDir(root / "etc/systemd/system")
+    # Relative, as the fixture root is not ``/`` (``systemctl set-default``
+    # writes the absolute /usr/lib/systemd/system/<target>).
+    createSymlink("../../../usr/lib/systemd/system/" & default,
+                  root / "etc/systemd/system/default.target")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd.service",
+             "[Unit]\nWants=network-online.target\n\n[Service]\nExecStart=/bin/true\n")
+    # Enabled as the distributions enable it: a link in /etc.
+    createDir(root / "etc/systemd/system/multi-user.target.wants")
+    createSymlink("../../../../usr/lib/systemd/system/systemd-networkd.service",
+      root / "etc/systemd/system/multi-user.target.wants/systemd-networkd.service")
+    hostFile(root, "/usr/lib/systemd/system/network-online.target",
+             "[Unit]\nDescription=Network is Online\n")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd-wait-online.service",
+             "[Service]\nType=oneshot\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/network-online.target.wants")
+    createSymlink("../systemd-networkd-wait-online.service",
+      root / "usr/lib/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service")
+  const Dyn = "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nExecStart=/bin/true\n"
+  let waiter = unit("a13y.service", "[Unit]\nWants=network-online.target\n" &
+    "After=network-online.target\n\n" & Dyn)
+  let host = LiveHost(show: proc (u: string): Table[string, string] =
+    {"Id": u}.toTable)
+  proc wanting(name, wanted: string): string =
+    ## ``confinedNnp`` with a ``Wants=`` (its ``extra`` lands in [Service]).
+    unit(name, "[Unit]\nWants=" & wanted & "\n\n[Service]\n" &
+      "ProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\nExecStart=/bin/true\n")
+
+  test "control: default.target -> graphical.target reaches multi-user.target's links":
+    let (root, d) = installed15("f1b-graphical")
+    networkdHost(root, "graphical.target")
+    let r = essentialRequirementRefusal(parseSystemProfile(waiter), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+  test "decision 192: default.target -> multi-user.target is read as multi-user.target, and no essential unit is pulled in":
+    let (root, d) = installed15("f1b-multiuser")
+    networkdHost(root, "multi-user.target")
+    let r = essentialRequirementRefusal(parseSystemProfile(waiter), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+  test "a host link to a distribution unit brings that unit's dependency directories":
+    # The sibling route of decision 60: a profile unit starts a host link
+    # (lnk8.service -> real8.service); systemd reads real8.service.wants/,
+    # so the unit it names gets the requirement too.
+    let (root, d) = installed15("f1b-hostlink")
+    let starter = wanting("c8.service", "lnk8.service")
+    hostFile(root, "/usr/lib/systemd/system/real8.service",
+             "[Service]\nExecStart=/bin/true\n")
+    createDir(root / "etc/systemd/system")
+    createSymlink("../../../usr/lib/systemd/system/real8.service",
+                  root / "etc/systemd/system/lnk8.service")
+    createDir(root / "usr/lib/systemd/system/real8.service.wants")
+    createSymlink("../dist8.service",
+      root / "usr/lib/systemd/system/real8.service.wants/dist8.service")
+    check requiresRestore(starter, "lnk8.service", d, root)
+    check requiresRestore(starter, "dist8.service", d, root)
+

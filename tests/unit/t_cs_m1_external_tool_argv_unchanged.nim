@@ -74,6 +74,19 @@
 ##   (``key = ...``), from which the package's configuration description is
 ##   derived. ``--color`` is rendered only when a caller sets it; the keys
 ##   are not part of argv.
+## * ``strip`` gained the optional repeated ``keepSymbols`` flag (``-K``,
+##   79a6e725d7, which did not refresh this golden): ``gccStrip`` and
+##   ``clangStrip`` pass ``StripOptions.keepSymbols`` through it. It is
+##   rendered only when a caller sets it.
+## * ``strip``'s ``output`` flag (``-o``) is ``required``: without it
+##   ``strip`` rewrites its input, the producing edge's declared output, in
+##   place, a write that edge does not declare.
+##   The argv rendered with every parameter supplied is unchanged.
+## * ``nim c`` gained the optional ``appStaticLib`` flag
+##   (``--app:staticlib``): ``nim_library`` sets it, in place of ``appLib``,
+##   for a library whose ``api:`` block declares ``linkKind static``. It is
+##   rendered only when a caller sets it, so the every-parameter argv gains
+##   ``--app:staticlib`` and no other call's argv changed.
 ##
 ## The negative controls prove the comparison can fail: a model with one
 ## flag's ``alias`` changed, one with a flag's ``format`` changed, one with a
@@ -225,11 +238,11 @@ suite "CS-M1: the clispec extraction leaves external tools unchanged":
       for exe in pkg.executables.mitems:
         exe.sourceLine += 1000
         for cmd in exe.commands.mitems:
-          cmd.sourceLine += 1000
+          cmd.ext.sourceLine += 1000
           for td in cmd.ext.typedOutputs.mitems:
             td.sourceLine += 1000
           for param in cmd.params.mitems:
-            param.sourceLine += 1000
+            param.ext.sourceLine += 1000
             inc moved
     check moved > 100
     let actual = surfaceOf(packages)

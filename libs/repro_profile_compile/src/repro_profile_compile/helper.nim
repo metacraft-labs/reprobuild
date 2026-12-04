@@ -79,6 +79,9 @@ proc runProfileCompileHelper*(profileRoot, binaryPath, nimcacheDir,
         stderr.writeLine("")
       stderr.writeLine("---- end nim diagnostics ----")
     return 1
+  except RecipeConfigurationRefusedError as err:
+    stderr.writeLine("repro __repro-compile-profile: " & err.msg)
+    return 1
   if not fileExists(extendedPath(binaryPath)):
     # `nim c` exited 0 without linking the declared output: refuse here so
     # the edge fails naming the cause, instead of the run edge failing to
@@ -117,8 +120,9 @@ proc runProfilePlatformProbeHelper*(profileRoot, outPath, nimcacheDir,
   var outcomes: seq[ProbeOutcome]
   try:
     outcomes = runProfilePlatformProbes(profileRoot, nimcacheDir, repoRoot)
-  except CompileFailure as err:
-    stderr.writeLine("repro __repro-probe-profile-platforms: " & err.msg)
+  except CompileFailure, RecipeConfigurationRefusedError:
+    stderr.writeLine("repro __repro-probe-profile-platforms: " &
+      getCurrentExceptionMsg())
     return 1
   let text = encodeProbeOutcomes(outcomes)
   var bytes = newSeq[byte](text.len)

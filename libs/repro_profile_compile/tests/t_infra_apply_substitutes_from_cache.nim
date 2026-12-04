@@ -83,6 +83,9 @@
 ## substitutes the stale v1 outputs without running the shell and case 8's
 ## publisher publishes the undigested and the mismatched edge.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[httpclient, os, osproc, net, random, strutils, tempfiles, unittest]
 
 import repro_binary_cache_client

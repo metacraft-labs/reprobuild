@@ -86,16 +86,16 @@
 ## - ``REPRO_A13_MUTATION=rev-inode-reuse`` (the restored validator directory
 ##   replaced in place by an empty one; ext4 usually hands it the freed
 ##   inode): the apply refuses with ``ECarriedStatePending``; red there;
-## - engine build ``restore-not-required-by-units``: at the boot after the
-##   restored validator directory is replaced and the archives damaged, the
-##   validator starts although the restore failed; red.
+## - engine build ``restore-not-required-by-units``: at the boot between
+##   ``install-unit`` and the first apply after it, the carried units start
+##   although the restore failed; red at the install-unit-alone step;
 ## - engine build ``restore-unordered`` with seams (no ordering on the
 ##   restore): the execution client, without default dependencies, starts
 ##   while the restore is held at its seam, not waiting on its start job;
 ##   red at the ordering step;
 ## - engine build ``restore-required-by-link`` (round 2's ``.requires/``
 ##   link): the disable and preset of the restore unit remove it, and the
-##   validator starts; red at the same step;
+##   carried units start; red at the install-unit-alone step too;
 ## - engine build ``carried-reach-by-unit-name``: the renamed unit that
 ##   reaches the carried directory only by its path is applied before the
 ##   restore; red at the path-reach step.
@@ -104,7 +104,12 @@
 ## restore. The restore unit is installed with ``repro system state
 ## install-unit``, which makes every carried unit require it; with the
 ## validator's directory replaced and the archives damaged, the next boot's
-## restore fails and the validator does not start.
+## restore fails and the validator does not start. An earlier boot, between
+## the ``install-unit`` that follows decision 195's retire and the apply
+## after it, is the only one at which install-unit's own drop-in is the
+## carried units' sole requirement on the restore (an apply adds the
+## generation's, with the same requirement); there the restore is made to
+## fail and the carried units must stay down (A13 review round 15).
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``, ``REPRO_ADDON_ENGINE_CLOSURE`` (the
 ## full engine built from this tree) and ``REPRO_A12_PACKAGES``. Bases:
@@ -665,6 +670,23 @@ const
       systemdSystemDropIn(unit = "ssh.socket", name = "a13-repoint",
         content = "[Socket]\nService=eth-r10-path.service\n",
         address = "r13Ssh")"""
+  R15SshdResource = """
+      # §13 decision 192 (the owner's "refuse such applies", 2026-11-25): a
+      # profile drop-in over sshd.service, which would make sshd reach
+      # everything and so require the carried-state restore. sshd is
+      # essential, so with carried state installed the apply must be refused
+      # before it writes anything, and sshd keeps accepting connections.
+      systemdSystemDropIn(unit = "sshd.service", name = "a13-sshd",
+        content = "[Service]\nEnvironment=A13_ROUND15=1\n",
+        address = "r15Sshd")"""
+  R15PrefixResource = """
+      # A13 review round 15: a drop-in on a dashed prefix that keeps an
+      # instance, a13r15x-@a.socket (it applies to every a13r15x-*@a.socket;
+      # no unit of any base has that prefix), setting Service= on a judged
+      # unit: refused before anything is written (decision 177, 2026-11-18).
+      systemdSystemDropIn(unit = "a13r15x-@a.socket", name = "a13-prefix",
+        content = "[Socket]\nService=eth-r10-path.service\n",
+        address = "r15Prefix")"""
   R5Plan = r5Unit("eth-r5-plan.service", "ProtectSystem=strict\n" &
     "NoNewPrivileges=yes\nUser=eth-validator\nGroup=eth-validator\n" &
     "ReadWritePaths=/var/lib/ethereum/validator\n", "r5Plan")
@@ -903,6 +925,34 @@ proc monotonicOf(g: Guest; unit, prop: string): int64 =
   try: parseBiggestInt(g.run("systemctl show -P " & prop & " " & unit).strip())
   except ValueError: -1
 
+proc restoreSettleScript(units: openArray[string]): string =
+  ## The guest script the boot-path steps run after a reboot. The restore
+  ## unit is started more than once at boot (a carried unit's start queues
+  ## it again after the first failure), so a single read can race a later
+  ## run (A13 review round 12: conv-debian-12 at 6b8fa94fc6 read it
+  ## `activating`). It waits until the restore has left `activating` for
+  ## 15 s in a row, up to 120 s (``TIMEOUT``: the caller fails the step),
+  ## and at every poll prints ``ACTIVE <unit> <uptime>`` for any of
+  ## ``units`` that is active, so one that starts between the restore's
+  ## runs is caught.
+  "calm=0; i=0\nwhile [ $i -lt 240 ]; do\n" &
+    "  for u in " & units.join(" ") & "; do\n" &
+    "    systemctl is-active --quiet $u && echo \"ACTIVE $u $(cut -d' ' -f1 /proc/uptime)\"\n" &
+    "  done\n" &
+    "  s=$(systemctl show -p ActiveState --value " & RestoreUnit & ")\n" &
+    "  if [ \"$s\" = activating ]; then calm=0; else calm=$((calm+1)); fi\n" &
+    "  [ $calm -ge 30 ] && { echo \"SETTLED $s\"; exit 0; }\n" &
+    "  i=$((i+1)); sleep 0.5\ndone\necho TIMEOUT\n"
+
+proc startedThisBoot(g: Guest; units: openArray[string]): seq[string] =
+  ## Each of ``units`` that is active now or has a ``Started`` line in this
+  ## boot's journal, with its state and that count.
+  for u in units:
+    let st = g.exec("systemctl is-active " & u).stdout.strip()
+    let n = g.exec("journalctl -b -u " & u &
+      " --no-pager | grep -c 'Started' || true").stdout.strip()
+    if st == "active" or n != "0": result.add(u & " " & st & ", starts " & n)
+
 proc runBase(b: BaseImage; record: JsonNode): seq[string] =
   var old, nw: Guest
   var dd: DataDisk
@@ -1098,8 +1148,14 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     writeFile(work / "system_ssh.nim", src0.replace(anchor, anchor &
       ShadowResource & R5Resources & R6Resources & R7Resources & R9Resources &
       R10Resources & R11Resources & R13SshResource))
+    writeFile(work / "system_prefix.nim", src0.replace(anchor, anchor &
+      ShadowResource & R5Resources & R6Resources & R7Resources & R9Resources &
+      R10Resources & R11Resources & R15PrefixResource))
+    writeFile(work / "system_sshd.nim", src0.replace(anchor, anchor &
+      ShadowResource & R5Resources & R6Resources & R7Resources & R9Resources &
+      R10Resources & R11Resources & R15SshdResource))
     for f in ["system.nim", "system_next.nim", "system_ess.nim", "system_ssh.nim",
-              PinsModule, "home.nim"]:
+              "system_prefix.nim", "system_sshd.nim", PinsModule, "home.nim"]:
       nw.copyTo(work / f, RefDir / f)
     let env = ReidentifyPrefix
     putReferenceSecrets(nw, env & eng & " system secret put", jwt, adminToken,
@@ -2137,6 +2193,57 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            "stopped nor held", sshOk, o & "\nwritten: " & written &
            "\nheld: " & heldAnywhere & "\nbefore: " & sshBefore &
            " after: " & sshAfter)
+    # A13 review round 15: the refusal of a drop-in that re-points triggers
+    # the check cannot list runs before the apply does anything -- its only
+    # call site. Falsifier: the engine build
+    # dropin-refusal-before-writes-skipped (the drop-in is written and the
+    # apply passes).
+    block:
+      let r = nw.exec(env & eng & " infra apply --profile " & RefDir &
+        "/system_prefix.nim --host " & AgentTarget & " --no-preview",
+        timeoutSec = 3600)
+      let o = r.stdout & r.stderr
+      let pxRefused = r.exitCode != 0 and
+        "a13r15x-@a.socket sets Service=" in o
+      let pxWritten = nw.exec("test -e /etc/systemd/system/" &
+        "a13r15x-@a.socket.d && echo written; true").stdout.strip() == "written"
+      discard nw.run("rm -rf /etc/systemd/system/a13r15x-@a.socket.d; " &
+        "systemctl daemon-reload; true")
+      let pxOk = pxRefused and not pxWritten
+      record["prefixDropInRefused"] = %*{"exit": r.exitCode,
+        "refused": pxRefused, "written": pxWritten, "ok": pxOk}
+      step("round 15: a drop-in on a dashed prefix keeping an instance that " &
+           "sets Service= is refused before anything is written", pxOk, o)
+    # §13 decision 192: with carried state installed, an apply that would
+    # give sshd.service (an essential unit) the restore requirement -- here
+    # through a profile drop-in over it -- is refused before it writes
+    # anything, and sshd still accepts a connection. Falsifier: the engine
+    # build essential-restore-requirement-allowed (the requirement is
+    # written onto sshd and the apply passes).
+    block:
+      let r = nw.exec(env & eng & " infra apply --profile " & RefDir &
+        "/system_sshd.nim --host " & AgentTarget & " --no-preview",
+        timeoutSec = 3600)
+      let o = r.stdout & r.stderr
+      let refused = r.exitCode != 0 and "is essential and would require " &
+        "the carried-state restore" in o and "sshd.service" in o
+      let written = nw.exec("ls /etc/systemd/system/sshd.service.d/ " &
+        "/etc/systemd/system/ssh.service.d/ 2>/dev/null | grep -E " &
+        "'a13-sshd|state-restore' || true").stdout.strip()
+      # A fresh SSH connection: the gate's exec opens one per command.
+      let conn = nw.exec("echo a13-connected").stdout.strip()
+      discard nw.run("rm -f /etc/systemd/system/sshd.service.d/*a13-sshd* " &
+        "/etc/systemd/system/sshd.service.d/*state-restore*; rmdir " &
+        "/etc/systemd/system/sshd.service.d 2>/dev/null; systemctl " &
+        "daemon-reload; true")
+      let sdOk = refused and written.len == 0 and conn == "a13-connected"
+      record["essentialRequirementRefused"] = %*{"exit": r.exitCode,
+        "refused": refused, "written": written, "connected": conn,
+        "ok": sdOk}
+      step("decision 192: an apply that would make sshd require the " &
+           "carried-state restore is refused before it writes anything, and " &
+           "sshd still accepts a connection", sdOk,
+           o & "\nwritten: " & written & "\nconnection: " & conn)
     # A13 review round 14 (the owner decision "fail the apply", 2026-11-18,
     # decision 177(c)): an essential trigger that systemd links to a judged
     # unit only at the apply's own reload. A dummy sshd.socket -- an
@@ -2149,15 +2256,30 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     # late-essential-report-dropped (the apply passes).
     block:
       let leLoad = nw.exec("systemctl show -p LoadState --value sshd.socket").stdout.strip()
-      var leOut, leHeld, leActive = ""
+      var leOut, leHeld, leActive, leBefore = ""
       var leExit = -1
       if leLoad == "not-found":
-        discard nw.run("printf '[Unit]\\nDescription=A13 round-14 probe: an " &
+        # The socket is written, linked, loaded and started before the
+        # generator exists (A13 review round 15): it runs before the apply,
+        # so "neither stopped nor held" can be seen, and the generator --
+        # installed afterwards, without a reload -- links it to the judged
+        # unit only at the apply's own reload.
+        # Its own inactive dummy service (Service=): on Debian sshd.service
+        # is an alias of the running ssh.service, and systemd will not
+        # start a socket whose service is already active.
+        discard nw.run("printf '[Unit]\\nDescription=A13 round-15 probe: the " &
+          "dummy listener, its own service\\n[Service]\\nExecStart=/bin/true\\n' > " &
+          "/etc/systemd/system/a13r15-sshd-dummy.service && " &
+          "printf '[Unit]\\nDescription=A13 round-14 probe: an " &
           "essential name, a dummy listener\\n[Socket]\\nListenStream=" &
-          "127.0.0.1:18714\\n[Install]\\nWantedBy=sockets.target\\n' > " &
+          "127.0.0.1:18714\\nService=a13r15-sshd-dummy.service\\n" &
+          "[Install]\\nWantedBy=sockets.target\\n' > " &
           "/etc/systemd/system/sshd.socket && mkdir -p " &
           "/etc/systemd/system/sockets.target.wants && ln -sf ../sshd.socket " &
-          "/etc/systemd/system/sockets.target.wants/sshd.socket && mkdir -p " &
+          "/etc/systemd/system/sockets.target.wants/sshd.socket && " &
+          "systemctl daemon-reload && systemctl start sshd.socket")
+        leBefore = nw.exec("systemctl is-active sshd.socket").stdout.strip()
+        discard nw.run("mkdir -p " &
           "/etc/systemd/system-generators && printf '#!/bin/sh\\nmkdir -p " &
           "\"$1/sshd.socket.d\"\\nprintf \"[Socket]\\\\nService=" & R10PathSvc &
           "\\\\n\" > \"$1/sshd.socket.d/10-a13-late.conf\"\\n' > " &
@@ -2172,21 +2294,24 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
           "zz-repro-carried-check-hold.conf /run/systemd/system/sshd.socket.d/" &
           "zz-repro-carried-check-hold.conf 2>/dev/null").stdout.strip()
         leActive = nw.exec("systemctl is-active sshd.socket").stdout.strip()
-        discard nw.run("rm -f /etc/systemd/system-generators/a13r14-late " &
+        discard nw.run("systemctl stop sshd.socket 2>/dev/null; " &
+          "rm -f /etc/systemd/system-generators/a13r14-late " &
           "/etc/systemd/system/sockets.target.wants/sshd.socket " &
-          "/etc/systemd/system/sshd.socket; rm -rf /etc/systemd/system/" &
+          "/etc/systemd/system/sshd.socket " &
+          "/etc/systemd/system/a13r15-sshd-dummy.service; rm -rf /etc/systemd/system/" &
           "sshd.socket.d /run/systemd/system/sshd.socket.d; systemctl " &
-          "daemon-reload; systemctl reset-failed sshd.socket 2>/dev/null; true")
+          "daemon-reload; systemctl stop sshd.socket 2>/dev/null; systemctl " &
+          "reset-failed sshd.socket 2>/dev/null; true")
       let leNamed = "sshd.socket is essential and triggers " & R10PathSvc in leOut
-      let leOk = leLoad == "not-found" and leExit != 0 and leNamed and
-        leHeld.len == 0 and leActive != "active"
+      let leOk = leLoad == "not-found" and leBefore == "active" and
+        leExit != 0 and leNamed and leHeld.len == 0 and leActive == "active"
       record["lateEssentialTrigger"] = %*{"sshdSocketBefore": leLoad,
-        "exit": leExit, "named": leNamed, "held": leHeld,
-        "active": leActive, "ok": leOk}
+        "activeBefore": leBefore, "exit": leExit, "named": leNamed,
+        "held": leHeld, "active": leActive, "ok": leOk}
       step("decision 177(c): an essential trigger systemd links to a judged " &
            "unit only at the apply's reload fails the apply, named, and is " &
            "neither stopped nor held", leOk,
-           "sshd.socket before: " & leLoad & "\n" & leOut & "\nheld: " &
+           "sshd.socket before: " & leLoad & " " & leBefore & "\n" & leOut & "\nheld: " &
            leHeld & " active: " & leActive)
     # Decision 177 (A13 review round 11): with carried state restored, an
     # apply of the next generation plus a drop-in that makes a console getty
@@ -2359,6 +2484,169 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          $latestPerKey & ", restore epoch " & $restoreEpoch &
          (if progressed: "" else: "\n" & chainStart))
 
+    # --- 5b. §13 decision 195 (the owner's "add a retire step", 2026-11-25):
+    # after the successful restore, `repro system state retire` removes the
+    # marker, every restore requirement and the restore unit, so the profile
+    # decision 192 refused above (a drop-in over sshd.service) now applies,
+    # and sshd still accepts a connection. Falsifier: the engine build
+    # retire-leaves-requirements (a generation's requirement drop-in
+    # stays). The protection is then installed again for the boot-path
+    # steps below: install-unit, and an apply that gives the generation's
+    # units their requirement back.
+    block:
+      let reqsCmd = "ls /etc/systemd/system/*.d/*-repro-state-restore.conf " &
+        "2>/dev/null || true"
+      let reqsBefore = nw.exec(reqsCmd).stdout.strip()
+      let ret = nw.exec(eng & " system state retire", timeoutSec = 600)
+      let retOut = ret.stdout & ret.stderr
+      let markerLeft = nw.exec("test -e /var/lib/repro/system/carried.installed " &
+        "&& echo yes || true").stdout.strip()
+      let unitLeft = nw.exec("test -e /etc/systemd/system/" & RestoreUnit &
+        " && echo yes || true").stdout.strip()
+      let reqsAfter = nw.exec(reqsCmd).stdout.strip()
+      let manifestKept = nw.exec("test -f " & CarriedDir &
+        "/state-set.json && echo yes || true").stdout.strip()
+      let sd = nw.exec(env & eng & " infra apply --profile " & RefDir &
+        "/system_sshd.nim --host " & AgentTarget & " --no-preview",
+        timeoutSec = 3600)
+      let sdOut = sd.stdout & sd.stderr
+      let conn = nw.exec("echo a13-connected").stdout.strip()
+      let retired = ret.exitCode == 0 and reqsBefore.len > 0 and
+        markerLeft.len == 0 and unitLeft.len == 0 and reqsAfter.len == 0 and
+        manifestKept == "yes"
+      let applied = sd.exitCode == 0 and "decision 192" notin sdOut
+      record["carriedRetired"] = %*{"exit": ret.exitCode,
+        "requirementsBefore": reqsBefore, "requirementsAfter": reqsAfter,
+        "markerLeft": markerLeft, "unitLeft": unitLeft,
+        "manifestKept": manifestKept, "applyExit": sd.exitCode,
+        "connected": conn, "ok": retired and applied and conn == "a13-connected"}
+      step("decision 195: after a successful restore, retire removes the " &
+           "marker, every restore requirement and the restore unit, and the " &
+           "profile decision 192 refused applies with sshd still reachable",
+           retired and applied and conn == "a13-connected",
+           retOut & "\nrequirements before:\n" & reqsBefore & "\nafter:\n" &
+           reqsAfter & "\nmarker left: " & markerLeft & ", unit left: " &
+           unitLeft & "\n" & sdOut & "\nconnection: " & conn)
+      # The protection again, for the boot-path steps: the drop-in over sshd
+      # goes with the next generation, the restore unit and marker come back,
+      # and the apply after them writes the requirements again.
+      let back1 = nw.exec(env & eng & " infra apply --profile " & RefDir &
+        "/system_next.nim --host " & AgentTarget & " --no-preview",
+        timeoutSec = 3600)
+      let reinst = nw.exec(eng & " system state install-unit --from " & CarriedDir)
+      # --- 5c. install-unit alone (A13 review round 15). Between
+      # `install-unit` and the first apply after it, the carried units are
+      # required by install-unit's own drop-in (80-repro-state-restore.conf)
+      # and by nothing else: the retire above removed every generation
+      # requirement (50-repro-state-restore.conf), and the apply before
+      # install-unit (back1) wrote none, as no carried state was installed
+      # then. A reboot in this window -- a converted host's first boot is
+      # one -- must keep them down when the restore fails. The gate's other
+      # boot-path step runs after an apply, whose 50- drop-in carries the
+      # same requirement: it masked the engine builds
+      # restore-not-required-by-units and restore-required-by-link, which
+      # were green there at 1fde6d601e. Red under both here.
+      # The restore is made to fail by a drop-in on it (ExecStartPre= that
+      # exits 1; removed after the boot): this step is about what the
+      # requirement does with a failed restore, not about why it failed,
+      # and the carried directories are left as they are, so the restore
+      # that runs at the next apply has nothing to do and succeeds. As at
+      # the later boot-path step, the restore unit is disabled and preset
+      # first, which removes every link to it (round 2's `.requires/` link
+      # among them).
+      var carriedUnits: seq[string]
+      for e in manifest["entries"]:
+        if e["disposition"].getStr() == "carry":
+          for u in e["units"]:
+            if u.getStr() notin carriedUnits: carriedUnits.add(u.getStr())
+      const FailDir = "/etc/systemd/system/" & RestoreUnit & ".d"
+      const FailDropIn = FailDir & "/96-a13-restore-fails.conf"
+      discard nw.run("mkdir -p " & FailDir & " && printf '[Service]\\n" &
+        "ExecStartPre=/bin/false\\n' > " & FailDropIn & " && systemctl " &
+        "disable " & RestoreUnit & "; systemctl preset " & RestoreUnit &
+        " || true; systemctl daemon-reload")
+      # What requires the restore at this point: no generation drop-in
+      # anywhere, and in the carried units' own drop-in directories only
+      # install-unit's 80- (none at all under restore-not-required-by-units).
+      let gen50 = nw.exec("ls /etc/systemd/system/*.d/50-repro-state-restore.conf " &
+        "2>/dev/null || true").stdout.strip()
+      var unitReqs: seq[string]
+      for u in carriedUnits:
+        for l in nw.exec("grep -l -F " & RestoreUnit & " /etc/systemd/system/" &
+            u & ".d/*.conf 2>/dev/null || true").stdout.splitLines():
+          if l.strip().len > 0: unitReqs.add(l.strip())
+      var only80 = gen50.len == 0
+      for f in unitReqs:
+        if not f.endsWith("/80-repro-state-restore.conf"): only80 = false
+      let links = nw.exec("find /etc/systemd/system -name " & RestoreUnit &
+        " -path '*.requires/*' 2>/dev/null || true").stdout.strip()
+      writeFile(work / "a13-restore-settle-5c.sh",
+        restoreSettleScript(carriedUnits))
+      nw.rebootGuest()
+      nw.copyTo(work / "a13-restore-settle-5c.sh", "/run/a13-restore-settle-5c.sh")
+      let settleA = nw.exec("bash /run/a13-restore-settle-5c.sh",
+        timeoutSec = 200).stdout
+      let settledA = "SETTLED " in settleA and "TIMEOUT" notin settleA
+      var activeA: seq[string]
+      for l in settleA.splitLines():
+        if l.startsWith("ACTIVE "): activeA.add(l)
+      let rresA = nw.run("systemctl show -p Result -p ActiveState " & RestoreUnit)
+      let badA = nw.startedThisBoot(carriedUnits)
+      let journalA = nw.serviceJournal(@[RestoreUnit] & carriedUnits)
+      discard nw.run("rm -f " & FailDropIn & "; rmdir " & FailDir &
+        " 2>/dev/null; systemctl daemon-reload; systemctl reset-failed " &
+        RestoreUnit & " " & carriedUnits.join(" ") & " || true")
+      record["installUnitAlone"] = %*{"carriedUnits": carriedUnits,
+        "generationDropIns": gen50, "unitRequirements": unitReqs,
+        "requiresLinks": links, "only80": only80, "settled": settledA,
+        "activeDuring": activeA, "final": rresA, "started": badA}
+      step("install-unit alone: with only install-unit's drop-in requiring " &
+           "the restore (no generation drop-in), the carried units stay " &
+           "down at a boot whose restore fails",
+           only80 and settledA and activeA.len == 0 and
+             "Result=success" notin rresA and badA.len == 0,
+           "generation drop-ins: " & gen50 & "\nrequirements on " &
+           carriedUnits.join(", ") & ":\n" & unitReqs.join("\n") &
+           "\n.requires/ links after the disable: " & links &
+           "\nsettle: " & settleA & "\n" & rresA & "\nstarted: " &
+           badA.join("; ") & "\n" & journalA)
+      # §13 decision 198: after that boot the keep unit (vaultwarden, no
+      # requirement on the restore then) runs, and the restore the next
+      # apply starts has nothing to write. It must succeed and the apply
+      # must bring the units up: the whole-set rule refused here
+      # ("vaultwarden.service (populated) not confirmed stopped", at
+      # 1362c74560). The keep unit running is this step's premise.
+      let keepActive = nw.exec("systemctl is-active vaultwarden.service " &
+        "|| true").stdout.strip()
+      let back2 = nw.exec(env & eng & " infra apply --profile " & RefDir &
+        "/system_next.nim --host " & AgentTarget & " --no-preview",
+        timeoutSec = 3600)
+      let reqsAgain = nw.exec(reqsCmd).stdout.strip()
+      # The carried state's restore requirement is back (§13 decision 195).
+      # The apply starts what it judged and what ran before its hold; the
+      # carried units were down after that boot, and an unchanged unit is
+      # not started by its driver, so they are started here as an operator
+      # would: each start needs the restore, which must now succeed.
+      let unitsUp = nw.exec("systemctl start " & carriedUnits.join(" ") &
+        " ; systemctl is-active " & carriedUnits.join(" ") & " " &
+        RestoreUnit & " || true", timeoutSec = 300).stdout
+      var allUp = true
+      for l in unitsUp.splitLines():
+        if l.strip().len > 0 and l.strip() != "active": allUp = false
+      record["decision198"] = %*{"keepActiveBeforeApply": keepActive,
+        "applyExit": back2.exitCode, "active": unitsUp}
+      step("decision 195: the protection installed again for the boot-path " &
+           "steps (install-unit, then an apply); decision 198: with the " &
+           "keep unit running and nothing pending, the restore succeeds, " &
+           "the apply has no error and the carried units start",
+           back1.exitCode == 0 and reinst.exitCode == 0 and
+             keepActive == "active" and back2.exitCode == 0 and
+             reqsAgain.len > 0 and allUp,
+           back1.stdout & back1.stderr & "\n" & reinst.stdout & reinst.stderr &
+           "\nkeep unit before the apply: " & keepActive & "\n" &
+           back2.stdout & back2.stderr & "\nrequirements:\n" & reqsAgain &
+           "\nactive (" & carriedUnits.join(", ") & ", " & RestoreUnit &
+           "):\n" & unitsUp)
     # --- 6. The kept disk is required.
     discard nw.run("systemctl stop vaultwarden.service; umount " & KeepDir &
       "; sed -i 's#^LABEL=repro-keep .*#LABEL=repro-missing " & KeepDir &
@@ -2400,23 +2688,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     record["bootPathSetup"] = %(nw.exec("systemctl is-enabled " & RestoreUnit &
       " || true").stdout & "damaged " & validatorArchive)
     nw.rebootGuest()
-    # The restore unit is started more than once at boot (a carried unit's
-    # start queues it again after the first failure), so a single read can
-    # race a later run (A13 review round 12: conv-debian-12 at 6b8fa94fc6
-    # read it `activating`). Wait on the guest until it has left
-    # `activating` for 15 s in a row, up to 120 s -- a timeout fails the
-    # step -- and, at every poll of the wait, record any carried unit that
-    # is active, so one that starts between the restore's runs is caught.
+    # Wait for the restore to settle (``restoreSettleScript``).
     let settleUnits = [DefaultValidatorUnit, Exe, ShadowUnit, R5DistUnit]
-    writeFile(work / "a13-restore-settle.sh",
-      "calm=0; i=0\nwhile [ $i -lt 240 ]; do\n" &
-      "  for u in " & settleUnits.join(" ") & "; do\n" &
-      "    systemctl is-active --quiet $u && echo \"ACTIVE $u $(cut -d' ' -f1 /proc/uptime)\"\n" &
-      "  done\n" &
-      "  s=$(systemctl show -p ActiveState --value " & RestoreUnit & ")\n" &
-      "  if [ \"$s\" = activating ]; then calm=0; else calm=$((calm+1)); fi\n" &
-      "  [ $calm -ge 30 ] && { echo \"SETTLED $s\"; exit 0; }\n" &
-      "  i=$((i+1)); sleep 0.5\ndone\necho TIMEOUT\n")
+    writeFile(work / "a13-restore-settle.sh", restoreSettleScript(settleUnits))
     nw.copyTo(work / "a13-restore-settle.sh", "/run/a13-restore-settle.sh")
     let settle = nw.exec("bash /run/a13-restore-settle.sh", timeoutSec = 200).stdout
     let settled = "SETTLED " in settle and "TIMEOUT" notin settle
@@ -2424,12 +2698,7 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     for l in settle.splitLines():
       if l.startsWith("ACTIVE "): activeDuring.add(l)
     let rres = nw.run("systemctl show -p Result -p ActiveState " & RestoreUnit)
-    var bad: seq[string]
-    for u in [DefaultValidatorUnit, Exe, ShadowUnit, R5DistUnit]:
-      let st = nw.exec("systemctl is-active " & u).stdout.strip()
-      let n = nw.exec("journalctl -b -u " & u &
-        " --no-pager | grep -c 'Started' || true").stdout.strip()
-      if st == "active" or n != "0": bad.add(u & " " & st & ", starts " & n)
+    let bad = nw.startedThisBoot(settleUnits)
     record["bootPathSettle"] = %*{"settled": settled,
       "activeDuring": activeDuring, "final": rres}
     step("a carried unit does not start at boot while its restore fails",

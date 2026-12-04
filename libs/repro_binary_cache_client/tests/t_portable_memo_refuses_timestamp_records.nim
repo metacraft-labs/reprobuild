@@ -23,6 +23,9 @@
 ## engine, the real publisher/lookup/restorer the CLI wires
 ## (`portable_memo_cache`), ECDSA-signed manifests, real files.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[net, options, os, osproc, strutils, times, unittest]
 
 import repro_build_engine
@@ -112,9 +115,12 @@ proc publisherFor(target: MemoRemote): PortableMemoPublisher =
 
 proc lookupFor(target: MemoRemote): PortableMemoLookup =
   result = proc (roots: seq[LogicalRoot]; weakHex: string;
-                 resolve: IdentityResolver): Option[PortableMemoRecord] =
+                 resolve: IdentityResolver; nixStore: NixStoreResolver;
+                 nixStorePrefetch: NixStorePrefetch):
+                 Option[PortableMemoRecord] =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve).hit
+      result = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch).hit
 
 proc restorerFor(target: MemoRemote): PortableMemoRestorer =
   result = proc (roots: seq[LogicalRoot]; record: PortableMemoRecord):

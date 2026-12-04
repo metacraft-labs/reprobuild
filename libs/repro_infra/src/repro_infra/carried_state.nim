@@ -136,6 +136,12 @@ const
   CarriedRestoreUnit* = "repro-state-restore.service"
     ## The first-boot unit that restores carried state (``repro_addon/
     ## adoption_cli.installRestoreUnit`` installs it).
+  RestoreFailureName* = "restore-failed.txt"
+    ## Beside the manifest: why the last restore failed, written by the
+    ## ``restore`` verb when it fails and removed when one succeeds, so a
+    ## full apply whose starts fail on the restore can name the reason
+    ## (§13 decision 198). A diagnostic, never an authority: nothing
+    ## decides anything on it.
   RestoreRequiredDropIn* = "80-repro-state-restore.conf"
     ## The drop-in ``install-unit`` writes for each unit its manifest names.
   RequirementDropInName* = "state-restore"
@@ -1059,6 +1065,31 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
         links[e] = target.extractFilename
   let dot = unit.rfind('.')
   let typ = if dot >= 0: unit[dot .. ^1] else: ""
+  # ``unit`` may itself be a link -- ``default.target -> multi-user.target``
+  # after ``systemctl set-default``, or a host link naming a distribution
+  # unit. systemd then loads the unit the chain ends at, under that unit's
+  # name and every name whose chain ends there, and reads the drop-ins and
+  # dependency directories of each (``unit_ids_map_get()``,
+  # ``unit_file_find_fragment()`` in src/shared/unit-file.c). Read only by
+  # its own name, ``default.target`` lost ``multi-user.target.wants/``, the
+  # boot closure stopped short and an essential unit could be given the
+  # restore requirement (A13 F1b; §13 decision 53).
+  var canon = unit
+  when CarriedMutation != "unit-own-link-unfollowed":
+    var hops = 0
+    var seen = initHashSet[string]()
+    while true:
+      let nxt = links.getOrDefault(canon, "")
+      # No link, a unit file linked under its own name, or a masked unit
+      # (a link to /dev/null, which loads nothing).
+      if nxt.len == 0 or nxt == canon or nxt == "null": break
+      if canon in seen or hops > AliasFollowMax:
+        result.add("<unparsed alias chain from " & unit & ">")
+        return
+      seen.incl(canon)
+      canon = nxt
+      inc hops
+    if canon != unit: result.add(canon)
   for name in links.keys:
     if name in result: continue
     var cur = name
@@ -1075,7 +1106,16 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
       seen.incl(cur)
       let nxt = links.getOrDefault(cur, "")
       if nxt.len == 0: break
-      if nxt == unit:
+      # A link whose target has the link's own name is the unit file itself,
+      # linked into the search path -- dracut's units on ubuntu-26.04
+      # (``dracut-pre-udev.service -> ../../dracut/modules.d/...``), or
+      # ``systemctl link`` -- not an alias: systemd loads it as that unit
+      # (systemd.unit(5), "Unit files that are symlinks"). Read as a link to
+      # itself it looked like an alias loop, and made every unit of the host
+      # an alias that cannot be read (A13 review round 15).
+      when CarriedMutation != "self-named-link-read-as-alias":
+        if nxt == cur: break
+      if nxt == unit or nxt == canon:
         result.add(name)
         break
       cur = nxt
@@ -1843,14 +1883,17 @@ proc bootClosure(p: SystemProfile; root: string): HashSet[string] =
     unitClosure(@["default.target"], p, root, defined, none,
                 profileLeftOut = true)
 
-proc carriedRequirementUnits*(p: SystemProfile; dir = CarriedStateDir;
-                              root = "/"): seq[string] =
-  ## The units of ``p`` that must require the first-boot restore: while
-  ## carried state is installed at ``dir`` (``install-unit`` left its marker
-  ## and the manifest is there), every unit whose reach includes a carried
-  ## directory -- by path or because it reaches everything -- whatever its
-  ## name and whether or not the manifest names it (A13 review round 4,
-  ## finding 4). Sorted; empty when no carried state is installed.
+proc carriedRequirementRoutes*(p: SystemProfile; dir = CarriedStateDir;
+                               root = "/"): seq[tuple[unit, route: string]] =
+  ## The units of ``p`` that must require the first-boot restore, each with
+  ## the route that gives it the requirement (§13 decision 192 names it in
+  ## its refusal): while carried state is installed at ``dir``
+  ## (``install-unit`` left its marker and the manifest is there), every
+  ## unit whose reach includes a carried directory -- by path or because it
+  ## reaches everything -- whatever its name and whether or not the
+  ## manifest names it (A13 review round 4, finding 4); a unit a profile
+  ## unit starts; and the onward closure of decision 60. Sorted by unit;
+  ## empty when no carried state is installed.
   when CarriedMutation == "restore-requirement-by-manifest-only":
     return
   if not carriedStateInstalled(dir):
@@ -1858,6 +1901,10 @@ proc carriedRequirementUnits*(p: SystemProfile; dir = CarriedStateDir;
   let m = readStateManifest(dir)
   let lookup = hostAccountLookup(root, p)
   var units = initHashSet[string]()
+  var routes = initTable[string, string]()
+  proc via(u, why: string) =
+    units.incl(u)
+    if u notin routes: routes[u] = why
   var dropInTargets: seq[string]
   for r in p.resources:
     let u = case r.kind
@@ -1877,8 +1924,12 @@ proc carriedRequirementUnits*(p: SystemProfile; dir = CarriedStateDir;
       for q in reach.paths:
         if reaches(q, e.path): hit = true
       if hit:
-        units.incl(u)
-        if r.kind == srkSystemdSystemDropIn: dropInTargets.add(u)
+        if r.kind == srkSystemdSystemDropIn:
+          via(u, "a profile drop-in over it (" & r.diName & ") makes it " &
+            "reach the carried state")
+          dropInTargets.add(u)
+        else:
+          via(u, "the profile defines it, and it reaches the carried state")
   # What a profile unit starts that the profile does not define reaches
   # everything (``triggersOutside``), and a requirement on the starting
   # unit does not hold it back: ``Wants=`` and the rest -- written in its
@@ -1908,7 +1959,7 @@ proc carriedRequirementUnits*(p: SystemProfile; dir = CarriedStateDir;
       for a in activatedUnits(name, suffix, texts, normalRoot(root)):
         if a notin defined and not a.endsWith(".slice") and
             a != CarriedRestoreUnit and not a.startsWith("<unparsed"):
-          units.incl(a)
+          via(a, "the profile's " & name & " starts it")
           direct.add(a)
   # And what those start in turn (§13 decision 60): the closure through
   # the host's unit files and drop-ins, as decision 53 reads them, of every
@@ -1939,9 +1990,18 @@ proc carriedRequirementUnits*(p: SystemProfile; dir = CarriedStateDir;
             a notin stop:
           next.add(a)
     for u in unitClosure(next, p, root, stop, uncertain):
-      units.incl(u)
-  for u in units: result.add(u)
-  result.sort()
+      via(u, "a unit the profile starts starts it in turn, and the host's " &
+        "boot does not (decision 60's onward dependency closure)")
+  var names: seq[string]
+  for u in units: names.add(u)
+  names.sort()
+  for u in names: result.add((unit: u, route: routes.getOrDefault(u)))
+
+proc carriedRequirementUnits*(p: SystemProfile; dir = CarriedStateDir;
+                              root = "/"): seq[string] =
+  ## The units of ``p`` that must require the first-boot restore
+  ## (``carriedRequirementRoutes`` without the routes). Sorted.
+  for r in carriedRequirementRoutes(p, dir, root): result.add(r.unit)
 
 proc carriedRequirementText*(p: SystemProfile; dir = CarriedStateDir;
                              root = "/"): string =

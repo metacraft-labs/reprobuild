@@ -72,6 +72,9 @@
 ## (Cross-platform: no ``.so`` fixture — this is a pure-Nim-source channel — so
 ## it is NOT gated to Linux.)
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, unittest]
 
 import repro_lock
@@ -109,6 +112,7 @@ package greetlib:
 
   uses:
     "sh"
+    "mkdir"
 
   library greetlib:
     kind: static
@@ -167,6 +171,7 @@ package consumer:
     "nim"
     "clang"
     "sh"
+    "mkdir"
     "greetlib"
 
   build:

@@ -19,6 +19,9 @@
 import std/[os, osproc, streams, strtabs, strutils]
 from repro_core/paths import extendedPath
 import repro_core/installed_prefix_nim
+from repro_core/nim_configuration_trust import
+  RecipeConfigurationRefusedError, requireTrustedRecipeConfiguration
+export RecipeConfigurationRefusedError
 from repro_core/process_streams import drainStream, drainStdoutAndStderr
 from repro_core/source_root import installedLayoutPrefixOfSourceRoot,
   installedLayoutPackageTrees, runningImagePrefixCandidates
@@ -770,13 +773,37 @@ proc requireProfileCCompiler*(cc, nimcacheDir, repoRootAbs: string): string =
     err.stderrText = message
     raise err
 
+proc requireTrustedProfileConfiguration*(profileRoot: string) =
+  ## Refuse to run Nim over the profile `profileRoot` when a configuration
+  ## file Nim would evaluate -- `nim.cfg` / `config.nims` in any directory
+  ## above the profile, or a project configuration file beside it -- was
+  ## written, or can be replaced, by another account. Raises
+  ## `RecipeConfigurationRefusedError` naming the file, its owner and mode.
+  ##
+  ## Every Nim invocation whose main module is a profile -- the compile
+  ## (`compileProfileExecutable`), the configuration dump
+  ## (`resolveProfileNimConfig`) and each platform probe
+  ## (`runProfilePlatformProbes`) -- evaluates that chain with this user's
+  ## privileges, and a profile kept or unpacked under `/tmp` has `/tmp`
+  ## among its ancestors. The profile's own `config.nims` is evaluated on
+  ## purpose, so the chain is checked rather than skipped, by the rule the
+  ## recipe compiles apply (`repro_core/nim_configuration_trust`). Called
+  ## after `stageProfileFiles`, so the file
+  ## checked in the profile's directory is the one Nim reads, the staged
+  ## wrapper included: in a directory another account can write and that is
+  ## not sticky, even a file this compile staged could be replaced.
+  requireTrustedRecipeConfiguration(profileRoot, compiled = "profile")
+
 proc compileProfileExecutable*(profileRoot, nimcacheDir, outBinary: string;
                                repoRoot: string;
                                verbose: bool = false): string =
   ## The COMPILE half of a profile compile: `nim c` (no `-r`) over
   ## `profileRoot`, linking `outBinary`. Returns Nim's transcript (its
   ## diagnostics) and raises `CompileFailure` carrying that transcript when
-  ## the compile fails. Does NOT run the binary.
+  ## the compile fails. Does NOT run the binary. Raises
+  ## `RecipeConfigurationRefusedError`, before Nim starts, when the profile's
+  ## configuration chain is not trustworthy
+  ## (`requireTrustedProfileConfiguration`).
   ##
   ## This is the whole body of the compile edge (`__repro_profile_compile`,
   ## through `runProfileCompileHelper`), and "does not run the binary" is the
@@ -809,6 +836,7 @@ proc compileProfileExecutable*(profileRoot, nimcacheDir, outBinary: string;
 
   let staged = stageProfileFiles(profileRoot, repoRootAbs)
   try:
+    requireTrustedProfileConfiguration(profileRoot)
     let childEnv = profileCompileEnvAdditions(repoRootAbs)
     # `err.stderrText` below is the ONLY thing a user sees when a profile
     # fails to compile; `finishProfileNim` drains the whole transcript.

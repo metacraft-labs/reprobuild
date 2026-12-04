@@ -1,3 +1,6 @@
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, sequtils, strutils, tempfiles, times, unittest]
 import repro_test_support/reasoned_skip
 
@@ -131,6 +134,13 @@ proc copyDaemonFixture(tempRoot: string): string =
   result = sourceDir / "repro-daemon"
   copyFile(engineReproBin(), result)
   setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec,
+    fpGroupRead, fpGroupExec, fpOthersRead, fpOthersExec})
+  # The engine's graph helper image goes beside it: the daemon's builds run
+  # their provider-compile and interface-extraction edges with the
+  # `reprobuild-helper` next to the engine image, and refuse without it.
+  let helper = sourceDir / reprobuildHelperExeName()
+  copyFile(parentDir(engineReproBin()) / reprobuildHelperExeName(), helper)
+  setFilePermissions(helper, {fpUserRead, fpUserWrite, fpUserExec,
     fpGroupRead, fpGroupExec, fpOthersRead, fpOthersExec})
 
 when defined(posix):

@@ -18,7 +18,9 @@
 ## ``apply-ignores-hold`` (an apply runs under a backup's hold),
 ## ``hardlinks-unchecked`` (a hard link passes the digest),
 ## ``restore-leaves-staging`` (a retried restore leaves the old staging
-## directory) and ``restore-writes-dense`` (a restored file is not sparse).
+## directory), ``restore-writes-dense`` (a restored file is not sparse)
+## and ``restore-requires-whole-set`` (a restore requires every unit of the
+## set stopped, whatever it is about to write; §13 decision 198).
 ##
 ## *Mocking.* Two seams, both justified:
 ## - the unit liveness (``AlivenessFn``): the production check reads a
@@ -79,6 +81,20 @@ ExecStart=/bin/true
 proc confined(name, extra: string): string =
   "systemd.systemUnit {\n  name = \"" & name & "\"\n  content = \"[Service]\n" &
     "ProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\n" & extra & "ExecStart=/bin/true\n\"\n}\n"
+
+const D198Profile = """systemd.systemUnit {
+  name = "kept.service"
+  content = "x"
+  stateDirectories = ["keep:/srv/kept"]
+}
+systemd.systemUnit {
+  name = "app.service"
+  content = "x"
+  stateDirectories = ["carry:/var/lib/app"]
+}
+"""
+  ## A keep directory and a carry directory with a unit each (§13
+  ## decision 198).
 
 proc stopped(): AlivenessFn =
   result = proc (u: string): UnitAliveness = uaEmpty
@@ -456,6 +472,78 @@ suite "state sets":
     check st.st_blocks * 512 < 1024 * 1024
     check readFile(dst / "var/lib/app/sparse") ==
       readFile(src / "var/lib/app/sparse")
+
+  test "decision 198: a restore with nothing pending succeeds while keep and carried units run":
+    # A keep directory (kept.service) and a carry directory (app.service),
+    # restored once; then every unit runs (a boot whose restore failed
+    # leaves the keep units up) and the restore has nothing to write.
+    # Falsifier: restore-requires-whole-set (the whole set must be stopped).
+    let src = fresh("d198-src")
+    createDir(src / "srv/kept")
+    writeFile(src / "srv/kept/k", "k")
+    populate(src)
+    let p = parseSystemProfile(D198Profile)
+    discard backupStateSet(p, src / "out", "h", stopped(), hold = false,
+                           root = src)
+    let dst = fresh("d198-dst")
+    createDir(dst / "var/lib")
+    check restoreStateSet(src / "out", stopped(), root = dst) == @["/var/lib/app"]
+    # The service has used its directory since: the receipt still
+    # identifies it, so it is not pending although its tree changed.
+    writeFile(dst / "var/lib/app/config.json", "{\"used\":1}\n")
+    let everyRunning: AlivenessFn = proc (u: string): UnitAliveness = uaPopulated
+    var why = ""
+    try:
+      check restoreStateSet(src / "out", everyRunning, root = dst).len == 0
+    except StateSetError as e:
+      why = e.msg
+    check why == ""
+    # Unknown aliveness (fail closed for a unit that matters) does not
+    # matter either when nothing is to be written.
+    check restoreStateSet(src / "out", unknown(), root = dst).len == 0
+
+  test "decision 198: a pending entry refuses while its unit runs, not for a keep unit":
+    let src = fresh("d198p-src")
+    createDir(src / "srv/kept")
+    writeFile(src / "srv/kept/k", "k")
+    populate(src)
+    let p = parseSystemProfile(D198Profile)
+    discard backupStateSet(p, src / "out", "h", stopped(), hold = false,
+                           root = src)
+    # The carry directory is pending: a keep unit running does not block
+    # it (the restore never writes the keep directory).
+    let d1 = fresh("d198p-1")
+    createDir(d1 / "var/lib")
+    check restoreStateSet(src / "out", running("kept.service"), root = d1) ==
+      @["/var/lib/app"]
+    # Its own unit running does, and the refusal names the recovery.
+    let d2 = fresh("d198p-2")
+    createDir(d2 / "var/lib")
+    var why = ""
+    try:
+      discard restoreStateSet(src / "out", running("app.service"), root = d2)
+    except StateSetError as e:
+      why = e.msg
+    check "app.service (populated) not confirmed stopped" in why
+    check "the restore writes /var/lib/app" in why and
+      "start " & CarriedRestoreUnit & " again" in why and "reboot" in why
+    check not dirExists(d2 / "var/lib/app")
+    # A directory already holding the manifest's tree, not on the receipt,
+    # is pending too: its tree is compared only once its unit is stopped,
+    # so a unit writing meanwhile cannot make it pass.
+    # (Restored there first, then elsewhere: the receipt now names the
+    # other root, so this directory is not identified by it.)
+    let d3 = fresh("d198p-3")
+    createDir(d3 / "var/lib")
+    discard restoreStateSet(src / "out", stopped(), root = d3)
+    let d4 = fresh("d198p-4")
+    createDir(d4 / "var/lib")
+    discard restoreStateSet(src / "out", stopped(), root = d4)
+    check treeDigest(d3 / "var/lib/app") == treeDigest(src / "var/lib/app")
+    expect StateSetError:
+      discard restoreStateSet(src / "out", running("app.service"), root = d3)
+    check restoreStateSet(src / "out", stopped(), root = d3).len == 0
+    check pendingCarriedState(src / "out", d3).len == 0
 
   test "owners: recorded by name, and a host that disagrees refuses":
     let src = fresh("own-src")

@@ -103,6 +103,14 @@ type
       ## ``role = input`` / ``role = output``: the parameter names a path
       ## the edge reads or writes. Output parameters are the only ones
       ## ``outputs``, ``optionalOutputs`` and ``removeBeforeRun`` may name.
+    sourceFile*: string
+    sourceLine*: int
+      ## Where the parameter was declared in the recipe, as the DSL records
+      ## every declaration site (``recipeSourceName``); an inherited
+      ## parameter keeps its declaration's. clispec's model records no
+      ## location (it keeps them beside the model, in ``CliModelLocations``,
+      ## for its own diagnostics), so reprobuild keeps the one it publishes
+      ## (interface artifacts, ``packageLiteral``) here.
 
   TypedOutputDef* = object
     ## Typed-Outputs M0: one record per typed ``outputs`` statement of the
@@ -184,11 +192,26 @@ type
       ## wrapper is generated to pass it on, resolved where the tool's
       ## ``cli:`` block is compiled, and to check its names there. Inherited
       ## and deduplicated (by spelling) like ``envPassthrough``.
+    scratchEnv*: seq[string]
+      ## The environment variables every edge of this command is given a
+      ## fresh directory of its own for (``BuildActionDef.scratchEnv``;
+      ## Edge-Derived-Identities.md §3.4, decision 20), declared as string
+      ## literals with ``scratchEnv "HOME", ...`` in the ``cli:`` block: the
+      ## claim, about the TOOL, that it uses the variable only as a place for
+      ## its own disposable files (whether ``npm`` keeps a cache under
+      ## ``HOME`` is a fact about ``npm``). Inherited by nested scopes, each
+      ## name once; the typed wrapper stamps it on every edge it records and
+      ## exposes no formal through which a call site could drop one
+      ## (``scratchEnvNameProblem``).
     nonDeterminismJustification*: string
       ## Why the blessing above is sound. Required when the policy is
       ## ``ndpEntropyBlessed`` (the macro rejects a bare blessing), carried
       ## through to the engine so ``repro why`` can print the reason a
       ## tool's randomness was ignored instead of leaving it to folklore.
+    sourceFile*: string
+    sourceLine*: int
+      ## Where the command (its ``call:`` or ``subcmd`` scope) was declared
+      ## in the recipe, recorded like ``ReproCliParamExt.sourceFile``.
     providerEntrypointId*: string
       ## ``<package>.<executable>.call`` for an anonymous ``call:``, else
       ## ``<package>.<executable>.<path joined by ".">``.
@@ -255,6 +278,16 @@ type
     lkBoth          ## Both static and shared (rare)
     lkHeaderOnly    ## No compile/link — just header export
 
+  GitlinkSourceRequirement* = object
+    ## Cross-Repo-Source-Consumption §4.2a.2a: one gitlink a library's
+    ## exported Nim source requires. ``relativePath`` is the normalized
+    ## repository-relative path of the gitlink (``src/isonim/layout/yoga``).
+    ## It is the WHOLE requirement on purpose: the source URL and commit are
+    ## derived from the selected source's ``.gitmodules`` and its mode-160000
+    ## tree entry, never restated here, and no action, command, script, pool,
+    ## environment, output, branch or revision override exists to set.
+    relativePath*: string
+
   LibraryDef* = object
     name*: string
     kind*: LibraryKind
@@ -268,6 +301,11 @@ type
       ## Empty means the convention default ``"src"`` (resolved at the splice
       ## seam), so an existing bare ``library foo`` exports ``<root>/src``
       ## unchanged; a non-standard layout sets it explicitly.
+    sourceGitlinks*: seq[GitlinkSourceRequirement]
+      ## Cross-Repo-Source-Consumption §4.2a.2a: the gitlinks the exported
+      ## source requires (``sourceGitlinks:`` in the ``library`` body). Empty
+      ## for every library that does not declare them, which keeps SC-12's
+      ## plain source projection.
     sourceFile*: string
     sourceLine*: int
 
@@ -1457,6 +1495,18 @@ type
       ## name going forward; ``uses:`` is kept as a synonym until the
       ## M9.R.5 recipe sweep renames the existing 84 recipes onto the
       ## new spelling. Accessor: ``registeredBuildDeps(packageName)``.
+    generatedDeps*: seq[string]
+      ## MACRO-TIME ONLY, like ``packageSources`` below: the dependency
+      ## entries the ``package`` macro itself added to ``toolUses`` /
+      ## ``nativeBuildDeps`` (the Qt6 transitive and ``cross_zig`` shell-tool
+      ## injections) rather than the recipe author, each as
+      ## ``<kind> & '\x00' & <rawConstraint>`` with ``<kind>`` the
+      ## ``registerPackageDep`` kind (``"build"`` / ``"native"``). The
+      ## dep-registration emission registers these through
+      ## ``registerGeneratedToolDep`` so every reader still sees them while
+      ## nothing reads them as a statement about the recipe -- in
+      ## particular a ``shell(...)`` edge does not take them as its
+      ## package's tools (``packageShellToolRefs``). Not serialized.
     packageSources*: seq[PackageSourceDecl]
       ## M5 SELF-HOST — the declared SOURCE PROVENANCE of depended-on
       ## packages, from the package body's ``packageSource <name>,
@@ -1489,6 +1539,14 @@ type
     environmentPrefixProvisioning*: seq[EnvironmentPrefixProvisioningDef]
       ## See ``EnvironmentPrefixProvisioningDef``.
     usesImportPaths*: seq[string]
+    pinnedSiblings*: seq[string]
+      ## The workspace repositories the ``pinned:`` block names: lock-pinned
+      ## siblings this package only needs CLONED at their locked revision
+      ## (a CI job, a test harness), not built against. Each is a bare
+      ## repository name, validated by ``pinnedSiblingNameProblem``. Unlike a
+      ## ``uses:`` selector it never reaches ``toolUses``, so nothing imports
+      ## the sibling's recipe and lock generation never folds it
+      ## (Unified-Locking-And-Hooks.md §14.2 item 4).
     publicSignatureDependencies*: seq[string]
     hasDevEnv*: bool
     devEnvBodyHash*: string
@@ -1846,6 +1904,25 @@ type
       ## Constructor-generated actions populate this list so native tools
       ## retain PATH priority while target dependency headers and libraries
       ## can precede a native toolchain's transitive sysroot.
+    packageToolIdentityRefs*: seq[string]
+      ## Tool references the edge takes from its PACKAGE's declaration
+      ## rather than naming itself: a ``shell(...)`` edge's package
+      ## ``uses:`` / ``nativeBuildDeps:`` entries
+      ## (Hermetic-Builds-And-Path-Independence.md §"Shell edges declare
+      ## their package's tools"). Kept apart from ``toolIdentityRefs``
+      ## because one class of selector must NOT follow from the package
+      ## list: a cross-repo producer is admitted per edge, from the refs the
+      ## edge names, "not from ``uses:``" (Cross-Repo-Source-Consumption.md
+      ## §4.2b.3), so that building one target never builds an unrelated
+      ## target's sibling. Only the CLI knows which selectors are producers
+      ## (develop overrides, the lock), so it merges these into the edge's
+      ## refs when it lowers the action, minus every producer selector
+      ## (``withPackageToolIdentityRefs``). Payload codec v39+.
+    packageToolIdentityRefKinds*: seq[ToolIdentityRefKind]
+      ## Platform role parallel to ``packageToolIdentityRefs``: native for
+      ## a ``nativeBuildDeps:`` entry, build for a ``uses:`` entry -- the
+      ## classification ``classifyRegisteredActionToolIdentityRefs`` gives
+      ## the same lists on a constructor's edges. Payload codec v39+.
     requiresElevation*: bool
       ## Windows-System-Resources Phase E: marks an action edge as
       ## one whose execution must cross the privileged-operation
@@ -2040,6 +2117,20 @@ type
       ## it on every edge; an edge adds its own names through
       ## ``appendRegisteredActionEnvPassthrough``. Payload codec v36+; an
       ## older payload decodes with the list empty.
+    scratchEnv*: seq[string]
+      ## SCRATCH-DIRECTORY ENVIRONMENT VARIABLES (Edge-Derived-Identities.md
+      ## §3.2 and §3.4, the owner's decision 20; ReproOS M17 deliverable 12):
+      ## names such as ``HOME`` or ``TMPDIR`` the engine sets to a fresh
+      ## directory of its own for each run, emptied first, instead of the
+      ## host's value. Every key binds ``scratch:<NAME>``, nothing observed
+      ## under the directory is evidence, and a directory that holds content
+      ## at launch makes the record non-portable. Lowered onto the engine's
+      ## ``BuildAction.scratchEnv``. The union of the tool's ``cli:``
+      ## declaration (``ReproCliCommandExt.scratchEnv``) and the edge's own
+      ## (``buildAction``'s ``scratchEnv``, or
+      ## ``appendRegisteredActionScratchEnv``); a name also in ``env`` or
+      ## ``envPassthrough`` is refused when the graph is built. Payload codec
+      ## v41+; an older payload decodes with the list empty.
     canonicalWorkKey*: string
       ## The key of the action's CANONICAL WORK TREE (reprobuild-pm
       ## ``spec/Hermetic-Builds-And-Path-Independence.md`` §"Canonical work
@@ -2064,6 +2155,15 @@ type
       ## Fingerprinting", riders of 2026-11-16/17). Set by the CMake
       ## try_compile direct provider. Payload codec v38+; an older payload
       ## decodes as not relocatable.
+    isolateHostEnvironment*: bool
+      ## The action is launched from its declared environment alone (``env``,
+      ## and the ``PATH`` the lowering decides), never from the engine's own
+      ## environment. Lowered onto the engine's
+      ## ``BuildAction.isolateHostEnvironment``. Set by the Rust convention
+      ## for the rustc edges it takes from cargo's plan, which get the
+      ## variables cargo set for the unit and no development environment.
+      ## Payload codec v40+; an older payload decodes as not isolated, which
+      ## is how every action was launched before the field existed.
     sourceFile*: string
     sourceLine*: int
     extensions*: seq[ExtensionBox]
@@ -2606,3 +2706,80 @@ proc sharedServiceReplaceRefusal*(): string =
     "decided. Write `append`, `appendOverride` or `appendForce` -- an " &
     "append at a high priority is authoritative and still not " &
     "destructive."
+
+proc gitlinkRequirementPathProblem*(path: string): string =
+  ## Cross-Repo-Source-Consumption §4.2a.2a, scope rule 1: why ``path`` is
+  ## not a normalized repository-relative gitlink path, or "" when it is.
+  ##
+  ## Lexical only, so the DSL parser can refuse a bad literal at macro time
+  ## and the engine can refuse the same value again when it reads a fetched
+  ## interface: absolute paths, drive letters, backslashes, empty, ``.`` or
+  ## ``..`` components and trailing separators are refused. Whether the path
+  ## lies inside the exported root, names a real gitlink and resolves
+  ## without a symlink escape is the engine's to check against the source.
+  if path.len == 0:
+    return "is empty"
+  if path[0] == '/':
+    return "is absolute"
+  if path.len >= 2 and path[1] == ':':
+    return "names a drive"
+  for ch in path:
+    if ch == '\\':
+      return "contains a backslash; use '/' separators"
+    if ch == '\0' or ord(ch) < 0x20:
+      return "contains a control character"
+  if path[^1] == '/':
+    return "ends with a separator"
+  var start = 0
+  for i in 0 .. path.len:
+    if i == path.len or path[i] == '/':
+      let part = path[start ..< i]
+      if part.len == 0:
+        return "contains an empty component"
+      if part == ".":
+        return "contains a '.' component"
+      if part == "..":
+        return "traverses with '..'"
+      if part == ".git":
+        return "names Git metadata"
+      start = i + 1
+  ""
+
+proc gitlinkPortableCaseKey*(path: string): string =
+  ## The key two gitlink paths collide under on a case-insensitive
+  ## filesystem (§4.2a.2a rule 1, "portable case collisions"): ASCII
+  ## lower-case. Two declared paths with one key are refused, because they
+  ## would compose onto the same directory on macOS and Windows.
+  result = newString(path.len)
+  for i, ch in path:
+    result[i] = if ch in {'A' .. 'Z'}: chr(ord(ch) + 32) else: ch
+
+func pinnedSiblingNameProblem*(name: string): string =
+  ## Why ``name`` cannot be an entry of a package's ``pinned:`` block, or ""
+  ## when it can. An entry is a workspace REPOSITORY NAME, the name its
+  ## ``deps`` entry in ``repro.lock`` carries and ``setup-dev-env`` /
+  ## ``clone-siblings`` look a sibling up by (Unified-Locking-And-Hooks.md
+  ## §14.2 item 4, §14.5). It is not a ``uses:`` selector, so a version
+  ## constraint, a package-set qualifier or a path has no meaning here and is
+  ## refused rather than read as part of a name that matches no repository.
+  ##
+  ## A ``func`` over a plain string so the macro refuses at the author's own
+  ## line (``macros_a.parsePackageDef``) and a unit test can drive the same
+  ## rule without compiling a recipe.
+  if name.len == 0:
+    return "the sibling name is empty"
+  if name != name.strip():
+    return "the sibling name '" & name & "' has leading or trailing space"
+  for c in name:
+    if c in {' ', '\t', '\n', '\r'}:
+      return "'" & name & "' contains whitespace; an entry is one " &
+        "repository name, with no version constraint"
+    if c in {'<', '>', '=', '!', '~', '^', ',', ';', ':', '@'}:
+      return "'" & name & "' contains '" & $c & "'; an entry is a bare " &
+        "repository name, not a `uses:` constraint (the lock pins a " &
+        "revision, not a range)"
+    if c in {'/', '\\'}:
+      return "'" & name & "' contains a path separator; an entry is the " &
+        "repository's name, not where it is checked out"
+  if name in [".", ".."]:
+    return "'" & name & "' is not a repository name"

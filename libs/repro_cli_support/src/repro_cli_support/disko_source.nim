@@ -231,7 +231,14 @@ proc loadDiskoFromSource*(diskoNim: string): DiskPlanOutcome =
       for kind, path in walkDir(libsRoot):
         if kind == pcDir and dirExists(path / "src"):
           pathArgs.add " --path:" & quoteShell(path / "src")
+    # `--define:reproEvalMode`: the `hardware` macro of `repro_profile`
+    # must evaluate when the program runs. Without a mode define the DSL
+    # compiles its thin mode (`repro_project_dsl/mode`), and a host's
+    # `hardware.nim` (default `/etc/repro/hardware.nim`) sits outside any
+    # tree whose `config.nims` would define it, so the loader states the
+    # mode itself rather than relying on where the file happens to live.
     let cmd = "nim r --hints:off --warnings:off --verbosity:0" &
+      " --define:reproEvalMode" &
       " --nimcache:" & quoteShell(nimcache) &
       pathArgs & " " & quoteShell(absolutePath(diskoNim))
     let (output, exitCode) = execCmdEx(cmd)

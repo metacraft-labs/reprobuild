@@ -1,25 +1,5 @@
-# DSL-port M9.R.15d.2 — python3 wrapper carrying the
-# setuptools + mako + markdown modules consumed by
-# gobject-introspection's build-time scanner.
-#
-# M9.R.15m.3 — pyyaml added for the mesa meson build (mesa
-# src/meson.build:967 hard-requires the ``yaml`` Python module).
-#
-# M9.R.15q.11.9 — jinja2 added for the systemd meson build (systemd
-# v257's tools/generate-* helpers require the ``jinja2`` Python
-# module for the .in templates).
-#
-# nixpkgs' ``python3.withPackages`` produces a thin wrapper derivation
-# whose ``bin/python3`` (and ``bin/python``) launcher has its sys.path
-# pre-populated with the declared module set; no PYTHONPATH gymnastics
-# needed at the consumer site.
-let
-  pkgs = import ../nixpkgs.nix;
-in
-  pkgs.python3.withPackages (ps: [
-    ps.setuptools
-    ps.mako
-    ps.markdown
-    ps.pyyaml
-    ps.jinja2
-  ])
+# The package for a non-flake evaluation (``nix-build default.nix``), with
+# the sibling ``../nixpkgs.nix`` pin. ``flake.nix`` beside it builds the same
+# derivation from the locked nixpkgs input, in pure mode; see
+# ``package.nix`` for what the package is.
+import ./package.nix { pkgs = import ../nixpkgs.nix; }

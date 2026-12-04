@@ -122,12 +122,22 @@ fields are:
 | `shell` | identifier | yes | References a package in the `packages` list (e.g. `bash`). |
 | `password_hash` | string | no | Yescrypt or similar hash; empty = no interactive login. |
 | `groups` | `[ "g1", "g2", ... ]` | no | Group membership. |
-| `uid` | int | no | Defaults to the next free UID at lowering. |
+| `uid` | int | no | When omitted, assigned once (see below). |
 | `home_dir` | string | no | Defaults to `/home/<name>` (or `/root` for `root`). |
 
 All users + groups roll up into the singleton `bekEtcSkeleton` edge
 that B2's apply pipeline materializes into `/etc/passwd`,
 `/etc/group`, `/etc/shadow`.
+
+A user without a `uid` gets one the first time a generation that
+declares the user is applied. The host records the assignment in its
+system state, outside the generations, so every later generation and
+every rollback gives the user the same UID, whatever order users are
+declared in and whichever users are added or removed. A UID that was
+assigned once is not assigned to another user, even after its user is
+removed, because files that user owned may still carry it. Giving a
+user a different UID takes an explicit `uid` and a migration of that
+user's files.
 
 ### `services:`
 
@@ -288,8 +298,7 @@ without re-parsing the source.
 
 ## References
 
-- Campaign spec: `reprobuild-specs/ReproOS-Generations-And-Foreign-Packages.milestones.org`
-  (search for `B1: System-scope configuration DSL`).
-- Home-profile analogue: `reprobuild-specs/Home-Profile-Generations-And-State.md`.
+- Home-profile analogue, the user-scope counterpart of this DSL:
+  [Home profile walkthrough](user-guide/home-profile-walkthrough.md).
 - Sample fixture: `recipes/reproos-sample-config/configuration.nim`.
 - Implementation: `libs/repro_system_apply/`.

@@ -10,6 +10,9 @@
 ## entirely, works everywhere it is tested and dies on the first machine
 ## that is not a developer's.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[strutils, unittest]
 
 import repro_project_dsl
@@ -198,7 +201,14 @@ suite "packaging: reprobuild's own distribution":
     var fromWrapper: seq[(string, string)] = @[]
     for (name, value) in reprobuildToolWrapperValues(reprobuildSample()):
       if value.startsWith(srcPrefix):
-        fromWrapper.add((name, value[srcPrefix.len .. ^1]))
+        # The wrapper sets the project-visible roots under their private
+        # spelling; the archive seeds the public name directly, recorded as
+        # a seed. Both name the same tree.
+        var seeded = name
+        for public in ProjectVisibleSourceRootNames:
+          if name == engineSourceRootName(public):
+            seeded = public
+        fromWrapper.add((seeded, value[srcPrefix.len .. ^1]))
     check fromWrapper == @InstalledSourcePackageTrees
     check InstalledSourceRootSubdir == ReprobuildSourceRootSubdir
     check InstalledSourceTreesSubdir == ReprobuildSourceSubdir

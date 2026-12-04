@@ -193,7 +193,11 @@ repro self install --from=<built-tree> --version=0.1.4
 ```
 
 `<built-tree>` is the directory that *contains* `bin/repro`, not the binary.
-Several versions coexist; each gets its own content-addressed prefix:
+Its `bin/` must hold all three images a build produces: `repro` (the command
+you type), `reprobuild` (the engine it hands over to) and `reprobuild-helper`
+(the image the engine runs its own build-graph helper steps with); the
+install refuses a tree that lacks one. Several versions coexist; each gets
+its own content-addressed prefix:
 
 ```console
 $ repro self list
@@ -248,6 +252,9 @@ The version a project pins is held by a **pin root** in the store, named
 after the project. A pin root is *derived*, not declared: `repro store gc`
 re-reads each pin root's project lock before it sweeps, drops any root whose
 project no longer pins what it holds, and then reclaims what nothing holds.
+A lock that is there but cannot be read or parsed (a torn write, a merge
+conflict) says nothing about the pin: its root is kept and reported, and a
+later `repro store gc` decides once the lock reads again.
 So deleting the pin is all it takes — there is no second bookkeeping step to
 forget:
 

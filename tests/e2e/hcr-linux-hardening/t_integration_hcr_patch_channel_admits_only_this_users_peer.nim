@@ -42,6 +42,7 @@ when defined(posix):
   from repro_test_support import announceHcrUnsupportedHost
   import repro_hcr_agent
   import repro_core/owned_directory
+  import repro_test_support/self_reexec
 
   const HostileUid = 65534
 
@@ -72,16 +73,16 @@ when defined(linux):
       discard
     -1
 
-  proc runInUserNamespace(): int =
+  proc runInUserNamespace() =
     ## Re-execute this test binary as root of a fresh user namespace in which
-    ## ``HostileUid`` maps to one of this account's subordinate ids. Returns
-    ## the child's exit code, or -1 (with ``noHostileUidReason`` set) when the
-    ## host cannot provide the namespace.
+    ## ``HostileUid`` maps to one of this account's subordinate ids. The copy
+    ## replaces this process; this returns only when the host cannot provide
+    ## the namespace, with ``noHostileUidReason`` set.
     let unshareExe = findExe("unshare")
     if unshareExe.len == 0:
       noHostileUidReason = NeedsRoot & ", and `unshare` is not on PATH to " &
         "create a user namespace instead"
-      return -1
+      return
     let pw = getpwuid(geteuid())
     let name = if pw.isNil: "" else: $pw.pw_name
     let subUid = firstSubordinateId("/etc/subuid", name, int(geteuid()))
@@ -90,7 +91,7 @@ when defined(linux):
       noHostileUidReason = NeedsRoot & ", and this account has no " &
         "subordinate uid/gid range in /etc/subuid and /etc/subgid to map " &
         "uid " & $HostileUid & " in a user namespace"
-      return -1
+      return
     let nsArgs = @["--map-root-user",
       "--map-users=" & $HostileUid & ":" & $subUid & ":1",
       "--map-groups=" & $HostileUid & ":" & $subGid & ":1", "--"]
@@ -99,19 +100,21 @@ when defined(linux):
       noHostileUidReason = NeedsRoot & ", and a user namespace mapping uid " &
         $HostileUid & " could not be created (" & unshareExe & " exited " &
         $probe.exitCode & ": " & probe.output.strip() & ")"
-      return -1
+      return
     putEnv(InUserNamespaceEnv, "1")
-    flushFile(stdout); flushFile(stderr)
-    let child = startProcess(unshareExe,
-      args = nsArgs & @[getAppFilename()] & commandLineParams(),
-      options = {poParentStreams})
-    result = child.waitForExit()
-    child.close()
+    reexecSelfUnder(@[unshareExe] & nsArgs)
 
-  if not isRoot and getEnv(InUserNamespaceEnv).len == 0:
-    let code = runInUserNamespace()
-    if code >= 0:
-      quit(code)
+  var userNamespaceTried = false
+
+  proc enterUserNamespace() =
+    ## Called from the suite's ``setup``, i.e. only when a case is about to
+    ## run: a listing is answered by this process, never by a copy in the
+    ## namespace (see ``repro_test_support/self_reexec``).
+    if isRoot or userNamespaceTried or
+        getEnv(InUserNamespaceEnv).len > 0:
+      return
+    userNamespaceTried = true
+    runInUserNamespace()
 
 when defined(posix):
   template skipWithoutHostileUid(caseName: string) =
@@ -220,6 +223,10 @@ when defined(posix):
     doAssert chmod(path.cstring, Mode(mode)) == 0
 
 suite "HCR patch channel admits only this user's peer":
+  when defined(linux):
+    setup:
+      enterUserNamespace()
+
   test "the coordinator refuses an agent that runs as another user":
     when defined(posix):
       if not isRoot:

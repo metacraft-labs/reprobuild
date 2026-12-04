@@ -1,8 +1,8 @@
 # DE-H1: Hyprland on ReproOS (Wayland-DEs PoC — Phase DE-H)
 
-**Status.** DE-H1 architecture decision — Phase DE-H of the
-[`ReproOS-Wayland-DEs-PoC`](../../reprobuild-specs/ReproOS-Wayland-DEs-PoC.milestones.org)
-campaign. Companion to [`multi-os-windows-runtime.md`](multi-os-windows-runtime.md) (W1),
+**Status.** DE-H1 architecture decision — Phase DE-H (Hyprland) of the
+Wayland desktop-environments proof of concept for ReproOS. Companion to
+[`multi-os-windows-runtime.md`](multi-os-windows-runtime.md) (W1),
 [`multi-os-macos-runtime.md`](multi-os-macos-runtime.md) (D1), and the
 existing DE0 documents at [`recipes/catalog/linux/SCHEMA.md`](../recipes/catalog/linux/SCHEMA.md).
 
@@ -367,7 +367,8 @@ When DE-H-build-hyprland builds upstream Hyprland from source:
 3. `/etc/sway/config` becomes vestigial (left for back-compat / a future
    sway-also-shipped DE).
 4. `/etc/hyprland.conf` is read by the new Hyprland binary unchanged.
-5. The compositor swap is **invisible to the rest of the rootfs** — no
-   wayland-session.desktop change, no PAM change, no D-Bus change, no
-   ld.so.conf.d change. Validates that the DE0 foundation is correctly
-   isolated from the compositor identity.
+5. The compositor swap is designed to be **invisible to the rest of
+   the rootfs**: no wayland-session.desktop change, no PAM change, no
+   D-Bus change, no ld.so.conf.d change. The DE-H2 boot test, run on the
+   from-source build with those files unchanged, is what shows that the
+   DE0 foundation is isolated from the compositor identity.

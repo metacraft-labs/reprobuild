@@ -36,6 +36,9 @@
 ## refused before it is imported, through the real export, `importBundle` and
 ## `restoreBundle`.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, osproc, sequtils, streams, strutils, tempfiles,
             unittest]
 from std/posix import Stat, lstat, umask
@@ -43,6 +46,7 @@ import repro_bundle
 import repro_bundle/[nix_half, sources_half, select, bootstrap, github]
 import repro_local_store/store_bundle
 import repro_test_support/reasoned_skip
+import repro_core/host_nix_calls
 
 const NoHandoffLatest = repeat('0', 64)
   ## The latest.json hash restore.sh hands over, for the tests that never
@@ -52,6 +56,29 @@ proc sh(cmd: string; cwd = ""): string =
   let (output, code) = execCmdEx(cmd, workingDir = cwd)
   doAssert code == 0, cmd & "\n" & output
   output
+
+proc nixStoreExe(): string =
+  ## The host's `nix-store`, not resolved through its link: it is a link to
+  ## the multi-call `nix`, which dispatches on the name it was run by.
+  result = findExe("nix-store", followSymlinks = false)
+  doAssert result.len > 0, "nix-store is not on PATH"
+
+proc nixStore(args: openArray[string]): string =
+  ## stdout of the host's `nix-store args…`, which must succeed. Bounded
+  ## (`host_nix_calls`): these are small, cheap-by-contract calls, and on a
+  ## host below Nix's `min-free` (or while another collection holds the GC
+  ## lock) an unbounded one waited with no report, so this fails with the
+  ## diagnostic that names the GC-lock wait instead. stderr is kept apart:
+  ## a Nix notice there is not a path.
+  let r = runHostNixOrRaise(nixStoreExe(), args, mergeStderr = false,
+    overallLimit = DefaultCheapNixCallLimit)
+  doAssert r.exitCode == 0, "nix-store " & args.join(" ") & " exited " &
+    $r.exitCode & "\n" & r.errorOutput & r.output
+  r.output
+
+proc nixStoreAdd(path: string): string =
+  ## `nix-store --add path`: the store path it printed.
+  nixStore(["--add", path]).strip()
 
 proc gitRepo(dir, origin: string; files: openArray[(string, string)]) =
   createDir(dir)
@@ -438,13 +465,15 @@ proc intactFile(path, expected: string): bool =
       " bytes the bundle carries"
 
 proc storeVerifies(root: string): tuple[ok: bool; output: string] =
-  let (output, code) = execCmdEx("nix-store --store " & quoteShell(root) &
-    " --verify --check-contents 2>&1")
-  (code == 0 and "modified" notin output, output)
+  # `--verify --check-contents` hashes the store's contents: not cheap by
+  # contract, so only the GC-wait bound applies.
+  let r = runHostNixOrRaise(nixStoreExe(), ["--store", root, "--verify",
+    "--check-contents"])
+  (r.exitCode == 0 and "modified" notin r.output, r.output)
 
 proc pathValid(root, storePath: string): bool =
-  execCmdEx("nix-store --store " & quoteShell(root) & " --check-validity " &
-    quoteShell(storePath) & " 2>&1").exitCode == 0
+  runHostNixOrRaise(nixStoreExe(), ["--store", root, "--check-validity",
+    storePath], overallLimit = DefaultCheapNixCallLimit).exitCode == 0
 
 proc corruptRegistration(partsDir: string; h: var NixHalf; storePath: string) =
   ## The publisher's registration names a NAR hash the content does not
@@ -479,10 +508,10 @@ proc addPayloadPaths(top: string): tuple[a, b, c, big: string] =
     big[i] = chr(int(x and 0xff))
   writeFile(tree / "lib" / "big.so", big)
   writeFile(tree / "env.sh", "export T_REPRO_BUNDLE=1\n")
-  result.a = sh("nix-store --add " & quoteShell(tree)).strip()
-  result.b = sh("nix-store --add " & quoteShell(tree / "env.sh")).strip()
+  result.a = nixStoreAdd(tree)
+  result.b = nixStoreAdd(tree / "env.sh")
   createSymlink("env.sh", top / "link")
-  result.c = sh("nix-store --add " & quoteShell(top / "link")).strip()
+  result.c = nixStoreAdd(top / "link")
   result.big = big
 
 proc packedHalf(paths: seq[string]; partsDir, id, input, env: string): NixHalf =
@@ -593,7 +622,7 @@ proc holdNixLock(root, storePath, scratch: string;
   let location = storeLocationIn(root, storePath)
   createDir(location.parentDir)
   let entry = scratch / "entry"
-  writeFile(entry, sh("nix-store --dump-db " & quoteShell(storePath)))
+  writeFile(entry, nixStore(["--dump-db", storePath]))
   let script = "set -e\n" &
     "exec 9>>" & quoteShell(location & ".lock") & "\n" &
     "flock 9\n" &
@@ -650,7 +679,7 @@ proc holdLockThenCollect(root, storePath, scratch: string): Process =
   createDir(location.parentDir)
   createDir(state)
   let entry = scratch / "entry"
-  writeFile(entry, sh("nix-store --dump-db " & quoteShell(storePath)))
+  writeFile(entry, nixStore(["--dump-db", storePath]))
   let own = location & ".lock"
   let script = "exec 9>>" & quoteShell(own) & "\n" &
     "flock 9\n" &
@@ -721,8 +750,8 @@ suite "nix half restore beside a Nix writer":
       createDir(tree / "lib")
       writeFile(tree / "lib" / "data", "locked path\n")
       writeFile(tree / "env.sh", "export T_REPRO_BUNDLE_LOCK=1\n")
-      let a = sh("nix-store --add " & quoteShell(tree)).strip()
-      let b = sh("nix-store --add " & quoteShell(tree / "env.sh")).strip()
+      let a = nixStoreAdd(tree)
+      let b = nixStoreAdd(tree / "env.sh")
       let partsDir = top / "bundle" / "x86_64-linux" / NixHalfDir / "h"
       let packed = packNixHalf(@[a, b], partsDir, 3, 1 shl 20)
       let h = NixHalf(id: "h", system: "x86_64-linux",
@@ -787,8 +816,8 @@ suite "nix half restore beside a Nix writer":
       writeFile(tree / "lib" / "data", "failed writer\n")
       writeFile(tree / "lib" / "extra", "kept out of a valid path\n")
       writeFile(tree / "env.sh", "export T_REPRO_BUNDLE_LOCK2=1\n")
-      let a = sh("nix-store --add " & quoteShell(tree)).strip()
-      let b = sh("nix-store --add " & quoteShell(tree / "env.sh")).strip()
+      let a = nixStoreAdd(tree)
+      let b = nixStoreAdd(tree / "env.sh")
       let partsDir = top / "bundle" / "x86_64-linux" / NixHalfDir / "h"
       let packed = packNixHalf(@[a, b], partsDir, 3, 1 shl 20)
       let h = NixHalf(id: "h", system: "x86_64-linux",
@@ -829,8 +858,7 @@ suite "nix half restore beside a Nix writer":
         let extra = storeLocationIn(r, a) / "lib" / "extra"
         makeWritable(extra.parentDir)
         removeFile(extra)
-        discard sh("nix-store --store " & quoteShell(r) & " --delete " &
-          quoteShell(b))
+        discard nixStore(["--store", r, "--delete", b])
         check not pathValid(r, b)
         if viaScript: runScript(r)
         else: restoreNixHalf(h, partsDir, r)
@@ -895,8 +923,8 @@ suite "restore.sh from a local bundle directory":
         big[i] = chr(int(x and 0xff))
       writeFile(tree / "big.so", big)
       writeFile(tree / "env.sh", "export T_REPRO_BUNDLE_SWAP=1\n")
-      let a = sh("nix-store --add " & quoteShell(tree)).strip()
-      let b = sh("nix-store --add " & quoteShell(tree / "env.sh")).strip()
+      let a = nixStoreAdd(tree)
+      let b = nixStoreAdd(tree / "env.sh")
       let bundle = top / "bundle"
       let partsDir = bundle / "x86_64-linux" / NixHalfDir / "h"
       let packed = packNixHalf(@[a, b], partsDir, 3, 128 * 1024)
@@ -1148,6 +1176,57 @@ suite "bundles are fetched over https only":
       check code != 0
       check "refusing" in log
       check variable in log
+
+  test "latest is resolved only over an https:// or file:// remote":
+    # `repro bundle restore github:OWNER/REPO/BUNDLE` resolves `latest` to a
+    # commit with `git ls-remote`, and that commit picks the bundle. Over a
+    # plain remote anyone on the path could answer with an older commit and
+    # roll the restore back. Port 9 (discard) on loopback: a remote that was
+    # not refused fails on its own, but with "cannot reach". restore.sh is
+    # not involved: it downloads by an explicit @COMMIT.
+    let top = createTempDir("repro-bundle-http-remote-", "")
+    defer: removeDir(top)
+    putEnv("REPRO_BUNDLE_GITHUB_RAW", "file://" & top / "nowhere")
+    putEnv("REPRO_BUNDLE_GITHUB_API", "file://" & top / "nowhere")
+    defer:
+      delEnv("REPRO_BUNDLE_GITHUB_REMOTE")
+      delEnv("REPRO_BUNDLE_GITHUB_RAW")
+      delEnv("REPRO_BUNDLE_GITHUB_API")
+    for remote in ["http://127.0.0.1:9", "HTTP://127.0.0.1:9",
+                   "git://127.0.0.1:9", "ssh://127.0.0.1:9"]:
+      putEnv("REPRO_BUNDLE_GITHUB_REMOTE", remote)
+      var refused = ""
+      try: discard restoreBundle(RestoreOptions(
+        source: "github:acme/bundles/demo", workspaceDir: top / "ws"))
+      except CatchableError as e: refused = e.msg
+      checkpoint "restoreBundle said: " & refused
+      check "refusing REPRO_BUNDLE_GITHUB_REMOTE" in refused
+      check "https://" in refused
+      check not dirExists(top / "ws")
+
+    # An https:// remote that git itself turns into http:// (an insteadOf
+    # rewrite here; a redirect takes the same protocol check) is still not
+    # read, even where git's own config allows http per protocol, which
+    # would outrank a bare protocol.allow=never. The config reaches git the
+    # way any inherited config would, through GIT_CONFIG_COUNT.
+    putEnv("REPRO_BUNDLE_GITHUB_REMOTE", "https://github.com")
+    putEnv("GIT_CONFIG_COUNT", "2")
+    putEnv("GIT_CONFIG_KEY_0", "url.http://127.0.0.1:9/.insteadOf")
+    putEnv("GIT_CONFIG_VALUE_0", "https://github.com/")
+    putEnv("GIT_CONFIG_KEY_1", "protocol.http.allow")
+    putEnv("GIT_CONFIG_VALUE_1", "always")
+    putEnv("GIT_ALLOW_PROTOCOL", "http:https:file")
+    defer:
+      for v in ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+                "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_ALLOW_PROTOCOL"]:
+        delEnv(v)
+    var rewritten = ""
+    try: discard restoreBundle(RestoreOptions(
+      source: "github:acme/bundles/demo", workspaceDir: top / "ws"))
+    except CatchableError as e: rewritten = e.msg
+    checkpoint "restoreBundle said: " & rewritten
+    check "transport 'http' not allowed" in rewritten
+    check not dirExists(top / "ws")
 
 # Workspace-Bundles.md §7 step 2: every download carries `--proto
 # =https,file --proto-redir =https`, so an https:// server, or whoever holds
@@ -1744,8 +1823,8 @@ suite "the bootstrap's handoff reads the latest.json restore.sh was made from":
       createDir(tree)
       writeFile(tree / "env.sh", "export T_REPRO_BUNDLE_HANDOFF=1\n")
       writeFile(tree / "lib.so", "honest\n")
-      let a = sh("nix-store --add " & quoteShell(tree)).strip()
-      let b = sh("nix-store --add " & quoteShell(tree / "env.sh")).strip()
+      let a = nixStoreAdd(tree)
+      let b = nixStoreAdd(tree / "env.sh")
       let system = hostSystem()
       let id = "0123456789abcdef0123456789abcdef"
       let bundle = top / "bundle"

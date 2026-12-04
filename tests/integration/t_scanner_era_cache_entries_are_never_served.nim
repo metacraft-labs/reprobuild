@@ -20,9 +20,14 @@
 ## ``nixMaterializationCacheKey`` v2), independently of the code under
 ## test, for inputs without an ``expressionFile`` -- the only inputs whose
 ## scanner-era key does not depend on the deleted scanner itself. An entry
-## for an input WITH one cannot be reached at all now: its key is a nonce
-## (``t_nix_expression_closure_keys``).
+## for an input WITH one cannot be reached at all now: its key binds the
+## receipt of what was realised, under the v8 and v4 tags
+## (``t_nix_expression_closure_keys``,
+## ``t_e2e_nix_tool_identity_binds_realised_output``).
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, unittest]
 
 import blake3
@@ -113,15 +118,20 @@ suite "scanner-era cache entries are never served":
     # differs by version, not by a transcription slip. Same layout, the
     # CURRENT tag, no expression file: the production key must match.
     let artifact = emptyArtifact()
-    var payload = ""
-    payload.field("reprobuild.toolIdentityCache.v7")
-    payload.field("tarball")
-    payload.field(artifact.projectInterface.projectName)
-    payload.field(artifact.projectInterface.packageName)
-    payload.field(toHex(artifact.interfaceFingerprint.bytes))
-    check toolIdentityCacheKey(artifact, tpmTarball, pathValue = "") ==
+    proc layout(tag: string): string =
+      var payload = ""
+      payload.field(tag)
+      payload.field("tarball")
+      payload.field(artifact.projectInterface.projectName)
+      payload.field(artifact.projectInterface.packageName)
+      payload.field(toHex(artifact.interfaceFingerprint.bytes))
       toHex(blake3DomainDigest(payloadBytes(payload),
         hdMetadataEnvelope).bytes)
+    check toolIdentityCacheKey(artifact, tpmTarball, pathValue = "") ==
+      layout("reprobuild.toolIdentityCache.v8")
+    # Nor the v7 key: an engine that did not bind Nix realisations wrote it.
+    check toolIdentityCacheKey(artifact, tpmTarball, pathValue = "") !=
+      layout("reprobuild.toolIdentityCache.v7")
 
   test "no current key is a scanner-era key":
     let artifact = emptyArtifact()
@@ -131,18 +141,31 @@ suite "scanner-era cache entries are never served":
       let current = toolIdentityCacheKeyInfo(artifact, mode, pathValue = "")
       check current.cacheable
       check current.key != scannerEraToolIdentityKey(artifact, name)
+    # A content-locked selector (its reference carries a `narHash`): only
+    # such a selector keeps a predicted key (campaign M19 deliverable 5a),
+    # and that predicted key is the one whose tag is under test here.
+    const eraSelector = "github:NixOS/nixpkgs/" &
+      "0123456789abcdef0123456789abcdef01234567" &
+      "?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=#era-tool"
     let useDef = InterfaceToolUse(rawConstraint: "eraTool",
       packageSelector: "eraTool", executableName: "era-tool",
       nixProvisioning: @[InterfaceNixProvisioning(packageName: "eraTool",
-        selector: "nixpkgs#era-tool", executablePath: "bin/era-tool")])
+        selector: eraSelector, executablePath: "bin/era-tool")])
     let plan = NixAcquisitionPlan(packageSelector: "eraTool",
-      packageId: "nixpkgs#era-tool", nixSelector: "nixpkgs#era-tool",
-      declaredExecutablePath: "bin/era-tool", lockIdentity: "nixpkgs#era-tool")
-    let current = nixMaterializationCacheKey(useDef, plan)
+      packageId: eraSelector, nixSelector: eraSelector,
+      declaredExecutablePath: "bin/era-tool", lockIdentity: eraSelector)
+    # An empty workspace, and a content-locked selector, so the key is the
+    # cacheable one.
+    let workspace = createTempDir("repro-scanner-era-ws-", "")
+    defer: removeDir(workspace)
+    let current = nixMaterializationCacheKey(useDef, plan, workspace)
     check current.cacheable
     # The control, as for the tool-identity key: the same layout under the
     # CURRENT tag is the production key.
     check current.key == materializationPayload(
+      "reprobuild.nix.materialization.v4", useDef, plan)
+    # Nor v3, written before receipts were checked.
+    check current.key != materializationPayload(
       "reprobuild.nix.materialization.v3", useDef, plan)
     check current.key != materializationPayload(
       "reprobuild.nix.materialization.v2", useDef, plan)
@@ -150,7 +173,8 @@ suite "scanner-era cache entries are never served":
     # top-level file's bytes alone: versions only move forward.
     check current.key != materializationPayload(
       "reprobuild.nix.materialization.v1", useDef, plan)
-    check current.key == nixMaterializationCacheKey(useDef, plan).key
+    check current.key == nixMaterializationCacheKey(useDef, plan,
+      workspace).key
 
   test "a scanner-era tool identity on disk is not served, cold or prewarmed":
     let outDir = createTempDir("repro-scanner-era-", "")

@@ -50,9 +50,10 @@ my-go-workspace/
 The `calc/main.go` `import "mathlib"` line is what the scanner reads
 to emit the `depends_on calcPkg: mathlibPkg` edge.
 
-Build:
+Generate the included `repro.scanned-deps.nim`, then build:
 
 ```text
+repro deps refresh
 repro build
 ```
 
@@ -102,12 +103,12 @@ shells out to `go build`:
 
 ```text
 my-go-pkg/
-  reprobuild.nim
+  repro.nim
   go.mod                       # ecosystem manifest
   main.go
 ```
 
-The minimal `reprobuild.nim` shim is:
+The minimal `repro.nim` shim is:
 
 ```nim
 import repro_project_dsl
@@ -169,8 +170,3 @@ into the dep graph. Hand-author cross-language `depends_on` edges.
 ## See also
 
 - [Cross-language Go ↔ C/C++](../cross-language/go-and-c-cpp.md)
-- `Language-Conventions/Go.md`
-
-`Language-Conventions/` is the contributor-facing source this page
-summarizes. It is maintained in Reprobuild's non-public specification
-repository.

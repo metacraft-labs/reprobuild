@@ -87,6 +87,13 @@ suite "DSL-port M9.R.2b — compile / link dispatch":
     # Each test pins the compiler override so the dispatch decision
     # is deterministic without running the solver.
     setCompilerOverride("")
+    # Each test starts from an empty target-export table, as the engine
+    # resets it between package evaluations. Its `foo.o` / `libfoo.so`
+    # edges register implicit `gcc` targets `foo` / `libfoo`, and in a
+    # consolidated test binary an earlier module (the typed-CLI-surface
+    # test's own `gcc(... "foo.o")`) has already registered those names
+    # for other actions, which the same-package collision rule rejects.
+    resetTargetExportRegistry()
 
   test "compile(opts) routes to gccCompile under cfGcc":
     setCompilerOverride("gcc")

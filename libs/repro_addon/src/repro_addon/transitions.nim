@@ -109,6 +109,9 @@ type
     unitState*: bool      ## a `systemd.unitState` requirement
     exclusive*: bool
     restartHeld*: bool    ## restartIfChanged = false
+    bootOnly*: bool       ## runs only at boot (``generation0.BootOnlyUnits``,
+                          ## §13 decision 196): never started or restarted
+                          ## by a switch, whether added or changed
     reloadIfChanged*: bool
     stopHeld*: bool       ## stopOnRemoval = false
     fileChanged*: bool    ## the rendered unit file (or its closure) changed
@@ -352,6 +355,14 @@ proc planTransitions*(facts: seq[UnitFacts]): seq[Transition] =
   ## A restart applies only to a unit that is active when the apply
   ## reaches it; an inactive unit is started by a change only when it is
   ## `enabled` (the `enable --now` of a plain apply).
+  ##
+  ## A unit that runs only at boot (``bootOnly``: the boot-hold and
+  ## boot-confirm units, §10.1, §13 decision 196) is left alone when it is
+  ## added or changed: a `oneshot` that has run is inactive, so the row
+  ## "inactive, enabled, added or changed: start" would apply, and the
+  ## switch has written the pending marker the unit is conditioned on, so
+  ## the start would run its boot-time script at run time. Its new text
+  ## takes effect at the next boot.
   var stops, starts: seq[Transition]
   # Every exclusive unit this generation removes is a predecessor of every
   # exclusive unit it starts (a rename's old name): its control group must
@@ -390,6 +401,14 @@ proc planTransitions*(facts: seq[UnitFacts]): seq[Transition] =
       continue
     let changed = f.fileChanged or f.dropInsChanged or f.depsChanged or
                   f.credentialsChanged
+    when not mutated("switch-starts-boot-only-units"):
+      if f.bootOnly:
+        if f.isNew or changed:
+          starts.add(Transition(unit: f.unit, verb: tvLeave,
+            reason: (if f.isNew: "added" else: "changed") &
+              "; runs only at boot, not started at run time (its condition " &
+              "is the pending marker this switch wrote)"))
+        continue
     if not f.running:
       if f.owned and f.enabled and (f.isNew or changed):
         starts.add(Transition(unit: f.unit, verb: tvStart,

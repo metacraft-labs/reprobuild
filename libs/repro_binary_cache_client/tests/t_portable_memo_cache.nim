@@ -15,8 +15,17 @@
 ## under `ffpChecksum` (they were `ffpTimestamp` until then, whose records
 ## the publisher now refuses), and "a timestamp-policy record is not
 ## published" pins the refusal against this live server.
+##
+## STAND-INS: "a remote lookup asks the store about a record's store paths in
+## one batch" gives the lookup a table-backed Nix store resolver and a
+## recording prefetch. What it pins is the ORDER and COUNT of the lookup's
+## calls into them; querying a real store is the resolver's own job and is
+## tested with it. Everything else here is real.
 
-import std/[net, options, os, osproc, strutils, times, unittest]
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
+import std/[algorithm, net, options, os, osproc, strutils, times, unittest]
 
 import cbor
 
@@ -157,9 +166,12 @@ proc publisherFor(target: MemoRemote): PortableMemoPublisher =
 
 proc lookupFor(target: MemoRemote): PortableMemoLookup =
   result = proc (roots: seq[LogicalRoot]; weakHex: string;
-                 resolve: IdentityResolver): Option[PortableMemoRecord] =
+                 resolve: IdentityResolver; nixStore: NixStoreResolver;
+                 nixStorePrefetch: NixStorePrefetch):
+                 Option[PortableMemoRecord] =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve).hit
+      result = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch).hit
 
 proc restorerFor(target: MemoRemote): PortableMemoRestorer =
   result = proc (roots: seq[LogicalRoot]; record: PortableMemoRecord):
@@ -185,6 +197,20 @@ proc ensureServer() =
     options = {poStdErrToStdOut})
   doAssert waitForListener(srvProc, port), "binary cache server did not start"
   baseUrl = "http://127.0.0.1:" & $port
+
+proc startOtherServer(): tuple[process: Process, url: string] =
+  ## A second cache server with a root of its own, for the cases where a
+  ## producer trusts more than one cache.
+  ensureServer()
+  let port = pickPort()
+  result.process = startProcess(absolutePath(ServerBinary),
+    args = @["--root=" & TmpDir / ("other-server-" & $port),
+             "--listen=127.0.0.1:" & $port],
+    options = {poStdErrToStdOut})
+  if not waitForListener(result.process, port):
+    stopServer(result.process)
+    doAssert false, "second binary cache server did not start"
+  result.url = "http://127.0.0.1:" & $port
 
 type ChainRun = object
   compile, link: ActionResult
@@ -513,6 +539,52 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     check publishMemo(r, @[], record, withOutputs = false).slot ==
       published.slot
 
+  test "a remote lookup asks the store about a record's store paths in one batch":
+    # Each store-path input is resolved by asking the store, which costs a
+    # process start per query. The remote lookup tells the resolver every
+    # basename its candidates name first, once, so it can ask in one batch.
+    let weak = repeat('f', 64)
+    let glibc = "0123456789abcdfghijklmnpqrsvwxyz-glibc-2.40"
+    let gcc = "zyxwvsrqpnmlkjihgfdcba9876543210-gcc-lib-14"
+    let inputs = @[
+      PortableInput(kind: pikRead, path: "nix-store:" & glibc,
+        digest: nixStoreRootIdentity("sha256-glibc"), role: irObserved),
+      PortableInput(kind: pikRead, path: "nix-store:" & gcc,
+        digest: nixStoreRootIdentity("sha256-gcc"), role: irObserved)]
+    let record = newPortableMemoRecord(weak, inputs,
+      portableStrongFingerprint(weak, inputs), newSeq[PortableOutput](),
+      ffpChecksum, elComplete, MonitoredEvidence)
+    let published = publishMemo(remote("prefetch"), @[], record,
+      withOutputs = false)
+    checkpoint(published.reason)
+    require published.ok
+    var events: ref seq[string]
+    new(events)
+    let resolver = proc(basename: string): NixStoreBinding {.gcsafe,
+        raises: [].} =
+      {.cast(gcsafe).}:
+        events[].add("ask " & basename)
+      NixStoreBinding(kind: nsbBound, basename: basename,
+        narHash: if basename == glibc: "sha256-glibc" else: "sha256-gcc")
+    let prefetch = proc(basenames: seq[string]) {.gcsafe, raises: [].} =
+      {.cast(gcsafe).}:
+        var sorted = basenames
+        sorted.sort()
+        events[].add("prefetch " & sorted.join(","))
+    let found = lookupRemoteMemo(remote("prefetch-consumer"), @[], weak,
+      nixStore = resolver, nixStorePrefetch = prefetch)
+    checkpoint(found.reason)
+    checkpoint(events[].join("\n"))
+    check found.hit.isSome
+    require events[].len >= 1
+    var both = @[glibc, gcc]
+    both.sort()
+    check events[][0] == "prefetch " & both.join(",")
+    var prefetches = 0
+    for e in events[]:
+      if e.startsWith("prefetch "): inc prefetches
+    check prefetches == 1
+
   test "several path sets for one weak fingerprint are all discoverable":
     let p = project("multi", "int main;\n")
     createDir(p / "out")
@@ -547,6 +619,142 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     let without = lookupRemoteMemo(remote("multi-c2"), rootsOf(p), weak)
     require without.hit.isSome
     check without.hit.get().strongHex == first.strongHex
+
+  test "a slot on another trusted cache does not make a record discoverable on the one it was published to":
+    # A producer publishes to one cache and trusts a second one, which
+    # already holds this record's path-set slot (another producer put it
+    # there). The record is discoverable on the cache it was published to
+    # only if that cache holds a slot naming it, so a consumer that trusts
+    # only that cache finds it.
+    let other = startOtherServer()
+    defer: stopServer(other.process)
+    let p = project("two-caches", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "built")
+    let weak = repeat('d', 64)
+    let record = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    var onOther = remote("two-caches-other")
+    onOther.endpoints = @[SubstituteEndpoint(baseUrl: other.url,
+      trustedSigners: @[kp.publicKey], priority: 30)]
+    onOther.publishEndpoint = other.url
+    let seeded = publishMemo(onOther, rootsOf(p), record)
+    checkpoint(seeded.reason)
+    require seeded.ok
+    # The producer: publishes to the suite's server, and trusts the other
+    # cache first.
+    var producer = remote("two-caches-producer")
+    producer.endpoints = @[SubstituteEndpoint(baseUrl: other.url,
+      trustedSigners: @[kp.publicKey], priority: 10)] & producer.endpoints
+    let published = publishMemo(producer, rootsOf(p), record)
+    checkpoint(published.reason)
+    check published.ok
+    check remoteCandidatePathSets(remote("two-caches-own"), weak).len == 1
+    let found = lookupRemoteMemo(remote("two-caches-consumer"), rootsOf(p),
+      weak)
+    checkpoint(found.reason)
+    require found.hit.isSome
+    check found.hit.get().strongHex == record.strongHex
+
+  test "a slot the cache will not serve is not taken for a free one":
+    # The producer's own entry for its cache trusts only another key, so
+    # every occupied slot it reads back is refused on trust. Slot 0 is
+    # free (the cache says so), so the producer writes it; reading its own
+    # write back is refused, which is not "someone else took it".
+    let p = project("untrusted-own", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "built")
+    let weak = repeat('1', 64)
+    let record = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    var producer = remote("untrusted-own-producer")
+    producer.endpoints[0].trustedSigners = @[peerAuth.generateKeypair().publicKey]
+    producer.endpoints[0].enforceTrust = true
+    let published = publishMemo(producer, rootsOf(p), record)
+    checkpoint(published.reason)
+    check not published.ok
+    check published.slot == -1
+    check "path-set slot 0" in published.reason
+    check "cannot be read" in published.reason
+    check "not trusted" in published.reason
+    check "written but not confirmed" in published.reason
+    check "hold other path sets" notin published.reason
+    # Only slot 0 was written: a consumer that trusts the key finds its
+    # one path set, where every one of the sixteen slots used to be filled.
+    check remoteCandidatePathSets(remote("untrusted-own-check"), weak).len == 1
+
+  test "an occupied slot that cannot be read is not written over":
+    # Slot 0 holds one producer's path set. A second producer, whose
+    # entry for the cache trusts only its own key, cannot read it and must
+    # neither publish over it nor skip past it.
+    let p = project("occupied", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "first")
+    let weak = repeat('2', 64)
+    let first = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    let seeded = publishMemo(remote("occupied-first"), rootsOf(p), first)
+    checkpoint(seeded.reason)
+    require seeded.ok
+    require seeded.slot == 0
+    writeFile(p / "src" / "main.h", "")
+    writeFile(p / "out" / "o.txt", "second")
+    let second = recordFor(p, weak, "out/o.txt",
+      reads = @["src/main.c", "src/main.h"])
+    let otherKp = peerAuth.generateKeypair()
+    var producer = remote("occupied-second")
+    producer.keypair = otherKp
+    producer.endpoints[0].trustedSigners = @[otherKp.publicKey]
+    producer.endpoints[0].enforceTrust = true
+    let published = publishMemo(producer, rootsOf(p), second)
+    checkpoint(published.reason)
+    check not published.ok
+    check "path-set slot 0" in published.reason
+    check "cannot be read" in published.reason
+    # Slot 0 still holds the first path set, and no second one was added.
+    let held = remoteCandidatePathSets(remote("occupied-check"), weak)
+    check held.len == 1
+    if held.len == 1:
+      check pathSetHash(held[0]) == pathSetHash(first.pathSet)
+
+  test "a lookup that cannot read a slot misses naming why, not as unpublished":
+    let p = project("unreadable-lookup", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "built")
+    let weak = repeat('3', 64)
+    let record = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    require publishMemo(remote("unreadable-lookup-pub"), rootsOf(p),
+      record).ok
+    var consumer = remote("unreadable-lookup-consumer")
+    consumer.endpoints[0].trustedSigners =
+      @[peerAuth.generateKeypair().publicKey]
+    consumer.endpoints[0].enforceTrust = true
+    let refused = lookupRemoteMemo(consumer, rootsOf(p), weak)
+    checkpoint(refused.reason)
+    check refused.hit.isNone
+    check "path-set slot 0" in refused.reason
+    check "cannot be read" in refused.reason
+    # A cache that is not there is not a cache without the slot either.
+    let gone = startOtherServer()
+    stopServer(gone.process)
+    var offline = remote("unreadable-lookup-offline")
+    offline.endpoints[0].baseUrl = gone.url
+    let unreachable = lookupRemoteMemo(offline, rootsOf(p), weak)
+    checkpoint(unreachable.reason)
+    check unreachable.hit.isNone
+    check "cannot be read" in unreachable.reason
+    # Free means every cache said so: one that answers "no such key" does
+    # not make the slot free while another cannot be reached.
+    var mixed = remote("unreadable-lookup-mixed")
+    mixed.endpoints = @[SubstituteEndpoint(baseUrl: gone.url,
+      trustedSigners: @[kp.publicKey], priority: 10)] & mixed.endpoints
+    let half = lookupRemoteMemo(mixed, rootsOf(p), repeat('7', 64))
+    checkpoint(half.reason)
+    check half.hit.isNone
+    check "cannot be read" in half.reason
+    # The control: a weak fingerprint nothing was published for is free.
+    let free = lookupRemoteMemo(remote("unreadable-lookup-free"), rootsOf(p),
+      repeat('4', 64))
+    checkpoint(free.reason)
+    check free.hit.isNone
+    check "cannot be read" notin free.reason
 
 suite "Cache-Scope P3.4 — lookup without materialization":
 

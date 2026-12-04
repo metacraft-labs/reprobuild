@@ -72,3 +72,18 @@
   the merged tree, so any resolution that is not a regeneration is a fabricated
   document that fails a gate later, on someone else's branch. See the block at
   the top of `.gitattributes`.
+- A change that adds, removes or renames a test case regenerates them in the
+  same commit. The dev shell installs a `pre-push` hook
+  (`scripts/pre_push_suite_checks.sh`, from `.pre-commit-config.yaml`) that
+  runs the build-free suite checks on the pushed commit and refuses on drift;
+  on `agents`, which has no CI, it is the gate. When it refuses over drift you
+  inherited from the branch you rebased onto, regenerate in a `chore(tests)`
+  commit of its own, never folded into an unrelated change. Do not push past
+  it with `--no-verify`.
+- A change to a source of the generated user docs — the CLI description in
+  `libs/repro_cli_support/src/repro_cli_support/cli_description.nim`, the
+  health checks, the installers, or the front matter under
+  `docs/users/content/` — runs `python3 scripts/render_user_docs_generated.py`
+  and commits the result in the same commit. The same `pre-push` hook runs
+  its `--check` on the pushed commit and refuses a stale page; drift you
+  inherited is regenerated in a `chore(docs)` commit of its own.

@@ -7,11 +7,19 @@ import repro_hcr_linkgraph
 
 type
   ResolveTargetSymbolProc* = proc(ctx: pointer; symbolName: string): uint64
+  ResolveTargetSymbolRefProc* =
+    proc(ctx: pointer; target: HcrSymbolRef): uint64
+    ## HCR-Overview §4.3: resolve a qualified target. A miss returns 0 and is
+    ## final; the runtime never retries it by bare name.
 
   HcrAgentRuntimeOps* = object
     ctx*: pointer
     targetEnv*: TargetEnvironmentOps
     resolveTargetSymbol*: ResolveTargetSymbolProc
+    resolveTargetSymbolRef*: ResolveTargetSymbolRefProc
+      ## Optional. Without it the runtime can still resolve a global or weak
+      ## `SymbolRef` by name (its identity IS its name), but it refuses a local
+      ## one rather than drop the translation unit.
 
   HcrAgentApplyResult* = object
     patchApplied*: HcrPatchApplied
@@ -66,9 +74,11 @@ proc applyDirectPatchRequest*(runtime: HcrAgentRuntimeOps;
                               registerDebugUnwind = DefaultRegisterDebugUnwind):
                               HcrAgentApplyResult =
   runtime.requireRuntime()
-  if request.schemaId.len > 0 and request.schemaId != HcrPatchRequestSchemaId:
+  if request.schemaId.len > 0 and request.schemaId != HcrPatchRequestSchemaId and
+      request.schemaId != HcrPatchRequestSchemaIdV1:
     raise newException(ValueError,
       "unsupported HCR patch request schema: " & request.schemaId)
+  request.validateTargetSymbolRefs()
   if request.mode != hpmDirect:
     raise newException(ValueError, "only direct HCR patch requests are accepted")
   if request.patchId.len == 0:
@@ -91,7 +101,23 @@ proc applyDirectPatchRequest*(runtime: HcrAgentRuntimeOps;
     else:
       functionName
   let targetEntryAddress =
-    runtime.resolveTargetSymbol(runtime.ctx, targetSymbol)
+    if request.targetSymbolRefs.len > 0:
+      # v2: the target is the qualified `SymbolRef`. A miss is final -- there is
+      # no retry by `functionName` or by bare name (HCR-Overview §4.3).
+      let target = request.targetSymbolRefs[0]
+      if not runtime.resolveTargetSymbolRef.isNil:
+        runtime.resolveTargetSymbolRef(runtime.ctx, target)
+      elif target.binding == HcrSymbolBindingLocal or target.image.len > 0 or
+          target.linkValue != 0:
+        raise newException(ValueError,
+          "target-ref-unresolvable: this agent runtime has no qualified " &
+            "resolver, and resolving local/qualified target '" &
+            target.symbolName & "' by bare name could select the wrong " &
+            "definition")
+      else:
+        runtime.resolveTargetSymbol(runtime.ctx, target.symbolName)
+    else:
+      runtime.resolveTargetSymbol(runtime.ctx, targetSymbol)
   if targetEntryAddress == 0:
     raise newException(ValueError, "target symbol resolved to address 0: " &
       targetSymbol)

@@ -34,6 +34,9 @@
 ## ``execCmdEx`` capture elsewhere, because which stream the output lands on is
 ## part of what is under test.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 
@@ -63,6 +66,7 @@ package actionOutputProbe:
 
   uses:
     "sh"
+    "mkdir"
 
   build:
     let chatty = shell(
@@ -136,6 +140,10 @@ writeFile(project / "repro.nim", Fixture)
 # provider compile.
 let storeRoot = createTempDir("repro-action-output-store-", "")
 putEnv("REPROBUILD_STORE_ROOT", storeRoot)
+# The suite exports a shared REPROBUILD_ACTION_CACHE_ROOT (scripts/run_tests.sh),
+# which outranks the store root; pin this file's cache under its own store so
+# the records and `.out` sidecars it inspects are its own.
+putEnv("REPROBUILD_ACTION_CACHE_ROOT", storeRoot / "action-cache")
 
 proc actionLine(run: BuildRun; id: string): string =
   for line in run.stdoutText.splitLines():

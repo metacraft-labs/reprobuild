@@ -18,9 +18,10 @@
 ## Per Windows tarball arm, this realizes the arm through
 ## ``conformTarballArm`` (``resolveTarballTool``, the path `repro` uses). It
 ## then runs the resolved executable the way the engine launches an action
-## with an allowlisted environment: the host-essential variables
-## (``HostEssentialEnvNames``, which carry ``USERPROFILE`` and so give the
-## launcher its `$HOME`) plus a PATH this test chooses. It requires
+## with an allowlisted environment: the host's system set
+## (``HostEssentialEnvNames``) and the pinned essentials
+## (``PinnedEssentialEnv``, whose ``USERPROFILE`` gives the launcher its
+## `$HOME`) plus a PATH this test chooses. It requires
 ## `echo $PATH` to print that PATH back, converted to MSYS form and nothing
 ## more. It then runs the shell with the environment `shell()` declares on
 ## its action (`ShellHostSystemEnv`, Windows: `MSYSTEM=MINGW64`, which the
@@ -38,6 +39,9 @@
 ## ``REPRO_CONFORMANCE_STORE`` at a directory that survives between runs, as
 ## for ``t_stdlib_catalog_tarball_arms_realize``, to pay that once per pin.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 from repro_core/process_streams import drainStream
 import std/unittest
 
@@ -82,6 +86,8 @@ when defined(windows):
     for name in HostEssentialEnvNames:
       if existsEnv(name):
         env[name] = getEnv(name)
+    for (name, value) in PinnedEssentialEnv:
+      env[name] = value
     for (name, value) in declared:
       env[name] = value
     env["PATH"] = givenPath

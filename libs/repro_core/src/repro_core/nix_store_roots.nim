@@ -72,19 +72,24 @@
 ## was produced?" — is answered by the manifest alone, with one `lstat` per
 ## path, and does not depend on rooting having succeeded.
 ##
+## A registration that waits for Nix's garbage collector is one such failure:
+## every `nix-store` call here is bounded (`host_nix_calls`), and one the
+## GC-wait or overall bound stops raises `NixStoreRootError` whose message
+## names the wait and the host condition behind it.
+##
 ## On a host with no Nix store directory every operation here is a no-op.
 
-from ./process_streams import drainStream
-import std/[algorithm, monotimes, os, osproc, sets, streams, strtabs, strutils,
+import std/[algorithm, monotimes, os, sets, strutils,
             tables, times]
 when defined(posix):
   import std/posix
 
 import ./ambient_execution
+import ./host_nix_calls
 import ./link_target
 import ./paths
-import ./process_env
-import ./process_close
+
+export host_nix_calls.hostNixEnvironment
 
 const
   NixBase32Alphabet* = "0123456789abcdfghijklmnpqrsvwxyz"
@@ -168,9 +173,16 @@ type
 # ---------------------------------------------------------------------------
 
 proc nixStoreDir*(): string =
-  ## The store directory: `NIX_STORE_DIR` when set (Nix honours it the same
-  ## way), otherwise `/nix/store`. Returned without a trailing separator.
-  result = getEnv("NIX_STORE_DIR", "/nix/store")
+  ## The store directory as Nix chooses it: `NIX_STORE_DIR` when set and
+  ## non-empty, else `NIX_STORE` when set and non-empty, else `/nix/store`
+  ## (`StoreDirSetting` in Nix's `src/libstore/store-api.cc`; an empty value
+  ## counts as unset there). Returned without a trailing separator. A Nix
+  ## compiled with another default store directory is not visible here.
+  result = getEnv("NIX_STORE_DIR")
+  if result.len == 0:
+    result = getEnv("NIX_STORE")
+  if result.len == 0:
+    result = "/nix/store"
   while result.len > 1 and result.endsWith("/"):
     result.setLen(result.len - 1)
 
@@ -389,6 +401,22 @@ proc scanStoreReferences*(paths: openArray[string];
 # Registering roots with Nix
 # ---------------------------------------------------------------------------
 
+proc hostNixExecutable*(explicit = ""; followSymlinks = true): string =
+  ## The host's `nix`, or "" when there is none: `explicit` when given, else
+  ## the one `REPRO_FOREIGN_ENV_NIX` names (so a test can interpose a counting
+  ## wrapper), else the first `nix` on PATH. With `followSymlinks`, a `nix`
+  ## found on PATH is resolved to the file it links to, which on a Nix host
+  ## is its `/nix/store` path.
+  ##
+  ## Uncontrolled deliberately: this is the developer's own Nix, talking to
+  ## the developer's own store, and no execution profile exists for it.
+  if explicit.len > 0:
+    return explicit
+  let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
+  if fromEnv.len > 0:
+    return fromEnv
+  uncontrolledFindExe("nix", followSymlinks = followSymlinks)
+
 proc resolveNixStoreExe*(explicit = ""): string =
   ## The `nix-store` to register roots with, or "" when the host has none.
   ##
@@ -415,16 +443,6 @@ proc resolveNixStoreExe*(explicit = ""): string =
     if fileExists(sibling):
       return sibling
   uncontrolledFindExe("nix-store", followSymlinks = false)
-
-proc hostNixEnvironment(): StringTableRef =
-  ## The caller's environment minus loader controls. A build may run with a
-  ## provisioned profile's `LD_LIBRARY_PATH` / `DYLD_*` exported, and Nix is
-  ## a host bootstrap tool that must not load those libraries (the same
-  ## reason `repro_tool_profiles.systemToolEnv` drops them).
-  result = newStringTable(modeCaseSensitive)
-  for key, value in envPairs():
-    result[key] = value
-  dropLoaderControls(result)
 
 var rootNameCounter {.threadvar.}: int
 
@@ -456,25 +474,19 @@ proc storePathBatches*(storePaths: openArray[string];
     result[^1].add(p)
     used += cost
 
-proc runNixStore(exe: string; args: openArray[string]):
-    tuple[output: string; exitCode: int] =
-  ## Run `exe args…` directly, with `args` as its `argv` and no shell between
-  ## them, and return its merged stdout/stderr and exit code. Through a shell
-  ## the whole command would be ONE argument of `sh -c`, capped by Linux at
+proc runNixStore(exe: string; args: openArray[string]): HostNixResult =
+  ## Run `exe args…` through `host_nix_calls.runHostNix`: directly, with
+  ## `args` as its `argv` and no shell between them (through a shell the
+  ## whole command would be ONE argument of `sh -c`, capped by Linux at
   ## `MAX_ARG_STRLEN` (128 KiB) whatever the batch size; see
-  ## `NixStoreArgvBudget`.
-  ##
-  ## Released with `closeProcessOnce`: the build engine roots outputs from
-  ## its scheduler thread while the worker pool is live, where
-  ## `osproc.close`'s second close of the merged descriptor can close another
-  ## thread's file (see `process_close`).
-  var p = uncontrolledStartProcess(exe, args = args,
-    env = hostNixEnvironment(), options = {poStdErrToStdOut, poUsePath})
-  try:
-    result.output = drainStream(p.outputStream)
-    result.exitCode = p.waitForExit()
-  finally:
-    closeProcessOnce(p)
+  ## `NixStoreArgvBudget`), released with `closeProcessOnce` (the engine
+  ## roots outputs from its scheduler thread while the worker pool is live),
+  ## and BOUNDED: registering roots for paths that already exist is cheap by
+  ## contract, so it gets `DefaultCheapNixCallLimit` overall, and the
+  ## GC-wait bound applies as to every host Nix call (on a host below
+  ## `min-free` each call otherwise waited for another process's garbage
+  ## collection with no bound and no report).
+  runHostNix(exe, args, overallLimit = DefaultCheapNixCallLimit)
 
 proc registerRoots(dir: string; storePaths: openArray[string];
                    nixStore: string; calls: var int) =
@@ -507,6 +519,13 @@ proc registerRoots(dir: string; storePaths: openArray[string];
           "cannot run " & exe & " to register GC roots under " & dir & ": " &
           e.msg)
     inc calls
+    if res.tripped != hnbNone:
+      # A traced rooting failure like any other ("Failure policy"); the
+      # diagnostic names the GC-lock wait when that is what stopped it.
+      raise newException(NixStoreRootError,
+        "cannot register GC roots for " & $batch.len & " of " &
+        $storePaths.len & " store path(s) under " & dir & ": " &
+        boundDiagnostic(res))
     if res.exitCode != 0:
       raise newException(NixStoreRootError,
         "nix-store --realise --add-root exited " & $res.exitCode &

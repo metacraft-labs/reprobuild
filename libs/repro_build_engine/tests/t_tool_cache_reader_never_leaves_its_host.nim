@@ -124,7 +124,8 @@ proc build(name: string; caches: openArray[string];
       tuple[ok: bool; reason: string] {.gcsafe, closure.} =
     (false, "never installed: the fetcher answers none")
   config.portableMemoLookup = proc (roots: seq[LogicalRoot]; weakHex: string;
-      resolve: IdentityResolver): Option[PortableMemoRecord] {.gcsafe,
+      resolve: IdentityResolver; nixStore: NixStoreResolver;
+      nixStorePrefetch: NixStorePrefetch): Option[PortableMemoRecord] {.gcsafe,
       closure.} =
     {.cast(gcsafe).}:
       inc offered.remoteLookup

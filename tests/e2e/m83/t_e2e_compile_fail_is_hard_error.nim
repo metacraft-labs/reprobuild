@@ -24,6 +24,9 @@
 ## It used to run on Windows only, behind a skip claiming a Windows-shaped
 ## layout that no part of it depends on; it runs on every host.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, osproc, streams, strtabs, strutils, tempfiles]
 
 import std/unittest

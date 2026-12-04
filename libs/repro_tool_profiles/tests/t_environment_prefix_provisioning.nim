@@ -32,6 +32,9 @@
 ## `zstd-dev`, whose two halves nixpkgs splits across its `dev` and `out`
 ## outputs, so the prefix a dev shell exports joins them.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
 import std/[os, sequtils, strutils, unittest]
 
 import repro_interface_artifacts

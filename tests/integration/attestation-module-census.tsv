@@ -138,6 +138,7 @@ tests/integration/t_authenticated_inference_binding_mutations.nim	gate	-	Changin
 tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim	gate	-	The cloud launch adapter's dry-run path creates no cloud resource —
 tests/integration/t_cloud_attestation_launch_manifest_identity.nim	gate	-	Changing a launch parameter that reaches the evidence changes the
 tests/integration/t_cose_rfc9052_vectors.nim	gate	-	RFC 9052 (COSE) — the published examples, rebuilt from the document
+tests/integration/t_cs_m6_round8a_command_lines.nim	gate	-	The command lines of round 8a of repro's move onto its description: `repro attest` and the environment variables its help texts named, declared on their flags.
 tests/integration/t_cvm_evidence_emulator_all_protocol_paths.nim	gate	-	The confidential-computing evidence emulators, driven through every
 tests/integration/t_der_nesting_is_bounded_by_the_parent.nim	gate	-	A nested TLV is bounded by its PARENT, not by the buffer it sits in.
 tests/integration/t_e2e_authenticated_inference_local_and_cloud.nim	gate	-	One verifier, two trust classes: a locally-rooted statement and a

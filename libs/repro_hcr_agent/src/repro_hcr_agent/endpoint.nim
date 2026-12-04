@@ -10,7 +10,8 @@ const DefaultAgentCapabilities* = [
   "direct-patch-injection",
   "debug-object-payloads",
   "unwind-metadata-payloads",
-  "source-generation-metadata"
+  "source-generation-metadata",
+  HcrPatchTargetSymbolRefsCapability
 ]
 
 type

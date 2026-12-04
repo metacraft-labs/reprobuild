@@ -35,6 +35,10 @@
 ##
 ## Never touches the real `~/Applications` or `/Applications`.
 
+# The test owns its binary-cache route: the import removes the caller's
+# cache variables and switches the cache off (repro_test_support/binary_cache_route).
+import repro_test_support/binary_cache_route
+
 when defined(macosx):
   import std/[os, strutils, tempfiles, unittest]
 
@@ -219,7 +223,7 @@ when defined(macosx):
               relative = true):
             leftovers.add(path)
         check leftovers.len == 0
-      removeDir(root)
+      removeFixtureTree(root)
 
     test "the plan names the folder an installer application places":
       let root = newRoot("plan")
@@ -234,6 +238,6 @@ when defined(macosx):
             check item.action == piaCreate
             found = true
         check found
-      removeDir(root)
+      removeFixtureTree(root)
 
-  removeDir(fixtureRoot)
+  removeFixtureTree(fixtureRoot)

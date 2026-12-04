@@ -33,15 +33,19 @@ when defined(linux) and defined(amd64):
 let TmpDir = absolutePath(
   "build/test-tmp/t_inline_site_tables-" & testCaseScratchSlug())
 
-proc copyProgram(dest: string) =
-  ## A real executable at `dest`, written now: a copy of this test's own
-  ## binary (an ELF executable the build just linked). Copying gives a file
-  ## whose change time the test controls, which the settling cases need.
-  createDir(dest.parentDir)
-  copyFileWithPermissions(getAppFilename(), dest)
+when defined(linux) and defined(amd64):
+  # Only the Linux x86-64 cases use these, and `defaultSettleNs` exists only
+  # there: elsewhere the module is not imported, and the file must still
+  # compile, because it is enrolled for every host.
+  proc copyProgram(dest: string) =
+    ## A real executable at `dest`, written now: a copy of this test's own
+    ## binary (an ELF executable the build just linked). Copying gives a file
+    ## whose change time the test controls, which the settling cases need.
+    createDir(dest.parentDir)
+    copyFileWithPermissions(getAppFilename(), dest)
 
-proc settle() =
-  sleep(int(defaultSettleNs div 1_000_000) + 200)
+  proc settle() =
+    sleep(int(defaultSettleNs div 1_000_000) + 200)
 
 suite "the engine's inline site tables":
   when defined(linux) and defined(amd64):
