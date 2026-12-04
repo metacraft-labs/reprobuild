@@ -2603,7 +2603,7 @@ tests/integration/t_nix_daemon_ipc.nim	nim	9
 tests/integration/t_nix_daemon_provisioner.nim	nim	12
 tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim	nim	1
 tests/integration/t_nix_expression_closure_keys.nim	nim	8
-tests/integration/t_nix_realise_is_a_monitored_process.nim	nim	4
+tests/integration/t_nix_realise_is_a_monitored_process.nim	nim	5
 tests/integration/t_nix_realise_unsandboxed_not_publishable.nim	nim	3
 tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim	nim	4
 tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim	nim	4

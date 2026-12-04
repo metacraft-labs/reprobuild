@@ -51,6 +51,7 @@ import repro_core/edge_determinism
 import repro_core/nix_realise
 import repro_core/nix_receipt
 import repro_core/nix_store_roots
+import repro_dev_env_engine
 import repro_interface_artifacts
 import repro_test_support
 import repro_test_support/reasoned_skip
@@ -226,6 +227,56 @@ suite "a Nix realisation is a monitored process":
         check second.realise.cacheDecision == cdHit
         check not second.realise.launched
         check second.receipt == first.receipt
+
+  test "a dev-env activation's realisation writes the receipt it declares":
+    # The dev-env runs a tool's edges as nodes of its own graph, with the
+    # realisation renamed into the activation's namespace and its receipt
+    # declared there (`devEnvNixProvisioningActions`). As a process, the
+    # realisation writes the receipt its argv names, so the argv must name
+    # that declared output: otherwise the declared receipt is never
+    # written, and the engine, which trusts the daemon connection only for
+    # the exact argv of the edge's one output, grades the capture as a loss.
+    when not defined(linux):
+      skip(LinuxOnlyReason)
+    else:
+      if findExe("nix").len == 0:
+        skip(NoNixReason)
+      else:
+        writeFlake(flake, "dev-env")
+        let outDir = root / "dev-env"
+        let actions = devEnvNixProvisioningActions([toolUse()], tpmNix,
+          outDir, flake, projectRoot = flake)
+        var at = -1
+        for i, action in actions:
+          if action.id.startsWith("nix-provision."):
+            at = i
+        require at >= 0
+        let edge = actions[at]
+        require edge.outputs.len == 1
+        check ("--receipt=" & edge.outputs[0]) in edge.argv
+        proc once(): ActionResult =
+          registerNixEvaluationProvisioners()
+          let built = runBuild(graph(actions), monitoredConfig(cacheRoot))
+          for item in built.results:
+            if item.id == edge.id:
+              result = item
+            elif item.status notin {asSucceeded, asCacheHit, asUpToDate}:
+              checkpoint "edge " & item.id & ": " & $item.status & " " &
+                item.reason
+        let first = once()
+        checkpoint first.reason & "\n" & first.stderr
+        checkpoint first.evidence.diagnostics.join("\n")
+        check first.status == asSucceeded
+        check fileExists(edge.outputs[0])
+        if fileExists(edge.outputs[0]):
+          let entries = parseNixReceipt(readFile(edge.outputs[0]))
+          check entries.len == 2
+          check nixReceiptBindsEveryOutput(entries)
+        # Trusted, so the record is kept, and the next activation is served.
+        check first.cachePublishSkipReason == ""
+        let second = once()
+        check second.cacheDecision == cdHit
+        check not second.launched
 
   test "sandbox off: the record is kept, host-bound":
     when not defined(linux):

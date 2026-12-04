@@ -7865,7 +7865,8 @@ proc nixToolProvisionReceipt(useDef: InterfaceToolUse;
 proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
                                workspaceRoot = getCurrentDir();
                                allOutputs = false;
-                               realiseSetting = none(NixRealiseSetting)):
+                               realiseSetting = none(NixRealiseSetting);
+                               receiptPath = ""):
     ProvisioningEdges =
   ## The provisioning subgraph that realizes ``useDef`` from its
   ## ``nixPackage`` pin (Edge-Derived-Identities.md §5.1): its ``nix-eval``
@@ -7884,10 +7885,20 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   ## ``realiseSetting`` is the store's sandbox setting the realisation is
   ## keyed by: ``hostNixRealiseSetting()`` when none is given (tests pass
   ## one).
+  ##
+  ## ``receiptPath`` is where the realisation writes its receipt, the edge's
+  ## one output; by default the tool's receipt under ``storeRoot``. A caller
+  ## that keeps its receipts elsewhere (the dev-env activation) passes it
+  ## here: the realisation is a process that writes the receipt its argv
+  ## names, so declaring another output afterwards would leave that output
+  ## unwritten and the edge's argv unlike the one the engine trusts. The
+  ## edge's id does not depend on it: a caller that passes one gives the
+  ## edge an id of its own, as the dev-env does.
   let plan = nixAcquisitionPlan(useDef)
   let id = nixToolProvisionEdgeId(useDef, plan)
-  let receipt = provisioningStateRoot(storeRoot) / "receipts" /
-    (id & ".receipt")
+  let receipt =
+    if receiptPath.len > 0: receiptPath
+    else: provisioningStateRoot(storeRoot) / "receipts" / (id & ".receipt")
   let selector =
     if allOutputs and '^' notin plan.nixSelector: plan.nixSelector & "^*"
     else: plan.nixSelector

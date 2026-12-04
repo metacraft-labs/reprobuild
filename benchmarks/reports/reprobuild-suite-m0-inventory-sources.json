@@ -57610,6 +57610,7 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_core",
+        "repro_dev_env_engine",
         "repro_interface_artifacts",
         "repro_test_support",
         "repro_tool_profiles"
@@ -57618,7 +57619,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_nix_realise_is_a_monitored_process.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
