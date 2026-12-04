@@ -73,7 +73,9 @@ import repro_addon/evidence_check
 import repro_addon/evidence_seq
 import repro_addon/evidence_ship
 import repro_addon/evidence_sink_cli
+import repro_addon/floor_record
 import repro_addon/generation0
+import repro_addon/record_dir
 import repro_addon/tick_evidence
 
 import ./addon_evidence_fixture
@@ -298,6 +300,48 @@ suite "the host's evidence counter":
     check seqOf(outboxRecords(h.site.outbox)[^1][1]).n ==
       uint64(parseInt(last) + 1)
 
+  test "a counter file writable by its group or others assigns no number":
+    let last = readFile(h.counter).strip()
+    for perms in [{fpUserRead, fpUserWrite, fpGroupRead, fpGroupWrite},
+                  {fpUserRead, fpUserWrite, fpOthersWrite}]:
+      setFilePermissions(h.counter, perms)
+      h.writeOne()                        # does not raise: the record ships
+      let r = outboxRecords(h.site.outbox)[^1][1]
+      check not seqOf(r).present
+      check "writable by its group or others" in r.field(EvidenceSeqErrorField)
+      check readFile(h.counter).strip() == last   # left as found
+    setFilePermissions(h.counter, {fpUserRead, fpUserWrite})
+    h.writeOne()
+    check seqOf(outboxRecords(h.site.outbox)[^1][1]).n ==
+      uint64(parseInt(last) + 1)
+
+  test "the host's id is read from its credential's certificate, and nothing is created":
+    check credentialHostIdOf(h.site.credentialCert) == h.credentialHost
+    # The private key is never needed to number a record.
+    let key = h.site.credentialKey
+    let keyBytes = readFile(key)
+    removeFile(key)
+    check credentialHostIdOf(h.site.credentialCert) == h.credentialHost
+    h.writeOne()
+    var r = outboxRecords(h.site.outbox)[^1][1]
+    check seqOf(r).valid
+    check verifyEvidenceSeq(r, [h.credentialHost], [h.attestationKey]).ok
+    check not fileExists(key)             # nothing minted in its place
+    writeFile(key, keyBytes)
+    setFilePermissions(key, {fpUserRead, fpUserWrite})
+    # Without the certificate there is no id: the record ships unnumbered,
+    # saying why, and no credential is created.
+    let cert = h.site.credentialCert
+    let certBytes = readFile(cert)
+    removeFile(cert)
+    check credentialHostIdOf(cert) == ""
+    h.writeOne()
+    r = outboxRecords(h.site.outbox)[^1][1]
+    check not seqOf(r).present
+    check "no sink credential" in r.field(EvidenceSeqErrorField)
+    check not fileExists(cert)
+    writeFile(cert, certBytes)
+
   test "a host without an attestation key numbers nothing":
     var k = h
     k.evidence.numbering.attestationKey = root / "no-such.key"
@@ -351,6 +395,127 @@ suite "who numbers":
     for (_, r) in recs[before .. ^1]:
       check seqOf(r).present
       check verifyEvidenceSeq(r, [h.credentialHost], [h.attestationKey]).ok
+
+  proc plant(dir, name: string; r: EvidenceRecord) =
+    createDir(dir)
+    writeFile(dir / name, cast[string](encodeEvidenceRecord(r)))
+
+  proc legacySiteOf(h: HostFixture; name: string): ShipSite =
+    ## ``h``'s shipping site with an outbox from before decision 181, as
+    ## the privileged harvest sees it.
+    result = h.site
+    result.legacyOutbox = h.root / name / "outbox"
+    result.legacyStateDir = h.root / name / "state"
+    createDir(result.legacyOutbox)
+
+  test "the harvest numbers only what each source may write, and sets the rest aside":
+    # The egress check's own records, and what a compromised egress check
+    # (uid 0, its drop directory and the records directory writable) can
+    # also leave there: a deploy-agent tick heartbeat claiming the highest
+    # floor, and one of its own detections with an evidenceSeqLast of its
+    # choosing.
+    let drop = h.root / "egress-drop-allow"
+    var egress = h.evidence
+    egress.outbox = drop
+    egress.numbering.dir = ""
+    recordEgressCheck(EgressCheck(present: true, control: "tripped",
+      refused: @[("192.0.2.9", 1'i64)], fresh: @[("192.0.2.9", 1'i64)]),
+      egress, 30_000)
+    let own = outboxRecords(drop).len
+    plant(drop, "00000000000000000001-1-tick.evr", newEvidenceRecord(
+      ecHeartbeat, "addon-agent-tick", "", [("kind", "tick"),
+      ("target", "t-forged"), ("floor", $high(uint64)),
+      ("appliedSequence", $high(uint64))], nowMs = nowMs()))
+    plant(drop, "00000000000000000002-1-egress-refused.evr", newEvidenceRecord(
+      ecDetection, "addon-egress", "egress-refused", [("message", "x"),
+      (EvidenceSeqLastField, "999")], nowMs = nowMs()))
+    let before = outboxRecords(h.site.outbox).len
+    let got = harvestDropEntries(drop, h.site.outbox,
+                                 numbering = h.site.numbering)
+    check got.moved == own
+    check got.asideNames.len == 2
+    var recs = outboxRecords(h.site.outbox)[before .. ^1]
+    check recs.len == own
+    for (_, r) in recs:
+      check r.detector == "addon-egress"
+      check r.field(EvidenceSeqSourceField) == "egress-check"
+      check r.field(EvidenceSeqLastField) == ""
+      check verifyEvidenceSeq(r, [h.credentialHost], [h.attestationKey]).ok
+    var aside = 0
+    for kind, _ in walkDir(dropAsideDir(drop)): inc aside
+    check aside == 2                      # kept for the operator, unshipped
+    check outboxRecords(drop).len == 0
+    # The earlier outbox: any of the add-on's detectors (an earlier engine's
+    # units write them all there), marked as harvested; not a detector the
+    # add-on does not have, and not a record carrying a number of its own.
+    let s = legacySiteOf(h, "legacy-allow")
+    plant(s.legacyOutbox, "00000000000000000003-1-tick.evr", newEvidenceRecord(
+      ecHeartbeat, "addon-agent-tick", "", [("kind", "tick"),
+      ("target", "t-forged"), ("floor", "7")], nowMs = nowMs()))
+    plant(s.legacyOutbox, "00000000000000000004-1-x.evr", newEvidenceRecord(
+      ecDetection, "no-such-detector", "x", [("message", "x")],
+      nowMs = nowMs()))
+    plant(s.legacyOutbox, "00000000000000000005-1-store.evr", newEvidenceRecord(
+      ecDetection, "addon-store", "store-digest-mismatch",
+      [("message", "x"), (EvidenceSeqField, "7")], nowMs = nowMs()))
+    let n0 = outboxRecords(h.site.outbox).len
+    let m = moveLegacyShipState(s)
+    check m.entries.asideNames.len == 2
+    recs = outboxRecords(h.site.outbox)[n0 .. ^1]
+    check recs.len == 1
+    check recs[0][1].detector == "addon-agent-tick"
+    check recs[0][1].field(EvidenceSeqSourceField) == "legacy-outbox"
+    check verifyEvidenceSeq(recs[0][1], [h.credentialHost],
+                            [h.attestationKey]).ok
+
+  test "harvested entries are named in the order of their numbers":
+    # Queued records first; then drop entries whose names (the egress
+    # check's write times) are older than theirs.
+    h.writeOne()
+    h.writeOne()
+    let drop = h.root / "egress-drop-order"
+    var egress = h.evidence
+    egress.outbox = drop
+    egress.numbering.dir = ""
+    recordEgressCheck(EgressCheck(present: true, control: "tripped",
+      refused: @[("192.0.2.10", 1'i64)], fresh: @[("192.0.2.10", 1'i64)]),
+      egress, 30_000)
+    var i = 0
+    for (p, _) in outboxRecords(drop):
+      inc i
+      moveFile(p, drop / (align($i, 20, '0') & "-1-old.evr"))
+    discard harvestDropEntries(drop, h.site.outbox,
+                               numbering = h.site.numbering)
+    let ns = outboxRecords(h.site.outbox).filterIt(seqOf(it[1]).present).
+      mapIt(seqOf(it[1]).n)
+    check ns.len >= 2 + i
+    check ns == ns.sorted()               # the outbox ships in name order
+
+  test "a record the harvest numbered never carries the floor":
+    # A tick heartbeat planted in the earlier outbox (which the egress
+    # check can write) is numbered by the harvest, marked, and shipped --
+    # and neither the sink's export nor the host's check takes a floor
+    # from it.
+    let s = legacySiteOf(h, "legacy-floor")
+    plant(s.legacyOutbox, "00000000000000000001-1-tick.evr", newEvidenceRecord(
+      ecHeartbeat, "addon-agent-tick", "", [("kind", "tick"),
+      ("target", "t-harvested"), ("floor", $high(uint64))], nowMs = nowMs()))
+    discard moveLegacyShipState(s)
+    h.ship()
+    let shipped = sink.entries.filterIt(it.kind == ekRecord and
+      it.record.field("target") == "t-harvested")
+    check shipped.len == 1
+    check shipped[0].record.field(EvidenceSeqSourceField) == "legacy-outbox"
+    check verifyEvidenceSeq(shipped[0].record, [h.credentialHost],
+                            [h.attestationKey]).ok
+    let x = floorExportFor(sink.storeDir, @[enrolled(h)], h.credentialHost,
+                           "t-harvested")
+    check not x.found
+    let fr = FloorRecord(hostId: $shipped[0].senderHostId,
+      sinkSeq: shipped[0].seq, body: shipped[0].body,
+      record: shipped[0].record)
+    expect FloorRecordError:
+      discard verifyFloorRecord(fr, "t-harvested", [h.attestationKey])
 
   test "the digest and signature survive the sink's codec":
     let queued = outboxRecords(h.site.outbox).mapIt(it[1])
@@ -812,6 +977,17 @@ suite "the numbered@ mark and the sink's retention":
                     early).len == 0
 
   sink.server.stop()
+
+suite "the evidence-seq status":
+  test "a marked host from which no number was received is not complete":
+    let r = checkEvidenceSequence("h", newSeq[EvidenceEntry](),
+      ["a".repeat(64)], ["b".repeat(64)], nowMs(), PastBound,
+      mark = some(1'u64))
+    check r.alerts.len == 0
+    check r.status.status == "none-received"
+    let unmarked = checkEvidenceSequence("h", newSeq[EvidenceEntry](),
+      ["a".repeat(64)], ["b".repeat(64)], nowMs(), PastBound)
+    check unmarked.status.status == "not-numbered"
 
 suite "the hosts file's numbered@ mark":
   let id = "ab".repeat(32)

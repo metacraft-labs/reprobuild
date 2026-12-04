@@ -19,6 +19,7 @@
 
 import std/[options, strutils, times]
 
+import repro_core/host_apply_lock
 import repro_infra
 import repro_infra/addon_diagnostics
 import repro_peer_cache/auth as peerAuth
@@ -240,6 +241,15 @@ proc engineAgentTick*(cfg: AgentConfig; deps: AgentDeps;
   # tick before anything is fetched, as the add-on's own units do.
   var cfg = cfg
   cfg.floorRequired = true
+  # The host apply lock for the whole tick, as the add-on's own agent holds
+  # it (``agent_split.runAddonAgentTick``): the tick reads the floor before
+  # it fetches and writes it after the apply, and ``repro system addon
+  # floor-recover`` reads, compares and writes the same file under this
+  # lock, so neither can lower what the other wrote. The switch the apply
+  # runs takes it again, re-entrantly, in this process.
+  var hostLock = acquireHostApplyLock("repro deploy-agent (target " &
+                                      cfg.target & ")")
+  defer: hostLock.release()
   result = runAgentTickRecorded(cfg, deps)
   when not mutated("engine-tick-unrecorded"):
     recordTickEvidence(result, TickRefusal(), site, cfg.anchors,
@@ -269,3 +279,28 @@ proc recordFloorRecovered*(target: string; r: tuple[record: FloorRecord;
   except CatchableError as e:
     stderr.write("repro-addon: cannot write the floor-recovered record: " &
       e.msg & "\n")
+
+proc recordFloorInitialised*(target, floorPath, operator: string;
+                             site = defaultSite()): string =
+  ## The record of an operator's initial floor (``repro system addon
+  ## floor-recover --initial``, spec §9.1): a DET-AO-7 detection, so the
+  ## off-host check raises it (``floor-initialised``) and the assertion
+  ## "this host never applied anything for the target" is seen by someone
+  ## other than the operator who made it. Numbered by the host's evidence
+  ## sequence like every root writer's record. Returns "" when it was
+  ## written, else why not (the floor is written already; the caller
+  ## reports it and fails).
+  try:
+    discard recordEvidence(EvidenceEvent(detector: edRollback,
+      category: ecDetection, trigger: "floor-initialised",
+      kind: "floor-initialised",
+      fields: @[("target", target), ("path", floorPath), (FloorField, "0"),
+                ("operator", operator),
+                ("message", "the sequence floor of target " & target &
+                 " was initialised to 0 by " & operator & " (`repro system " &
+                 "addon floor-recover --initial`): the operator asserts " &
+                 "that the host never applied a manifest for it")],
+      attest: true), site)
+    ""
+  except CatchableError as e:
+    e.msg

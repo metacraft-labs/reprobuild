@@ -23,13 +23,13 @@
 ##    ``addon-store`` detection reaches the sink; a tick follows, three
 ##    heartbeat intervals pass, and ``addon-check`` raises DET-AO-11
 ##    (``evidence-seq-skipped`` or ``evidence-seq-unacknowledged``) for the
-##    host.
+##    host, its range naming every number the shipping unit discarded.
 ## 3. THE FORGERY. A record carrying the dropped number (and the dropped
 ##    record's own number signature, the only one the shipping unit could
 ##    have) but claiming a clean store verification is put into the outbox
 ##    and shipped. ``addon-check`` reports it ``evidence-seq-forged`` and
-##    the gap alert stands: a number whose signature does not verify fills
-##    no gap.
+##    the gap alert stands (and there is one): a number whose signature
+##    does not verify fills no gap.
 ##
 ## Falsifying mutation (``REPRO_ADDON_MUTATION=evidence-gap-not-detected``,
 ## compiled into the gate's sink, whose ``addon-check`` this gate runs): the
@@ -194,23 +194,50 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        $dropped & " / detections at the sink: " & $storeDetections(since) &
          "\n" & g.exec("journalctl -q -o cat -u repro-addon-evidence.service" &
            " | grep 'test seam' | tail -5").stdout)
-  waitBound()
-  let gap = addonCheck()
-  record["gapCheck"] = %gap.output
-  let gapAlerts = seqAlerts(gap.output).filterIt(
-    " evidence-seq-skipped " in it or " evidence-seq-unacknowledged " in it)
-  step("the off-host check raises DET-AO-11 for the dropped record",
-       gapAlerts.anyIt(host in it) and gap.code == 1, gap.output)
-
-  # 3. THE FORGERY: the dropped number, the dropped record's signature, a
-  # clean verification's claim.
   if dropped.len == 0: return
-  let local = g.runDir / "dropped.evr"
-  g.copyFrom(ShipControl & "/test-ship-dropped/" & dropped[0], local)
+  # The numbers the shipping unit discarded: the alert must name them, not
+  # merely exist (a gap elsewhere in the stream would raise one too).
+  var droppedNumbers: seq[uint64]
+  for i, name in dropped:
+    let copy = g.runDir / ("dropped-" & $i & ".evr")
+    g.copyFrom(ShipControl & "/test-ship-dropped/" & name, copy)
+    let x = seqOf(decodeEvidenceRecord(cast[seq[byte]](readFile(copy))))
+    if x.valid: droppedNumbers.add(x.n)
+  record["droppedNumbers"] = %droppedNumbers.mapIt($it)
+  let local = g.runDir / "dropped-0.evr"
   let orig = decodeEvidenceRecord(cast[seq[byte]](readFile(local)))
   let n = orig.field(EvidenceSeqField)
   record["droppedNumber"] = %n
-  step("the dropped detection carried a number", n.len > 0, $orig.fields)
+  step("the dropped detection carried a number",
+       n.len > 0 and droppedNumbers.len == dropped.len, $orig.fields)
+  waitBound()
+  let gap = addonCheck()
+  record["gapCheck"] = %gap.output
+  let gapAlerts = seqAlerts(gap.output).filterIt(host in it and
+    (" evidence-seq-skipped " in it or " evidence-seq-unacknowledged " in it))
+  proc names(line: string; k: uint64): bool =
+    ## Whether a gap alert's range (``number(s) <lo>..<hi>``) holds ``k``.
+    let at = line.find("number(s) ")
+    if at < 0: return false
+    let rest = line[at + "number(s) ".len .. ^1].split(' ')[0]
+    let parts = rest.split("..")
+    if parts.len != 2: return false
+    try:
+      let lo = parseBiggestUInt(parts[0]).uint64
+      let hi = parseBiggestUInt(parts[1]).uint64
+      lo <= k and k <= hi
+    except ValueError: false
+  var named = droppedNumbers.len > 0
+  for k in droppedNumbers:
+    var found = false
+    for line in gapAlerts:
+      if names(line, k): found = true
+    if not found: named = false
+  step("the off-host check raises DET-AO-11 naming every dropped number",
+       gap.code == 1 and named, $droppedNumbers & "\n" & gap.output)
+
+  # 3. THE FORGERY: the dropped number, the dropped record's signature, a
+  # clean verification's claim.
   var forged = newEvidenceRecord(ecHeartbeat, "addon-store", "",
     [("kind", "store-verify"), ("intervalMs", "21600000"), ("count", "1"),
      ("pending", "0"), ("status", "verified"), ("host", orig.field("host")),
@@ -246,7 +273,7 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        after.anyIt(host in it and " evidence-seq-forged " in it),
        forgedCheck.output)
   step("the forged record fills no gap: the gap alert stands",
-       gapAlerts.allIt(it in after), forgedCheck.output)
+       gapAlerts.len > 0 and gapAlerts.allIt(it in after), forgedCheck.output)
 
 suite Gate:
   test "a dropped store-integrity detection is a gap the sink reports":

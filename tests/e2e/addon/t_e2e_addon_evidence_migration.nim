@@ -35,7 +35,8 @@
 ##    shipping unit's harvest reports moving it;
 ## 6. the sink accepts the host again, and every record queued in step 2
 ##    reaches it exactly once, numbered by the harvest on the way in (the
-##    host's evidence sequence, A19: compared without that number); this engine's shipping lock is then the
+##    host's evidence sequence, A19: compared without that number and the
+##    harvest's source mark); this engine's shipping lock is then the
 ##    shipping user's own, 0600 (A11 round 29: round 28's legacy move made
 ##    it root's, and no shipping run could take it again);
 ## 6b. a shipping lock an earlier engine left root-owned 0644 is handed
@@ -110,7 +111,8 @@ proc unnumbered(body: openArray[byte]): string =
   try:
     var r = decodeEvidenceRecord(body)
     r.fields = r.fields.filterIt(it[0] notin [EvidenceSeqField,
-                                              EvidenceSeqSignatureField])
+                                              EvidenceSeqSignatureField,
+                                              EvidenceSeqSourceField])
     cast[string](encodeEvidenceRecord(r))
   except CatchableError:
     var raw = newString(body.len)
@@ -232,9 +234,17 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
       LegacyOutbox & " | wc -l); " &
       "cat " & ShipState & "/harvest/legacy-left; true").stdout
     record["afterMove"] = %moved
-    var allMoved = true
+    # The harvest names each record it numbers anew, in number order
+    # (the outbox ships in name order), so the queued names are looked for
+    # in the earlier outbox, which must hold none of them, and the outbox
+    # must hold at least as many entries as were queued.
+    let legacyLeftNames = g.exec("ls -1 " & LegacyOutbox &
+      " 2>/dev/null; true").stdout
+    let inOutbox = moved.split("---")[0].splitLines().countIt(
+      it.endsWith(".evr"))
+    var allMoved = inOutbox >= queued.len
     for n in queued:
-      if n notin moved: allMoved = false
+      if n in legacyLeftNames: allMoved = false
     # The old outbox stays, emptied (A11 round 28, M-b).
     step("pre-181: the harvest moved every queued record into the dynamic user's " &
          "outbox and left the old outbox empty",
