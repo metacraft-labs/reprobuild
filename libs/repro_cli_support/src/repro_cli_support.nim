@@ -46880,10 +46880,28 @@ proc installUserDaemonParentPrewarmer() =
     proc(request: UserDaemonBuildRequest): string =
       daemonRequestProjectRoot(request.rawArgs, request.workingDir))
 
-proc daemonRunQuotaEndpointDecline(command: string): string =
+proc daemonBuildRequestBypassesRunQuota(rawArgs: openArray[string]): bool =
+  ## Whether a hosted ``repro build`` request's own arguments bypass RunQuota:
+  ## ``--no-runquota`` (the last of it and ``--runquota`` wins, which the
+  ## parser already settles into ``noRunquota``), or ``--dry-run`` without an
+  ## explicit ``--runquota`` -- the rule ``repro build`` applies to itself.
+  ## Read with the parser the worker reads the request with
+  ## (``buildRequestOf``). Arguments it rejects bypass nothing; the build
+  ## then reports them itself.
+  let request = buildRequestOf(rawArgs)
+  if request.isNone:
+    return false
+  let c = request.get
+  c.noRunquota or (c.dryRun and not c.runquota)
+
+proc daemonRunQuotaEndpointDecline(command: string;
+                                   argsBypass = false): string =
   ## Why this daemon worker must not run a ``command`` request (``build``,
   ## ``watch``) because its OWN credentials are refused by the RunQuota
   ## endpoint the request names, or "" when nothing stands in the way.
+  ## ``argsBypass`` says the request's arguments bypass RunQuota
+  ## (``daemonBuildRequestBypassesRunQuota``): such a build never connects,
+  ## so the daemon's credentials cannot stand in its way.
   ## The decline is "unsupported, fallback allowed" with the reason
   ## ``runquota-endpoint``, the same shape as the cgroup and project-pin
   ## declines, so a ``--daemon=auto`` client builds in its own process and
@@ -46903,7 +46921,7 @@ proc daemonRunQuotaEndpointDecline(command: string): string =
   ## refused Hello) is the same from either process and is left to the
   ## build. Called after the request's environment is installed, so the
   ## endpoint probed is the request's.
-  if runQuotaBypassedByEnv():
+  if argsBypass or runQuotaBypassedByEnv():
     return ""
   let probe = probeRunQuotaEndpoint()
   if probe.kind != refRefused:
@@ -46984,7 +47002,8 @@ proc installUserDaemonBuildExecutor() =
           pinVerdict.message, true, 64, "warning",
           "{\"fallbackAllowed\":true,\"reason\":\"project-pin\"}")
         return 64
-      let runQuotaDecline = daemonRunQuotaEndpointDecline("build")
+      let runQuotaDecline = daemonRunQuotaEndpointDecline("build",
+        daemonBuildRequestBypassesRunQuota(request.rawArgs))
       if runQuotaDecline.len > 0:
         setUserDaemonWorkerNote("runquotaEndpoint=Refused")
         emit(bekUnsupported, runQuotaDecline, true, 64, "warning",

@@ -26,8 +26,13 @@
 ##    directory of this host that this user is not in, found at run time;
 ##    `/run/keys`, `/var/lib/docker`, ... -- the issue's exact condition):
 ##    the refusal is classified (`EACCES (Permission denied)`), names that
-##    group, the directory and its mode, and offers a new login and
-##    `sg <group>`; the bare "Additional info:" form is gone.
+##    group, the directory and its mode; the bare "Additional info:" form is
+##    gone. A user the group database lists in the group (`id -nG`) is
+##    offered a new login and `sg <group>`; any other user is told an
+##    administrator must add it, and offered neither, since neither works
+##    for a non-member. The member branch, which needs a session older than
+##    the membership, is also checked on the hint formatter, beside the
+##    real cases.
 ## 2. `repro lock refresh` with a socket that refuses `connect(2)` (mode 0):
 ##    the refusal is classified and carries the new-login hint.
 ## 3. A per-user daemon whose own `connect(2)` is refused, with
@@ -39,6 +44,9 @@
 ##    process (the daemon log records the decline; there is no
 ##    `daemon-hosted build failed`), whose own engine reports the classified
 ##    refusal and hint.
+## 5. The same daemon hosts a `--daemon=require` build whose arguments
+##    bypass RunQuota (`--no-runquota`, and `--dry-run`, which implies it):
+##    such a build never connects, so it is not declined and succeeds.
 ##
 ## THE REFUSING ENDPOINTS ARE REAL. Case 1 uses a directory of the host whose
 ## mode grants search to its group only, owned by another user, with a group
@@ -47,7 +55,7 @@
 ## without `runquota`. A non-root test cannot create such a directory (it
 ## would own it, and the owner class applies), so the case is skipped with
 ## that reason on a host that has none; the other cases do not depend on it.
-## Cases 2-4 bind a real Unix socket and `chmod 0` it, so `connect(2)` fails
+## Cases 2-5 bind a real Unix socket and `chmod 0` it, so `connect(2)` fails
 ## with a real `EACCES` while the listener is alive, under the host endpoint
 ## policy with `RUNQUOTA_ENDPOINT_OWNER_UID` / `RUNQUOTA_ENDPOINT_GROUP`
 ## naming this test's uid and gid (the arrangement of
@@ -55,7 +63,8 @@
 ##
 ## NO MOCKS: the real CLI, a real daemon, real sockets and directories.
 ##
-## The four assertions above are three test cases: 3 and 4 share one daemon.
+## The five assertions above are three test cases (3-5 share one daemon),
+## beside the formatter case for the member branch of 1.
 ##
 ## FALSIFYING MUTATIONS, measured 2026-12-04 on Linux (nixos-ci-bare-004),
 ## each with the apps rebuilt by `just build`:
@@ -74,12 +83,23 @@
 ##   into the other): case 1 fails (no "does not carry the group `<g>`", no
 ##   `sg <g>`), the daemon case fails (`daemon-hosted build failed`, no
 ##   decline, no `runquotaEndpoint=Refused`), case 2 passes.
+## * The apps built from `d28c545ae`, whose daemon probed regardless of the
+##   request's arguments: the daemon case fails on `--daemon=require
+##   --no-runquota` (`daemon-hosted build declined`, one more
+##   `runquotaEndpoint=Refused`). Its `--dry-run` request was already hosted,
+##   because the engine exports `REPROBUILD_NO_RUNQUOTA=1` for a dry run
+##   before it routes; the argument check covers a client that does not.
+## * `runQuotaMissingGroupHint` ignoring `userIsMember` (always the member
+##   wording; the formatter case compiles the library itself, so no app
+##   rebuild): the formatter case fails (no "is not a member of it", `sg `
+##   offered to a non-member); the other cases pass.
 
 when defined(linux) or defined(macosx):
   import std/[os, osproc, posix, strtabs, strutils, tempfiles, times,
     unittest]
 
   import repro_daemon_core
+  import repro_runquota
   import repro_test_support
   import repro_test_support/reasoned_skip
 
@@ -87,6 +107,7 @@ when defined(linux) or defined(macosx):
     CommandTimeoutMs = 300_000
     BareAdditionalInfo = "Additional info:"
     NewLoginHint = "start a new login session"
+    NotAMemberHint = "is not a member of it"
 
   let repoRoot = getCurrentDir()
 
@@ -125,6 +146,15 @@ when defined(linux) or defined(macosx):
           continue
         return (path, $entry.gr_name)
 
+  proc userListedInGroup(group: string): bool =
+    ## Whether the group database lists this user in `group`, read by
+    ## `id(1)` (which asks `getgrouplist(3)`), not by the code under test.
+    let user = execCmdEx("id -un")
+    doAssert user.exitCode == 0, user.output
+    let groups = execCmdEx("id -nG " & quoteShell(user.output.strip))
+    doAssert groups.exitCode == 0, groups.output
+    group in groups.output.splitWhitespace
+
   # A short base: a Unix socket path must fit `sun_path` (108 bytes).
   let tempRoot = createTempDir("rqgrp-", "", "/tmp")
 
@@ -158,6 +188,29 @@ when defined(linux) or defined(macosx):
     createDir(dir)
     writeFile(dir / "repro.nim",
       "import repro_project_dsl\n\npackage refusedProbe:\n  discard\n")
+
+  proc writeBuildableProject(dir: string) =
+    ## One non-cacheable action that writes a file, so a hosted build has
+    ## something to run (the shape of the caller-cgroup daemon test's).
+    createDir(dir)
+    let script = "set -eu\nmkdir -p build\necho ok > build/ok.txt\n"
+    writeFile(dir / "repro.nim",
+      "import repro_project_dsl\n\n" &
+      "package bypassProbe:\n" &
+      "  uses:\n" &
+      "    \"sh >=1\"\n\n" &
+      "  executable shTool:\n" &
+      "    name \"sh\"\n" &
+      "    cli:\n" &
+      "      subcmd \"-c\":\n" &
+      "        pos args, seq[string], position = 0\n\n" &
+      "    build:\n" &
+      "      let action = buildAction(\"bypass-probe\",\n" &
+      "        bypassProbe.executable(\"sh\").subcmd_2d_c(\n" &
+      "          args = @[" & script.escape() & ", \"sh\"]),\n" &
+      "        outputs = @[\"build/ok.txt\"],\n" &
+      "        cacheable = false)\n" &
+      "      defaultBuildAction(action)\n")
 
   proc lockRefresh(project: string; env: seq[(string, string)]): CmdResult =
     var overrides: seq[tuple[name, value: string]]
@@ -193,9 +246,42 @@ when defined(linux) or defined(macosx):
         check "EACCES (Permission denied)" in run.output
         check ("does not carry the group `" & found.group & "`") in run.output
         check found.path in run.output
-        check NewLoginHint in run.output.toLowerAscii
-        check ("sg " & found.group) in run.output
         check BareAdditionalInfo notin run.output
+        if userListedInGroup(found.group):
+          # Only this process's credentials lack the group.
+          check NewLoginHint in run.output.toLowerAscii
+          check ("sg " & found.group) in run.output
+          check NotAMemberHint notin run.output
+        else:
+          # Neither a new session nor `sg` gives a non-member the group.
+          check NotAMemberHint in run.output
+          check ("An administrator must add the user to `" & found.group &
+            "`") in run.output
+          check ("sg " & found.group) notin run.output
+          check NewLoginHint notin run.output.toLowerAscii
+
+    test "the group hint offers a new session and sg to members only":
+      # The member branch needs a process that lacks a group its user is
+      # listed in, which only a session older than the membership has and a
+      # test cannot make, so both branches are also checked on the formatter
+      # the endpoint diagnostics call.
+      let base = RunQuotaMissingGroup(found: true, gid: 4242,
+        name: "runquota", path: "/run/runquota", mode: 0o750, user: "alice")
+      var member = base
+      member.userIsMember = true
+      let memberHint = runQuotaMissingGroupHint(member)
+      checkpoint memberHint
+      check "`runquota` (gid 4242)" in memberHint
+      check "/run/runquota (mode 0750)" in memberHint
+      check NewLoginHint in memberHint.toLowerAscii
+      check "sg runquota -c" in memberHint
+      check NotAMemberHint notin memberHint
+      let outsiderHint = runQuotaMissingGroupHint(base)
+      checkpoint outsiderHint
+      check "`runquota` (gid 4242)" in outsiderHint
+      check "user `alice` " & NotAMemberHint in outsiderHint
+      check "An administrator must add the user to `runquota`" in outsiderHint
+      check "sg " notin outsiderHint
 
     test "lock refresh, a socket that refuses connect":
       doAssert geteuid() != 0, "root bypasses the socket's mode"
@@ -210,7 +296,7 @@ when defined(linux) or defined(macosx):
       check NewLoginHint in run.output
       check BareAdditionalInfo notin run.output
 
-    test "a daemon whose own connect is refused declines; auto falls back":
+    test "a daemon whose own connect is refused declines; auto falls back; a bypassing build is hosted":
       doAssert geteuid() != 0, "root bypasses the socket's mode"
       let socket = refusingSocket("daemon")
       let base = tempRoot / "daemon-case"
@@ -221,8 +307,6 @@ when defined(linux) or defined(macosx):
       createDir(stateDir)
       createDir(cacheRoot)
       writeProject(project)
-      writeFile(project / "reprobuild.nim",
-        "import repro_project_dsl\n\npackage refusedProbe:\n  discard\n")
       let endpoint = daemonSocketEndpoint("rqgrp-" & $getCurrentProcessId())
       var env = hostPolicyEnv(socket) & @[
         ("REPRO_DAEMON_ENDPOINT", endpoint),
@@ -259,11 +343,12 @@ when defined(linux) or defined(macosx):
       require daemon.running
       let daemonLog = proc(): string =
         if fileExists(logPath): readFile(logPath) else: "(no daemon log)"
-      proc build(mode: string): CmdResult =
-        runShell(shellCommand(@[publicReproBin(), "build", project,
+      proc build(mode: string; extra: seq[string] = @[];
+                 target = project): CmdResult =
+        runShell(shellCommand(@[publicReproBin(), "build", target,
           "--daemon=" & mode, "--tool-provisioning=path",
           "--action-cache-root=" & cacheRoot, "--progress=quiet",
-          "--log=summary"], env), repoRoot, CommandTimeoutMs)
+          "--log=summary"] & extra, env), repoRoot, CommandTimeoutMs)
 
       let required = build("require")
       checkpoint "--daemon=require:\n" & required.output
@@ -290,6 +375,24 @@ when defined(linux) or defined(macosx):
       check NewLoginHint in automatic.output
       check BareAdditionalInfo notin automatic.output
 
+      # A request whose own arguments bypass RunQuota never connects, so the
+      # daemon's refused credentials do not stand in its way: it is hosted,
+      # not declined, even under `--daemon=require`. `--dry-run` implies the
+      # bypass as `repro build` itself applies it.
+      let bypassProject = base / "bypass-project"
+      writeBuildableProject(bypassProject)
+      for extra in [@["--no-runquota"], @["--dry-run"]]:
+        let declines = daemonLog().count("runquotaEndpoint=Refused")
+        let bypassing = build("require", extra, bypassProject)
+        checkpoint "--daemon=require " & extra.join(" ") & ":\n" &
+          bypassing.output
+        checkpoint "daemon log:\n" & daemonLog()
+        check bypassing.code == 0
+        check "daemon-hosted build declined" notin bypassing.output
+        check daemonLog().count("runquotaEndpoint=Refused") == declines
+      # The `--no-runquota` build ran its action; the dry run ran none.
+      check fileExists(bypassProject / "build" / "ok.txt")
+
   try: removeDir(tempRoot) except OSError: discard
 else:
   import std/unittest
@@ -298,7 +401,9 @@ else:
   suite "a refused RunQuota endpoint names the group and the remedy":
     test "lock refresh, a directory whose group this process lacks":
       skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")
+    test "the group hint offers a new session and sg to members only":
+      skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")
     test "lock refresh, a socket that refuses connect":
       skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")
-    test "a daemon whose own connect is refused declines; auto falls back":
+    test "a daemon whose own connect is refused declines; auto falls back; a bypassing build is hosted":
       skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")

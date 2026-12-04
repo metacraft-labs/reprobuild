@@ -2579,8 +2579,9 @@ proc runQuotaStrictRequested*(): bool =
 # hint names that group, the path that admits it and its mode, and the two
 # remedies that give a process the group: a new login session, or running
 # the one command under `sg <group>` (https://man7.org/linux/man-pages/man1/sg.1.html,
-# `newgrp(1)`'s one-command form), which works only once the user is a
-# member, which is exactly this case.
+# `newgrp(1)`'s one-command form). Both work only once the user is a member,
+# so the hint first reads the group database: a user who is not a member is
+# told an administrator must add it, and offered neither remedy.
 #
 # Read from the filesystem and this process's own credentials, never
 # guessed: a group is named only when the path's mode grants the group what
@@ -2600,6 +2601,13 @@ type
       ## The directory or socket whose mode admits the group.
     mode*: int
       ## That path's permission bits.
+    user*: string
+      ## This process's user name (its number when the user database has
+      ## none).
+    userIsMember*: bool
+      ## Whether the group database lists that user in the group (as its
+      ## primary group or a member): then only this process's credentials
+      ## lack it, and a new session or `sg` gives it the group.
 
 when defined(posix):
   proc processCarriesGid(gid: Gid): bool =
@@ -2624,6 +2632,27 @@ when defined(posix):
     else:
       $int64(gid)
 
+  proc userOfProcess(): tuple[name: string; primary: Gid; known: bool] =
+    let entry = getpwuid(getuid())
+    if entry == nil or entry.pw_name == nil or entry.pw_name[0] == '\0':
+      return ($int64(getuid()), Gid(0), false)
+    ($entry.pw_name, entry.pw_gid, true)
+
+  proc userListedInGroup(user: string; primary: Gid; gid: Gid): bool =
+    ## Whether the group database lists `user` in `gid`: as its primary
+    ## group, or among the group's members (`getgrgid(3)`'s `gr_mem`).
+    if primary == gid:
+      return true
+    let entry = getgrgid(gid)
+    if entry == nil or entry.gr_mem == nil:
+      return false
+    var i = 0
+    while entry.gr_mem[i] != nil:
+      if $entry.gr_mem[i] == user:
+        return true
+      inc i
+    false
+
   proc groupOnlyAdmission(path: string; groupBit, otherBit: int):
       RunQuotaMissingGroup =
     ## `path`'s group, when its mode grants `groupBit` to the group and
@@ -2637,8 +2666,12 @@ when defined(posix):
       return
     if info.st_uid == geteuid() or processCarriesGid(info.st_gid):
       return
+    let user = userOfProcess()
     RunQuotaMissingGroup(found: true, gid: int64(info.st_gid),
-      name: groupNameOf(info.st_gid), path: path, mode: mode)
+      name: groupNameOf(info.st_gid), path: path, mode: mode,
+      user: user.name,
+      userIsMember: user.known and
+        userListedInGroup(user.name, user.primary, info.st_gid))
 
 proc runQuotaMissingGroup*(endpoint: string): RunQuotaMissingGroup =
   ## The group whose membership would admit this process to `endpoint`, or
@@ -2656,13 +2689,21 @@ proc runQuotaMissingGroup*(endpoint: string): RunQuotaMissingGroup =
     discard endpoint
 
 proc runQuotaMissingGroupHint*(missing: RunQuotaMissingGroup): string =
-  ## The refused hint that names the group, its path and the remedies.
-  "This process does not carry the group `" & missing.name & "` (gid " &
-    $missing.gid & ") that " & missing.path & " (mode " &
-    toOct(missing.mode, 4) & ") admits: its user was most likely added to " &
-    "the group after the session that started it began. Start a new login " &
-    "session, or run the command under `sg " & missing.name &
-    " -c '<command>'`."
+  ## The refused hint that names the group, its path and the remedies. A
+  ## user the group database lists in the group gets the two remedies that
+  ## give a process the group; any other user is told it must be added
+  ## first, because neither remedy works before that.
+  let lead = "This process does not carry the group `" & missing.name &
+    "` (gid " & $missing.gid & ") that " & missing.path & " (mode " &
+    toOct(missing.mode, 4) & ") admits"
+  if missing.userIsMember:
+    lead & ": its user `" & missing.user & "` was added to the group after " &
+      "the session that started it began. Start a new login session, or " &
+      "run the command under `sg " & missing.name & " -c '<command>'`."
+  else:
+    lead & ", and its user `" & missing.user & "` is not a member of it. " &
+      "An administrator must add the user to `" & missing.name & "`; a " &
+      "login session started after that carries the group."
 
 proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
   ## What the failure usually means, and what to do about it ("" when there
