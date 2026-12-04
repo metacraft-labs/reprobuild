@@ -59,9 +59,10 @@
 ##   case fails (no socket, no `EACCES`, no hint, and the "build the sibling
 ##   runquota daemon" remedy); the other three pass.
 ##
-## The scratch directory is under `<cwd>/build/test-tmp`, so a checkout at a
-## long path overflows `sun_path` and the socket assertion fails before any
-## case runs; run the binary from a short working directory there.
+## The scratch directory is a fresh one under `/tmp`, not under the
+## checkout: the refusing socket lives in it, and a Unix socket path must fit
+## `sun_path` (108 bytes on Linux, 104 on macOS), which a checkout at a long
+## path overflowed before any case ran.
 
 when defined(linux) or defined(macosx):
   import std/[os, osproc, posix, strutils, tempfiles, unittest]
@@ -75,9 +76,8 @@ when defined(linux) or defined(macosx):
   const WarningNeedle = "repro: warning: cannot use the RunQuota daemon at "
 
   let repoRoot = getCurrentDir()
-  let scratchParent = repoRoot / "build" / "test-tmp"
-  createDir(scratchParent)
-  let tempRoot = createTempDir("rqref-", "", scratchParent)
+  # A short base, so the socket path below fits `sun_path` (see the header).
+  let tempRoot = createTempDir("rqref-", "", "/tmp")
 
   proc markerAction(id, marker: string): BuildAction =
     action(id, ["/bin/sh", "-c", "touch " & quoteShell(marker)],
