@@ -208,6 +208,7 @@ import evidence as workspaceVcsEvidence
 import repro_workspace_manifests
 import git_tool
 import git_actions
+import vcs_argv_values
 import git_fast_forward
 import interrupted_fast_forward
 import shared_clones
@@ -6348,6 +6349,47 @@ proc lockPinnedProducerCacheRoot(workspaceRoot: string): string =
   ## per-producer + per-revision below so a refreshed pin fetches a fresh tree.
   absolutePath(workspaceRoot) / ".repro" / "cross-repo-producers"
 
+proc lockPinnedProducerCheckoutRoot(dep: LockedDep;
+    workspaceRoot: string): string =
+  ## ``<cache>/<dep.name>/<revision>``, the directory a lock-pinned producer
+  ## is materialized in, removed and recreated -- or a refusal.
+  ##
+  ## Both values are the lock's, which a teammate's commit or a pull request
+  ## chooses, and Nim's `/` folds `..`: a revision of `../../../../x` or a
+  ## name of `../../../x` named a directory outside the cache, and the
+  ## "start clean" ``removeDir`` below deleted it. So the name must be one
+  ## safe path component and the revision an exact object id, and the result
+  ## must lie strictly inside the cache root. Refused before anything is
+  ## created, locked or deleted.
+  let cacheRoot = lockPinnedProducerCacheRoot(workspaceRoot)
+  let nameProblem = pathComponentRejection(dep.name)
+  if nameProblem.len > 0:
+    raise newException(OSError, "REFUSED: cross-repo producer " &
+      argvValueShown(dep.name) & ": the lock's dependency name " &
+      nameProblem & ", so it cannot name a directory of the producer " &
+      "cache " & cacheRoot & "; correct the lock (or revert the commit " &
+      "that introduced it); nothing was fetched, created or removed")
+  let revision = dep.coordinates.revision
+  if not isExactObjectId(revision):
+    raise newException(OSError, "REFUSED: cross-repo producer \"" &
+      dep.name & "\": the lock's revision " & argvValueShown(revision) &
+      " is not a full commit id (40 or 64 hex digits); a lock records " &
+      "exact object ids only; nothing was fetched, created or removed")
+  result = cacheRoot / dep.name / revision
+  if not strictlyInside(result, cacheRoot):
+    raise newException(OSError, "REFUSED: cross-repo producer \"" &
+      dep.name & "\": its checkout " & result & " is not inside the " &
+      "producer cache " & cacheRoot & "; nothing was removed")
+
+proc removeProducerCheckout(checkoutRoot, workspaceRoot: string) =
+  ## The one delete of a producer checkout: only ever strictly inside the
+  ## producer cache, whatever built the path.
+  let cacheRoot = lockPinnedProducerCacheRoot(workspaceRoot)
+  if not strictlyInside(checkoutRoot, cacheRoot):
+    raise newException(OSError, "REFUSED: not removing " & checkoutRoot &
+      ": it is not inside the producer cache " & cacheRoot)
+  removeDir(extendedPath(checkoutRoot))
+
 proc lockPinnedProducerGitEnv(): StringTableRef =
   ## The environment of the host ``git`` that fetches and verifies a
   ## lock-pinned producer: the caller's, minus Git's repository-local bindings
@@ -6458,8 +6500,7 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
       "cross-repo producer \"" & dep.name &
       "\" must be fetched from its VCS at the pinned revision " & revision &
       " but no ``git`` binary is on PATH.")
-  let checkoutRoot =
-    lockPinnedProducerCacheRoot(workspaceRoot) / dep.name / revision
+  let checkoutRoot = lockPinnedProducerCheckoutRoot(dep, workspaceRoot)
   # A .git directory appears before fetch and checkout have finished. Serialize
   # both creation and reuse so another activation cannot verify an unfinished
   # tree. Keep the lock beside the revision directory: partial-checkout cleanup
@@ -6510,14 +6551,14 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
   # A partially-materialized directory from a prior interrupted fetch is not
   # trustworthy — start clean so the integrity check governs.
   if dirExists(extendedPath(checkoutRoot)):
-    removeDir(extendedPath(checkoutRoot))
+    removeProducerCheckout(checkoutRoot, workspaceRoot)
   createDir(extendedPath(checkoutRoot))
 
   proc fail(detail: string) =
     # Leave no directory behind: a later run must start over, never find a
     # repository that looks materialized but does not hold the pin.
     try:
-      removeDir(extendedPath(checkoutRoot))
+      removeProducerCheckout(checkoutRoot, workspaceRoot)
     except OSError:
       discard
     raise newException(OSError,
@@ -6601,8 +6642,13 @@ proc materializeLockedRevision*(dep: LockedDep;
   ## change a locked build. Refuses, naming the revision, when no clone
   ## holds it.
   let revision = dep.coordinates.revision
+  # Validated (name a single path component, revision an exact object id,
+  # the result inside the cache) before anything is created or removed; the
+  # refusal names the lock's values, quoted.
   let checkoutRoot =
-    lockPinnedProducerCacheRoot(workspaceRoot) / dep.name / revision
+    try: lockPinnedProducerCheckoutRoot(dep, workspaceRoot)
+    except OSError as e:
+      raise newException(OSError, "--locked: " & e.msg)
   var fromClone = ""
   var cloneWhy = ""
   # The revision is the lock's, which a teammate's commit can carry: only an
@@ -6627,7 +6673,7 @@ proc materializeLockedRevision*(dep: LockedDep;
       var lock = acquireExclusiveFileLock(checkoutRoot & ".materialize.lock")
       try:
         if dirExists(extendedPath(checkoutRoot)):
-          removeDir(extendedPath(checkoutRoot))
+          removeProducerCheckout(checkoutRoot, workspaceRoot)
         createDir(extendedPath(checkoutRoot))
         var step = git(["-C", checkoutRoot, "init", "--quiet"])
         if step.code == 0:
@@ -6649,7 +6695,7 @@ proc materializeLockedRevision*(dep: LockedDep;
           fromClone = placedCheckout
         else:
           cloneWhy = step.output.strip()
-          try: removeDir(extendedPath(checkoutRoot))
+          try: removeProducerCheckout(checkoutRoot, workspaceRoot)
           except OSError: discard
       finally:
         releaseExclusiveFileLock(lock)
@@ -18740,9 +18786,12 @@ proc devEnvProducerSourceRootNoFetch(binding: ProducerBinding;
       return parentDir(sibling)
     let revision = binding.lockedDep.coordinates.revision
     if binding.lockedDep.name.len > 0 and revision.len > 0:
-      let fetched = lockPinnedProducerCacheRoot(projectRoot) /
-        binding.lockedDep.name / revision
-      if dirExists(extendedPath(fetched)):
+      # The same validated path the fetch uses: a lock name or revision that
+      # would point outside the producer cache names no fetched tree.
+      let fetched =
+        try: lockPinnedProducerCheckoutRoot(binding.lockedDep, projectRoot)
+        except OSError: ""
+      if fetched.len > 0 and dirExists(extendedPath(fetched)):
         return fetched
   of pbkOnDiskSibling, pbkNotProducer:
     discard
@@ -43409,6 +43458,46 @@ proc isExactLockedRevision*(value: string): bool =
     if ch notin {'0'..'9', 'a'..'f'}: return false
   true
 
+# Forward declarations (bodies below), moved up for
+# ``developResetVictimRefusal``.
+proc gitRunPlain(identity: GitToolIdentity;
+                 args: openArray[string]): tuple[code: int; output: string]
+
+proc gitRunPlainQuery(identity: GitToolIdentity;
+                      args: openArray[string]):
+    tuple[code: int; output: string; diagnostic: string]
+
+proc developResetVictimRefusal(identity: GitToolIdentity;
+    absTarget, lockUrl: string): string =
+  ## Why ``--reset`` may NOT delete ``absTarget`` to re-clone it from
+  ## ``lockUrl``, or "" when it may.
+  ##
+  ## The target of a lock dependency defaults to ``../<name>``, beside the
+  ## workspace, and the name is the lock's, which a commit can carry. A lock
+  ## naming a dependency `dotfiles` (or `.ssh`, or a sibling workspace) made
+  ## `repro develop --all --reset` delete that directory, git checkout or
+  ## not, because its HEAD was not the locked revision. `--reset` promises to
+  ## move a checkout OF THIS DEPENDENCY to the lock, so it deletes only a git
+  ## checkout one of whose remotes names the same repository as the lock's
+  ## url (``canonicalRemoteIdentity``); anything else is refused and left in
+  ## place.
+  if not (dirExists(absTarget / ".git") or fileExists(absTarget / ".git")):
+    return "is not a git checkout, so it is not a checkout of " & lockUrl
+  var remotes: seq[string]
+  let res = gitRunPlainQuery(identity, ["-C", absTarget, "config",
+    "--get-regexp", "^remote\\..*\\.url$"])
+  if res.code == 0:
+    for line in res.output.splitLines():
+      let fields = line.splitWhitespace()
+      if fields.len == 2: remotes.add(fields[1])
+  let wanted = canonicalRemoteIdentity(lockUrl)
+  for url in remotes:
+    if canonicalRemoteIdentity(url) == wanted:
+      return ""
+  "is a git checkout of " &
+    (if remotes.len == 0: "no remote" else: remotes.join(", ")) &
+    ", not of the lock's " & lockUrl
+
 proc cloneNodeAtLockedRevision(workspaceRoot, absTarget: string;
                                node: LockedDep;
                                identity: GitToolIdentity;
@@ -43446,6 +43535,19 @@ proc cloneNodeAtLockedRevision(workspaceRoot, absTarget: string;
         "characters). An abbreviation, a 41-hex string, or a hex-looking " &
         "branch name is not an exact pin, and this command never checks out " &
         "a revision no lock record names; refusing to place it.")
+  if gitOptionShaped(coords.url):
+    # The url is the lock's, which a commit can carry, and it is handed to
+    # `git clone`: one that begins with `-` is read by git as an option
+    # (`--upload-pack=<cmd>` runs a command). Refused here, before any git
+    # runs and before anything is created; the clone executor refuses it too,
+    # and passes every url after `--end-of-options`.
+    return (ok: false,
+      diagnostic: "REFUSED: the lock's dependency '" & node.name &
+        "' records url " &
+        argvValueShown(coords.url) & ", which begins with '-', so git " &
+        "would read it as an option rather than as a repository; correct " &
+        "the lock (or revert the commit that introduced it); nothing was " &
+        "cloned")
   let relTarget = relativePath(absTarget, workspaceRoot)
   let receiptDir = workspaceRoot / ".repro" / "workspace" / "receipts"
   createDir(receiptDir)
@@ -44202,6 +44304,21 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
       let devHead =
         if dirExists(absTarget): gitHeadShaOf(gitBinary, absTarget) else: ""
       let drifted = devHead != node.coordinates.revision
+      if args.reset and drifted and dirExists(absTarget):
+        # Asked before the `--dry-run` answer, so the preview refuses what
+        # the real run would refuse.
+        let victim = developResetVictimRefusal(identity, absTarget,
+          node.coordinates.url)
+        if victim.len > 0:
+          outcome.mode = "refused"
+          outcome.ok = false
+          outcome.diagnostic = "REFUSED: --reset will not delete " &
+            absTarget & " for '" & node.name & "': it " & victim &
+            ". Nothing was removed; move it aside yourself if it is " &
+            "meant to be replaced"
+          outcomes.add(outcome)
+          anyFailure = true
+          continue
       if args.reset and drifted and args.dryRun:
         outcome.mode = "would-reset"
         outcome.ok = true
@@ -44267,9 +44384,28 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
       # ``--reset`` was requested, in which case reconcile the drifted checkout
       # to the lock by overwriting it (re-clone + hard-reset at the locked SHA).
       let headSha = gitHeadShaOf(gitBinary, absTarget)
+      let resetVictim =
+        if args.reset and not (headSha.len > 0 and
+            headSha == node.coordinates.revision):
+          developResetVictimRefusal(identity, absTarget, node.coordinates.url)
+        else: ""
       if headSha.len > 0 and headSha == node.coordinates.revision:
         outcome.mode = "adopted"
         outcome.ok = true
+      elif resetVictim.len > 0:
+        # `--reset` deletes only a checkout of this dependency: the target
+        # defaults to `../<lock name>`, so a lock naming a sibling directory
+        # would otherwise delete it. Asked before the `--dry-run` answer, so
+        # the preview refuses what the real run would refuse.
+        outcome.mode = "refused"
+        outcome.ok = false
+        outcome.diagnostic = "REFUSED: --reset will not delete " &
+          absTarget & " for '" & node.name & "': it " & resetVictim &
+          ". Nothing was removed; move it aside yourself if it is meant " &
+          "to be replaced"
+        outcomes.add(outcome)
+        anyFailure = true
+        continue
       elif args.reset and args.dryRun:
         # ``--dry-run`` reports the plan and stops short of the destructive
         # re-clone. Nothing is removed, nothing is fetched.
@@ -44282,6 +44418,7 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
         # fetches the EXACT locked SHA and force-resets onto it, so the tree
         # ends byte-identical to a fresh lock-pinned checkout regardless of
         # what the prior checkout contained (shallow, dirty, or diverged).
+        # ``resetVictim`` above proved it a checkout of this dependency.
         removeDir(absTarget)
         let resetRes =
           cloneNodeAtLockedRevision(root, absTarget, node, identity,
@@ -47745,13 +47882,6 @@ proc localHeadOrEmpty(identity: GitToolIdentity; repoPath: string): string =
   else:
     ""
 
-proc gitRunPlain(identity: GitToolIdentity;
-                 args: openArray[string]): tuple[code: int; output: string]
-
-proc gitRunPlainQuery(identity: GitToolIdentity;
-                      args: openArray[string]):
-    tuple[code: int; output: string; diagnostic: string]
-
 proc collectUninitializedSubmodules(identity: GitToolIdentity;
     workspaceRoot, prefix: string; clonedPaths: openArray[string]):
     seq[UninitializedSubmodulesEntry] =
@@ -48467,10 +48597,16 @@ proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
       let staging = createTempDir("manifest-clone-", "", target.parentDir)
       defer:
         if dirExists(staging): removeDir(staging)
-      var argv = @["clone", "--no-local"]
+      # The url can be the committed `repro-workspace.toml`'s: refused when
+      # git would read it as an option, and passed after `--end-of-options`.
+      if gitOptionShaped(url):
+        raise newException(ValueError, "REFUSED: the manifest repo url " &
+          argvValueShown(url) & " begins with '-', so git would read it as " &
+          "an option; nothing was run")
+      var argv = @GitNoExtTransport & @["clone", "--no-local"]
       if args.manifestBranch.len > 0: argv.add(@["--branch",
           args.manifestBranch])
-      argv.add(@[url, staging])
+      argv.add(@["--end-of-options", url, staging])
       let cloned = gitRunPlain(identity, argv)
       if cloned.code != 0:
         raise newException(ValueError, "could not bootstrap manifest repo '" &
@@ -55755,7 +55891,11 @@ proc syncFetchActionFor(identity: GitToolIdentity; workspaceRoot: string;
     deps.add(sharedBareRefreshDep)
   let rName = gitRemoteNameFor(repo)
   result = action(id,
-    @[identity.binaryPath, "-C", repoAbs, "fetch", "--quiet", rName],
+    # The remote name is the manifest's: after `--end-of-options`, so it is
+    # never read as an option (the resolver also refuses one that begins
+    # with `-`).
+    @[identity.binaryPath, "-C", repoAbs, "fetch", "--quiet",
+      "--end-of-options", rName],
     # Named-Lock-Files §7.2. `repro sync` fetches workspace CHECKOUTS;
     # `Workspace-Manifests.md` §"Mode-agnostic" keeps checkout state out of
     # the lock entirely. See `lockIdentityOutsideSolvedGraph`.
@@ -59653,7 +59793,7 @@ proc convergeRepoToManifestRevision(
     const MaxPullFetchLockRetries = 5
     for attempt in 0 .. MaxPullFetchLockRetries:
       fetched = gitRunPlain(identity, ["-C", repoPath, "fetch", "--quiet",
-        "--prune", rName])
+        "--prune", "--end-of-options", rName])
       if fetched.code == 0 or attempt == MaxPullFetchLockRetries or
           not isTransientGitLockContention(fetched.output):
         break
@@ -82164,7 +82304,7 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
         " and its upstream, then retry 'repro push --sync'"
   # Fetch the upstream so the remote-tracking ref reflects teammate movement.
   let fetchRes = gitRunPlain(identity, ["-C", repoAbs, "fetch", "--quiet",
-    rName])
+    "--end-of-options", rName])
   if fetchRes.code != 0:
     result.stopped = true
     result.diagnostic = "git fetch " & rName & " failed in " & repo.path &
@@ -88998,8 +89138,10 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
           continue
         emit("fix: cloning missing sibling " & repo.path & " into " & abs &
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
-        let res = gitRunPlain(ctx.gitIdentity,
-          ["clone", repo.fetchUrl, abs])
+        # The url is the manifest's: after `--end-of-options`, never over
+        # `ext::` (the resolver refuses one that begins with `-`).
+        let res = gitRunPlain(ctx.gitIdentity, @GitNoExtTransport &
+          @["clone", "--end-of-options", repo.fetchUrl, abs])
         if res.code == 0 and isGitCheckoutDir(abs):
           inc cloned
           emit("fix: cloned " & repo.path)
@@ -92204,8 +92346,8 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
     # after ``git clone`` is ``origin``.
     let remoteName = remoteNameForRepo
     let lsRemote = gitRunPlainQuery(identity,
-      ["-C", state.repoPath, "ls-remote", "--heads", remoteName,
-       state.target])
+      ["-C", state.repoPath, "ls-remote", "--heads", "--end-of-options",
+       remoteName, state.target])
     if lsRemote.code != 0:
       # Network / config failure: treat as probe-failed so the
       # operator sees the real diagnostic rather than a misleading
@@ -94177,8 +94319,8 @@ proc executeBranchCreateAndCheckout(parsed: BranchArgs): BranchReport =
     if localProbe.code == 0 and localProbe.output.strip().len > 0:
       continue          # already local here — a plain switch target.
     let remoteProbe = gitRunPlainQuery(identity,
-      ["-C", repoAbs, "ls-remote", "--heads", gitRemoteNameFor(repo),
-       parsed.branchName])
+      ["-C", repoAbs, "ls-remote", "--heads", "--end-of-options",
+       gitRemoteNameFor(repo), parsed.branchName])
     if remoteProbe.code == 0 and remoteProbe.output.strip().len > 0:
       remoteHits.add(repo.path)
   if remoteHits.len > 0:
@@ -112008,17 +112150,6 @@ proc lockUpdateFetchUrl(url: string): string =
   ## reference without its scheme prefix and its query.
   if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
 
-proc lockValueShown(value: string): string =
-  ## A lock's value quoted in a refusal: escaped, so a control character in a
-  ## hostile lock never reaches the terminal, and bounded.
-  strutils.escape(if value.len > 120: value[0 ..< 120] & "..." else: value)
-
-proc lockGitOptionProblem(value: string): bool =
-  ## A url or ref that git would read as an option: it begins with `-`.
-  ## `--end-of-options` stops that where git honours it, and the lock is
-  ## refused anyway, so no other tool or later caller meets the value.
-  value.startsWith("-")
-
 proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
     revisions: openArray[string]; dir: string): string =
   ## A bare, blob-less mirror of ``url`` at ``dir`` holding the commits of
@@ -112033,12 +112164,12 @@ proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
   # The url and the revisions are the lock's, which a commit can carry. The
   # caller refuses such a lock first (``executeLockUpdate``); this holds the
   # line for any other caller: nothing that git could read as an option.
-  if lockGitOptionProblem(url):
-    return "the url " & lockValueShown(url) & " begins with '-', so git " &
+  if gitOptionShaped(url):
+    return "the url " & argvValueShown(url) & " begins with '-', so git " &
       "would read it as an option"
   for r in revisions:
     if r.len > 0 and not isExactRevision(r):
-      return "the revision " & lockValueShown(r) & " is not a full commit id"
+      return "the revision " & argvValueShown(r) & " is not a full commit id"
   let init = gitRunPlain(git, ["init", "-q", "--bare", dir])
   if init.code != 0:
     return "`git init --bare " & dir & "` failed (" & init.output.strip() & ")"
@@ -112243,19 +112374,19 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   # a subprocess, and the git calls also mark the end of their options.
   var unsafe: seq[string]
   proc checkUrl(lockPath, subject, url: string) =
-    if lockGitOptionProblem(url) or lockGitOptionProblem(lockUpdateFetchUrl(url)):
+    if gitOptionShaped(url) or gitOptionShaped(lockUpdateFetchUrl(url)):
       unsafe.add("REFUSED: " & lockPath & ": " & subject & " records url " &
-        lockValueShown(url) & ", which begins with '-', so git would read " &
+        argvValueShown(url) & ", which begins with '-', so git would read " &
         "it as an option rather than as a repository")
   proc checkRef(lockPath, subject, gitRef: string) =
-    if lockGitOptionProblem(gitRef):
+    if gitOptionShaped(gitRef):
       unsafe.add("REFUSED: " & lockPath & ": " & subject & " records ref " &
-        lockValueShown(gitRef) & ", which begins with '-', so git would " &
+        argvValueShown(gitRef) & ", which begins with '-', so git would " &
         "read it as an option")
   proc checkRev(lockPath, subject, rev: string) =
     if rev.len > 0 and not isExactRevision(rev):
       unsafe.add("REFUSED: " & lockPath & ": " & subject & " records " &
-        "revision " & lockValueShown(rev) & ", which is not a full commit " &
+        "revision " & argvValueShown(rev) & ", which is not a full commit " &
         "id (40 or 64 hex digits); a lock records exact object ids only")
   for i in reproOfRepo:
     let d = ld.deps[i]
@@ -112270,9 +112401,9 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
       nodes = nil
     for r in flakeOfRepo:
       let subject = "dependency '" & r.input & "' (flake input)"
-      if lockGitOptionProblem(r.input):
+      if gitOptionShaped(r.input):
         unsafe.add("REFUSED: " & flakeLockPath & ": the flake input name " &
-          lockValueShown(r.input) & " begins with '-', so nix would read " &
+          argvValueShown(r.input) & " begins with '-', so nix would read " &
           "it as an option")
       checkUrl(flakeLockPath, subject, r.url)
       checkRev(flakeLockPath, subject, r.lockedRev)
@@ -112334,7 +112465,7 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
     # a full commit id. A ref is resolved by the user, never passed to git.
     if not isExactRevision(req.target):
       refuseNow(LockUpdateExitUsage, "REFUSED: --to " &
-        lockValueShown(req.target) & " is not a full commit id (40 or 64 " &
+        argvValueShown(req.target) & " is not a full commit id (40 or 64 " &
         "hex digits); name the target by its commit id" &
         (if checkout.len > 0:
            " (`git -C " & remedyPathWord(checkout) &
@@ -115417,6 +115548,18 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
     # re-authoring job rather than one member line.
     var orphans: seq[string]
     for fragmentRel in referencedFragments:
+      # `includes` and `member_repos` are the definition's, which a commit
+      # can carry, and Nim's `/` folds `..`: `includes = ["../x.toml"]` or
+      # `member_repos = ["../../x"]` named a file outside the manifest repo,
+      # and the prune deleted it (and its `.md` sibling). Only a `.toml`
+      # strictly beneath `repos/` is a fragment this verb may orphan.
+      if not (fragmentRel.endsWith(".toml") and strictlyInside(
+          manifestRoot / fragmentRel, manifestRoot / "repos")):
+        stderr.writeLine(verb & " remove: REFUSED to treat " &
+          argvValueShown(fragmentRel) & " as a repo fragment: it is not a " &
+          "`.toml` file beneath " & (manifestRoot / "repos") &
+          "; it is neither reported nor pruned")
+        continue
       let repoName = fragmentRel.splitFile.name
       if membershipsDeclaringRepo(manifestRoot, repoName).len == 0:
         orphans.add(fragmentRel)

@@ -56,6 +56,7 @@ import repro_hash
 
 import git_actions
 import hg_tool
+import vcs_argv_values
 
 export HgToolIdentity, EHgToolUnresolved, ensureHgToolResolvable,
   resolveHgTool, digestHex, ToolProvisioningMode
@@ -367,6 +368,15 @@ proc executeClone(payload: HgVcsPayload; cwd, receiptPath: string): ActionResult
     # arm.
     return failed("clone-target-exists",
       "clone target already exists: " & target)
+  # The url and the revision are committed content: hg, like git, reads a
+  # value that begins with `-` as an option (`--config=hooks.…` runs a
+  # command), so such a value is refused, and `--` ends the options.
+  for (field, value) in [("url", payload.remoteUrl),
+                         ("revision", payload.revision)]:
+    if gitOptionShaped(value):
+      return failed("argv-value-refused", "REFUSED: the " & field & " " &
+        argvValueShown(value) & " begins with '-', so hg would read it as " &
+        "an option; nothing was run")
   var args = @["clone"]
   if payload.revision.len > 0:
     # ``--branch`` and ``--rev`` differ in hg: ``--branch`` follows
@@ -376,6 +386,7 @@ proc executeClone(payload: HgVcsPayload; cwd, receiptPath: string): ActionResult
     # by ``git clone --branch``), so we route it through ``--branch``.
     args.add("--branch")
     args.add(payload.revision)
+  args.add("--")
   args.add(payload.remoteUrl)
   args.add(target)
   let cloneRes = runHg(payload, args)

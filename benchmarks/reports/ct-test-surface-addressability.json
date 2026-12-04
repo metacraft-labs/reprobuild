@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22608,
-      "suite": 5327
+      "case": 22614,
+      "suite": 5330
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26910,
+      "nim-unittest": 26919,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27935,
+    "itemsTotal": 27944,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -439,21 +439,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22608,
-    "casesAddressableThroughTheSurface": 21289,
+    "caseItemsInCatalog": 22614,
+    "casesAddressableThroughTheSurface": 21295,
     "collidingIdentities": 24,
-    "distinctCaseIdentities": 22582,
+    "distinctCaseIdentities": 22588,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3431,
-      "compared": 3440,
+      "agree": 3434,
+      "compared": 3443,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3440,
+    "sourcesAddressableThroughTheSurface": 3443,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3448,
-    "trackedStaticCaseCount": 21705
+    "trackedNimSuiteSources": 3451,
+    "trackedStaticCaseCount": 21711
   },
   "schemaVersion": 2,
   "surface": {
@@ -2596,6 +2596,7 @@
     "tests/integration/t_cli_repro_lock_explain.nim",
     "tests/integration/t_client_gates_search_both_store_roots.nim",
     "tests/integration/t_clone_action_honors_partial_blobless_and_single_branch.nim",
+    "tests/integration/t_clone_refuses_option_shaped_lock_and_manifest_urls.nim",
     "tests/integration/t_closed_launch_pins_its_environment.nim",
     "tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim",
     "tests/integration/t_cloud_attestation_launch_manifest_identity.nim",
@@ -2703,6 +2704,7 @@
     "tests/integration/t_develop_refuses_unreadable_backend_of_any_kind.nim",
     "tests/integration/t_develop_repo_own_lock_outranks_the_root_lock.nim",
     "tests/integration/t_develop_reports_committed_lock_read_failures.nim",
+    "tests/integration/t_develop_reset_and_prune_delete_only_what_they_own.nim",
     "tests/integration/t_develop_selectors_compose_in_fixed_order.nim",
     "tests/integration/t_develop_set_is_union_of_all_backends.nim",
     "tests/integration/t_develop_warns_and_names_omitted_personal_repos.nim",
@@ -2952,6 +2954,7 @@
     "tests/integration/t_lock_is_read_from_the_content_under_evaluation.nim",
     "tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim",
     "tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim",
+    "tests/integration/t_lock_pinned_fetch_stays_inside_its_cache.nim",
     "tests/integration/t_lock_publish_hook_refusal_is_not_read_as_connectivity.nim",
     "tests/integration/t_lock_publish_recovers_verified_ahead_chain.nim",
     "tests/integration/t_lock_refresh_and_validate_without_building.nim",

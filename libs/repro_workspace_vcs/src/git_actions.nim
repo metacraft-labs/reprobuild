@@ -52,6 +52,7 @@ import repro_hash
 import git_tool
 import git_fast_forward
 import clone_integrity
+import vcs_argv_values
 from shared_clones import prepareSharedBare, sharedBareFetchArgs,
   sharedBareSafetyArgs, canonicalRemoteIdentity,
   checkRegisteredLeaves, messages, registerLeafWithPool,
@@ -919,7 +920,8 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   if head.exitCode == 0:
     let headSha = head.output.strip()
     let tips = runGitQuery(payload,
-      ["-C", repoPath, "ls-remote", "--heads", queryRemote])
+      ["-C", repoPath, "ls-remote", "--heads", "--end-of-options",
+       queryRemote])
     if tips.exitCode != 0:
       return (ok: false, published: false, scopedRemote: answeredScope,
         diagnostic: "cannot reach remote '" & queryRemote &
@@ -938,7 +940,7 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
       if runGitQuery(payload, ["-C", repoPath, "cat-file", "-e",
           tipSha & "^{commit}"]).exitCode != 0:
         discard runGitQuery(payload, ["-C", repoPath, "fetch", "--no-tags",
-          "--quiet", queryRemote, tipSha])
+          "--quiet", "--end-of-options", queryRemote, tipSha])
       if runGitQuery(payload, ["-C", repoPath, "merge-base",
           "--is-ancestor", headSha, tipSha]).exitCode == 0:
         return (ok: true, published: true, scopedRemote: answeredScope,
@@ -1226,9 +1228,20 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
       result.add("--depth")
       result.add($payload.depth)
 
+  # The url and the revision are a lock's or a manifest's, which a commit can
+  # carry. ``executeWorkspaceVcsAction`` refuses one that begins with `-`; the
+  # argv also ends its options before the url (git >= 2.24), so `--branch`
+  # is placed before that marker, and never clones over `ext::`.
+  proc cloneTail(args: var seq[string]) =
+    if payload.revision.len > 0 and not pinnedCommit:
+      args.add("--branch")
+      args.add(cloneBranchRef(payload.revision))
+    args.add("--end-of-options")
+    args.add(payload.remoteUrl)
+    args.add(target)
   # A local source may itself borrow objects. Disable Git's local copying
   # shortcut so only the explicitly selected reference can become an alternate.
-  var args = @["clone", "--no-local"]
+  var args = @GitNoExtTransport & @["clone", "--no-local"]
   # RA-5: accelerate via the shared bare clone. ``--reference <bare>``
   # leaves ``objects/info/alternates`` pointing at the shared pool (no
   # ``--dissociate``), so the clone reads objects already present in the
@@ -1250,11 +1263,7 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     args.add("--no-checkout")
   for f in accelFlags():
     args.add(f)
-  args.add(payload.remoteUrl)
-  args.add(target)
-  if payload.revision.len > 0 and not pinnedCommit:
-    args.add("--branch")
-    args.add(cloneBranchRef(payload.revision))
+  cloneTail(args)
   var cloneRes = runGit(payload, args)
   # Whether the clone that landed borrows from the shared bare (the fallback
   # below does not).
@@ -1268,14 +1277,10 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     # broken/locked shared bare never breaks init. The RA-14 accelerators
     # are kept — they are independent of the shared bare.
     discard removeCloneTargetSafely(target, cwd)
-    var plain = @["clone", "--no-local"]
+    var plain = @GitNoExtTransport & @["clone", "--no-local"]
     for f in accelFlags():
       plain.add(f)
-    plain.add(payload.remoteUrl)
-    plain.add(target)
-    if payload.revision.len > 0 and not pinnedCommit:
-      plain.add("--branch")
-      plain.add(cloneBranchRef(payload.revision))
+    cloneTail(plain)
     borrowsFromPool = false
     let cloned = runGit(payload, plain)
     cloned
@@ -1443,7 +1448,7 @@ proc remoteLacksBranch(payload: GitVcsPayload;
   ## unreachable, unknown remote), so a caller never reads a network failure
   ## as an absent branch.
   let probe = runGit(payload, ["-C", target, "ls-remote", "--exit-code",
-    "--heads", remoteName, "refs/heads/" & branchName])
+    "--heads", "--end-of-options", remoteName, "refs/heads/" & branchName])
   probe.exitCode == 2
 
 proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
@@ -1467,6 +1472,9 @@ proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
   if payload.depth > 0:
     fetchArgs.add("--depth")
     fetchArgs.add($payload.depth)
+  # The remote name is a manifest's: ``payloadArgvRefusal`` refused one that
+  # begins with `-`, and it is passed after `--end-of-options` regardless.
+  fetchArgs.add("--end-of-options")
   fetchArgs.add(payload.remoteName)
   # A branch-scoped fetch names the branch it refreshes as an explicit
   # refspec. Without one, ``git fetch <remote>`` fetches whatever the
@@ -1685,8 +1693,11 @@ proc executeForkBranch(payload: GitVcsPayload;
       return failed("fork-branch-source-missing",
         "commit " & wanted & " is absent from " & target &
           " and no source checkout was supplied to fetch it from")
-    let fetched = runGit(payload,
-      ["-C", target, "fetch", "--no-tags", payload.remoteUrl, wanted])
+    # After `--end-of-options`, and never over `ext::`: neither value is
+    # read as an option, whatever a caller handed in.
+    let fetched = runGit(payload, @GitNoExtTransport &
+      @["-C", target, "fetch", "--no-tags", "--end-of-options",
+        payload.remoteUrl, wanted])
     if fetched.exitCode != 0:
       return failed("fork-branch-fetch-failed",
         "could not fetch " & wanted & " from " & payload.remoteUrl &
@@ -1878,8 +1889,11 @@ proc executeRefreshBare(payload: GitVcsPayload;
         except OSError as e:
           return failed("refresh-bare-parent-failed",
             "could not create cache parent " & parent & ": " & e.msg)
-      let res = runGit(payload,
-        ["clone", "--bare", "--no-local", "--quiet", payload.remoteUrl, bare])
+      # The url is a manifest's or an import's: after `--end-of-options`
+      # and never over `ext::` (``payloadArgvRefusal`` refused an option).
+      let res = runGit(payload, @GitNoExtTransport &
+        @["clone", "--bare", "--no-local", "--quiet", "--end-of-options",
+          payload.remoteUrl, bare])
       if res.exitCode != 0:
         if dirExists(bare / "objects") or dirExists(bare / ".git"):
           let prepared = prepareSharedBare(payload.binaryPath, bare)
@@ -1970,10 +1984,12 @@ proc executeRemoteBranchProbe(payload: GitVcsPayload;
     let remote =
       if payload.remoteName.len > 0: payload.remoteName
       else: "origin"
-    args = @["-C", source, "ls-remote", "--heads", remote, branch]
+    args = @["-C", source, "ls-remote", "--heads", "--end-of-options", remote,
+      branch]
   elif payload.remoteUrl.len > 0:
     source = payload.remoteUrl
-    args = @["ls-remote", "--heads", "--", payload.remoteUrl, branch]
+    args = @GitNoExtTransport &
+      @["ls-remote", "--heads", "--", payload.remoteUrl, branch]
   else:
     return failed("remote-branch-probe-no-source",
       "remote branch probe requires a checkout or remote URL")
@@ -2435,6 +2451,32 @@ proc payloadMagicLine(text: string): string =
   let nl = text.find('\n')
   if nl < 0: text else: text[0 ..< nl]
 
+proc payloadArgvRefusal(payload: GitVcsPayload): string =
+  ## Why ``payload`` carries a value git would read as an option, or "".
+  ##
+  ## Every field below reaches git argv in some arm, and every one of them can
+  ## come from committed content: `repro develop --all` clones a `repro.lock`
+  ## url at its revision, `repro ws sync` / `ws pull` / `workspace init` clone
+  ## and fetch the manifests' urls, remotes and branches. A url that begins
+  ## with `-` is an option to `git clone` (`--upload-pack=<cmd>` runs a
+  ## command once a second positional is present), and a revision, branch or
+  ## remote name that does is one to `fetch`, `switch`, `checkout`, `reset`
+  ## and `ls-remote`. None of them has a valid value that begins with `-`, so
+  ## such a payload is refused before any git runs, whichever caller built it.
+  for (field, value) in [("url", payload.remoteUrl),
+                         ("remote name", payload.remoteName),
+                         ("branch", payload.branchName),
+                         ("revision", payload.revision),
+                         ("base revision", payload.baseSha)]:
+    if gitOptionShaped(value):
+      return "REFUSED: the " & field & " " & argvValueShown(value) &
+        " begins with '-', so git would read it as an option rather than " &
+        "as a " & field & "; it comes from a lock or a workspace manifest, " &
+        "which a commit can carry. Correct the lock or manifest that " &
+        "records it (or revert the commit that introduced it); nothing was " &
+        "run"
+  ""
+
 proc executeWorkspaceVcsAction(action: BuildAction): ActionResult {.gcsafe.} =
   ## Single dispatcher that the engine sees as the registered
   ## ``WorkspaceVcsExecutor``. The dispatcher reads the magic at the
@@ -2466,6 +2508,11 @@ proc executeWorkspaceVcsAction(action: BuildAction): ActionResult {.gcsafe.} =
   let receiptPath =
     if receiptRel.isAbsolute or action.cwd.len == 0: receiptRel
     else: action.cwd / receiptRel
+  let unsafe = payloadArgvRefusal(payload)
+  if unsafe.len > 0:
+    result = failed("argv-value-refused", unsafe)
+    result.id = action.id
+    return
   case payload.op
   of gvoClone: result = executeClone(payload, action.cwd, receiptPath)
   of gvoFetch: result = executeFetch(payload, action.cwd, receiptPath)
