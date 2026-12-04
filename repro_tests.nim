@@ -30301,6 +30301,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g10",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_lock_update_refuses_lock_values_git_would_read_as_options.nim",
+    binary: "build/test-bin/t_lock_update_refuses_lock_values_git_would_read_as_options",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let reproBin = getEnv(\"REPROBUILD_REPRO\","),
+  TestSpec(
     source: "tests/integration/t_lock_update_rewrites_exact_pin_in_both_recipes.nim",
     binary: "build/test-bin/t_lock_update_rewrites_exact_pin_in_both_recipes",
     defines: @[],

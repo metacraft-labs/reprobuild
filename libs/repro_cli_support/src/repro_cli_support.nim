@@ -65871,6 +65871,13 @@ proc flakeNotWrittenDiagnostic*(moves: openArray[FlakePlannedMove];
 proc shortRev(rev: string): string =
   if rev.len >= 12: rev[0 ..< 12] else: rev
 
+proc pinRevShown(rev: string): string =
+  ## A pinned revision as a message shows it: a full commit id as it is, and
+  ## anything else (a lock's value, which a commit can carry) escaped and
+  ## double-quoted, so it reads as data and never as part of a command.
+  if isExactRevision(rev): rev
+  else: strutils.escape(if rev.len > 120: rev[0 ..< 120] & "..." else: rev)
+
 proc pinRegressionShellWord(value: string): string =
   ## ``value`` as one shell word: bare when it needs no quoting — sibling
   ## names and comma-separated lists of them, which is what these messages
@@ -65923,8 +65930,10 @@ proc classifySiblingPin*(identity: GitToolIdentity;
   if headRev.len == 0:
     return (relation: sprUnknown, aheadBy: 0, behindBy: 0, detail:
       "the checkout's HEAD could not be read")
+  # ``pinnedRev`` is a lock's, which a commit can carry: after
+  # `--end-of-options`, so it is never read as an option.
   let present = gitRunPlain(identity,
-    ["-C", dir, "cat-file", "-e", pinnedRev & "^{commit}"])
+    ["-C", dir, "cat-file", "-e", "--end-of-options", pinnedRev & "^{commit}"])
   if present.code != 0:
     return (relation: sprUnprovable, aheadBy: 0, behindBy: 0, detail:
       "the pinned revision " & shortRev(pinnedRev) & " is not present in " &
@@ -65940,7 +65949,7 @@ proc classifySiblingPin*(identity: GitToolIdentity;
   # closed on it with no remedy (reprobuild-pm issue
   # `2026-10-12-release-commit-pin-refused-by-commit-and-push-gates.md`).
   let counts = gitRunPlainQuery(identity,
-    ["-C", dir, "rev-list", "--left-right", "--count",
+    ["-C", dir, "rev-list", "--left-right", "--count", "--end-of-options",
      pinnedRev & "..." & headRev])
   if counts.code != 0:
     return (relation: sprUnknown, aheadBy: 0, behindBy: 0, detail:
@@ -65984,7 +65993,9 @@ proc pinRegressionDistance*(r: PinRegression): string =
       $r.aheadBy & " only in the checkout, " & $r.behindBy &
       " only in the pin)"
   of sprUnprovable:
-    "pinned commit " & r.pinned & " not present in " & r.path
+    "pinned commit " & pinRevShown(r.pinned) & " not present in " &
+      (if r.path.len > 0: r.path
+       else: "the repository fetched from the lock's url")
   of sprAhead:
     "ahead by " & $r.aheadBy & " commit(s)"
   of sprAt:
@@ -65993,8 +66004,8 @@ proc pinRegressionDistance*(r: PinRegression): string =
     "relation unknown"
 
 proc pinRegressionLogFragment*(r: PinRegression): string =
-  r.sibling & " " & pinRegressionDistance(r) & " (pinned " & r.pinned &
-    ", observed " & r.observed & ")"
+  r.sibling & " " & pinRegressionDistance(r) & " (pinned " &
+    pinRevShown(r.pinned) & ", observed " & pinRevShown(r.observed) & ")"
 
 proc pinRegressionAllowedLine*(r: PinRegression;
     via = PinRegressionAllowEnv): string =
@@ -66045,6 +66056,9 @@ proc pinRegressionForwardCommands*(r: PinRegression; workspaceRoot: string;
     identity: GitToolIdentity): seq[string] =
   ## The commands that bring the checkout forward, most precise first. Every
   ## element is one command line that runs where the refusal is printed.
+  # Without a checkout there is nothing to run `git -C` in: the direction was
+  # judged in a mirror fetched from the lock's url, which the user never sees.
+  if r.path.len == 0: return
   let sync = pinRegressionSyncCommand(workspaceRoot, r.repo)
   case r.relation
   of sprBehind:
@@ -66057,10 +66071,12 @@ proc pinRegressionForwardCommands*(r: PinRegression; workspaceRoot: string;
       "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     if up.code == 0 and up.output.strip().len > 0 and
         gitRunPlain(identity, ["-C", r.path, "merge-base", "--is-ancestor",
-          r.pinned, "@{u}"]).code == 0:
+          "--end-of-options", r.pinned, "@{u}"]).code == 0:
       target = up.output.strip()
-    result.add("git -C " & remedyPathWord(r.path) & " merge --ff-only " &
-      quoteShellPosix(target))
+    # The pin is the lock's: a command names it only when it is a commit id.
+    if target != r.pinned or isExactRevision(r.pinned):
+      result.add("git -C " & remedyPathWord(r.path) & " merge --ff-only " &
+        quoteShellPosix(target))
     if sync.len > 0: result.add(sync)
   of sprDiverged:
     # `repro ws sync` also migrates a force-pushed or rewritten history, the
@@ -66121,13 +66137,15 @@ proc renderPinRegressionRefusal*(refused: openArray[PinRegression];
     elif r.path.len == 0:
       # Nothing to judge the direction in, and nothing to run a command in.
       result.add("  " & pinRegressionSubject(r) & ": " &
-        pinRegressionDistance(r) & " — pinned " & r.pinned & ", observed " &
-        r.observed & " (no checkout to judge the direction in)")
+        pinRegressionDistance(r) & " — pinned " & pinRevShown(r.pinned) &
+        ", observed " & pinRevShown(r.observed) &
+        " (no checkout to judge the direction in)")
       continue
     else:
       result.add("  " & pinRegressionSubject(r) & ": " &
-        pinRegressionDistance(r) & " — pinned " & r.pinned & ", observed " &
-        r.observed & " (checkout " & remedyProsePath(r.path) & ")")
+        pinRegressionDistance(r) & " — pinned " & pinRevShown(r.pinned) &
+        ", observed " & pinRevShown(r.observed) & " (checkout " &
+        remedyProsePath(r.path) & ")")
     let forward = pinRegressionForwardCommands(r, workspaceRoot, identity)
     for i, cmd in forward:
       let lead =
@@ -66136,6 +66154,18 @@ proc renderPinRegressionRefusal*(refused: openArray[PinRegression];
           "fetch it so the direction can be decided"
         else: "bring the checkout forward"
       result.add("      " & lead & ": `" & cmd & "`")
+    if r.path.len == 0:
+      # Judged in a mirror fetched from the lock's url: there is no checkout
+      # here for a `git -C` command to run in.
+      result.add("      there is no checkout of it here to fetch into or to " &
+        "list what this " & action & " would drop; check it out in the " &
+        "workspace first")
+      continue
+    if not (isExactRevision(r.observed) and isExactRevision(r.pinned)):
+      # A lock's value that is not a commit id is never put in a command.
+      result.add("      the pinned value is not a commit id, so no command " &
+        "is suggested to list what this " & action & " would drop")
+      continue
     let dropped = "git -C " & remedyPathWord(r.path) & " log --oneline " &
       quoteShellPosix(r.observed & ".." & r.pinned)
     if r.relation == sprUnprovable:
@@ -67229,9 +67259,13 @@ proc gatherConsistencyInputs(repoRoot: string; source: ConsistencySource;
   result.resolveRef = proc (depAbs, gitRef: string): string =
     ## A `sourceRevision` that names a ref, resolved in the producer checkout.
     if gitForRefs.len == 0 or not dirExists(extendedPath(depAbs)): return ""
+    # The ref is the producer recipe's, which a commit can carry: one that
+    # begins with `-` names no ref and is refused, and the rest are passed
+    # after `--end-of-options`, so none is read as an option.
+    if gitRef.startsWith("-"): return ""
     try:
       let res = execCmdEx(quoteShell(gitForRefs) & " -C " &
-        quoteShell(depAbs) & " rev-parse --verify --quiet " &
+        quoteShell(depAbs) & " rev-parse --verify --quiet --end-of-options " &
         quoteShell(gitRef & "^{commit}"), options = {poUsePath},
         env = scrubbedGitRepositoryEnv())
       if res.exitCode == 0:
@@ -111855,6 +111889,22 @@ proc nixSaid(output: string): string =
   for line in output.splitLines():
     if line.strip().len > 0: result.add("\n  nix: " & line)
 
+proc lockUpdateFetchUrl(url: string): string =
+  ## The url `git fetch` is handed for a lock's ``url``: a `git+` flake
+  ## reference without its scheme prefix and its query.
+  if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
+
+proc lockValueShown(value: string): string =
+  ## A lock's value quoted in a refusal: escaped, so a control character in a
+  ## hostile lock never reaches the terminal, and bounded.
+  strutils.escape(if value.len > 120: value[0 ..< 120] & "..." else: value)
+
+proc lockGitOptionProblem(value: string): bool =
+  ## A url or ref that git would read as an option: it begins with `-`.
+  ## `--end-of-options` stops that where git honours it, and the lock is
+  ## refused anyway, so no other tool or later caller meets the value.
+  value.startsWith("-")
+
 proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
     revisions: openArray[string]; dir: string): string =
   ## A bare, blob-less mirror of ``url`` at ``dir`` holding the commits of
@@ -111866,18 +111916,31 @@ proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
   ## an unadvertised id is asked for its branches and tags instead.
   if url.len == 0:
     return "the lock records no url to fetch it from"
+  # The url and the revisions are the lock's, which a commit can carry. The
+  # caller refuses such a lock first (``executeLockUpdate``); this holds the
+  # line for any other caller: nothing that git could read as an option.
+  if lockGitOptionProblem(url):
+    return "the url " & lockValueShown(url) & " begins with '-', so git " &
+      "would read it as an option"
+  for r in revisions:
+    if r.len > 0 and not isExactRevision(r):
+      return "the revision " & lockValueShown(r) & " is not a full commit id"
   let init = gitRunPlain(git, ["init", "-q", "--bare", dir])
   if init.code != 0:
     return "`git init --bare " & dir & "` failed (" & init.output.strip() & ")"
   var wanted: seq[string]
   for r in revisions:
     if r.len > 0 and r notin wanted: wanted.add(r)
-  let byId = gitRunPlain(git, @["-C", dir, "fetch", "-q",
-    "--filter=blob:none", "--no-tags", url] & wanted)
+  # After `--end-of-options` (git >= 2.24), so neither the url nor a
+  # revision can be read as an option (`--upload-pack=...` runs a command),
+  # and never over `ext::`.
+  let byId = gitRunPlain(git, @["-C", dir, "-c", "protocol.ext.allow=never",
+    "fetch", "-q", "--filter=blob:none", "--no-tags", "--end-of-options",
+    url] & wanted)
   if byId.code == 0: return ""
-  let byRefs = gitRunPlain(git, ["-C", dir, "fetch", "-q",
-    "--filter=blob:none", url, "+refs/heads/*:refs/heads/*",
-    "+refs/tags/*:refs/tags/*"])
+  let byRefs = gitRunPlain(git, ["-C", dir, "-c", "protocol.ext.allow=never",
+    "fetch", "-q", "--filter=blob:none", "--end-of-options", url,
+    "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"])
   if byRefs.code == 0: return ""
   "fetching " & url & " failed (" & byRefs.output.strip() & ")"
 
@@ -112055,6 +112118,70 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
       req.dependency & "') is resolved by neither " & flakeLockPath &
       " nor " & reproLockPath & ", so there is no resolution to move; " &
       "nothing was written")
+  # ---- (2b) the lock's values that reach git and nix argv ------------------
+  # A lock is committed content, so a teammate's commit or a pull request
+  # chooses its urls, refs and revisions, and this command hands them to
+  # `git fetch` (the mirror below), to the direction checks and to nix. A
+  # url or ref that begins with `-` is read by git as an option, and some
+  # options run a command; `git fetch` reads options after positional
+  # arguments too, so a "revision" is no safer. Every value of every
+  # resolution of the repository is checked here, before any of them reaches
+  # a subprocess, and the git calls also mark the end of their options.
+  var unsafe: seq[string]
+  proc checkUrl(lockPath, subject, url: string) =
+    if lockGitOptionProblem(url) or lockGitOptionProblem(lockUpdateFetchUrl(url)):
+      unsafe.add("REFUSED: " & lockPath & ": " & subject & " records url " &
+        lockValueShown(url) & ", which begins with '-', so git would read " &
+        "it as an option rather than as a repository")
+  proc checkRef(lockPath, subject, gitRef: string) =
+    if lockGitOptionProblem(gitRef):
+      unsafe.add("REFUSED: " & lockPath & ": " & subject & " records ref " &
+        lockValueShown(gitRef) & ", which begins with '-', so git would " &
+        "read it as an option")
+  proc checkRev(lockPath, subject, rev: string) =
+    if rev.len > 0 and not isExactRevision(rev):
+      unsafe.add("REFUSED: " & lockPath & ": " & subject & " records " &
+        "revision " & lockValueShown(rev) & ", which is not a full commit " &
+        "id (40 or 64 hex digits); a lock records exact object ids only")
+  for i in reproOfRepo:
+    let d = ld.deps[i]
+    let subject = "dependency '" & d.name & "'"
+    checkUrl(reproLockPath, subject, d.coordinates.url)
+    checkRev(reproLockPath, subject, d.coordinates.revision)
+  if flakeOfRepo.len > 0:
+    var nodes: JsonNode
+    try:
+      nodes = parseJson(inputs.flakeLock.text){"nodes"}
+    except CatchableError:
+      nodes = nil
+    for r in flakeOfRepo:
+      let subject = "dependency '" & r.input & "' (flake input)"
+      if lockGitOptionProblem(r.input):
+        unsafe.add("REFUSED: " & flakeLockPath & ": the flake input name " &
+          lockValueShown(r.input) & " begins with '-', so nix would read " &
+          "it as an option")
+      checkUrl(flakeLockPath, subject, r.url)
+      checkRev(flakeLockPath, subject, r.lockedRev)
+      checkRev(flakeLockPath, subject, r.originalRev)
+      let node = if nodes.isNil or nodes.kind != JObject: nil
+                 else: nodes{r.node}
+      if node.isNil or node.kind != JObject: continue
+      for side in ["locked", "original"]:
+        let attrs = node{side}
+        if attrs.isNil or attrs.kind != JObject: continue
+        for key in ["url", "ref"]:
+          let v = attrs{key}
+          if v.isNil or v.kind != JString: continue
+          if key == "url": checkUrl(flakeLockPath, subject, v.getStr())
+          else: checkRef(flakeLockPath, subject, v.getStr())
+  if unsafe.len > 0:
+    result.exitCode = LockUpdateExitFailed
+    for line in unsafe: result.refusal.add(line)
+    result.refusal.add("the lock is not acted on: correct it (or revert " &
+      "the commit that introduced it), then run this again; nothing was " &
+      "written")
+    result.refusal.add(lockReadLine)
+    return
   # The sibling checkout: the workspace repo of that identity, else the
   # checkout a `repro.lock` entry points at.
   var checkout = ""
@@ -112075,8 +112202,8 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         checkoutRepo = ld.deps[i].name
         break
   proc revParse(dir, spec: string): string =
-    let res = gitRunPlainQuery(git, ["-C", dir, "rev-parse", "--verify", "--quiet",
-      spec & "^{commit}"])
+    let res = gitRunPlainQuery(git, ["-C", dir, "rev-parse", "--verify",
+      "--quiet", "--end-of-options", spec & "^{commit}"])
     if res.code == 0 and isExactRevision(res.output.strip()):
       res.output.strip().toLowerAscii()
     else: ""
@@ -112088,17 +112215,19 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   var checkoutHead = ""
   if checkout.len > 0: checkoutHead = revParse(checkout, "HEAD")
   if req.target.len > 0:
-    if isExactRevision(req.target):
-      target = req.target.toLowerAscii()
-    elif checkout.len > 0:
-      target = revParse(checkout, req.target)
-      if target.len == 0:
-        refuseNow(LockUpdateExitUsage, "--to " & req.target & " does not " &
-          "resolve to a commit in " & checkout & "; nothing was written")
-    else:
-      refuseNow(LockUpdateExitUsage, "--to " & req.target & " is not a full " &
-        "commit id, and there is no checkout of " & identity & " here to " &
-        "resolve it in; pass the commit id; nothing was written")
+    # `--to` reaches git argv (the mirror fetch, the direction checks) and is
+    # written into both locks, so, like every revision a lock records, it is
+    # a full commit id. A ref is resolved by the user, never passed to git.
+    if not isExactRevision(req.target):
+      refuseNow(LockUpdateExitUsage, "REFUSED: --to " &
+        lockValueShown(req.target) & " is not a full commit id (40 or 64 " &
+        "hex digits); name the target by its commit id" &
+        (if checkout.len > 0:
+           " (`git -C " & remedyPathWord(checkout) &
+             " rev-parse --verify --end-of-options <ref>^{commit}` prints it)"
+         else: "") &
+        "; nothing was written")
+    target = req.target.toLowerAscii()
     targetSource = "--to"
   elif checkoutHead.len > 0:
     # The reason the `flake.lock` refresh skips a dirty sibling
@@ -112187,8 +112316,7 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
       if url.len == 0 and r.url.len > 0 and not r.url.startsWith("path:"):
         url = r.url
       revs.add(r.lockedRev.toLowerAscii())
-    let fetchUrl =
-      if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
+    let fetchUrl = lockUpdateFetchUrl(url)
     try:
       let scratch = createTempDir("repro-lock-update-", "")
       let dir = scratch / "mirror.git"
