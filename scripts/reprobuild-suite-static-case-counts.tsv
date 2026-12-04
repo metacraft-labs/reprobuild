@@ -3468,7 +3468,7 @@ tests/unit/test_bump_version.py	python	6
 tests/unit/test_check_doc_anchors.py	python	14
 tests/unit/test_check_markdown_link_targets.py	python	12
 tests/unit/test_check_markdown_links_stay_in_repo.py	python	18
-tests/unit/test_check_private_pm_references.py	python	14
+tests/unit/test_check_private_pm_references.py	python	17
 tests/unit/test_check_superseded_doc_pointers.py	python	3
 tests/unit/test_ci_bootstrap_logs.py	python	5
 tests/unit/test_ci_nix_builder_logs.py	python	9
