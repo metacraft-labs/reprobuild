@@ -29,7 +29,13 @@
 ## unprivileged user gets in a user and mount namespace of its own
 ## (`unshare -rm`, then a nested user namespace mapping back to the real uid
 ## so the build does not run as root); a host that does not allow one skips
-## those cases with the reason.
+## those cases with the reason. In that namespace the host's RunQuota
+## rendezvous directory is owned by an unmapped uid (65534) and the client
+## rightly refuses it, so the namespace re-presents the host's socket in a
+## rendezvous directory the caller owns
+## (`repro_test_support/namespaced_runquota`): the namespaced builds are
+## admitted by the same daemon as the `/dev/shm` ones, not run without
+## RunQuota, whose admission path is not the one the other cases measure.
 ##
 ## Falsifiability: making `dropsAsVolatileRuntimeState` ignore the scope (the
 ## prefix-only fold) fails the added-file case on `/dev/shm` and the
@@ -50,6 +56,7 @@ when defined(posix):
 
 import repro_test_support
 import repro_test_support/reasoned_skip
+import repro_test_support/namespaced_runquota
 import repro_lock
 
 proc reproBinary(): string =
@@ -197,11 +204,13 @@ proc bootstrapCompilerEnv(): string =
 proc buildInNamespace(fx: Fixture; mounts, workDir: string):
     tuple[code: int; output: string] =
   ## `mounts` runs as root of a fresh user and mount namespace; the build
-  ## then runs in `workDir`, back under the real uid and gid.
+  ## then runs in `workDir`, back under the real uid and gid, reaching the
+  ## host's RunQuota daemon through a rendezvous the caller owns.
   let (uid, gid) = ids()
-  let inner = "cd " & quoteShell(workDir) & " && " & bootstrapCompilerEnv() &
-    fx.buildCommand()
-  let outer = mounts & " && exec unshare --map-user=" & uid &
+  let reach = runquotaReachInNamespace(fx.scratch)
+  let inner = "cd " & quoteShell(workDir) & " && " & reach.env &
+    bootstrapCompilerEnv() & fx.buildCommand()
+  let outer = reach.withMounts(mounts) & " && exec unshare --map-user=" & uid &
     " --map-group=" & gid & " sh -c " & quoteShell(inner)
   let res = execCmdEx("unshare -rm sh -c " & quoteShell(outer) & " 2>&1")
   (code: res.exitCode, output: res.output)
