@@ -23,6 +23,7 @@ import runquota_client/pressure_text
 import repro_runquota/build_pressure
 import repro_runquota/action_memory_cap
 import repro_runquota/store_status
+import repro_runquota/session_unavailable
 
 export action_memory_cap
 # The helper's command line is declared in repro's description; only its
@@ -2894,14 +2895,9 @@ proc openRunQuotaSession*(name = "reprobuild action";
     raised.failure = classifyRunQuotaFailure(endpoint, err)
     raise raised
 
-proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
-                                        daemonBinary = locatedRunQuotaDaemonBinary()):
-    string =
-  ## The build engine's error when it must have a lease and cannot open a
-  ## session (`fallbackToRunQuotaBypass` is false). `underlying` is the
-  ## session's error, `endpoint` the endpoint it used ("" when unknown), and
-  ## `daemonBinary` the `runquotad` this invocation would start ("" when
-  ## none was found).
+proc runQuotaSessionUnreachableText(underlying, endpoint,
+                                    daemonBinary: string): string =
+  ## The human part of `runQuotaSessionUnreachableMessage`.
   ##
   ## IT TELLS THE OPERATOR TO BUILD OR INSTALL A DAEMON ONLY WHEN NONE WAS
   ## FOUND. With one present the remedy said the same thing anyway -- build
@@ -2956,6 +2952,26 @@ proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
   if not result.endsWith("."):
     result.add "."
 
+proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
+                                        daemonBinary = locatedRunQuotaDaemonBinary()):
+    string =
+  ## The build engine's error when it must have a lease and cannot open a
+  ## session (`fallbackToRunQuotaBypass` is false). `underlying` is the
+  ## session's error, `endpoint` the endpoint it used ("" when unknown), and
+  ## `daemonBinary` the `runquotad` this invocation would start ("" when
+  ## none was found).
+  ##
+  ## The text (`runQuotaSessionUnreachableText`) ends with one record line
+  ## (`repro_runquota/session_unavailable`) carrying the same three facts.
+  ## The pre-push gate and `repro lock refresh` recognise the failure by it,
+  ## never by this wording, and say that RunQuota, not the recipe, could not
+  ## serve the solve (Unified-Locking-And-Hooks.md §13.5, "A solve RunQuota
+  ## could not serve", amended 2026-12-04).
+  runQuotaSessionUnreachableText(underlying, endpoint, daemonBinary) & "\n" &
+    runQuotaSessionUnavailableRecord(RunQuotaSessionUnavailable(
+      endpoint: endpoint, daemonBinary: daemonBinary,
+      underlying: underlying))
+
 proc runQuotaSessionRefusedMessage*(failure: RunQuotaEndpointFailure): string =
   ## The build engine's error when it must have a lease and the endpoint
   ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`). Unlike
@@ -2963,10 +2979,21 @@ proc runQuotaSessionRefusedMessage*(failure: RunQuotaEndpointFailure): string =
   ## install or start -- one is there -- but the classified reason and the
   ## hint that names the group this process lacks. The first sentence is
   ## the same, because release smoke checks look for it.
+  ##
+  ## It ends with the same record line as
+  ## `runQuotaSessionUnreachableMessage`: a refused endpoint did not serve
+  ## the session either, and the pre-push gate and `repro lock refresh` must
+  ## not blame the recipe for it (Unified-Locking-And-Hooks.md §13.5, "A
+  ## solve RunQuota could not serve"). Its `underlying` is the classified
+  ## reason; the hint is in the text above it. No `runquotad` was looked
+  ## for, so `daemon-binary` is empty.
+  let reason = runQuotaFailureReason(failure)
   "runquota daemon unreachable and bypass is disabled. Underlying error: " &
-    withRunQuotaHint(runQuotaFailureReason(failure) & ".", failure) &
+    withRunQuotaHint(reason & ".", failure) &
     " Otherwise bypass runquota explicitly with `" & RunQuotaBypassFlag &
-    "` or `REPROBUILD_NO_RUNQUOTA=1`."
+    "` or `REPROBUILD_NO_RUNQUOTA=1`.\n" &
+    runQuotaSessionUnavailableRecord(RunQuotaSessionUnavailable(
+      endpoint: failure.endpoint, underlying: reason))
 
 proc runQuotaEndpointText*(): string
   ## Defined below, with the queue diagnostics.

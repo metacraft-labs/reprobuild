@@ -78,6 +78,9 @@ from repro_project_dsl/engine_recipe_skew import parseEngineRecipeSkew,
   engineRecipeSkewRemedy, compareVersions
 from repro_interface_artifacts/engine_sdk_mismatch import EngineSdkMismatch,
   parseEngineSdkMismatch, engineSdkMismatchSentence
+from repro_runquota/session_unavailable import
+  parseRunQuotaSessionUnavailable, runQuotaSessionUnavailableSentence,
+  runQuotaSessionUnavailableFields
 from repro_project_dsl/completion_files import
   CompletionFilesProducerName, producerArgv
 import repro_core/tool_input_check_policies
@@ -78965,7 +78968,7 @@ proc roleBranchAdvancedFailure(declared: tuple[role, branch: string];
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):
     tuple[examined, stale, unverified, engineOlderThanEnvelope,
-          engineRecipeSdkMismatch: bool;
+          engineRecipeSdkMismatch, runQuotaUnavailable: bool;
           evidence, remediation: string]
   ## Forward declaration; defined beside ``unreachedDevelopSiblings``, whose
   ## solve-completeness rule it shares with ``repro lock refresh``.
@@ -80518,7 +80521,8 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # outside a workspace: the derivation could not run truthfully, and its
     # compile is exactly what that refusal exists to spare.
     var depSet: tuple[examined, stale, unverified,
-                      engineOlderThanEnvelope, engineRecipeSdkMismatch: bool;
+                      engineOlderThanEnvelope, engineRecipeSdkMismatch,
+                      runQuotaUnavailable: bool;
                       evidence, remediation: string]
     if not needsWorkspace:
       try:
@@ -80527,6 +80531,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
       except CatchableError as err:
         depSet = (examined: true, stale: false, unverified: true,
           engineOlderThanEnvelope: false, engineRecipeSdkMismatch: false,
+          runQuotaUnavailable: false,
           evidence: "the dependency set could not be verified: " & err.msg,
           remediation: "investigate the failure (" & err.msg &
             "), then re-push")
@@ -80543,6 +80548,10 @@ proc executeCheckPrePush(parsed: CheckArgs;
           # not compile against the recipe's SDK -- not the recipe's fault.
           elif depSet.engineRecipeSdkMismatch:
             "gate_engine_recipe_sdk_mismatch"
+          # §13.5 (amended 2026-12-04): RunQuota could not serve the solve's
+          # leased edges -- not the recipe's fault either.
+          elif depSet.runQuotaUnavailable:
+            "gate_runquota_unavailable"
           else: "committed_lock_dependency_set_unverified",
         remediation: depSet.remediation,
         evidence: depSet.evidence,
@@ -103376,11 +103385,28 @@ proc unreadableRecipeLockRefusal(recipe, failure: string): string =
   ## When the read failed because this engine is older than the envelope
   ## the recipe's SDK writes, that is said FIRST, with the remedy: no edit
   ## to the recipe can clear it, and a reader told only "could not read the
-  ## solve" looks at the recipe.
+  ## solve" looks at the recipe. When the engine could not open the RunQuota
+  ## session the solve needs, the report says that INSTEAD of "could not read
+  ## the solve" (§13.5, "A solve RunQuota could not serve").
   let dir =
     if dirExists(extendedPath(recipe)): recipe else: recipe.parentDir
   let skew = engineEnvelopeSkewOf(failure, dir)
   let mismatch = parseEngineSdkMismatch(failure)
+  let unavailable = parseRunQuotaSessionUnavailable(failure)
+  if unavailable.found and not skew.found and not mismatch.found:
+    # §13.5 (amended 2026-12-04): the engine could not open the RunQuota
+    # session the solve's leased edges need. The recipe is readable, and
+    # "could not read the solve of <recipe>" would send the reader to it;
+    # the report leads with what failed instead. Read from the record the
+    # engine wrote, never from its wording. The engine's error, which
+    # follows, lists the remedies for this process and endpoint. The text
+    # names no command to re-run: the pre-push gate quotes it as the
+    # derivation's error, and there `repro lock refresh` is no remedy.
+    return runQuotaSessionUnavailableSentence(recipe) & " [" &
+      runQuotaSessionUnavailableFields(unavailable.unavailable) & "]; " &
+      "make RunQuota serve this process by one of the remedies the " &
+      "error below lists, and re-run. No lock was written (the " &
+      "committed lock is left as it is): " & failure
   let lead =
     if skew.found:
       engineEnvelopeSkewSentence(skew) & "; " &
@@ -104031,7 +104057,7 @@ proc recipeDependencySet(projectDir: string): RecipeDependencySet =
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):
     tuple[examined, stale, unverified, engineOlderThanEnvelope,
-          engineRecipeSdkMismatch: bool;
+          engineRecipeSdkMismatch, runQuotaUnavailable: bool;
           evidence, remediation: string] =
   ## Unified-Locking-And-Hooks.md §13.5 / §14.9 — does the committed
   ## ``repro.lock`` at ``repoRoot`` carry exactly the dependencies its
@@ -104160,6 +104186,29 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
         "match; " & engineSdkMismatchRemedy(mismatch.mismatch,
           "hooks ensure --vcs --re-anchor " & remedyPathWord(anchorRoot)) &
         ", then re-push"
+      return
+    # §13.5 (amended 2026-12-04): the engine needed a RunQuota lease for the
+    # derivation's provider compile and interface extraction, under a
+    # provisioning mode that may not bypass RunQuota, and no daemon served
+    # its session. The recipe is readable, and `repro lock refresh` from
+    # this process fails the same way, so neither is named as the remedy.
+    # Recognised by the record the engine's refusal ends with
+    # (`parseRunQuotaSessionUnavailable`), never by its wording; the
+    # remedies themselves are the engine's, carried in the derivation's
+    # error, because only the engine knows which daemon it found and which
+    # endpoint and log it used.
+    let unavailable = parseRunQuotaSessionUnavailable(derived.diagnostic)
+    if unavailable.found:
+      result.runQuotaUnavailable = true
+      result.evidence = runQuotaSessionUnavailableSentence(root /
+        CanonicalProjectFileName) & " [" &
+        runQuotaSessionUnavailableFields(unavailable.unavailable) & "]: " &
+        derived.diagnostic
+      result.remediation = "this gate cannot verify " & root /
+        CanonicalProjectFileName & " until RunQuota serves this process; " &
+        "make it serve by one of the remedies the engine's error in the " &
+        "evidence gives (among them the explicit bypass, `--no-runquota` " &
+        "or `REPROBUILD_NO_RUNQUOTA=1`), then re-push"
       return
     result.evidence = "the dependency set " & root / CanonicalProjectFileName &
       " derives could not be computed: " & derived.diagnostic

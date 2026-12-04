@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22614,
-      "suite": 5330
+      "case": 22625,
+      "suite": 5333
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26919,
+      "nim-unittest": 26930,
       "python-pytest": 7,
-      "python-unittest": 1015
+      "python-unittest": 1018
     },
-    "itemsTotal": 27944,
+    "itemsTotal": 27958,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -273,6 +273,21 @@
     },
     {
       "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim::a-solve-runquota-could-not-serve-does-not-blame-the-recipe::the-gate-and-the-refresh-say-runquota-could-not-serve-the-solve",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
+          "startLine": 236
+        },
+        {
+          "file": "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
+          "startLine": 315
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
       "id": "nim-unittest/nim/std/unittest/tests/integration/t_auto_runquota_shared_per_user_daemon.nim::the-shared-per-user-runquotad::two-sequential-invocations-use-one-daemon,-which-outlives-them",
       "occurrences": 2,
       "sites": [
@@ -439,21 +454,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22614,
-    "casesAddressableThroughTheSurface": 21295,
-    "collidingIdentities": 24,
-    "distinctCaseIdentities": 22588,
+    "caseItemsInCatalog": 22625,
+    "casesAddressableThroughTheSurface": 21303,
+    "collidingIdentities": 25,
+    "distinctCaseIdentities": 22598,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3434,
-      "compared": 3443,
+      "agree": 3436,
+      "compared": 3445,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3443,
+    "sourcesAddressableThroughTheSurface": 3445,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3451,
-    "trackedStaticCaseCount": 21711
+    "trackedNimSuiteSources": 3453,
+    "trackedStaticCaseCount": 21719
   },
   "schemaVersion": 2,
   "surface": {
@@ -1714,6 +1729,7 @@
     "libs/repro_resources/tests/t_rss_ssz_envelope_roundtrip.nim",
     "libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim",
     "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
+    "libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim",
     "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim",
     "libs/repro_selfhost/tests/t_self_store_root_matches_the_store.nim",
     "libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim",
@@ -2459,6 +2475,7 @@
     "tests/integration/t_a_sibling_override_excludes_gitignored_build_output.nim",
     "tests/integration/t_a_sibling_whose_pin_is_not_fetched_is_not_recorded.nim",
     "tests/integration/t_a_siblings_clone_transport_does_not_change_its_lock_entry.nim",
+    "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
     "tests/integration/t_a_test_that_reads_an_ignored_file_is_not_certified.nim",
     "tests/integration/t_a_tool_reached_through_run_is_an_input.nim",
     "tests/integration/t_a_worktree_sibling_is_not_invisible_to_the_refresh.nim",

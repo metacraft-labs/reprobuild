@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3451,
-    "pureUnitConsolidationGroups": 100,
-    "pureUnitTests": 871,
+    "nimTestBinaries": 3453,
+    "pureUnitConsolidationGroups": 101,
+    "pureUnitTests": 872,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3515
+    "testEntries": 3517
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1146,6 +1146,19 @@
       "count": 2,
       "defines": [],
       "dependencyShape": [
+        "repro_runquota"
+      ],
+      "owner": "libs/repro_runquota",
+      "sources": [
+        "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
+        "libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
         "repro_local_store",
         "repro_lock",
         "repro_selfhost"
@@ -1924,9 +1937,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1979,
+      "integration": 1980,
       "platform/destructive": 213,
-      "pure unit": 871,
+      "pure unit": 872,
       "unclassified": 419
     },
     "graphOwnedTestArtifacts": [
@@ -2147,9 +2160,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3451,
+    "nimTestBinaryCount": 3453,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3515
+    "testEntryCount": 3517
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -33278,6 +33291,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_runquota_session_unavailable_record",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_runquota"
+      ],
+      "owner": "libs/repro_runquota",
+      "requiresReproBinary": false,
+      "source": "libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_removing_the_pin_makes_the_version_collectable",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -46844,6 +46874,23 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_siblings_clone_transport_does_not_change_its_lock_entry.nim",
       "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
+      "sourceSuiteCount": 2,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
