@@ -18,6 +18,10 @@
 ##   engine retries the session for every launch;
 ## * refused, strict: the build is refused with a message naming the socket
 ##   and `RUNQUOTA_STRICT`, and the marker does NOT exist: nothing ran;
+## * refused, in a build mode that must lease (`fallbackToRunQuotaBypass`
+##   off, as for `--tool-provisioning=from-source`): the error carries the
+##   classified refusal (`EACCES (Permission denied)`, the socket) and the
+##   new-login hint, and offers no daemon to build, install or start;
 ## * a reachable `runquotad` (strict on): no warning, the action ran, and it
 ##   ran under a lease (the result carries a lease id).
 ##
@@ -48,6 +52,17 @@
 ##   (the warning dropped): the refused, non-strict case fails; 2/3 pass.
 ## * `runQuotaUnleasedFallback` ignores `strict`: the strict case fails (the
 ##   build runs the action); 2/3 pass.
+## * (added 2026-12-04, measured against reprobuild `ac03de720` plus the
+##   change that added the must-lease case) the must-lease branch of
+##   `runBuild` without its `refRefused` arm, i.e. reporting a refused
+##   endpoint through `runQuotaSessionUnreachableMessage`: the must-lease
+##   case fails (no socket, no `EACCES`, no hint, and the "build the sibling
+##   runquota daemon" remedy); the other three pass.
+##
+## The scratch directory is a fresh one under `/tmp`, not under the
+## checkout: the refusing socket lives in it, and a Unix socket path must fit
+## `sun_path` (108 bytes on Linux, 104 on macOS), which a checkout at a long
+## path overflowed before any case ran.
 
 when defined(linux) or defined(macosx):
   import std/[os, osproc, posix, strutils, tempfiles, unittest]
@@ -61,9 +76,8 @@ when defined(linux) or defined(macosx):
   const WarningNeedle = "repro: warning: cannot use the RunQuota daemon at "
 
   let repoRoot = getCurrentDir()
-  let scratchParent = repoRoot / "build" / "test-tmp"
-  createDir(scratchParent)
-  let tempRoot = createTempDir("rqref-", "", scratchParent)
+  # A short base, so the socket path below fits `sun_path` (see the header).
+  let tempRoot = createTempDir("rqref-", "", "/tmp")
 
   proc markerAction(id, marker: string): BuildAction =
     action(id, ["/bin/sh", "-c", "touch " & quoteShell(marker)],
@@ -180,6 +194,31 @@ when defined(linux) or defined(macosx):
       check "RUNQUOTA_STRICT is set" in said
       check "EACCES" in said
       check warningCount(captured.stderr) == 0
+
+    test "refused (EACCES), a mode that must lease: the refusal and hint":
+      # A build mode with no bypass fallback (`--tool-provisioning=
+      # from-source`) fails when it gets no session. For a REFUSED endpoint
+      # the error is the classified refusal and its hint, and it does not
+      # offer to build, install or start a daemon: one is there.
+      doAssert geteuid() != 0, "root bypasses the socket's mode"
+      selectRefusedEndpoint()
+      delEnv("RUNQUOTA_STRICT")
+      let caseDir = createTempDir("mustlease-", "", tempRoot)
+      let marker = caseDir / "ran"
+      var config = fallbackConfig(caseDir / "cache")
+      config.fallbackToRunQuotaBypass = false
+      let captured = runCapturingStderr(
+        graph([markerAction("rq-must-lease", marker)]), config,
+        caseDir / "stderr.txt")
+      checkpoint captured.raised & "\n" & captured.stderr
+      check not fileExists(marker)
+      check "runquota daemon unreachable and bypass is disabled" in
+        captured.raised
+      check refusedSocket in captured.raised
+      check "EACCES (Permission denied)" in captured.raised
+      check "start a new login session" in captured.raised
+      check "did not serve this build's connection" notin captured.raised
+      check "build the sibling runquota daemon" notin captured.raised
 
     test "a reachable runquotad, strict: no warning, the action is leased":
       for key in ["RUNQUOTA_ENDPOINT_OWNER_UID", "RUNQUOTA_ENDPOINT_GROUP",

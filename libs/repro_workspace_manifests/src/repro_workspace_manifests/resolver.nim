@@ -85,6 +85,7 @@ import reader
 import manifest_source
 import roles
 import settings
+import vcs_argv_values
 
 export manifest_source
 export roles
@@ -1244,6 +1245,25 @@ proc resolveFragment(ctx: FragmentContext; fragmentRel: string;
   result.branch = fragmentBranch
   result.revision =
     if fragmentRevision.len > 0: fragmentRevision else: fragmentBranch
+  # Every value below reaches git argv (`clone`, `fetch`, `ls-remote`,
+  # `remote add`, `switch`), and a manifest is committed content a pull
+  # request can change. One that begins with `-` is read by git as an option,
+  # and some options run a command (`--upload-pack=<cmd>`), so it is refused
+  # at load, before any command acts on it. No valid url, remote name or
+  # revision begins with `-`.
+  template refuseOptionShaped(what, value: string) =
+    if gitOptionShaped(value):
+      raiseManifestError(fragmentAbs, "repo", fragment.schema,
+        fragment.schema, "repo '" & fragment.repo.name & "': the " & what &
+          " " & argvValueShown(value) & " begins with '-', so git would " &
+          "read it as an option")
+  refuseOptionShaped("remote", result.projectRemote)
+  refuseOptionShaped("fetch url", result.fetchUrl)
+  refuseOptionShaped("revision", result.revision)
+  for r in result.remotes:
+    refuseOptionShaped("remote name", r.localName)
+    refuseOptionShaped("fetch url of remote " & argvValueShown(r.localName),
+      r.fetchUrl)
 
   result.vcs =
     if fragment.repo.vcs.isSome and fragment.repo.vcs.get().len > 0:

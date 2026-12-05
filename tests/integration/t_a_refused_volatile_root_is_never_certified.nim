@@ -25,7 +25,10 @@
 ## provider and engine. `app` is seen at `/dev/shm`, or at
 ## `<workspace>/app-second-path`, through a bind mount in a user and mount
 ## namespace of its own (`unshare -rm`, then a nested user namespace mapping
-## back to the real uid so `repro` does not run as root). The second path lies inside the
+## back to the real uid so `repro` does not run as root); the host's RunQuota
+## socket is re-presented there in a rendezvous the caller owns, because the
+## host's is owned by a uid the namespace does not map
+## (`repro_test_support/namespaced_runquota`). The second path lies inside the
 ## workspace tree because the recipe's workspace siblings (`uses: "lib-b"`)
 ## are found by walking up from the recipe's own directory
 ## (`workspaceProducerLocation`): a second path outside the tree finds none,
@@ -47,6 +50,7 @@ when defined(posix):
   import std/posix
 
 import repro_test_support/reasoned_skip
+import repro_test_support/namespaced_runquota
 import repro_cli_support
 import ./certify_workspace_mode_fixture
 
@@ -80,7 +84,8 @@ proc reproSeenAt(fx: WorkspaceCertifyFixture; mounts, seen: string;
     let env = fx.reproEnv
     let cacheRoot = createTempDir("rp", "", getTempDir())
     defer: removeDir(cacheRoot)
-    var command = "cd " & quoteShell(seen) & " &&"
+    let reach = runquotaReachInNamespace(cacheRoot)
+    var command = "cd " & quoteShell(seen) & " && " & reach.env.strip()
     # The recipe compile's C and Nim compilers, named explicitly. Otherwise
     # they are provisioned through the per-user Nix daemon, which runs
     # OUTSIDE the namespace and cannot see the private mount.
@@ -103,7 +108,7 @@ proc reproSeenAt(fx: WorkspaceCertifyFixture; mounts, seen: string;
     command.add(" " & quoteShell(fx.cf.sib.repro))
     for arg in args:
       command.add(" " & quoteShell(arg))
-    let outer = mounts & " && " &
+    let outer = reach.withMounts(mounts) & " && " &
       "exec unshare --map-user=" & $getuid() & " --map-group=" & $getgid() &
       " sh -c " & quoteShell(command)
     let res = execCmdEx("unshare -rm sh -c " & quoteShell(outer) & " 2>&1")

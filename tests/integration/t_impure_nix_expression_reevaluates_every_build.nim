@@ -32,6 +32,7 @@ import repro_core/nix_eval
 import repro_core/nix_realise
 import repro_core/nix_receipt
 import repro_interface_artifacts
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
 import repro_tool_profiles
@@ -91,6 +92,9 @@ suite "an impure Nix expression re-evaluates every build":
     let helper = findRepoRoot() / "tools" / "reprobuild-nix-daemon" /
       "reprobuild-nix-daemon"
     putEnv("REPROBUILD_NIX_DAEMON_BIN", helper)
+    # The realisation's process is the graph helper beside this engine,
+    # run under the monitor that engine names.
+    discard useGraphBuiltEngine()
   teardown:
     when not defined(windows):
       discard stopUnixSocketServer(nixDaemonSocketPath(nixDaemonHelperKey(
@@ -130,6 +134,11 @@ suite "an impure Nix expression re-evaluates every build":
         check evalFirst.cacheDecision == cdNotCacheable
         check realiseFirst.status == asSucceeded
         check realiseFirst.cacheDecision == cdMiss
+        # A withheld record says why here, so the second run's miss is
+        # attributable.
+        checkpoint "first realisation's publish skip: " &
+          realiseFirst.cachePublishSkipReason
+        check realiseFirst.cachePublishSkipReason == ""
         let drvFirst = readFile(eval.outputs[0]).strip()
         let receiptFirst = readFile(realise.outputs[0])
         check drvFirst.endsWith(".drv")
@@ -187,12 +196,14 @@ suite "an impure Nix expression re-evaluates every build":
         check realiseFourth.launched
         var declined = false
         for event in fourth.trace:
+          if event.actionId == realise.id:
+            checkpoint "realise event " & event.event & ": " & event.detail
           if event.actionId == realise.id and
               event.event == "cache-restore-declined":
-            checkpoint event.detail
             if "no longer in the store" in event.detail and
                 firstOut in event.detail:
               declined = true
+        checkpoint "fourth realisation: " & $realiseFourth.cacheDecision
         check declined
         check readFile(realise.outputs[0]) == receiptFirst
         check execProcess(firstOut / "bin" / "t").strip().startsWith("first-")

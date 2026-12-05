@@ -51,6 +51,7 @@ import repro_core
 import repro_core/host_nix_calls
 import repro_depfile
 import repro_interface_artifacts
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/process_fixtures
 import repro_test_support/reasoned_skip
@@ -332,6 +333,13 @@ proc runConsumer(f: Fixture; g: BuildGraph;
   config.toolIdentityResolver = mkToolIdentityResolver(identity)
   runBuild(g, config)
 
+
+# A Nix tool's realisation is the graph helper image's `internal
+# nix-realise` process, run under the monitor the engine names; both sit
+# beside the graph-built engine, which this process therefore names as the
+# running one.
+discard useGraphBuiltEngine()
+
 suite "a Nix-realized tool is a provisioning edge with a receipt":
 
   test "the profile carries the receipt of a nix bakForeignProvision edge":
@@ -371,14 +379,14 @@ suite "a Nix-realized tool is a provisioning edge with a receipt":
       require edges.actions.len == 2
       let evaluation = edges.actions[0]
       let edge = edges.actions[^1]
-      check edge.kind == bakForeignProvision
-      check edge.argv.len == 2
-      check edge.argv[0] == "nix"
-      check edge.argv[1] == nixAcquisitionPlan(use).nixSelector
+      # The realisation is the graph helper's `internal nix-realise` process,
+      # run under the monitor (campaign M19 deliverable 5b).
+      check edge.kind == bakProcess
+      check "nix-realise" in edge.argv
+      check "--drv-path-file=" & evaluation.outputs[0] in edge.argv
       check edge.outputs == @[profile.provisioningReceipt]
       check edges.rootReceipt == profile.provisioningReceipt
       check edge.cwd == f.storeRoot
-      check edge.networkMode == netFetch
       check parseJson(edge.builtinText){"drvPathFile"}.getStr() ==
         evaluation.outputs[0]
       # The selector is resolved against the project directory, run from the
@@ -591,6 +599,9 @@ suite "a Nix-realized tool is a provisioning edge with a receipt":
       require edges.actions[^1].cacheable
       let repeat = runProvisioningEdges(edges, f.storeRoot)
       check repeat.resultFor(edges.actions[0].id).launched
+      # A realisation that ran again says why it kept no record.
+      checkpoint "realisation's publish skip: " &
+        repeat.resultFor(edges.rootId).cachePublishSkipReason
       check repeat.resultFor(edges.rootId).status in {asUpToDate, asCacheHit}
       check not repeat.resultFor(edges.rootId).launched
       # A real non-executable file makes helper access fail. Warm resolution

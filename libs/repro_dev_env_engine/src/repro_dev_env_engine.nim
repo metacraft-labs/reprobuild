@@ -271,6 +271,7 @@ proc providerCompileBuildAction(plan: ProviderCompilePlan;
     inputs = inputs,
     outputs = providerCompileOutputs(artifactPath, plan.outputBinaryPath),
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     # Same monitor-injectability gate the CLI edge uses: on Linux a static-ELF
     # compiler cannot be LD_PRELOAD-injected, so its evidence is incomplete and
     # the edge must not publish. This was hard-coded ``true`` here.
@@ -864,6 +865,11 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
   let selectorRoot = absolutePath(if projectRoot.len > 0: projectRoot else: workDir)
   var seen: seq[string]
   var evaluationIds: seq[string]
+  # The acquisitions, coalesced, each with its edges at the standard receipt
+  # path; then how many of them share each standard path.
+  var acquisitions: seq[tuple[useDef: InterfaceToolUse; acquisition: string;
+    provision: ProvisioningEdges]]
+  var sharing = initCountTable[string]()
   for useDef in toolUses:
     let useMode =
       if selections.hasKey(useDef.packageSelector):
@@ -892,34 +898,86 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
       if acquisition in seen:
         continue
       seen.add(acquisition)
-      let provision = nixToolProvisioningEdges(useDef, outDir / "tool-store",
-        selectorRoot)
-      # Build-time acquisition deliberately replaces one tool request's
-      # receipt when its selector changes. An activation can request several
-      # selectors for that package together, so retain its per-acquisition
-      # namespace while sharing the builder's execution and cache contract.
-      let identity = hexDigest(fingerprintText([
-        "reprobuild.dev-env.nix-provision.v3", acquisition]))
-      # The `nix-eval` edges come first, then the one foreign edge that
-      # realises what they evaluated. Two acquisitions of one expression file
-      # or one selector share its evaluation, so each of those edges is added
-      # once.
-      for i in 0 ..< provision.actions.len - 1:
-        let evaluation = provision.actions[i]
-        if evaluation.id notin evaluationIds:
-          evaluationIds.add(evaluation.id)
-          result.add(evaluation)
-      var edge = provision.actions[^1]
+      let provision = nixToolProvisioningEdges(useDef,
+        outDir / "tool-store", selectorRoot)
+      acquisitions.add((useDef: useDef, acquisition: acquisition,
+        provision: provision))
+      sharing.inc(provision.rootReceipt)
+  for item in acquisitions:
+    # The activation's own store, at the standard receipt path there
+    # (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4, the
+    # activation-private store", decided by the operator on 2026-12-04):
+    # the activation resolves its Nix tools against this store and reads the
+    # receipt this edge writes, so nothing realises the tool again.
+    #
+    # The standard path is keyed by package and executable, so two
+    # acquisitions of one package in one activation (two selectors) would
+    # write one receipt, and a resolution of either would read the other's.
+    # So when more than one acquisition shares a standard path, EVERY one of
+    # them keeps a namespaced receipt and edge id, nothing is written at the
+    # standard path, and each tool's resolution is private, as a build's is
+    # for a package requested twice. The realisation is a process that
+    # writes the receipt its argv names, so a namespaced receipt path is
+    # given to the edge's constructor, never substituted into its outputs
+    # afterwards.
+    let namespaced = sharing[item.provision.rootReceipt] > 1
+    let identity = hexDigest(fingerprintText([
+      "reprobuild.dev-env.nix-provision.v3", item.acquisition]))
+    let provision =
+      if namespaced:
+        nixToolProvisioningEdges(item.useDef, outDir / "tool-store",
+          selectorRoot, receiptPath = outDir / "tool-store" /
+            "nix-provision" / (identity & ".receipt"))
+      else: item.provision
+    # The `nix-eval` edges come first, then the one foreign edge that
+    # realises what they evaluated. Two acquisitions of one expression file
+    # or one selector share its evaluation, so each of those edges is added
+    # once.
+    for i in 0 ..< provision.actions.len - 1:
+      let evaluation = provision.actions[i]
+      if evaluation.id notin evaluationIds:
+        evaluationIds.add(evaluation.id)
+        result.add(evaluation)
+    var edge = provision.actions[^1]
+    if namespaced:
       edge.id = "nix-provision." & identity
-      edge.outputs = @[outDir / "tool-store" / "nix-provision" /
-        (identity & ".receipt")]
-      # Its own record: build-time resolution realises the same derivation
-      # under another id and writes another receipt, so the two must not
-      # answer for each other.
+      # Its own record: another acquisition realises the same package under
+      # another id and writes another receipt, so the two must not answer
+      # for each other.
       edge.weakFingerprint = weakFingerprintFromText(
         digestHex(provision.actions[^1].weakFingerprint) & "\0" & edge.id)
-      result.add(edge)
+    result.add(edge)
 
+
+proc noteActivationReceipts(run: BuildRunResult;
+                            provisioningActions: openArray[BuildAction]) =
+  ## Note each receipt the activation's provisioning edges wrote in `run` as
+  ## this command's (`noteCommandGraphReceipt`, the command-graph registry of
+  ## Edge-Derived-Identities.md §5.4, 5c-i item 2), so the activation's
+  ## resolution reads it instead of realising the tool again (the amendment
+  ## "5c-ii, item 4"). Only an edge that succeeded, ran or was served, is
+  ## noted; a receipt that cannot be read is not. The receipt of an edge
+  ## that did not succeed is forgotten: a note an earlier command of this
+  ## thread left for the same file (a long-lived process) must not stand
+  ## for a realisation this activation did not make.
+  for action in provisioningActions:
+    var outcome: ActionResult
+    var found = false
+    for item in run.results:
+      if item.id == action.id:
+        outcome = item
+        found = true
+        break
+    if not found or outcome.status notin {asSucceeded, asCacheHit,
+        asUpToDate}:
+      for output in action.outputs:
+        if output.endsWith(".receipt"):
+          forgetCommandGraphReceipt(output)
+      continue
+    for output in action.outputs:
+      if output.endsWith(".receipt"):
+        noteCommandGraphReceipt(output,
+          cacheHit = outcome.status in {asCacheHit, asUpToDate})
 
 proc devEnvEdgeLockPath*(outDir: string): string =
   ## The lock that serialises computations of the dev-env edge sharing
@@ -1060,6 +1118,26 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
   if cachedProvider.isSome:
     provider = cachedProvider.get()
     result.stats.providerBuildSkippedFresh = true
+    # The provider needs no compile, but the activation still resolves its
+    # Nix tools from the receipts its own graph writes (the amendment
+    # "5c-ii, item 4"), so their edges run here on their own: the
+    # evaluation as every build runs it, and the realisation, normally a
+    # hit. A failure is not fatal here, as no tool failure is for an
+    # activation: nothing is noted, and the tool's resolution realises it
+    # privately and reports what it could not provide.
+    if provisioningActions.len > 0:
+      # `runBuild` raises when an edge it runs leaves another blocked (a
+      # failed evaluation in front of its realisation), as the tools'
+      # bootstrap graph allows for; that, too, notes nothing here.
+      try:
+        noteActivationReceipts(
+          runBuild(graph(provisioningActions), active.engineConfig()),
+          provisioningActions)
+      except CatchableError:
+        for action in provisioningActions:
+          for output in action.outputs:
+            if output.endsWith(".receipt"):
+              forgetCommandGraphReceipt(output)
   else:
     invalidateStaleProviderCompileArtifact(providerPlan,
       result.providerArtifactPath)
@@ -1090,6 +1168,8 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
       let run = runBuild(
         (if edgeRuns == 0: compileGraph else: graph(@[providerAction])),
         config)
+      if edgeRuns == 0:
+        noteActivationReceipts(run, provisioningActions)
       inc edgeRuns
       edgeResult[] = run
       edgeAction[] = run.actionById("__repro_provider_compile")

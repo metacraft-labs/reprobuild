@@ -194,6 +194,17 @@ says so** — the run summary records `appliedStrategy` alongside
 name `duration` is indistinguishable from a real bin-pack in the case set
 alone.
 
+This is `repro_test_runner`'s own split of the cases it was handed, one
+process's queue. `repro test --shard K/N` does not use it, and does not hand
+its part to `repro_test_runner` at all: it splits the selection's test
+commands (the declared test actions) between the parts and runs its part
+through the build engine in the same process, as an unsharded `repro test`
+does. That split reads no duration history, because every part must compute
+the same plan and a host's history is its own; it deals the test commands out
+in selection order, one to each part in turn. To run every part from one plan,
+write it once with `--emit-partition-plan=PATH` and hand it to each part with
+`--plan-from=PATH`.
+
 Both read through the same query interface every `stats` subcommand uses; there
 is no second store and no second reader. With no daemon reachable the runner
 says so on stderr, uses its configured defaults, and runs — a missing daemon is

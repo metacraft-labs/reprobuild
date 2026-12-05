@@ -41,6 +41,7 @@ else:
 
 import git_tool
 import clone_integrity
+import vcs_argv_values
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
 # of the merged stdout/stderr descriptor. These helpers run inside the build
 # engine's workspace-VCS executor, on the scheduler thread, while the engine's
@@ -1653,6 +1654,13 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
   ## caller passes every checkout of its workspace, whatever URL it borrows:
   ## the intersection with this pool's registry does the per-URL filtering.
   let bare = sharedBarePath(cacheRoot, fetchUrl)
+  # The url is a manifest's or a lock's, which a commit can carry: one git
+  # would read as an option is refused here, before any git runs, and the
+  # clone below also ends its options before it.
+  if gitOptionShaped(fetchUrl):
+    return SharedCloneResult(ok: false, sharedBarePath: bare,
+      diagnostic: "REFUSED: the url " & argvValueShown(fetchUrl) &
+        " begins with '-', so git would read it as an option; nothing was run")
   var checkLeaves = false
   template announce(step: SharedBareProgressKind) =
     if progress != nil:
@@ -1710,8 +1718,9 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
           return SharedCloneResult(ok: false, sharedBarePath: bare,
             diagnostic: "could not create cache parent " & parent & ": " & e.msg)
       announce(sbpClone)
-      let res = runGit(gitBin,
-        ["clone", "--bare", "--no-local", "--quiet", fetchUrl, bare])
+      let res = runGit(gitBin, @GitNoExtTransport &
+        @["clone", "--bare", "--no-local", "--quiet", "--end-of-options",
+          fetchUrl, bare])
       if res.code != 0:
         if looksLikeGitDir(bare):
           let prepared = prepareSharedBare(gitBin, bare)
@@ -1877,10 +1886,16 @@ proc cloneManifestCacheEntry(gitBin, target, manifestUrl, branch: string):
           ": " & e.msg)
   # Cache entries must own their objects even when a local manifest source
   # borrows from a pool outside the selected cache root.
-  var cloneArgs = @["clone", "--no-local", "--quiet"]
+  if gitOptionShaped(manifestUrl) or gitOptionShaped(branch):
+    return SharedCloneResult(ok: false, sharedBarePath: target,
+      manifestEntry: mceAbsent,
+      diagnostic: "REFUSED: the manifest url " & argvValueShown(manifestUrl) &
+        " or branch " & argvValueShown(branch) & " begins with '-', so git " &
+        "would read it as an option; nothing was run")
+  var cloneArgs = @GitNoExtTransport & @["clone", "--no-local", "--quiet"]
   if branch.len > 0:
     cloneArgs.add(["--single-branch", "--branch", branch])
-  cloneArgs.add([manifestUrl, target])
+  cloneArgs.add(["--end-of-options", manifestUrl, target])
   let res = runGit(gitBin, cloneArgs)
   if res.code != 0:
     if looksLikeGitDir(target):
@@ -6608,7 +6623,8 @@ proc consolidateLeafPool*(gitBin, leaf, canonicalPool: string): SharedCloneResul
             ["-C", leaf, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
             "-c", "fetch.writeCommitGraph=false", "fetch", "--no-tags",
             "--no-write-fetch-head", "--no-auto-maintenance",
-            "--no-recurse-submodules", url, id], lazyFetch = false)
+            "--no-recurse-submodules", "--end-of-options", url, id],
+            lazyFetch = false)
           if objectPresent(gitBin, leaf, id):
             recovered = true
             break

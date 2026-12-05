@@ -33,6 +33,9 @@ import repro_core/nix_store_identity
 from repro_core/process_exec import execCmdExCloseOnce
 import repro_core/paths as corepaths
 import repro_core/source_root
+from repro_core/cli_images import graphHelperImagePath
+from repro_cli_support/self_spawn_image import selfSpawnIoMonitorPath,
+  internalIoMonitorArgs
 import repro_core/installed_prefix_nim
 export installed_prefix_nim
 from repro_core/c_compiler import BuiltCCompilerPath,
@@ -6783,6 +6786,13 @@ var lastProvisionError {.threadvar.}: ref CatchableError
   ## and message -- rather than a flattened copy. The executor runs inline
   ## on the scheduler's thread.
 
+proc resetProvisionError*() =
+  ## Forget a provisioning executor's kept exception. A command's bootstrap
+  ## tool graph calls it after its run, so a failure there is never
+  ## re-raised as a later resolution's own (that resolution realises its
+  ## tool again and reports what it finds).
+  lastProvisionError = nil
+
 proc executeTarballProvisionEdge*(action: BuildAction): ActionResult {.gcsafe.} =
   ## The `"tarball"` provisioner's executor: realize the pinned archive into
   ## the tool store with the extractors the dependency edges realized, and
@@ -6928,16 +6938,110 @@ proc provisioningEngineConfig*(storeRoot: string;
   ## consulted. Every edge in it is a built-in except a pure flake's
   ## `nix-eval`, which runs `nix eval` (0.6 s of wall time measured, as
   ## light as the helper request it replaces; Edge-Derived-Identities.md
-  ## §5.3, the amendment "the `nix-eval` edge as built", item 6). No monitor
-  ## is wired, so that edge runs unmonitored here.
+  ## §5.3, the amendment "the `nix-eval` edge as built", item 6), and a Nix
+  ## tool's `nix-realise` edge, which runs the graph helper's
+  ## `internal nix-realise` (campaign M19 deliverable 5b).
+  ##
+  ## THE MONITOR a build runs process edges under: this engine's own
+  ## `internal io monitor` (`selfSpawnIoMonitorPath`), so a realisation is a
+  ## monitored process here too, and its daemon connection is graded as the
+  ## approved branch says. An image that cannot spawn the monitor (a library
+  ## consumer that is not the engine) wires none, and a monitored edge then
+  ## fails naming the missing driver rather than running unseen.
   let state = provisioningStateRoot(storeRoot)
   result = defaultBuildEngineConfig(state / "scratch", state / "cache")
   result.bypassRunQuota = true
   result.maxParallelism = 1
   result.forceRebuild = forceRebuild
   result.suppressTrace = true
+  let monitor = selfSpawnIoMonitorPath()
+  if monitor.len > 0:
+    result.monitorCliPath = monitor
+    result.monitorCliArgs = internalIoMonitorArgs
 
 proc registerNixEvaluationProvisioners*()
+
+# ---------------------------------------------------------------------------
+# The command's bootstrap tool graph (campaign M19 deliverable 5, part 5c-i).
+#
+# A command that resolves tool identities runs every tool's provisioning
+# edges as ONE graph, under its own engine configuration (its RunQuota
+# lease, its monitor, its trace), before it resolves the identities. The
+# resolution then reads the receipts that graph wrote instead of running a
+# private nested graph per tool, and the tool-identity key binds those
+# receipts instead of realising the tools again to compute itself.
+#
+# This registry is how the two halves meet: the command notes each receipt
+# its graph realised, and the resolver and the key binding read a noted
+# receipt as this command's realisation. A receipt that is not noted (a
+# command with no bootstrap graph, a resolution the graph did not cover) is
+# realised as before, by the private run.
+
+type CommandGraphReceipt = object
+  text: string
+    ## The receipt's bytes as the graph left them, read once when it ended.
+  cacheHit: bool
+    ## Whether the edge that wrote it was served from the action cache.
+
+var commandGraphReceipts {.threadvar.}: Table[string, CommandGraphReceipt]
+  ## Each receipt the command's bootstrap tool graph realised.
+  ##
+  ## A receipt's path names its tool, not the realisation: another pin of
+  ## the tool, another checkout sharing the store, or a nested build can
+  ## rewrite the file between the graph and the resolution that reads it.
+  ## So the TEXT the graph left is what is noted, and a receipt counts as
+  ## this command's only while the file still holds exactly that text
+  ## (`isCommandGraphReceipt`). Readers use the noted text; when the file has
+  ## moved on, they fall back to the private run, which realises this
+  ## command's own.
+
+proc receiptKey(receipt: string): string =
+  os.normalizedPath(absolutePath(receipt))
+
+proc readReceiptText(receipt: string): tuple[ok: bool; text: string] =
+  try: (ok: true, text: readFile(extendedPath(receipt)))
+  except IOError, OSError: (ok: false, text: "")
+
+proc noteCommandGraphReceipt*(receipt: string; cacheHit = false) =
+  ## Record that this command's bootstrap tool graph realised `receipt`,
+  ## with the text it left there and whether the edge that wrote it was a
+  ## cache hit. A receipt that cannot be read is not noted.
+  let read = readReceiptText(receipt)
+  if read.ok and read.text.len > 0:
+    commandGraphReceipts[receiptKey(receipt)] =
+      CommandGraphReceipt(text: read.text, cacheHit: cacheHit)
+
+proc forgetCommandGraphReceipt*(receipt: string) =
+  ## Stop treating `receipt` as this command's: its tool's resolution needs
+  ## a realisation the graph did not make (every output, for an executable
+  ## outside the default ones).
+  commandGraphReceipts.del(receiptKey(receipt))
+
+proc forgetCommandGraphReceipts*() =
+  ## Forget every noted receipt: the command is over, or a new bootstrap
+  ## graph is about to run.
+  commandGraphReceipts.clear()
+
+proc isCommandGraphReceipt*(receipt: string): bool =
+  ## Whether this command's bootstrap tool graph realised `receipt`, and the
+  ## file still holds the text it left there.
+  if receipt.len == 0:
+    return false
+  let key = receiptKey(receipt)
+  if not commandGraphReceipts.hasKey(key):
+    return false
+  let read = readReceiptText(receipt)
+  read.ok and read.text == commandGraphReceipts[key].text
+
+proc commandGraphReceiptText*(receipt: string): string =
+  ## The text the bootstrap graph left in `receipt` ("" when it is not
+  ## noted). Read it only after `isCommandGraphReceipt`.
+  commandGraphReceipts.getOrDefault(receiptKey(receipt)).text
+
+proc commandGraphReceiptCacheHit*(receipt: string): bool =
+  ## Whether the bootstrap graph's edge that wrote `receipt` was served
+  ## from the action cache (false for a receipt it did not write).
+  commandGraphReceipts.getOrDefault(receiptKey(receipt)).cacheHit
 
 proc runProvisioningEdges*(edges: ProvisioningEdges; storeRoot: string;
                            forceRebuild = false): BuildRunResult =
@@ -7012,11 +7116,18 @@ proc resolveTarballTool*(useDef: InterfaceToolUse; storeRoot: string;
     # it names -- the store is garbage-collectable and the cache does not
     # own it. The second attempt forces the subgraph to execute, which
     # re-realizes whatever is missing.
-    let run = runProvisioningEdges(edges, root, forceRebuild = attempt > 0)
-    raiseProvisioningFailure(run)
-    for item in run.results:
-      if item.id == edges.rootId:
-        actionCacheHit = item.status in {asCacheHit, asUpToDate}
+    #
+    # The command's bootstrap tool graph ran these very edges already: the
+    # first attempt reads what it wrote. A problem found below forces the
+    # second attempt, which runs them privately, as before.
+    if attempt == 0 and isCommandGraphReceipt(edges.rootReceipt):
+      actionCacheHit = commandGraphReceiptCacheHit(edges.rootReceipt)
+    else:
+      let run = runProvisioningEdges(edges, root, forceRebuild = attempt > 0)
+      raiseProvisioningFailure(run)
+      for item in run.results:
+        if item.id == edges.rootId:
+          actionCacheHit = item.status in {asCacheHit, asUpToDate}
     receipt = readTarballProvisionReceipt(edges.rootReceipt)
     # The receipt must name a prefix that carries what the package declares
     # NOW, its alias included. An edge record from before a package gained an
@@ -7190,6 +7301,12 @@ const
     "derivation path, is a hash of the derivation it computes from the " &
     "flake tree and its locked inputs, so that randomness cannot reach it " &
     "(operator decision, 2026-11-29)"
+  NixRealiseEntropyJustification = "Nix draws randomness for its own " &
+    "bookkeeping (temporary roots, connection state); the outputs are built " &
+    "by the Nix daemon from the derivation, in its sandbox, so the client's " &
+    "randomness cannot reach them, and the receipt holds only the realised " &
+    "store paths and the NAR hashes the store registered for them " &
+    "(operator decision, 2026-12-02)"
 proc nixConfDir(): string =
   ## The directory Nix reads its system configuration from: `NIX_CONF_DIR`,
   ## else `/etc/nix`. The edges set it explicitly, so the configuration they
@@ -7197,6 +7314,54 @@ proc nixConfDir(): string =
   let fromEnv = getEnv("NIX_CONF_DIR")
   os.normalizedPath(
     if fromEnv.len > 0: absolutePath(fromEnv) else: "/etc/nix")
+
+const
+  NixRealisePassthroughEnv* = ["NIX_CONFIG", "NIX_REMOTE",
+    "NIX_DAEMON_SOCKET_PATH", "NIX_STATE_DIR", "NIX_SSL_CERT_FILE",
+    "SSL_CERT_FILE", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+    ## The host variables a `nix-realise` edge's closed launch passes
+    ## (Edge-Derived-Identities.md §3.2, the amendment "configuration roots",
+    ## item 10, as built): the inline configuration, the store Nix talks to
+    ## and where its daemon listens, and the TLS roots and proxies a fetch
+    ## the client makes uses. Each is bound by value in a published record.
+  NixConfigRootLabel* = "nix-config"
+    ## The configuration root of Nix's system configuration directory
+    ## (`nixConfDir`): Edge-Derived-Identities.md §3.2, the amendment
+    ## "configuration roots", item 4.
+  NixUserConfigRootLabelPrefix* = "nix-user-config."
+    ## Followed by `<i>`: the configuration root of the directory of the
+    ## `i`-th file of Nix's user configuration list on this host
+    ## (`nixUserConfigFiles`), counting from 0.
+
+proc nixConfigurationRoots*(confDir: string;
+                            userFiles: openArray[string] = []):
+    seq[LogicalRoot] =
+  ## The configuration roots of a Nix edge that reads the system
+  ## configuration in `confDir` and the user files `userFiles`
+  ## (`nixUserConfigFiles`): `nix-config` at `confDir`, then
+  ## `nix-user-config.<i>` at the directory of the `i`-th user file. A
+  ## directory already declared, by an earlier user file or as `confDir`,
+  ## gets no second name: one root names it, and the key spells the file
+  ## by that root.
+  result = @[LogicalRoot(label: NixConfigRootLabel,
+    path: os.normalizedPath(absolutePath(confDir)), kind: lrkTracked)]
+  var seen = @[result[0].path]
+  for i, file in userFiles:
+    let dir = os.normalizedPath(absolutePath(parentDir(file)))
+    if dir in seen:
+      continue
+    # A root names a configuration directory, nothing broader: a user file
+    # kept directly in a home or a system directory (`NIX_USER_CONF_FILES=
+    # ~/nix.conf`) would make that whole directory a root of the
+    # invocation, rewriting every path text beneath it. Such a file gets no
+    # root, so a read of it is outside every root and its record stays on
+    # this host.
+    if lastPathPart(dir) != "nix":
+      continue
+    seen.add(dir)
+    result.add(LogicalRoot(label: NixUserConfigRootLabelPrefix & $i,
+      path: dir, kind: lrkTracked))
 
 type
   NixEvalEdges* = object
@@ -7418,6 +7583,82 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
     result.exitCode = 1
     result.stderr = err.msg
 
+proc runNixRealise*(drvPathFile, outputsFile, executable, receipt,
+                    nix: string): int =
+  ## The process of a Nix tool's `nix-realise` edge (``repro internal
+  ## nix-realise``, run by the graph helper image under the monitor): realise
+  ## the derivation its evaluation wrote, then write the receipt, each output
+  ## by store path and the NAR hash this store holds (`repro_core/
+  ## nix_receipt`), the output holding `executable` first.
+  ##
+  ## Edge-Derived-Identities.md §5.4, the amendment "5b", approved by the
+  ## operator on 2026-12-02. `nix build` asks the Nix daemon to build the
+  ## derivation (`BuildPathsWithResults`, measured). Under `sandbox = true`
+  ## the builder reads only the closure the derivation names, and the edge's
+  ## key binds that derivation, so the engine trusts this process's
+  ## connection to the daemon socket exactly when the store's realisation
+  ## policy keeps a record (`nixRealiseEndpoints`).
+  ##
+  ## The outputs are `outputsFile`'s (`*`, or names joined by commas), or
+  ## every output when it is "". Returns 0, or raises with what failed.
+  let drv =
+    try: readFile(drvPathFile).strip()
+    except IOError, OSError:
+      raise newException(OSError, "cannot read the derivation path the " &
+        "evaluation wrote, " & drvPathFile & ": " & getCurrentExceptionMsg())
+  if not (drv.startsWith(PortableNixStoreDir & "/") and
+      drv.endsWith(".drv")) or '\n' in drv:
+    raise newException(ValueError, drvPathFile &
+      " does not hold a derivation path: " & drv)
+  var outputs = "*"
+  if outputsFile.len > 0:
+    outputs =
+      try: readFile(outputsFile).strip()
+      except IOError, OSError:
+        raise newException(OSError, "cannot read the outputs the " &
+          "evaluation wrote, " & outputsFile & ": " & getCurrentExceptionMsg())
+    if not isNixOutputsSpec(outputs):
+      raise newException(ValueError, outputsFile &
+        " does not hold an output specification: " & outputs)
+  let run = runHostNix(nix, ["--extra-experimental-features", "nix-command",
+    "build", "--no-link", "--print-out-paths", "--", drv & "^" & outputs], [])
+  # Nix's progress is merged into the output: the realised paths are the
+  # lines that name a store path and are not a derivation.
+  var outPaths: seq[string]
+  for line in run.output.splitLines():
+    let candidate = line.strip()
+    if candidate.startsWith(PortableNixStoreDir & "/") and
+        not candidate.endsWith(".drv") and ' ' notin candidate and
+        candidate notin outPaths:
+      outPaths.add(candidate)
+  if run.exitCode != 0 or outPaths.len == 0:
+    raise newException(OSError, "nix build of " & drv & "^" & outputs &
+      " failed (exit " & $run.exitCode & "): " & run.output.strip())
+  # The output holding the executable goes first. When the first output
+  # already holds it, nothing moves: an executable path present in two
+  # outputs (`bin/` in both `out` and `bin`) keeps the order Nix printed.
+  if executable.len > 0 and not fileExists(outPaths[0] / executable):
+    for i in 1 ..< outPaths.len:
+      if fileExists(outPaths[i] / executable):
+        let holder = outPaths[i]
+        outPaths.delete(i)
+        outPaths.insert(holder, 0)
+        break
+  # The NAR hashes are asked of the same Nix that realised the outputs, the
+  # edge's declared input, not whichever `nix` is first on `PATH`.
+  let text = formatNixReceipt(nixReceiptEntries(outPaths,
+    newNixStoreIdentities(nix = nix)))
+  createDir(parentDir(receipt))
+  # Written whole, then renamed: a reader never sees half a receipt.
+  let staging = receipt & ".tmp-" & $getCurrentProcessId()
+  try:
+    writeFile(staging, text)
+    moveFile(staging, receipt)
+  except CatchableError:
+    discard tryRemoveFile(staging)
+    raise
+  0
+
 proc registerNixEvaluationProvisioners*() =
   ## Install the `"nix-eval"` and `"nix-flake-archive"` executors on this
   ## thread, as `registerTarballProvisioner` does for its own.
@@ -7580,6 +7821,12 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       netDestinations = ["nix://" & plan.expressionFile])
     eval.argv = @[NixEvalProvisionerName, plan.expressionFile]
     result.actions = @[eval]
+  # Every edge here reads Nix's system configuration, and declares it as
+  # the `nix-config` root (Edge-Derived-Identities.md §3.2, the amendment
+  # "configuration roots", item 3): its files are keyed by content under
+  # that name, wherever this host keeps them.
+  for edge in result.actions.mitems:
+    edge.configurationRoots = nixConfigurationRoots(confDir)
 
 proc nixSelectorEvalEdges*(selector, workspaceRoot, storeRoot: string;
                            nix = hostNixExecutable()): NixEvalEdges =
@@ -7672,7 +7919,8 @@ proc nixToolProvisionReceipt(useDef: InterfaceToolUse;
 proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
                                workspaceRoot = getCurrentDir();
                                allOutputs = false;
-                               realiseSetting = none(NixRealiseSetting)):
+                               realiseSetting = none(NixRealiseSetting);
+                               receiptPath = ""):
     ProvisioningEdges =
   ## The provisioning subgraph that realizes ``useDef`` from its
   ## ``nixPackage`` pin (Edge-Derived-Identities.md §5.1): its ``nix-eval``
@@ -7691,10 +7939,20 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   ## ``realiseSetting`` is the store's sandbox setting the realisation is
   ## keyed by: ``hostNixRealiseSetting()`` when none is given (tests pass
   ## one).
+  ##
+  ## ``receiptPath`` is where the realisation writes its receipt, the edge's
+  ## one output; by default the tool's receipt under ``storeRoot``. A caller
+  ## that keeps its receipts elsewhere (the dev-env activation) passes it
+  ## here: the realisation is a process that writes the receipt its argv
+  ## names, so declaring another output afterwards would leave that output
+  ## unwritten and the edge's argv unlike the one the engine trusts. The
+  ## edge's id does not depend on it: a caller that passes one gives the
+  ## edge an id of its own, as the dev-env does.
   let plan = nixAcquisitionPlan(useDef)
   let id = nixToolProvisionEdgeId(useDef, plan)
-  let receipt = provisioningStateRoot(storeRoot) / "receipts" /
-    (id & ".receipt")
+  let receipt =
+    if receiptPath.len > 0: receiptPath
+    else: provisioningStateRoot(storeRoot) / "receipts" / (id & ".receipt")
   let selector =
     if allOutputs and '^' notin plan.nixSelector: plan.nixSelector & "^*"
     else: plan.nixSelector
@@ -7774,7 +8032,58 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   let weakText = NixToolProvisionEdgeSchema & "\0nix-realise\0" & realiseKey &
     "\0" & plan.declaredExecutablePath & "\0" & evaluation.drvPathFile &
     "\0" & evaluation.outputsFile
-  var action = builtinAction(bakForeignProvision, id,
+  # A MONITORED PROCESS (campaign M19 deliverable 5b; Edge-Derived-
+  # Identities.md §5.4, the amendment "5b", approved by the operator on
+  # 2026-12-02). The graph helper image's `internal nix-realise` runs
+  # `nix build` for the derivation and writes the receipt
+  # (`runNixRealise`), under the monitor like any process edge. Its
+  # connection to the Nix daemon is trusted, under its own §Class 3 branch,
+  # exactly when this edge keeps a record (`nixRealiseEndpoints` in the
+  # engine). Before 5b it was a built-in that asked the `"nix"` helper over a
+  # socket, and nothing it did was observed.
+  # The helper beside the engine that is running. Mapped here, not required:
+  # a caller that only builds the graph (a key, a plan, a test of the shape)
+  # needs no helper, and one that runs the edge without it fails at launch,
+  # naming this path. The helper is never run in the engine instead.
+  let helper = graphHelperImagePath(publicCliImagePath())
+  let nixExe = hostNixExecutable()
+  if nixExe.len == 0:
+    raise newException(OSError, "tool-resolution failed: a Nix tool is " &
+      "realised by the host's Nix, and there is no nix on PATH (or " &
+      "REPRO_FOREIGN_ENV_NIX): " & selector)
+  # The one spelling the engine also checks before it trusts the edge's
+  # daemon connection (`nixRealiseArgv`).
+  let argv = nixRealiseArgv(helper, evaluation.drvPathFile,
+    evaluation.outputsFile, plan.declaredExecutablePath, receipt, nixExe)
+  if helper.len > 0 and fileExists(extendedPath(helper)):
+    inputs.add(helper)
+  # Nix's configuration, bound by content (Edge-Derived-Identities.md §3.2,
+  # the amendment "configuration roots", approved by the operator on
+  # 2026-12-04): the system files (`nix.conf` in `confDir` and what it
+  # includes) and the user files that exist on this host, in Nix's order
+  # (`nixUserConfigFiles`), with what they include. Each is a declared
+  # input, and each directory Nix reads them from is a configuration root
+  # of this edge (`nixConfigurationRoots`), so a record names them
+  # `nix-config:nix.conf`, `nix-user-config.0:nix.conf`, ..., by content,
+  # and another host with the same bytes is served it. The monitor below
+  # ignores what Nix reads for itself on every run (`nixOwnReadRoots`,
+  # which names the default system file too), so the declaration is what
+  # binds those files. It captures the other reads beneath the roots, such
+  # as a file `NIX_CONFIG` includes, and an absent included file as a probe.
+  let confDir = nixConfDir()
+  let userFiles = nixUserConfigFiles()
+  let closedLaunch = not nixClientBuildsItself(setting)
+  let conf =
+    try: nixConfigFileClosure(@[confDir / "nix.conf"] & userFiles)
+    except IOError, OSError:
+      raise newException(OSError, "tool-resolution failed: cannot read " &
+        "the Nix configuration under " & confDir & " or the user's (" &
+        getCurrentExceptionMsg() & "), which every realisation of " &
+        selector & " reads")
+  for file in conf.present:
+    if file notin inputs:
+      inputs.add(file)
+  var realisation = action(id, argv,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = storeRoot,
     inputs = inputs,
@@ -7791,18 +8100,59 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     # every build, and this one is served only for the same `drvPath`.
     cacheable = realise.cacheable,
     weakFingerprint = weakFingerprintFromText(weakText),
+    # Operator decision, 2026-12-02, scoped to this edge and to the `nix`
+    # image: the Nix client's randomness cannot reach what this edge
+    # records. The daemon builds the outputs, and the receipt names only
+    # store facts. (A capture names `nix` for the pid that draws: `nix
+    # build`, and `nix path-info` for the NAR hashes.)
+    entropyBlessedImages = [EntropyBlessedTool(image: "nix",
+      spec: "Edge-Derived-Identities.md §5.4, the 5b amendment",
+      justification: NixRealiseEntropyJustification)],
+    # What Nix reads for itself on every run, whatever the derivation: its
+    # store and database, its caches, its system configuration (declared
+    # above, by content), TLS roots and kernel interfaces. The same set the
+    # evaluation edge ignores. A capture that kept them would name host
+    # files outside every root, and no record of a realisation could be
+    # portable.
+    dependencyPolicy = DependencyGatheringPolicy(kind: dgAutomaticMonitor,
+      ignoredInputPrefixes: nixOwnReadRoots()),
     actionCachePolicy = ffpChecksum,
-    text = text,
-    networkMode = netFetch,
-    netDestinations = ["nix://" & selector])
-  action.argv = @[NixProvisionerName, selector]
+    # A closed launch (the configuration-roots amendment, item 10): a record
+    # crosses hosts only from an edge with a closed environment
+    # (`environmentPublicationRefusal`). The engine pins the account, home,
+    # locale and temporary directory (decision 24), so Nix reads no file
+    # under the user's home that the key does not name. Nix's configuration
+    # is handed over explicitly: the system directory and the user files
+    # this host has, each logicalized in the key by its root. `NIX_CONFIG`
+    # is a passthrough, bound by value in a published record, with the
+    # variables that choose the store and the TLS roots a client that
+    # substitutes for itself uses. Nix refuses to start without a cache
+    # directory it can create, and nothing it keeps there is an input: a
+    # scratch directory of the edge's own.
+    #
+    # Only where a daemon builds. A client that builds itself (root, a
+    # single-user install: `nixClientBuildsItself`) runs the builder's
+    # `post-build-hook`, its remote builders over `ssh` and its substitutions
+    # in this process's environment, which a closed launch would take away
+    # (`PATH`, `~/.ssh`). There the launch inherits the build's environment,
+    # as before, and the record stays on this host
+    # (`environmentPublicationRefusal`).
+    isolateHostEnvironment = closedLaunch,
+    env = (if closedLaunch: @["NIX_CONF_DIR=" & confDir,
+      "NIX_USER_CONF_FILES=" & userFiles.join(":")] else: @[]),
+    envPassthrough = (if closedLaunch: @NixRealisePassthroughEnv else: @[]),
+    scratchEnv = (if closedLaunch: @["XDG_CACHE_HOME"] else: @[]),
+    configurationRoots = nixConfigurationRoots(confDir, userFiles))
+  # What the receipt's consumers and the engine's receipt checks read: which
+  # derivation this edge realises, and the executable it puts first.
+  realisation.builtinText = text
   if realise.hostBound:
     # Kept and served on this host, and never published to or substituted
     # from another (Edge-Determinism-And-Soft-Rebuild.md §1.4): what an
     # unsandboxed builder read of this host is in no key.
-    action.determinism = some(edHostBound)
+    realisation.determinism = some(edHostBound)
   result.actions = evaluation.actions
-  result.actions.add(action)
+  result.actions.add(realisation)
   result.rootId = id
   result.rootReceipt = receipt
 
@@ -7849,6 +8199,24 @@ proc realizeNixToolPaths(useDef: InterfaceToolUse;
     let edges = nixToolProvisioningEdges(useDef, stateStore, workspaceRoot,
       allOutputs)
     result.receipt = edges.rootReceipt
+    # The command's bootstrap tool graph ran these very edges already: read
+    # what it wrote. Only when a store path it names is gone does the
+    # private run below execute the edge again.
+    #
+    # Never for every output: the graph realised the default ones, and the
+    # receipt it left names those. That realisation is not this command's
+    # once it needs every output, so it stops counting for the key binding
+    # too, which then realises again as before.
+    if allOutputs:
+      forgetCommandGraphReceipt(edges.rootReceipt)
+    elif isCommandGraphReceipt(edges.rootReceipt):
+      result.receiptText = commandGraphReceiptText(edges.rootReceipt)
+      for entry in parseNixReceipt(result.receiptText):
+        result.paths.add(entry.storePath)
+      if result.paths.len > 0 and
+          result.paths.allIt(dirExists(extendedPath(it))):
+        return
+      result.paths = @[]
     for attempt in 0 .. 1:
       # The action cache can keep a receipt whose store paths were collected
       # since (``nix-store --gc``, a dropped root); the second attempt forces
@@ -13139,6 +13507,188 @@ proc toolBuildIdentity*(artifact: ProjectInterfaceArtifact;
     result.profiles.add(profile)
     result.actionIdentities.add(actionIdentityFor(useDef, profile))
 
+type
+  BootstrapToolGraph* = object
+    ## The provisioning edges a command's tool resolution would run, as one
+    ## graph (`bootstrapToolGraphEdges`).
+    actions*: seq[BuildAction]
+      ## Every tool's edges, each edge once.
+    receipts*: seq[string]
+      ## The receipt each covered tool's realisation writes.
+
+proc bootstrapToolGraphEdges*(artifact: ProjectInterfaceArtifact;
+                              mode: ToolProvisioningMode;
+                              storeRoot = "";
+                              pins: openArray[ProvisioningPin] = [];
+                              selections: ToolModeSelections =
+                                initTable[string, ToolModeSelection]();
+                              storeRootFor: proc (mode: ToolProvisioningMode):
+                                string {.closure.} = nil;
+                              producerSelectors: openArray[string] = [];
+                              workspaceRoot = getCurrentDir()):
+    BootstrapToolGraph =
+  ## The provisioning edges that resolving `artifact`'s tool uses under
+  ## `mode` would run, for a command to run as ONE graph of its own before
+  ## it resolves them (campaign M19 deliverable 5, part 5c-i). The arguments
+  ## are `toolBuildIdentity`'s, and each use is given the mode and the store
+  ## that function gives it, so the receipts are the ones its resolution
+  ## then reads (`isCommandGraphReceipt`).
+  ##
+  ## Covered: a use resolved in Nix mode by its `nixPackage` arm, into a
+  ## tool store, with its default outputs; and a use realised by an archive
+  ## (tarball mode, unless it falls through to a source build, and Nix mode
+  ## when the tool's only arm is an archive). Anything else (Scoop, from
+  ## source, path mode, a producer binding, a Nix use with no store or whose
+  ## range its arm refuses, a use whose edges cannot be built) is left to
+  ## its resolution, which realises it as before and reports any failure
+  ## there, with its own diagnostic.
+  let uses =
+    try: applyProvisioningPins(artifact.projectInterface, pins)
+    except CatchableError: return
+  var seen = initHashSet[string]()
+  for useDef in uses:
+    if useDef.packageSelector.len > 0 and
+        useDef.packageSelector in producerSelectors:
+      continue
+    let overridden = useDef.packageSelector.len > 0 and
+      selections.hasKey(useDef.packageSelector)
+    let useMode =
+      if overridden: selections[useDef.packageSelector].mode
+      else: mode
+    if useMode notin {tpmNix, tpmTarball}:
+      continue
+    var toolStoreRoot = storeRoot
+    if overridden and not storeRootFor.isNil:
+      let chosen = storeRootFor(useMode)
+      if chosen.len > 0:
+        toolStoreRoot = chosen
+    # A use overridden to a mode its package has no arm for is refused by
+    # its resolution (`requireOverriddenArms`, `toolProfileFor`'s `exact`):
+    # nothing is realised for it here either.
+    if overridden and
+        ((useMode == tpmNix and not useDeclaresProvisioningArm(useDef,
+          tpmNix)) or
+         (useMode == tpmTarball and not hasHostTarballProvisioning(useDef))):
+      continue
+    try:
+      refuseUnavailableForUse(useDef, hostRealizationTarget())
+      # Which realisation `toolProfileFor` runs for this use: an archive
+      # (tarball mode, unless it falls through to a source build; Nix mode
+      # when the tool's only arm is an archive), or the Nix arm.
+      let archive =
+        if useMode == tpmTarball:
+          not tarballModeFallsThroughToFromSource(useDef)
+        else:
+          nixModeTakesTarballArm(useDef)
+      var edges: ProvisioningEdges
+      if archive:
+        # `resolveTarballTool`'s store, and its default writer.
+        let root =
+          if toolStoreRoot.len > 0: absolutePath(toolStoreRoot)
+          else: getCurrentDir() / ".repro" / "tool-store"
+        edges = tarballProvisioningEdges(useDef, root, "direct", [])
+      elif useMode == tpmNix:
+        if toolStoreRoot.len == 0 or useDef.nixProvisioning.len == 0 or
+            nixSelectionRangeRefusal(useDef).len > 0:
+          continue
+        edges = nixToolProvisioningEdges(useDef, absolutePath(toolStoreRoot),
+          workspaceRoot, allOutputs = false)
+      else:
+        continue
+      for action in edges.actions:
+        if action.id notin seen:
+          seen.incl(action.id)
+          result.actions.add(action)
+      if edges.rootReceipt notin result.receipts:
+        result.receipts.add(edges.rootReceipt)
+    except CatchableError:
+      continue
+
+proc nixMaterializationWouldServe(useDef: InterfaceToolUse;
+                                  storeRoot, workspaceRoot: string): bool =
+  ## Whether `resolveNixTool` would serve `useDef` from its materialization
+  ## record, running no process: a plan keyed without a realisation (a
+  ## content-locked selector), whose record is there and whose receipt still
+  ## names it, binding every output by its NAR hash. The same checks as that
+  ## resolver's, read-only: nothing is rooted, and nothing is realised.
+  try:
+    let plan = nixAcquisitionPlan(useDef)
+    let key = nixMaterializationCacheKey(useDef, plan, workspaceRoot)
+    if not key.cacheable:
+      return false
+    let cached = readCachedNixMaterialization(storeRoot, useDef, plan, key)
+    if not cached.hit:
+      return false
+    let receiptText =
+      try: readFile(extendedPath(nixToolProvisionReceipt(useDef, storeRoot)))
+      except IOError, OSError: ""
+    nixReceiptTextNamesProfile(receiptText, cached.profile) and
+      nixReceiptBindsEveryOutput(parseNixReceipt(receiptText)) and
+      cached.profile.cachePortability == cpPortable
+  except CatchableError:
+    false
+
+proc bootstrapCompilerGraphEdges*(storeRoot: string;
+                                  workspaceRoot = getCurrentDir()):
+    BootstrapToolGraph =
+  ## The provisioning edges `ensureBootstrapToolchainEnv` would run to
+  ## realise the compilers that compile the recipe, for a command to run as
+  ## a bootstrap graph of their own before it calls that proc (campaign M19
+  ## deliverable 5, part 5c-ii). Each compiler is given the route, the use
+  ## and the store `provisionBootstrapCCompiler` and `provisionBootstrapNim`
+  ## give it, so the receipts are the ones their resolution then reads
+  ## (`isCommandGraphReceipt`).
+  ##
+  ## Covered: the C compiler and Nim on their Nix and archive routes.
+  ## Nothing is realised for a compiler the caller named
+  ## (`$REPRO_BOOTSTRAP_CC`, `$REPRO_NIM_COMPILER`), for the Nim the running
+  ## image's prefix ships, for a system or Xcode compiler, or for Nim built
+  ## from source; and a compiler whose edges cannot be built is left to its
+  ## resolution, which reports the failure with its own diagnostic.
+  let root = absolutePath(
+    if storeRoot.len > 0: storeRoot
+    else: getCurrentDir() / ".repro" / "tool-store")
+  var uses: seq[tuple[useDef: InterfaceToolUse; archive: bool]]
+  if getEnv(bootstrapCCompilerEnv).len == 0:
+    case bootstrapCRoute()
+    of bcrNix: uses.add((useDef: bootstrapGccToolUse(), archive: false))
+    of bcrArchive: uses.add((useDef: bootstrapGccToolUse(), archive: true))
+    else: discard
+  if getEnv(bootstrapNimCompilerEnv).len == 0:
+    let shipped =
+      try:
+        findInstalledPrefixNim(runningImagePrefixCandidates(),
+          bootstrapNimToolUse().rawConstraint).exe
+      except CatchableError:
+        # `ensureBootstrapToolchainEnv` raises it, naming what it found.
+        "refused"
+    if shipped.len == 0:
+      case bootstrapNimRoute()
+      of bnrNix: uses.add((useDef: bootstrapNimToolUse(), archive: false))
+      of bnrArchive: uses.add((useDef: bootstrapNimToolUse(), archive: true))
+      of bnrSource: discard
+  var seen = initHashSet[string]()
+  for (useDef, archive) in uses:
+    # A pinned Nix compiler whose record its resolver would serve runs no
+    # process there; its edges would run an evaluation that is never cached
+    # (`nixSelectorEvalEdges`) on every command, for a receipt nobody reads.
+    if not archive and nixMaterializationWouldServe(useDef, root,
+        workspaceRoot):
+      continue
+    try:
+      let edges =
+        if archive: tarballProvisioningEdges(useDef, root, "direct", [])
+        else: nixToolProvisioningEdges(useDef, root, workspaceRoot,
+          allOutputs = false)
+      for action in edges.actions:
+        if action.id notin seen:
+          seen.incl(action.id)
+          result.actions.add(action)
+      if edges.rootReceipt notin result.receipts:
+        result.receipts.add(edges.rootReceipt)
+    except CatchableError:
+      continue
+
 proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
                             identity: PathOnlyBuildIdentity;
                             realiseAgain: bool;
@@ -13230,17 +13780,30 @@ proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
     # ONCE and the check and the binding are over the same text: the file is
     # shared by every resolution of this tool in the store (other pins,
     # other worktrees) and can be rewritten between two reads.
+    #
+    # A receipt this command's bootstrap tool graph wrote already names what
+    # this build realised, so nothing is resolved again to learn it: the
+    # receipt is bound as it stands. The previous identity is not compared
+    # with it. A realisation that moved gives another key, and the lookup
+    # under it misses, which is the answer.
+    let fromCommandGraph = realiseAgain and isCommandGraphReceipt(receipt)
     var expected = profile
-    if realiseAgain:
+    if realiseAgain and not fromCommandGraph:
       try:
         expected = resolveNixTool(useDef, storeRoot)
       except CatchableError as err:
         return (ok: false, text: "", reason: useDef.packageSelector &
           " did not resolve again: " & err.msg)
+    # The graph's own text, never the file read again: the file is shared
+    # and may have moved on since (`isCommandGraphReceipt` checked that it
+    # had not, and a receipt that has is not taken from the graph).
     let receiptText =
-      try: readFile(extendedPath(receipt))
-      except IOError, OSError: ""
-    if not nixReceiptTextNamesProfile(receiptText, expected):
+      if fromCommandGraph: commandGraphReceiptText(receipt)
+      else:
+        try: readFile(extendedPath(receipt))
+        except IOError, OSError: ""
+    if not fromCommandGraph and
+        not nixReceiptTextNamesProfile(receiptText, expected):
       return (ok: false, text: "", reason: "the receipt of " &
         useDef.packageSelector & " names another realisation than the " &
         (if realiseAgain: "one this build resolved"

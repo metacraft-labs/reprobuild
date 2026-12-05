@@ -46,7 +46,7 @@
 ## `NIX_USER_CONF_FILES` settings
 ## (https://nix.dev/manual/nix/2.34/command-ref/conf-file.html).
 
-import std/[algorithm, json, os, osproc, strtabs, strutils, tables, times]
+import std/[algorithm, json, options, os, osproc, strtabs, strutils, tables, times]
 
 when defined(posix):
   import std/posix
@@ -293,15 +293,71 @@ proc nixSelectorEvalResult*(output: string):
       "the evaluation printed no derivation path and outputs: " &
       output.strip())
 
-proc nixConfigFiles*(confDir: string): tuple[present, absent: seq[string]] =
-  ## The system configuration files Nix reads from `confDir` (its
-  ## `NIX_CONF_DIR`): `nix.conf`, and every file it names with `include` or
-  ## `!include`, recursively, each resolved against the directory of the file
-  ## that names it. `present` lists the files that exist, `absent` the ones
-  ## that do not, so that both can be bound. A file is listed once.
+proc nixUserConfigFileList*(
+    userConfFiles = (if existsEnv("NIX_USER_CONF_FILES"):
+                       some(getEnv("NIX_USER_CONF_FILES")) else: none(string));
+    configHome = getEnv("NIX_CONFIG_HOME");
+    xdgConfigHome = getEnv("XDG_CONFIG_HOME");
+    xdgConfigDirs = (if existsEnv("XDG_CONFIG_DIRS"):
+                       some(getEnv("XDG_CONFIG_DIRS")) else: none(string));
+    home = getHomeDir()): seq[string] =
+  ## The user configuration files Nix reads, in its order, whether or not
+  ## they exist: `$NIX_USER_CONF_FILES` split at `:` when it is set (empty:
+  ## none); otherwise `nix.conf` in Nix's configuration home
+  ## (`$NIX_CONFIG_HOME`, else `$XDG_CONFIG_HOME/nix`, else
+  ## `<home>/.config/nix`), then `<dir>/nix/nix.conf` for each entry of
+  ## `$XDG_CONFIG_DIRS` (`/etc/xdg` when unset). Nix 2.34's
+  ## `nixUserConfFiles` (src/libstore/globals.cc) and `getConfigDirs`
+  ## (src/libutil/users.cc, src/libutil/unix/xdg-dirs.cc). An empty
+  ## variable other than `NIX_USER_CONF_FILES` counts as unset here; Nix
+  ## would read a path relative to its working directory, which no edge
+  ## runs Nix with.
+  if userConfFiles.isSome:
+    for item in userConfFiles.get.split(':'):
+      if item.len > 0:
+        result.add(item)
+    return
+  let base =
+    if configHome.len > 0: configHome
+    elif xdgConfigHome.len > 0: xdgConfigHome / "nix"
+    else: home / ".config" / "nix"
+  result.add(base / "nix.conf")
+  let dirs =
+    if xdgConfigDirs.isSome: xdgConfigDirs.get
+    else: "/etc/xdg"
+  for dir in dirs.split(':'):
+    if dir.len > 0:
+      result.add(dir / "nix" / "nix.conf")
+
+proc nixUserConfigFiles*(list = nixUserConfigFileList()): seq[string] =
+  ## The files of Nix's user configuration list (`nixUserConfigFileList`)
+  ## that exist on this host, absolute and normalized, in Nix's order, each
+  ## once. A realisation hands Nix exactly these as `NIX_USER_CONF_FILES`,
+  ## so Nix reads no user file the key does not name
+  ## (Edge-Derived-Identities.md §3.2, the amendment "configuration roots",
+  ## items 4 and 10).
+  for item in list:
+    let path = normalizedPath(absolutePath(item))
+    if path notin result and fileExists(path):
+      result.add(path)
+
+proc nixConfigFileClosure*(starts: openArray[string]):
+    tuple[present, absent: seq[string]] =
+  ## The configuration files Nix reads when it reads `starts`: each of
+  ## them, and every file one names with `include` or `!include`,
+  ## recursively, each resolved against the directory of the file that
+  ## names it. `present` lists the files that exist and can be read,
+  ## `absent` the ones that do not exist, so that both can be bound. A file
+  ## is listed once. As Nix 2.34 parses it (`parseConfigFiles`,
+  ## src/libutil/configuration.cc): a line is split at whitespace, an
+  ## include line is its keyword and one path, and an included file that
+  ## exists but cannot be read is skipped, as Nix skips it (it is in
+  ## neither list: Nix read none of it).
   ## (https://nix.dev/manual/nix/2.34/command-ref/conf-file.html, "include"
   ## and "!include".)
-  var pending = @[normalizedPath(absolutePath(confDir / "nix.conf"))]
+  var pending: seq[string]
+  for start in starts:
+    pending.add(normalizedPath(absolutePath(start)))
   var seen: seq[string]
   while pending.len > 0:
     let file = pending.pop()
@@ -311,14 +367,15 @@ proc nixConfigFiles*(confDir: string): tuple[present, absent: seq[string]] =
     if not fileExists(file):
       result.absent.add(file)
       continue
+    let text =
+      try: readFile(file)
+      except IOError, OSError: continue
     result.present.add(file)
-    for raw in readFile(file).splitLines():
-      let line = raw.split('#', 1)[0].strip()
+    for raw in text.splitLines():
+      let tokens = raw.split('#', 1)[0].splitWhitespace()
       var rest = ""
-      if line.startsWith("!include "):
-        rest = line["!include ".len .. ^1].strip()
-      elif line.startsWith("include "):
-        rest = line["include ".len .. ^1].strip()
+      if tokens.len == 2 and tokens[0] in ["include", "!include"]:
+        rest = tokens[1]
       if rest.len > 0:
         let target =
           if rest.isAbsolute: rest
@@ -326,6 +383,12 @@ proc nixConfigFiles*(confDir: string): tuple[present, absent: seq[string]] =
         pending.add(normalizedPath(target))
   result.present.sort()
   result.absent.sort()
+
+proc nixConfigFiles*(confDir: string): tuple[present, absent: seq[string]] =
+  ## The system configuration files Nix reads from `confDir` (its
+  ## `NIX_CONF_DIR`): `nix.conf` and the files it includes
+  ## (`nixConfigFileClosure`).
+  nixConfigFileClosure([confDir / "nix.conf"])
 
 const
   NixDenyNetworkProfile* =

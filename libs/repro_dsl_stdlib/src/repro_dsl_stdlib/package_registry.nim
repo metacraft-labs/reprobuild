@@ -156,8 +156,9 @@ const PartialCatalogCoverage* = {
   "llvm-strip": "Windows llvm-mingw archives only; POSIX hosts use the " &
     "nixPackage.",
   "make": "Windows archive only; POSIX hosts use the nixPackage.",
-  "bash": "Windows and linux x86_64 archives (the latter a static build); " &
-    "other POSIX hosts use the nixPackage.",
+  "bash": "Windows and linux x86_64 archives (the latter dynamically " &
+    "linked and relocated onto the store-root gcc's C library); other " &
+    "POSIX hosts use the nixPackage.",
   "clang": "Windows and macOS arm64 archives; Linux and macOS x64 use the " &
     "nixPackage.",
   "capnp": "Windows archive only; POSIX hosts use the nixPackage.",

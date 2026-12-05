@@ -33,7 +33,10 @@
 ## the test's own (`unshare -rm`, then a nested user namespace mapping back to
 ## the real uid so the build does not run as root), the arrangement
 ## `t_a_project_under_a_volatile_prefix_keeps_its_reads` uses; a host that
-## does not allow one skips every case with the reason.
+## does not allow one skips every case with the reason. Inside it the host's
+## RunQuota rendezvous is owned by an unmapped uid and refused, so the
+## namespace re-presents the host's socket in a rendezvous the caller owns
+## (`repro_test_support/namespaced_runquota`).
 ##
 ## Falsifiability:
 ## * Removing the link-hop probes from the fold (`linkHopsUnderRun`) fails
@@ -66,6 +69,7 @@ when defined(posix):
 
 import repro_test_support
 import repro_test_support/reasoned_skip
+import repro_test_support/namespaced_runquota
 
 proc reproBinary(): string =
   requireBinary(currentSourcePath().parentDir.parentDir.parentDir / "build" /
@@ -291,9 +295,11 @@ proc build(fx: var Fixture): BuildRun =
   inc fx.reports
   let report = fx.scratch / ("report-" & $fx.reports & ".json")
   let (uid, gid) = ids()
-  let mounts = "mount -t tmpfs tmpfs /run/lock && mkdir " & quoteShell(Seen) &
-    " && mount --bind " & quoteShell(fx.backing) & " " & quoteShell(Seen)
-  let inner = "cd " & quoteShell(fx.project) & " && " &
+  let reach = runquotaReachInNamespace(fx.scratch)
+  let mounts = reach.withMounts("mount -t tmpfs tmpfs /run/lock && mkdir " &
+    quoteShell(Seen) & " && mount --bind " & quoteShell(fx.backing) & " " &
+    quoteShell(Seen))
+  let inner = "cd " & quoteShell(fx.project) & " && " & reach.env &
     bootstrapCompilerEnv() &
     "REPRO_PORTABLE_CACHE=1 REPRO_CACHE_DISABLE=1 " &
     "PATH=" & quoteShell(fx.path & $PathSep & getEnv("PATH")) & " " &

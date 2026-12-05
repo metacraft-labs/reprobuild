@@ -467,7 +467,21 @@
       # and mask. A program that installs its own SIGTRAP handler or blocks
       # the signal (a debugger, the Go runtime under cgo) now runs as it does
       # unmonitored instead of dying at the next patched site.
-      url = "github:metacraft-labs/io-mon/a193a6c7ef9b399f40054f0bc98eba2d55fe1a5f";
+      # Bumped a193a6c -> 7d3b979 (2026-12-03, io-mon `agents`): on Linux a
+      # trapped vfork, clone with CLONE_VM and no child stack, and sigaltstack
+      # now run on the program's own stack through per-site resume stubs
+      # instead of inside the SIGTRAP handler. A cgo Go program that started a
+      # subprocess under the shim exited 0 with the rest of its output lost,
+      # and a Go thread could die with "non-Go code disabled sigaltstack".
+      # Bumped 7d3b979 -> 6fb77e2 (2026-12-04, io-mon `agents`): on Linux a
+      # trapped call whose effect lives in the interrupted context (a signal
+      # the program sends itself, a blocking call a signal can interrupt,
+      # rt_sigprocmask, the mask-taking waits, an inline rt_sigreturn) runs
+      # in the program's own context through a per-site resume stub, so a
+      # signal handler gets the program's frame instead of the shim's. Also
+      # brings io-mon's SIGTRAP saved-mask and shell-window fixes and drops
+      # io-mon's nim-shm-queue dependency.
+      url = "github:metacraft-labs/io-mon/6fb77e25d272a632327487413600ffe8faaa908c";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -732,7 +746,10 @@
       # Bumped ec6b02d -> cbcc139 (2026-11-30) with io-mon-src: the SIP
       # check canonicalises into a buffer it allocated, which the macOS
       # shim's private heap requires.
-      url = "github:metacraft-labs/nim-stackable-hooks/cbcc1399a25a4b23486dd1bd5eef3079cdefbe1f";
+      # Bumped cbcc139 -> 88de09a (2026-12-05): documentation only, to match
+      # io-mon `agents` (8327b59), so one ../nim-stackable-hooks sibling
+      # satisfies both repositories' pins.
+      url = "github:metacraft-labs/nim-stackable-hooks/88de09a62b23204bac9ca3dd2660822213221863";
       flake = false;
     };
     reprobuild-ct-test-runner-src = {

@@ -41,6 +41,7 @@ import repro_build_engine
 import repro_core/host_nix_calls
 import repro_interface_artifacts
 import repro_tool_profiles
+import repro_test_support
 import repro_test_support/owned_processes
 
 const RepoMarker = "repro.nim"
@@ -120,6 +121,13 @@ proc preparePrivateFixture(repoRoot, tag: string): string =
   for args in ["init -q", "add flake.nix flake.lock"]:
     let (output, code) = execCmdEx("git -C " & quoteShell(result) & " " & args)
     doAssert code == 0, "failed to prepare fixture git index: " & output
+
+
+# A Nix tool's realisation is the graph helper image's `internal
+# nix-realise` process, run under the monitor the engine names; both sit
+# beside the graph-built engine, which this process therefore names as the
+# running one.
+discard useGraphBuiltEngine()
 
 suite "Nix tool realizations are GC-rooted under the tool store":
 

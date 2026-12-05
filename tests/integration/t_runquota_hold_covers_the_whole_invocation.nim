@@ -20,9 +20,13 @@
 ##    build"), exactly as RunQuota decides it.
 ## 2. One extra client connects to it, standing for the other jobs' clients
 ##    the CI log counted, so the retirement waits instead of vacating at once.
+##    The daemon is then marked retiring by an operator's stop (no digest).
+##    Until 2026-12-03 the dev-env step's own handover marked it; a busy
+##    daemon now declines a handover and is joined instead ("one user, two
+##    images, no war", rule 1), so the retiring state is made explicitly.
 ## 3. With the install's `runquotad` as the candidate, the dev-env step's
-##    auto-start adopts the foreign daemon and asks it to retire, then the
-##    step releases. The extra client then leaves.
+##    auto-start adopts the foreign, retiring daemon, then the step releases.
+##    The extra client then leaves.
 ## 4. Inside `withInvocationRunQuotaHold` the foreign daemon must still be
 ##    alive and answering when the build's step starts; it must exit once the
 ##    scope ends.
@@ -67,6 +71,16 @@ when defined(posix):
     result.foreignPid = processID(started)
     releaseAutoRunQuotaProcess(started)
     result.other = connectDefault()
+    # MARKED RETIRING BY AN OPERATOR'S STOP (no digest), which keeps the drain
+    # semantics. Since 2026-12-03 a handover alone no longer retires a busy
+    # daemon (it declines, and the asker joins it), so the dev-env step's own
+    # handover would
+    # find this daemon busy and decline; a retiring daemon adopted by a build
+    # is still reachable this way and from a daemon below RQSP minor 16, and
+    # the hold must still cover the whole invocation for it.
+    var stopper = connectDefault()
+    discard stopper.retireDaemon(reason = "operator stop")
+    stopper.close()
     resetInvocationRunQuotaDaemonBin()
     putEnv("RUNQUOTAD_BIN", realBin)
 
@@ -94,6 +108,10 @@ suite "the RunQuota hold covers the whole invocation":
         putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
         var pids: seq[int] = @[]
         let isolated = isolateUserRunQuota()
+        # The per-user path even where the host's service answers: without
+        # it a provisioned host adopts that service and no foreign daemon
+        # is started here.
+        isolated.enterPerUserPath()
         defer:
           for pid in pids:
             stopUserDaemon(isolated.socket, pid)

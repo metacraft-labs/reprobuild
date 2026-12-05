@@ -106,7 +106,9 @@ from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
 from repro_core/path_identity import resolveExistingTraversal, prsResolved
-from repro_core/cli_images import holdsOnlyShippedImages
+from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath
+from repro_core/nix_realise import nixRealiseArgv, nixRealisePolicy,
+  hostNixRealiseSetting
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
 # note in `runBuild`.
 import repro_core/nix_store_roots
@@ -529,6 +531,21 @@ type
       ## diagnostics so ``repro why`` can answer "why did this keep caching
       ## despite reading randomness?" without the reader having to go and
       ## find the package spec.
+    configurationRoots*: seq[LogicalRoot]
+      ## CONFIGURATION ROOTS this action declares (Edge-Derived-Identities.md
+      ## §3.2, the amendment "configuration roots", approved by the operator
+      ## on 2026-12-04): named, tracked roots whose location is the HOST's
+      ## configuration directory of a tool the action runs, such as Nix's
+      ## `nix-config` (`$NIX_CONF_DIR`, else `/etc/nix`). BuildXL's mounts
+      ## (`MountsTable.cs`): readable, tokenizable, not writable, not a
+      ## system mount. The engine merges every action's declarations into the
+      ## roots the invocation names inputs by (`configurationRootsOf`,
+      ## `portableInputRoots`), so a read beneath one is keyed
+      ## `<label>:<rel>` by its content, and a consumer checks it under its
+      ## own location for that name. Never roots for OUTPUTS: an output
+      ## beneath one is under no output root, so its record stays local.
+      ## A label declared at two locations, or taking another root's label,
+      ## refuses the invocation.
     isolateHostEnvironment*: bool
       ## Dev-Env-Warm-Entry.md §2 — launch the action from its DECLARED
       ## environment alone: nothing from the engine's own environment reaches
@@ -4018,6 +4035,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
              nonDeterminism = ndpUnblessed;
              nonDeterminismJustification = "";
              isolateHostEnvironment = false;
+             configurationRoots: openArray[LogicalRoot] = [];
              entropyBlessedImages: openArray[EntropyBlessedTool] = [];
              determinism = none(EdgeDeterminism);
              cacheRetention = forever();
@@ -4139,6 +4157,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     nonDeterminismJustification: nonDeterminismJustification,
     entropyBlessedImages: @entropyBlessedImages,
     isolateHostEnvironment: isolateHostEnvironment,
+    configurationRoots: @configurationRoots,
     # Edge-Determinism-And-Soft-Rebuild.md §2. `none` + `forever()` is the
     # unlabelled default: every existing call site keeps the exact behaviour
     # it had, writes no determinism sidecar, and takes the same cache path.
@@ -7348,6 +7367,19 @@ type
       ## whose identity is already in the action key by construction, so
       ## monitoring the transfer re-derives what the key structurally
       ## guarantees. The repro store daemon is this case.
+    tdcSandboxedDerivationBuild
+      ## The branch for a sandboxed derivation build, named by its derivation
+      ## path in the key (Edge-Derived-Identities.md §5.4, the amendment "5b",
+      ## approved by the operator on 2026-12-02). The Nix daemon BUILDS for
+      ## the client (`BuildPathsWithResults`, measured), unmonitored. What it
+      ## builds is a function of the derivation, whose path hashes every
+      ## input of the build. Under `sandbox = true` the builder reads nothing
+      ## else, and the edge's key binds that derivation path, the outputs,
+      ## and the store's Nix version and sandbox setting. Granted only to a
+      ## Nix tool's `nix-realise` edge, and only while the store's
+      ## realisation policy keeps a record (`nixRealiseEndpoints`). Under
+      ## `sandbox = false` that record is host-bound: the operator's option
+      ## (A), whose premise is the one `edHostBound` states.
 
   TrustedDaemonOrigin* = enum
     ## How this process came to believe the fact. §"Derived beats declared"
@@ -8108,6 +8140,9 @@ proc class3BranchText(contribution: TrustedDaemonContribution): string =
     "branch (a), contributes no content to the action"
   of tdcContentAlreadyKeyed:
     "branch (b), serves class-1 content already in the action key"
+  of tdcSandboxedDerivationBuild:
+    "the sandboxed-derivation-build branch, builds only what the " &
+      "derivation path in the action key names"
 
 proc daemonKindName*(kind: DeclarableDaemonKind): string =
   ## The name a `daemons.conf` section carries, and the name a diagnostic
@@ -10565,6 +10600,83 @@ proc nixPureFlakeEvalEndpoints(action: BuildAction; monitorCli = ""):
       # uid (measured: the daemon's acceptor read as peeruid=65534).
       peerUnmappedInUserNamespace: defined(linux)))
 
+proc isNixRealiseProcessEdge(action: BuildAction; monitorCli = ""): bool =
+  ## Whether `action` is EXACTLY a Nix tool's `nix-realise` edge (campaign
+  ## M19 deliverable 5b): a process whose argv, from its executed image on, is
+  ## `nixRealiseArgv` for this engine's graph helper image, the derivation
+  ## path and outputs files its text names, its one output (the receipt), and
+  ## the host's Nix, every one of them a declared input.
+  ##
+  ## A wrapper is accepted only when it is THIS engine's monitor driver, as
+  ## for the `nix-eval` edge (`isNixPureFlakeEvalEdge`): anything else would
+  ## run first, unseen by this rule.
+  if action.kind != bakProcess or action.outputs.len != 1 or
+      action.builtinText.len == 0:
+    return false
+  let image = executedImageArgvIndex(action.argv)
+  if image < 0 or image >= action.argv.len:
+    return false
+  if image > 0 and (monitorCli.len == 0 or action.argv[0] != monitorCli):
+    return false
+  let helper = graphHelperImagePath(publicCliImagePath())
+  if helper.len == 0 or helper notin action.inputs:
+    return false
+  let nix = hostNixExecutable()
+  if nix.len == 0 or nix notin action.inputs:
+    return false
+  let spec =
+    try: parseJson(action.builtinText)
+    except CatchableError: return false
+  if spec.kind != JObject:
+    return false
+  let drvPathFile = spec{"drvPathFile"}.getStr()
+  let outputsFile = spec{"outputsFile"}.getStr()
+  if drvPathFile.len == 0 or drvPathFile notin action.inputs or
+      (outputsFile.len > 0 and outputsFile notin action.inputs):
+    return false
+  action.argv[image .. ^1] == nixRealiseArgv(helper, drvPathFile,
+    outputsFile, spec{"executable"}.getStr(), action.outputs[0], nix)
+
+proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
+    seq[TrustedEndpoint] =
+  ## The Nix daemon's socket, as a trusted endpoint for this one action, when
+  ## the action is a Nix tool's `nix-realise` edge, the store's realisation
+  ## policy keeps a record of it, and only root controls the socket
+  ## (`endpointRootOwned`); otherwise nothing.
+  ##
+  ## The contribution is `tdcSandboxedDerivationBuild`: the daemon builds
+  ## the derivation the edge's key names. The policy is asked of the store
+  ## as it is read when the capture is graded, not of the setting the edge
+  ## was built with. That reading is memoised per process and taken again
+  ## when the system configuration file or a variable that steers Nix's
+  ## configuration changes; a daemon itself reads its configuration only
+  ## when it starts. Under that reading:
+  ## `sandbox = true` keeps a record that is not host-bound and may be
+  ## published (operator decision, 2026-12-02), once the portable
+  ## fingerprint can name the Nix configuration the client reads, which
+  ## today lies under no logical root; `sandbox = false`
+  ## keeps one that is host-bound (the edge is `edHostBound`); `relaxed`,
+  ## impure derivations or an unreadable setting keep none, and then the
+  ## connection is not trusted and the capture grades as a loss.
+  if not action.isNixRealiseProcessEdge(monitorCli):
+    return
+  let live = nixRealisePolicy(hostNixRealiseSetting())
+  if not live.cacheable:
+    return
+  # The edge's class was fixed when it was built, under the setting read
+  # then. A setting that has since turned the sandbox off makes the record
+  # host-bound, and an edge not built host-bound would keep it without that
+  # mark, so it is not trusted. The other direction (built host-bound, the
+  # sandbox on now) keeps a host-bound record, which is safe.
+  if live.hostBound and action.determinismClass != edHostBound:
+    return
+  let owned = endpointRootOwned(NixDaemonSocket)
+  if owned.ok:
+    result.add(TrustedEndpoint(endpoint: NixDaemonSocket,
+      canonical: owned.canonical, name: daemonKindName(ddkNixDaemon),
+      contribution: tdcSandboxedDerivationBuild,
+      source: "the nix-realise edge of a Nix tool"))
+
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
                               evidence: var PathSetEvidence;
@@ -12088,7 +12200,8 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # talks to the same daemons as one the engine monitors, and a guard wired at
   # one of two sites is a guard half of production does not execute.
   var attribution = initMonitorPeerAttribution(trustedDaemonRegistry(),
-    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli))
+    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli) &
+      action.nixRealiseEndpoints(evalMonitorCli))
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -13983,9 +14096,59 @@ proc portableNixStoreBoundDir*(config: BuildEngineConfig): string =
   else:
     DefaultNixStoreDir
 
+proc configurationRootsOf*(actions: openArray[BuildAction];
+                           taken: openArray[LogicalRoot] = []):
+    seq[LogicalRoot] =
+  ## Every configuration root the `actions` declare
+  ## (`BuildAction.configurationRoots`), once per label, sorted by label:
+  ## the invocation's configuration roots (Edge-Derived-Identities.md §3.2,
+  ## the amendment "configuration roots", item 3).
+  ##
+  ## Raises `ValueError`, refusing the invocation, when:
+  ## * one label is declared at two locations: which one a record's
+  ##   `<label>:<rel>` would mean is then not a fact of this host. The
+  ##   message names both locations and the actions that declared them;
+  ## * a label is also the label of a root in `taken` (the invocation's
+  ##   other roots), or the Nix store's label (`NixStoreLabel`), or empty:
+  ##   one name would stand for two directories.
+  ##
+  ## A location is compared normalized, with symbolic links as spelled: the
+  ## monitor reports the spelling the process used.
+  var byLabel = initOrderedTable[string, tuple[path, declaredBy: string]]()
+  for action in actions:
+    for root in action.configurationRoots:
+      if root.label.len == 0 or root.path.len == 0:
+        raise newException(ValueError, "action '" & action.id &
+          "' declares a configuration root with an empty label or location")
+      if root.label == NixStoreLabel:
+        raise newException(ValueError, "action '" & action.id &
+          "' declares the configuration root '" & root.label &
+          "', the Nix store's label")
+      for other in taken:
+        if other.label == root.label:
+          raise newException(ValueError, "action '" & action.id &
+            "' declares the configuration root '" & root.label & "' at " &
+            root.path & ", but '" & root.label & "' already names " &
+            other.path & ", a root of this invocation")
+      let path = os.normalizedPath(absolutePath(root.path))
+      if root.label in byLabel:
+        let seen = byLabel[root.label]
+        if seen.path != path:
+          raise newException(ValueError, "the configuration root '" &
+            root.label & "' is declared at two locations: " & seen.path &
+            " by action '" & seen.declaredBy & "', and " & path &
+            " by action '" & action.id & "'")
+      else:
+        byLabel[root.label] = (path: path, declaredBy: action.id)
+  for label, seen in byLabel:
+    result.add(LogicalRoot(label: label, path: seen.path, kind: lrkTracked))
+  result.sort(proc (a, b: LogicalRoot): int = cmp(a.label, b.label))
+
 proc portableInputRoots*(declared: seq[LogicalRoot];
                          imagesDir: string;
-                         boundStoreDir = ""): seq[LogicalRoot] =
+                         boundStoreDir = "";
+                         configuration: openArray[LogicalRoot] = []):
+    seq[LogicalRoot] =
   ## The roots a portable record names its INPUTS and its static
   ## description by: `declared` plus `reprobuild-images`, the directory of
   ## reprobuild's installed images (Edge-Derived-Identities.md § 3.2,
@@ -14025,8 +14188,18 @@ proc portableInputRoots*(declared: seq[LogicalRoot];
   ##   bound by the store path's NAR hash (Edge-Derived-Identities.md §3.2,
   ##   the amendment "the Nix store root": the store is classified before
   ##   this root's overlap check). A Nix-installed reprobuild is that case.
+  ##
+  ## `configuration` are the invocation's configuration roots
+  ## (`configurationRootsOf`), added after the images when `declared` is not
+  ## empty: tracked input roots, like the images' (Edge-Derived-Identities.md
+  ## §3.2, the amendment "configuration roots").
   result = declared
-  if declared.len == 0 or imagesDir.len == 0:
+  if declared.len == 0:
+    return
+  defer:
+    for root in configuration:
+      result.add(root)
+  if imagesDir.len == 0:
     return
   if boundStoreDir.len > 0:
     let store = boundStoreDir.strip(leading = false, chars = {'/'})
@@ -23279,10 +23452,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## run, perhaps another host's, and serving it would let a consumer's
     ## key match bytes this store does not have. Empty for any other action,
     ## and for a receipt that is absent or states no hash.
-    if action.kind != bakForeignProvision or action.argv.len == 0 or
-        action.argv[0] != "nix" or action.outputs.len != 1:
+    ##
+    ## A Nix tool's realisation is the `"nix"` built-in or, since campaign
+    ## M19 deliverable 5b, the monitored `nix-realise` process; its receipt
+    ## is checked either way.
+    let builtinRealisation = action.kind == bakForeignProvision and
+      action.argv.len > 0 and action.argv[0] == "nix"
+    let processRealisation = action.kind == bakProcess and
+      "nix-realise" in action.argv and action.builtinText.len > 0
+    if not (builtinRealisation or processRealisation) or
+        action.outputs.len != 1:
       return
-    let receipt = action.builtinPath(action.outputs[0])
+    let receipt =
+      if builtinRealisation: action.builtinPath(action.outputs[0])
+      else: materialPath(action.cwd, action.outputs[0])
     let text =
       try: readFile(receipt)
       except CatchableError: return
@@ -23620,8 +23803,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # by: the declared ones plus reprobuild's installed images
   # (`portableInputRoots`). Outputs are named by `config.portableRoots`
   # alone, so nothing is restored into the images.
+  #
+  # And the configuration roots the graph's actions declare
+  # (`configurationRootsOf`), checked whether or not the portable identity
+  # is on: a label declared at two locations refuses the invocation.
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    configurationRootsOf(g.actions, config.portableRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
 
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false
@@ -25881,6 +26070,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             (ref ReproRunQuotaConnectError)(err).failure.endpoint
           else:
             ""
+        # A REFUSED endpoint is not one to build, install or start: the
+        # daemon is there and this process's credentials may not use it.
+        # The underlying error is then the classified reason and its hint
+        # (the group this process lacks, a new login or `sg`), never the
+        # OS error's bare "Permission denied".
+        if err of ReproRunQuotaConnectError and
+            (ref ReproRunQuotaConnectError)(err).failure.kind == refRefused:
+          let failure = (ref ReproRunQuotaConnectError)(err).failure
+          raise newException(ReproRunQuotaError,
+            runQuotaSessionRefusedMessage(failure))
         raise newException(ReproRunQuotaError,
           runQuotaSessionUnreachableMessage(err.msg, endpoint))
     finally:

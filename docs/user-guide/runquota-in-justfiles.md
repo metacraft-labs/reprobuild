@@ -14,7 +14,7 @@ budget is taken, and runs at the width it was granted.
 
 | Command | For | What the command gets |
 |---|---|---|
-| `runquota run -- CMD` | tools that take a width as a flag: `nim c` (`--parallelBuild`), `nix build` (`--max-jobs 1 --cores`), `cargo nextest` (`-j`), Playwright (`--workers`), `go`, `pnpm`/`yarn` workspaces | the grant, written into the command line by an adapter, and `RUNQUOTA_RUN_WIDTH` in its environment |
+| `runquota run -- CMD` | tools that take a width as a flag: `nim c` (`--parallelBuild`), `nix build` (`--max-jobs 1 --cores`), `cargo nextest run` (`--build-jobs` and `-j`), Playwright (`--workers`), `go`, `pnpm`/`yarn` workspaces | the grant, written into the command line by an adapter, and `RUNQUOTA_RUN_WIDTH` in its environment |
 | `runquota jobserver -- CMD` | tools that follow a GNU make jobserver: `cargo` and the `rustc` it starts, `make`, `ninja` | a jobserver whose tokens are the lease's slots, so at most N jobs run for an N-slot grant |
 
 `runquota run --adapter list` prints the adapters. A command no adapter
@@ -77,6 +77,34 @@ subdirectory), so there is still one variable per repository.
   `jobserver` bridge asks the host's budget itself, and with the budget spent it
   queues behind the command that started it: give a command chain one bridge at
   the top.
+
+### A command that compiles and then runs tests
+
+`cargo nextest run` first builds the test binaries with cargo, one job per CPU
+unless told otherwise, and only then runs the tests. Its `-j` is the number of
+tests at once and says nothing about that build. `runquota run` therefore
+passes the grant to both: `--build-jobs N` for the build and `-j N` for the
+tests, keeping and capping either one you already wrote. The two phases do not
+overlap, so the command stays inside N slots. A `runquota` whose
+`runquota run --adapter list` shows only `-j N` on the `nextest` line predates
+this and bounds the tests alone; there, write `--build-jobs` yourself or use
+one of the forms below.
+
+When the build should follow a jobserver instead of a fixed job count, so that
+it grows and shrinks with the lease, use one `jobserver` lease for the whole
+command and take the test count from the width it granted:
+
+```just
+test:
+    {{rqj}} sh -c 'cargo nextest run -j "${RUNQUOTA_RUN_WIDTH:-1}" --workspace'
+```
+
+cargo follows the jobserver's tokens, and the lease is never narrowed below
+the width `RUNQUOTA_RUN_WIDTH` reports, so the tests stay inside it too. A
+tool that compiles and then tests but has no adapter is bounded the same way:
+the compile under `jobserver` (cargo's own `--no-run`, with only the build
+options) and the tests under `run`, or the whole command under one
+`jobserver` with the test count taken from `RUNQUOTA_RUN_WIDTH`.
 
 ### When the Justfile's shell is expensive
 

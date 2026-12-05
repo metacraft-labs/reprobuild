@@ -2200,6 +2200,19 @@ proc cmakeRegenerateParams(): NimNode {.compileTime.} =
     flag depfile is string, required = true, help = "The depfile to write"
     flag publicCli is string, help = "The repro image to name in it"
 
+proc nixRealiseParams(): NimNode {.compileTime.} =
+  ## The `nix-realise` edge's process: the realisation of a Nix tool's
+  ## derivation, run under the monitor.
+  quote do:
+    flag drvPathFile is string, required = true,
+      help = "The file holding the derivation path the evaluation wrote"
+    flag outputsFile is string,
+      help = "The file holding the outputs to realise (default: every one)"
+    flag executable is string,
+      help = "The executable's path inside its output, listed first"
+    flag receipt is string, required = true, help = "The receipt to write"
+    flag nix is string, required = true, help = "The Nix executable to run"
+
 proc withEnginePayloadEnv(body: NimNode): NimNode {.compileTime.} =
   ## io-mon's command line (``body``) as ``repro internal io monitor``
   ## accepts it. The engine also writes its own ``--payload-env=NAME=VALUE``
@@ -2266,6 +2279,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let hDevSessionHttp = devSessionHttpParams()
   let iCmakeRegenerate = cmakeRegenerateParams()
   let hCmakeRegenerate = cmakeRegenerateParams()
+  let iNixRealise = nixRealiseParams()
+  let hNixRealise = nixRealiseParams()
   # Group 5 (development environments), one splice per command.
   let execSelection = devEnvSelectionFlags()
   let shellSelection = devEnvSelectionFlags()
@@ -3073,8 +3088,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         flag to is string,
           help = "The target revision (default: the sibling checkout's HEAD)"
         flag repoRoot is string,
-          help = "The repo whose recipes and locks are updated (default: the " &
-            "git top level of the current directory)"
+          help = "The project whose recipes and locks are updated " &
+            "(default: the nearest directory holding a repro.lock, from " &
+            "the current directory up to its git top level; else the top " &
+            "level)"
         flag allowPinRegression is seq[string],
           help = "Allow a target behind, or diverged from, a current " &
             "resolution (comma-separated; `$REPRO_ALLOW_PIN_REGRESSION` is " &
@@ -4263,6 +4280,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         `iDevSessionHttp`
       subcmd "cmake-regenerate", help = "CMake regeneration helper":
         `iCmakeRegenerate`
+      subcmd "nix-realise", help = "Nix realisation helper":
+        `iNixRealise`
 
     # The `__repro-<name>` spellings of the internal helpers, listed nowhere:
     # the same command lines as `internal <name>`. The shell hooks installed
@@ -4292,6 +4311,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       `hDevSessionHttp`
     subcmd "__repro-cmake-regenerate", visibility = hidden:
       `hCmakeRegenerate`
+    subcmd "__repro-nix-realise", visibility = hidden:
+      `hNixRealise`
     # The older spelling of `repro home __remote-activate`.
     subcmd "__remote-activate", visibility = hidden:
       `remoteActivate`

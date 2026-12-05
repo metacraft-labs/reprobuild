@@ -776,9 +776,10 @@ nothing and issues no certificate, and its tests still run.
   and records no revision, so it is not a resolution this command moves. A name that means two repositories is
   refused with every candidate; name one as `input:<name>`, `dep:<name>` or
   `repo:<name>`.
-- **The target** is `--to <rev>` (a commit id, or a ref resolved in the
-  sibling checkout); else the sibling checkout's `HEAD`; else, for a flake
-  input that follows a branch, the tip nix resolves. A `repro.lock`
+- **The target** is `--to <rev>`, a full commit id (40 or 64 hex digits;
+  a ref or a short id is refused, because the value reaches `git`);
+  else the sibling checkout's `HEAD`; else, for a flake input that
+  follows a branch, the tip nix resolves. A `repro.lock`
   dependency entry with no checkout needs `--to`: the entry records a
   checkout's revision, and the solver selects package versions, never a
   dependency's revision.
