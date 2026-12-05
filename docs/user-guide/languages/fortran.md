@@ -13,9 +13,9 @@ flagship cross-language case.
   **deferred** — no Mode 2 Fortran convention today.
 - **Mode 1**: layout-as-manifest scaffold (M48, 2026-05-29). The
   loader infers Fortran targets from the `.f90` / `.f95` extension
-  census. There is no Fortran scanner (see [Scanner](#scanner)), so it
-  infers no dependency between targets; targets that depend on each
-  other need Mode 3. See
+  census. The [scanner](#scanner) orders module compiles within a
+  package but infers no dependency between targets; targets that
+  depend on each other need Mode 3. See
   [The Three Modes §Mode 1](../three-modes.md#mode-1--layout-as-manifest).
 
 ## Quickstart (Mode 3)
@@ -36,8 +36,7 @@ package fortcalcPkg:
   executable fortcalc:
     discard
 
-# Manual dep edge: no Fortran scanner yet, so cross-package edges
-# are hand-authored.
+# Cross-package edges are hand-authored.
 depends_on fortcalcPkg: fortlibPkg
 
 include "repro.scanned-deps.nim"
@@ -107,20 +106,23 @@ can't find the symbol.
 
 ## Scanner
 
-The Fortran convention does **not** ship a `USE` / `CALL` scanner. All
-cross-package edges are hand-authored in `repro.nim` via
-`depends_on`. A future milestone will add a Fortran scanner that reads
-`USE module_name` lines.
+Before it compiles, the Fortran convention scans every source for its
+`MODULE`, `SUBMODULE`, `USE` and `INCLUDE` statements. A source's
+compile declares the `.mod` (and `.smod`) files it writes as outputs,
+and the compile of every source that `USE`s one of those modules takes
+that file as an input. A module's producer therefore compiles before
+its consumers, in a parallel build too, and a changed module interface
+rebuilds exactly the sources that use it. A `USE` of a module that no
+source of the package provides and no `depends_on` package exports is
+a build error naming the module.
+
+Cross-package edges are hand-authored in `repro.nim` via `depends_on`.
 
 `repro deps refresh` still runs and rewrites `repro.scanned-deps.nim`,
 but for now the file is essentially empty for Fortran-only workspaces.
 
 ## Outstanding limitations
 
-- **No `USE` / `MODULE` scanner.** Hand-author `depends_on` edges.
-- **No `.mod` file tracking.** gfortran's per-module `.mod` files
-  aren't yet inputs to dependent compiles, so multi-module workspaces
-  may not pick up `.mod` regeneration cleanly.
 - **No fixed-form sources.** `.f` / `.f77` not recognized.
 - **No `fpm.toml` Mode 2.** Fortran Package Manager support is
   deferred.
