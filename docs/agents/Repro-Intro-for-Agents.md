@@ -105,6 +105,16 @@ sibling that you develop side by side should be tracked through the lock,
 and `repro check` and `repro health` list any exact pin of one, with the
 reason written beside it or `no reason stated`.
 
+## Scratch Clones Outside A Workspace
+
+To borrow objects from the host's clones cache in a clone of your own, add
+`--filter=blob:none` to `git clone --reference <cache entry>` (and to
+`git submodule update --init --reference`). Without it the clone fails with
+`fatal: pack has N unresolved deltas`, because the cache is a blobless partial
+clone. **[Scratch Clones From the Clones Cache](Scratch-Clones-From-The-Clones-Cache.md)**
+has the recipe, how to find the cache entry, and how to detach a clone you
+keep.
+
 ## Working In A Reprobuild Repo
 
 - **[Idiomatic Reprobuild](../user-guide/idiomatic-reprobuild.md)**: how to use it *well*, and the mistakes that look exactly like correct use. §10 covers the most expensive one — building a prerequisite in a shell script instead of declaring an edge, which costs invalidation and evidence ownership, not just caching.

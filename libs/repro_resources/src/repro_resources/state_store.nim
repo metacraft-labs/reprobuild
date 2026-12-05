@@ -50,7 +50,8 @@
 ## made the listing raise and every reap sweep reap nothing, forever.
 
 import std/[os, tables, times, options, atomics]
-from std/strutils import toHex, startsWith, endsWith
+from std/strutils import toHex, startsWith, endsWith, rfind, parseHexInt,
+  allCharsInSet, split, Digits, join
 from std/algorithm import sort, sortedByIt
 
 when defined(windows):
@@ -1194,6 +1195,131 @@ proc scanStateRecords*(store: StateStore): StateRecordScan =
       result.foreign.add(ForeignStateRecord(path: path, version: err.version))
     except CatchableError as err:
       quarantineRecord(store, path, err.msg, content, result)
+
+# ---------------------------------------------------------------------------
+# Quarantined addresses (Ephemeral-State-Leases.md §4.4).
+#
+# Moving a corrupt record aside makes its address look ABSENT to every
+# `hasStateRecord` probe, yet the state it described may still exist (a
+# running container, a network) with nothing naming it. A consume that took
+# "no record" at face value would materialize a SECOND instance at the same
+# address and leave the first one leaked for good. So the quarantined file
+# itself holds the address: while one is in `quarantine/`, a consume of that
+# address is refused (`refuseQuarantinedAddress`), and `repro reap` and
+# `repro health` report it on every run, not only on the sweep that moved it.
+#
+# The address is recovered from the FILE NAME, never from the bytes (which by
+# definition do not decode): `recordPath` encodes an address injectively, and
+# `quarantineRecord` keeps that name and appends `.<unix-seconds>-<pid>-<n>`.
+# ---------------------------------------------------------------------------
+
+type
+  QuarantinedAddress* = object
+    ## One file in a store's `quarantine/` and the address it held.
+    address*: string
+    path*: string     ## the quarantined file, absolute
+
+  QuarantinedStateAddressError* = object of CatchableError
+    ## Raised by `refuseQuarantinedAddress`: a consume asked for an address
+    ## whose record was moved into `quarantine/`, so materializing it afresh
+    ## could duplicate state that still exists.
+    address*: string
+    files*: seq[string]
+
+proc decodeRecordFileName(name: string): (bool, string) =
+  ## Invert `recordPath`'s file name encoding (`<escaped address>.rec`).
+  ## `(false, "")` when `name` is not such a name. `%` is never a literal in
+  ## the escaped form, so every `%XX` is an escape and the mapping inverts.
+  if not name.endsWith(RecordSuffix) or name.len == RecordSuffix.len:
+    return (false, "")
+  let safe = name[0 ..< name.len - RecordSuffix.len]
+  var address = newStringOfCap(safe.len)
+  var i = 0
+  while i < safe.len:
+    let ch = safe[i]
+    case ch
+    of 'A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-':
+      address.add(ch)
+      inc i
+    of '%':
+      if i + 2 >= safe.len:          # `%` needs two hex digits after it
+        return (false, "")
+      let hex = safe[i + 1 .. i + 2]
+      if not hex.allCharsInSet({'0'..'9', 'A'..'F'}):
+        return (false, "")
+      address.add(char(parseHexInt(hex)))
+      i += 3
+    else:
+      return (false, "")
+  (true, address)
+
+proc quarantinedFileAddress(fileName: string): (bool, string) =
+  ## The address a quarantined file's name holds: `<record name>.<s>-<pid>-<n>`
+  ## as `quarantineRecord` writes it. The suffix is matched from the RIGHT, so
+  ## an address that itself contains `.rec.` is still recovered whole.
+  let cut = fileName.rfind(RecordSuffix & ".")
+  if cut <= 0:
+    return (false, "")
+  let stamp = fileName[cut + RecordSuffix.len + 1 .. ^1]
+  let parts = stamp.split('-')
+  if parts.len != 3:
+    return (false, "")
+  for part in parts:
+    if part.len == 0 or not part.allCharsInSet(Digits):
+      return (false, "")
+  decodeRecordFileName(fileName[0 ..< cut + RecordSuffix.len])
+
+proc listQuarantinedAddresses*(storeRoot: string): seq[QuarantinedAddress] =
+  ## Every file in `<storeRoot>/quarantine/` whose name holds an address,
+  ## sorted by address then path. Never creates the store or the directory
+  ## (`repro health` probes a store it must not create) and returns nothing
+  ## when either is absent. A file there under any other name (an operator's
+  ## note, say) holds no address and is not reported.
+  let qdir = storeRoot / QuarantineDirName
+  if not dirExists(qdir):
+    return
+  for kind, path in walkDir(qdir):
+    if kind != pcFile: continue
+    let (ok, address) = quarantinedFileAddress(extractFilename(path))
+    if ok:
+      result.add(QuarantinedAddress(address: address, path: path))
+  result = result.sortedByIt((it.address, it.path))
+
+proc listQuarantinedAddresses*(store: StateStore): seq[QuarantinedAddress] =
+  listQuarantinedAddresses(store.root)
+
+proc quarantinedFilesFor*(store: StateStore; address: string): seq[string] =
+  ## The quarantined files that hold `address`, sorted; empty when none does.
+  for q in listQuarantinedAddresses(store):
+    if q.address == address:
+      result.add(q.path)
+
+proc quarantinedAddressRemedy*(storeRoot: string): string =
+  ## What an operator does about a quarantined address, worded once for the
+  ## consume refusal, `repro reap` and `repro health`.
+  "destroy or account for the state the address named (its record no " &
+    "longer says where it is), then remove the quarantined file from " &
+    storeRoot / QuarantineDirName
+
+proc refuseQuarantinedAddress*(store: StateStore; address: string) =
+  ## Raise `QuarantinedStateAddressError` when a record for `address` is in
+  ## quarantine. Called by a consume before its reuse-or-materialize
+  ## decision, so it fails BEFORE any provider is called: the state that
+  ## record described may still exist, and a fresh materialize would put a
+  ## second instance beside it. Nothing lifts this but the operator removing
+  ## the file (there is deliberately no automatic remediation; see §4.5).
+  let files = quarantinedFilesFor(store, address)
+  if files.len == 0:
+    return
+  let err = newException(QuarantinedStateAddressError,
+    "leased state '" & address & "' cannot be consumed: its lease record " &
+    "could not be decoded and was moved to " & files.join(", ") &
+    ", so the state it described may still exist with nothing naming it, " &
+    "and materializing it afresh could create a second instance. To " &
+    "resolve: " & quarantinedAddressRemedy(store.root))
+  err.address = address
+  err.files = files
+  raise err
 
 proc listStateRecords*(store: StateStore): seq[ResourceStateRecord] =
   ## Every record that decodes, in a stable (sorted-by-filename) order.
