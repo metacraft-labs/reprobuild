@@ -481,7 +481,14 @@
       # signal handler gets the program's frame instead of the shim's. Also
       # brings io-mon's SIGTRAP saved-mask and shell-window fixes and drops
       # io-mon's nim-shm-queue dependency.
-      url = "github:metacraft-labs/io-mon/6fb77e25d272a632327487413600ffe8faaa908c";
+      # Bumped 6fb77e2 -> 0e76510 (2026-12-05, io-mon `agents`): the Linux
+      # shim build no longer fails with `rmdir ... Directory not empty` when
+      # the Nim compiler writes a by-product beside `--out` (e5e2e3b), and
+      # links its symbol-version script and private heap without probing
+      # `getconf` (0e76510). On Linux the shim also carries the virtual
+      # SIGTRAP block to CLONE_SETTLS tasks. io-mon's nim-cli-spec,
+      # nim-shm-gset and nim-stackable-hooks pins equal this flake's.
+      url = "github:metacraft-labs/io-mon/0e76510a74c4e802f53ff11de98468a7ea50dc18";
       flake = false;
     };
     nim-shm-gset-src = {
