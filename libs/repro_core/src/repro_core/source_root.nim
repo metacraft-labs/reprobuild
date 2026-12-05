@@ -274,6 +274,15 @@ proc declareRunningImageSource*(path: string) =
   {.cast(gcsafe).}:
     declaredImageSource = path
 
+proc declaredRunningImageSource*(): string =
+  ## The image declared with `declareRunningImageSource`, or "" when this
+  ## process runs its own image. Anything found beside an installed image,
+  ## such as the monitor shim in `<prefix>/lib`, is beside this one and not
+  ## beside the staged copy.
+  {.cast(gcsafe).}:
+    # Read-only after start-up (see `declareRunningImageSource`).
+    result = declaredImageSource
+
 proc runningImagePath(): string =
   ## The declared image source when there is one, else ``getAppFilename()``,
   ## or "" where the platform cannot answer.

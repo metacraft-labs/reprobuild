@@ -2285,6 +2285,10 @@ proc resolveMonitorShimLibPath(): string =
   ##    threads the user's checkout through ``REPROBUILD_SOURCE_ROOT`` (and
   ##    the daemon forwards it), so this fallback recovers the shim in the
   ##    daemon-hosted CMake develop flow.
+  ## 2b. ``<declared image dir>/../lib/librepro_monitor_shim.<ext>`` for a
+  ##    process that runs a staged copy of another image (the user
+  ##    daemon; ``repro_build_engine.monitorShimLibBesideImage``). It is
+  ##    this process's own image in all but location, so it ranks with (2).
   ## 4. ``$REPROBUILD_RUNTIME_LIBRARY_PATH`` — the INSTALLED-PACKAGE arm.
   ##    Arms (2) and (3) both look for a reprobuild SOURCE CHECKOUT with a
   ##    ``build/`` directory in it, and an installed ``/usr/bin/repro.real``
@@ -2345,6 +2349,11 @@ proc resolveMonitorShimLibPath(): string =
         seedSourcePackageEnvironment(
           [("REPROBUILD_SOURCE_ROOT", localSourceRoot)])
       return candidate
+  let besideDeclaredImage = monitorShimLibBesideImage(
+    declaredRunningImageSource(), dllExt,
+    proc(path: string): bool = fileExists(extendedPath(path)))
+  if besideDeclaredImage.len > 0:
+    return besideDeclaredImage
   let sourceRoot = getEnv("REPROBUILD_SOURCE_ROOT")
   if sourceRoot.len > 0:
     let candidate = sourceRoot / "build" / "lib" /

@@ -17680,9 +17680,49 @@ proc monitorShimLibInLibraryPath*(runtimeLibraryPath, dllExt: string;
       return candidate
   ""
 
+proc monitorShimLibBesideImage*(imagePath, dllExt: string;
+                                probe: proc(path: string): bool): string =
+  ## THE STAGED-IMAGE ARM: the shim beside the image this process stands in
+  ## for -- ``<image dir>/../lib/librepro_monitor_shim.<ext>``, and on
+  ## Windows also ``<image dir>/`` -- or "" when ``imagePath`` is empty or
+  ## neither exists.
+  ##
+  ## The user daemon runs a COPY of its image staged under
+  ## ``<daemon state>/dev-bin/<generation>/`` and declares the original
+  ## (``repro_core/source_root.declareRunningImageSource``). io-mon's
+  ## ``<appDir>`` arms look beside the copy, where there is no ``lib``, so
+  ## for an installed package (``$out/bin`` beside ``$out/lib``) none of
+  ## the other arms names the shim: the daemon seeded no
+  ## ``REPRO_MONITOR_SHIM_LIB``, and every monitor it spawned from the copy
+  ## failed with "cannot find librepro_monitor_shim". This arm puts the
+  ## original's directory where the copy's would have been.
+  ##
+  ## Pure in the same way as ``monitorShimLibInLibraryPath``: the image,
+  ## the extension and the probe are parameters.
+  if imagePath.len == 0:
+    return ""
+  let leaf = MonitorShimLibStem & "." & dllExt
+  let imageDir = imagePath.parentDir
+  var candidates = @[imageDir.parentDir / "lib" / leaf]
+  if dllExt == "dll":
+    candidates.add(imageDir / leaf)
+  for candidate in candidates:
+    if probe(candidate):
+      return candidate
+  ""
+
 const RuntimeLibraryPathEnv = "REPROBUILD_RUNTIME_LIBRARY_PATH"
 
 proc resolveMonitorShimLibForInstallUncached(): string =
+  # The declared image's shim takes the place of io-mon's ``<appDir>``
+  # arms, so it comes before the rest of discovery -- but never before an
+  # operator pin, which ``findShimLibrary`` honours or refuses.
+  if getEnv(ShimLibOverrideEnv).len == 0:
+    result = monitorShimLibBesideImage(declaredRunningImageSource(),
+      HostDynamicLibraryExt,
+      proc(path: string): bool = fileExists(extendedPath(path)))
+    if result.len > 0:
+      return result
   result = findShimLibrary()
   if result.len > 0:
     return result
@@ -17695,6 +17735,7 @@ var shimLibMemoKey {.threadvar.}: string
 var shimLibMemoValue {.threadvar.}: string
 
 proc resolveMonitorShimLibForInstall*(): string =
+  ## The declared staged image's shim (``monitorShimLibBesideImage``),
   ## io-mon's four discovery arms, then the package's private libdir.
   ##
   ## THIS IS THE RESOLVER THAT DECIDES WHETHER AN INSTALLED PACKAGE CAN
@@ -17728,12 +17769,16 @@ proc resolveMonitorShimLibForInstall*(): string =
   ## ``_NSGetExecutablePath`` followed by a ``realpath`` of every path
   ## component.
   ##
-  ## The three things the answer varies with are all in the key:
+  ## The four things the answer varies with are all in the key:
   ##
   ##   * ``$REPRO_MONITOR_SHIM_LIB`` -- the operator pin;
   ##   * ``$REPROBUILD_RUNTIME_LIBRARY_PATH`` -- the installed-package arm;
   ##   * the CURRENT DIRECTORY -- io-mon's last discovery arm is
-  ##     ``<cwd>/build/lib``.
+  ##     ``<cwd>/build/lib``;
+  ##   * the DECLARED IMAGE SOURCE -- the staged-image arm
+  ##     (``monitorShimLibBesideImage``). It is fixed once the daemon has
+  ##     started, but it is declared after start-up code may already have
+  ##     resolved, and keying it costs one string read.
   ##
   ## ``getAppDir`` is the one input left out, and it is the only one that
   ## genuinely cannot change inside a process.
@@ -17838,7 +17883,7 @@ proc resolveMonitorShimLibForInstall*(): string =
   var key = ""
   try:
     key = getEnv(ShimLibOverrideEnv) & "\0" & getEnv(RuntimeLibraryPathEnv) &
-      "\0" & getCurrentDir()
+      "\0" & getCurrentDir() & "\0" & declaredRunningImageSource()
   except OSError:
     # An unnameable cwd (``getCurrentDir`` is the only thing above that
     # can raise this). The memo cannot build a key, so it STEPS ASIDE and

@@ -236,7 +236,7 @@ libs/repro_build_engine/tests/t_managed_file_writes_share_one_writer.nim	nim	17
 libs/repro_build_engine/tests/t_modified_output_restores_the_recorded_result.nim	nim	18
 libs/repro_build_engine/tests/t_monitor_capture_at_long_path.nim	nim	1
 libs/repro_build_engine/tests/t_monitor_scratch_is_not_a_cache_input.nim	nim	3
-libs/repro_build_engine/tests/t_monitor_shim_resolver_memo_keys_its_inputs.nim	nim	4
+libs/repro_build_engine/tests/t_monitor_shim_resolver_memo_keys_its_inputs.nim	nim	5
 libs/repro_build_engine/tests/t_msvc_activation_keeps_host_env_current.nim	nim	1
 libs/repro_build_engine/tests/t_named_pipe_evidence.nim	nim	3
 libs/repro_build_engine/tests/t_nim_producer_stdlib_collisions.nim	nim	5
