@@ -231,7 +231,10 @@ package reprobuild:
     # the assembly and closure (`packaging/producers/installed_prefix`), the
     # Nim guard (`reprobuild_dist.nimForkGuardScript`) and the archive. A
     # tool an edge names but the recipe does not declare is not on the
-    # edge's PATH in path mode.
+    # edge's PATH in path mode. The prefix's own are `InstalledPrefixTools`
+    # and `InstalledPrefixArchiveTools`, which
+    # t_packaging_producer_tool_dependencies pins this file against; those
+    # the block above already names are not repeated here.
     when defined(linux):
       "curl"
       "sha256sum"
@@ -252,6 +255,7 @@ package reprobuild:
       "ls"
       "touch"
       "readlink"
+      "printf"
 
   uses:
     # TARGET dependencies: what the shipped images link or compile in --
@@ -3984,10 +3988,13 @@ package reprobuild:
             # back to when the fork was not on PATH).
             nimForkGuardScript(catalogMirror("nim-fork") / "nim",
               projectRoot / "flake.lock")])
-        let prefix = installedPrefix(spec, projectRoot)
+        # Each tool the prefix's edges run is declared on this package too
+        # (§6 rule 2), as the format producers declare theirs.
+        let prefixSite = ToolDependencySite(packageName: "reprobuild")
+        let prefix = installedPrefix(spec, projectRoot, prefixSite)
         discard collect("prefix", @[prefix.assemble, prefix.gate])
         let archive = installedPrefixArchive(prefix,
           projectRoot / keyed / ("reprobuild-" & triple & ".tar.gz"),
-          "reprobuild-" & triple, projectRoot)
+          "reprobuild-" & triple, projectRoot, site = prefixSite)
         discard collect("prefix-archive",
           @[prefix.assemble, prefix.gate, archive])

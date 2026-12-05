@@ -36,6 +36,7 @@ import std/[os, strutils, unittest]
 
 import repro_project_dsl
 import repro_dsl_stdlib/packaging
+import repro_dsl_stdlib/packaging/producers/installed_prefix
 import ./packaging_test_support
 
 proc toolRefsFor(edgeId: string): seq[string] =
@@ -48,6 +49,35 @@ proc toolRefsFor(edgeId: string): seq[string] =
   for act in registeredBuildActions():
     if act.id == edgeId: return act.toolIdentityRefs
   @[]
+
+proc nativeToolsOf(packageName: string): seq[string] =
+  ## The selectors of ``packageName``'s ``nativeBuildDeps``, read back off
+  ## the package REGISTRY -- the list ``PackageDef.allToolUses()`` folds
+  ## into ``ProjectInterface.toolUses`` -- so a producer that named its
+  ## tools only on its edges leaves this empty.
+  for pkg in registeredPackages():
+    if pkg.packageName == packageName:
+      for use in pkg.nativeBuildDeps:
+        result.add(use.packageSelector)
+
+proc nativeBuildDepsBlock(recipe: string): string =
+  ## The lines of ``recipe``'s package-level ``nativeBuildDeps:`` section,
+  ## up to the next package-level section (two-space indent). Empty when
+  ## the recipe has none, so a check against it fails rather than passing
+  ## on a literal found elsewhere in the file.
+  var inside = false
+  for line in recipe.splitLines:
+    if line.startsWith("  nativeBuildDeps:"):
+      inside = true
+    elif inside and line.len > 2 and line.startsWith("  ") and
+        line[2] in {'a'..'z', 'A'..'Z'}:
+      break
+    elif inside:
+      result.add(line & "\n")
+
+proc prefixSpec(name: string): InstalledPrefixSpec =
+  InstalledPrefixSpec(name: name, triple: "x86_64-unknown-linux-gnu",
+    output: "/p/" & name, systemSonames: @GlibcSonames)
 
 suite "packaging: producers declare a real dependency on their tool":
 
@@ -266,3 +296,81 @@ suite "packaging: producers declare a real dependency on their tool":
       doAssert text.contains("\"" & selector & "\""),
         "the dogfood fixture's uses: block does not name '" & selector &
         "', which a producer it calls declares on an edge"
+
+  test "the installed prefix's edges run exactly the tools its lists name":
+    # The exported lists are what a recipe transcribes into its
+    # ``nativeBuildDeps:``; a tool an edge names that no list carries is one
+    # the recipe author has to rediscover by a failed build.
+    resetBuildActionRegistry()
+    let prefix = installedPrefix(prefixSpec("lists"), "/p")
+    let archive = installedPrefixArchive(prefix, "/p/a.tar.gz", "lists-1",
+      "/p")
+    check toolRefsFor(prefix.assemble.id) ==
+      @InstalledPrefixAssemblyTools & LlvmObjcopyTool
+    check toolRefsFor(prefix.gate.id) == @InstalledPrefixGateTools
+    check toolRefsFor(archive.id) == @InstalledPrefixArchiveTools
+    for tool in toolRefsFor(prefix.assemble.id) & toolRefsFor(prefix.gate.id):
+      check tool in InstalledPrefixTools or tool == LlvmObjcopyTool
+    for tool in InstalledPrefixTools:
+      check tool in toolRefsFor(prefix.assemble.id) or
+        tool in toolRefsFor(prefix.gate.id)
+
+  test "the installed prefix declares every tool it runs on the package":
+    # §6 rule 2's package-level half, which the format producers make
+    # through ``declareProducerTool`` and the installed prefix did not: its
+    # edges named some twenty tools and the calling package's
+    # ``nativeBuildDeps`` gained none of them.
+    resetBuildActionRegistry()
+    resetPackageRegistry()
+    registerPackageDef(PackageDef(packageName: "prefixpkg",
+      sourceFile: "prefixpkg/repro.nim", sourceLine: 1))
+    var spec = prefixSpec("pkg")
+    spec.extraTools = @["git"]
+    spec.gateTools = @["bash"]
+    let site = packagingSite("prefixpkg")
+    let prefix = installedPrefix(spec, "/p", site)
+    let archive = installedPrefixArchive(prefix, "/p/a.tar.gz", "pkg-1", "/p",
+      site = site)
+    let native = nativeToolsOf("prefixpkg")
+    for tool in @InstalledPrefixTools & @InstalledPrefixArchiveTools &
+        @[LlvmObjcopyTool, "git", "bash"]:
+      check tool in native
+    # ...and each edge still names its own tools, and only those.
+    check "tar" in toolRefsFor(archive.id)
+    check "tar" notin toolRefsFor(prefix.assemble.id)
+    check "git" notin toolRefsFor(prefix.gate.id)
+    check "bash" notin toolRefsFor(prefix.assemble.id)
+
+  test "the installed prefix without a site declares no package's tools":
+    # A unit test or a helper script calls it outside a ``package``: the
+    # edges name their tools, and nothing is attached to any package.
+    resetBuildActionRegistry()
+    resetPackageRegistry()
+    registerPackageDef(PackageDef(packageName: "bystander",
+      sourceFile: "bystander/repro.nim", sourceLine: 1))
+    let prefix = installedPrefix(prefixSpec("nosite"), "/p")
+    discard installedPrefixArchive(prefix, "/p/a.tar.gz", "nosite-1", "/p")
+    check nativeToolsOf("bystander").len == 0
+    check "patchelf" in toolRefsFor(prefix.assemble.id)
+
+  test "recipes that call installedPrefix list its tools":
+    # The registration above happens inside ``build:``, after the tool set
+    # is read, so a recipe still writes the literals: pin the two recipes
+    # that call it against the exported lists.
+    # Only the ``nativeBuildDeps:`` block is searched: ``"sh"``, ``"mkdir"``
+    # and others also occur as argv literals elsewhere in repro.nim, and
+    # those would satisfy a whole-file search with the declaration gone.
+    let root = repoRootFromTest()
+    let fixture = nativeBuildDepsBlock(readFile(root &
+      "/tests/fixtures/cs_m8d_generated_packages/repro.nim"))
+    for tool in @InstalledPrefixTools & LlvmObjcopyTool:
+      doAssert fixture.contains("\"" & tool & "\""),
+        "the cs_m8d fixture's nativeBuildDeps do not name '" & tool &
+        "', which installedPrefix runs"
+    # reprobuild's own `.#prefix` and `.#prefix-archive`.
+    let recipe = nativeBuildDepsBlock(readFile(root & "/repro.nim"))
+    for tool in @InstalledPrefixTools & @InstalledPrefixArchiveTools &
+        LlvmObjcopyTool:
+      doAssert recipe.contains("\"" & tool & "\""),
+        "reprobuild's repro.nim does not name '" & tool &
+        "', which its installed prefix runs"
