@@ -26401,8 +26401,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # plumbing lands, this preserves the legacy fail-fast
             # behaviour for queue-then-denied transitions; the spec
             # explicitly calls this out as a known gap.
-            failRunningAction(j, "runquota denied queued lease: " &
-              grant.diagnostic)
+            failRunningAction(j, "runquota denied queued lease at " &
+              runQuotaEndpointText() & ": " & grant.diagnostic)
             if result < 0: result = j
             break
           frontier.noteQueuedGrant(engineNowMs() - running[j].queuedAtMs)
@@ -26420,7 +26420,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # start rolled back after its process was launched reports the
             # action launched; any other failure came before a process.
             running[j].queuedRunQuotaProcess.active = false
-            failRunningAction(j, "runquota inline process failed: " & err.msg,
+            failRunningAction(j, "runquota granted launch failed at " &
+              runQuotaEndpointText() & ": " & err.msg,
               launched = err of ReproRunQuotaRolledBackLaunchError)
             if result < 0: result = j
           break
