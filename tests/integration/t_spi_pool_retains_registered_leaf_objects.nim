@@ -733,7 +733,8 @@ suite "SPI-1: the pool retains what registered leaves name":
     check f.b in found
     check edge in found
     check later in found
-    # Three directories below the workspace is outside the declared domain.
+    # Three directories below the workspace is beyond the fixed walk, and no
+    # manifest declares it here, so it stays outside the discovery domain.
     check beyond notin found
 
   test "mutation_scan_dir_shared_variables_miss_later_sibling":
