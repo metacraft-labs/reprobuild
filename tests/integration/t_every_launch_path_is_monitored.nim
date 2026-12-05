@@ -957,6 +957,11 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
                # `inspectionJson`); the rest are pure — an env-var read, a
                # JSON-to-lines renderer, a two-field state machine and
                # three message builders. None starts a process.
+               # Nested builds: whether this process runs under an
+               # inherited parent lease (an env-var read), and whether a
+               # session's leases are sub-leases of it (a field read).
+               # Neither starts anything.
+               "inheritedParentLeaseSet", "subLeasing",
                "pollRunQuotaGrantsBounded", "probeRunQuotaLiveness",
                "runQuotaLeaseHolders", "summarizeRunQuotaLeaseHolders",
                "runQuotaEndpointText", "runQuotaQueueTimeoutMs",

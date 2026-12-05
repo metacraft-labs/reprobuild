@@ -25566,8 +25566,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## ``bypassRunQuota``, so removing the double-gate cannot diverge from the
     ## path that actually spawns the child. The probe / session-open it triggers
     ## is cached and idempotent (same round trip the first launch would pay).
+    ##
+    ## A session whose leases are sub-leases of an inherited parent counts as
+    ## the bypass here: a sub-lease carries no named pool, so RunQuota gates
+    ## none and the local gate is the only one.
     if config.inlineRunQuota and not effectiveBypassRunQuota:
-      not tryEnsureInlineRunQuotaSession()
+      not tryEnsureInlineRunQuotaSession() or
+        inlineRunQuotaSession.subLeasing()
     else:
       launchBypassesRunQuota()
 
