@@ -9445,6 +9445,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: var root, savedDir: string"),
   TestSpec(
+    source: "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
+    binary: "build/test-bin/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var fx: Fixture"),
+  TestSpec(
     source: "libs/repro_interface_artifacts/tests/t_provider_link_flags_bake_no_host_rpath.nim",
     binary: "build/test-bin/t_provider_link_flags_bake_no_host_rpath",
     defines: @[],

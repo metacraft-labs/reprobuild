@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22679,
-      "suite": 5343
+      "case": 22685,
+      "suite": 5344
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26994,
+      "nim-unittest": 27001,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28022,
+    "itemsTotal": 28029,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,28 +469,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22679,
-    "casesAddressableThroughTheSurface": 21357,
+    "caseItemsInCatalog": 22685,
+    "casesAddressableThroughTheSurface": 21363,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22651,
+    "distinctCaseIdentities": 22657,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3443,
-      "compared": 3452,
+      "agree": 3444,
+      "compared": 3453,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3452,
+    "sourcesAddressableThroughTheSurface": 3453,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3460,
-    "trackedStaticCaseCount": 21773
+    "trackedNimSuiteSources": 3461,
+    "trackedStaticCaseCount": 21779
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "576c5649943386779ae50aeff7e56bc0decffb2046e2b6b55a9de29b891bb79b"
+    "sha256": "ef38d1513e0948f6325a528887b57665f25dd04b7e9cd9f2c7caa8ab1297d1b5"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1273,6 +1273,7 @@
     "libs/repro_interface_artifacts/tests/t_one_root_per_package_in_a_recipe_compile.nim",
     "libs/repro_interface_artifacts/tests/t_pinned_siblings_codec.nim",
     "libs/repro_interface_artifacts/tests/t_provider_compile_environment_selects_the_resolved_root.nim",
+    "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
     "libs/repro_interface_artifacts/tests/t_provider_link_flags_bake_no_host_rpath.nim",
     "libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_value_from_line_information.nim",
     "libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim",
