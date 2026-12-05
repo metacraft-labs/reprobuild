@@ -8512,6 +8512,11 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
           "id": item.id,
           "status": $item.status,
           "exitCode": item.exitCode,
+          # Whether a process of the action ran. A failed action that never
+          # started (RunQuota stopped it, or it failed before a launch) has
+          # no exit status: its `exitCode` is the 0 every action records
+          # before a launch, and this is what says so.
+          "launched": item.launched,
           "reason": item.reason,
           "blockedBy": item.blockedBy,
           "cacheDecision": $item.cacheDecision,
@@ -12563,7 +12568,9 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
                                eventSink: BuildCommandEventSink;
                                renderer: var BuildProgressRenderer;
                                outputAlreadyShown = false) =
-  ## Surface each failed action's id, exit code, and stderr to the terminal.
+  ## Surface each failed action's id, exit code (or, for an action that never
+  ## started, the reason: ``failedActionHeadline``), and stderr to the
+  ## terminal.
   ## Otherwise the only failure signal is a non-zero exit code (and, over the
   ## daemon protocol, the generic "daemon-hosted build failed" line), which
   ## forces the user to open build-report.json to learn what actually broke.
@@ -12574,8 +12581,7 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
   for item in buildResult.results:
     if item.status != asFailed:
       continue
-    var summary = "repro build: action failed: " & item.id &
-      " (exit code " & $item.exitCode & ")"
+    var summary = failedActionHeadline(item)
     if item.stderr.len > 0:
       if not outputAlreadyShown:
         summary.add('\n')
@@ -14281,8 +14287,10 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
           # reason are what tell them apart when no stream was captured.
           var headline = "interface extraction edge " & $item.status &
             " for " & modulePath
-          if item.status == asFailed:
+          if item.status == asFailed and item.launched:
             headline.add(" (exit code " & $item.exitCode & ")")
+          elif item.status == asFailed:
+            headline.add(" (not started)")
           var parts = @[headline]
           if item.reason.len > 0:
             parts.add("reason: " & item.reason)
@@ -99577,7 +99585,9 @@ proc certificateNodeVerdict(run: CertificateNodeRun;
       result.outputTrees.add(record.scratchTrees)
     if record.status notin {asSucceeded, asCacheHit, asUpToDate}:
       failed.add(id & " (" & $record.status &
-        (if record.status == asFailed: ", exit code " & $record.exitCode
+        (if record.status == asFailed and record.launched:
+           ", exit code " & $record.exitCode
+         elif record.status == asFailed: ", not started"
          else: "") & ")")
     elif record.launched:
       if record.monitorDepfile.len > 0:

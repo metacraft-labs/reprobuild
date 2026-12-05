@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22709,
-      "suite": 5348
+      "case": 22714,
+      "suite": 5350
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27029,
+      "nim-unittest": 27036,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28057,
+    "itemsTotal": 28064,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22709,
-    "casesAddressableThroughTheSurface": 21387,
+    "caseItemsInCatalog": 22714,
+    "casesAddressableThroughTheSurface": 21392,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22680,
+    "distinctCaseIdentities": 22685,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3448,
-      "compared": 3457,
+      "agree": 3450,
+      "compared": 3459,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3457,
+    "sourcesAddressableThroughTheSurface": 3459,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3465,
-    "trackedStaticCaseCount": 21803
+    "trackedNimSuiteSources": 3467,
+    "trackedStaticCaseCount": 21808
   },
   "schemaVersion": 2,
   "surface": {
@@ -2897,6 +2897,7 @@
     "tests/integration/t_in_package_realization_keys.nim",
     "tests/integration/t_inference_commitment_is_hiding_and_binding.nim",
     "tests/integration/t_infra_apply_cache_hit_preserves_present_outputs.nim",
+    "tests/integration/t_inline_grant_wait_survives_a_stalled_daemon.nim",
     "tests/integration/t_inline_launch_refuses_unhostable_monitor_hosting.nim",
     "tests/integration/t_install_mirror_atomic_patching.nim",
     "tests/integration/t_installed_engine_reaches_the_catalog_its_release_ships.nim",
@@ -3748,6 +3749,7 @@
     "tests/unit/t_env_tables_keep_one_path_on_windows.nim",
     "tests/unit/t_every_tool_profile_is_sealed.nim",
     "tests/unit/t_export_plan_carries_tool_ops.nim",
+    "tests/unit/t_failed_action_headline.nim",
     "tests/unit/t_false_declares_absence.nim",
     "tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim",
     "tests/unit/t_flake_lock_names_no_private_input.nim",
