@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22635,
-      "suite": 5335
+      "case": 22638,
+      "suite": 5336
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26942,
+      "nim-unittest": 26946,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 27970,
+    "itemsTotal": 27974,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,28 +469,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22635,
-    "casesAddressableThroughTheSurface": 21313,
+    "caseItemsInCatalog": 22638,
+    "casesAddressableThroughTheSurface": 21316,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22607,
+    "distinctCaseIdentities": 22610,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3438,
-      "compared": 3447,
+      "agree": 3439,
+      "compared": 3448,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3447,
+    "sourcesAddressableThroughTheSurface": 3448,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3455,
-    "trackedStaticCaseCount": 21729
+    "trackedNimSuiteSources": 3456,
+    "trackedStaticCaseCount": 21732
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "0c35a648a3165b2c2972f2d04904a84e9b54f953685db6f79c4a5c10b48d7bfe"
+    "sha256": "b439fe593a54f45b986b61bb71a501871ffd7d9e583ca3bf546d4d15565da371"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -877,6 +877,7 @@
     "libs/repro_cli_support/tests/t_lock_publish_hook_refusal_classification.nim",
     "libs/repro_cli_support/tests/t_lock_publish_push_race_classification.nim",
     "libs/repro_cli_support/tests/t_lock_record_repo_component_is_one_path_segment.nim",
+    "libs/repro_cli_support/tests/t_lock_update_fetch_url.nim",
     "libs/repro_cli_support/tests/t_loopback_node_admits_only_its_owner.nim",
     "libs/repro_cli_support/tests/t_lowered_action_carries_edge_env_passthrough.nim",
     "libs/repro_cli_support/tests/t_lowered_action_key_covers_its_argv.nim",

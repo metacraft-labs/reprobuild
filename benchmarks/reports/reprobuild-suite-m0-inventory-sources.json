@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3455,
+    "nimTestBinaries": 3456,
     "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 872,
+    "pureUnitTests": 873,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3519
+    "testEntries": 3520
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -201,7 +201,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 13,
+      "count": 14,
       "defines": [],
       "dependencyShape": [
         "repro_cli_support"
@@ -215,6 +215,7 @@
         "libs/repro_cli_support/tests/t_l8_minted_attribute_reaches_the_service_argv.nim",
         "libs/repro_cli_support/tests/t_lock_publish_hook_refusal_classification.nim",
         "libs/repro_cli_support/tests/t_lock_publish_push_race_classification.nim",
+        "libs/repro_cli_support/tests/t_lock_update_fetch_url.nim",
         "libs/repro_cli_support/tests/t_partition_plan_json_round_trip.nim",
         "libs/repro_cli_support/tests/t_publish_refuses_a_dirty_prefix.nim",
         "libs/repro_cli_support/tests/t_refresh_flake_lock_text_writes_the_fields_nix_reports.nim",
@@ -1939,7 +1940,7 @@
       "graph-fixture": 33,
       "integration": 1982,
       "platform/destructive": 213,
-      "pure unit": 872,
+      "pure unit": 873,
       "unclassified": 419
     },
     "graphOwnedTestArtifacts": [
@@ -2160,9 +2161,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3455,
+    "nimTestBinaryCount": 3456,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3519
+    "testEntryCount": 3520
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -17142,6 +17143,23 @@
       "source": "libs/repro_cli_support/tests/t_lock_record_repo_component_is_one_path_segment.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 17,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_lock_update_fetch_url",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_lock_update_fetch_url.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

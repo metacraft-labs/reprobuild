@@ -112279,9 +112279,20 @@ proc nixSaid(output: string): string =
   for line in output.splitLines():
     if line.strip().len > 0: result.add("\n  nix: " & line)
 
-proc lockUpdateFetchUrl(url: string): string =
+proc lockUpdateFetchUrl*(url: string): string =
   ## The url `git fetch` is handed for a lock's ``url``: a `git+` flake
-  ## reference without its scheme prefix and its query.
+  ## reference without its scheme prefix and its query, and a `github:` /
+  ## `gitlab:` flake reference (`github:owner/repo[/ref][?query]`) as the
+  ## forge's https url. Handed verbatim, git read `github:owner/repo` as an
+  ## ssh host named `github` and the mirror that judges a move's direction
+  ## could not be made, so every move of a branch-following `github:` input
+  ## was refused as "relation unknown".
+  for (scheme, host) in [("github:", "github.com"), ("gitlab:", "gitlab.com")]:
+    if url.startsWith(scheme):
+      let parts = url[scheme.len .. ^1].split('?')[0].split('/')
+      if parts.len >= 2 and parts[0].len > 0 and parts[1].len > 0:
+        return "https://" & host & "/" & parts[0] & "/" & parts[1]
+      return url
   if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
 
 proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
