@@ -7308,6 +7308,11 @@ const
     "derivation path, is a hash of the derivation it computes from the " &
     "flake tree and its locked inputs, so that randomness cannot reach it " &
     "(operator decision, 2026-11-29)"
+  NixBuiltinEntropyJustification = "Nix draws randomness for its own " &
+    "temporary names and connection state; the Nix language has no " &
+    "randomness builtin, so it cannot reach the derivation path an " &
+    "expression evaluates to or the list of locked store paths a flake " &
+    "archive prints (operator decision, 2026-12-06)"
   NixRealiseEntropyJustification = "Nix draws randomness for its own " &
     "bookkeeping (temporary roots, connection state); the outputs are built " &
     "by the Nix daemon from the derivation, in its sandbox, so the client's " &
@@ -7428,6 +7433,39 @@ proc runHostNix(nix: string; args, environment: openArray[string];
   finally:
     p.close()
 
+proc runProvisionProcess(action: BuildAction;
+                         workingDir = ""): tuple[output: string; exitCode: int] =
+  ## Run a monitored built-in Nix edge's one process (Edge-Derived-Identities.md
+  ## §5.3, the amendment "the built-in Nix edges, monitored", item 1): its
+  ## `provisionArgv` as the engine hands it, wrapped in the engine's monitor
+  ## driver or not, with `hostNixEnvironment` overlaid with the edge's own
+  ## `env`, the composition the engine keys the variables it reads against
+  ## (`actionEnvResolver`).
+  ## Raises `ValueError`, running nothing, unless what follows the engine's
+  ## driver (`provisionWrapperLen`) is exactly the process the edge's text
+  ## describes (`nixBuiltinExpectedArgv`).
+  let expected = nixBuiltinExpectedArgv(action)
+  if expected.len == 0:
+    raise newException(ValueError, "the edge's text names no process this " &
+      "host's Nix runs: " & action.id)
+  let argv = if action.provisionArgv.len > 0: action.provisionArgv
+             else: expected
+  let cut = action.provisionWrapperLen
+  if cut < 0 or cut >= argv.len or argv[cut .. ^1] != expected:
+    raise newException(ValueError, "the edge's process is not the process " &
+      "its text describes (" & expected.join(" ") & "): " & action.id)
+  let env = hostNixEnvironment()
+  for entry in action.env:
+    let eq = entry.find('=')
+    env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+  var p = uncontrolledStartProcess(argv[0], args = argv[1 .. ^1], env = env,
+    workingDir = workingDir, options = {poStdErrToStdOut})
+  try:
+    let output = drainStream(p.outputStream)
+    result = (output: output, exitCode: p.waitForExit())
+  finally:
+    p.close()
+
 proc resetEmptyDir(dir: string) =
   ## Make `dir` an empty directory: a built-in Nix edge's data directory is
   ## emptied before every run, as the process edge's scratch directory is.
@@ -7471,8 +7509,7 @@ proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
           " edge names one flake and one receipt: " & action.id)
       let dataHome = spec{"dataHome"}.getStr()
       resetEmptyDir(dataHome)
-      let run = runHostNix(spec{"nix"}.getStr(), nixFlakeArchiveArgs(flakeDir),
-        nixEdgeEnvironment(spec{"confDir"}.getStr(), dataHome))
+      let run = runProvisionProcess(action)
       if run.exitCode != 0:
         raise newException(OSError, "tool-resolution failed: nix flake " &
           "archive of " & flakeDir & " failed (exit " & $run.exitCode &
@@ -7536,8 +7573,7 @@ proc evaluateNixSelector(action: BuildAction; spec: JsonNode) =
     createDir(parentDir(output))
   let dataHome = spec{"dataHome"}.getStr()
   resetEmptyDir(dataHome)
-  let run = runHostNix(spec{"nix"}.getStr(), nixSelectorEvalArgs(selector),
-    ["NIX_DATA_HOME=" & dataHome], workspaceRoot)
+  let run = runProvisionProcess(action, workspaceRoot)
   let evaluated =
     try:
       if run.exitCode != 0:
@@ -7578,12 +7614,19 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
       # `--write-to` refuses a path that exists.
       if fileExists(output) or symlinkExists(output):
         removeFile(output)
-      let plan = NixEvalPlan(mode: nemReEvaluated,
-        expressionFile: expressionFile)
       let dataHome = spec{"dataHome"}.getStr()
       resetEmptyDir(dataHome)
-      let run = runHostNix(spec{"nix"}.getStr(), nixEvalArgs(plan, output),
-        nixEdgeEnvironment(spec{"confDir"}.getStr(), dataHome))
+      # An empty fetcher cache on every run (the amendment "the built-in Nix
+      # edges, monitored", item 3): a fetch by URL alone then reaches the
+      # network every time, which the monitor sees, instead of being served
+      # from a cache the edge ignores.
+      let cacheHome = spec{"cacheHome"}.getStr()
+      if cacheHome.len == 0:
+        raise newException(ValueError, "a " & NixEvalProvisionerName &
+          " edge for an expression names its scratch cache home: " &
+          action.id)
+      resetEmptyDir(cacheHome)
+      let run = runProvisionProcess(action)
       if run.exitCode != 0 or not fileExists(output):
         raise newException(OSError, "tool-resolution failed: nix eval of " &
           expressionFile & " failed (exit " & $run.exitCode & "): " &
@@ -7838,6 +7881,8 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
     let lock = plan.flakeDir / "flake.lock"
     let archiveId = "nix-flake-archive." & stem
     let receipt = state / "nix-eval" / (archiveId & ".inputs")
+    let archiveArgv = nixFlakeArchiveArgv(nix, plan.flakeDir,
+      hostNixBuiltinIsolator())
     var archive = builtinAction(bakForeignProvision, archiveId,
       governingLockIdentity = lockIdentityOutsideSolvedGraph(),
       cwd = store,
@@ -7846,7 +7891,8 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       commandStatsId = "repro nix flake archive edge",
       cacheable = true,
       weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
-        "\0archive\0" & plan.flakeDir & hostFacts),
+        "\0archive\0" & plan.flakeDir & hostFacts & "\0" &
+        archiveArgv.join("\0")),
       actionCachePolicy = ffpChecksum,
       text = $(%*{"schema": NixEvalEdgeSchema, "nix": nix,
         "flakeDir": plan.flakeDir, "confDir": confDir,
@@ -7854,6 +7900,21 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       networkMode = netFetch,
       netDestinations = ["nix://path:" & plan.flakeDir])
     archive.argv = @[NixFlakeArchiveProvisionerName, "path:" & plan.flakeDir]
+    # Monitored where a monitor is wired (Edge-Derived-Identities.md §5.3,
+    # the amendment "the built-in Nix edges, monitored"); unmonitored it
+    # keeps its record on its declared inputs, as before, because its
+    # receipt lists the inputs `flake.lock` locks.
+    archive.provisionArgv = archiveArgv
+    # The overlay its process runs with, keyed as it runs.
+    archive.env = nixEdgeEnvironment(confDir,
+      state / "nix-eval" / (archiveId & ".data-home"))
+    # Operator decision, 2026-12-06, scoped to this edge and the `nix` image
+    # (the amendment "the built-in Nix edges, monitored", item 6).
+    archive.entropyBlessedImages = @[EntropyBlessedTool(image: "nix",
+      spec: "Edge-Derived-Identities.md §5.3",
+      justification: NixBuiltinEntropyJustification)]
+    archive.dependencyPolicy = DependencyGatheringPolicy(
+      kind: dgAutomaticMonitor, ignoredInputPrefixes: nixOwnReadRoots())
     let eval = action(evalId,
       nixPureFlakeEvalArgv(nix, plan.flakeDir, result.drvPathFile, isolator,
         system),
@@ -7895,24 +7956,45 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
     evalEdge.scratchDirs = @[dataHome]
     result.actions = @[archive, evalEdge]
   of nemReEvaluated:
+    let cacheHome = state / "nix-eval" / (evalId & ".cache-home")
+    let evalArgv = nixExpressionEvalArgv(nix, plan.expressionFile,
+      result.drvPathFile, hostNixBuiltinIsolator())
     var eval = builtinAction(bakForeignProvision, evalId,
       governingLockIdentity = lockIdentityOutsideSolvedGraph(),
       cwd = store,
       inputs = common & @[plan.expressionFile],
       outputs = [result.drvPathFile],
       commandStatsId = "repro nix eval edge",
-      # Edge-Derived-Identities.md §5.3 mode 2: no read set makes this
-      # evaluation cacheable.
-      cacheable = false,
+      # Cacheable only from a monitored run (Edge-Derived-Identities.md §5.3,
+      # the amendment "the built-in Nix edges, monitored", item 7): what the
+      # monitor saw it read is its key. Unmonitored, no record is kept.
+      cacheable = true,
       weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
-        "\0re-evaluated\0" & plan.expressionFile & hostFacts),
+        "\0re-evaluated\0" & plan.expressionFile & hostFacts & "\0" &
+        evalArgv.join("\0")),
       actionCachePolicy = ffpChecksum,
       text = $(%*{"schema": NixEvalEdgeSchema, "nix": nix,
         "expressionFile": plan.expressionFile, "confDir": confDir,
-        "dataHome": dataHome}),
+        "dataHome": dataHome, "cacheHome": cacheHome}),
       networkMode = netFetch,
       netDestinations = ["nix://" & plan.expressionFile])
     eval.argv = @[NixEvalProvisionerName, plan.expressionFile]
+    eval.provisionArgv = evalArgv
+    # The overlay its process runs with, keyed as it runs: the edge's own
+    # empty data and fetcher-cache homes (item 3).
+    eval.env = nixEdgeEnvironment(confDir, dataHome) &
+      @["XDG_CACHE_HOME=" & cacheHome]
+    eval.provisionMonitorRequired = true
+    # Operator decision, 2026-12-06, scoped to this edge and the `nix` image
+    # (the amendment "the built-in Nix edges, monitored", item 6).
+    eval.entropyBlessedImages = @[EntropyBlessedTool(image: "nix",
+      spec: "Edge-Derived-Identities.md §5.3",
+      justification: NixBuiltinEntropyJustification)]
+    eval.dependencyPolicy = DependencyGatheringPolicy(
+      kind: dgAutomaticMonitor,
+      ignoredInputPrefixes: nixExpressionOwnReadRoots(cacheHome))
+    # Emptied before every run, and never evidence.
+    eval.scratchDirs = @[dataHome, cacheHome]
     result.actions = @[eval]
   # Every edge here reads Nix's system configuration, and declares it as
   # the `nix-config` root (Edge-Derived-Identities.md §3.2, the amendment
@@ -7983,6 +8065,13 @@ proc nixSelectorEvalEdges*(selector, workspaceRoot, storeRoot: string;
     networkMode = netFetch,
     netDestinations = ["nix://" & installable])
   eval.argv = @[NixEvalProvisionerName, installable]
+  # Monitored, never cached (Edge-Derived-Identities.md §5.3, the amendment
+  # "the built-in Nix edges, monitored", item 7).
+  eval.provisionArgv = nixSelectorEvalArgv(nix, installable,
+    hostNixBuiltinIsolator())
+  eval.env = @["NIX_DATA_HOME=" & dataHome]
+  eval.dependencyPolicy = DependencyGatheringPolicy(
+    kind: dgAutomaticMonitor, ignoredInputPrefixes: nixOwnReadRoots())
   result.actions = @[eval]
 
 const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v3"

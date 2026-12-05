@@ -31477,6 +31477,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let rootDer = bytesOfHex(NitroRootG1DerHex)"),
   TestSpec(
+    source: "tests/integration/t_nix_builtin_edges_are_monitored.nim",
+    binary: "build/test-bin/t_nix_builtin_edges_are_monitored",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var root, store: string"),
+  TestSpec(
     source: "tests/integration/t_nix_daemon_ipc.nim",
     binary: "build/test-bin/t_nix_daemon_ipc",
     defines: @[],

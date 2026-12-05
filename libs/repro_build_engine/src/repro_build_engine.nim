@@ -518,6 +518,27 @@ type
     depfile*: string
     dynamicDepsFile*: string
     monitorDepfile*: string
+    provisionArgv*: seq[string]
+      ## A `bakForeignProvision` edge whose executor runs ONE process: that
+      ## process's exact argv, its image absolute (Edge-Derived-Identities.md
+      ## §5.3, the amendment "the built-in Nix edges, monitored"). The engine
+      ## wraps it in its own monitor driver as it wraps a process edge's
+      ## `argv` (`monitoredAction`), the executor runs exactly the argv it is
+      ## handed, and the capture is folded into the edge's evidence as a
+      ## process edge's is. `argv[0]` stays the provisioner's name. Empty for
+      ## every other edge, which is then run unmonitored as before. The
+      ## constructor puts it in the edge's weak fingerprint.
+    provisionWrapperLen*: int
+      ## How many leading elements of `provisionArgv` are the engine's own
+      ## monitor driver, which `monitoredAction` prepended: the executor runs
+      ## the whole argv and checks that what follows them is exactly its
+      ## edge's process. Set by the engine alone; `monitoredAction` resets it
+      ## for every edge, so a graph cannot pass its own program off as the
+      ## driver.
+    provisionMonitorRequired*: bool
+      ## With `provisionArgv`: the edge keeps a record only from a monitored
+      ## run, because its declared inputs do not name what it reads (a mode-2
+      ## Nix expression). Where no monitor is wired the run is not cached.
     dependencyPolicy*: DependencyGatheringPolicy
     nonDeterminism*: NonDeterminismPolicy
       ## Windows-Build-Correctness M6 — the entropy blessing of the TOOL
@@ -8883,6 +8904,18 @@ type
       ## (c) arm — an entry from either other arm is not in the recomputation
       ## and must never be treated as attributed.
     pendingIpcLosses: seq[string]
+    internetPeerEdge*: string
+      ## The recognised built-in Nix edge this action is, or "" when it is
+      ## none. An internet peer of such an edge is a level 1 loss: it
+      ## withholds this edge's own record and invalidates its declared
+      ## outputs, and leaves the session's cache hits on (operator decision,
+      ## 2026-12-07; Monitor-Loss-Path-Invalidation.md, the row for an
+      ## internet peer of a built-in Nix edge). Set by `collectEvidence`
+      ## from `nixMonitoredBuiltinEdge`, which judges the exact process the
+      ## edge ran; anything else leaves it empty.
+    internetPeersNarrowed*: int
+      ## How many internet peers `resolvePeerAttribution` graded level 1 for
+      ## `internetPeerEdge`.
     attributed*: int
       ## Rule 3 — every exemption is counted, so a daemon that turns out not to
       ## deserve trust leaves a number behind rather than nothing.
@@ -8901,7 +8934,111 @@ proc initMonitorPeerAttribution*(peers: openArray[TrustedDaemonPeer];
   result.endpoints = revalidatedTrustedEndpoints(endpoints)
 
 proc trustsAnyPeer(attribution: MonitorPeerAttribution): bool =
-  attribution.trusted.len > 0 or attribution.endpoints.len > 0
+  ## Whether an IPC-peer loss is deferred to `resolvePeerAttribution` rather
+  ## than classified as it is read: when a peer or endpoint is trusted, or
+  ## when the action is a recognised built-in Nix edge, whose internet peers
+  ## are graded there.
+  attribution.trusted.len > 0 or attribution.endpoints.len > 0 or
+    attribution.internetPeerEdge.len > 0
+
+proc hostOwnAddresses(): seq[IpAddress] =
+  ## This host's own IP addresses, read now (they can change while a build
+  ## runs): the IPv4 addresses the kernel's routing table marks `LOCAL`
+  ## (`/proc/net/fib_trie`) and every IPv6 interface address
+  ## (`/proc/net/if_inet6`). Raises `IOError` when either cannot be read, so
+  ## that the caller fails closed.
+  when defined(linux):
+    var last = ""
+    for raw in readFile("/proc/net/fib_trie").splitLines():
+      let line = raw.strip()
+      if line.startsWith("|-- "):
+        last = line[4 .. ^1]
+      elif line == "/32 host LOCAL" and last.len > 0:
+        try: result.add(parseIpAddress(last))
+        except ValueError: discard
+    for raw in readFile("/proc/net/if_inet6").splitLines():
+      let hex = raw.strip().split(' ')[0]
+      if hex.len != 32:
+        continue
+      var text = ""
+      for k in 0 ..< 8:
+        if k > 0: text.add(':')
+        text.add(hex[k * 4 ..< k * 4 + 4])
+      try: result.add(parseIpAddress(text))
+      except ValueError: discard
+  else:
+    raise newException(IOError, "this host's own addresses are read on " &
+      "Linux only")
+
+proc isThisHostAddress(address: IpAddress; own: openArray[IpAddress]): bool =
+  ## Whether a peer at `address` is a process on THIS host: loopback, the
+  ## unspecified address (which a connect reaches as this host), an
+  ## IPv4-mapped IPv6 form of either, or one of `own`.
+  var v4 = address
+  if address.family == IpAddressFamily.IPv6:
+    var mapped = true
+    for k in 0 ..< 10:
+      if address.address_v6[k] != 0: mapped = false
+    if mapped and address.address_v6[10] == 0xff and
+        address.address_v6[11] == 0xff:
+      v4 = IpAddress(family: IpAddressFamily.IPv4)
+      for k in 0 ..< 4:
+        v4.address_v4[k] = address.address_v6[12 + k]
+  if v4.family == IpAddressFamily.IPv4:
+    if v4.address_v4[0] == 127 or v4.address_v4 == [0'u8, 0, 0, 0]:
+      return true
+  else:
+    var zero = true
+    for k in 0 ..< 15:
+      if v4.address_v6[k] != 0: zero = false
+    if zero and v4.address_v6[15] in {0'u8, 1}:
+      return true
+  for mine in own:
+    if mine == v4 or mine == address:
+      return true
+  false
+
+proc isInternetPeerAddress(path: string): bool =
+  ## Whether `path`, the destination io-mon records for an IPC peer, is an
+  ## internet address of ANOTHER host: io-mon spells an AF_INET peer
+  ## `a.b.c.d:port` and an AF_INET6 one `[v6]:port` (io-mon `types.nim`,
+  ## `mrConnectAttempt`, "the same spelling `mrIpcConnect` uses"). A peer
+  ## on this host (`isThisHostAddress`) is a local process, which can write
+  ## this host's files, so it is not one; nor is anything that does not
+  ## parse. When this host's own addresses cannot be read, no address is
+  ## one, so every peer keeps its level 2 grading.
+  let colon = path.rfind(':')
+  if colon <= 0 or colon == path.high:
+    return false
+  let port = path[colon + 1 .. ^1]
+  if not port.allCharsInSet({'0' .. '9'}) or port.len > 5:
+    return false
+  var host = path[0 ..< colon]
+  if host.len >= 3 and host[0] == '[' and host[^1] == ']':
+    host = host[1 .. ^2]
+    if ':' notin host:
+      return false
+  elif ':' in host or host.count('.') != 3:
+    return false
+  let address =
+    try: parseIpAddress(host)
+    except ValueError: return false
+  let own =
+    try: hostOwnAddresses()
+    except CatchableError: return false
+  not isThisHostAddress(address, own)
+
+proc isInternetConnect(records: openArray[MonitorRecord];
+                       path: string): bool =
+  ## Whether every `mrIpcConnect` record that dialled `path` with no peer pid
+  ## is an internet connect (io-mon's detail `connect af_inet …`), and there
+  ## is at least one. A socket path spelled like an address is `af_unix`.
+  for record in records:
+    if record.kind == mrIpcConnect and record.childOsPid == 0 and
+        record.path == path:
+      if not record.detail.startsWith("connect af_inet"):
+        return false
+      result = true
 
 proc classifyEventLossDetail*(detail: string): MonitorEvidenceStatus =
   ## M9.R.72.3 — spec-graded classification of io-mon eventLoss records.
@@ -9350,10 +9487,34 @@ proc resolvePeerAttribution(attribution: var MonitorPeerAttribution;
         class3BranchText(trusted.contribution) &
         " (Dev-Env-Warm-Entry.md §3); forgave: " & loss)
       continue
+    # Operator decision, 2026-12-07 (Monitor-Loss-Path-Invalidation.md, the
+    # row for an internet peer of a built-in Nix edge): such a peer of a
+    # recognised built-in Nix edge is a level 1 loss. A remote server cannot
+    # write this host's files, Nix is the edge's only process, and what it
+    # fetched reaches the store, content-addressed, only through the daemon;
+    # so the loss reaches nothing but the edge's own declared outputs. The
+    # unparsed text (`identity.key` empty) is not judged here.
+    if attribution.internetPeerEdge.len > 0 and identity.key.len > 0 and
+        identity.peer == 0 and isInternetPeerAddress(identity.path) and
+        isInternetConnect(attribution.ipcRecords, identity.path):
+      status = worseMonitorStatus(status, mesKnownScopeLoss)
+      # Counted, so that `collectEvidence` can take it back to level 2 when
+      # the process tree turns out not to be Nix alone.
+      inc attribution.internetPeersNarrowed
+      evidence.diagnostics.add("monitor loss: " & loss & " (an internet " &
+        "peer of " & attribution.internetPeerEdge & ": a level 1 loss, " &
+        "this edge's own record withheld and its declared outputs " &
+        "invalidated; Monitor-Loss-Path-Invalidation.md, operator " &
+        "decision 2026-12-07)")
+      continue
     let removedByTrust = identity.key.len > 0 and
       identity.key in accountedKeys and identity.key notin remainingKeys
     if not removedByTrust or identity.peer notin attribution.peers:
       status = worseMonitorStatus(status, mesUnknownScopeLoss)
+      if attribution.internetPeerEdge.len > 0:
+        # Deferred only because the edge is a built-in Nix edge, so it
+        # names its offender as an undeferred loss does.
+        evidence.diagnostics.add("monitor loss: " & loss)
     else:
       let peer = attribution.peers[identity.peer]
       inc attribution.attributed
@@ -10741,6 +10902,122 @@ proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
       contribution: tdcSandboxedDerivationBuild,
       source: "the nix-realise edge of a Nix tool"))
 
+type NixBuiltinEdgeKind* = enum
+  ## Which monitored built-in Nix edge an action is
+  ## (`nixMonitoredBuiltinEdge`), or none.
+  nbeNone
+  nbeExpression   ## mode 2's `nix-eval` of an expression file
+  nbeSelector     ## the `nix-eval` of a selector
+  nbeArchive      ## mode 1's `nix-flake-archive`
+
+proc nixBuiltinExpectedArgv*(action: BuildAction): seq[string] =
+  ## The exact process a built-in Nix edge's text describes
+  ## (`repro_core/nix_eval`: `nixExpressionEvalArgv`, `nixSelectorEvalArgv`,
+  ## `nixFlakeArchiveArgv`), for the host's Nix and isolator, or empty when
+  ## the action is no such edge or its text names another Nix. The one
+  ## answer the engine and the executor both compare a `provisionArgv`
+  ## against.
+  if action.kind != bakForeignProvision or action.argv.len == 0:
+    return
+  let spec =
+    try: parseJson(action.builtinText)
+    except CatchableError: return
+  if spec.kind != JObject:
+    return
+  let nix = spec{"nix"}.getStr()
+  if nix.len == 0 or nix != hostNixExecutable():
+    return
+  let isolator = hostNixBuiltinIsolator()
+  case action.argv[0]
+  of "nix-eval":
+    let selector = spec{"selector"}.getStr()
+    let expression = spec{"expressionFile"}.getStr()
+    if selector.len > 0:
+      nixSelectorEvalArgv(nix, selector, isolator)
+    elif expression.len > 0 and action.outputs.len == 1:
+      nixExpressionEvalArgv(nix, expression, action.outputs[0], isolator)
+    else:
+      @[]
+  of "nix-flake-archive":
+    let flakeDir = spec{"flakeDir"}.getStr()
+    if flakeDir.len > 0: nixFlakeArchiveArgv(nix, flakeDir, isolator)
+    else: @[]
+  else:
+    @[]
+
+proc nixMonitoredBuiltinEdge*(action: BuildAction; monitorCli = ""):
+    NixBuiltinEdgeKind =
+  ## Which monitored built-in Nix edge `action` IS (Edge-Derived-Identities.md
+  ## §5.3, the amendment "the built-in Nix edges, monitored"), judged from the
+  ## process it runs, not from what it declares: its `provisionArgv`, after
+  ## the engine's own monitor driver (`provisionWrapperLen`, which must then
+  ## start with `monitorCli`), is exactly `nixBuiltinExpectedArgv`. Else
+  ## `nbeNone`.
+  if action.provisionArgv.len == 0:
+    return nbeNone
+  let expected = nixBuiltinExpectedArgv(action)
+  if expected.len == 0:
+    return nbeNone
+  let cut = action.provisionWrapperLen
+  if cut < 0 or cut >= action.provisionArgv.len:
+    return nbeNone
+  if cut > 0 and (monitorCli.len == 0 or action.provisionArgv[0] != monitorCli):
+    return nbeNone
+  if action.provisionArgv[cut .. ^1] != expected:
+    return nbeNone
+  if action.argv[0] == "nix-flake-archive": nbeArchive
+  elif parseJson(action.builtinText){"selector"}.getStr().len > 0: nbeSelector
+  else: nbeExpression
+
+proc nixBuiltinEdgeEndpoints(action: BuildAction; monitorCli = ""):
+    seq[TrustedEndpoint] =
+  ## The Nix daemon's socket, as a trusted endpoint for this one action, when
+  ## it is a monitored built-in Nix edge and only root controls the socket
+  ## (`endpointRootOwned`); otherwise nothing.
+  ##
+  ## The expression edge (import-from-derivation pinned off,
+  ## `NixEvalPinnedOptions`) and the archive (it adds and ensures locked
+  ## paths) build nothing through it: as for mode 1
+  ## (`nixPureFlakeEvalEndpoints`), §Class 3 branch (b), `ddkNixDaemon`.
+  ##
+  ## The selector edge leaves import-from-derivation on, so its daemon may
+  ## build. Operator decision, 2026-12-07: it is trusted by the
+  ## realisation's rule (`nixRealiseEndpoints`), as a sandboxed derivation
+  ## build, when the store's sandbox setting, read as the capture is graded,
+  ## keeps a record of a realisation; with the sandbox off, only when the
+  ## edge was built host-bound. Otherwise it is not trusted. It is never
+  ## cached, so the trust decides only how its connection is graded.
+  ##
+  ## Each accepts the overflow uid, because Nix runs in a user namespace.
+  let kind = action.nixMonitoredBuiltinEdge(monitorCli)
+  var contribution: TrustedDaemonContribution
+  case kind
+  of nbeNone:
+    return
+  of nbeExpression, nbeArchive:
+    contribution = class3Contribution(ddkNixDaemon)
+  of nbeSelector:
+    # The policy is read from this process's environment, so the trust holds
+    # only for the overlay the selector's constructor gives it: its data
+    # home. An overlay that names anything else could reconfigure the Nix it
+    # runs (`NIX_CONFIG`, `NIX_CONF_DIR`, …).
+    for entry in action.env:
+      if not entry.startsWith("NIX_DATA_HOME="):
+        return
+    let live = nixRealisePolicy(hostNixRealiseSetting())
+    if not live.cacheable:
+      return
+    if live.hostBound and action.determinismClass != edHostBound:
+      return
+    contribution = tdcSandboxedDerivationBuild
+  let owned = endpointRootOwned(NixDaemonSocket)
+  if owned.ok:
+    result.add(TrustedEndpoint(endpoint: NixDaemonSocket,
+      canonical: owned.canonical, name: daemonKindName(ddkNixDaemon),
+      contribution: contribution,
+      source: "a monitored built-in Nix edge",
+      peerUnmappedInUserNamespace: defined(linux)))
+
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
                               evidence: var PathSetEvidence;
@@ -11269,8 +11546,11 @@ proc applyMonitorEvidenceStatus(action: BuildAction;
       "Monitor-Loss-Path-Invalidation.md")
     if action.cacheable:
       col.refuseCachePublication(cirMonitorLoss)
-      for output in action.outputs:
-        col.invalidatedPaths.incl(materialPath(action.cwd, output))
+    # Whether or not the action itself is cached: a later action that reads
+    # its outputs is (the selector's `nix-eval` is never cached, and the
+    # `nix-realise` edge reads its `drvPath`).
+    for output in action.outputs:
+      col.invalidatedPaths.incl(materialPath(action.cwd, output))
   of mesUnknownScopeLoss:
     # Spec Level 2: session cache-skip, action succeeds. Diagnostic
     # preserved for ``repro why``. ``publishable`` stays true so the
@@ -12265,7 +12545,10 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # one of two sites is a guard half of production does not execute.
   var attribution = initMonitorPeerAttribution(trustedDaemonRegistry(),
     trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli) &
-      action.nixRealiseEndpoints(evalMonitorCli))
+      action.nixRealiseEndpoints(evalMonitorCli) &
+      action.nixBuiltinEdgeEndpoints(evalMonitorCli))
+  if action.nixMonitoredBuiltinEdge(evalMonitorCli) != nbeNone:
+    attribution.internetPeerEdge = "the built-in Nix edge '" & action.id & "'"
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -12649,6 +12932,36 @@ proc collectEvidence(action: BuildAction; strict: bool;
         strangers.join(", ") & "), so what Nix names is not all it read; " &
         "the result is used for this build and no record is kept")
       result.refuseCachePublication(cirNixEvalChildProcess)
+  # The same rule for a monitored built-in Nix edge (Edge-Derived-Identities.md
+  # §5.3, the amendment "the built-in Nix edges, monitored", item 2): Nix,
+  # exec'd once by its isolator, alone. Anything else ran, whose reads the
+  # capture may hold but whose trust this edge was not granted.
+  var builtinTreeClean = false
+  if action.monitorEvidenceRequired() and
+      action.nixMonitoredBuiltinEdge(evalMonitorCli) != nbeNone:
+    let payload = action.provisionArgv[action.provisionWrapperLen .. ^1]
+    let prefix = nixBuiltinExecPrefix(hostNixBuiltinIsolator())
+    let isolator = if prefix.len > 0: prefix[0] else: ""
+    let nix = if payload.len > prefix.len: payload[prefix.len] else: ""
+    let strangers = nixEvalProcessStrangers(seen.processRecords, isolator,
+      nix)
+    if strangers.len > 0:
+      result.evidence.diagnostics.add("action '" & action.id & "': the " &
+        "built-in Nix edge ran more than nix alone (" & strangers.join(", ") &
+        "); the result is used for this build and no record is kept")
+      result.refuseCachePublication(cirNixEvalChildProcess)
+    else:
+      builtinTreeClean = true
+  # An internet peer of a built-in Nix edge is level 1 only because Nix ran
+  # alone (Monitor-Loss-Path-Invalidation.md, the row for an internet peer of
+  # a built-in Nix edge, fact 2). Where anything else ran, or the tree was
+  # not judged, the peer may have been that other process's, of unknown
+  # scope: level 2.
+  if attribution.internetPeersNarrowed > 0 and not builtinTreeClean:
+    result.evidence.diagnostics.add("action '" & action.id & "': an " &
+      "internet peer of a built-in Nix edge is level 1 only when Nix ran " &
+      "alone, and it did not; graded level 2")
+    applyMonitorEvidenceStatus(action, mesUnknownScopeLoss, result)
   # M9.R.75 — R6 (source-write reject) post-hoc monitor-evidence check.
   # Spec cite: reprobuild-specs Filesystem-Policy-And-Observed-Inputs.md
   # §"Source Rewrites" (lines 264-278): "source rewrites are errors" is
@@ -15034,6 +15347,14 @@ proc actionEnvResolver*(action: BuildAction;
       env.add(preparedActionEnv(action, config[]))
     else:
       env.add(action.env)
+  elif action.kind == bakForeignProvision and action.provisionArgv.len > 0:
+    # A built-in that runs one process (`provisionArgv`) runs it with the
+    # host's environment overlaid with the edge's `env`
+    # (`repro_tool_profiles.runProvisionProcess`), so what that process
+    # reads is answered from the same composition here, on both sides.
+    for name, value in envPairs():
+      env.add(name & "=" & value)
+    env.add(action.env)
   else:
     env = action.env
   # A scratch-environment variable is always the engine's directory for the
@@ -16171,6 +16492,39 @@ proc monitorEvidenceRequirement(action: BuildAction;
     evidenceScope:
       if config != nil: monitorEvidenceScope(config[]) else: esFull)
 
+proc monitorDriverPrefix(config: BuildEngineConfig; monitorCli: string;
+                         action: BuildAction; capturePath: string;
+                         siteTablePath = ""): seq[string] =
+  ## The engine's monitor driver and its arguments, through `--`, for a
+  ## process `monitoredAction` wraps: a `bakProcess` action's argv, or the
+  ## process a monitored built-in Nix edge runs (`provisionArgv`). The ONE
+  ## place the wrapped argv is built, so both forward the same request.
+  ##
+  ## `--interest` is how the engine's event-interest REQUEST survives the hop
+  ## into a second process. It travels on the ARGV and not through the
+  ## environment because `REPRO_MONITOR_INTEREST` is io-mon's own channel to
+  ## the shim: `childEnv` writes it last, after the caller's `request.env` and
+  ## after the injected pairs, so that a caller cannot redirect or disarm
+  ## monitoring. An engine seeding it into the action's environment was
+  ## therefore writing into a variable io-mon overwrites, which is what made
+  ## this path's request silently different from the hosted path's -- see
+  ## `monitorInterest`.
+  ##
+  ## DA-1i -- `--evidence` travels on the ARGV for the same reason. The
+  ## build's inline site tables (`inline_site_tables`), named to the wrapper
+  ## by the engine's `/proc/<pid>/fd/<n>`, follow when `siteTablePath` is
+  ## given: the wrapper opens the sealed memfd itself, checks it, and names
+  ## its own descriptor to the tree. Like the capture path, neither is part
+  ## of the action's identity.
+  let siteTableFlag =
+    if siteTablePath.len > 0: @["--inline-site-tables", siteTablePath]
+    else: @[]
+  @[monitorCli] & config.monitorCliArgs &
+    @["--depfile", capturePath,
+      "--interest", interestToTokens(monitorInterest(action))] &
+    monitorEvidenceFlag(monitorEvidenceScope(config)) & siteTableFlag &
+    @["--"]
+
 proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
                      cacheRoot: string;
                      hostInProcess: bool;
@@ -16198,6 +16552,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
   ## (IoMon-Decomposed-Host-API DH-4), so nothing downstream of
   ## ``action.monitorDepfile`` can tell the two apart.
   result.action = action
+  result.action.provisionWrapperLen = 0
   if action.dependencyPolicy.kind notin MonitorPolicyKinds:
     return
   # Built-in actions (``kind != bakProcess`` — copy-file, write-text, stamp,
@@ -16213,7 +16568,49 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
   # incorrectly fall into the monitor wiring below and fail with a spurious
   # "requires an io-monitor driver" diagnostic on any host without the monitor
   # wired (e.g. the hermetic workspace/VCS integration tests). Only
-  # ``bakProcess`` actions spawn a monitorable subprocess.
+  # ``bakProcess`` actions spawn a monitorable subprocess -- and a
+  # ``bakForeignProvision`` edge that names the one process its executor
+  # runs (``provisionArgv``), which is wrapped here as a process's argv is.
+  result.action.provisionWrapperLen = 0
+  if action.kind == bakForeignProvision and action.provisionArgv.len > 0 and
+      action.monitorDepfile.len > 0:
+    # The capture of such an edge is the engine's own, of the process it
+    # runs. A prewired one would be folded, with the edge's daemon trust and
+    # blessing, although this run did not produce it.
+    result.diagnostic = "action '" & action.id & "' names the process its " &
+      "executor runs (provisionArgv) and a monitor capture of its own " &
+      "(monitorDepfile); the engine monitors that process itself"
+    return
+  if action.kind == bakForeignProvision and action.provisionArgv.len > 0 and
+      action.monitorDepfile.len == 0:
+    let monitorCli = monitorCliPath(config)
+    if monitorCli.len == 0:
+      # Unmonitored, as these edges ran before (Edge-Derived-Identities.md
+      # §5.3, the amendment "the built-in Nix edges, monitored", item 1):
+      # an edge whose declared inputs do not name what it reads keeps no
+      # record of such a run.
+      if action.provisionMonitorRequired:
+        result.action.cacheable = false
+      return
+    let depfile = cacheRoot / "monitor-depfiles" /
+      (sanitizeActionId(action.id) & ".iomon")
+    result.action.monitorDepfile = depfile
+    # A private capture, folded and then published to the diagnostic path,
+    # exactly as for a wrapped process below.
+    try:
+      createDir(extendedPath(depfile.parentDir))
+      let capture = createTempFile("." & depfile.extractFilename &
+        ".capture-", ".tmp", extendedPath(depfile.parentDir))
+      capture.cfile.close()
+      result.capturePath = depfile.parentDir / capture.path.extractFilename
+    except CatchableError as err:
+      result.diagnostic = "cannot create monitor capture: " & err.msg
+      return
+    let wrapper = monitorDriverPrefix(config, monitorCli, action,
+      result.capturePath)
+    result.action.provisionArgv = wrapper & action.provisionArgv
+    result.action.provisionWrapperLen = wrapper.len
+    return
   if action.kind != bakProcess:
     return
   # Direct engine callers may provide a monitor depfile path for actions that
@@ -16300,33 +16697,9 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
       except CatchableError as err:
         result.diagnostic = "cannot create monitor capture: " & err.msg
         return
-      # ``--interest`` is how the engine's event-interest REQUEST survives the
-      # hop into a second process. It travels on the ARGV and not through the
-      # environment because `REPRO_MONITOR_INTEREST` is io-mon's own channel to
-      # the shim: `childEnv` writes it last, after the caller's `request.env`
-      # and after the injected pairs, so that a caller cannot redirect or
-      # disarm monitoring. An engine seeding it into the action's environment
-      # was therefore writing into a variable io-mon overwrites, which is what
-      # made this path's request silently different from the hosted path's —
-      # see ``monitorInterest``.
-      # DA-1i — `--evidence` travels on the ARGV for the same reason
-      # `--interest` does: `REPRO_MONITOR_EVIDENCE` is io-mon's OWN channel to
-      # the shim, written last by `childEnv`, so an engine that seeded it into
-      # the action's environment would be writing into a variable io-mon
-      # overwrites before any shim could read it. The flag is a channel io-mon
-      # does not own and therefore cannot overwrite.
-      # The build's inline site tables (`inline_site_tables`), named to the
-      # wrapper by the engine's `/proc/<pid>/fd/<n>`: the wrapper opens the
-      # sealed memfd itself, checks it, and names its own descriptor to the
-      # tree. Like the capture path, it is not part of the action's identity.
-      let siteTableFlag =
-        if siteTablePath.len > 0: @["--inline-site-tables", siteTablePath]
-        else: @[]
-      result.action.argv = @[monitorCli] & config.monitorCliArgs &
-        @["--depfile", result.capturePath,
-          "--interest", interestToTokens(monitorInterest(action))] &
-        monitorEvidenceFlag(monitorEvidenceScope(config)) & siteTableFlag &
-        @["--"] & action.argv
+      # What the driver is handed, and why on its argv: `monitorDriverPrefix`.
+      result.action.argv = monitorDriverPrefix(config, monitorCli, action,
+        result.capturePath, siteTablePath) & action.argv
     # M9.R.13c.2: shim-library env seed is layered at LAUNCH time via
     # ``launchChildEnv`` (NOT here on ``result.action.env``). The seed
     # MUST NOT enter the action's fingerprint — the absolute path of
@@ -27893,6 +28266,15 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       else:
         previousCacheDecision
     statuses[id] = finished.status
+    if finished.status != asSucceeded and
+        wrappedMonitorCaptures.getOrDefault(id).len > 0:
+      # A built-in that ran its process under the monitor and failed: its
+      # capture still lands where `repro why` looks, as a failed process's
+      # does; nothing is recorded from it.
+      enqueueMonitorFlush(MonitorFlushJob(actionId: id,
+        tempPath: wrappedMonitorCaptures[id],
+        destPath: plan.action.monitorDepfile))
+      runResult.results[idx].monitorDepfilePath = plan.action.monitorDepfile
     if finished.status == asSucceeded:
       invalidateCachedOutputs(plan.action)
       if plan.action.kind == bakLockUpdate:
@@ -27907,10 +28289,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         launchedAny = true
         continue
       let evidenceStart = statStart()
-      var evidence = collectEvidence(plan.action, strict = true,
+      # A built-in that ran its one process under the monitor
+      # (`provisionArgv`): fold this execution's private capture, then
+      # publish it to the diagnostic path, as for a wrapped process.
+      var evidenceAction = plan.action
+      let builtinCapture = wrappedMonitorCaptures.getOrDefault(id)
+      if builtinCapture.len > 0:
+        evidenceAction.monitorDepfile = builtinCapture
+      var evidence = collectEvidence(evidenceAction, strict = true,
         config = addr config,
         sourceTreeSpellings = addr sourceTreeSpellings)
       finishStat("repro evidence collect", evidenceStart)
+      if builtinCapture.len > 0:
+        enqueueMonitorFlush(MonitorFlushJob(actionId: id,
+          tempPath: builtinCapture, destPath: plan.action.monitorDepfile))
+        runResult.results[idx].monitorDepfilePath = plan.action.monitorDepfile
       siteTables.learnSiteTableImages(plan.action, evidence.evidence)
       # DA-1f — the one thing the BUILT-IN knew that `collectEvidence`
       # cannot re-derive: what a foreign provisioner daemon reported
