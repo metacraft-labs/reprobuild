@@ -203,6 +203,8 @@ const
   installMirrorFixtureRoot = "build/test-fixtures/install-mirror-runtime"
   preloadHostAllocatorFixtureRoot =
     "build/test-fixtures/preload-host-allocator"
+  foreignPreloadGuardFixtureRoot =
+    "build/test-fixtures/foreign-preload-guard"
   windowsKillBeforeFlushFixtureRoot =
     "build/test-fixtures/windows-kill-before-flush"
 
@@ -697,7 +699,12 @@ const
         TestGraphArtifact(
           path: preloadHostAllocatorFixtureRoot &
             "/liballocating_clock_hook.so",
-          actionId: "reprobuild.test_fixtures.allocating_clock_hook")])]
+          actionId: "reprobuild.test_fixtures.allocating_clock_hook")]),
+    TestGraphArtifacts(
+      source: "tests/integration/t_run_tests_strips_foreign_preload.nim",
+      artifacts: @[TestGraphArtifact(
+        path: foreignPreloadGuardFixtureRoot & "/libself_hiding_preload.so",
+        actionId: "reprobuild.test_fixtures.self_hiding_preload")])]
     else: @[]) & (when defined(linux) or defined(macosx): @[
     # Linux and macOS, where the producing edge is declared (there is no Nix
     # package on Windows; both gates skip there).

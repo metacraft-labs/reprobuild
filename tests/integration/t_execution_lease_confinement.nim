@@ -820,7 +820,9 @@ suite "Distributed-Execution M7: execution-lease confinement, layer by layer":
         check execCmdEx(quoteShellCommand([cc, "-shared", "-fPIC", "-o",
           base / "interposer.so", base / "interposer.c", "-ldl"])).exitCode == 0
         var env = inheritedEnvTable()
-        env["LD_PRELOAD"] = base / "interposer.so"
+        # Chosen on purpose, so the child's foreign-preload guard
+        # (repro_test_support) accepts this one library.
+        chooseTestPreload(env, base / "interposer.so")
         env[InterposeChildEnv] = base
         let child = startProcess(getAppFilename(), env = env,
           options = {poStdErrToStdOut})

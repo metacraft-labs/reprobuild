@@ -53,6 +53,9 @@
 import std/[os, strtabs, strutils]
 
 import ./scoped_env
+# Every test that imports only this module still refuses a foreign preload
+# (`foreign_preload_guard`), as one importing `repro_test_support` does.
+import ./foreign_preload_guard
 export scoped_env.ScopedEnv
 
 from repro_binary_cache_client/caches_config import BinaryCacheDisableVar
