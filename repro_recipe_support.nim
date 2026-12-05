@@ -960,11 +960,11 @@ proc linuxShimDefines(zigTriple: string): seq[string] =
   ##   runs the shim this edge produces inside a program that reads the clock
   ##   under its allocator lock.
   ##
-  ## io-mon passes ``ioMonGlibcPrivateHeap`` when the build host's C runtime
-  ## is glibc (``getconf GNU_LIBC_VERSION``). This edge builds for the build
-  ## host or for a zig ``*-linux-gnu*`` target, which are glibc on every
-  ## platform the repository ships, so the define is withheld only from a
-  ## musl target.
+  ## io-mon's ``build_shim.sh`` passes ``ioMonGlibcPrivateHeap`` on every
+  ## Linux build, because its Linux shim is glibc-only. This edge builds for
+  ## the build host or for a zig ``*-linux-gnu*`` target, which are glibc on
+  ## every platform the repository ships, so the define is withheld only from
+  ## a musl target.
   result = @["useMalloc"]
   if "musl" notin zigTriple:
     result.add("ioMonGlibcPrivateHeap")
