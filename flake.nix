@@ -473,7 +473,15 @@
       # instead of inside the SIGTRAP handler. A cgo Go program that started a
       # subprocess under the shim exited 0 with the rest of its output lost,
       # and a Go thread could die with "non-Go code disabled sigaltstack".
-      url = "github:metacraft-labs/io-mon/7d3b979dd2014629f3cba0171e268afb9d777f56";
+      # Bumped 7d3b979 -> 6fb77e2 (2026-12-04, io-mon `agents`): on Linux a
+      # trapped call whose effect lives in the interrupted context (a signal
+      # the program sends itself, a blocking call a signal can interrupt,
+      # rt_sigprocmask, the mask-taking waits, an inline rt_sigreturn) runs
+      # in the program's own context through a per-site resume stub, so a
+      # signal handler gets the program's frame instead of the shim's. Also
+      # brings io-mon's SIGTRAP saved-mask and shell-window fixes and drops
+      # io-mon's nim-shm-queue dependency.
+      url = "github:metacraft-labs/io-mon/6fb77e25d272a632327487413600ffe8faaa908c";
       flake = false;
     };
     nim-shm-gset-src = {
