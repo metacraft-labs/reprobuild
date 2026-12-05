@@ -6551,7 +6551,7 @@
             "d",
             "tools"
           ],
-          "line": 859,
+          "line": 861,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6568,7 +6568,7 @@
             "d",
             "tools"
           ],
-          "line": 878,
+          "line": 880,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6585,7 +6585,7 @@
             "d",
             "tools"
           ],
-          "line": 941,
+          "line": 943,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6602,7 +6602,7 @@
             "d",
             "tools"
           ],
-          "line": 951,
+          "line": 953,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6619,7 +6619,7 @@
             "d",
             "tools"
           ],
-          "line": 1176,
+          "line": 1178,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6636,7 +6636,7 @@
             "d",
             "tools"
           ],
-          "line": 1186,
+          "line": 1188,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -62758,8 +62758,8 @@
       "owner": "tests/integration",
       "requiresReproBinary": false,
       "source": "tests/integration/t_run_tests_strips_foreign_preload.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 15,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 20,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
