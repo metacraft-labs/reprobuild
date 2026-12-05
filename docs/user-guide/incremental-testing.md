@@ -21,8 +21,9 @@ The idea (from CodeTracer's recorded traces) is simple:
 1. The first time a test runs, reprobuild records a trace of it and remembers
    **which functions it executed** and a hash of each of those functions.
 2. On the next rebuild, reprobuild looks at what you changed. If your edit only
-   touched functions the test never ran — or code elsewhere in the project —
-   the test's result cannot have changed, so reprobuild **skips it**.
+   touched the bodies of functions the test never ran, and nothing else the
+   test read changed, the test's result cannot have changed, so reprobuild
+   **skips it**.
 3. If you changed a function the test *did* execute, reprobuild **re-runs** the
    test and records a fresh trace.
 
@@ -61,7 +62,17 @@ These decisions are also emitted as structured `ct-incremental` watch events
 
 For each watched test, reprobuild reads the recorded trace, derives the set of
 **executed functions**, and computes a per-function hash. A test is skipped only
-when *every* executed function hashes identically to the recorded baseline.
+when *every* executed function hashes identically to the recorded baseline
+**and** its **non-function inputs** are unchanged.
+
+A function's hash covers its body, not what its body reads. `allowed(x)`
+returning `x < LIMIT` hashes the same after `LIMIT` changes from `5` to `3`, yet
+`allowed(4)` no longer returns true. So alongside the function hashes the
+baseline keeps one fingerprint of everything else the run depended on:
+module-level and global definitions and initialisation code of every module the
+test loaded, the data and configuration files it read, its environment, and the
+identity of the interpreter, compiler or runtime that ran it. A change to any of
+these re-runs the test, however few functions changed.
 
 The executed-function set comes from the CTFS (`.ct`) trace's dedicated call
 stream: materialized recordings carry a `calls.dat` stream (with a companion
@@ -85,9 +96,10 @@ The per-function hash adapts to the language so the comparison is precise:
   non-instrumented build of the same source.
 
 The decision is conservative by design: any ambiguity (a function that cannot
-be read, a relocation-sensitive native function, a missing baseline) results in
-a **re-run**, never a false skip. Skipping is only ever chosen when reprobuild
-can prove the executed functions are unchanged.
+be read, a relocation-sensitive native function, a missing baseline, a changed
+line that belongs to no function body) results in a **re-run**, never a false
+skip. Skipping is only ever chosen when reprobuild can prove that every change
+lies inside the bodies of functions the test did not execute.
 
 ## Language support
 
