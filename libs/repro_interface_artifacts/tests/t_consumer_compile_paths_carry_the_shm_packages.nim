@@ -55,15 +55,24 @@ suite "consumer compile paths carry the shm packages":
     # Both packages are sibling-first (Unified-Locking-And-Hooks.md §13.5,
     # "The sources a recipe compile reads", amended 2026-11-22): a sibling
     # checkout at or ahead of the SDK's pin outranks the variable, exactly as
-    # in `config.nims`. `REPRO_SIBLING_POLICY=pin` asks for the named tree
+    # in `config.nims`. Pinning the package asks for the named tree
     # whatever siblings the host workspace carries.
+    # Scoped to the package(s) under test with `REPRO_SIBLING_PINNED`, not the
+    # global `REPRO_SIBLING_POLICY=pin`: the SDK here is the host checkout, so
+    # a global `=pin` would also judge every OTHER host sibling (gosti, ...)
+    # against its pin and refuse whenever one is merely ahead of it -- a
+    # failure that follows the host workspace, not the code under test.
     let savedPolicy = getEnv("REPRO_SIBLING_POLICY")
-    putEnv("REPRO_SIBLING_POLICY", "pin")
+    let savedPinned = getEnv("REPRO_SIBLING_PINNED")
+    delEnv("REPRO_SIBLING_POLICY")
+    putEnv("REPRO_SIBLING_PINNED", "SHM_GSET_SRC,SHM_QUEUE_SRC")
     defer:
       putEnv("SHM_GSET_SRC", savedGset)
       putEnv("SHM_QUEUE_SRC", savedQueue)
       if savedPolicy.len > 0: putEnv("REPRO_SIBLING_POLICY", savedPolicy)
       else: delEnv("REPRO_SIBLING_POLICY")
+      if savedPinned.len > 0: putEnv("REPRO_SIBLING_PINNED", savedPinned)
+      else: delEnv("REPRO_SIBLING_PINNED")
     let flags = consumerCompilePathFlags(root / "work")
     check gset in pathsWithMarker(flags, "shm_gset.nim")
     check queue in pathsWithMarker(flags, "shm_queue.nim")
