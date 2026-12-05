@@ -3193,6 +3193,89 @@ scan_dir() {
     scan_dir "$child" "$(($2 - 1))" || return 1
   done
 }
+# scan_manifest_paths WORKSPACE examines the checkouts a marked workspace's own
+# manifest declares deeper than the fixed-depth walk reaches. Reprobuild's own
+# layout puts reference checkouts three directories below the workspace
+# (`path = "reprobuild/references/wild"`), and such a checkout that was never
+# registered lost the objects only its refs named. Extending the fixed depth
+# instead would cost about 5.6 times the directories on every gc (measured on
+# one host under ~/m: 23,520 directories to depth 3, 131,491 to depth 4); the
+# manifest names exactly the checkouts that matter. The manifest directory is
+# chosen as reprobuild's manifestsRoot chooses it: `repos` beside a `projects`
+# or `repos` directory in the workspace root, else under `.repro/manifests`.
+# Every `path = "..."` (or '...') value in a fragment is read; one that is
+# not a checkout path is ignored by discover_leaf, so reading too many is
+# harmless. Values the workspace CLI refuses (empty, absolute, with a `..`
+# segment or a backslash) are dropped, and so are those with fewer than two
+# separators, which the fixed-depth walk has already examined. A declared path
+# that does not exist is skipped; a manifest directory or fragment that cannot
+# be read is a refusal, since it may declare a borrower. One awk reads all the
+# fragments, so the pass costs no process per fragment.
+scan_manifest_paths() {
+  manifest_ws=$1
+  [ -f "$manifest_ws/repro-workspace.toml" ] ||
+    [ -f "$manifest_ws/.repro/workspace-state.toml" ] ||
+    [ -f "$manifest_ws/.repro-workspace.toml" ] ||
+    [ -f "$manifest_ws/.repro/workspace.toml" ] || return 0
+  if [ -d "$manifest_ws/projects" ] || [ -d "$manifest_ws/repos" ]; then
+    manifests="$manifest_ws/repos"
+  elif [ -d "$manifest_ws/.repro/manifests/projects" ] ||
+       [ -d "$manifest_ws/.repro/manifests/repos" ]; then
+    manifests="$manifest_ws/.repro/manifests/repos"
+  else
+    return 0
+  fi
+  [ -d "$manifests" ] || return 0
+  candidate=$manifests
+  [ -r "$manifests" ] && [ -x "$manifests" ] || return 1
+  set --
+  for fragment in "$manifests"/*.toml; do
+    [ -f "$fragment" ] || continue
+    candidate=$fragment
+    [ -r "$fragment" ] || return 1
+    set -- "$@" "$fragment"
+  done
+  [ "$#" -gt 0 ] || return 0
+  candidate=$manifests
+  awk -v q="'" '
+{
+  line = $0
+  while (match(line, "(^|[^A-Za-z0-9_-])path[ \t]*=[ \t]*(\"[^\"]*\"|" q "[^" q "]*" q ")")) {
+    value = substr(line, RSTART, RLENGTH)
+    line = substr(line, RSTART + RLENGTH)
+    sub(/^[^=]*=[ \t]*/, "", value)
+    value = substr(value, 2, length(value) - 2)
+    if (value == "" || value ~ /^\// || value ~ /^[A-Za-z]:/ || value ~ /\\/) continue
+    # Spell the path as the walk does, without `//`, `./` or a trailing `/`,
+    # so the depth test below is exact and a checkout is printed once.
+    value = "/" value "/"
+    while (gsub(/\/\.?\//, "/", value)) {}
+    if (value ~ /\/\.\.\//) continue
+    value = substr(value, 2, length(value) - 2)
+    if (value == "") continue
+    copy = value
+    if (gsub(/\//, "/", copy) < 2) continue
+    if (!(value in seen)) { seen[value] = 1; print value }
+  }
+}' "$@" > "$work/declared" || return 1
+  while IFS= read -r declared || [ -n "$declared" ]; do
+    if [ -d "$manifest_ws/$declared" ]; then
+      scan_dir "$manifest_ws/$declared" 0 || return 1
+      continue
+    fi
+    # test -d also reports absence below a directory this hook cannot search.
+    # The path is absent only when its nearest existing ancestor is
+    # searchable; the fixed walk has checked those two levels deep, not below.
+    ancestor=$declared
+    while [ "${ancestor%/*}" != "$ancestor" ]; do
+      ancestor=${ancestor%/*}
+      [ -e "$manifest_ws/$ancestor" ] || continue
+      candidate=$manifest_ws/$ancestor
+      [ ! -d "$candidate" ] || [ -x "$candidate" ] || return 1
+      break
+    done
+  done < "$work/declared"
+}
 # ref_storage_files COMMON-DIR succeeds only when the checkout keeps its refs
 # in the `files` backend, the only one whose HEADs and reflogs are read below
 # as files. A reftable checkout keeps them in reftable stacks; reading it as
@@ -3312,6 +3395,7 @@ while IFS= read -r parent || [ -n "$parent" ]; do
   for workspace in "$parent"/* "$parent"/.[!.]* "$parent"/..?*; do
     [ -d "$workspace" ] || continue
     scan_dir "$workspace" 2 || exit 1
+    scan_manifest_paths "$workspace" || exit 1
   done
 done < "$work/parents"
 candidate=
