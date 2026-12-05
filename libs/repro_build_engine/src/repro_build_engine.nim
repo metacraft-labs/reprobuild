@@ -25998,15 +25998,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   var canonicalWaitTraced = initHashSet[string]()
   var canonicalFallbacksPrinted = initHashSet[string]()
 
-  proc releaseCanonicalLease(id: string; succeeded: bool) =
+  proc releaseCanonicalLease(id: string; succeeded: bool;
+                             treeStopped = true) =
     ## Releases `id`'s canonical work tree: the tree is removed after a
     ## successful run (`releaseCanonicalWork`), kept after any other outcome
     ## for inspection -- the next holder empties it -- and the lock freed.
+    ## `treeStopped = false` (a teardown that could not stop the action)
+    ## keeps the process-tree record, so the next holder waits for the tree.
     if not canonicalLeases.hasKey(id):
       return
     var lease = canonicalLeases[id]
     canonicalLeases.del(id)
-    let problem = lease.releaseCanonicalWork(removeTree = succeeded)
+    let problem = lease.releaseCanonicalWork(removeTree = succeeded,
+      treeStopped = treeStopped)
     if problem.len > 0:
       runResult.trace(id, "canonical-work", problem)
 
@@ -26021,6 +26025,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         done.add(id)
     for id in done:
       releaseCanonicalLease(id, statuses.getOrDefault(id) == asSucceeded)
+
+  proc recordCanonicalTree(id: string; rootPid: int) =
+    ## Records in `id`'s key directory the process tree just launched for
+    ## it, whose root is `rootPid`. The lock alone does not keep
+    ## another build out of the tree: no process of the action holds it, so
+    ## if this engine dies without tearing down, the record is what makes the
+    ## next holder wait until the tree is proved gone. Called on every launch
+    ## route as soon as the root's pid is known. A record that cannot be
+    ## written is traced: the action already runs, and nothing else can be
+    ## done about it without stopping it.
+    if not canonicalLeases.hasKey(id):
+      return
+    let problem = canonicalLeases[id].recordCanonicalWorkTree(rootPid)
+    if problem.len > 0:
+      runResult.trace(id, "canonical-work", problem)
   # In-Process-Monitor-Hosting HM-4 — the in-flight io-mon consumers this
   # build hosts itself. A build-scoped local rather than a module global: the
   # pool owns live consumers and live monitored trees, and its teardown is the
@@ -26420,6 +26439,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               inlineRunQuotaSession, queued, grant)
             running[j].queuedRunQuotaProcess = queued
             running[j].processKind = rpkInlineRunQuota
+            recordCanonicalTree(running[j].id,
+              running[j].runQuotaProcess.processId())
             runResult.trace(running[j].id, "launched", "runquota-grant")
           except CatchableError as err:
             # `startGrantedWithRunQuota` resolved the lease before raising
@@ -27833,6 +27854,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # guarded. The same leftover makes ``getCurrentException()`` unreliable for
   # telling "unwinding" from "ended normally".
   var unwinding: ref Exception = nil
+  # The actions whose teardown below failed: their process trees may still
+  # run, so their canonical work keys keep the process-tree record.
+  var teardownNotStopped = initHashSet[string]()
   defer:
     # On an exceptional exit the leases still held are released and their
     # trees kept; the normal exit has already swept them.
@@ -27840,7 +27864,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     for id in canonicalLeases.keys:
       held.add(id)
     for id in held:
-      releaseCanonicalLease(id, false)
+      releaseCanonicalLease(id, false,
+        treeStopped = id notin teardownNotStopped)
   try:
     while completed < buildGraph.actions.len:
       raiseIfCancelled()
@@ -29302,6 +29327,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           if not bypassRunQuota and not plan.hostInProcess:
             runningAction.processGroupPid = assignProcessGroup(process)
         running.add(runningAction)
+        recordCanonicalTree(id,
+          case processKind
+          of rpkMonitorHost: monitorHosts.records[monitorSlot].rootPid
+          of rpkBypassProcess: directProcess.processId()
+          else: processID(process))
         runResult.trace(id, startEvent, startDetail)
         emitProgress(bpkActionStarted, id)
         launchedAny = true
@@ -29404,6 +29434,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             of rqokStarted:
               runQuotaProcess = offer.running
               processKind = rpkInlineRunQuota
+              recordCanonicalTree(staged.id, runQuotaProcess.processId())
               buildPressure.noteGranted(staged.id, pressureNowMicros())
               inc grantedAtOnce
             of rqokQueued:
@@ -29967,6 +29998,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           closeProcessOnce(item.process)
       except CatchableError as err:
         if firstTeardownError.isNil: firstTeardownError = err
+        teardownNotStopped.incl(item.id)
         # Name what this step left unresolved -- the lease and the process
         # it could not establish as completed or released -- not only why.
         teardownFailures.add("stopping action " & item.id & identities &
