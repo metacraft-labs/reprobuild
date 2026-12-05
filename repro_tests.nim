@@ -9997,6 +9997,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let root = createTempDir(\"repro-content-table-\", \"\")"),
   TestSpec(
+    source: "libs/repro_local_store/tests/t_credential_is_bound_by_presence.nim",
+    binary: "build/test-bin/t_credential_is_bound_by_presence",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var root = \"\""),
+  TestSpec(
     source: "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     binary: "build/test-bin/t_distinct_realizations_never_share_a_prefix_directory",
     defines: @[],

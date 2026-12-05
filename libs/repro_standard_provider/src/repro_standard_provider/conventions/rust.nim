@@ -3140,11 +3140,15 @@ proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
     let modeBRecordId = "cargo.mode-b-record/" & graph.name
     var modeB = rustModeBSpec(root, packageName, tools.cargo,
       collectCrudeInputs(root, ["target"], ["**/*"]))
-    # A created action is not lowered, so it gets none of the `PATH` the
-    # lowering gives the static Mode B edge. It is given the `PATH` this
+    # A created action is not lowered. It is given the `PATH` this
     # evaluation found cargo, rustc and the C driver on (a fragment input),
-    # so cargo finds the tools, and a build script the programs, the static
-    # edge would.
+    # which is the `PATH` the static Mode B edge runs with. That edge is an
+    # inline exec that names no tool, so the lowering declares no `PATH` for
+    # it and it inherits the caller's at launch, and the provider that ran
+    # this evaluation inherited the same one. The record keys the value;
+    # the static edge passes it through. A toolchain only in `uses:` and off
+    # that `PATH` is not recognised at all (Build-Engine-And-Scheduler.md,
+    # Integration tiers, Cargo item (c), "The static Mode B edge").
     modeB.env = @["PATH=" & getEnv("PATH")]
     all.add writeText(ReproFs(), root / ModeBRecordRel,
       createActionRecord(modeB) & "\n", actionId = modeBRecordId)

@@ -22,11 +22,14 @@
 ##   * a directory owned by another uid, or with a wrong mode it cannot fix,
 ##     is refused;
 ##   * the error of a daemon that exits before listening carries its log;
-##   * a daemon that refuses this client's ``Hello`` fails the invocation at
-##     once, quoting the refusal, and does not advise stopping it. It used to
-##     be read as a daemon that does not answer: the invocation waited out the
-##     120 s readiness ceiling and then advised stopping a healthy shared
-##     daemon.
+##   * a daemon that refuses this client's ``Hello`` is left alone, serving
+##     its other clients: the invocation quotes the refusal, starts its own
+##     daemon BESIDE it (``runquotad-<12 hex>.sock`` in the same directory)
+##     and uses that one (the amendment "one user, two images, no war",
+##     approved 2026-12-03, rule 2). It used to be read as a daemon that does
+##     not answer: the invocation waited out the 120 s readiness ceiling and
+##     then advised stopping a healthy shared daemon; after that fix, and
+##     before the amendment, it failed at once.
 ##
 ## WHAT THIS RUNS. The real ``repro`` CLI (``REPROBUILD_REPRO``, default
 ## ``build/bin/repro``) running ``repro exec <tiny project> -- <this binary>
@@ -43,6 +46,23 @@
 ## ``RUNQUOTA_USER_ENDPOINT_DIR`` and stops, in a ``defer``, the daemon it
 ## caused to be started there. The real per-user endpoint is never touched:
 ## other processes of this uid may be using it.
+##
+## THE PER-USER PATH ON ANY HOST. The invocation inherits what a ``repro``
+## nested in another one does: ``RUNQUOTA_SOCKET`` naming the scratch
+## per-user socket, with ``RUNQUOTA_ENDPOINT_SCOPE=private``
+## (``enterPerUserPath``'s pair, which the RunQuota host configuration
+## specification requires of every per-user test).
+## Without it, on a host where the RunQuota service answers, the preference
+## order adopts the host endpoint before the per-user daemon is considered,
+## and no case reaches the code it grades. The inherited per-user socket
+## takes the auto-start straight to the per-user adopt-or-start, which is
+## what these cases grade. Their ``probe-socket`` and ``probe-scope`` are
+## therefore what the case itself named, and the daemon is identified by the
+## pid holding the endpoint's lifetime lock, never by the published socket.
+## One case clears both variables and grades the uninherited entry: that the
+## invocation finds and publishes the per-user endpoint by itself. It skips,
+## with the reason, where the host's service answers, because there the
+## preference order adopts that service first, as specified.
 ##
 ## THE ONE FIXTURE THAT IS NOT A DAEMON. The last case sets ``RUNQUOTAD_BIN``
 ## to a shell script that writes more than 64 KiB to both streams and exits
@@ -187,10 +207,11 @@ when defined(linux):
     env["RUNQUOTA_USER_ENDPOINT_DIR"] = result.endpointDir
     env["RUNQUOTAD_BIN"] = requireRunQuotaDaemonBin(repoRoot())
     env["REPROBUILD_RUNQUOTA_IDLE_EXIT_SECONDS"] = "600"
-    # The caller selects nothing: the invocation must find the per-user
-    # endpoint by itself.
-    env.del("RUNQUOTA_SOCKET")
-    env.del("RUNQUOTA_ENDPOINT_SCOPE")
+    # The per-user path whatever the host's provisioning (the header's "THE
+    # PER-USER PATH ON ANY HOST"): the scratch per-user socket, as an outer
+    # `repro` publishes it. Nothing the caller inherited reaches the case.
+    env["RUNQUOTA_SOCKET"] = result.socket
+    env["RUNQUOTA_ENDPOINT_SCOPE"] = "private"
     if not env.hasKey("REPRO_NIM_COMPILER") or
         env["REPRO_NIM_COMPILER"].len == 0:
       env["REPRO_NIM_COMPILER"] = findExe("nim", followSymlinks = false)
@@ -242,10 +263,15 @@ when defined(linux):
     int(info.st_mode) and 0o7777
 
   proc envWith(fixture: Fixture; key, value: string): StringTableRef =
+    ## The fixture's environment with `key` set to `value`. Another endpoint
+    ## directory moves the inherited per-user socket with it, so the case
+    ## still runs the per-user adopt-or-start, now in that directory.
     result = newStringTable(modeCaseSensitive)
     for k, v in fixture.env:
       result[k] = v
     result[key] = value
+    if key == "RUNQUOTA_USER_ENDPOINT_DIR":
+      result["RUNQUOTA_SOCKET"] = userSocketIn(value)
 
   suite "the shared per-user runquotad":
     test "two sequential invocations use one daemon, which outlives them":
@@ -259,8 +285,12 @@ when defined(linux):
       let first = runExec(fixture, "first")
       checkpoint("first: exit=" & $first.exitCode & "\n" & first.output)
       require first.exitCode == 0
+      # The command still sees the per-user endpoint after `repro exec` (the
+      # fixture named it; what the auto-start publishes from an UNINHERITED
+      # entry is graded by "with nothing inherited, the invocation finds the
+      # per-user daemon by itself" below). The daemon is identified by the
+      # pid holding the lifetime lock.
       check probeValue(first.output, "probe-socket") == fixture.socket
-      check probeValue(first.output, "probe-scope") == "private"
       check probeValue(first.output, "probe-reached") == "yes"
       let firstPid = parseInt(probeValue(first.output, "probe-pid"))
       pids.add(firstPid)
@@ -277,6 +307,38 @@ when defined(linux):
       # The SAME daemon, adopted rather than restarted.
       check parseInt(probeValue(second.output, "probe-pid")) == firstPid
       check lifetimeLockHolderPid(fixture.socket) == firstPid
+
+    test "with nothing inherited, the invocation finds the per-user daemon " &
+        "by itself":
+      # The preference order's last step, which no other case reaches: no
+      # RUNQUOTA_SOCKET, no scope, so the auto-start must pick the per-user
+      # endpoint itself and publish it with its private scope. Where the
+      # host's RunQuota service answers, the order adopts it first, as the
+      # specification says it must, so this case cannot be graded there.
+      # Any endpoint there decides before the per-user daemon: one that
+      # answers is adopted, one that does not is refused, never replaced.
+      let hostSocket = hostWideEndpointDir / endpointSocketName
+      if socketPresent(hostSocket):
+        skip("[host N/A] the host's RunQuota endpoint " & hostSocket &
+          " exists, and the preference order decides on it before the " &
+          "per-user daemon is considered")
+      else:
+        let fixture = newFixture()
+        var pids: seq[int]
+        defer: dispose(fixture, pids)
+        let env = envWith(fixture, "REPROBUILD_AUTO_RUNQUOTA", "1")
+        env.del("RUNQUOTA_SOCKET")
+        env.del("RUNQUOTA_ENDPOINT_SCOPE")
+        let run = runExec(fixture, "uninherited", env)
+        checkpoint("exit=" & $run.exitCode & "\n" & run.output)
+        require run.exitCode == 0
+        check probeValue(run.output, "probe-socket") == fixture.socket
+        check probeValue(run.output, "probe-scope") == "private"
+        check probeValue(run.output, "probe-reached") == "yes"
+        let pid = parseInt(probeValue(run.output, "probe-pid"))
+        pids.add(pid)
+        check pid > 0
+        check lifetimeLockHolderPid(fixture.socket) == pid
 
     test "two concurrent invocations start one daemon":
       let fixture = newFixture()
@@ -405,9 +467,21 @@ when defined(linux):
         check "RUNQUOTA_USER_ENDPOINT_DIR" in run.output
         check "probe-socket=" notin run.output
 
-    test "a daemon that refuses this client fails at once, quoting the refusal":
+    test "a daemon that refuses this client is left alone, and one is " &
+        "started beside it":
       let fixture = newFixture()
-      defer: dispose(fixture, [])
+      var pids: seq[int]
+      defer: dispose(fixture, pids)
+      # Warm the provider compile first, so the timed run below measures the
+      # launcher, not the compile; then stop the daemon the warm-up started,
+      # so the refusing one can take the endpoint.
+      let warm = runExec(fixture, "warm")
+      checkpoint("warm: exit=" & $warm.exitCode & "\n" & warm.output)
+      require warm.exitCode == 0
+      let warmPid = parseInt(probeValue(warm.output, "probe-pid"))
+      pids.add(warmPid)
+      stopUserDaemon(fixture.socket, warmPid)
+      require not lifetimeLockHeld(fixture.socket)
       var daemonEnv = newStringTable(modeCaseSensitive)
       for k, v in fixture.env: daemonEnv[k] = v
       daemonEnv["RUNQUOTA_ENDPOINT_SCOPE"] = "private"
@@ -431,20 +505,35 @@ when defined(linux):
       let elapsed = getMonoTime() - started
       checkpoint("exit=" & $run.exitCode & " after " & $elapsed & "\n" &
         run.output)
-      check run.exitCode != 0
+      # The daemon started beside the refusing one, stopped with the case.
+      let beside = probeValue(run.output, "probe-socket")
+      let besidePid =
+        try: parseInt(probeValue(run.output, "probe-pid"))
+        except ValueError: 0
+      defer:
+        if beside.len > 0 and beside != fixture.socket:
+          stopUserDaemon(beside, besidePid)
+      check run.exitCode == 0
       # The daemon's own words reach the operator, with the endpoint.
       check RefusalText in run.output
       check fixture.socket in run.output
       check "refused" in run.output
-      # Not the "does not answer" case: no wait to the readiness ceiling, and
-      # no advice to stop a daemon that is serving its other clients.
+      # Not the "does not answer" case: no wait to the readiness ceiling,
+      # whose path ends in that error, and no advice to stop a daemon that is
+      # serving its other clients.
       check "neither answered nor exited" notin run.output
       check "runquota daemon stop" notin run.output
-      # AT ONCE: well inside the 120 s ceiling the refusal used to wait out,
-      # so a launcher that waited and only then quoted the daemon fails here.
-      # The margin covers the dev-env preparation `repro exec` does first.
+      # The invocation ran on a daemon of its own, beside the refusing one.
+      check beside.startsWith(fixture.endpointDir / "runquotad-")
+      check beside.endsWith(".sock")
+      check beside != fixture.socket
+      check probeValue(run.output, "probe-reached") == "yes"
+      check besidePid > 0
+      check besidePid != refusing.processID
+      # AT ONCE: well inside the 120 s readiness ceiling a refusal used to be
+      # waited out for, so a launcher that waited and only then started a
+      # daemon beside it fails here.
       check elapsed < initDuration(seconds = 60)
-      check "probe-socket=" notin run.output
       # The refusing daemon is untouched.
       check refusing.running
       check lifetimeLockHolderPid(fixture.socket) == refusing.processID

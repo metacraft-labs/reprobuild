@@ -39559,10 +39559,13 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   let keyRoots =
     if config.portableRoots.len > 0: config.portableRoots
     else: config.filesystemRoots
+  # Without credentials, as a build's: each action binds by presence only
+  # the credential files it declares itself (`credentialScopedRoots`).
+  let configuration = configurationRootsOf(keyedGraph.actions, keyRoots &
+    @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])
   let roots = portableInputRoots(keyRoots,
     installedImagesDirOf(config), portableNixStoreBoundDir(config),
-    configurationRootsOf(keyedGraph.actions, keyRoots &
-      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
+    withoutCredentials(configuration))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -39624,14 +39627,15 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         if producer.actionId in records:
           upstream.add(records[producer.actionId])
       else:
-        let identity = readIdentity(roots, physical)
+        let identity = readIdentity(credentialScopedRoots(action, roots),
+          physical)
         input.identity = if identity == ReadOfAbsent: "" else: identity
       result.inputs.add(input)
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
     let resolver = resolverFor(action, upstream)
     let found =
-      try: lookupMemo(memoRoot, roots, result.weakHex, resolver,
-        config.portableNixStore)
+      try: lookupMemo(memoRoot, credentialScopedRoots(action, roots),
+        result.weakHex, resolver, config.portableNixStore)
       except CatchableError: none(PortableMemoRecord)
     if found.isSome:
       records[id] = found.get()
@@ -39639,7 +39643,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         strongHex: found.get().strongHex, inputs: found.get().inputs))
     else:
       let why =
-        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver,
+        try: explainMemoMiss(memoRoot, credentialScopedRoots(action, roots),
+          result.weakHex, resolver,
           config.portableNixStore)
         except CatchableError: ""
       result.recordedNote =
@@ -39729,8 +39734,9 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
     installedImagesDirOf(config), portableNixStoreBoundDir(config),
-    configurationRootsOf(info.actions, config.portableRoots &
-      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
+    withoutCredentials(configurationRootsOf(info.actions,
+      config.portableRoots &
+        @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -39758,7 +39764,8 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   for action in info.actions:
     if action.id notin selected:
       continue
-    let refusal = crossCheckoutSharingRefusal(action, roots)
+    let refusal = crossCheckoutSharingRefusal(action,
+      credentialScopedRoots(action, roots))
     if action.cacheable:
       inc cacheable
     if refusal.len == 0:
@@ -91191,13 +91198,23 @@ proc renderBranchTextLines*(report: BranchReport): seq[string] =
   if report.exitCode == 0:
     # An `--except`ed repo has no branch (CLI/branch.md §"--except"), so it is
     # counted apart rather than among the repos the branch spans.
+    # A `not_materialized` repo (absent from the source, undeclared by the
+    # committed manifests the fork is cut from) has no branch either, and is
+    # counted apart for the same reason; its line above says why.
     var excluded = 0
+    var notMaterialized = 0
     for entry in report.repos:
       if entry.outcome == "excluded":
         inc excluded
+      elif entry.outcome == "not_materialized":
+        inc notMaterialized
+    var apart: seq[string]
+    if excluded > 0: apart.add($excluded & " excluded")
+    if notMaterialized > 0: apart.add($notMaterialized & " not materialized")
     result.add("workspace branch: '" & report.branch &
-      "' created across " & $(report.repos.len - excluded) & " repos" &
-      (if excluded > 0: " (" & $excluded & " excluded)" else: "") &
+      "' created across " & $(report.repos.len - excluded - notMaterialized) &
+      " repos" &
+      (if apart.len > 0: " (" & apart.join(", ") & ")" else: "") &
       "; metadata=" & report.recordedBranch)
     # M27 fork form: the operator's next step is in a DIFFERENT directory than
     # the one they ran from, so say where it is (communicate-before-execute's
@@ -91232,7 +91249,7 @@ proc renderBranchTextLines*(report: BranchReport): seq[string] =
       # earlier run's branches are on disk.
       if branchOutcomeCreatedBranch(entry.outcome):
         created.add(entry.path)
-      elif entry.outcome notin ["ready", "excluded",
+      elif entry.outcome notin ["ready", "excluded", "not_materialized",
                                  branchOutcomeTag(broAlreadyAtHead)]:
         # `excluded` (left out by `--except`) is a requested outcome, never a
         # blocker.
@@ -95163,6 +95180,13 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
         ## stays set too, so every guard that skips an unfetched repo still
         ## skips it.
       mainlineDiagnostic: string
+      notMaterialized: bool
+        ## Absent from the source, and target init did not clone it either:
+        ## the manifests committed at the source root's HEAD, which the new
+        ## workspace is cut from, do not declare it (its membership came from
+        ## an uncommitted manifest edit or a personal layer). Skipped and
+        ## reported ``not_materialized``, never probed: no re-run of the
+        ## fork can create its checkout.
 
   var states: seq[ForkSourceState]
   var anyProbeFailed = false
@@ -95767,6 +95791,19 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
       probeFailed: bool
       probeReason: string
 
+  # The source root's committed HEAD: where the new workspace's root branch is
+  # cut, and so the manifests its members are materialized from. Probed before
+  # anything is created, so a failure here is reported with nothing to clean.
+  let rootHead = queryGitState(headShaQuery(parsed.workspaceRoot), identity)
+  if rootHead.status != gqsOk:
+    result.exitCode = 1
+    result.repos.add(BranchRepoEntry(
+      name: "<workspace-root>", path: ".",
+      outcome: "probe_failed",
+      diagnostic: "head-sha probe failed on the workspace root: " &
+        rootHead.diagnostic))
+    return
+
   # ---- materialize the new workspace ------------------------------------
   # Resuming (see the destination guard) means the root clone is already there.
   materializationStarted = true
@@ -95801,6 +95838,47 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
         diagnostic: "could not check out target workspace root at mainline tip '" &
           rootRoleTip & "': " & co.output.strip()))
       return
+  elif not parsed.existingBranch:
+    # The root clone is on `origin/HEAD`, which need not be the commit the
+    # root branch is cut at below: the source root is often on another
+    # branch (agent-harbor's root on `agents`, its `origin/HEAD` `dev`). Init
+    # reads the membership from the root's checkout, so materializing from
+    # `origin/HEAD` left out every member that only the source root's HEAD
+    # declares — and that member, absent from the source as well, then failed
+    # its target probe in a directory nothing had created. Detach the root
+    # at the source root's HEAD first, so the members init clones are the
+    # ones the source's committed manifests declare. A resumed root already
+    # on the branch is left alone: the branch pass decides whether it is at
+    # the right commit.
+    let onBranch = gitRunPlainQuery(identity,
+      ["-C", parsed.forkPath, "symbolic-ref", "--quiet", "HEAD"])
+    let current = gitRunPlainQuery(identity,
+      ["-C", parsed.forkPath, "rev-parse", "--verify", "--quiet", "HEAD"])
+    let attachedToFork = onBranch.code == 0 and
+      onBranch.output.strip() == "refs/heads/" & parsed.branchName
+    if not attachedToFork and
+        (current.code != 0 or current.output.strip() != rootHead.headSha):
+      var co = gitRunPlain(identity,
+        ["-C", parsed.forkPath, "checkout", "--detach", "--quiet",
+         rootHead.headSha])
+      if co.code != 0:
+        # A source root HEAD that is on no branch of `origin` (a local-only
+        # commit) is fetched from the source root itself: `git fetch <path>`
+        # without a refspec brings that repository's HEAD.
+        discard gitRunPlain(identity,
+          ["-C", parsed.forkPath, "fetch", "--quiet", parsed.workspaceRoot])
+        co = gitRunPlain(identity,
+          ["-C", parsed.forkPath, "checkout", "--detach", "--quiet",
+           rootHead.headSha])
+      if co.code != 0:
+        result.exitCode = 1
+        result.repos.add(BranchRepoEntry(
+          name: "<workspace-root>", path: ".",
+          outcome: "root_checkout_failed",
+          diagnostic: "could not check out the target workspace root at " &
+            "the source workspace root's HEAD '" & rootHead.headSha & "': " &
+            co.output.strip()))
+        return
 
   if not resuming:
     clonedPaths.incl(".")
@@ -95932,6 +96010,24 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
         if not states[idx].useDeclaredBaseline:
           continue
         let targetPath = parsed.forkPath / states[idx].repo.path
+        if not states[idx].sourcePresent and not dirExists(targetPath):
+          # Absent from the source and not materialized by init: the
+          # committed manifests the new workspace was materialized from do
+          # not declare it here. There is no checkout to probe, and no re-run
+          # of this command can create one, so it is skipped with the reason
+          # and the remedy rather than failed.
+          states[idx].notMaterialized = true
+          states[idx].probeReason = "'" & states[idx].repo.name &
+            "' has no checkout in the source workspace, and the manifests " &
+            "committed at the source workspace root's HEAD (" &
+            rootHead.headSha[0 ..< min(8, rootHead.headSha.len)] &
+            "), which the new workspace is cut from, do not declare it at '" &
+            states[idx].repo.path & "' (its membership comes from an " &
+            "uncommitted manifest edit or a personal manifest layer), so " &
+            "the new workspace has no checkout of it. To add it there, " &
+            "declare it in the new workspace's manifests and run `repro ws " &
+            "enable " & forkProjects.join(" ") & "` in it"
+          continue
         let targetHead = queryGitState(headShaQuery(targetPath), identity)
         if targetHead.status != gqsOk:
           states[idx].probeFailed = true
@@ -95972,6 +96068,9 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
           sourceBranch: state.sourceBranch)
         if state.probeFailed:
           entry.outcome = "probe_failed"
+          entry.diagnostic = state.probeReason
+        elif state.notMaterialized:
+          entry.outcome = "not_materialized"
           entry.diagnostic = state.probeReason
         else:
           entry.outcome = "ready"
@@ -96015,15 +96114,6 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
 
   const RootEntryIndex = -1
   let rootActionId = "workspace-start-fork-root"
-  let rootHead = queryGitState(headShaQuery(parsed.workspaceRoot), identity)
-  if rootHead.status != gqsOk:
-    result.exitCode = 1
-    result.repos.add(BranchRepoEntry(
-      name: "<workspace-root>", path: ".",
-      outcome: "probe_failed",
-      diagnostic: "head-sha probe failed on the workspace root: " &
-        rootHead.diagnostic))
-    return
   # WV-6 — the ROOT repo carries the membership manifests. Under
   # ``--existing-branch`` the branch belongs to somebody else's feature and the
   # root repo usually has no such branch, so it is switched only when the
@@ -96092,6 +96182,8 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
       actionRepoIndex[actionId] = idx
   else:
     for idx, state in states:
+      if state.notMaterialized:
+        continue
       let receiptRel = ".repro" / "workspace" / "receipts" /
         ("start-fork-" & safeRepoIdSegment(state.repo.name) & "-" & $idx &
          ".receipt")
@@ -96283,6 +96375,14 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
           elif copied.changed:
             entry.outcome = "branched_with_changes"
       result.repos.add(entry)
+  for state in states:
+    if state.notMaterialized:
+      result.repos.add(BranchRepoEntry(
+        name: state.repo.name,
+        path: state.repo.path,
+        baselineSource: state.baselineSource,
+        outcome: "not_materialized",
+        diagnostic: state.probeReason))
 
   mayHaveBranches = result.repos.anyIt(branchOutcomeCreatedBranch(it.outcome))
   if failures > 0 or rootFailed:
