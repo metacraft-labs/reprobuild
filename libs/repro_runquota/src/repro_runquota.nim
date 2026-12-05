@@ -3417,6 +3417,9 @@ proc startWithRunQuota*(session: ReproRunQuotaSession;
     return session.startGrantedWithRunQuota(lease, command)
   except ReproRunQuotaDeadlockError:
     raise
+  except ReproRunQuotaRolledBackLaunchError:
+    # Keeps its kind: the command did start before it was rolled back.
+    raise
   except CatchableError as err:
     raise newException(ReproRunQuotaError, err.msg)
 

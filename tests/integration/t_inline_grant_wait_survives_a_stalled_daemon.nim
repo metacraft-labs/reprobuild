@@ -310,6 +310,8 @@ suite "an inline grant wait and a daemon that stops draining":
       check res.status == asFailed
       # Positive control: it was the queue bound that stopped it.
       check "waiting for a RunQuota grant" in res.stderr
+      # The diagnostic names the daemon it was waiting on.
+      check daemon.socket in res.stderr
       check res.runQuotaBackend == "runquota-inline"
       # THE DEFECT: launched=true, exit code 1, empty reason.
       check not res.launched
