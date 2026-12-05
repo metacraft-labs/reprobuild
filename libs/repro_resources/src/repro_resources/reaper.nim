@@ -302,6 +302,14 @@ type
       ## (Ephemeral-State-Leases.md §4.4): each address here is refused to a
       ## consume until an operator resolves it, so a by-hand sweep reports it
       ## on every run, not only on the run that moved it.
+    unidentifiedQuarantine*: seq[string]
+      ## every other file in `quarantine/` (its name holds no address): no
+      ## consume is refused over one, but the directory is not resolved while
+      ## it is there, so a by-hand sweep reports it and fails too
+    quarantineListError*: string
+      ## non-empty when `quarantine/` could not be listed: it may hold a
+      ## quarantined address, so a by-hand sweep fails rather than report
+      ## nothing
 
 proc inProcessTransport*(): ReapTransport =
   ReapTransport(kind: rtInProcess)
@@ -1150,11 +1158,13 @@ proc reapOnce*(store: StateStore; now: Time = getTime();
   result.unreadable = scan.unreadable
   # After the scan, so it includes what this scan just moved aside. A listing
   # failure must not cost the sweep (the records beside it still get reaped),
-  # and it cannot hide a standing address for long: `repro health` lists the
-  # directory on its own.
-  result.quarantinedAddresses =
-    try: listQuarantinedAddresses(store)
-    except CatchableError: @[]
+  # but it is reported, never read as "nothing quarantined".
+  try:
+    let listing = listQuarantine(store.root)
+    result.quarantinedAddresses = listing.addresses
+    result.unidentifiedQuarantine = listing.unidentified
+  except CatchableError as err:
+    result.quarantineListError = err.msg
   let effectiveTransport =
     if transportFromRecords != nil:
       transportFromRecords(providerArtifactsOfRecords(scan.records))
@@ -1424,6 +1434,19 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
          quarantinedAddressRemedy(store.root) & ")")
     for q in report.quarantinedAddresses:
       emit("  - " & q.address & ": " & q.path)
+  # Any other file there keeps the directory unresolved (§4.4) even though
+  # its name ties it to no address: someone put it there, or renamed one.
+  if report.unidentifiedQuarantine.len > 0:
+    emit("unidentified quarantined files: " &
+         $report.unidentifiedQuarantine.len & " (the name holds no address; " &
+         "find what state it described, then remove it from " &
+         store.root / QuarantineDirName & ")")
+    for path in report.unidentifiedQuarantine:
+      emit("  - " & path)
+  if report.quarantineListError.len > 0:
+    emit("quarantine unlistable: " & report.quarantineListError &
+         " (it may hold quarantined addresses, whose consumes are refused " &
+         "until it can be listed; make it readable by this user)")
   # A selected record the sweep could NOT reap is reported, never swallowed:
   # dropping it here would reproduce, at the CLI, the same invisibility that
   # let the daemon's tick fail for 60 days unnoticed. It is also why the exit
@@ -1434,6 +1457,8 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
     for f in report.failed:
       emit("  - " & f.address & " (" & f.typeId & ") " & f.reason)
   if report.failed.len > 0 or report.quarantined.len > 0 or
-      report.unreadable.len > 0 or report.quarantinedAddresses.len > 0:
+      report.unreadable.len > 0 or report.quarantinedAddresses.len > 0 or
+      report.unidentifiedQuarantine.len > 0 or
+      report.quarantineListError.len > 0:
     return 1
   0

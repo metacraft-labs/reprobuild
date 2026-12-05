@@ -20160,9 +20160,21 @@ proc reconcileConsumedStateGroups*(consumes: seq[RunEdgeLease];
   # run-edge's command uses them. Taken AFTER the start sweep above, which
   # must stay able to reap this run's own lapsed group. If this reconcile
   # fails, nothing will use the states, so the holds are dropped here.
+  #
+  # A quarantined address in ANY consumed group refuses the whole consume
+  # before any group is held or reconciled (Ephemeral-State-Leases.md §4.4):
+  # checked per group, the groups before it would be materialized for a
+  # command that is then never run. Each group's reconcile re-checks its own
+  # addresses under their holds.
+  var desiredByLease: seq[seq[ResourceInstance]] = @[]
+  for lease in consumes:
+    let desired = buildStateGroupDesired(lease, runEdgeName, resources, groups)
+    desiredByLease.add(desired)
+    if desired.len > 0:
+      refuseQuarantinedConsumes(store, collectLeaseHolders(desired))
   try:
-    for lease in consumes:
-      let desired = buildStateGroupDesired(lease, runEdgeName, resources, groups)
+    for i, lease in consumes:
+      let desired = desiredByLease[i]
       if desired.len == 0:
         result.missingGroups.add(lease.address)
         continue
@@ -87335,19 +87347,37 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     # from the tick's verdict, so it holds with no daemon and when a tick
     # cannot persist anything — and an `ok` arm (no store records at all, say)
     # is raised to `warn`, because a refused consume is not healthy.
-    let quarantinedAddrs =
-      try: listQuarantinedAddresses(storeRoot)
-      except CatchableError: @[]
-    if quarantinedAddrs.len > 0 and checks.len > 0 and
+    # A directory that cannot be listed is reported the same way, never read
+    # as empty: it may hold an address whose consumes are being refused. A
+    # file whose name holds no address is reported too: the directory is not
+    # resolved while it is there.
+    var quarantinedAddrs: seq[QuarantinedAddress] = @[]
+    var unidentified: seq[string] = @[]
+    var listError = ""
+    try:
+      let listing = listQuarantine(storeRoot)
+      quarantinedAddrs = listing.addresses
+      unidentified = listing.unidentified
+    except CatchableError as err:
+      listError = err.msg
+    if (quarantinedAddrs.len > 0 or unidentified.len > 0 or
+        listError.len > 0) and checks.len > 0 and
         checks[^1].name == "lease-reaper":
       var items: seq[string] = @[]
       for q in quarantinedAddrs:
         items.add(q.address & " (" & q.path & ")")
       proc quarantineSuffix(verbose: bool): string =
-        ". Quarantined: " & $quarantinedAddrs.len & " address(es) whose " &
-          "lease record could not be decoded and was moved aside; a consume " &
-          "of each fails until an operator resolves it: " &
-          formatFindingList(items, verbose)
+        if quarantinedAddrs.len > 0:
+          result.add(". Quarantined: " & $quarantinedAddrs.len &
+            " address(es) whose lease record could not be decoded and was " &
+            "moved aside; a consume of each fails until an operator " &
+            "resolves it: " & formatFindingList(items, verbose))
+        if unidentified.len > 0:
+          result.add(". Unidentified quarantined file(s), whose name holds " &
+            "no address: " & formatFindingList(unidentified, verbose))
+        if listError.len > 0:
+          result.add(". Quarantine unlistable, so a quarantined address " &
+            "may be hidden there: " & listError)
       var row = checks[^1]
       let baseFull = if row.fullDetail.len > 0: row.fullDetail else: row.detail
       let digested = row.detail & quarantineSuffix(parsed.verbose)
@@ -87356,7 +87386,13 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
       row.fullDetail = if digested != full: full else: ""
       if row.status == hsOk:
         row.status = hsWarn
-      let fix = quarantinedAddressRemedy(storeRoot)
+      var fixes: seq[string] = @[]
+      if quarantinedAddrs.len > 0 or unidentified.len > 0:
+        fixes.add(quarantinedAddressRemedy(storeRoot))
+      if listError.len > 0:
+        fixes.add("make " & storeRoot / QuarantineDirName &
+          " readable by this user, then re-run " & self & " health")
+      let fix = fixes.join("; ")
       row.remedy =
         if row.remedy.len > 0: row.remedy & "; for each quarantined address: " & fix
         else: fix

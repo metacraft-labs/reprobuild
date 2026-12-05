@@ -14,6 +14,9 @@
 ##   * t_run_consumes_materialize_then_reuse
 ##   * t_run_consumes_refcount_immediate_vs_delayed
 ##   * t_run_consumes_no_daemon_reap
+##
+## And Ephemeral-State-Leases.md §4.4 across groups: a quarantined address in
+## ANY consumed group refuses the whole consume before any group is touched.
 
 import std/[tables, options, times, os, unittest]
 # Qualified-only: `std/tables` exports its own `contains`, which would shadow
@@ -514,3 +517,40 @@ suite "N2: leased-consumes bridge (hermetic)":
       endpoint = NoDaemon, now = t0)
     check quiet.startReapFindings.len == 0
     check quiet.startReapError == ""
+
+  test "t_run_consumes_quarantine_refuses_every_group_first":
+    # A run-edge consumes two groups and the SECOND one's member has a
+    # quarantined record. The consume is refused before the first group is
+    # held or materialized: per group, the first would be stood up for a
+    # command that never runs.
+    let store = scratchStore("quarantine-two-groups")
+    defer: removeDir(store.root)
+    let resources = @[mockState("x", "up"), mockState("y", "up")]
+    let groups = @[StateGroupDef(name: "first", members: @["x"]),
+                   StateGroupDef(name: "second", members: @["y"])]
+    let consumes = @[
+      RunEdgeLease(address: "first", consumerId: "first",
+        policyKind: relDelayed, ttlSeconds: 30 * 60),
+      RunEdgeLease(address: "second", consumerId: "second",
+        policyKind: relDelayed, ttlSeconds: 30 * 60)]
+    # The name `quarantineRecord` gives a moved-aside record of `y`.
+    let qfile = store.root / QuarantineDirName / "y.rec.1700000000-1-1"
+    createDir(store.root / QuarantineDirName)
+    writeFile(qfile, "\x00")
+    let t0 = fromUnix(1_700_000_000)
+    var raised = false
+    try:
+      discard reconcileConsumedStateGroups(consumes, "two-groups", resources,
+        groups, store, noArtifacts, endpoint = NoDaemon, now = t0)
+    except QuarantinedStateAddressError as err:
+      raised = true
+      check err.address == "y"
+      check err.files == @[qfile]
+    check raised
+    check applyLog.len == 0
+    check not hasStateRecord(store, "x")
+    # Negative control: with the file resolved, both groups are stood up.
+    removeFile(qfile)
+    discard reconcileConsumedStateGroups(consumes, "two-groups", resources,
+      groups, store, noArtifacts, endpoint = NoDaemon, now = t0)
+    check applyLog == @["x", "y"]
