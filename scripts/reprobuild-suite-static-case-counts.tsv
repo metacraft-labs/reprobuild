@@ -2098,7 +2098,7 @@ tests/integration/t_bootstrap_guard_names_the_host_artefact.nim	nim	13
 tests/integration/t_branch_except_repos.nim	nim	5
 tests/integration/t_branch_fork_clones_root_submodules.nim	nim	1
 tests/integration/t_branch_fork_inherits_project_set.nim	nim	3
-tests/integration/t_branch_forks_new_workspace_on_feature_branch.nim	nim	22
+tests/integration/t_branch_forks_new_workspace_on_feature_branch.nim	nim	25
 tests/integration/t_branch_from_mainlines.nim	nim	10
 tests/integration/t_branch_matching_first_rule_wins_upstream_and_detached.nim	nim	1
 tests/integration/t_branch_reports_a_corrupt_clone_as_clone_corrupt.nim	nim	2
