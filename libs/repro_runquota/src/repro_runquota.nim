@@ -3589,9 +3589,20 @@ proc rollbackBatchOwnership(offers: var seq[ReproRunQuotaOffer];
       unresolvedLeases.join(", ") & "], child pids [" &
       unresolvedPids.join(", ") & "]")
 
+type ReproRunQuotaStartedHook* = proc (index, processId: int) {.closure.}
+  ## Told, as soon as a batch member's process has started and before the
+  ## batch moves on to the next member, which input it was and its pid. A
+  ## batch can go on for a long time after a start (a later member that is
+  ## denied is retried with backoff), and a caller that must record what it
+  ## started (a canonical work key records the process tree that writes its
+  ## work tree) cannot wait for the whole batch to return. The hook must not
+  ## raise: an exception from it fails the batch, which rolls back what it
+  ## started.
+
 proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
                              requests: openArray[ReproResourceRequest];
-                             commands: openArray[ReproCommandSpec]):
+                             commands: openArray[ReproCommandSpec];
+                             onStarted: ReproRunQuotaStartedHook = nil):
     seq[ReproRunQuotaOffer] =
   ## Pipelined launch: submit up to ``maxCandidatesPerBatch`` candidates
   ## to the daemon in a single round-trip, then start the granted ones
@@ -3660,6 +3671,8 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
             running: session.startGrantedWithRunQuota(
               decision.lease, commands[inputIndex]))
           startingIndex = -1
+          if onStarted != nil:
+            onStarted(inputIndex, result[inputIndex].running.processId())
         elif decision.lease.active and decision.queued:
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokQueued,
@@ -3690,6 +3703,8 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
             requests[inputIndex], commands[inputIndex], deniedRetryAttempts,
             deniedRetryBackoff, firstDeniedMs)
           startingIndex = -1
+          if onStarted != nil and result[inputIndex].kind == rqokStarted:
+            onStarted(inputIndex, result[inputIndex].running.processId())
       processed += chunk
   except CatchableError as err:
     # The partial ``result`` never reaches the caller, so nothing else can
