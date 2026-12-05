@@ -50894,7 +50894,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_dev_env_resolves_each_nix_tool_once.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

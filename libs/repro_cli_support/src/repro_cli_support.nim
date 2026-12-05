@@ -10063,6 +10063,22 @@ proc overriddenToolStoreRoot*(everyToolStore: string; ownStore = ""):
     let shared = buildToolStoreRoot(mode, overridden = true)
     if shared.len > 0: shared else: own
 
+proc activationToolStoreRoot*(everyToolStore, nixStoreRoot: string):
+    proc (mode: ToolProvisioningMode): string {.closure.} =
+  ## The ``storeRootFor`` of a dev-env activation's resolution
+  ## (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4, the
+  ## activation-private store", decided by the operator on 2026-12-04): a
+  ## tool an override moved to Nix resolves against ``nixStoreRoot``, the
+  ## activation's own store, where its graph wrote the receipt; any other
+  ## against ``everyToolStore``, the user store, as before.
+  ## With no ``everyToolStore`` (a ``tarball`` invocation names none) any
+  ## other tool is routed as ``overriddenToolStoreRoot`` routes it, with the
+  ## activation's store as its own.
+  let nixStore = nixStoreRoot
+  let others = overriddenToolStoreRoot(everyToolStore, ownStore = nixStoreRoot)
+  result = proc (mode: ToolProvisioningMode): string =
+    if mode == tpmNix: nixStore else: others(mode)
+
 const BootstrapToolGraphParallelism = 4'u32
   ## How many tool realisations the bootstrap tool graph runs at once. Each
   ## is a Nix build or an archive download and extraction; four keeps the
@@ -10221,7 +10237,8 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   mode: ToolProvisioningMode;
                                   storeRootOverride: string;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: var ToolIdentityKeyInfo):
+                                  keyInfo: var ToolIdentityKeyInfo;
+                                  nixStoreRoot = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``keyInfo``: bound (``boundToolIdentityKeyInfo``) before the call. An
@@ -10235,6 +10252,11 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
   ## the selection it was resolved under.
   ##
   ## ``storeRootOverride`` names the tool store the realizations land in.
+  ##
+  ## ``nixStoreRoot``, when not empty, is where every tool whose mode is
+  ## Nix resolves instead, the invocation mode's or an override's: a
+  ## dev-env activation's own store, whose receipts its graph wrote
+  ## (``activationToolStoreRoot``).
   ##
   ## Empty keeps the historical behaviour — a store under ``outDir`` — which
   ## is what ``repro develop`` wants: its ``outDir`` is the project's own
@@ -10285,16 +10307,22 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
         storeRootOverride != buildToolStoreRoot(mode):
       storeRootOverride
     else: ""
+  let storeRoot =
+    if nixStoreRoot.len > 0 and mode == tpmNix: nixStoreRoot
+    elif storeRootOverride.len > 0: storeRootOverride
+    else: outDir / "tool-store"
   let identity = toolBuildIdentity(artifact, mode,
-    storeRoot =
-      (if storeRootOverride.len > 0: storeRootOverride
-       else: outDir / "tool-store"),
+    storeRoot = storeRoot,
     producerExecutableSelectors = producerExecutableSelectors,
     producerAuxSelectors = producerAuxSelectors,
     pins = pins,
     selections = activeToolModeSelections(artifact, mode),
-    storeRootFor = overriddenToolStoreRoot(everyToolStore,
-      ownStore = outDir / "tool-store"))
+    storeRootFor =
+      (if nixStoreRoot.len > 0:
+         activationToolStoreRoot(everyToolStore, nixStoreRoot)
+       else:
+         overriddenToolStoreRoot(everyToolStore,
+           ownStore = outDir / "tool-store")))
   writePathOnlyBuildIdentity(paths.identityPath, identity)
   writeInspectionJson(paths.inspectionPath, identity)
   if keyInfo.preKey.len > 0:
@@ -10323,14 +10351,15 @@ proc resolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                              outDir: string;
                              mode: ToolProvisioningMode;
                              storeRootOverride = "";
-                             pins: seq[ProvisioningPin] = @[]):
+                             pins: seq[ProvisioningPin] = @[];
+                             nixStoreRoot = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``resolveAndWriteIdentityKeyed`` with the key computed here, once.
   var keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins,
     toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
   resolveAndWriteIdentityKeyed(artifact, outDir, mode, storeRootOverride,
-    pins, keyInfo)
+    pins, keyInfo, nixStoreRoot)
 
 proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
@@ -19170,6 +19199,12 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
     stderr.writeLine(devEnvProvisioningRefusalText(refusal.msg))
     return
   let storeRoot = resolveStoreRoot() / "tool-store"
+  # A Nix tool resolves against the activation's own store instead, where
+  # the activation's graph realised it (Edge-Derived-Identities.md §5.4, the
+  # amendment "5c-ii, item 4", decided by the operator on 2026-12-04): the
+  # resolution reads the receipt that graph wrote and noted, and realises
+  # nothing again (`devEnvNixProvisioningActions`).
+  let activationStore = selection.outDir / "tool-store"
   var binDirs: seq[string] = @[]
   var prefixOps: seq[DevEnvShellOp] = @[]
   proc contributed(identity: PathOnlyBuildIdentity): PathOnlyBuildIdentity =
@@ -19181,7 +19216,7 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
   try:
     let identity = contributed(resolveAndWriteIdentity(interfaceArtifact,
       selection.outDir, mode, storeRootOverride = storeRoot,
-      pins = provisioningPins).identity)
+      pins = provisioningPins, nixStoreRoot = activationStore).identity)
     binDirs = binDirsForDevelop(identity, storeRoot = storeRoot)
     prefixOps = prefixEnvOpsForDevelop(identity)
   except CatchableError as batchErr:
@@ -19210,9 +19245,10 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
         # contribution record, so a pin for another package is accepted and
         # stamped nowhere, and this package stays pinned.
         let singleIdentity = toolBuildIdentity(single, mode,
-          storeRoot = storeRoot, pins = provisioningPins,
+          storeRoot = (if mode == tpmNix: activationStore else: storeRoot),
+          pins = provisioningPins,
           selections = activeToolModeSelections(single, mode),
-          storeRootFor = overriddenToolStoreRoot(storeRoot))
+          storeRootFor = activationToolStoreRoot(storeRoot, activationStore))
         # PATH-only filtering is an activation decision. Keep the unfiltered
         # profiles in inspection, including tools already supplied by PATH.
         partial.profiles.add(singleIdentity.profiles)
