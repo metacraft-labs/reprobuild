@@ -380,7 +380,7 @@ nim-stackable-hooks
 # `runquota daemon pin` / `runquota_ipc/daemon_pin`, the per-user image pin
 # `findRunQuotaDaemonBin` reads. This repository's handover and auto-start
 # use both, so the two move together.
-runquota=8160685d88566acd341db118612cd37f8effaa65
+runquota=011592d50664b038c83b5067360ad968642ac66f
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops

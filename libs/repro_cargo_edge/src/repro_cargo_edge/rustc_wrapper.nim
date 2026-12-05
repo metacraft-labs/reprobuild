@@ -239,7 +239,7 @@ when defined(posix):
     if completion.exited: completion.exitCode else: 1
 
   proc reportedRun(command: seq[string]; unit: RustcUnit;
-                   parent: LeaseId; ran: var bool): int =
+                   parent: ParentLeaseRef; ran: var bool): int =
     ## The reporting path. `ran` becomes true once the compiler has been
     ## started, so the caller never starts it a second time.
     var client: RunQuotaClient

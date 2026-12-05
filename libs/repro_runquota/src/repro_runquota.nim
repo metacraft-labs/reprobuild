@@ -997,8 +997,8 @@ proc applyGrantedWidth*(command: ReproCommandSpec;
   result.env.add(GrantedWidthEnvVar & "=" & $slots)
 
 proc withParentLease*(command: ReproCommandSpec;
-                      leaseId: uint64): ReproCommandSpec =
-  ## The command as it is launched under lease `leaseId`: its environment
+                      parent: ParentLeaseRef): ReproCommandSpec =
+  ## The command as it is launched under lease `parent`: its environment
   ## names that lease as the parent of anything RunQuota-aware it starts
   ## (`RUNQUOTA_PARENT_LEASE`). A nested `runquota jobserver` or other
   ## sub-lease client then takes its width from this action's grant instead
@@ -1009,8 +1009,13 @@ proc withParentLease*(command: ReproCommandSpec;
   ## another RunQuota-supervised tree would otherwise hand its actions that
   ## tree's lease, and a sub-lease against it would be drawn from a grant
   ## that is not theirs.
+  ##
+  ## The value names the daemon run the lease was granted under as well as
+  ## its id (`ParentLeaseRef`): lease ids restart with every daemon run, and
+  ## a daemon of another run refuses the reference rather than reading it as
+  ## one of its own leases.
   result = command
-  result.env.add(ParentLeaseEnvVar & "=" & $leaseId)
+  result.env.add(ParentLeaseEnvVar & "=" & $parent)
 
 proc applyGrant*(command: ReproCommandSpec;
                  lease: RunQuotaLease): ReproCommandSpec =
@@ -1018,7 +1023,7 @@ proc applyGrant*(command: ReproCommandSpec;
   ## width flag (``applyGrantedWidth``) and the lease as the parent of its
   ## own RunQuota clients (``withParentLease``).
   command.applyGrantedWidth(lease.resources.cpu.value)
-    .withParentLease(lease.id.value)
+    .withParentLease(lease.parentLeaseReference())
 
 # ---------------------------------------------------------------------------
 # The advertised frontier
@@ -2277,10 +2282,23 @@ proc runWithRunQuota*(request: ReproResourceRequest;
       spec.applyActionMemoryCap(cap)
       var child = launchProcess(spec)
       let capNote = cap.actionMemoryCapNote(child.info)
-      lease.markRunning(
-        childProcessId = child.info.processId,
-        processGroupId = child.info.processGroupId,
-        cleanupRegistered = true)
+      try:
+        lease.markRunning(
+          childProcessId = child.info.processId,
+          processGroupId = child.info.processGroupId,
+          cleanupRegistered = true)
+      except CatchableError:
+        # THE DAEMON DID NOT ANSWER THE REPORT. The daemon records a running
+        # lease before it acknowledges `LeaseRunning`, so an unanswered child
+        # may be charged by nothing after a daemon restart. This launcher has
+        # not reaped it and still owns it, so it ends it (as the inline path,
+        # `startGrantedWithRunQuota`, does) and the error goes on.
+        try:
+          discard child.cancelAndWait()
+          child.close()
+        except CatchableError:
+          discard
+        raise
       let completion = child.waitForCompletion()
       let outcome = finishOutcome(completion, child)
       let capBlock = cap.finishBlock(completion)
