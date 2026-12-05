@@ -39441,10 +39441,13 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   # also names its inputs by reprobuild's installed images, beside the
   # monitor image it runs (`portableInputRoots`).
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
-  let roots = portableInputRoots(
-    (if config.portableRoots.len > 0: config.portableRoots
-     else: config.filesystemRoots),
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+  let keyRoots =
+    if config.portableRoots.len > 0: config.portableRoots
+    else: config.filesystemRoots
+  let roots = portableInputRoots(keyRoots,
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    configurationRootsOf(keyedGraph.actions, keyRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -39610,7 +39613,9 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   # portable identity is off, which the procedure answers as "not shared".
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    configurationRootsOf(info.actions, config.portableRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22638,
-      "suite": 5336
+      "case": 22646,
+      "suite": 5337
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26946,
+      "nim-unittest": 26955,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 27974,
+    "itemsTotal": 27983,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,28 +469,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22638,
-    "casesAddressableThroughTheSurface": 21316,
+    "caseItemsInCatalog": 22646,
+    "casesAddressableThroughTheSurface": 21324,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22610,
+    "distinctCaseIdentities": 22618,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3439,
-      "compared": 3448,
+      "agree": 3440,
+      "compared": 3449,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3448,
+    "sourcesAddressableThroughTheSurface": 3449,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3456,
-    "trackedStaticCaseCount": 21732
+    "trackedNimSuiteSources": 3457,
+    "trackedStaticCaseCount": 21740
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "b439fe593a54f45b986b61bb71a501871ffd7d9e583ca3bf546d4d15565da371"
+    "sha256": "576c5649943386779ae50aeff7e56bc0decffb2046e2b6b55a9de29b891bb79b"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2656,6 +2656,7 @@
     "tests/integration/t_concurrent_publish_disjoint_per_backend.nim",
     "tests/integration/t_concurrent_repro_exec_in_one_project_share_the_dev_env_edge.nim",
     "tests/integration/t_config_layer_determines_tier_not_per_repo_field.nim",
+    "tests/integration/t_configuration_roots_bind_by_content.nim",
     "tests/integration/t_content_id_malformed_and_uncomputable_are_distinct.nim",
     "tests/integration/t_content_id_refuses_states_with_no_honest_identifier.nim",
     "tests/integration/t_content_id_uses_a_temporary_index_and_leaves_staging_untouched.nim",

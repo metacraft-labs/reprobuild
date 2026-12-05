@@ -26041,6 +26041,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g04",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_configuration_roots_bind_by_content.nim",
+    binary: "build/test-bin/t_configuration_roots_bind_by_content",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var root, shared, expression: string"),
+  TestSpec(
     source: "tests/integration/t_content_id_malformed_and_uncomputable_are_distinct.nim",
     binary: "build/test-bin/t_content_id_malformed_and_uncomputable_are_distinct",
     defines: @[],

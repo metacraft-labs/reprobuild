@@ -531,6 +531,21 @@ type
       ## diagnostics so ``repro why`` can answer "why did this keep caching
       ## despite reading randomness?" without the reader having to go and
       ## find the package spec.
+    configurationRoots*: seq[LogicalRoot]
+      ## CONFIGURATION ROOTS this action declares (Edge-Derived-Identities.md
+      ## §3.2, the amendment "configuration roots", approved by the operator
+      ## on 2026-12-04): named, tracked roots whose location is the HOST's
+      ## configuration directory of a tool the action runs, such as Nix's
+      ## `nix-config` (`$NIX_CONF_DIR`, else `/etc/nix`). BuildXL's mounts
+      ## (`MountsTable.cs`): readable, tokenizable, not writable, not a
+      ## system mount. The engine merges every action's declarations into the
+      ## roots the invocation names inputs by (`configurationRootsOf`,
+      ## `portableInputRoots`), so a read beneath one is keyed
+      ## `<label>:<rel>` by its content, and a consumer checks it under its
+      ## own location for that name. Never roots for OUTPUTS: an output
+      ## beneath one is under no output root, so its record stays local.
+      ## A label declared at two locations, or taking another root's label,
+      ## refuses the invocation.
     isolateHostEnvironment*: bool
       ## Dev-Env-Warm-Entry.md §2 — launch the action from its DECLARED
       ## environment alone: nothing from the engine's own environment reaches
@@ -4020,6 +4035,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
              nonDeterminism = ndpUnblessed;
              nonDeterminismJustification = "";
              isolateHostEnvironment = false;
+             configurationRoots: openArray[LogicalRoot] = [];
              entropyBlessedImages: openArray[EntropyBlessedTool] = [];
              determinism = none(EdgeDeterminism);
              cacheRetention = forever();
@@ -4141,6 +4157,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     nonDeterminismJustification: nonDeterminismJustification,
     entropyBlessedImages: @entropyBlessedImages,
     isolateHostEnvironment: isolateHostEnvironment,
+    configurationRoots: @configurationRoots,
     # Edge-Determinism-And-Soft-Rebuild.md §2. `none` + `forever()` is the
     # unlabelled default: every existing call site keeps the exact behaviour
     # it had, writes no determinism sidecar, and takes the same cache path.
@@ -14079,9 +14096,59 @@ proc portableNixStoreBoundDir*(config: BuildEngineConfig): string =
   else:
     DefaultNixStoreDir
 
+proc configurationRootsOf*(actions: openArray[BuildAction];
+                           taken: openArray[LogicalRoot] = []):
+    seq[LogicalRoot] =
+  ## Every configuration root the `actions` declare
+  ## (`BuildAction.configurationRoots`), once per label, sorted by label:
+  ## the invocation's configuration roots (Edge-Derived-Identities.md §3.2,
+  ## the amendment "configuration roots", item 3).
+  ##
+  ## Raises `ValueError`, refusing the invocation, when:
+  ## * one label is declared at two locations: which one a record's
+  ##   `<label>:<rel>` would mean is then not a fact of this host. The
+  ##   message names both locations and the actions that declared them;
+  ## * a label is also the label of a root in `taken` (the invocation's
+  ##   other roots), or the Nix store's label (`NixStoreLabel`), or empty:
+  ##   one name would stand for two directories.
+  ##
+  ## A location is compared normalized, with symbolic links as spelled: the
+  ## monitor reports the spelling the process used.
+  var byLabel = initOrderedTable[string, tuple[path, declaredBy: string]]()
+  for action in actions:
+    for root in action.configurationRoots:
+      if root.label.len == 0 or root.path.len == 0:
+        raise newException(ValueError, "action '" & action.id &
+          "' declares a configuration root with an empty label or location")
+      if root.label == NixStoreLabel:
+        raise newException(ValueError, "action '" & action.id &
+          "' declares the configuration root '" & root.label &
+          "', the Nix store's label")
+      for other in taken:
+        if other.label == root.label:
+          raise newException(ValueError, "action '" & action.id &
+            "' declares the configuration root '" & root.label & "' at " &
+            root.path & ", but '" & root.label & "' already names " &
+            other.path & ", a root of this invocation")
+      let path = os.normalizedPath(absolutePath(root.path))
+      if root.label in byLabel:
+        let seen = byLabel[root.label]
+        if seen.path != path:
+          raise newException(ValueError, "the configuration root '" &
+            root.label & "' is declared at two locations: " & seen.path &
+            " by action '" & seen.declaredBy & "', and " & path &
+            " by action '" & action.id & "'")
+      else:
+        byLabel[root.label] = (path: path, declaredBy: action.id)
+  for label, seen in byLabel:
+    result.add(LogicalRoot(label: label, path: seen.path, kind: lrkTracked))
+  result.sort(proc (a, b: LogicalRoot): int = cmp(a.label, b.label))
+
 proc portableInputRoots*(declared: seq[LogicalRoot];
                          imagesDir: string;
-                         boundStoreDir = ""): seq[LogicalRoot] =
+                         boundStoreDir = "";
+                         configuration: openArray[LogicalRoot] = []):
+    seq[LogicalRoot] =
   ## The roots a portable record names its INPUTS and its static
   ## description by: `declared` plus `reprobuild-images`, the directory of
   ## reprobuild's installed images (Edge-Derived-Identities.md § 3.2,
@@ -14121,8 +14188,18 @@ proc portableInputRoots*(declared: seq[LogicalRoot];
   ##   bound by the store path's NAR hash (Edge-Derived-Identities.md §3.2,
   ##   the amendment "the Nix store root": the store is classified before
   ##   this root's overlap check). A Nix-installed reprobuild is that case.
+  ##
+  ## `configuration` are the invocation's configuration roots
+  ## (`configurationRootsOf`), added after the images when `declared` is not
+  ## empty: tracked input roots, like the images' (Edge-Derived-Identities.md
+  ## §3.2, the amendment "configuration roots").
   result = declared
-  if declared.len == 0 or imagesDir.len == 0:
+  if declared.len == 0:
+    return
+  defer:
+    for root in configuration:
+      result.add(root)
+  if imagesDir.len == 0:
     return
   if boundStoreDir.len > 0:
     let store = boundStoreDir.strip(leading = false, chars = {'/'})
@@ -23726,8 +23803,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # by: the declared ones plus reprobuild's installed images
   # (`portableInputRoots`). Outputs are named by `config.portableRoots`
   # alone, so nothing is restored into the images.
+  #
+  # And the configuration roots the graph's actions declare
+  # (`configurationRootsOf`), checked whether or not the portable identity
+  # is on: a label declared at two locations refuses the invocation.
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    configurationRootsOf(g.actions, config.portableRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
 
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false

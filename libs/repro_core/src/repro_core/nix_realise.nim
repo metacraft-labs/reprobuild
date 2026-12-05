@@ -72,6 +72,11 @@ type
       ## Whether either configuration enables `impure-derivations`.
     daemonVersion*: string
       ## The building store's Nix version (`nix store info`), or "".
+    storeUrl*: string
+      ## The store this process's Nix reaches (`nix store info`'s `url`):
+      ## `daemon` (or a `unix://` socket) when a daemon builds, another URL
+      ## when the client builds itself, "" when not measured. A diagnostic
+      ## and a launch choice (`nixClientBuildsItself`), not part of the key.
     detail*: string
       ## Why a fact could not be read, or "". A diagnostic only: it is not
       ## part of the key.
@@ -118,6 +123,16 @@ proc effectiveSandbox*(setting: NixRealiseSetting): NixSandboxMode =
     setting.clientSandbox
   else:
     setting.systemSandbox
+
+proc nixClientBuildsItself*(setting: NixRealiseSetting): bool =
+  ## Whether the store this host's Nix reaches is built by the client
+  ## process itself rather than by a daemon: a measured `storeUrl` that is
+  ## not `daemon` and not a `unix://` socket (root, or a single-user
+  ## install). Such a client runs the builder, its `post-build-hook`, its
+  ## remote builders over `ssh` and its substitutions in its own
+  ## environment. An unmeasured URL is not that case.
+  setting.storeUrl.len > 0 and setting.storeUrl != "daemon" and
+    not setting.storeUrl.startsWith("unix://")
 
 proc nixRealisePolicy*(setting: NixRealiseSetting): NixRealisePolicy =
   ## The record policy for a realisation built under `setting`.
@@ -246,7 +261,9 @@ proc probeNixRealiseSetting*(nix = ""; systemConfDir = ""):
     "--store", NixStoreAuto], clientEnv)
   if info.ok:
     try:
-      result.daemonVersion = parseJson(info.output){"version"}.getStr()
+      let parsed = parseJson(info.output)
+      result.daemonVersion = parsed{"version"}.getStr()
+      result.storeUrl = parsed{"url"}.getStr()
     except CatchableError as err:
       problems.add("nix store info printed no JSON: " & err.msg)
   else:
