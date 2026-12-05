@@ -414,6 +414,21 @@ proc releaseConsumeHold*(hold: var StateConsumeHold) =
   for lock in hold.held.locks.mitems:
     releaseStateLock(lock)
 
+proc refuseQuarantinedConsumes*(store: StateStore;
+                                leaseHolders: Table[string, seq[LeasedDep]]) =
+  ## Refuse the whole consume, before ANY provider call, when one of the
+  ## states it consumes has a quarantined record (Ephemeral-State-Leases.md
+  ## §4.4): such an address reads as absent, and materializing it afresh
+  ## could put a second instance beside one that still exists. Checked up
+  ## front so no other state of the graph is created or changed first; the
+  ## reuse decision re-checks each address under its in-use hold.
+  var addresses: seq[string] = @[]
+  for address in leaseHolders.keys:
+    addresses.add(address)
+  addresses.sort()
+  for address in addresses:
+    refuseQuarantinedAddress(store, address)
+
 proc reconcileResources*(desired: seq[ResourceInstance];
                          recorded: seq[ResourceBinding] = @[];
                          options: ReconcileOptions = ReconcileOptions();
@@ -443,7 +458,9 @@ proc reconcileResources*(desired: seq[ResourceInstance];
   ##     for the state whose `digest` matches the desired digest, the state
   ##     is up + current — REUSE it (emit `rakNoOp`, do NOT `observe`/
   ##     `apply`; this is the cross-run reuse the feature exists for). If
-  ##     the record is absent/stale, materialize normally.
+  ##     the record is absent/stale, materialize normally — UNLESS a record
+  ##     for the address is in quarantine (§4.4): then the reconcile raises
+  ##     `QuarantinedStateAddressError` before calling any provider.
   ##   * RENEW: set `holders[consumerId] = deadlineFrom(policy, now)` for
   ##     each dated consumer this run, record each `keep` consumer by name in
   ##     `keepHolders` (it pins with no deadline), set `lastRenewed = now`,
@@ -465,6 +482,8 @@ proc reconcileResources*(desired: seq[ResourceInstance];
   let leaseHolders =
     if store.isSome: collectLeaseHolders(desired)
     else: initTable[string, seq[LeasedDep]]()
+  if store.isSome:
+    refuseQuarantinedConsumes(store.get, leaseHolders)
 
   # The in-use holds the reuse decisions below take (§4.6), released when
   # this reconcile returns or raises.
@@ -495,10 +514,21 @@ proc reconcileResources*(desired: seq[ResourceInstance];
     # out (it removes the record, and the state is then materialized afresh),
     # and no reap can start between the decision and the renewal below. A
     # caller that goes on USING the state holds its own (`holdConsumedStates`).
+    #
+    # A quarantined record is re-checked here, under the hold: a sweep in
+    # another process may have moved this record aside since the up-front
+    # check, and "no record" must then not read as "materialize" (§4.4). The
+    # re-check comes AFTER the record probe: the sweep moves a record by an
+    # atomic rename, so a probe that found no record was taken after any move
+    # that emptied the path, and the quarantine listing that follows sees the
+    # moved file. Checked the other way round, a move landing between the two
+    # would read as "never recorded" and materialize a second instance.
     var reuseRec = none(ResourceStateRecord)
     if isLeasedState and store.isSome:
       inUseHolds.add(holdStateInUse(store.get, inst.address))
-      if hasStateRecord(store.get, inst.address):
+      let recorded = hasStateRecord(store.get, inst.address)
+      refuseQuarantinedAddress(store.get, inst.address)
+      if recorded:
         let rec = readStateRecord(store.get, inst.address)
         if rec.present and rec.digest == desiredDigest:
           reuseRec = some(rec)
