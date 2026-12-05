@@ -10652,9 +10652,9 @@ proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
   ## configuration changes; a daemon itself reads its configuration only
   ## when it starts. Under that reading:
   ## `sandbox = true` keeps a record that is not host-bound and may be
-  ## published (operator decision, 2026-12-02), once the portable
-  ## fingerprint can name the Nix configuration the client reads, which
-  ## today lies under no logical root; `sandbox = false`
+  ## published (operator decision, 2026-12-02); the configuration the client
+  ## reads is bound by content under the edge's configuration roots
+  ## (`nixConfigurationRoots`); `sandbox = false`
   ## keeps one that is host-bound (the edge is `edHostBound`); `relaxed`,
   ## impure derivations or an unreadable setting keep none, and then the
   ## connection is not trusted and the capture grades as a loss.

@@ -2095,14 +2095,21 @@ proc uncacheableNixExpressionKey*(): string =
   ## Edge-Derived-Identities.md §7 rider): the Nix expression-closure
   ## scanner, which PREDICTED what the evaluator reads, was dropped before
   ## its replacement (the ``nix-eval`` / ``nix-realise`` edges, campaign
-  ## M19) exists. Binding the expression by anything less than what the
+  ## M19) existed. Binding the expression by anything less than what the
   ## evaluator read would reopen the false accept the scanner closed (an
-  ## edited imported ``.nix`` file, a bumped pin it reads, served stale), so
-  ## until M19 lands a Nix tool use with an ``expressionFile`` is
-  ## UNCACHEABLE: the tool-identity key and the Nix materialization key
-  ## carry this nonce, nothing is written under such a key, and no cache
-  ## entry is ever served for it. A selector-only use (no
-  ## ``expressionFile``) is keyed exactly as before the scanner existed.
+  ## edited imported ``.nix`` file, a bumped pin it reads, served stale).
+  ##
+  ## With those edges, a use that needs a fresh evaluation (an
+  ## ``expressionFile``, or a selector that is not content-locked:
+  ## ``requiresFreshNixEvaluation``) gets this nonce as its Nix
+  ## materialization key BEFORE anything is realised; its tool-identity key
+  ## is then a deterministic pre-key that is never looked up by itself.
+  ## Afterwards the record is keyed by what the realisation wrote
+  ## (``nixRealisedMaterializationKey``; the tool-identity key v8 completes
+  ## its pre-key with the receipts). Both fall back to this nonce when the
+  ## receipts cannot bind the realisation, so nothing is served then
+  ## either. ``t_nix_expression_closure_keys`` pins that no predicted key
+  ## serves such a use.
   var bytes: array[16, byte]
   if not urandom(bytes):
     raise newException(OSError,
