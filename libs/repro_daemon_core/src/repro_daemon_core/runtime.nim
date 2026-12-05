@@ -3092,11 +3092,17 @@ proc launchWithFork(exe: string; config: UserDaemonConfig)
 proc performDevSelfRestart(config: UserDaemonConfig;
                            listener: var IpcListener;
                            daemonLock: var UserDaemonLock;
-                           state: var DevRestartState): bool =
+                           state: var DevRestartState;
+                           beforeLaunch: proc () {.closure.} = nil): bool =
+  ## `beforeLaunch` runs once the successor's image is staged and before it
+  ## is launched: whatever must be finished before a second daemon can start
+  ## on the same state (the lease reap sweep, §4.5) is finished there.
   state.restartPending = true
   discard flushStatsObservations()
   let runId = newRestartRunId()
   let staged = stageDevDaemonBinary(state.sourceImagePath, config, runId)
+  if beforeLaunch != nil:
+    beforeLaunch()
   var nextConfig = config
   nextConfig.daemonExe = staged.imagePath
   nextConfig.sourceExe = state.sourceImagePath
@@ -3356,10 +3362,15 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
         instancesGuard)
     else:
       nil
-  defer:
-    # On the way out — including a dev self-restart, which returns through
-    # here — stop the worker WITHOUT waiting for a sweep that may never
-    # finish (§4.5): a short grace, then the worker is abandoned. Then:
+  var leaseReapStopped = false
+  proc stopLeaseReap() =
+    # On the way out stop the worker WITHOUT waiting for a sweep that may
+    # never finish (§4.5): a short grace, then the worker is abandoned.
+    # A dev self-restart does this BEFORE it launches its successor, whose
+    # startup sweep would otherwise run on the same store alongside this one
+    # for up to that grace, and whose verdict writes would interleave with
+    # this one's (the verdict lock serialises only one process's threads).
+    # Idempotent: the restart path and the `defer` below both call it. Then:
     #
     #   * detach the instance registry, which is about to go out of scope,
     #     so an abandoned worker's handler declines instead of reaching it;
@@ -3372,6 +3383,9 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
     #     may be inside a request on one of those sessions, and the pool is
     #     the sweeping thread's, so then only the registration is dropped;
     #     the children see end-of-file when this process exits.
+    if leaseReapStopped:
+      return
+    leaseReapStopped = true
     let joined = stopLeaseReapWorker(leaseReapWorker)
     if not joined:
       try:
@@ -3384,6 +3398,8 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
     if joined:
       freeServiceInstanceRegistryGuard(instancesGuard)
     try: clearLeaseReapProviders(closePool = joined) except CatchableError: discard
+  defer:
+    stopLeaseReap()
 
   proc collectLeaseReapOutcome() =
     ## Log the sweep the worker finished since the last look, if any.
@@ -3451,7 +3467,8 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
         activeSessionTallyFor(config), devRestart))
       # The successor binds the service's listen port; free it first.
       stopBackgroundService()
-      if performDevSelfRestart(config, listener, daemonLock, devRestart):
+      if performDevSelfRestart(config, listener, daemonLock, devRestart,
+                               stopLeaseReap):
         selfRestarting = true
         return 0
     collectLeaseReapOutcome()
