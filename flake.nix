@@ -738,7 +738,10 @@
       # Bumped ec6b02d -> cbcc139 (2026-11-30) with io-mon-src: the SIP
       # check canonicalises into a buffer it allocated, which the macOS
       # shim's private heap requires.
-      url = "github:metacraft-labs/nim-stackable-hooks/cbcc1399a25a4b23486dd1bd5eef3079cdefbe1f";
+      # Bumped cbcc139 -> 88de09a (2026-12-05): documentation only, to match
+      # io-mon `agents` (8327b59), so one ../nim-stackable-hooks sibling
+      # satisfies both repositories' pins.
+      url = "github:metacraft-labs/nim-stackable-hooks/88de09a62b23204bac9ca3dd2660822213221863";
       flake = false;
     };
     reprobuild-ct-test-runner-src = {
