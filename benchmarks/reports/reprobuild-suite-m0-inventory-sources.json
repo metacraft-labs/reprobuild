@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3457,
+    "nimTestBinaries": 3459,
     "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 873,
+    "pureUnitTests": 874,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3521
+    "testEntries": 3523
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -682,7 +682,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 13,
+      "count": 14,
       "defines": [],
       "dependencyShape": [
         "repro_core",
@@ -699,6 +699,7 @@
         "libs/repro_local_store/tests/t_portable_output_store.nim",
         "libs/repro_local_store/tests/t_prefix_owning_path.nim",
         "libs/repro_local_store/tests/t_sqlite_smoke.nim",
+        "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
         "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
         "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
         "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
@@ -1940,8 +1941,8 @@
       "graph-fixture": 33,
       "integration": 1983,
       "platform/destructive": 213,
-      "pure unit": 873,
-      "unclassified": 419
+      "pure unit": 874,
+      "unclassified": 420
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2161,9 +2162,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3457,
+    "nimTestBinaryCount": 3459,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3521
+    "testEntryCount": 3523
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -17768,6 +17769,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_store_input_check_marks_the_store_root",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_store_input_check_marks_the_store_root.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_strategy_unknown_name_refused",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -25917,6 +25937,24 @@
       "source": "libs/repro_local_store/tests/t_store_optimise_dedup.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_prefix_receipt_identity",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 26,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

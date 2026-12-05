@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22647,
-      "suite": 5337
+      "case": 22677,
+      "suite": 5342
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26956,
+      "nim-unittest": 26991,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 27984,
+    "itemsTotal": 28019,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,21 +469,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22647,
-    "casesAddressableThroughTheSurface": 21325,
+    "caseItemsInCatalog": 22677,
+    "casesAddressableThroughTheSurface": 21355,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22619,
+    "distinctCaseIdentities": 22649,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3440,
-      "compared": 3449,
+      "agree": 3442,
+      "compared": 3451,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3449,
+    "sourcesAddressableThroughTheSurface": 3451,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3457,
-    "trackedStaticCaseCount": 21741
+    "trackedNimSuiteSources": 3459,
+    "trackedStaticCaseCount": 21771
   },
   "schemaVersion": 2,
   "surface": {
@@ -909,6 +909,7 @@
     "libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim",
     "libs/repro_cli_support/tests/t_shared_runquotad_carries_no_owner_token.nim",
     "libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim",
+    "libs/repro_cli_support/tests/t_store_input_check_marks_the_store_root.nim",
     "libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim",
     "libs/repro_cli_support/tests/t_sub_tool_link_channels.nim",
     "libs/repro_cli_support/tests/t_test_counts_line.nim",
@@ -1346,6 +1347,7 @@
     "libs/repro_local_store/tests/t_store_copy.nim",
     "libs/repro_local_store/tests/t_store_index_gains_additive_schema_on_every_open.nim",
     "libs/repro_local_store/tests/t_store_optimise_dedup.nim",
+    "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
     "libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim",
     "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
     "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
