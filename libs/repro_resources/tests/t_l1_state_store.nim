@@ -14,7 +14,7 @@
 ##       behaves exactly as before (idempotent digest cache-hit), and no
 ##       state files are written.
 
-import std/[tables, options, times, os, unittest]
+import std/[tables, options, times, os, unittest, algorithm]
 
 import repro_resources
 import repro_project_dsl          # TypedExtensionBox for the round-trip check
@@ -239,6 +239,48 @@ suite "L1: persistent resource-state store":
     # idempotent removal
     removeStateRecord(store, "a")
     check listStateRecords(store).len == 1
+
+  test "a quarantined file's name gives back its address, however it was escaped":
+    # Ephemeral-State-Leases §4.4: the quarantined bytes do not decode, so the
+    # address a consume must refuse is recovered from the FILE NAME. The
+    # names below exercise every arm of `recordPath`'s encoding: a plain
+    # address, escaped bytes (`/`, a space, `%`, multi-byte UTF-8) and an
+    # address that itself contains `.rec.` followed by a stamp-like tail.
+    let addresses = @["plain", "grp/state one", "pct%41", "ünï",
+                      "x.rec.1-2-3", "x.rec.1-2-3.rec"]
+    for a in addresses:
+      discard stubThing(a, "v-" & a)
+    let store = scratchStore("quarantine-names")
+    for inst in collectedResources():
+      writeStateRecord(store, inst, ResourceBinding(
+        address: inst.address, typeId: inst.typeId,
+        resourceId: stubIdentity(inst),
+        postWriteDigest: stubDigest(inst), present: true))
+    # Damage every record, so a real scan quarantines all of them.
+    for kind, path in walkDir(store.root):
+      if kind == pcFile: writeFile(path, "\x00")
+    let scan = scanStateRecords(store)
+    check scan.quarantined.len == addresses.len
+    # A file of any other shape in `quarantine/` holds no address.
+    writeFile(store.root / QuarantineDirName / "operator-notes.txt", "x")
+    writeFile(store.root / QuarantineDirName / "plain.rec.not-a-stamp", "x")
+    var got: seq[string] = @[]
+    for q in listQuarantinedAddresses(store):
+      got.add(q.address)
+      check fileExists(q.path)
+    var want = addresses
+    want.sort()
+    check got == want
+    check quarantinedFilesFor(store, "grp/state one").len == 1
+    check quarantinedFilesFor(store, "x.rec.1-2-3").len == 1
+    check quarantinedFilesFor(store, "absent").len == 0
+    expect QuarantinedStateAddressError:
+      refuseQuarantinedAddress(store, "ünï")
+    refuseQuarantinedAddress(store, "absent")      # nothing quarantined: no raise
+    # A store root that does not exist lists nothing and is NOT created.
+    let missing = store.root & "-never-created"
+    check listQuarantinedAddresses(missing).len == 0
+    check not dirExists(missing)
 
   test "NON-REGRESSION: no-store reconcile is unchanged + writes nothing":
     let a = stubThing("A", "va")

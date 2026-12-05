@@ -87318,6 +87318,43 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
             " is readable by this user, then re-run " & self & " health",
           fixKind: hfNone))
 
+    # QUARANTINED ADDRESSES (Ephemeral-State-Leases §4.4), whatever verdict the
+    # arms above reached. A record the reaper could not decode is moved into
+    # `quarantine/`, and from then on its address reads as ABSENT to the store:
+    # the state it described may still exist with nothing naming it, and every
+    # consume of that address is refused until an operator resolves it. The
+    # sweep that moved it reports it once; this row is where it stays visible
+    # for as long as the file is there. Read from the directory itself, not
+    # from the tick's verdict, so it holds with no daemon and when a tick
+    # cannot persist anything — and an `ok` arm (no store records at all, say)
+    # is raised to `warn`, because a refused consume is not healthy.
+    let quarantinedAddrs =
+      try: listQuarantinedAddresses(storeRoot)
+      except CatchableError: @[]
+    if quarantinedAddrs.len > 0 and checks.len > 0 and
+        checks[^1].name == "lease-reaper":
+      var items: seq[string] = @[]
+      for q in quarantinedAddrs:
+        items.add(q.address & " (" & q.path & ")")
+      proc quarantineSuffix(verbose: bool): string =
+        ". Quarantined: " & $quarantinedAddrs.len & " address(es) whose " &
+          "lease record could not be decoded and was moved aside; a consume " &
+          "of each fails until an operator resolves it: " &
+          formatFindingList(items, verbose)
+      var row = checks[^1]
+      let baseFull = if row.fullDetail.len > 0: row.fullDetail else: row.detail
+      let digested = row.detail & quarantineSuffix(parsed.verbose)
+      let full = baseFull & quarantineSuffix(true)
+      row.detail = digested
+      row.fullDetail = if digested != full: full else: ""
+      if row.status == hsOk:
+        row.status = hsWarn
+      let fix = quarantinedAddressRemedy(storeRoot)
+      row.remedy =
+        if row.remedy.len > 0: row.remedy & "; for each quarantined address: " & fix
+        else: fix
+      checks[^1] = row
+
   # 3. Store health. The content-addressed store root must be present
   #    and readable.
   parsed.progress.beginRow("store")

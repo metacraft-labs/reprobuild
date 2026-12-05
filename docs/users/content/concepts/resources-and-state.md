@@ -90,6 +90,16 @@ sweep by hand and reports anything it could not destroy. When a test that holds
 a lease is killed before it can clean up, the reaper still destroys what the
 test created.
 
+A record that can no longer be read, because it was damaged on disk, is moved
+into a `quarantine/` directory beside the records, with its bytes kept. Its
+file name still says which resource it described, but nothing records any
+longer where that resource is, and it may still exist. Until you resolve it,
+reprobuild refuses any run that consumes that resource instead of creating a
+second copy beside the first. Every `repro reap` lists it and exits non-zero,
+and `repro health` lists it on its `lease-reaper` row. To resolve it, destroy
+the resource yourself or confirm that it is gone, then delete the quarantined
+file.
+
 ## How this maps onto Terraform
 
 | Terraform or OpenTofu | reprobuild |

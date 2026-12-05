@@ -31,8 +31,16 @@
 ##       keeps its deadline (so the state stays reapable) — neither is
 ##       rewritten empty just because the state is in the graph unconsumed
 ##       — in the in-process reconcile and in the session reconcile (l).
+##   (n)-(o) A QUARANTINED RECORD HOLDS ITS ADDRESS (§4.4): once a sweep has
+##       moved a consumed state's corrupt record into `quarantine/`, a
+##       consume of that address fails naming the address and the file,
+##       before ANY provider call (observe or apply), on every attempt, in
+##       the in-process (n) and the session (o) reconcile; `repro reap` names
+##       it and exits non-zero on every run. Negative control: once the
+##       operator destroys the state and removes the file, the same consume
+##       materializes it again.
 
-import std/[tables, options, times, os, unittest]
+import std/[tables, options, times, os, strutils, unittest]
 
 import repro_resources
 import repro_project_dsl          # TypedExtensionBox
@@ -51,6 +59,7 @@ type
 var stubWorld {.threadvar.}: Table[string, string]   ## resourceId -> realized value
 var stubMaterializations {.threadvar.}: int          ## the witness counter (all addresses)
 var stubMatByAddr {.threadvar.}: Table[string, int]  ## per-address materialization witness
+var stubObsByAddr {.threadvar.}: Table[string, int]  ## per-address observe witness
 
 proc stubIdentity(inst: ResourceInstance): string =
   "stub:" & inst.address
@@ -61,6 +70,7 @@ proc stubDigest(inst: ResourceInstance): Digest256 =
 
 proc stubObserve(inst: ResourceInstance;
                  recorded: Option[ResourceBinding]): ObservedState =
+  stubObsByAddr[inst.address] = stubObsByAddr.getOrDefault(inst.address) + 1
   let id = stubIdentity(inst)
   if stubWorld.hasKey(id):
     result.present = true
@@ -123,6 +133,7 @@ suite "L2: per-consume-edge lease policy + renewal + max-deadline":
     stubWorld = initTable[string, string]()
     stubMaterializations = 0
     stubMatByAddr = initTable[string, int]()
+    stubObsByAddr = initTable[string, int]()
     resetDesiredResources()
     registerStub()
 
@@ -554,3 +565,131 @@ suite "L2: per-consume-edge lease policy + renewal + max-deadline":
       discard reconcileResources(collectedResources(),
                                  store = some(store), now = t0)
     check readFile(path) == bytes
+
+  # -------------------------------------------------------------------------
+  # (n)/(o): a quarantined record holds its address. The defect these pin:
+  # the sweep at the start of a consuming reconcile quarantined the consumed
+  # state's corrupt record, the address then read as absent, and the same
+  # command materialized a second instance beside the first — which nothing
+  # named any more.
+  # -------------------------------------------------------------------------
+
+  proc corruptAndQuarantine(store: StateStore; address: string;
+                            now: Time): string =
+    ## Flip one payload byte of `address`'s real record (its BLAKE3 trailer no
+    ## longer matches) and run a real sweep over the store, which quarantines
+    ## it — the sweep a consuming reconcile runs at its start (§4.3 (a)).
+    ## Returns the quarantined file.
+    let path = store.root / (address & ".rec")
+    var bytes = readFile(path)
+    doAssert bytes.len > 40
+    bytes[20] = char(ord(bytes[20]) xor 0xFF)
+    writeFile(path, bytes)
+    let sweep = reapOnce(store, now = now)
+    doAssert sweep.quarantined.len == 1, $sweep.quarantined.len
+    doAssert sweep.quarantined[0].path == path
+    doAssert not fileExists(path)
+    sweep.quarantined[0].quarantinePath
+
+  proc expectQuarantineRefusal(store: StateStore; qfile: string;
+                               body: proc ()) =
+    ## Run one consume and require the §4.4 refusal: it names the address,
+    ## the quarantined file and the remedy, and no provider was called.
+    let obsBefore = stubObsByAddr.getOrDefault("cluster")
+    let matBefore = stubMatByAddr.getOrDefault("cluster")
+    var raised = false
+    try:
+      body()
+    except QuarantinedStateAddressError as err:
+      raised = true
+      check err.address == "cluster"
+      check err.files == @[qfile]
+      check err.msg.contains("'cluster'")
+      check err.msg.contains(qfile)
+      check err.msg.contains("remove the quarantined file")
+    check raised
+    # Before ANY provider call: not observed, not created.
+    check stubObsByAddr.getOrDefault("cluster") == obsBefore
+    check stubMatByAddr.getOrDefault("cluster") == matBefore
+    # And it wrote no fresh record at the address.
+    check not hasStateRecord(store, "cluster")
+
+  test "(n) a consume never re-materializes an address whose record is quarantined":
+    let store = scratchStore("quarantined-consume")
+    let t0 = fromUnix(1_702_000_000)
+    let ttl = initDuration(minutes = 30)
+
+    proc consume(now: Time) =
+      resetDesiredResources()
+      discard stubState("cluster", "up-1")
+      discard stubConsumer("smoke", "probe",
+        consumes = @[leased("cluster", "smoke", delayed(ttl))])
+      discard reconcileResources(collectedResources(),
+                                 store = some(store), now = now)
+
+    consume(t0)
+    check stubMatByAddr["cluster"] == 1
+    let qfile = corruptAndQuarantine(store, "cluster", t0)
+    check listQuarantinedAddresses(store) ==
+      @[QuarantinedAddress(address: "cluster", path: qfile)]
+
+    # The first instance is still in the (stub) world, and nothing names it
+    # any more. Every consume of its address is refused — not only the first.
+    expectQuarantineRefusal(store, qfile, proc () = consume(t0))
+    expectQuarantineRefusal(store, qfile,
+      proc () = consume(t0 + initDuration(minutes = 1)))
+
+    # `repro reap` names the address and fails on EVERY run while the file
+    # remains, not only on the run that moved the record aside.
+    for _ in 0 ..< 2:
+      var lines: seq[string] = @[]
+      let rc = runReap(force = false, targets = @[], storeRoot = store.root,
+        now = t0, echoLine = proc (line: string) = lines.add(line))
+      check rc == 1
+      check lines.contains("  - cluster: " & qfile)
+      var counted = false
+      for l in lines:
+        if l.startsWith("quarantined addresses: 1"): counted = true
+      check counted
+
+    # NEGATIVE CONTROL: the operator resolves it — destroys the state the
+    # address named, then removes the quarantined file. The same consume now
+    # materializes the address afresh, and `repro reap` is clean again.
+    stubWorld.del("stub:cluster")
+    removeFile(qfile)
+    check listQuarantinedAddresses(store).len == 0
+    consume(t0 + initDuration(minutes = 2))
+    check stubMatByAddr["cluster"] == 2
+    check hasStateRecord(store, "cluster")
+    check runReap(force = false, targets = @[], storeRoot = store.root,
+      now = t0 + initDuration(minutes = 2),
+      echoLine = proc (line: string) = discard) == 0
+
+  test "(o) the SESSION reconcile refuses a quarantined address too":
+    # `reconcileResourcesViaSession` has its own reuse-or-materialize loop, so
+    # it gets its own case; its leaf ops reach the stub through `inProcess`.
+    let store = scratchStore("quarantined-session")
+    let t0 = fromUnix(1_702_000_000)
+    let ttl = initDuration(minutes = 30)
+    let noSession: ResourceSessionResolver = proc (typeId: string): ProviderHandle =
+      raise newException(AssertionDefect, "unexpected session for " & typeId)
+    let linked: ResourceInProcessPredicate = proc (typeId: string): bool = true
+
+    proc consume(now: Time) =
+      resetDesiredResources()
+      discard stubState("cluster", "up-1")
+      discard stubConsumer("smoke", "probe",
+        consumes = @[leased("cluster", "smoke", delayed(ttl))])
+      discard reconcileResourcesViaSession(collectedResources(), noSession,
+        store = some(store), now = now, inProcess = linked)
+
+    consume(t0)
+    check stubMatByAddr["cluster"] == 1
+    let qfile = corruptAndQuarantine(store, "cluster", t0)
+    expectQuarantineRefusal(store, qfile, proc () = consume(t0))
+
+    # Negative control, as in (n).
+    stubWorld.del("stub:cluster")
+    removeFile(qfile)
+    consume(t0 + initDuration(minutes = 1))
+    check stubMatByAddr["cluster"] == 2
