@@ -427,6 +427,7 @@ libs/repro_cli_support/tests/t_reused_result_refused_when_key_does_not_cover_rea
 libs/repro_cli_support/tests/t_revocation_takes_effect_on_the_next_frame.nim	nim	1
 libs/repro_cli_support/tests/t_run_edge_dev_env_merge_and_key.nim	nim	21
 libs/repro_cli_support/tests/t_runquota_auto_spawn_defers_to_host_config.nim	nim	8
+libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim	nim	5
 libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim	nim	6
 libs/repro_cli_support/tests/t_shared_runquotad_carries_no_owner_token.nim	nim	2
 libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim	nim	4

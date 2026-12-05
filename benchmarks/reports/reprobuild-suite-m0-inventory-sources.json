@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3461,
+    "nimTestBinaries": 3462,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 874,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3525
+    "testEntries": 3526
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1942,7 +1942,7 @@
       "integration": 1985,
       "platform/destructive": 213,
       "pure unit": 874,
-      "unclassified": 420
+      "unclassified": 421
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2162,9 +2162,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3461,
+    "nimTestBinaryCount": 3462,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3525
+    "testEntryCount": 3526
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -17712,6 +17712,23 @@
       "source": "libs/repro_cli_support/tests/t_runquota_auto_spawn_defers_to_host_config.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_runquotad_log_keeps_the_previous_generation",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -5041,6 +5041,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let previous = getEnv(MemoryKey)"),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim",
+    binary: "build/test-bin/t_runquotad_log_keeps_the_previous_generation",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var dir = \"\""),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim",
     binary: "build/test-bin/t_s7_build_paths_reach_the_restore_config",
     defines: @[],

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22685,
-      "suite": 5344
+      "case": 22690,
+      "suite": 5345
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27001,
+      "nim-unittest": 27007,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28029,
+    "itemsTotal": 28035,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,28 +469,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22685,
-    "casesAddressableThroughTheSurface": 21363,
+    "caseItemsInCatalog": 22690,
+    "casesAddressableThroughTheSurface": 21368,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22657,
+    "distinctCaseIdentities": 22662,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3444,
-      "compared": 3453,
+      "agree": 3445,
+      "compared": 3454,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3453,
+    "sourcesAddressableThroughTheSurface": 3454,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3461,
-    "trackedStaticCaseCount": 21779
+    "trackedNimSuiteSources": 3462,
+    "trackedStaticCaseCount": 21784
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "ef38d1513e0948f6325a528887b57665f25dd04b7e9cd9f2c7caa8ab1297d1b5"
+    "sha256": "718ed542cec29ad80693b039a50c139e804216f68c78666c5fd0832dc523f02b"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -906,6 +906,7 @@
     "libs/repro_cli_support/tests/t_revocation_takes_effect_on_the_next_frame.nim",
     "libs/repro_cli_support/tests/t_run_edge_dev_env_merge_and_key.nim",
     "libs/repro_cli_support/tests/t_runquota_auto_spawn_defers_to_host_config.nim",
+    "libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim",
     "libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim",
     "libs/repro_cli_support/tests/t_shared_runquotad_carries_no_owner_token.nim",
     "libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim",
