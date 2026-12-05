@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3468,
+    "nimTestBinaries": 3469,
     "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 875,
+    "pureUnitTests": 876,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3532
+    "testEntries": 3533
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -618,7 +618,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 7,
+      "count": 8,
       "defines": [],
       "dependencyShape": [
         "repro_local_store"
@@ -629,6 +629,7 @@
         "libs/repro_local_store/tests/t_host_system_identity.nim",
         "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
         "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
+        "libs/repro_local_store/tests/t_materialize_never_writes_through_a_destination_link.nim",
         "libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim",
         "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
         "libs/repro_local_store/tests/t_store_optimise_dedup.nim"
@@ -1942,7 +1943,7 @@
       "graph-fixture": 33,
       "integration": 1989,
       "platform/destructive": 213,
-      "pure unit": 875,
+      "pure unit": 876,
       "unclassified": 422
     },
     "graphOwnedTestArtifacts": [
@@ -2163,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3468,
+    "nimTestBinaryCount": 3469,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3532
+    "testEntryCount": 3533
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -25589,6 +25590,23 @@
       "source": "libs/repro_local_store/tests/t_macos_system_reads_bound_by_os_build_identity.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_materialize_never_writes_through_a_destination_link",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_materialize_never_writes_through_a_destination_link.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

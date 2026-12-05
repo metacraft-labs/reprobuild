@@ -26,7 +26,7 @@ import std/[algorithm, os, sets, strutils, tables, times]
 when defined(posix):
   from std/posix import nil
 when defined(windows):
-  from std/winlean import createSymbolicLinkW
+  from std/winlean import createSymbolicLinkW, removeDirectoryW
 
 import blake3
 import repro_core
@@ -2078,6 +2078,78 @@ proc reasonFor(attempt: LinkAttempt): MaterializeFallbackReason =
     of loUnsupported: mfrUnsupported
     else: mfrOther
 
+proc removeLinkName(path: string; toDirectory: bool) =
+  ## Unlink the symbolic link ``path`` itself, never what it points at.
+  ## On Windows a link to a directory is a directory entry and only
+  ## ``RemoveDirectoryW`` removes it (``DeleteFileW`` refuses it, and
+  ## ``removeDir`` would descend into the target and empty it).
+  ## ``toDirectory`` is the link's OWN kind, the directory attribute of the
+  ## reparse point, not its target's: a link made without the directory
+  ## flag is a file entry even when it resolves to a directory, and
+  ## ``RemoveDirectoryW`` refuses it.
+  when defined(windows):
+    if toDirectory:
+      if winlean.removeDirectoryW(newWideCString(extendedPath(path))) == 0:
+        raiseOSError(osLastError(), "cannot remove directory link " & path)
+      return
+  removeFile(extendedPath(path))
+
+type DestinationName = enum
+  dnAbsent       ## nothing there, or what was there has been unlinked
+  dnKeptDirectory  ## a real directory, kept for the source's directory
+  dnSameInode    ## already the source file's inode; left as it is
+
+proc clearDestinationName(src, dst: string; sourceKind: PathComponent;
+                          keepSharedInode: bool): DestinationName =
+  ## Make the name ``dst`` safe to receive the source entry ``src``, so
+  ## nothing is ever written through it (Local-Content-Addressed-Store
+  ## §"Write Protocol" step 3a, and ``repro store materialize``, which
+  ## runs this same loop): a symbolic link or a regular file already there
+  ## is unlinked first, at every depth, whatever kind of entry replaces it.
+  ##
+  ## Without this a destination link to a directory was accepted by
+  ## ``createDir`` and the files below it were copied into the link's
+  ## target, outside the destination; a link to a file was opened for
+  ## writing by the copy fallback; and a regular file a previous
+  ## materialisation hardlinked was truncated in place, rewriting that
+  ## earlier source's file. A second pass from the same source opened the
+  ## shared inode for truncation and emptied the source's own file.
+  ##
+  ## The exemptions step 3a names:
+  ## - a real directory where the source has a directory is kept, and the
+  ##   source is overlaid into it (``dnKeptDirectory``);
+  ## - a regular file that already is the source file's inode stays when a
+  ##   shared inode is what this pass would make (``dnSameInode``);
+  ## - a real directory where the source has a file or a link, and a
+  ##   regular file where the source has a directory, fail the write:
+  ##   replacing either would delete something the source does not
+  ##   account for.
+  let p = extendedPath(dst)
+  if not (symlinkExists(p) or fileExists(p) or dirExists(p)):
+    return dnAbsent
+  let kind = getFileInfo(p, followSymlink = false).kind
+  case kind
+  of pcDir:
+    if sourceKind == pcDir:
+      return dnKeptDirectory
+    raise newException(StoreError, "materialize destination " & dst &
+      " is a directory where the source has a file or a link; refusing " &
+      "to replace it")
+  of pcLinkToFile, pcLinkToDir:
+    # ``getFileInfo(followSymlink = false)`` classifies a Windows link by
+    # its own directory attribute, which is what decides how it is removed.
+    removeLinkName(dst, kind == pcLinkToDir)
+  of pcFile:
+    if sourceKind == pcDir:
+      raise newException(StoreError, "materialize destination " & dst &
+        " is a file where the source has a directory; refusing to " &
+        "replace it")
+    if sourceKind == pcFile and keepSharedInode and
+        sameFile(extendedPath(src), p):
+      return dnSameInode
+    removeFile(p)
+  dnAbsent
+
 proc recreateSymlink(target, dst: string; toDirectory: bool) =
   ## A symbolic link at ``dst`` whose target text is ``target``, exactly as
   ## read from the source, relative or absolute. On Windows a link's kind
@@ -2086,10 +2158,7 @@ proc recreateSymlink(target, dst: string; toDirectory: bool) =
   ## ``std/os.createSymlink`` guesses it by testing ``target`` against the
   ## current directory, which is wrong for every relative target.
   ##
-  ## A link already at ``dst`` is replaced, as ``copyFile`` replaces a
-  ## file, so materialising into a populated destination again succeeds.
-  if symlinkExists(extendedPath(dst)):
-    removeFile(extendedPath(dst))
+  ## The caller has already cleared ``dst`` (``clearDestinationName``).
   when defined(windows):
     const symbolicLinkFlagDirectory = 1'i32
     const symbolicLinkFlagAllowUnprivilegedCreate = 2'i32
@@ -2170,11 +2239,17 @@ proc materializeDirectory*(srcDir, dstDir: string;
       relative = true):
     let src = srcDir / entry
     let dst = dstDir / entry
-    createDir(extendedPath(parentDir(dst)))
+    # ``walkDirRec`` yields a directory before anything below it, so the
+    # parent of ``dst`` is already a real directory this loop made or
+    # kept; no ``createDir`` of the parent here, because ``createDir``
+    # accepts a link to a directory and would let the entry escape.
     let kind = getFileInfo(extendedPath(src), followSymlink = false).kind
+    let existing = clearDestinationName(src, dst, kind,
+      keepSharedInode = mayHardlink)
     case kind
     of pcDir:
-      createDir(extendedPath(dst))
+      if existing != dnKeptDirectory:
+        createDir(extendedPath(dst))
       report.directories.inc
       continue
     of pcLinkToFile, pcLinkToDir:
@@ -2189,7 +2264,12 @@ proc materializeDirectory*(srcDir, dstDir: string;
     report.files.inc
 
     var linked = false
-    if mayHardlink:
+    if existing == dnSameInode:
+      # Already the shared inode this arm would make; re-linking it would
+      # only churn the name.
+      linked = true
+      report.hardlinked.inc
+    elif mayHardlink:
       var attempt = LinkAttempt(outcome: loOk)
       if materializeLinkAttemptHook != nil:
         attempt = materializeLinkAttemptHook(src, dst)
