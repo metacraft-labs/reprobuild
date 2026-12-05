@@ -400,9 +400,22 @@ proc resolveFullCli(): string =
   let public = getEnv(PublicCliEnvVar)
   if public.len > 0:
     let named = anchoredEnginePath(public)
-    if namesThisImage(named):
-      refuseSelfAsEngine(PublicCliEnvVar, named)
-    return named
+    if namesImageOfSameInstall(named, getAppFilename()):
+      if namesThisImage(named):
+        refuseSelfAsEngine(PublicCliEnvVar, named)
+      return named
+    # ANOTHER INSTALL'S ENGINE. The variable is exported, so a value one
+    # install's launcher set reaches every descendant, including this binary
+    # when a dev-shell hook or a user command runs a different reprobuild.
+    # Exec'ing it would run that install's engine under this install's name
+    # (a Nix `repro hooks ensure` run under a release archive's `repro exec`
+    # baked the archive's engine into the hook bodies). It is not addressed to
+    # this install, so it is dropped -- from the environment too, so the
+    # engine below does not inherit it -- and this install's own engine is
+    # resolved as if it were unset. Every legitimate setter (the portable
+    # launcher, the trampoline, a pin hand-over) names an engine of the
+    # install whose thin client it runs; see ``namesImageOfSameInstall``.
+    delEnv(PublicCliEnvVar)
   let dir = thinClientDir()
   let engineName = reprobuildEngineExeName()
   let hidden = dir /

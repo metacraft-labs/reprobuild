@@ -70,6 +70,10 @@
 ## image at `bin/.reprobuild-helper.real` behind a launcher written by the
 ## same script, which exports the same `REPRO_PUBLIC_CLI_PATH`.
 ##
+## A third case starts the launcher with `REPRO_PUBLIC_CLI_PATH` already
+## naming ANOTHER install's engine, as a process of that install exports it,
+## and checks the launcher names its own engine instead of keeping that value.
+##
 ## Linux only: the loader launcher is a Linux artifact (macOS archives use
 ## LC_RPATH, Windows ships the PE images directly).
 
@@ -208,7 +212,9 @@ proc writeProjects(root, token: string): string =
     "    discard\n")
 
 proc runBuild(program: string; args: seq[string]; cwd, cacheRoot: string;
-              unset: openArray[string] = []): tuple[code: int; output: string] =
+              unset: openArray[string] = [];
+              extra: openArray[(string, string)] = []):
+    tuple[code: int; output: string] =
   var env = newStringTable(modeCaseSensitive)
   for k, v in envPairs():
     env[k] = v
@@ -226,6 +232,8 @@ proc runBuild(program: string; args: seq[string]; cwd, cacheRoot: string;
   env["REPROBUILD_NO_RUNQUOTA"] = "1"
   env["REPROBUILD_PROGRESS"] = "quiet"
   env["REPRO_DAEMON"] = "off"
+  for (k, v) in extra:
+    env[k] = v
   var p = uncontrolledStartProcess(program, workingDir = cwd, args = args,
     env = env, options = {poStdErrToStdOut})
   try:
@@ -273,3 +281,48 @@ suite "the release launcher does not make the engine self-spawn the loader":
       check not r.output.contains(RtldSignature)
       check not r.output.contains("undeclared identifier")
       check r.code == 0
+
+  test "another install's inherited value does not survive the launcher":
+    # The launcher's variable is exported, so a launcher of THIS archive can
+    # be started by a process of ANOTHER install that already exported its
+    # own value (one archive's `repro exec` running a project's dev-shell
+    # hook, which runs a second archive). The launcher must name its own
+    # engine then, not keep the other one: each reprobuild image discards a
+    # value naming another install's engine, and under the loader
+    # `getAppFilename()` is no fallback, so a kept foreign value left the
+    # engine naming the LOADER as itself. `hooks ensure` bakes the name the
+    # engine uses for itself into the bodies it writes
+    # (`REPRO_INSTALLING_BUILD`), which shows it directly.
+    when not defined(linux):
+      skip("the loader launcher is a Linux-only artifact; on " & hostOS &
+        " the release ships its images directly")
+    else:
+      let git = uncontrolledFindExe("git")
+      if git.len == 0:
+        skip("git not on PATH; the case writes hooks into a real repository")
+      else:
+        let root = createTempDir("repro-launcher-foreign-", "")
+        defer: removeDirEventually(root)
+        let tree = buildLauncherTree(root / "prefix")
+        # The other install's engine: a real file (an inherited value that
+        # names nothing is ignored for a different reason) that fails loudly
+        # if anything runs it.
+        let foreign = root / "other" / "bin" / "reprobuild"
+        createDir(parentDir(foreign))
+        writeFile(foreign, "#!/bin/sh\necho 'the other install ran' >&2\nexit 97\n")
+        inclFilePermissions(foreign, {fpUserExec, fpUserRead})
+        let repo = root / "repo"
+        let init = uncontrolledExecCmdEx(quoteShellCommand(
+          [git, "init", "-q", repo]))
+        doAssert init.exitCode == 0, init.output
+        let r = runBuild(tree.launcher, @["hooks", "ensure", "--vcs", repo],
+          root, root / "action-cache",
+          extra = [("REPRO_PUBLIC_CLI_PATH", foreign)])
+        checkpoint(r.output)
+        check r.code == 0
+        let body = repo / ".git" / "hooks" / "post-commit.repro-managed"
+        let text = if fileExists(body): readFile(body) else: ""
+        check ("REPRO_INSTALLING_BUILD=" & quoteShellPosix(tree.launcher)) in
+          text
+        check foreign notin text
+        check tree.loader notin text

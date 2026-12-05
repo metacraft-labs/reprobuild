@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3472,
+    "nimTestBinaries": 3473,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3536
+    "testEntries": 3537
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,7 +1941,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1991,
+      "integration": 1992,
       "platform/destructive": 213,
       "pure unit": 877,
       "unclassified": 422
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3472,
+    "nimTestBinaryCount": 3473,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3536
+    "testEntryCount": 3537
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -47798,6 +47798,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_another_installs_public_cli_path_does_not_redirect_this_install",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_another_installs_public_cli_path_does_not_redirect_this_install.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_any_os_fixture_roots_follow_the_hosts_temp_dir",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -65356,7 +65374,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_the_release_launcher_does_not_make_the_engine_self_spawn_the_loader.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

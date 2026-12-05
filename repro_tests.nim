@@ -24649,6 +24649,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g02",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_another_installs_public_cli_path_does_not_redirect_this_install.nim",
+    binary: "build/test-bin/t_another_installs_public_cli_path_does_not_redirect_this_install",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g02",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_any_os_fixture_roots_follow_the_hosts_temp_dir.nim",
     binary: "build/test-bin/t_any_os_fixture_roots_follow_the_hosts_temp_dir",
     defines: @[],

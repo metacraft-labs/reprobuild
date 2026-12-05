@@ -117917,6 +117917,24 @@ proc runThinAppDispatch(programName: string): int =
     "line is declared for this image")
   2
 
+proc stagedDaemonSourceImage(args: openArray[string]): string =
+  ## The image a development-mode ``repro daemon serve`` was staged from
+  ## (its ``--source-exe``), or "". Such a daemon runs a COPY of that image
+  ## under ``<state>/dev-bin/<generation>/``, so the copy's own directory
+  ## says nothing about which install it belongs to; the source image does.
+  ## It is read from argv here because the daemon declares it
+  ## (``declareRunningImageSource``) only after the entry has scoped
+  ## ``REPRO_PUBLIC_CLI_PATH`` (``scopePublicCliPathToRunningInstall``).
+  if args.len < 2 or args[0] != "daemon" or args[1] != "serve":
+    return ""
+  const flag = "--source-exe"
+  for i, arg in args:
+    if arg == flag and i + 1 < args.len:
+      return args[i + 1]
+    if arg.startsWith(flag & "="):
+      return arg[flag.len + 1 .. ^1]
+  ""
+
 proc runThinApp*(programName: string): int =
   ## Single chokepoint for the outcome-dependent report default: the verbs
   ## stage what they would leave behind, and the real exit code decides.
@@ -117928,6 +117946,15 @@ proc runThinApp*(programName: string): int =
   ## see ``runningImageIsReproCli`` for the three defects that distinction
   ## fixes. Set before dispatch, because every verb that reaches the engine
   ## reads it.
+  ##
+  ## And the place an inherited ``REPRO_PUBLIC_CLI_PATH`` is checked against
+  ## the install this image belongs to, before anything reads it or starts a
+  ## child: a value another install's launcher exported is removed, so this
+  ## engine names, spawns and bakes into managed hooks ITS OWN image, and its
+  ## children do not inherit the other install's
+  ## (``scopePublicCliPathToInstallOf``).
+  discard scopePublicCliPathToRunningInstall(
+    [stagedDaemonSourceImage(commandLineParams())])
   if programName == "repro":
     markRunningImageAsReproCli()
     # M5 rules 1 and 3: the project's pins are applied BEFORE dispatch, so a
@@ -118031,6 +118058,10 @@ proc runGraphHelperApp*(): int =
       ". Run " & ReproThinClientName & " (or " & ReprobuildEngineName &
       ") for everything else.")
     return 2
+  # The helper is an image of an install too: a REPRO_PUBLIC_CLI_PATH that
+  # another install exported is not the engine that scheduled this edge
+  # (see ``runThinApp``).
+  discard scopePublicCliPathToRunningInstall()
   let engine = graphHelperEngineImage()
   if engine.len == 0:
     stderr.writeLine(ReprobuildHelperName & ": no " & ReprobuildEngineName &
