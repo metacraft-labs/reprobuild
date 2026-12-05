@@ -16273,6 +16273,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_tool_profiles_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
+    binary: "build/test-bin/t_nix_realise_receipt_names_only_the_derivation_outputs",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_tool_profiles_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim",
     binary: "build/test-bin/t_one_tarball_realizer",
     defines: @[],

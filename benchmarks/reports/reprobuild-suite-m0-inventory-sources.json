@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3462,
+    "nimTestBinaries": 3463,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 874,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3526
+    "testEntries": 3527
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1939,7 +1939,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1985,
+      "integration": 1986,
       "platform/destructive": 213,
       "pure unit": 874,
       "unclassified": 421
@@ -2162,9 +2162,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3462,
+    "nimTestBinaryCount": 3463,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3526
+    "testEntryCount": 3527
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -35303,6 +35303,27 @@
       "source": "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
       "sourceSuiteCount": 5,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_realise_receipt_names_only_the_derivation_outputs",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

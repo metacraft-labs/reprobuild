@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22690,
-      "suite": 5345
+      "case": 22698,
+      "suite": 5346
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27007,
+      "nim-unittest": 27016,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28035,
+    "itemsTotal": 28044,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,21 +469,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22690,
-    "casesAddressableThroughTheSurface": 21368,
+    "caseItemsInCatalog": 22698,
+    "casesAddressableThroughTheSurface": 21376,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22662,
+    "distinctCaseIdentities": 22670,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3445,
-      "compared": 3454,
+      "agree": 3446,
+      "compared": 3455,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3454,
+    "sourcesAddressableThroughTheSurface": 3455,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3462,
-    "trackedStaticCaseCount": 21784
+    "trackedNimSuiteSources": 3463,
+    "trackedStaticCaseCount": 21792
   },
   "schemaVersion": 2,
   "surface": {
@@ -1842,6 +1842,7 @@
     "libs/repro_tool_profiles/tests/t_installed_prefix_nim_route.nim",
     "libs/repro_tool_profiles/tests/t_n48_tool_profiles_tar_operands.nim",
     "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
+    "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
     "libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_probes_the_binary_a_realization_names.nim",
