@@ -39550,10 +39550,13 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   let keyRoots =
     if config.portableRoots.len > 0: config.portableRoots
     else: config.filesystemRoots
+  # Without credentials, as a build's: each action binds by presence only
+  # the credential files it declares itself (`credentialScopedRoots`).
+  let configuration = configurationRootsOf(keyedGraph.actions, keyRoots &
+    @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])
   let roots = portableInputRoots(keyRoots,
     installedImagesDirOf(config), portableNixStoreBoundDir(config),
-    configurationRootsOf(keyedGraph.actions, keyRoots &
-      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
+    withoutCredentials(configuration))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -39615,14 +39618,15 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         if producer.actionId in records:
           upstream.add(records[producer.actionId])
       else:
-        let identity = readIdentity(roots, physical)
+        let identity = readIdentity(credentialScopedRoots(action, roots),
+          physical)
         input.identity = if identity == ReadOfAbsent: "" else: identity
       result.inputs.add(input)
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
     let resolver = resolverFor(action, upstream)
     let found =
-      try: lookupMemo(memoRoot, roots, result.weakHex, resolver,
-        config.portableNixStore)
+      try: lookupMemo(memoRoot, credentialScopedRoots(action, roots),
+        result.weakHex, resolver, config.portableNixStore)
       except CatchableError: none(PortableMemoRecord)
     if found.isSome:
       records[id] = found.get()
@@ -39630,7 +39634,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         strongHex: found.get().strongHex, inputs: found.get().inputs))
     else:
       let why =
-        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver,
+        try: explainMemoMiss(memoRoot, credentialScopedRoots(action, roots),
+          result.weakHex, resolver,
           config.portableNixStore)
         except CatchableError: ""
       result.recordedNote =
@@ -39720,8 +39725,9 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
     installedImagesDirOf(config), portableNixStoreBoundDir(config),
-    configurationRootsOf(info.actions, config.portableRoots &
-      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
+    withoutCredentials(configurationRootsOf(info.actions,
+      config.portableRoots &
+        @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -39749,7 +39755,8 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   for action in info.actions:
     if action.id notin selected:
       continue
-    let refusal = crossCheckoutSharingRefusal(action, roots)
+    let refusal = crossCheckoutSharingRefusal(action,
+      credentialScopedRoots(action, roots))
     if action.cacheable:
       inc cacheable
     if refusal.len == 0:

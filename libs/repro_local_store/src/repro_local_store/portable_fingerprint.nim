@@ -99,6 +99,15 @@ type
       ## store root; `sicNotStore` for every other root. Only the read
       ## identity consults it (`readIdentity` over the roots), so the
       ## recorder, the lookup and the `cache` commands agree.
+    credentials*: seq[string]
+      ## Paths beneath this root, relative and `/`-separated, that hold a
+      ## CREDENTIAL (Edge-Derived-Identities.md §3.2, the amendment
+      ## "configuration roots", item 11: declared credential files, operator
+      ## decision of 2026-12-05). A read or probe of one is identified by
+      ## presence alone (`credentialIdentity`), never by its bytes, mode or a
+      ## link's target, so no key holds a digest of a credential. Declared
+      ## by path, never found by parsing a configuration. Empty for every
+      ## root that declares none.
 
 const StoreInputCheckEnvVar* = "REPRO_STORE_INPUT_CHECK"
   ## The setting that chooses between `sicReceipt` (default) and
@@ -468,6 +477,9 @@ type
       ## A tarball provisioning receipt under the store root: its identity
       ## fields, without how this host obtained the archive
       ## (`storeProvisionReceiptDigest`).
+    pdpCredentialPresence = "credential-presence"
+      ## A declared credential file that is present, over an empty payload:
+      ## one constant for every credential (`CredentialPresentDigest`).
 
 proc publishedDigestHasher*(purpose: PublishedDigestPurpose): Blake3Hasher =
   ## A BLAKE3-256 hasher already fed the domain prefix of `purpose`; the
@@ -948,6 +960,46 @@ proc storeAwareDigest(roots: openArray[LogicalRoot];
           return fallback(path)
       fallback(path)
 
+proc credentialPresentDigest*(): string =
+  ## The published digest every present credential file is identified by:
+  ## purpose `credential-presence` over an empty payload. A constant, so
+  ## nothing about the credential's content reaches a key.
+  publishedDigestHex(pdpCredentialPresence, "")
+
+proc isDeclaredCredential*(roots: openArray[LogicalRoot];
+                           path: string): bool =
+  ## Whether `path`, named by the longest of `roots` over it, is one of the
+  ## credential files that root declares (`LogicalRoot.credentials`). The
+  ## path is compared as spelled, as every root names paths: the monitor
+  ## reports the spelling the process used.
+  let named = toLogicalPath(roots, path)
+  if named.kind != lpkTracked:
+    return false
+  for root in roots:
+    if root.label == named.label and root.kind == lrkTracked:
+      for declared in root.credentials:
+        if declared.replace('\\', '/').strip(chars = {'/'}) == named.rel:
+          return true
+  false
+
+proc credentialIdentity*(path: string; probe = false): string =
+  ## The identity of a READ (or, with `probe`, a PROBE) of a declared
+  ## credential file: what kind of entry `path` resolves to, and nothing
+  ## else (Edge-Derived-Identities.md §3.2, the amendment "configuration
+  ## roots", item 11). A file, through a link or not, executable or not,
+  ## is `file:<credentialPresentDigest>` for a read and `file` for a probe;
+  ## a directory and a special file are what the shared identity function
+  ## calls them; anything that does not resolve, a dangling link included,
+  ## is absent. A link's target text is never part of it: a secrets
+  ## manager's link names a per-user runtime directory.
+  let facts = entryFactsAt(path)
+  case facts.resolved
+  of ekFile:
+    if probe: "file" else: fileIdentityText(credentialPresentDigest(), false)
+  of ekDirectory: IdDirectory
+  of ekSpecial: IdSpecial
+  of ekAbsent, ekSymlink: IdAbsent
+
 proc readIdentity*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed READ of `path`, the same on the recording
   ## side and the lookup side: what stands there, and for a regular file its
@@ -973,6 +1025,8 @@ proc readIdentity*(roots: openArray[LogicalRoot]; path: string): string =
   ## what every portable record and its verifier use. A file under a store
   ## root among `roots` takes its content digest from `storeAwareDigest`
   ## (the receipt, or the relocated bytes).
+  if isDeclaredCredential(roots, path):
+    return credentialIdentity(path)
   readIdentityOf(path, storeAwareDigest(roots, publishedContentDigest),
     portableTargetRender(roots))
 
@@ -988,6 +1042,8 @@ proc readIdentity*(roots: openArray[LogicalRoot]; path: string;
   ## under a store root is identified by `storeAwareDigest` before any
   ## capture is consulted: its captured digest is of this host's relocated
   ## bytes.
+  if isDeclaredCredential(roots, path):
+    return credentialIdentity(path)
   let captured = knownDigests
   let digest = proc (p: string): string {.closure, gcsafe.} =
     {.cast(gcsafe).}:
@@ -1002,6 +1058,10 @@ proc probeIdentity*(path: string; render: TargetRenderFn = nil): string =
   probeIdentityOf(path, render)
 
 proc probeIdentity*(roots: openArray[LogicalRoot]; path: string): string =
+  ## `probeIdentity` with link targets written by `portableTargetRender`; a
+  ## declared credential by presence alone (`credentialIdentity`).
+  if isDeclaredCredential(roots, path):
+    return credentialIdentity(path, probe = true)
   probeIdentity(path, portableTargetRender(roots))
 
 func namesMatchingScope*(names: openArray[string];

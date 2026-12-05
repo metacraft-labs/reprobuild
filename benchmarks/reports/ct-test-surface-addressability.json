@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22746,
-      "suite": 5357
+      "case": 22764,
+      "suite": 5359
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27075,
+      "nim-unittest": 27095,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28103,
+    "itemsTotal": 28123,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -293,11 +293,11 @@
       "sites": [
         {
           "file": "tests/integration/t_auto_runquota_shared_per_user_daemon.nim",
-          "startLine": 251
+          "startLine": 277
         },
         {
           "file": "tests/integration/t_auto_runquota_shared_per_user_daemon.nim",
-          "startLine": 480
+          "startLine": 569
         }
       ]
     },
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22746,
-    "casesAddressableThroughTheSurface": 21424,
+    "caseItemsInCatalog": 22764,
+    "casesAddressableThroughTheSurface": 21442,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22717,
+    "distinctCaseIdentities": 22735,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3454,
-      "compared": 3463,
+      "agree": 3455,
+      "compared": 3464,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3463,
+    "sourcesAddressableThroughTheSurface": 3464,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3471,
-    "trackedStaticCaseCount": 21840
+    "trackedNimSuiteSources": 3472,
+    "trackedStaticCaseCount": 21858
   },
   "schemaVersion": 2,
   "surface": {
@@ -1334,6 +1334,7 @@
     "libs/repro_local_store/tests/t_c3_sandbox_manifest.nim",
     "libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim",
     "libs/repro_local_store/tests/t_content_table.nim",
+    "libs/repro_local_store/tests/t_credential_is_bound_by_presence.nim",
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     "libs/repro_local_store/tests/t_executed_tool_is_a_bound_input.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
