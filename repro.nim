@@ -3119,6 +3119,20 @@ package reprobuild:
         shared = true, pic = true, after = @[preloadAllocatorDir],
         actionId = "reprobuild.test_fixtures.allocating_clock_hook"))
 
+    # A preload that unsets LD_PRELOAD in its constructor:
+    # ``t_run_tests_strips_foreign_preload`` requires repro_test_support's
+    # foreign-preload guard to find it in the loader's list of loaded objects
+    # although the variable no longer names it.
+    when defined(linux):
+      let foreignPreloadDir = dslfs.ensureDir(foreignPreloadGuardFixtureRoot,
+        actionId = "reprobuild.test_fixtures.foreign_preload_guard_dir")
+      reprobuildTestFixturesActions.add(foreignPreloadDir)
+      reprobuildTestFixturesActions.add(gcc(
+        source = "tests/fixtures/foreign-preload-guard/self_hiding_preload.c",
+        output = foreignPreloadGuardFixtureRoot & "/libself_hiding_preload.so",
+        shared = true, pic = true, after = @[foreignPreloadDir],
+        actionId = "reprobuild.test_fixtures.self_hiding_preload"))
+
     # ``t_windows_level1_kill_before_flush_canary``'s two helper programs:
     # the monitored fixture whose read is lost to a kill before its batch
     # flushes, and the separate, unmonitored killer that ends it from

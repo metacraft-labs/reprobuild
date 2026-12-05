@@ -35,6 +35,14 @@ from repro_core/paths import extendedPath, runquotaEndpointPath
 from repro_core/git_separated import gitRunSeparated
 import repro_core/process_env
 
+# A test binary refuses to start under a foreign dynamic-loader preload: one
+# beside the monitor shim turns every monitored edge into a monitor loss, and
+# every cache assertion then fails without naming it
+# (`foreign_preload_guard`). Imported before the other test-support modules,
+# so the refusal comes before their initialisation.
+import repro_test_support/foreign_preload_guard
+export foreign_preload_guard
+
 # A test chooses its own binary-cache route: importing this module removes
 # the caller's cache variables from the process environment and sets
 # `REPRO_CACHE_DISABLE=1`, so every child a fixture starts inherits that

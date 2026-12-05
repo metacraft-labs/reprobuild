@@ -30,6 +30,9 @@
 # silent red, and the operator must start it from a shell without the
 # interposer (or turn its propagation off).
 #
+# A test binary run by hand, outside this script, applies the same rule to
+# itself when it starts (repro_test_support's foreign_preload_guard module).
+#
 # Shared by scripts/run_tests.sh (`foreign_preload_guard "$@"`) and its
 # falsifier (tests/integration/t_run_tests_strips_foreign_preload.nim), which
 # sources this file and drives both functions directly.
@@ -50,7 +53,10 @@ foreign_preload_is_own_shim() {
   # match is a convenience classifier for what to keep, not a trust decision:
   # a library that merely carries the name is not thereby monitored or
   # trusted, and the engine's evidence grading judges every preload by what
-  # it does.
+  # it does. Its Nim twin, applied by every test binary that imports
+  # repro_test_support, is `isOwnMonitorShim` in
+  # libs/repro_test_support/src/repro_test_support/foreign_preload_guard.nim;
+  # the falsifier runs both over one table of names and requires agreement.
   case "${1##*/}" in
     librepro_monitor_shim*) return 0 ;;
     *) return 1 ;;
