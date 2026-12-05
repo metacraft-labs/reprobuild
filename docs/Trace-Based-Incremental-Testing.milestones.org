@@ -3087,3 +3087,30 @@
   to the whole-table build, so the no-whole-table-build breakpoint path is LIVE in
   production for line-only traces. Emission is gated to line-only traces (column-aware
   suppressed, by design).
+
+* M27 — A skip also requires unchanged non-function inputs
+  :STATUS: planned
+
+  The user guide (`docs/user-guide/incremental-testing.md`, "How the decision
+  is made") skips a test only when every executed function hashes identically
+  AND a fingerprint of the run's non-function inputs is unchanged: module-level
+  and global definitions and initialisation code of every loaded module, the
+  data and configuration files the test read, its environment, and the
+  interpreter/compiler/runtime identity. The engine (CodeTracer
+  `src/ct_test/incremental`, reached through `ct_incremental_adapter.nim`)
+  compares executed-function hashes only, and the module pseudo-function's
+  hash is extracted from a body, so a changed module-level constant used by
+  an unchanged function is skipped.
+
+  - Deliverable: the baseline records a non-function-input fingerprint per
+    test; the decision re-runs when it differs or cannot be computed, and a
+    changed line outside every function body counts as such a change. The
+    change lands in CodeTracer's engine; reprobuild's adapter passes the
+    file reads and environment the run observed.
+  - Verification (`t_ct_incremental_module_constant_change_reruns`): a Python
+    test of `allowed(4)` where `allowed(x)` returns `x < LIMIT`; changing
+    module-level `LIMIT` from 5 to 3 re-runs the test and it fails.
+    Negative control: editing the body of a function the test never calls
+    still skips. Falsifying mutation: dropping the fingerprint from the
+    decision makes the `LIMIT` edit skip and the test fails.
+

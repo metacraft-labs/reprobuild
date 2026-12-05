@@ -133,8 +133,13 @@ to Tier 1 with an explicit `build:` block.
 
 A small `repro.nim` declares packages, their `uses:` constraints, and
 their inter-package dependencies. Everything else — sources, layout,
-member discovery, test discovery, link order — comes from the language
-conventions. You write only what conventions cannot infer. The project
+member discovery, link order, and test discovery where the language's
+convention provides it — comes from the language conventions. You write
+only what conventions cannot infer. Each language page says whether its
+convention discovers tests; Rust's `#[test]`, Go's `_test.go` and Zig's
+`test` blocks are not discovered, so a Mode 3 project in those languages
+runs its tests through Mode 2 (`cargo test`, `go test`) or, for Zig, which
+has no Mode 2, a `build:` block that runs `zig test`. The project
 file is `repro.nim` in every mode; `reprobuild.nim` is accepted as its
 legacy name, and a directory that holds both is refused.
 
@@ -159,8 +164,9 @@ include "repro.scanned-deps.nim"
 
 That's the entire project file for a two-target Go workspace. No
 `build:` block (the standard provider supplies it), no source paths
-(the Go convention locates `cmd/hello/main.go` and `greet/`), no test
-enumeration.
+(the Go convention locates `cmd/hello/main.go` and `greet/`). Its
+`_test.go` files are not run by `repro test`: the Go convention does not
+discover them, as the paragraph above says.
 
 The `repro.scanned-deps.nim` file is **computer-authored** — generated
 by `repro deps refresh`, with a "DO NOT EDIT" header. Reprobuild walks
