@@ -37,5 +37,7 @@ check-ssr:
 
 # Every check that does not need a browser: the retired-API gate, references,
 # the server-side render entry, then the generated command-equivalents table.
+# `scripts/build_user_docs.sh build`, which the deploy workflow runs, runs this
+# recipe before the static build.
 check: test-no-legacy-apis check-links check-ssr
     python3 ../../scripts/render_command_equivalents.py --check

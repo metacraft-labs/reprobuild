@@ -53,10 +53,11 @@ From the repository root:
 bash scripts/build_user_docs.sh build
 ```
 
-That runs the retired-API gate, the reference gate, the command-equivalents
-check and the static build, in that order, and writes the site to
-`docs/users/public/`. From this
-directory the same steps are `just check` and `just build`; `just dev-docs`
+That runs this directory's `just check` (the retired-API gate, the reference
+gate, a compile check of the server-side render entry and the
+command-equivalents check), the generated-pages check and the static build, in
+that order, and writes the site to `docs/users/public/`. From this
+directory the checks are `just check` and the build `just build`; `just dev-docs`
 serves the site at <http://127.0.0.1:8000> and reloads every open tab when a page
 changes.
 

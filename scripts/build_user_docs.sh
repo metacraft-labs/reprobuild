@@ -19,12 +19,13 @@
 # refused. The default must be an isonim-docs whose lock pins an isonim that
 # has isonim/testing/legacy_api_gate, the scanner the retired-API gate calls.
 #
-# `build` runs in an environment that provides a Nim 2.2 compiler and Python 3;
-# CI enters isonim's development shell for that. It runs the retired-API gate
-# (docs/users/tests/test_no_legacy_apis.nim), the reference gate, a compile
-# check of the server-side render entry (docs/users/src/ssr_smoke.nim), the
-# command-equivalents check, and the static build, in that order, and stops at
-# the first failure.
+# `build` runs in an environment that provides a Nim 2.2 compiler, just and
+# Python 3; CI enters isonim's development shell for that. It runs the site's
+# `just check` (docs/users/Justfile: the retired-API gate, the reference gate, a
+# compile check of the server-side render entry and the command-equivalents
+# check), then the generated-pages check and the static build, in that order,
+# and stops at the first failure. The checks are named once, in the site's
+# Justfile, so the recipe a developer runs is the one the deploy runs.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -80,17 +81,17 @@ EOF
 
 build() {
   command -v nim >/dev/null 2>&1 || die "nim is not on PATH; run this inside isonim's development shell"
+  command -v just >/dev/null 2>&1 || die "just is not on PATH; run this inside isonim's development shell"
   export REPRO_DOCS_SIBLING_ROOT="${sibling_root}"
+  # Every check that needs no browser, as the site's Justfile names them; the
+  # recipes run in docs/users/ and pass --skipParentCfg, which keeps the
+  # reprobuild engine's own config.nims, at the repository root, out of the
+  # site's compiles (see src/config.nims). Called from the repository root
+  # with the Justfile's path spelled out, so the call names the site's
+  # Justfile and not the root's.
+  cd "${repo_root}"
+  just --justfile docs/users/Justfile check
   cd "${site}"
-  # --skipParentCfg keeps the reprobuild engine's own config.nims, at the
-  # repository root, out of the site's compiles (see src/config.nims).
-  nim c -r --skipParentCfg --hints:off -o:build/test_no_legacy_apis tests/test_no_legacy_apis.nim
-  nim c -r --skipParentCfg --hints:off -o:build/check_links src/check_links.nim
-  # The server-side render entry is not part of the static build, so compile
-  # it here: otherwise nothing notices when it stops compiling against the
-  # framework checkouts in REPRO_DOCS_SIBLING_ROOT.
-  nim check --skipParentCfg --hints:off src/ssr_smoke.nim
-  python3 "${repo_root}/scripts/render_command_equivalents.py" --check
   python3 "${repo_root}/scripts/render_user_docs_generated.py" --check
   nim c -r --skipParentCfg --hints:off -o:build/build src/build.nim
   [[ -f public/index.html ]] || die "the build wrote no public/index.html"
