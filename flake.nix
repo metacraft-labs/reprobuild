@@ -3005,6 +3005,16 @@
             # here instead of on a guest's boot; the ambient sh is bash on
             # NixOS and accepts what dash would not.
             REPRO_DASH = pkgs.lib.optionalString pkgs.stdenv.isLinux "${pkgs.dash}/bin/dash";
+            # git 2.39.5, the CI runners' git, for the tests that must hold
+            # with an older git than this shell's (the lock-pinned producer
+            # checkout: tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim).
+            # A variable and not `packages`: on PATH it would replace the
+            # shell's git for everything else. Linux only: how git parses its
+            # arguments does not depend on the platform, and the CI test job
+            # that must run the case is Linux.
+            REPRO_TEST_OLDER_GIT = pkgs.lib.optionalString pkgs.stdenv.isLinux "${
+              pkgs.callPackage ./nix/pkgs/older-git-for-tests.nix { }
+            }/bin/git";
             # The MinGW-w64 gcc that scripts/check_portable_engine_closure.sh
             # compiles the engine's generated Windows C with, syntax only, so a
             # binding to a function Windows lacks (POSIX `realpath`, reprobuild-pm
