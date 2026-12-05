@@ -383,6 +383,15 @@ nim-stackable-hooks
 # `runquota daemon pin` / `runquota_ipc/daemon_pin`, the per-user image pin
 # `findRunQuotaDaemonBin` reads. This repository's handover and auto-start
 # use both, so the two move together.
+# Moved to 011592d (2026-12-05), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: a probe's connect is bounded, an interrupted connect poll is
+# retried with a clamped timeout, and a busy daemon no longer reads as
+# stopped; `daemon stop --wait` probes back off and stay within the time left.
+# Moved to 19a616f (2026-12-05), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: a grant poll whose write times out before any byte is sent
+# comes back as a poll timeout instead of raising, which `repro_runquota`
+# already treats as no frame (`gpoNoFrame`). Only additions to the APIs used
+# here; the daemon pin and endpoint classification are unchanged.
 runquota=19a616f2ef07af100522ddce0d5fca948d7ffc83
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
