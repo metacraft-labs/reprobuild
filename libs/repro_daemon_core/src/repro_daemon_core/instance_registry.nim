@@ -59,7 +59,7 @@
 ## the materialised instance is a real detached child process; the stop
 ## is a real signal.
 
-import std/[options, os, osproc, strutils, tables, times]
+import std/[locks, options, os, osproc, strutils, tables, times]
 
 import repro_core
 import repro_core/ambient_execution # uncontrolledStartProcess
@@ -591,57 +591,197 @@ proc stopServiceInstanceProcess*(process: ServiceInstanceProcess;
 # be dropped in the same operation. A pointer to the live registry is how
 # that happens without `repro_resources` learning what a daemon is.
 #
-# The pointer is only ever dereferenced inside the installed handler, and
-# the handler is uninstalled before the frame holding the registry can go
-# away — `installServiceInstanceReapHandler` is paired with
-# `uninstallServiceInstanceReapHandler` on every path, including the
-# error path, by the one caller (`runScopedLeaseReapTick`).
+# ## THE DAEMON SWEEPS ON ANOTHER THREAD, SO THE REGISTRY IS REACHED THROUGH A
+# ## GUARD
+#
+# The daemon's sweep runs on a worker thread (`lease_reap_worker.nim`), so
+# that a provider request that never returns cannot stop the event loop
+# (Ephemeral-State-Leases.md §4.5, "A sweep that does not finish counts
+# against the reaper"). The registry, though, is the event loop's: its
+# converge and release handlers read and mutate it on the loop's thread.
+# Two things follow, and `ServiceInstanceRegistryGuard` answers both:
+#
+#   * MUTUAL EXCLUSION, and not only against a data race on `entries`.
+#     Shared-Development-Services §4.5's race is between a `repro up` that
+#     ATTACHES to an instance and a sweep that is STOPPING it: an attach
+#     decided between the stop and the forget hands a consumer a process
+#     that is about to die. So the handler holds the guard's lock across
+#     the whole of "probe, stop, forget", and the loop holds it across each
+#     converge and release. Whichever comes second sees the other's result.
+#     The handler's hold is BOUNDED — `stopServiceInstanceProcess` waits at
+#     most twice its grace — so a converge that waits behind it waits for a
+#     known, short time, never for a provider.
+#   * LIFETIME. The registry is a local of `runUserDaemonForeground`, and a
+#     daemon that stops while its sweep is hung (§4.5: it does not wait for
+#     one) returns, destroying that local, while the worker may still run
+#     the handler later. So the loop DETACHES the registry from the guard
+#     before it returns; a handler that runs afterwards finds none and
+#     declines, by name, leaving the record for the successor — whose own
+#     registry rebuild will find the instance.
+#
+# The guard is allocated in shared memory (it outlives the daemon frame when
+# a worker is abandoned) and holds no reference-counted value: a `Lock` and a
+# raw pointer.
+#
+# The pointer form below (`serviceInstanceReapHandler(ptr ...)`) remains for
+# a single-threaded caller — a test that sweeps on the thread that owns the
+# registry — where none of this arises.
 # ---------------------------------------------------------------------------
+
+type
+  ServiceInstanceRegistryGuardObj = object
+    lock: Lock
+    registry: ptr ServiceInstanceRegistry
+      ## `nil` once `detachServiceInstanceRegistry` ran. Read and written
+      ## only under `lock`.
+  ServiceInstanceRegistryGuard* = ptr ServiceInstanceRegistryGuardObj
+    ## Shared-memory guard over the daemon's instance registry; see above.
+
+proc newServiceInstanceRegistryGuard*(registry: ptr ServiceInstanceRegistry):
+    ServiceInstanceRegistryGuard =
+  ## Allocate a guard over `registry`. Free it with
+  ## `freeServiceInstanceRegistryGuard` once no thread can still reach it.
+  result = createShared(ServiceInstanceRegistryGuardObj)
+  initLock(result.lock)
+  result.registry = registry
+
+template withServiceInstanceRegistry*(guard: ServiceInstanceRegistryGuard;
+                                      body: untyped) =
+  ## Run `body` — a converge or a release against the registry — while no
+  ## sweep can be stopping an instance in it.
+  withLock guard.lock:
+    body
+
+proc detachServiceInstanceRegistry*(guard: ServiceInstanceRegistryGuard) =
+  ## The registry is about to go away: from now on the handler declines.
+  ## Waits for a handler that is running right now, which is bounded (see
+  ## above).
+  if guard == nil:
+    return
+  withLock guard.lock:
+    guard.registry = nil
+
+proc freeServiceInstanceRegistryGuard*(guard: ServiceInstanceRegistryGuard) =
+  ## Release the guard. Only once no thread can reach it any more: after the
+  ## worker that held it was joined. A guard an ABANDONED worker may still
+  ## use is deliberately never freed — see `stopLeaseReapWorker`.
+  if guard == nil:
+    return
+  deinitLock(guard.lock)
+  freeShared(guard)
+
+proc reapServiceInstance(registry: ptr ServiceInstanceRegistry;
+                         rec: ResourceStateRecord): ReapHandlerOutcome =
+  ## The body of the real handler: stop the recorded process, then drop the
+  ## in-memory entry. Returning `destroyed = true` is what lets the sweep
+  ## remove the record, so a stop that FAILED keeps the record — the same
+  ## rule `applyServiceRelease` follows, and for the same reason: a key with
+  ## no record and a process still running is the orphan the rebuild cannot
+  ## see.
+  let record =
+    try:
+      decodeServiceInstanceAttrs(rec.address, rec.attrsTypeId,
+        rec.attrsJson)
+    except CatchableError as err:
+      # The same policy `rebuildServiceInstanceRegistry` applies to an
+      # undecodable record (`srrSkippedUndecodable`): REPORT it and
+      # leave it alone. Removing a record this build cannot read would
+      # discard an instance a future build can.
+      return ReapHandlerOutcome(destroyed: false, wasPresent: true,
+        detail: "the instance record could not be decoded, so the " &
+          "process it names could not be identified and nothing was " &
+          "stopped: " & err.msg)
+  let probe = serviceInstanceLivenessProbe()
+  let wasRunning = probe(record.process.processIdentity) != silDead
+  let stop = stopServiceInstanceProcess(record.process)
+  if not stop.stopped:
+    return ReapHandlerOutcome(destroyed: false, wasPresent: wasRunning,
+      detail: "the instance's last lease has lapsed and its process " &
+        "could not be stopped: " & stop.detail &
+        ". Its record is KEPT, so it is still registered and still " &
+        "attachable rather than becoming a process nothing names.")
+  if registry != nil:
+    # The IN-MEMORY half. The sweep removes the record from the store
+    # it is sweeping; this drops the entry so the daemon stops
+    # answering `repro up` with an instance it has just killed.
+    registry[].forgetServiceInstanceEntry(rec.address)
+  ReapHandlerOutcome(destroyed: true, wasPresent: wasRunning,
+    detail: stop.detail)
 
 proc serviceInstanceReapHandler*(registry: ptr ServiceInstanceRegistry):
     ReapHandler =
-  ## The real handler: stop the recorded process, then drop the in-memory
-  ## entry. Returning `destroyed = true` is what lets the sweep remove
-  ## the record, so a stop that FAILED keeps the record — the same rule
-  ## `applyServiceRelease` follows, and for the same reason: a key with
-  ## no record and a process still running is the orphan the rebuild
-  ## cannot see.
+  ## The real handler, for a sweep on the thread that owns `registry`.
   result = proc (rec: ResourceStateRecord): ReapHandlerOutcome =
-    let record =
-      try:
-        decodeServiceInstanceAttrs(rec.address, rec.attrsTypeId,
-          rec.attrsJson)
-      except CatchableError as err:
-        # The same policy `rebuildServiceInstanceRegistry` applies to an
-        # undecodable record (`srrSkippedUndecodable`): REPORT it and
-        # leave it alone. Removing a record this build cannot read would
-        # discard an instance a future build can.
+    reapServiceInstance(registry, rec)
+
+proc leaseChangedSince(selected, current: ResourceStateRecord): bool =
+  ## Do the lease fields the reap gate reads (`isReapable`) differ between
+  ## the record the sweep selected and the one in the store now? Compared
+  ## field by field rather than re-evaluated against a clock, because the
+  ## handler is not told the `now` the sweep is judging against (a test
+  ## sweeps with a `now` in the future); any change is a converge or a
+  ## release that came after the selection.
+  selected.holders != current.holders or
+    selected.keepHolders != current.keepHolders or
+    selected.keepHoldersKnown != current.keepHoldersKnown or
+    selected.lastRenewed != current.lastRenewed or
+    selected.effectiveDeadline != current.effectiveDeadline
+
+proc serviceInstanceReapHandler*(guard: ServiceInstanceRegistryGuard):
+    ReapHandler =
+  ## The real handler, for a sweep on ANOTHER thread than the one that owns
+  ## the registry — the daemon's reap worker. The whole stop-and-forget runs
+  ## under the guard's lock, and a registry detached by a daemon that has
+  ## stopped is not touched: the record is kept for the successor.
+  ##
+  ## THE SELECTION IS RE-CHECKED UNDER THE GUARD. The sweep decided this
+  ## record was due before calling here, under the record lock but NOT under
+  ## the guard, and the loop's converges and releases persist the record
+  ## under the guard only. A `repro up` that attached in between has renewed
+  ## the lease, and stopping the instance now would hand that consumer a
+  ## process about to die — the race Shared-Development-Services §4.5 rules
+  ## out. So the record is read again here, and one whose lease changed, or
+  ## that a release removed, is reported `kept` and left alone. Only the
+  ## daemon's sweep uses this handler, and it never forces, so "no longer
+  ## due" is the right reading of any change.
+  result = proc (rec: ResourceStateRecord): ReapHandlerOutcome =
+    withLock guard.lock:
+      if guard.registry == nil:
         return ReapHandlerOutcome(destroyed: false, wasPresent: true,
-          detail: "the instance record could not be decoded, so the " &
-            "process it names could not be identified and nothing was " &
-            "stopped: " & err.msg)
-    let probe = serviceInstanceLivenessProbe()
-    let wasRunning = probe(record.process.processIdentity) != silDead
-    let stop = stopServiceInstanceProcess(record.process)
-    if not stop.stopped:
-      return ReapHandlerOutcome(destroyed: false, wasPresent: wasRunning,
-        detail: "the instance's last lease has lapsed and its process " &
-          "could not be stopped: " & stop.detail &
-          ". Its record is KEPT, so it is still registered and still " &
-          "attachable rather than becoming a process nothing names.")
-    if registry != nil:
-      # The IN-MEMORY half. The sweep removes the record from the store
-      # it is sweeping; this drops the entry so the daemon stops
-      # answering `repro up` with an instance it has just killed.
-      registry[].forgetServiceInstanceEntry(rec.address)
-    ReapHandlerOutcome(destroyed: true, wasPresent: wasRunning,
-      detail: stop.detail)
+          detail: "the daemon that owns the service-instance registry " &
+            "stopped while this sweep was running, so the instance was " &
+            "NOT stopped and its record is KEPT for the next daemon, " &
+            "whose registry rebuild will find it")
+      let changed =
+        try:
+          let store = guard.registry[].registryStore()
+          not hasStateRecord(store, rec.address) or
+            leaseChangedSince(rec, readStateRecord(store, rec.address))
+        except CatchableError as err:
+          return ReapHandlerOutcome(destroyed: false, wasPresent: true,
+            detail: "the instance record could not be re-read before " &
+              "stopping its process, so nothing was stopped and the " &
+              "record is KEPT: " & err.msg)
+      if changed:
+        return ReapHandlerOutcome(kept: true,
+          detail: "renewed or released after the sweep selected it")
+      result = reapServiceInstance(guard.registry, rec)
 
 proc installServiceInstanceReapHandler*(
     registry: ptr ServiceInstanceRegistry) =
-  ## Install the real handler for the duration of one sweep.
+  ## Install the real handler for the duration of one sweep, on the thread
+  ## that owns `registry`.
   registerReapHandler(ServiceInstanceTypeId,
     serviceInstanceReapHandler(registry))
+
+proc installServiceInstanceReapHandler*(guard: ServiceInstanceRegistryGuard) =
+  ## Install the real handler for the duration of one sweep run on a thread
+  ## that does not own the registry; see `ServiceInstanceRegistryGuard`.
+  ## Called ON THE SWEEPING THREAD, which is the one thread that touches the
+  ## reaper's handler table while the daemon runs (`repro_resources/reaper`,
+  ## the registry's header).
+  registerReapHandler(ServiceInstanceTypeId,
+    serviceInstanceReapHandler(guard))
 
 proc uninstallServiceInstanceReapHandler*() =
   ## Put the DECLINING handler back — not `unregisterReapHandler`. With
