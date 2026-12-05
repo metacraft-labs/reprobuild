@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3462,
+    "nimTestBinaries": 3463,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 874,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3526
+    "testEntries": 3527
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1939,7 +1939,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1985,
+      "integration": 1986,
       "platform/destructive": 213,
       "pure unit": 874,
       "unclassified": 421
@@ -2162,9 +2162,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3462,
+    "nimTestBinaryCount": 3463,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3526
+    "testEntryCount": 3527
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -46684,6 +46684,26 @@
       "source": "tests/integration/t_a_narrowed_required_name_is_not_trusted_by_the_ratchet_or_ci_skip.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_path_provisioned_tool_use_adds_no_develop_set_entry",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_path_provisioned_tool_use_adds_no_develop_set_entry.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

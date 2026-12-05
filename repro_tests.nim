@@ -23917,6 +23917,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_a_path_provisioned_tool_use_adds_no_develop_set_entry.nim",
+    binary: "build/test-bin/t_a_path_provisioned_tool_use_adds_no_develop_set_entry",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_a_pinned_nim_is_provisioned_from_a_cold_store.nim",
     binary: "build/test-bin/t_a_pinned_nim_is_provisioned_from_a_cold_store",
     defines: @[],

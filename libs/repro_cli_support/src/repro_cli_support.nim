@@ -33928,6 +33928,15 @@ proc refuseUnpinnableCheckout(name, depAbs, url, revision: string;
   msg.add(" " & remedy & ", and run the command again.")
   raise newException(UnpinnableSiblingError, msg)
 
+proc edgeReachedLockedDeps(deps: seq[LockedDep]): seq[LockedDep] =
+  ## ``deps`` without the develop-set entries no ``depends`` edge of the same
+  ## lock reaches (``developSetEdgeGaps``). The writer gives every entry it
+  ## records an edge, so such an entry is one no refresh derived; it is not
+  ## evidence that the name is a sibling, and it is not carried forward.
+  let unreached = developSetEdgeGaps(deps).notReached
+  for d in deps:
+    if d.name notin unreached or isSelfLockedDep(d): result.add(d)
+
 proc cachedProducerLockedDep(checkoutRoot, consumerRoot, pathBase: string;
                             existingDeps: seq[LockedDep]): Option[LockedDep] =
   ## A fetched checkout is a materialization of a pin, not a new repository
@@ -34800,8 +34809,8 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     # Its entries are placed where THIS machine has them, by name, so a
     # sibling that is checked out is found and re-observed below even when
     # an older lock recorded a location that has since gone stale.
-    try: existingDeps = parseWorkspaceLockedDeps(
-      readFile(extendedPath(existingLockP)), existingLockP, lockDir = root).deps
+    try: existingDeps = edgeReachedLockedDeps(parseWorkspaceLockedDeps(
+      readFile(extendedPath(existingLockP)), existingLockP, lockDir = root).deps)
     except CatchableError: discard
   # Sibling deps: the develop-mode discovery set FIRST, then the recipe's
   # ``uses:`` producer siblings folded in (deduped by name, and by the
@@ -102744,6 +102753,41 @@ type CompiledProviderSolverInputs = object
     ## (``parseSolverDeclarationFiles``). The fold reads it to recognise a
     ## back-edge copy of the root's own recipe (``foldProviderSolverInputs``).
 
+type SiblingSourceSurface = object
+  ## What a sibling recipe's interface says about what it provides, as the
+  ## lock fold reads it (``pathToolNamesake``).
+  read: bool
+    ## The interface was read. Nothing below is known otherwise.
+  packageName: string
+  exportsSource: bool
+    ## It exports something only its source tree can supply: a library (its
+    ## ``src/`` goes on the consumer's compile path), a resource type, a
+    ## service or an activity.
+
+proc sourceSurfaceOf(iface: ProjectInterface): SiblingSourceSurface =
+  SiblingSourceSurface(read: true, packageName: iface.packageName,
+    exportsSource: iface.publicLibraries.len > 0 or
+      iface.publicResources.len > 0 or iface.publicServices.len > 0 or
+      iface.publicActivities.len > 0)
+
+proc pathToolNamesake(surface: SiblingSourceSurface;
+                      selector, ownerProvisioning: string): bool =
+  ## Whether a PATH-provisioned ``uses:`` of ``selector`` that discovery
+  ## resolved to this recipe names a tool on PATH rather than this recipe.
+  ##
+  ## Discovery resolves a selector to ``<ancestor>/<selector>``, so a checkout
+  ## that is merely called like the tool (the tool's own source repository,
+  ## kept under the tool's name) is found as readily as a sibling the recipe
+  ## builds against. The recipe settles which one it is: it is the
+  ## dependency when it declares the package the selector names, or exports
+  ## something a consumer can only take from its source tree. An executable
+  ## does not count: path provisioning takes executables from PATH.
+  proc folded(name: string): string =
+    name.toLowerAscii().multiReplace(("-", ""), ("_", ""))
+  ownerProvisioning == "path" and surface.read and
+    not surface.exportsSource and
+    folded(surface.packageName) != folded(selector)
+
 type DurableSolverProviderArtifacts = object
   interfaceArtifact: ProjectInterfaceArtifact
   providerArtifact: ProviderCompileArtifact
@@ -102978,7 +103022,8 @@ proc solverInputsFromCompiledProvider(projectDir: string;
                                       strict = false;
                                       allowEmptySolve = false;
                                       failure: ptr string = nil;
-                                      readDeclarationUses = false):
+                                      readDeclarationUses = false;
+                                      sourceSurface: ptr SiblingSourceSurface = nil):
     Option[CompiledProviderSolverInputs] =
   ## MO-12 — obtain solver inputs from the compiled project provider. Compiles
   ## the project's ``repro.nim`` / ``reprobuild.nim`` recipe to a provider
@@ -103006,6 +103051,12 @@ proc solverInputsFromCompiledProvider(projectDir: string;
   ## its ``uses:`` reported. Its dependencies are declared in it and nowhere
   ## else (Unified-Locking-And-Hooks.md §14.9), so a lock writer that skipped
   ## it would record none of them.
+  ##
+  ## ``sourceSurface``, when given, receives what the recipe's interface says
+  ## it provides (``sourceSurfaceOf``), as soon as the interface is read and
+  ## whether or not a solve follows. The lock fold reads it to tell a sibling
+  ## a ``uses:`` builds against from a checkout that only shares the name of
+  ## a tool found on PATH (``pathToolNamesake``).
   result = none(CompiledProviderSolverInputs)
   # With ``allowEmptySolve``: what to answer, once the interface is known,
   # for every outcome that yields no solve.
@@ -103084,6 +103135,8 @@ proc solverInputsFromCompiledProvider(projectDir: string;
           compileWorkDir, scratchDir, projectRootForModule(modulePath),
           publicCliPath, cacheRoot, compileStats, requireStub = false,
           bypassRunQuota = runQuotaBypassedByEnv())
+    if sourceSurface != nil:
+      sourceSurface[] = sourceSurfaceOf(artifact.projectInterface)
     # Only recipes with solver-bound ``uses:`` produce a non-trivial solve;
     # skip the (more expensive) provider compile otherwise so a plain recipe
     # falls straight back to the sidecar without paying for it.
@@ -103347,6 +103400,43 @@ proc foldProviderSolverInputs(projectDir: string;
   for useDef in aggregate.toolUses:
     pending.add((root, useDef))
   var seenRecipeDirs = @[root]
+  # The tool provisioning each folded recipe declares, by its directory: a
+  # ``uses:`` is read under the provisioning of the recipe that wrote it.
+  var ownerProvisioning = {root: aggregate.defaultToolProvisioning}.toTable
+  # A PATH-provisioned ``uses:`` names a tool found on PATH. Discovery can
+  # still land on a checkout of that name above the recipe; when its recipe
+  # does not provide the selector (``pathToolNamesake``), it is not a
+  # dependency: its recipe is not folded into the solve, and the edge and the
+  # selector are dropped so the lock writer records no entry for it.
+  # ``pathToolDirs`` remembers each such directory so a second
+  # path-provisioned edge to it is classified without another compile.
+  var pathToolDirs: seq[string] = @[]
+  var pathToolEdges: seq[UsesEdge] = @[]
+  # Which recipe files registered each package. A recipe's provider also
+  # imports the recipes its ``uses:`` discovers at macro expansion, so a
+  # PATH-tool namesake's packages (its own, and those its ``uses:`` name)
+  # arrive through the consumer's provider too, not only through the fold.
+  # A package some provider registers itself is kept; one registered only
+  # from recipes in ``pathToolDirs`` is dropped below with the rest of that
+  # recipe (``declarationFiles``).
+  var registeredOwn = initHashSet[string]()
+  var registeredFrom = initTable[string, seq[string]]()
+  var parentPackages = initHashSet[string]()
+    ## Packages some recipe declares (a ``package`` block). The rest of the
+    ## solver's packages are the targets of ``uses:`` edges.
+  proc noteRegistrations(inputs: CompiledProviderSolverInputs) =
+    for name in inputs.declarationSites.keys: parentPackages.incl(name)
+    for pkg in inputs.packages:
+      let files = inputs.declarationFiles.getOrDefault(pkg.name)
+      if files.len == 0:
+        registeredOwn.incl(pkg.name)
+      else:
+        var known = registeredFrom.getOrDefault(pkg.name)
+        for file in files:
+          let at = os.normalizedPath(absolutePath(file))
+          if at notin known: known.add(at)
+        registeredFrom[pkg.name] = known
+  noteRegistrations(aggregate)
   # Which selectors resolved to a recipe from SOME owner. Discovery walks up
   # from the naming recipe's directory, so the same selector can miss from one
   # owner and hit from another; only a selector no owner reached is reported.
@@ -103381,6 +103471,15 @@ proc foldProviderSolverInputs(projectDir: string;
     if useDef.packageSelector notin reachedSelectors:
       reachedSelectors.add(useDef.packageSelector)
     recipeDir = absolutePath(recipeDir)
+    let provisioning = ownerProvisioning.getOrDefault(owner, "")
+    if recipeDir in pathToolDirs:
+      if provisioning == "path":
+        let edge: UsesEdge = (owner: owner, selector: useDef.packageSelector)
+        if edge notin pathToolEdges: pathToolEdges.add(edge)
+        continue
+      # A consumer that is not path-provisioned does take this recipe as a
+      # dependency: fold it after all.
+      pathToolDirs.keepItIf(it != recipeDir)
     if recipeDir in seenRecipeDirs:
       continue
     if isAnotherCheckoutOfRoot(recipeDir, root):
@@ -103391,12 +103490,20 @@ proc foldProviderSolverInputs(projectDir: string;
       # The edge itself stays recorded above, as for a back-edge that
       # finds the root directory directly.
       continue
-    seenRecipeDirs.add(recipeDir)
+    var surface: SiblingSourceSurface
     let provider = solverInputsFromCompiledProvider(recipeDir,
-      requireSolverBinding = false, strict = true)
+      requireSolverBinding = false, strict = true,
+      sourceSurface = addr surface)
+    if pathToolNamesake(surface, useDef.packageSelector, provisioning):
+      pathToolDirs.add(recipeDir)
+      let edge: UsesEdge = (owner: owner, selector: useDef.packageSelector)
+      if edge notin pathToolEdges: pathToolEdges.add(edge)
+      continue
+    seenRecipeDirs.add(recipeDir)
     if provider.isNone:
       continue
     var producerInputs = provider.get()
+    ownerProvisioning[recipeDir] = producerInputs.defaultToolProvisioning
     # The sibling's provider imported its own ``uses:`` producers' recipes at
     # macro expansion, and a back-edge to the root among them imported
     # whatever checkout of the root sits beside the sibling. A package it
@@ -103418,9 +103525,77 @@ proc foldProviderSolverInputs(projectDir: string;
       if not fromRoot:
         kept.add(pkg)
     producerInputs.packages = kept
+    noteRegistrations(producerInputs)
     for transitiveUse in producerInputs.toolUses:
       pending.add((recipeDir, transitiveUse))
     aggregate.mergeProviderSolverInputs(producerInputs)
+  # Drop the PATH-tool edges, and every selector no other edge still names.
+  var keptEdges: seq[UsesEdge] = @[]
+  for edge in edges:
+    if edge notin pathToolEdges: keptEdges.add(edge)
+  edges = keptEdges
+  var keptSelectors: seq[string] = @[]
+  for selector in aggregate.usesSelectors:
+    var pathTool = false
+    for edge in pathToolEdges:
+      if edge.selector == selector: pathTool = true
+    var stillNamed = false
+    for edge in edges:
+      if edge.selector == selector: stillNamed = true
+    if not pathTool or stillNamed: keptSelectors.add(selector)
+  aggregate.usesSelectors = keptSelectors
+  # Drop what only a PATH-tool namesake's recipe registered.
+  if pathToolDirs.len > 0:
+    proc inPathToolDir(file: string): bool =
+      for dir in pathToolDirs:
+        let base = os.normalizedPath(dir)
+        if file == base or file.startsWith(base & DirSep): return true
+      false
+    var dropped = initHashSet[string]()
+    for name, files in registeredFrom:
+      if name in registeredOwn or files.len == 0: continue
+      var onlyThere = true
+      for file in files:
+        if not inPathToolDir(file):
+          onlyThere = false
+          break
+      if onlyThere: dropped.incl(name)
+    # A package that is only the target of ``uses:`` edges, and that only
+    # dropped packages reach, goes with them: it is the tool recipe's own
+    # dependency (its ``uses: "gh >=2"``), not the consumer's.
+    proc targets(pkg: PackageDecl): seq[string] =
+      for dep in pkg.depends: result.add(dep.name)
+      for vd in pkg.versionDepends:
+        for dep in vd.depends: result.add(dep.name)
+    var changed = dropped.len > 0
+    while changed:
+      changed = false
+      var reachedByKept = initHashSet[string]()
+      var reachedByDropped = initHashSet[string]()
+      for pkg in aggregate.packages:
+        for name in targets(pkg):
+          if pkg.name in dropped: reachedByDropped.incl(name)
+          else: reachedByKept.incl(name)
+      for pkg in aggregate.packages:
+        if pkg.name in dropped or pkg.name in parentPackages: continue
+        if pkg.name in reachedByDropped and pkg.name notin reachedByKept:
+          dropped.incl(pkg.name)
+          changed = true
+    if dropped.len > 0:
+      var keptPackages: seq[PackageDecl] = @[]
+      for pkg in aggregate.packages:
+        if pkg.name in dropped: continue
+        var kept = pkg
+        kept.depends = @[]
+        for dep in pkg.depends:
+          if dep.name notin dropped: kept.depends.add(dep)
+        for vd in kept.versionDepends.mitems:
+          var deps: seq[DependencyDecl] = @[]
+          for dep in vd.depends:
+            if dep.name notin dropped: deps.add(dep)
+          vd.depends = deps
+        keptPackages.add(kept)
+      aggregate.packages = keptPackages
   aggregate.sourceRecipeRoots = seenRecipeDirs[1 .. ^1]
   aggregate.usesEdges = edges
   aggregate.unreachedSelectors = @[]
@@ -103993,7 +104168,7 @@ proc declaredDevelopSet(projectDir, lockPath: string):
   except CatchableError:
     return
   let pathBase = committedLockPathBase(absolutePath(projectDir))
-  for d in existing:
+  for d in edgeReachedLockedDeps(existing):
     if isSelfLockedDep(d) or d.path.len == 0 or d.coordinates.kind != ckVcs:
       continue
     result.addMember(d.name, pathBase / d.path, true)
@@ -104398,9 +104573,26 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
     if name notin pinned: missing.add(name)
   for name in pinned:
     if name notin derivedNames: extra.add(name)
-  if missing.len == 0 and extra.len == 0: return
+  # The same set can still be a lock no refresh wrote: every develop-set
+  # entry is reached from the root's ``depends``, and every name an edge
+  # reaches has its own entry (``developSetEdgeGaps``). `repro develop
+  # --direct` / `--transitive-of` follow these edges.
+  var gaps: tuple[notReached, noEntry: seq[string]]
+  if hasLock:
+    try:
+      gaps = developSetEdgeGaps(
+        parseLockedDependencies(readFile(extendedPath(lockPath))).deps)
+    except CatchableError: discard
+  if missing.len == 0 and extra.len == 0 and gaps.notReached.len == 0 and
+      gaps.noEntry.len == 0: return
   result.stale = true
   var parts: seq[string]
+  if gaps.notReached.len > 0:
+    parts.add("pinned by repro.lock but reached by no `depends` edge from " &
+      "the root entry: " & gaps.notReached.join(", "))
+  if gaps.noEntry.len > 0:
+    parts.add("reached by a `depends` edge of repro.lock but given no " &
+      "entry: " & gaps.noEntry.join(", "))
   if missing.len > 0:
     parts.add("derived from repro.nim but not pinned by " &
       (if hasLock: "repro.lock" else: "any repro.lock (there is none)") &
@@ -104409,7 +104601,11 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
     parts.add("pinned by repro.lock but declared by no repro.nim in the " &
       "closure: " & extra.join(", "))
   result.evidence = parts.join("; ") & " [missing=" & missing.join(",") &
-    " extra=" & extra.join(",") & "]"
+    " extra=" & extra.join(",") &
+    (if gaps.notReached.len > 0: " not-reached=" & gaps.notReached.join(",")
+     else: "") &
+    (if gaps.noEntry.len > 0: " no-entry=" & gaps.noEntry.join(",")
+     else: "") & "]"
   result.remediation = refresh & " (a lock records only the dependencies " &
     "repro.nim derives; a dependency it needs is declared there, with " &
     "`uses:`, or with `pinned:` for a sibling that is only cloned)"

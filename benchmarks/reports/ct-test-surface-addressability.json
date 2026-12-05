@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22690,
-      "suite": 5345
+      "case": 22692,
+      "suite": 5346
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27007,
+      "nim-unittest": 27010,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28035,
+    "itemsTotal": 28038,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,21 +469,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22690,
-    "casesAddressableThroughTheSurface": 21368,
+    "caseItemsInCatalog": 22692,
+    "casesAddressableThroughTheSurface": 21370,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22662,
+    "distinctCaseIdentities": 22664,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3445,
-      "compared": 3454,
+      "agree": 3446,
+      "compared": 3455,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3454,
+    "sourcesAddressableThroughTheSurface": 3455,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3462,
-    "trackedStaticCaseCount": 21784
+    "trackedNimSuiteSources": 3463,
+    "trackedStaticCaseCount": 21786
   },
   "schemaVersion": 2,
   "surface": {
@@ -2479,6 +2479,7 @@
     "tests/integration/t_a_mixed_workspace_records_only_the_ahead_inputs.nim",
     "tests/integration/t_a_mixed_workspace_records_only_the_publishable_inputs.nim",
     "tests/integration/t_a_narrowed_required_name_is_not_trusted_by_the_ratchet_or_ci_skip.nim",
+    "tests/integration/t_a_path_provisioned_tool_use_adds_no_develop_set_entry.nim",
     "tests/integration/t_a_pinned_nim_is_provisioned_from_a_cold_store.nim",
     "tests/integration/t_a_pinned_sibling_is_locked_without_reading_its_recipe.nim",
     "tests/integration/t_a_producer_recipe_that_does_not_compile_names_its_error.nim",

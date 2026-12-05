@@ -976,6 +976,40 @@ proc isSelfLockedDep*(d: LockedDep): bool =
   ## into ``path == SelfLockedDepPath`` (see ``LockedDep.path``).
   d.path == SelfLockedDepPath
 
+proc developSetEdgeGaps*(deps: openArray[LockedDep]):
+    tuple[notReached, noEntry: seq[string]] =
+  ## Where the ``depends`` edges of a lock and its sibling entries disagree.
+  ## A develop-set entry (a non-root VCS entry) has to be reached from the
+  ## root entry's ``depends``, directly or through other entries' ``depends``;
+  ## ``notReached`` names each one that is not. ``noEntry`` names each name an
+  ## edge reaches that has no entry of its own.
+  ##
+  ## A lock whose root entry records no ``depends`` at all says nothing about
+  ## its graph (it predates the edges, or has no root entry), so nothing is
+  ## reported for it.
+  var byName = initTable[string, int]()
+  var rootIndex = -1
+  for i, d in deps:
+    if d.name.len > 0 and d.name notin byName: byName[d.name] = i
+    if isSelfLockedDep(d) and rootIndex < 0: rootIndex = i
+  if rootIndex < 0 or deps[rootIndex].depends.len == 0: return
+  var reached = initTable[string, bool]()
+  var pending = deps[rootIndex].depends
+  while pending.len > 0:
+    let name = pending.pop()
+    if name.len == 0 or name in reached: continue
+    reached[name] = true
+    if name notin byName:
+      if name notin result.noEntry: result.noEntry.add(name)
+      continue
+    for next in deps[byName[name]].depends:
+      if next notin reached: pending.add(next)
+  for d in deps:
+    if isSelfLockedDep(d) or d.coordinates.kind != ckVcs or d.name.len == 0:
+      continue
+    if d.name notin reached and d.name notin result.notReached:
+      result.notReached.add(d.name)
+
 proc validateV3Deps(deps: openArray[LockedDep]) =
   ## Names are the serialized identity, and only one VCS record can describe
   ## the repository holding the lock.
