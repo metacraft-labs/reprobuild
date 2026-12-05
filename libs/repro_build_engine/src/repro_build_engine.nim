@@ -22804,7 +22804,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   validateGraph(buildGraph)
   finishStat("repro graph validate", validateStart)
 
-  let maxParallel = if config.maxParallelism == 0'u32: 1'u32 else: config.maxParallelism
+  var maxParallel = if config.maxParallelism == 0'u32: 1'u32 else: config.maxParallelism
 
   proc cancellationRequested(): bool =
     config.cancelCallback != nil and config.cancelCallback()
@@ -25329,6 +25329,32 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       "should not gate the restore.")
     false
 
+  # INSIDE A JOBSERVER BRIDGE THE WIDTH IS THE BRIDGE'S TOKENS. A
+  # `runquota jobserver` bridge hands its whole width out as tokens and
+  # removes `RUNQUOTA_PARENT_LEASE` from its command's environment, so a
+  # build in its tree sees no parent; asking the host it would wait behind
+  # its own ancestor whenever the bridge holds the budget. So, with no parent
+  # lease in the environment and a bridge's jobserver named by `MAKEFLAGS` /
+  # `CARGO_MAKEFLAGS`, this build joins the bridge: its implicit token and the
+  # free tokens it takes (never waiting for more) are its action concurrency,
+  # its actions take no lease, and the tokens go back when it ends
+  # (`repro_runquota/bridge_width`). A parent lease is nearer than any bridge
+  # (the bridge removed the variable), and an explicit bypass takes no
+  # RunQuota part at all.
+  let explicitRunQuotaBypass =
+    config.bypassRunQuota or
+    (getEnv("REPROBUILD_NO_RUNQUOTA").normalize in ["1", "true", "yes", "on"])
+  var bridge = BridgeWidth(joined: false)
+  if not explicitRunQuotaBypass and
+      not inheritedParentLeaseSet():
+    let jobserver = inheritedJobserver()
+    if jobserver.fifo.len > 0:
+      bridge = joinInheritedBridge(jobserver, int(maxParallel))
+      maxParallel = uint32(max(1, bridge.width))
+  defer:
+    if bridge.joined:
+      leaveInheritedBridge()
+
   poolCapacity[""] = maxParallel
   for p in buildGraph.pools:
     poolCapacity[p.name] = p.capacity
@@ -25439,9 +25465,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # it here — at the single runquota gate — covers every config path (provider
   # compile, dev-env materialisation, command run) without each CLI call site
   # having to remember to translate the env into the flag.
-  let effectiveBypassRunQuota =
-    config.bypassRunQuota or
-    (getEnv("REPROBUILD_NO_RUNQUOTA").normalize in ["1", "true", "yes", "on"])
+  #
+  # A build that joined a jobserver bridge (above) takes no lease either: its
+  # width is the bridge's tokens, and a host lease would wait behind the
+  # bridge.
+  let effectiveBypassRunQuota = explicitRunQuotaBypass or bridge.joined
   # The scheduler's exit. The fast-noop path above has its own call — see
   # `noteRunQuotaBypassPolicy`, which is declared beside `runResult` for
   # exactly that reason.
@@ -28602,8 +28630,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 if actionsById[ready[k]].widthFlag.len > 0:
                   inc contenders
                 inc k
-              widthMilli = bypassWidthMilli(countProcessors(), held,
-                contenders)
+              # Inside a bridge the cores to share are the width it got.
+              widthMilli = bypassWidthMilli(
+                if bridge.joined: int(maxParallel) else: countProcessors(),
+                held, contenders)
             directProcess = startBypassRunQuotaProcess(plan.action, config,
               widthMilli, bypassWidth)
           else:

@@ -23,8 +23,10 @@ import runquota_client/pressure_text
 import repro_runquota/build_pressure
 import repro_runquota/action_memory_cap
 import repro_runquota/store_status
+import repro_runquota/bridge_width
 
 export action_memory_cap
+export bridge_width
 # The helper's command line is declared in repro's description; only its
 # spellings are read here, at compile time (no parser is linked).
 from repro_cli_support/cli_description import reproLongFlags
@@ -175,7 +177,9 @@ type
   ReproDirectRunningProcess* = object
     ## A directly launched command that uses RunQuota's argv-preserving,
     ## output-draining process backend without acquiring a daemon lease.
-    ## Reprobuild uses this only for its explicitly unsafe RunQuota bypass.
+    ## Reprobuild uses this for its explicitly unsafe RunQuota bypass, and
+    ## for the actions of a build that joined a jobserver bridge, whose width
+    ## is the bridge's tokens.
     child: LaunchedProcess
     active*: bool
     completed*: bool
