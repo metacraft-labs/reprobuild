@@ -327,7 +327,11 @@ suite "a runquotad from another build makes way":
       # The OTHER build's daemon, already serving the per-user endpoint, idle.
       let other = anotherBuild(image, root)
       setFilePermissions(other, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      # The per-user socket an earlier `repro` published, WITH its private
+      # scope: `isolateUserRunQuota` clears the scope `setup` set, and a
+      # daemon started without it takes the host policy wherever NSS knows
+      # a `runquota` user, and refuses this scratch directory.
+      isolated.enterPerUserPath()
       var old = startProcess(other,
         args = @["--socket", isolated.socket,
           "--host-config", root / "runquotad.toml",
@@ -344,6 +348,11 @@ suite "a runquotad from another build makes way":
         sleep(25)
       require up
       let oldPid = processID(old)
+      # The scope was for the daemon started by hand above. The inherited
+      # per-user socket alone takes the auto-start to the per-user path, so
+      # dropping the scope here leaves the auto-start to publish it, and the
+      # scope check below grades that publication.
+      delEnv("RUNQUOTA_ENDPOINT_SCOPE")
       putEnv("RUNQUOTAD_BIN", image)
       putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
       # The invocation inherits the per-user socket an earlier `repro`
@@ -396,7 +405,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("idle")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       const Cap = 16'u64 * 1024'u64 * MiB
       var old = startOtherBuildDaemon(world.other, isolated.socket,
         world.root, @["--memory-bytes", $Cap, "--cpu-milli", "4000",
@@ -442,7 +451,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("stale")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       # A request once left flags for a daemon an operator then replaced by
       # hand with this install's, unpinned.
       writeCarriedSettings(isolated.socket, @["--memory-bytes", "1048576"])
@@ -473,7 +482,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("busy")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       const Cap = 12'u64 * 1024'u64 * MiB
       var old = startOtherBuildDaemon(world.other, isolated.socket,
         world.root, @["--memory-bytes", $Cap])
@@ -510,7 +519,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("uncarried")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       # An admission wait pinned by flag: nothing reports its value, so a
       # replacement could not be started with it.
       var old = startOtherBuildDaemon(world.other, isolated.socket,

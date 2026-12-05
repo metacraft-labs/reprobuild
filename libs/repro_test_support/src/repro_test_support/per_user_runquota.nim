@@ -188,6 +188,32 @@ when defined(posix):
     delEnv("RUNQUOTA_SOCKET")
     delEnv("RUNQUOTA_ENDPOINT_SCOPE")
 
+  proc enterPerUserPath*(isolated: IsolatedUserRunQuota) =
+    ## Make the next ``startAutoRunQuotaIfNeeded`` of this process, and of
+    ## every child it starts with the inherited environment, run the per-user
+    ## adopt-or-start on ``isolated``'s scratch socket WHATEVER THE HOST'S
+    ## PROVISIONING, the way a ``repro`` nested in another one does: an
+    ## inherited ``RUNQUOTA_SOCKET`` naming the per-user socket, with
+    ## ``RUNQUOTA_ENDPOINT_SCOPE=private``, which the launcher's first step
+    ## takes straight to the per-user adopt-or-start.
+    ##
+    ## WHY A TEST OF THE PER-USER DAEMON NEEDS IT. ``isolateUserRunQuota``
+    ## alone isolates the per-user endpoint, not the host. On a host where
+    ## the RunQuota service is provisioned (``/run/runquota`` answers, a
+    ## ``runquota`` user in NSS) the auto-start's POSIX preference order
+    ## adopts the HOST endpoint before the per-user daemon is considered, so
+    ## the case never reaches the code it grades; and a ``runquotad`` the
+    ## case starts by hand without the private scope takes the host-wide
+    ## policy, whose configured owner is the ``runquota`` user, and refuses
+    ## the scratch directory the case's own uid owns. Both made these tests
+    ## fail on every provisioned host whatever the code did.
+    ##
+    ## Not part of ``isolateUserRunQuota`` itself: the cases that grade the
+    ## UNINHERITED entry (precedence, a stale or bogus inherited socket) must
+    ## see no socket. ``release`` restores both variables.
+    putEnv("RUNQUOTA_SOCKET", isolated.socket)
+    putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
+
   proc release*(isolated: IsolatedUserRunQuota; startedPid = 0) =
     ## Stop the daemon the case started there and restore the environment.
     stopUserDaemon(isolated.socket, startedPid)

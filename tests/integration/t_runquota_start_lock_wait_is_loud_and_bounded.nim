@@ -116,6 +116,9 @@ suite "the RunQuota start-lock wait is loud and bounded":
       skip("no runquotad on this host; the adopt-or-start path is not reached without one")
     else:
       let isolated = isolateUserRunQuota()
+      # Inherited by the child: the per-user path even where the host's
+      # service answers, which the child would otherwise adopt at once.
+      isolated.enterPerUserPath()
       let savedAuto = getEnv("REPROBUILD_AUTO_RUNQUOTA")
       let hadAuto = existsEnv("REPROBUILD_AUTO_RUNQUOTA")
       let savedTimeout = getEnv(startLockTimeoutEnvVar)
