@@ -63,7 +63,6 @@ metacraft-labs/nim-entrypoints	public
 metacraft-labs/nim-result	public
 metacraft-labs/nim-shm-gset	public
 metacraft-labs/nim-shm-lease	public
-metacraft-labs/nim-shm-queue	public
 metacraft-labs/nim-stackable-hooks	public
 metacraft-labs/reprobuild-brew-packages	public
 metacraft-labs/reprobuild-ct-test-runner	public

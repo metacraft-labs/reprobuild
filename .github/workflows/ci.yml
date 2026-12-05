@@ -156,7 +156,6 @@ jobs:
             nim-json-serialization
             nim-pty
             nim-shm-gset
-            nim-shm-queue
             nim-stackable-hooks
             nim-termctl
             devops-modules
@@ -538,7 +537,6 @@ jobs:
             nim-json-serialization
             nim-pty
             nim-shm-gset
-            nim-shm-queue
             nim-stackable-hooks
             nim-termctl
             devops-modules
@@ -1020,7 +1018,7 @@ jobs:
           # reprobuild's lock afterwards). Those revisions are in general
           # behind the ones reprobuild/repro.lock pins, and the engine refuses
           # a stale sibling unless told otherwise ("no acceptable source for
-          # SHM_QUEUE_SRC ... the sibling ... is not at or ahead of the
+          # SHM_GSET_SRC ... the sibling ... is not at or ahead of the
           # revision this repository pins"). Saying so here is the documented
           # opt-in (`REPRO_SIBLING_POLICY=sibling`: compile against the
           # checkout as it is), scoped to this one step, instead of pinning a
@@ -1469,7 +1467,6 @@ jobs:
             nim-json-serialization
             nim-pty
             nim-shm-gset
-            nim-shm-queue
             nim-stackable-hooks
             nim-termctl
             devops-modules

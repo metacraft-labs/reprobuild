@@ -59,7 +59,7 @@ import repro_interface_artifacts
 const
   GsetMarker = "shm_gset.nim"
   ClearedVariables = ["IO_MON_SRC", "SHM_GSET_SRC", "STACKABLE_HOOKS_SRC",
-    "CLI_SPEC_SRC", "SHM_QUEUE_SRC", "RUNQUOTA_SRC", "REPRO_SIBLING_POLICY",
+    "CLI_SPEC_SRC", "RUNQUOTA_SRC", "REPRO_SIBLING_POLICY",
     "REPRO_SIBLING_PINNED", "REPROBUILD_SOURCE_ROOT", "REPROBUILD_REPO_ROOT",
     "REPROBUILD_LIBS_DIR", SeededSourceEnvironmentVar]
 

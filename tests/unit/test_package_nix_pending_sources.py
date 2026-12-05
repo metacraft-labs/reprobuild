@@ -235,6 +235,24 @@ class PendingSourcesRealTree(unittest.TestCase):
             git(root, 'config', 'commit.gpgsign', 'false')
             src_lock = json.loads(json.dumps(tree_lock))
             del src_lock['nodes'][src_lock['root']]['inputs']['test-certificates-tools-src']
+            # An input the real `src` commit's lock has and this tree has
+            # since dropped (its package.nix default still describes that
+            # commit) stays in the rebuilt `src` lock, as it is in the real
+            # one: otherwise the rebuilt commit is missing an input the real
+            # one has, and the check rightly refuses that default too.
+            real_src = re.findall(
+                r'\n  src = fetchFromGitHub \{[^}]*?rev = "([0-9a-f]{40})"',
+                (ROOT / PACKAGE_NIX).read_text())
+            self.assertEqual(len(real_src), 1, real_src)
+            real_text, why = src_lock_text(ROOT, real_src[0], 'git')
+            self.assertEqual(why, '')
+            real_lock = json.loads(real_text)
+            src_inputs = src_lock['nodes'][src_lock['root']]['inputs']
+            for name, node in real_lock['nodes'][real_lock['root']]['inputs'].items():
+                if name not in src_inputs and name not in tree_lock['nodes'][
+                        tree_lock['root']]['inputs'] and isinstance(node, str):
+                    src_lock['nodes']['src-' + node] = real_lock['nodes'][node]
+                    src_inputs[name] = 'src-' + node
             (root / 'flake.lock').write_text(json.dumps(src_lock))
             git(root, 'add', 'flake.lock')
             git(root, 'commit', '-q', '-m', 'the src commit, before the input existed')

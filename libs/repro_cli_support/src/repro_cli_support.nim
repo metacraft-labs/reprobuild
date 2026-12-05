@@ -1706,7 +1706,7 @@ proc cmakeRegenerationFingerprint(meta: CmakeRegenerationMetadata;
 proc depPrefixVarName*(selector: string): string =
   ## `DEP_<NAME>_PREFIX` for a library selector: upper-cased, every
   ## non-alphanumeric byte an underscore (`sqlite3` -> `DEP_SQLITE3_PREFIX`,
-  ## `nim-shm-queue` -> `DEP_NIM_SHM_QUEUE_PREFIX`). Package-Model.md
+  ## `nim-shm-gset` -> `DEP_NIM_SHM_GSET_PREFIX`). Package-Model.md
   ## §"Environment-provided library prefixes".
   result = "DEP_"
   for ch in selector:
@@ -2322,7 +2322,12 @@ proc resolveMonitorShimLibPath(): string =
   if override.len > 0:
     return override
   const dllExt = HostDynamicLibraryExt
-  let exePath = getAppFilename()
+  # A staged copy (the dev-mode daemon's) answers for the image it stands in
+  # for, so it finds that checkout's shim and seeds that checkout as its
+  # source root, as a direct run of the image does.
+  let exePath =
+    if declaredRunningImageSource().len > 0: declaredRunningImageSource()
+    else: getAppFilename()
   if exePath.len > 0:
     let localSourceRoot =
       reprobuildSourceRootFromBinaryLocation(exePath)
@@ -3507,8 +3512,11 @@ proc relocatableInlineExecAnchors(argv: openArray[string]): seq[string] =
   if store.len > 0:
     roots.add(absolutePath(store))
   # The engine's own installation (`<prefix>/bin/repro`, `<prefix>/lib/` with
-  # the monitor shim the monitored process loads).
-  roots.add(parentDir(parentDir(getAppFilename())))
+  # the monitor shim the monitored process loads). For a staged copy (the
+  # dev-mode daemon's) that is the installation of the image it stands in
+  # for (`engineCompanionDir`), where the shim is, so a daemon-hosted edge
+  # names the same anchors as a direct build of that image.
+  roots.add(parentDir(engineCompanionDir(getAppFilename())))
   if argv.len > 0 and argv[0].isAbsolute:
     let bin = parentDir(argv[0])
     let prefix = parentDir(bin)
@@ -3996,7 +4004,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       raise newException(ValueError,
         "tool-resolution failed: action " & payload.id &
           " (completion files) needs the ``program`` and ``outDir`` slots")
-    let producer = parentDir(publicCliImagePath()) /
+    let producer = engineCompanionDir(publicCliImagePath()) /
       addFileExt(CompletionFilesProducerName, ExeExt)
     let argv = producerArgv(producer, program, argValue("entryList"),
       outDir)
@@ -4323,7 +4331,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       if producerPath.len > 0:
         materialProjectPath(projectRoot, producerPath)
       else:
-        parentDir(publicCliImagePath()) /
+        engineCompanionDir(publicCliImagePath()) /
           addFileExt(TestsFragmentProducerName, ExeExt)
     let cwd = resolveCanonicalExecRoot(payload.cwdKind,
       payload.cwdCustomPath, projectRoot)
@@ -8512,6 +8520,11 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
           "id": item.id,
           "status": $item.status,
           "exitCode": item.exitCode,
+          # Whether a process of the action ran. A failed action that never
+          # started (RunQuota stopped it, or it failed before a launch) has
+          # no exit status: its `exitCode` is the 0 every action records
+          # before a launch, and this is what says so.
+          "launched": item.launched,
           "reason": item.reason,
           "blockedBy": item.blockedBy,
           "cacheDecision": $item.cacheDecision,
@@ -11259,7 +11272,10 @@ proc siblingTryCompileProviderPath(publicCliPath: string): string =
   ## `apps/repro-client/repro_client.nim` resolves the engine's own
   ## ``getAppFilename()`` spelling rather than any other path to the same
   ## bytes.
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy (the dev-mode daemon's) looks beside the image it
+  ## stands in for (``engineCompanionDir``): nothing else is staged with it.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-cmake-trycompile-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -11273,7 +11289,10 @@ proc siblingStandardProviderPath(publicCliPath: string): string =
   ## must fall back to per-project provider compile and surface a
   ## warning. See ``Provider-Compile-Tiering.md`` §"2b — repro-standard-
   ## provider".
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy looks beside the image it stands in for
+  ## (``engineCompanionDir``), as ``siblingTryCompileProviderPath`` does.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-standard-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -12563,7 +12582,9 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
                                eventSink: BuildCommandEventSink;
                                renderer: var BuildProgressRenderer;
                                outputAlreadyShown = false) =
-  ## Surface each failed action's id, exit code, and stderr to the terminal.
+  ## Surface each failed action's id, exit code (or, for an action that never
+  ## started, the reason: ``failedActionHeadline``), and stderr to the
+  ## terminal.
   ## Otherwise the only failure signal is a non-zero exit code (and, over the
   ## daemon protocol, the generic "daemon-hosted build failed" line), which
   ## forces the user to open build-report.json to learn what actually broke.
@@ -12574,8 +12595,7 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
   for item in buildResult.results:
     if item.status != asFailed:
       continue
-    var summary = "repro build: action failed: " & item.id &
-      " (exit code " & $item.exitCode & ")"
+    var summary = failedActionHeadline(item)
     if item.stderr.len > 0:
       if not outputAlreadyShown:
         summary.add('\n')
@@ -14281,8 +14301,10 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
           # reason are what tell them apart when no stream was captured.
           var headline = "interface extraction edge " & $item.status &
             " for " & modulePath
-          if item.status == asFailed:
+          if item.status == asFailed and item.launched:
             headline.add(" (exit code " & $item.exitCode & ")")
+          elif item.status == asFailed:
+            headline.add(" (not started)")
           var parts = @[headline]
           if item.reason.len > 0:
             parts.add("reason: " & item.reason)
@@ -29757,7 +29779,6 @@ const
     "IO_MON_SRC",
     "STACKABLE_HOOKS_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "CLI_SPEC_SRC",
     "CONFUTILS_SRC",
     "REPRO_FROM_SOURCE_ROOT",
@@ -34310,7 +34331,7 @@ proc committedLockPathBase(projectRoot: string): string =
   ## A LINKED WORKTREE is a checkout of the same repository at a different
   ## depth, and that broke the invariant silently. Refreshed in
   ## ``reprobuild/.claude/worktrees/agent-<id>`` — four levels below the repo
-  ## root — the writer produced ``path = "../../../../nim-shm-queue"``: correct
+  ## root — the writer produced ``path = "../../../../<sibling>"``: correct
   ## from that one worktree, and from the repo root (or any clone, or CI) a
   ## path four levels ABOVE the workspace, outside the home directory. The
   ## verifier cannot catch it either, because the lock is self-consistent for
@@ -47080,12 +47101,14 @@ proc daemonRunQuotaEndpointDecline(command: string;
   let probe = probeRunQuotaEndpoint()
   if probe.kind != refRefused:
     return ""
+  # The hint is the daemon's (`runQuotaDaemonRefusedHint`), not the one a
+  # process refused on its own behalf gets: a new login session and `sg`
+  # change the caller's groups, and this process inherited its groups from
+  # whatever started it, normally the user's service manager, which a new
+  # login does not restart while the user lingers.
   "daemon-hosted " & command & " declined: this repro-daemon (pid " &
     $getCurrentProcessId() & ") " & runQuotaFailureReason(probe) & ". " &
-    runQuotaFailureHint(probe) & " The daemon's groups were fixed when the " &
-    "service manager that started it logged in, so only a new login " &
-    "session gives it the group; " & command & " in the caller's process " &
-    "instead"
+    runQuotaDaemonRefusedHint(probe, command)
 
 proc installUserDaemonBuildExecutor() =
   setUserDaemonBuildExecutor(proc(request: UserDaemonBuildRequest;
@@ -58272,7 +58295,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
           stderr.writeLine("workspace sync: [" &
             (if isClone: "cloned" else: "updated") & "] " &
             resolved.repos[repoIdx].path)
-      elif outcome.reason == "merge-ff-refused":
+      elif outcome.reason == "merge-ff-refused" or
+          (outcome.reason == CheckoutThroughLinkReason and not isClone):
+        # A checkout reached through a symbolic link or junction is refused,
+        # not failed: nothing was attempted, and the executor's message names
+        # the link and the remedy (`checkoutLinkRefusal`).
         checkoutStatus[repoIdx] = ("refused", outcome.stderr)
       elif isClone:
         # RA-23: cloning a newly-declared dependency failed (auth /
@@ -58306,10 +58333,25 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
             ("declared_branch_missing", diagnostic)
           stderr.writeLine("workspace sync: DECLARED BRANCH MISSING for repo '" &
             offender & "' (continuing with the other repos): " & diagnostic)
+        elif outcome.reason in ["clone-cleanup-refused",
+                                CheckoutThroughLinkReason]:
+          # The clone executor refused the checkout path: it would clone
+          # through a symbolic link or junction, or clear something that
+          # resolves to the workspace or an ancestor of it. Its message names
+          # the offender and carries the remedy for exactly that. Access to
+          # the remote is not the problem, so the generic remedy below would
+          # send the operator the wrong way, and it is not added.
+          let diagnostic = outcome.stderr.strip()
+          checkoutStatus[repoIdx] = ("clone_failed",
+            "clone of newly-declared repo refused: " & diagnostic)
+          stderr.writeLine("workspace sync: REFUSED to clone newly-declared " &
+            "repo '" & offender & "' (continuing with the other repos): " &
+            diagnostic)
         else:
           # Principle 2: name the offending repo AND a concrete remedy. This
           # generic path is for auth/network/URL failures; a bad declared
-          # branch was classified above and gets a different remedy.
+          # branch and a refused checkout path were classified above and get
+          # their own remedies.
           let remedy = "ensure read access to '" & repo.fetchUrl &
             "' (auth / network), then re-run 'repro sync'; or run " &
             "'repro ws remove " & repo.name & "' to drop the repository"
@@ -58510,7 +58552,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     let actionTag =
       if wasForceReset: "force_reset" else: syncActionTag(decision.action)
     let message =
-      if wasForceReset and status == "failed":
+      if wasForceReset and status in ["failed", "refused"]:
         # The overwrite line is a claim about what HAPPENED, so it may only be
         # printed when it did. A force-reset can be REFUSED by the executor —
         # `executeForceReset` locates its target relative to the workspace
@@ -58790,6 +58832,23 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     int(osproc.countProcessors()))
   let cacheRoot = args.workspaceRoot / ".repro" / "workspace" / "engine-cache"
 
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`). The fast-forward, rebase
+  # and merge below run git in the checkout directly, not through the VCS
+  # executor that asks this for `repro sync`, so it is asked here: an
+  # existing checkout that is a link, or is reached through one (a committed
+  # `vendor -> ../elsewhere`), is a checkout outside the workspace. It is
+  # neither fetched, observed nor integrated, and is reported as refused. A
+  # missing checkout is cloned, and the clone executor asks it.
+  var linkRefusal = initTable[int, string]()
+  for idx, repo in resolved.repos:
+    let repoAbs = args.workspaceRoot / repo.path
+    if not dirExists(repoAbs) and not symlinkExists(repoAbs):
+      continue
+    let why = checkoutLinkRefusal(repoAbs, args.workspaceRoot)
+    if why.len > 0:
+      linkRefusal[idx] = checkoutLinkRefusalMessage("syncing", repoAbs, why,
+        "the sync")
+
   # Fetch phase, through the engine so it runs under the bounded `vcs/fetch`
   # pool rather than opening one connection per repo.
   var fetchFailure = initTable[string, string]()
@@ -58806,7 +58865,8 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     if args.dryRun: newSeq[ResolvedRepo]()
     else: resolved.repos
   for idx, repo in reposToFetch:
-    if not hasGitEntry(args.workspaceRoot / repo.path):
+    if not hasGitEntry(args.workspaceRoot / repo.path) or
+        linkRefusal.hasKey(idx):
       continue
     let idSeg = safeRepoIdSegment(repo.name) & "-" & $idx
     let actionId = "workspace-mainline-sync-fetch-" & idSeg
@@ -58872,6 +58932,12 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     if roleResolved.isSome:
       obs.roleBranch = roleResolved.get().branch
       obs.roleDeclaredBy = roleDeclarerText(roleResolved.get())
+    if linkRefusal.hasKey(idx):
+      # Not observed: `git status` may rewrite that checkout's index. It
+      # exists, so nothing clones over it, and the report below refuses it.
+      obs.exists = true
+      observations.add(obs)
+      continue
     if not hasGitEntry(repoAbs):
       obs.exists = false
       observations.add(obs)
@@ -59016,6 +59082,17 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
       headAfter: observations[i].headSha,
       message: decision.message,
       diagnostic: decision.refusalReason)
+
+    # A checkout reached through a link outranks every verdict: it was not
+    # observed, and nothing may be done in it.
+    if linkRefusal.hasKey(i):
+      entry.outcome = "checkout_through_link"
+      entry.action = "none"
+      entry.message = "refusing to sync '" & repo.path & "' through a link"
+      entry.diagnostic = linkRefusal[i]
+      anyRefusal = true
+      result.repos.add(entry)
+      continue
 
     # A fetch failure outranks the planner's verdict: it was reached with refs
     # that may be stale, so reporting `up_to_date` would be a fiction.
@@ -60146,6 +60223,20 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
       entry.outcome = pullOutcomeTag(ppoCloned)
     else:
       entry.outcome = pullOutcomeTag(ppoConvergedExisting)
+
+      # NEVER THROUGH A LINK (`checkoutLinkRefusal`): convergence runs git in
+      # the checkout directly, and a checkout that is a link, or is reached
+      # through one (a committed `vendor -> ../elsewhere`), is one outside the
+      # workspace. `--force` does not lift it: it overrides the work-loss gate
+      # below, not where the checkout is.
+      let linked = checkoutLinkRefusal(absPath, args.workspaceRoot)
+      if linked.len > 0:
+        entry.outcome = pullOutcomeTag(ppoFailed)
+        entry.diagnostic = checkoutLinkRefusalMessage("converging", absPath,
+          linked, "`repro workspace pull`")
+        report.repos.add(entry)
+        anyFailure = true
+        continue
 
       # The work-loss gate. Convergence repoints `<revision>` to the remote
       # tip, so any commit on it that the remote does not carry stops being
@@ -68655,7 +68746,7 @@ proc applyCommittedLockRepin(plan: CommittedLockRepinPlan):
 # Unified-Locking-And-Hooks.md §13.5 for `repro.lock`, stage 3c).
 #
 # Two repos can pin each other: `reprobuild`'s flake.lock pins `codetracer`
-# (`codetracer-src`) and its committed repro.lock pins `nim-shm-queue`, while
+# (`codetracer-src`) and its committed repro.lock pins sibling libraries, while
 # each of those reaches `reprobuild` through its own `depends` closure. With a
 # new local commit on both sides, the two pushes refused each other and no
 # ordering terminated: the dependent needs the dependency published first
@@ -82301,7 +82392,7 @@ proc pushArgsOf(c: ReproCommandLinePush): PushArgs =
   # membership came from codetracer's committed lock — 25 repos, `reprobuild`
   # not among them — while the hook fired by its own `git push` walked up to the
   # real workspace, whose 37-repo closure does contain `reprobuild` (through
-  # `nim-shm-queue`). The command published nothing and the gate refused over a
+  # a sibling library). The command published nothing and the gate refused over a
   # repo the command had never considered (reprobuild-pm issue
   # 2026-10-15-codetracer-and-reprobuild-pre-push-gates-deadlock-…; CLI/push.md
   # §"The closure is what the gate requires published").
@@ -82462,6 +82553,19 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
   result.action = "noop"
   let repoAbs = workspaceRoot / repo.path
   if not discoverGitWorktree(identity, repoAbs).ok:
+    return
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`): the reconcile fetches,
+  # fast-forwards, merges or rebases in the checkout directly, and one that
+  # is a link, or is reached through one, is a checkout outside the
+  # workspace.
+  let linked = checkoutLinkRefusal(repoAbs, workspaceRoot)
+  if linked.len > 0:
+    result.stopped = true
+    result.diagnostic = checkoutLinkRefusalMessage("reconciling", repoAbs,
+      linked, "'repro push --sync'")
+    result.remediation = "remove or replace the link on the way to " &
+      repo.path & " so that it is a real directory, then re-run " &
+      "'repro push --sync'"
     return
   let branchRes = gitRunPlainQuery(identity,
     ["-C", repoAbs, "symbolic-ref", "--short", "-q", "HEAD"])
@@ -99504,7 +99608,9 @@ proc certificateNodeVerdict(run: CertificateNodeRun;
       result.outputTrees.add(record.scratchTrees)
     if record.status notin {asSucceeded, asCacheHit, asUpToDate}:
       failed.add(id & " (" & $record.status &
-        (if record.status == asFailed: ", exit code " & $record.exitCode
+        (if record.status == asFailed and record.launched:
+           ", exit code " & $record.exitCode
+         elif record.status == asFailed: ", not started"
          else: "") & ")")
     elif record.launched:
       if record.monitorDepfile.len > 0:

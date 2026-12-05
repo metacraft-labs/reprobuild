@@ -462,6 +462,11 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         let record = tempRoot / "nix-env.txt"
         createDir(fakeBin)
         let fakeNix = fakeBin / "nix"
+        # The derivation is named after the store path, as Nix names a
+        # derivation's `out`: the realisation accepts only the requested
+        # outputs of the derivation it asked for.
+        let fakeDrv = "/nix/store/" & repeat('0', 32) & "-" &
+          shellStore.extractFilename[33 .. ^1] & ".drv"
         writeFile(fakeNix, @[
           "#!/bin/sh",
           # Each call's loader path, then its arguments, so a failure names
@@ -470,15 +475,15 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
             "\"$*\" >> " & quoteShell(record),
           # The selector's evaluation (`nix eval --json --apply`) answers
           # its derivation and default outputs; the realisation's `nix
-          # build --print-out-paths` answers the store path. Anything else
-          # (the receipt's `nix path-info`) answers nothing, so the receipt
-          # names the path without a NAR hash.
+          # build --json` answers that derivation's `out`, the store path.
+          # Anything else (the receipt's `nix path-info`) answers nothing,
+          # so the receipt names the path without a NAR hash.
           "case \" $* \" in",
-          "  *' eval '*) printf '%s\\n' " & quoteShell(
-            "{\"drvPath\":\"/nix/store/" & repeat('0', 32) &
-            "-loader-fallback.drv\",\"outputs\":[\"out\"]}"),
+          "  *' eval '*) printf '%s\\n' " & quoteShell($(%*{
+            "drvPath": fakeDrv, "outputs": ["out"]})),
           "    ;;",
-          "  *' build '*) printf '%s\\n' " & quoteShell(shellStore),
+          "  *' build '*) printf '%s\\n' " & quoteShell($(%*[{
+            "drvPath": fakeDrv, "outputs": {"out": shellStore}}])),
           "    ;;",
           "esac",
           ""

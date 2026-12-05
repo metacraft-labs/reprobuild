@@ -47,7 +47,19 @@ const
 
 type
   ReproRunQuotaError* = object of CatchableError
+    launchedInputs*: seq[int]
+      ## Set by ``offerWithRunQuotaBatch`` only: the indices of the batch's
+      ## requests whose command had been launched when the batch failed. The
+      ## rollback cancelled and reaped them, but they started; every other
+      ## request of the batch failed before a process of it existed. Empty
+      ## everywhere else.
   ReproRunQuotaDeadlockError* = object of ReproRunQuotaError
+  ReproRunQuotaRolledBackLaunchError* = object of ReproRunQuotaError
+    ## Starting a granted command failed AFTER its process was launched
+    ## (the daemon refused ``markRunning``), and the child was cancelled and
+    ## reaped before the error was raised. Every other failure to start a
+    ## granted command happens before any process exists; this type is what
+    ## lets a caller report the two differently.
 
   ReproRunQuotaSession* = ref object
     client: RunQuotaClient
@@ -2723,6 +2735,87 @@ proc runQuotaMissingGroupHint*(missing: RunQuotaMissingGroup): string =
       "An administrator must add the user to `" & missing.name & "`; a " &
       "login session started after that carries the group."
 
+proc serviceManagerRestartRemedy(): string =
+  ## How to restart the service manager a per-user daemon inherits its
+  ## groups from. On Linux the daemon is a transient unit of the user's
+  ## `systemd --user` manager (`systemd-run --user`), which `user@<uid>`
+  ## runs and which outlives every login session while the user lingers.
+  when defined(linux):
+    "as root, `systemctl restart user@" & $getuid() & ".service`, or " &
+      "reboot the host"
+  elif defined(posix):
+    "reboot the host"
+  else:
+    "sign out of every session of the user, or reboot the host"
+
+proc runQuotaDaemonMissingGroupHint*(missing: RunQuotaMissingGroup;
+                                     command = "build"): string =
+  ## The hint for a refusal met by the per-user repro-daemon itself while
+  ## it decides whether to host a ``command`` request (``build``,
+  ## ``watch``); ``missing`` is `runQuotaMissingGroup` read in the daemon's
+  ## process (``found: false`` when the modes do not say which group).
+  ##
+  ## NOT `runQuotaMissingGroupHint`: that one's remedies, a new login
+  ## session and `sg <group>`, act on the CALLER, and the daemon does not
+  ## take its groups from the caller. It inherits them from the service
+  ## manager that started it, which on Linux is the user's `systemd
+  ## --user`: that manager logged in before the user joined the group, and
+  ## it outlives every login session while the user lingers. Measured on a
+  ## fleet host on 2026-12-05: the caller carried `runquota`, the daemon
+  ## (child of a `systemd --user` running since before the grant) did not,
+  ## and only `--daemon off` built. So the hint names the group the daemon
+  ## lacks, says that a new login or `sg` does not reach the daemon, and
+  ## names the remedies that do: restarting that manager, and building
+  ## without the daemon.
+  ##
+  ## NOT EVERY DAEMON IS THE MANAGER'S. Where the manager cannot be reached
+  ## (no user bus), the launcher falls back to a detached fork, logged as
+  ## `backend=posix-fork`, and `repro daemon serve` runs one in the
+  ## starting process. Such a daemon took its groups from the session that
+  ## started it, so restarting the manager does nothing for it and
+  ## `repro daemon stop` does, provided the next daemon is started from a
+  ## session that carries the group. The worker that writes this hint cannot
+  ## tell the two apart (it has already taken the request's environment and,
+  ## on Linux, the caller's cgroup), so the hint names both and how to tell.
+  var reason = ""
+  if missing.found:
+    reason = "This repro-daemon does not carry the group `" &
+      missing.name & "` (gid " & $missing.gid & ") that " & missing.path &
+      " (mode " & toOct(missing.mode, 4) & ") admits"
+    if missing.userIsMember:
+      reason.add ", although its user `" & missing.user & "` is a " &
+        "member of it: it inherited its groups from what started it, " &
+        "normally the user's service manager, which logged in before the " &
+        "user was added."
+    else:
+      reason.add ", and its user `" & missing.user & "` is not a member " &
+        "of it. An administrator must add the user to `" & missing.name &
+        "` first."
+  else:
+    reason = "This repro-daemon may not connect to the socket: it " &
+      "inherited its groups from what started it, normally the user's " &
+      "service manager, which logged in before they last changed (for " &
+      "example, before its user was added to the endpoint's group)."
+  reason & " A new login session, or `sg` around the command, changes the " &
+    "caller's groups, not the daemon's. Restart the service manager that " &
+    "starts the daemon so it starts again with the user's current groups (" &
+    serviceManagerRestartRemedy() & "); a daemon started without one (its " &
+    "log says `backend=posix-fork`, or it was started by `repro daemon " &
+    "serve`) is replaced by `repro daemon stop` and a daemon started from " &
+    "a session that carries the group. Until then `--daemon=auto` runs " &
+    "the " & command & " in the caller's process, and `--daemon=off` does " &
+    "not use the daemon at all."
+
+proc runQuotaDaemonRefusedHint*(failure: RunQuotaEndpointFailure;
+                                command = "build"): string =
+  ## `runQuotaDaemonMissingGroupHint` for an endpoint failure met by the
+  ## daemon's own probe: the group is read from the endpoint's modes only
+  ## for a `refused` failure.
+  let missing =
+    if failure.kind == refRefused: runQuotaMissingGroup(failure.endpoint)
+    else: RunQuotaMissingGroup()
+  runQuotaDaemonMissingGroupHint(missing, command)
+
 proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
   ## What the failure usually means, and what to do about it ("" when there
   ## is nothing to add to the error's own words).
@@ -3302,11 +3395,15 @@ proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
         cleanupErr.msg)
       unresolved.add("lease " & $lease.id.value)
     if cleanupFailures.len == 0:
+      if launched:
+        raise newException(ReproRunQuotaRolledBackLaunchError, err.msg, err)
       raise err
     var message = err.msg & "; cleanup after the failed launch also failed: " &
       cleanupFailures.join("; ")
     if unresolved.len > 0:
       message.add("; unresolved: " & unresolved.join(", "))
+    if launched:
+      raise newException(ReproRunQuotaRolledBackLaunchError, message, err)
     raise newException(ReproRunQuotaError, message, err)
 
 proc startWithRunQuota*(session: ReproRunQuotaSession;
@@ -3359,6 +3456,9 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
           return ReproRunQuotaOffer(
             kind: rqokStarted,
             running: session.startGrantedWithRunQuota(decision.lease, command))
+        except ReproRunQuotaRolledBackLaunchError as err:
+          # Keeps its kind: the command did start before it was rolled back.
+          raise newException(ReproRunQuotaRolledBackLaunchError, err.msg)
         except CatchableError as err:
           raise newException(ReproRunQuotaError, err.msg)
       if decision.lease.active and decision.queued:
@@ -3525,6 +3625,11 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
   # invariant is what lets the rollback below account for every decision
   # without releasing anything twice.
   var unstarted = initTable[uint64, OfferedLease]()
+  # The request whose command is being started right now, or -1. A start
+  # that fails after its process was launched rolls that process back itself
+  # (``ReproRunQuotaRolledBackLaunchError``); the index is what lets the
+  # error below say which request it was.
+  var startingIndex = -1
   try:
     while processed < requests.len:
       let chunk = min(batchLimit, requests.len - processed)
@@ -3546,10 +3651,12 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           raise newException(ReproRunQuotaError,
             "runquota did not return a decision for offered candidate " & $cid)
         if decision.lease.active and not decision.queued:
+          startingIndex = inputIndex
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokStarted,
             running: session.startGrantedWithRunQuota(
               decision.lease, commands[inputIndex]))
+          startingIndex = -1
         elif decision.lease.active and decision.queued:
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokQueued,
@@ -3575,9 +3682,11 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           waitAfterDenial(requests[inputIndex].label,
             requests[inputIndex].commandStatsId, deniedMessage,
             deniedRetryAttempts, firstDeniedMs, deniedRetryBackoff)
+          startingIndex = inputIndex
           result[inputIndex] = session.offerWithRunQuotaRetry(
             requests[inputIndex], commands[inputIndex], deniedRetryAttempts,
             deniedRetryBackoff, firstDeniedMs)
+          startingIndex = -1
       processed += chunk
   except CatchableError as err:
     # The partial ``result`` never reaches the caller, so nothing else can
@@ -3585,11 +3694,24 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
     # the initiating error's text and kind (a static-capacity deadlock stays a
     # deadlock -- the scheduler reports it as a build-level outcome). The
     # initiating exception itself rides along as ``parent``.
+    # Which requests had a process before the rollback cancels them: the
+    # caller reports those as commands that started, and every other one as
+    # never started.
+    var launchedInputs: seq[int]
+    for index, offer in result:
+      if offer.kind == rqokStarted and offer.running.active:
+        launchedInputs.add(index)
+    if startingIndex >= 0 and err of ReproRunQuotaRolledBackLaunchError:
+      launchedInputs.add(startingIndex)
     let rollback = rollbackBatchOwnership(result, unstarted)
     let message = err.msg & rollback
-    if err of ReproRunQuotaDeadlockError:
-      raise newException(ReproRunQuotaDeadlockError, message, err)
-    raise newException(ReproRunQuotaError, message, err)
+    var raised =
+      if err of ReproRunQuotaDeadlockError:
+        (ref ReproRunQuotaError)(newException(ReproRunQuotaDeadlockError,
+          message, err))
+      else: newException(ReproRunQuotaError, message, err)
+    raised.launchedInputs = launchedInputs
+    raise raised
 
 proc pollRunQuotaGrants*(session: ReproRunQuotaSession):
     seq[ReproRunQuotaGrant] =
@@ -3614,6 +3736,12 @@ type
     ## complete frame arrived inside the window, which on its own does not tell
     ## a quiet daemon from a wedged one -- ``probeRunQuotaLiveness`` does.
     frameReceived*: bool
+    requestDeferred*: bool
+      ## No frame, because the GrantNext this read needed could not be
+      ## written within the bound: the daemon was not draining its socket.
+      ## Nothing was sent and the connection is intact; the next read sends
+      ## it. Silence, like any other read that saw no frame -- reported so a
+      ## caller can say so, not so it can fail.
     grants*: seq[ReproRunQuotaGrant]
 
 proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
@@ -3625,6 +3753,13 @@ proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
   ## mid-restart) froze the build engine's scheduler loop with nothing on
   ## screen. This form returns after ``timeoutMs`` either way and keeps the
   ## GrantNext parked, so the caller can keep its own clock and say so.
+  ##
+  ## The bound covers sending the GrantNext as well. A daemon too busy to
+  ## take it within the bound is silence too (``requestDeferred``), judged by
+  ## the caller's clock like any other read that saw no frame; it is not an
+  ## error, since nothing was sent and the connection is intact. Only a
+  ## transport that is broken -- a closed peer, or a frame cut off part-way --
+  ## raises.
   if not session.active:
     raise newException(ReproRunQuotaError, "runquota session is not active")
   try:
@@ -3632,6 +3767,7 @@ proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
     case polled.kind
     of grantPollTimeout:
       result.frameReceived = false
+      result.requestDeferred = polled.writeDeferred
     of grantPollFrame:
       result.frameReceived = true
       for decision in polled.decisions:
@@ -3649,6 +3785,16 @@ proc probeRunQuotaLiveness*(session: ReproRunQuotaSession;
   ## A bounded status round trip on the session's own connection. ``true``
   ## proves the daemon is alive and answering; ``false`` is silence (or a
   ## dead connection). Never blocks longer than ``timeoutMs``.
+  ##
+  ## A silent probe leaves the session usable for the next grant poll: a
+  ## status request that could not be written within the bound was never
+  ## sent and takes no in-flight slot, and one whose answer did not arrive
+  ## in time gives its slot back, its late answer dropped (``runquota_client``
+  ## ``writeRequestFrame`` / ``abandonRequest``). Only a status request cut
+  ## off part-way breaks the connection (it is shut down); a later poll that
+  ## has to send a GrantNext then raises, and one still waiting on a GrantNext
+  ## already sent reads end of input, which is silence the caller's clock
+  ## ends like any other.
   if session.isNil or not session.active:
     return false
   try:

@@ -258,8 +258,6 @@ if [[ -z "${BEARSSL_SRC:-}" ]]; then
     export BEARSSL_SRC
   fi
 fi
-shm_queue_src="$(resolve_shm_queue_src)"
-export SHM_QUEUE_SRC="${shm_queue_src}"
 CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 export CLI_SPEC_SRC
 ENTRYPOINTS_SRC="$(resolve_entrypoints_src)"
@@ -408,7 +406,6 @@ bootstrap_monitor_shim() {
   IO_MON_SHIM_OUT_DIR="$(pwd)/build/lib" \
   IO_MON_SHIM_NIMCACHE_DIR="$(pwd)/build/nimcache/io-mon-shim" \
   IO_MON_BUILD_MODE="${REPROBUILD_BUILD_MODE:-debug}" \
-  SHM_QUEUE_SRC="${shm_queue_src}" \
     preload_shim_link_without_rpath \
     bash "${io_mon_src}/scripts/build_shim.sh"
 }

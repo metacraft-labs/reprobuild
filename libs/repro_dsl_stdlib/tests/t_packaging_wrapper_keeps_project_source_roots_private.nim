@@ -1,8 +1,8 @@
 ## A packaged `repro` does not hand the projects it builds its own source trees.
 ##
 ## WHY. The Nix wrapper used to `--set-default` `CODETRACER_TRACE_FORMAT_NIM_SRC`,
-## `IO_MON_SRC`, `SHM_GSET_SRC`, `SHM_QUEUE_SRC` and
-## `TEST_CERTIFICATES_TOOLS_SRC` to the copies reprobuild was built against.
+## `IO_MON_SRC`, `SHM_GSET_SRC` and `TEST_CERTIFICATES_TOOLS_SRC` to the
+## copies reprobuild was built against.
 ## Those are also project variables: codetracer's `config.nims` takes each of
 ## them, when set, ahead of the workspace sibling. A `repro build`'s actions
 ## inherit the wrapper's environment, so a caller that left one unset got
@@ -63,8 +63,8 @@ suite "a packaged repro keeps project-visible source roots private":
     defer: removeDir(root)
     let private = engineSourceRootName("IO_MON_SRC")
     var saved: seq[(string, string, bool)]
-    for name in ["IO_MON_SRC", private, "SHM_QUEUE_SRC",
-                 engineSourceRootName("SHM_QUEUE_SRC"),
+    for name in ["IO_MON_SRC", private, "SHM_GSET_SRC",
+                 engineSourceRootName("SHM_GSET_SRC"),
                  SeededSourceEnvironmentVar]:
       saved.add((name, getEnv(name), existsEnv(name)))
     defer:
@@ -73,22 +73,22 @@ suite "a packaged repro keeps project-visible source roots private":
     for (name, _, _) in saved:
       delEnv(name)
 
-    # The wrapper supplied IO_MON_SRC privately; the caller set SHM_QUEUE_SRC
+    # The wrapper supplied IO_MON_SRC privately; the caller set SHM_GSET_SRC
     # itself, and the wrapper's private copy of it must not displace that.
     putEnv(private, root)
-    putEnv("SHM_QUEUE_SRC", "/caller/shm-queue")
-    putEnv(engineSourceRootName("SHM_QUEUE_SRC"), root)
+    putEnv("SHM_GSET_SRC", "/caller/shm-gset")
+    putEnv(engineSourceRootName("SHM_GSET_SRC"), root)
     seedSourcePackageEnvironment(engineSourceRootSeeds())
 
     check getEnv("IO_MON_SRC") == root
-    check getEnv("SHM_QUEUE_SRC") == "/caller/shm-queue"
+    check getEnv("SHM_GSET_SRC") == "/caller/shm-gset"
     check "IO_MON_SRC" in seededSourcePackageEnvironmentNames()
-    check "SHM_QUEUE_SRC" notin seededSourcePackageEnvironmentNames()
+    check "SHM_GSET_SRC" notin seededSourcePackageEnvironmentNames()
 
     let withheld = withheldSeededSourceRoots()
     checkpoint("withheld: " & withheld.join(" "))
     check "IO_MON_SRC=" in withheld
-    check "SHM_QUEUE_SRC=" notin withheld
+    check "SHM_GSET_SRC=" notin withheld
     for entry in withheld:
       check entry.endsWith("=")
 

@@ -294,8 +294,6 @@ sibling_first() { # sibling_first <ENV_VAR> <sibling> <marker>
 }
 SHM_GSET_SRC=$(sibling_first SHM_GSET_SRC ../nim-shm-gset/src shm_gset.nim) \
   stage SHM_GSET_SRC nim-shm-gset/src shm_gset.nim
-SHM_QUEUE_SRC=$(sibling_first SHM_QUEUE_SRC ../nim-shm-queue/src shm_queue.nim) \
-  stage SHM_QUEUE_SRC nim-shm-queue/src shm_queue.nim
 CLI_SPEC_SRC=$(sibling_first CLI_SPEC_SRC ../nim-cli-spec/src clispec.nim) \
   stage CLI_SPEC_SRC nim-cli-spec/src clispec.nim
 ENTRYPOINTS_SRC=$(sibling_first ENTRYPOINTS_SRC ../nim-entrypoints/src entrypoints.nim) \

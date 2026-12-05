@@ -375,7 +375,6 @@ proc reprobuildToolWrapperValues*(dist: Distribution): seq[(string, string)] =
     ("REPRO_ENGINE_CODETRACER_TRACE_FORMAT_NIM_SRC", src & "/codetracer-trace-format-nim"),
     ("REPRO_ENGINE_IO_MON_SRC", src & "/io-mon/src"),
     ("REPRO_ENGINE_SHM_GSET_SRC", src & "/nim-shm-gset/src"),
-    ("REPRO_ENGINE_SHM_QUEUE_SRC", src & "/nim-shm-queue/src"),
     ("CLI_SPEC_SRC", src & "/nim-cli-spec/src"),
     ("ENTRYPOINTS_SRC", src & "/nim-entrypoints/src"),
     ("CONFUTILS_SRC", src & "/nim-confutils"),

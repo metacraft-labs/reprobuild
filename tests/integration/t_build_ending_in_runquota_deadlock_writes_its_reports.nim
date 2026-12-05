@@ -177,6 +177,10 @@ proc checkDeadlockedAction(item: JsonNode) =
   checkpoint($item)
   check item{"status"}.getStr == "asFailed"
   check item{"reason"}.getStr == DeadlockReason
+  # It never started: no process ran, so there is no exit status to report
+  # and `exitCode` keeps the 0 every action records before a launch.
+  check item.hasKey("launched") and not item{"launched"}.getBool(true)
+  check item{"exitCode"}.getInt(-1) == 0
   check item{"stderr"}.getStr.contains(DeadlockText)
   check item{"stderr"}.getStr.contains(BudgetText)
 

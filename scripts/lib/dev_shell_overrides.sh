@@ -975,8 +975,8 @@ dev_shell_tree_has_flake_nix() {
 #     declaring the pin would excuse a stale checkout. The remedy is to bring
 #     the checkout up to its pin.
 #
-# The second case used to be reported as the first: a `nim-shm-queue`
-# checkout seven commits behind its pin `8dff4ad` failed the pre-commit
+# The second case used to be reported as the first: a sibling library
+# checkout seven commits behind its pin failed the pre-commit
 # `just lint` with "add a flake.nix to that repository", and neither remedy it
 # named was right.
 #

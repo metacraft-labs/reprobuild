@@ -285,12 +285,11 @@ package reprobuild:
 
     # THE SIBLING NIM LIBRARIES THIS REPOSITORY IMPORTS, DECLARED.
     #
-    # Each of the six names a workspace PROJECT whose ``repro.nim``
+    # Each of the five names a workspace PROJECT whose ``repro.nim``
     # declares a ``library`` and NO ``executable``:
     #
     #   reprobuild-test-adapters -> ``library repro_test_adapters`` (src/)
     #   nim-stackable-hooks      -> ``library stackable_hooks``     (src/)
-    #   nim-shm-queue            -> ``library shm_queue``           (src/)
     #   nim-cli-spec             -> ``library clispec``             (src/)
     #   nim-entrypoints          -> ``library entrypoints``         (src/)
     #   test-certificates-tools  -> ``library test_certificates``   (src/)
@@ -307,8 +306,7 @@ package reprobuild:
     # before this, these three trees were inputs of every compile in this
     # repository and appeared in no dependency graph, so no lock recorded them
     # and nothing invalidated on their change. Same shape as ``io-mon/repro.nim``'s
-    # ``"nim-stackable-hooks"`` / ``"nim-shm-queue"``,
-    # ``nim-agents/repro.nim``'s ``"nim-acp"`` / ``"nim-agent-harbor"``, and
+    # ``"nim-stackable-hooks"``, ``nim-agents/repro.nim``'s ``"nim-acp"`` / ``"nim-agent-harbor"``, and
     # ``isonim-tui/repro.nim``'s four.
     #
     # PURE-SOURCE LIBRARIES ONLY, AND THAT IS NOT A STYLE CHOICE. The
@@ -345,7 +343,6 @@ package reprobuild:
     # no develop override for it.
     "reprobuild-test-adapters"
     "nim-stackable-hooks"
-    "nim-shm-queue"
     # clispec: the ``cli:`` description language and typed CLI model
     # ``repro_project_dsl`` builds every ``executable … cli:`` block on. Same
     # SC-11 channel and the same one-change rule: this line and its
@@ -1126,11 +1123,11 @@ package reprobuild:
     # them inputs of every compile in this repository that appeared in no
     # dependency graph: nothing recorded them in a lock, nothing invalidated
     # a compile when they changed, and ``repro develop`` / ``repro flake
-    # override-args`` could not see them. Three of the five are now declared
-    # as what they are — ``uses: "reprobuild-test-adapters"`` /
-    # ``"nim-stackable-hooks"`` / ``"nim-shm-queue"`` in the ``uses:`` block
-    # above (Cross-Repo-Source-Consumption §4.2a, SC-11) — and their entries
-    # here are gone. The engine threads each producer's ``exportedPath`` onto
+    # override-args`` could not see them. Three of the five are gone from it:
+    # one is no longer imported by anything here, and two are declared as
+    # what they are — ``uses: "reprobuild-test-adapters"`` /
+    # ``"nim-stackable-hooks"`` in the ``uses:`` block above
+    # (Cross-Repo-Source-Consumption §4.2a, SC-11). The engine threads each producer's ``exportedPath`` onto
     # every ``nim c`` in this repository through
     # ``ProducerAuxPaths.nimPathDirs``, which is strictly more than the
     # ``--path:`` these entries used to supply, because it also folds the

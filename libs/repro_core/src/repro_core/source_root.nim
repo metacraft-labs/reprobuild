@@ -94,7 +94,6 @@ const
     ("CODETRACER_TRACE_FORMAT_NIM_SRC", "codetracer-trace-format-nim"),
     ("IO_MON_SRC", "io-mon/src"),
     ("SHM_GSET_SRC", "nim-shm-gset/src"),
-    ("SHM_QUEUE_SRC", "nim-shm-queue/src"),
     ("CLI_SPEC_SRC", "nim-cli-spec/src"),
     ("ENTRYPOINTS_SRC", "nim-entrypoints/src"),
     ("CONFUTILS_SRC", "nim-confutils"),
@@ -136,7 +135,6 @@ const
     "CODETRACER_TRACE_FORMAT_NIM_SRC",
     "IO_MON_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "TEST_CERTIFICATES_TOOLS_SRC",
   ]
 

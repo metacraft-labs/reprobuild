@@ -1,4 +1,4 @@
-## Two deletes whose target came from committed content, and could name a
+## Deletes whose target came from committed content, and could name a
 ## directory or file the command does not own.
 ##
 ##   * `repro develop --all --reset` re-clones a drifted dependency checkout
@@ -26,6 +26,20 @@
 ## `--reset` then deleted. Now a delete steered by committed content goes
 ## through no link below its root, and `--reset` refuses a link at the target
 ## or on its path.
+##
+## The half-clone cleanup of a clone (`executeClone`) had the same defect:
+## it deleted the resolved target of a directory without `.git` at a manifest
+## checkout path, so a path through a committed `vendor -> ../elsewhere`, or a
+## link at the checkout path itself, emptied a directory outside the
+## workspace. Now a clone refuses a link on the way to its target, its
+## cleanup deletes through no link below the workspace root, and a link at the
+## checkout path is unlinked rather than followed. The refusal carries its own
+## remedy to the user, not the one for an unreadable remote.
+## `--force-sync` (`git reset --hard` + `git clean -ffdx`) overwrote a
+## checkout outside the workspace through the same links, and a plain
+## `repro sync` fast-forwarded one, as did `sync --mainline` and
+## `workspace pull`. Each now refuses a link at the checkout path or on the
+## way to it, and leaves the checkout outside untouched.
 ##
 ## Each case plants victims holding a file, runs the command, and asserts the
 ## victims survive and the refusal says REFUSED. The reset case first runs
@@ -340,3 +354,245 @@ suite "deletes fed by lock and manifest values stay on what they own":
           readFile(real / "untracked-keep.txt") == "precious\n"
         check dirExists(real / ".git")
         check must("git rev-parse HEAD", real) == realHead
+
+  test "a half-clone cleanup deletes nothing through a link on the checkout path":
+    # `executeClone` removes a directory without `.git` at a checkout path
+    # before it clones there (an interrupted clone's leftover). It used to
+    # remove the RESOLVED directory, so a manifest path that ran through a
+    # link emptied a directory outside the workspace: `vendor -> ../elsewhere`
+    # committed above `vendor/dep`, or a link at the checkout path itself.
+    when defined(windows):
+      skip("POSIX symlinks in the committed fixture")
+    else:
+      require fileExists(reproBin)
+      let root = createTempDir("repro-clone-cleanup-link-", "")
+      defer: removeDir(root)
+      let lib = root / "lib.git"
+      discard must(Git & " init -q --bare " & q(lib))
+      discard must(Git & " clone -q " & q(lib) & " " & q(root / "lib-work"))
+      writeFile(root / "lib-work" / "f.txt", "one\n")
+      discard must(Git & " add f.txt && " & Git & " commit -q -m one && " &
+        Git & " push -q origin HEAD:main", root / "lib-work")
+      # Directories outside the workspace, not git checkouts, each holding a
+      # file: what the two checkout paths resolve to.
+      let nested = root / "elsewhere" / "dep"
+      let leafTarget = root / "elsewhere2"
+      createDir(nested)
+      createDir(leafTarget)
+      writeFile(nested / "keep.txt", "precious\n")
+      writeFile(leafTarget / "keep.txt", "precious\n")
+      let ws = root / "ws"
+      createDir(ws / "projects")
+      createDir(ws / "repos")
+      createSymlink("../elsewhere", ws / "vendor")
+      createSymlink("../elsewhere2", ws / "leaf")
+      proc fragment(name, path: string): string =
+        "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
+        "mainline = \"main\"\nname = \"" & name & "\"\npath = \"" & path &
+        "\"\nremote = \"origin\"\nrevision = \"main\"\n"
+      writeFile(ws / "repos" / "dep.toml", fragment("dep", "vendor/dep"))
+      writeFile(ws / "repos" / "leafdep.toml", fragment("leafdep", "leaf"))
+      writeFile(ws / "projects" / "linked.toml",
+        "schema = \"reprobuild.workspace.project.v1\"\n\n" &
+        "[project]\nname = \"linked\"\n\n" &
+        "[[remote]]\nname = \"origin\"\nfetch = \"file://" & lib & "\"\n\n" &
+        "includes = [\"repos/dep.toml\", \"repos/leafdep.toml\"]\n")
+      discard must(Git & " init -q " & q(ws))
+      discard must(Git & " add -A && " & Git & " commit -q -m fixture", ws)
+      check must("git ls-files -s vendor", ws).startsWith("120000")
+      check must("git ls-files -s leaf", ws).startsWith("120000")
+      let r = sh(q(reproBin) & " workspace enable linked --workspace-root=" &
+        q(ws) & " 2>&1", ws, isolatedEnv(root))
+      checkpoint(r.output)
+      # Nothing outside the workspace was deleted, or cloned into.
+      for victim in [nested, leafTarget]:
+        checkpoint(victim)
+        check fileExists(victim / "keep.txt") and
+          readFile(victim / "keep.txt") == "precious\n"
+        check not dirExists(victim / ".git")
+      # A link on the way to the checkout is refused, and the run says so,
+      # with the refusal's own remedy and not the one for an unreadable
+      # remote.
+      check r.code != 0
+      check "REFUSED to clone newly-declared repo 'vendor/dep'" in r.output
+      check "REFUSED: not cloning into " & (ws / "vendor" / "dep") & ": " &
+        (ws / "vendor") & " is a symbolic link" in r.output
+      check "Remedy: remove or replace the link yourself" in r.output
+      check "ensure read access" notin r.output
+      check symlinkExists(ws / "vendor")
+      # A link AT the checkout path is unlinked, never followed, and the
+      # clone lands in a real directory there.
+      check not symlinkExists(ws / "leaf")
+      check dirExists(ws / "leaf" / ".git")
+
+  test "force-sync does not reset or clean through a link on the checkout path":
+    # `--force-sync` overwrites a dirty checkout with `git reset --hard` and
+    # `git clean -ffdx`. A manifest checkout path that ran through a link
+    # (`vendor -> ../elsewhere` above `vendor/dep`, or a link at `leaf`
+    # itself) made both run in a checkout outside the workspace, deleting
+    # its untracked files and its commits' work, at exit 0.
+    when defined(windows):
+      skip("POSIX symlinks in the committed fixture")
+    else:
+      require fileExists(reproBin)
+      let root = createTempDir("repro-force-reset-link-", "")
+      defer: removeDir(root)
+      let lib = root / "lib.git"
+      discard must(Git & " init -q --bare " & q(lib))
+      discard must(Git & " clone -q " & q(lib) & " " & q(root / "lib-work"))
+      writeFile(root / "lib-work" / "f.txt", "one\n")
+      discard must(Git & " add f.txt && " & Git & " commit -q -m one && " &
+        Git & " push -q origin HEAD:main", root / "lib-work")
+      # Checkouts of the repo outside the workspace, each with a commit of
+      # its own, an edit and an untracked file: what force-sync would take.
+      let nested = root / "elsewhere" / "dep"
+      let leafTarget = root / "elsewhere2"
+      createDir(root / "elsewhere")
+      var heads: seq[string]
+      for victim in [nested, leafTarget]:
+        discard must(Git & " clone -q " & q(lib) & " " & q(victim))
+        writeFile(victim / "mine.txt", "mine\n")
+        discard must(Git & " add mine.txt && " & Git & " commit -q -m mine",
+          victim)
+        writeFile(victim / "f.txt", "edited\n")
+        writeFile(victim / "untracked-keep.txt", "precious\n")
+        heads.add(must("git rev-parse HEAD", victim))
+      let ws = root / "ws"
+      createDir(ws / "projects")
+      createDir(ws / "repos")
+      createSymlink("../elsewhere", ws / "vendor")
+      createSymlink("../elsewhere2", ws / "leaf")
+      proc fragment(name, path: string): string =
+        "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
+        "mainline = \"main\"\nname = \"" & name & "\"\npath = \"" & path &
+        "\"\nremote = \"origin\"\nrevision = \"main\"\n"
+      writeFile(ws / "repos" / "dep.toml", fragment("dep", "vendor/dep"))
+      writeFile(ws / "repos" / "leafdep.toml", fragment("leafdep", "leaf"))
+      writeFile(ws / "projects" / "linked.toml",
+        "schema = \"reprobuild.workspace.project.v1\"\n\n" &
+        "[project]\nname = \"linked\"\n\n" &
+        "[[remote]]\nname = \"origin\"\nfetch = \"file://" & lib & "\"\n\n" &
+        "includes = [\"repos/dep.toml\", \"repos/leafdep.toml\"]\n")
+      discard must(Git & " init -q " & q(ws))
+      discard must(Git & " add -A && " & Git & " commit -q -m fixture", ws)
+      check must("git ls-files -s vendor", ws).startsWith("120000")
+      check must("git ls-files -s leaf", ws).startsWith("120000")
+      let r = sh(q(reproBin) & " workspace sync linked --workspace-root=" &
+        q(ws) & " --force-sync --yes 2>&1", ws, isolatedEnv(root))
+      checkpoint(r.output)
+      # Nothing outside the workspace was reset or cleaned.
+      for i, victim in [nested, leafTarget]:
+        checkpoint(victim)
+        check must("git rev-parse HEAD", victim) == heads[i]
+        check readFile(victim / "f.txt") == "edited\n"
+        check fileExists(victim / "mine.txt")
+        check fileExists(victim / "untracked-keep.txt") and
+          readFile(victim / "untracked-keep.txt") == "precious\n"
+      # Both are refused, each naming its link, with a remedy.
+      check r.code != 0
+      check "REFUSED: not force-resetting " & (ws / "vendor" / "dep") &
+        ": " & (ws / "vendor") & " is a symbolic link" in r.output
+      check "REFUSED: not force-resetting " & (ws / "leaf") & ": " &
+        (ws / "leaf") & " is a symbolic link" in r.output
+      check "Remedy: remove or replace the link yourself" in r.output
+      check symlinkExists(ws / "vendor") and symlinkExists(ws / "leaf")
+
+  test "sync, sync --mainline and pull update nothing through a link on the checkout path":
+    # A plain `repro sync` fast-forwards a clean checkout that is behind its
+    # remote, `sync --mainline` fast-forwards it onto the mainline, and
+    # `workspace pull` converges it onto the manifest revision. A manifest
+    # checkout path that ran through a link (`vendor -> ../elsewhere` above
+    # `vendor/dep`, or a link at `leaf` itself) made each of them write the
+    # tracked files of a checkout outside the workspace.
+    when defined(windows):
+      skip("POSIX symlinks in the committed fixture")
+    else:
+      require fileExists(reproBin)
+      let root = createTempDir("repro-sync-link-", "")
+      defer: removeDir(root)
+      let lib = root / "lib.git"
+      discard must(Git & " init -q --bare " & q(lib))
+      discard must(Git & " clone -q " & q(lib) & " " & q(root / "lib-work"))
+      writeFile(root / "lib-work" / "f.txt", "one\n")
+      discard must(Git & " add f.txt && " & Git & " commit -q -m one && " &
+        Git & " push -q origin HEAD:main", root / "lib-work")
+      # Clean checkouts of the repo outside the workspace, at the first
+      # commit and tracking `main`: what the links lead to.
+      let nested = root / "elsewhere" / "dep"
+      let leafTarget = root / "elsewhere2"
+      createDir(root / "elsewhere")
+      for victim in [nested, leafTarget]:
+        discard must(Git & " clone -q --branch main " & q(lib) & " " &
+          q(victim))
+      let first = must("git rev-parse HEAD", nested)
+      let ws = root / "ws"
+      createDir(ws / "projects")
+      createDir(ws / "repos")
+      createDir(ws / ".repro")
+      createSymlink("../elsewhere", ws / "vendor")
+      createSymlink("../elsewhere2", ws / "leaf")
+      proc fragment(name, path: string): string =
+        "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
+        "mainline = \"main\"\nname = \"" & name & "\"\npath = \"" & path &
+        "\"\nremote = \"origin\"\nrevision = \"main\"\n"
+      writeFile(ws / "repos" / "dep.toml", fragment("dep", "vendor/dep"))
+      writeFile(ws / "repos" / "leafdep.toml", fragment("leafdep", "leaf"))
+      writeFile(ws / "repos" / "realdep.toml", fragment("realdep", "real"))
+      writeFile(ws / "projects" / "linked.toml",
+        "schema = \"reprobuild.workspace.project.v1\"\n\n" &
+        "[project]\nname = \"linked\"\n\n" &
+        "[[remote]]\nname = \"origin\"\nfetch = \"file://" & lib & "\"\n\n" &
+        "includes = [\"repos/dep.toml\", \"repos/leafdep.toml\", " &
+        "\"repos/realdep.toml\"]\n")
+      writeFile(ws / ".repro" / "workspace-state.toml",
+        "schema = \"reprobuild.workspace.state.v1\"\n\n" &
+        "[workspace]\nproject = \"linked\"\nprojects = [\"linked\"]\n")
+      discard must(Git & " init -q " & q(ws))
+      discard must(Git & " add -A && " & Git & " commit -q -m fixture", ws)
+      check must("git ls-files -s vendor", ws).startsWith("120000")
+      check must("git ls-files -s leaf", ws).startsWith("120000")
+      # The positive control: a real checkout in the workspace, at the
+      # first commit as well.
+      discard must(Git & " clone -q --branch main " & q(lib) & " " &
+        q(ws / "real"))
+      # The remote moves on.
+      writeFile(root / "lib-work" / "f.txt", "two\n")
+      discard must(Git & " commit -q -am two && " & Git &
+        " push -q origin HEAD:main", root / "lib-work")
+      let second = must("git rev-parse HEAD", root / "lib-work")
+      proc outsideUntouched() =
+        for victim in [nested, leafTarget]:
+          checkpoint(victim)
+          check must("git rev-parse HEAD", victim) == first
+          check readFile(victim / "f.txt") == "one\n"
+          check must("git status --porcelain", victim) == ""
+        check symlinkExists(ws / "vendor") and symlinkExists(ws / "leaf")
+      let wsArg = " --workspace-root=" & q(ws)
+      let synced = sh(q(reproBin) & " workspace sync linked" & wsArg &
+        " 2>&1", ws, isolatedEnv(root))
+      checkpoint(synced.output)
+      outsideUntouched()
+      check must("git rev-parse HEAD", ws / "real") == second
+      check synced.code != 0
+      check "REFUSED: not fast-forwarding " & (ws / "vendor" / "dep") & ": " &
+        (ws / "vendor") & " is a symbolic link" in synced.output
+      check "REFUSED: not fast-forwarding " & (ws / "leaf") & ": " &
+        (ws / "leaf") & " is a symbolic link" in synced.output
+      check "Remedy: remove or replace the link yourself" in synced.output
+      let mainline = sh(q(reproBin) & " workspace sync linked" & wsArg &
+        " --mainline --json 2>&1", ws, isolatedEnv(root))
+      checkpoint(mainline.output)
+      outsideUntouched()
+      check mainline.code != 0
+      check "checkout_through_link" in mainline.output
+      check "REFUSED: not syncing " & (ws / "vendor" / "dep") in
+        mainline.output
+      check "REFUSED: not syncing " & (ws / "leaf") in mainline.output
+      let pulled = sh(q(reproBin) & " workspace pull" & wsArg & " 2>&1", ws,
+        isolatedEnv(root))
+      checkpoint(pulled.output)
+      outsideUntouched()
+      check pulled.code != 0
+      check "REFUSED: not converging " & (ws / "vendor" / "dep") in
+        pulled.output
+      check "REFUSED: not converging " & (ws / "leaf") in pulled.output

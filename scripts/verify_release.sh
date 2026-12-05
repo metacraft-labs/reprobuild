@@ -110,7 +110,6 @@ required_sources=(
   src/io-mon/src/io_mon.nim
   src/nim-stackable-hooks/src/stackable_hooks.nim
   src/nim-shm-gset/src/shm_gset.nim
-  src/nim-shm-queue/src/shm_queue.nim
   src/nim-cli-spec/src/clispec.nim
   src/nim-entrypoints/src/entrypoints.nim
   src/nim-confutils/confutils/clispec_config.nim

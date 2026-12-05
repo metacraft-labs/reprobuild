@@ -1,4 +1,4 @@
-from repro_core/process_streams import drainStream
+from repro_core/process_streams import drainStream, drainStdoutAndStderr
 import std/[algorithm, json, options, os, osproc, sequtils, sets, streams, strtabs, strutils, tables, tempfiles, times, net, jsonutils]
 from std/sysrand import urandom
 
@@ -7394,11 +7394,14 @@ proc nixEdgeEnvironment(confDir, dataHome: string): seq[string] =
     "NIX_DATA_HOME=" & dataHome]
 
 proc runHostNix(nix: string; args, environment: openArray[string];
-                workingDir = ""): tuple[output: string; exitCode: int] =
+                workingDir = ""; mergeStderr = true):
+    tuple[output, errorOutput: string; exitCode: int] =
   ## Run the host's Nix with `hostNixEnvironment` (the caller's environment
   ## minus loader controls) overlaid with `environment` (`KEY=value`
-  ## entries), in `workingDir` ("" is this process's), and return merged
-  ## stdout/stderr and the exit code.
+  ## entries), in `workingDir` ("" is this process's), and return its output
+  ## and the exit code. With `mergeStderr` the output is stdout and stderr
+  ## merged and `errorOutput` is ""; without it, `output` is stdout alone and
+  ## `errorOutput` is stderr, both drained at once.
   ## Uncontrolled deliberately: a built-in edge runs the developer's own Nix
   ## against the developer's own store, as the `"nix"` provisioner's helper
   ## does.
@@ -7406,11 +7409,16 @@ proc runHostNix(nix: string; args, environment: openArray[string];
   for entry in environment:
     let eq = entry.find('=')
     env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+  let options: set[ProcessOption] =
+    if mergeStderr: {poStdErrToStdOut} else: {}
   var p = uncontrolledStartProcess(nix, args = args, env = env,
-    workingDir = workingDir, options = {poStdErrToStdOut})
+    workingDir = workingDir, options = options)
   try:
-    let output = drainStream(p.outputStream)
-    result = (output: output, exitCode: p.waitForExit())
+    if mergeStderr:
+      result.output = drainStream(p.outputStream)
+    else:
+      (result.output, result.errorOutput) = drainStdoutAndStderr(p)
+    result.exitCode = p.waitForExit()
   finally:
     p.close()
 
@@ -7590,6 +7598,72 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
     result.exitCode = 1
     result.stderr = err.msg
 
+proc nixBuildOutputPaths*(json, drv, outputs: string): seq[string] =
+  ## The store paths `nix build --json` reported on stdout for `drv^outputs`,
+  ## in the order Nix reported them, and nothing else. `outputs` is `*` or
+  ## output names joined by commas.
+  ##
+  ## Raises `ValueError` for anything that is not exactly that derivation's
+  ## requested outputs: not one result, another derivation, an output not
+  ## requested or one missing, or a path that is not the output's store path.
+  ## Nix names an output `<drv name>` for `out` and `<drv name>-<output>`
+  ## otherwise, so a path whose name does not follow from the derivation's is
+  ## refused too: a closure path (a dependency Nix fetched) can never pass.
+  let node =
+    try: parseJson(json)
+    except JsonParsingError, ValueError:
+      raise newException(ValueError, "not the JSON `nix build --json` " &
+        "writes: " & getCurrentExceptionMsg() & ": " & json.strip())
+  if node.kind != JArray or node.len != 1 or node[0].kind != JObject:
+    raise newException(ValueError, "expected one build result, got: " &
+      json.strip())
+  let entry = node[0]
+  let reported = entry{"drvPath"}.getStr()
+  if reported != drv:
+    raise newException(ValueError, "the result is for " &
+      (if reported.len > 0: reported else: "no derivation") & ", not " & drv)
+  let outs = entry{"outputs"}
+  if outs.isNil or outs.kind != JObject or outs.len == 0:
+    raise newException(ValueError, "the result for " & drv &
+      " names no outputs")
+  let wanted =
+    if outputs == "*": newSeq[string]()
+    else: outputs.split(',')
+  let storePrefix = PortableNixStoreDir & "/"
+  let drvBase = drv.extractFilename
+  # `<hash>-<name>.drv`: the name follows the 32-character hash and its dash.
+  let drvName =
+    if drvBase.len > 33 and drvBase[32] == '-':
+      drvBase[33 ..< drvBase.len - ".drv".len]
+    else:
+      raise newException(ValueError, "not a derivation path: " & drv)
+  for name, value in outs:
+    if wanted.len > 0 and name notin wanted:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " was not requested (" & outputs & ")")
+    if value.kind != JString:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " has no store path")
+    let path = value.getStr()
+    let base = path.extractFilename
+    let expectedName =
+      if name == "out": drvName else: drvName & "-" & name
+    if not path.startsWith(storePrefix) or
+        path.len <= storePrefix.len or
+        '/' in path[storePrefix.len .. ^1] or
+        base.len <= 33 or base[32] != '-' or
+        base[33 .. ^1] != expectedName:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " is not that output's store path: " & path)
+    if path in result:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " repeats " & path)
+    result.add(path)
+  for name in wanted:
+    if outs{name}.isNil:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " is missing from the result")
+
 proc runNixRealise*(drvPathFile, outputsFile, executable, receipt,
                     nix: string): int =
   ## The process of a Nix tool's `nix-realise` edge (``repro internal
@@ -7627,20 +7701,26 @@ proc runNixRealise*(drvPathFile, outputsFile, executable, receipt,
     if not isNixOutputsSpec(outputs):
       raise newException(ValueError, outputsFile &
         " does not hold an output specification: " & outputs)
+  # The outputs are read from `--json` on stdout alone. Nix's progress goes
+  # to stderr, and on a store that has to fetch the closure it lists every
+  # path it will fetch, one store path per line. When that was merged into
+  # the output and read as the realisation, a cold store's receipt named the
+  # whole closure, and the unwrapped `gcc-*` (which sorts before
+  # `gcc-wrapper-*` and also holds `bin/gcc`) went first, and the recipe
+  # compile linked with the unwrapped compiler (`cannot find Scrt1.o`).
   let run = runHostNix(nix, ["--extra-experimental-features", "nix-command",
-    "build", "--no-link", "--print-out-paths", "--", drv & "^" & outputs], [])
-  # Nix's progress is merged into the output: the realised paths are the
-  # lines that name a store path and are not a derivation.
-  var outPaths: seq[string]
-  for line in run.output.splitLines():
-    let candidate = line.strip()
-    if candidate.startsWith(PortableNixStoreDir & "/") and
-        not candidate.endsWith(".drv") and ' ' notin candidate and
-        candidate notin outPaths:
-      outPaths.add(candidate)
-  if run.exitCode != 0 or outPaths.len == 0:
+    "build", "--no-link", "--json", "--", drv & "^" & outputs], [],
+    mergeStderr = false)
+  if run.exitCode != 0:
     raise newException(OSError, "nix build of " & drv & "^" & outputs &
-      " failed (exit " & $run.exitCode & "): " & run.output.strip())
+      " failed (exit " & $run.exitCode & "): " &
+      (run.errorOutput.strip() & "\n" & run.output.strip()).strip())
+  var outPaths =
+    try: nixBuildOutputPaths(run.output, drv, outputs)
+    except ValueError:
+      raise newException(OSError, "nix build of " & drv & "^" & outputs &
+        " did not report that derivation's outputs: " &
+        getCurrentExceptionMsg())
   # The output holding the executable goes first. When the first output
   # already holds it, nothing moves: an executable path present in two
   # outputs (`bin/` in both `out` and `bin`) keeps the order Nix printed.
@@ -7899,9 +7979,13 @@ proc nixSelectorEvalEdges*(selector, workspaceRoot, storeRoot: string;
   eval.argv = @[NixEvalProvisionerName, installable]
   result.actions = @[eval]
 
-const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v2"
+const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v3"
   ## v2: the receipt carries each output's NAR hash (`repro_core/nix_receipt`).
   ## A v1 record's receipt names paths only, so it is not served.
+  ## v3: the receipt names only the derivation's outputs (`runNixRealise`
+  ## reads `nix build --json`). A v2 record realised on a store that had to
+  ## fetch the closure names every fetched path, and its first path can be
+  ## the unwrapped compiler, so it is not served.
 
 proc nixToolProvisionEdgeId(useDef: InterfaceToolUse;
                             plan: NixAcquisitionPlan): string =

@@ -912,36 +912,27 @@ proc recordMaterialisedInstance*(registry: var ServiceInstanceRegistry;
   ## `repro_resources`'s; and it would make the decision function
   ## effectful, which is what L6 built its purity argument on.
   ##
-  ## THE REFUSAL BELOW, AND WHAT IT ACTUALLY PREVENTS. It used to say
-  ## that an instance with no holder "would be reaped by the next
-  ## sweep". That was false, and not only because the sweep could not
-  ## reap an instance record at all before the reap handler above
-  ## existed: an empty holder set makes `mergeHolderDeadlines` produce
-  ## `effective = none`, and `reaper.isReapable` NEVER reaps a `none`
-  ## record. The truth is the opposite and is a stronger reason to
-  ## refuse — a holder-less instance would be UNREAPABLE AND PERMANENT.
-  ##
-  ## It cannot be made reapable from here either. `none` means "no dated
-  ## holder, or at least one `keep` holder pinning this with no expiry",
-  ## and teaching the sweep to reap `none` would destroy every
-  ## `keep`-pinned state in the whole lease lane. State-record v4 did
-  ## narrow the filed rule-3 gap: the record now separates the two cases
-  ## (`keepHolders` names the pinners, `keepHoldersKnown` says the list
-  ## is complete), so a holder-less v4 record is DISTINGUISHABLE from a
-  ## pinned one. Making the sweep act on that is a change to the reaper's
-  ## own gate and the lease lane's contract, not to this proc. So the
-  ## record is still refused here, at the point where the caller either
-  ## has a holder or does not — which is cheaper than any sweep-side
-  ## rule and cannot be wrong.
+  ## THE REFUSAL BELOW, AND WHAT IT ACTUALLY PREVENTS. An instance
+  ## registered with no holder is a record that names no holder of either
+  ## kind, knows its keep holders, and was just written (`lastRenewed =
+  ## now`). That is exactly the record a LAST RELEASE leaves behind, and
+  ## Ephemeral-State-Leases.md §4.2 makes it due:
+  ## `reaper.isReleasedWithNoHolder` selects it, and the next sweep would
+  ## stop the process the caller has only just started for its consumer.
+  ## (This comment once said the opposite — that such an instance would be
+  ## unreapable and permanent — which was true while the gate refused every
+  ## `none` record, and that gate was itself the defect, since it left a
+  ## failed last-release teardown to no one.) Either way the instance would not
+  ## live by §4.5's rule of `one holder per consuming project`, so it is
+  ## refused here, at the point where the caller either has a holder or
+  ## does not, which cannot be wrong.
   if holderId.len == 0:
     raise newException(ServiceRegistryError,
       "an instance must be registered with the holder that materialised " &
       "it; §4.5 is `one holder per consuming project`, and an instance " &
-      "with no holder would be UNREAPABLE: its record's " &
-      "effectiveDeadline is `none`, which the reaper never selects and " &
-      "which is indistinguishable from a `keep` pin, so §4.5's `an " &
-      "instance is reaped when its last lease lapses` could never fire " &
-      "for it and the process would outlive every consumer")
+      "with no holder is the record a last release leaves behind: the " &
+      "next sweep would select it and stop the process its consumer has " &
+      "only just started")
   let address = serviceInstanceAddress(key)
   let record = ServiceInstanceRecord(
     key: key, address: address, snapshot: snapshot, process: process,

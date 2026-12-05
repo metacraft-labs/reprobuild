@@ -168,7 +168,6 @@ new_sandbox() {
     "${sandbox}/tools/reprobuild-nix-daemon" \
     "${sandbox}/libs/repro_project_dsl_runtime_dll/src" \
     "${sandbox}/deps/bearssl/bearssl/abi" \
-    "${sandbox}/deps/shmqueue" \
     "${sandbox}/deps/clispec" \
     "${sandbox}/deps/confutils" \
     "${sandbox}/deps/entrypoints" \
@@ -197,7 +196,6 @@ ENTRYPOINTS
     > "${sandbox}/libs/repro_project_dsl_runtime_dll/src/repro_project_dsl_runtime_entry.nim"
   echo '#!/bin/sh' > "${sandbox}/tools/reprobuild-nix-daemon/reprobuild-nix-daemon"
   echo 'type Consttypes = int' > "${sandbox}/deps/bearssl/bearssl/abi/consttypes.nim"
-  echo 'type ShmQueue = int' > "${sandbox}/deps/shmqueue/shm_queue.nim"
   echo 'type CliSpec = int' > "${sandbox}/deps/clispec/clispec.nim"
   echo 'type Confutils = int' > "${sandbox}/deps/confutils/confutils.nim"
   echo 'type Entrypoints = int' > "${sandbox}/deps/entrypoints/entrypoints.nim"
@@ -337,7 +335,6 @@ run_build() {
       PATH="${sandbox}/bin:${PATH}" \
       IO_MON_SRC="${sandbox}/io-mon" \
       BEARSSL_SRC="${sandbox}/deps/bearssl" \
-      SHM_QUEUE_SRC="${sandbox}/deps/shmqueue" \
       CLI_SPEC_SRC="${sandbox}/deps/clispec" \
       CONFUTILS_SRC="${sandbox}/deps/confutils" \
       ENTRYPOINTS_SRC="${sandbox}/deps/entrypoints" \
@@ -556,7 +553,6 @@ piped_status=0
     PATH="${sandbox}/bin:${PATH}" \
     IO_MON_SRC="${sandbox}/io-mon" \
     BEARSSL_SRC="${sandbox}/deps/bearssl" \
-    SHM_QUEUE_SRC="${sandbox}/deps/shmqueue" \
     CLI_SPEC_SRC="${sandbox}/deps/clispec" \
     CONFUTILS_SRC="${sandbox}/deps/confutils" \
     NIX_LDFLAGS="" \

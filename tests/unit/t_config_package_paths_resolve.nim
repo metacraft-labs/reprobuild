@@ -53,7 +53,6 @@ const
     "FASTSTREAMS_SRC",
     "NIMCRYPTO_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "STACKABLE_HOOKS_SRC",
   ]
     ## Named individually rather than counted, so dropping one and adding
@@ -195,8 +194,8 @@ proc parseDeclaredPackages(configText: string): seq[PackageDecl] =
     # ONE group, because that is how `config.nims` spells both a candidate
     # directory and a nested marker. Reading them as separate literals is
     # not a small imprecision: it makes the third argument of
-    # `addSiblingFirstPackagePath(".." / "nim-shm-queue" / "src", ...)`
-    # land on `"nim-shm-queue"`, so the gate would then demand a `--path`
+    # `addSiblingFirstPackagePath(".." / "nim-shm-gset" / "src", ...)`
+    # land on `"nim-shm-gset"`, so the gate would then demand a `--path`
     # for a package that does not exist and pass over the one that does.
     var groups: seq[tuple[value: string, startsAt: int]] = @[]
     var scan = 0

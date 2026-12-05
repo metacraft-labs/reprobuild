@@ -81,7 +81,7 @@ explain why a particular nixpkgs source was chosen.
 Nix provisioning is split into two logical stages:
 
 1. Resolve the catalog entry into an effective package plan: selector, pinned
-   nixpkgs source, declared executable, expression-file digest when applicable,
+   nixpkgs source, declared executable, expression file when applicable,
    platform, and configured probe specs.
 2. Materialize that package plan and record a reusable receipt.
 
@@ -89,10 +89,21 @@ The materialization receipt is stored below the Reprobuild unified tool store
 and contains the realized `/nix/store` outputs, the selected executable, the
 unified-store pointer receipt, executable probe results, and the resulting tool
 profile fingerprint. The receipt key is package-plan scoped, not project
-scoped. If another project requests the same package plan, or if the project
-interface changes without changing that package plan, Reprobuild validates that
-the recorded paths still exist and reuses the receipt without invoking
-`nix build`.
+scoped.
+
+A plan's text is a complete key only when its selector is a content-locked
+nixpkgs reference (one that pins a `narHash`) and it names no expression file.
+For such a plan, if another project requests the same package plan, or if the
+project interface changes without changing that package plan, Reprobuild
+validates that the recorded paths still exist and reuses the receipt without
+invoking `nix build`.
+
+Any other plan, one with an `expressionFile` or a selector that is not
+content-locked, reads inputs its text does not name: the files the expression
+imports, a mutable local checkout, the flake registry or a branch tip. Such a
+plan is evaluated and realised on every build, and its record is keyed by what
+the realisation produced. Nothing predicted from the plan's text, and no
+surviving store path, serves it.
 
 This cache is an early implementation of the bootstrap build-graph split. The
 long-term form should expose the plan decision and package materializations as

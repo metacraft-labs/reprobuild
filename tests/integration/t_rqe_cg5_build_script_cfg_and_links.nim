@@ -597,7 +597,7 @@ suite "a build script as edges":
       "BEARSSL_SRC", "CLI_SPEC_SRC", "CODETRACER_PINNED_SRC", "CONFUTILS_SRC",
       "ENTRYPOINTS_SRC", "IO_MON_SRC", "NIMCRYPTO_SRC",
       "REPRO_CT_TEST_RUNNER_SRC", "REPRO_TEST_ADAPTERS_SRC", "RUNQUOTA_SRC",
-      "SHM_GSET_SRC", "SHM_QUEUE_SRC", "STACKABLE_HOOKS_SRC"]
+      "SHM_GSET_SRC", "STACKABLE_HOOKS_SRC"]
     proc dylibPath(value, drop: string): string =
       value.split(':').filterIt(it.len > 0 and not it.startsWith(drop)).join(":")
     for name in toSeq(ours.keys) & toSeq(theirs.keys):

@@ -19,7 +19,7 @@
 ## Unified-Locking-And-Hooks.md §14.9). The fragments declare membership and
 ## placement only; they used to carry these edges as `depends`.
 ##
-## `app` plays `codetracer`, `lib` plays `nim-shm-queue` (the intermediate
+## `app` plays `codetracer`, `lib` plays a sibling library (the intermediate
 ## whose dependency on `reprobuild` closes the loop) and `core` plays
 ## `reprobuild`, whose `codetracer-src` input pins codetracer by revision.
 ## `other` is a sibling `core`'s flake ALSO pins but that does not depend on
@@ -331,7 +331,7 @@ proc release(fx: Fixture) =
 proc pinInCoreLock(fx: Fixture; sibling, pin: string; commit = true) =
   ## Make `core` use ``sibling`` and commit the lock that records it, pinned at
   ## ``pin`` — for `lib`, the issue's other mutual pin: `reprobuild/repro.lock`
-  ## pins `nim-shm-queue`, which itself depends on `reprobuild`. The lock is
+  ## pinned a sibling library which itself depends on `reprobuild`. The lock is
   ## written by `repro lock refresh` with the sibling checked out at ``pin``,
   ## and the sibling is put back where it was. Committed and PUBLISHED, so the
   ## pin itself is obtainable; the case then moves the sibling and commits in

@@ -11,13 +11,22 @@
 ##
 ## The SELECTION PREDICATE (the L2 reap-safety property, verified here):
 ##
-##   * `effectiveDeadline == none`  -> NEVER reap. `none` means "a `keep`
-##     holder pins it" (named in `keepHolders`), "no dated holder", or — for
-##     a pre-v4 record (`keepHoldersKnown == false`) — "maybe an anonymous
-##     keep pin": there is NO reap deadline. This is deliberately an
-##     `Option`, not an epoch-0/PAST sentinel — a PAST sentinel would make
-##     the natural `deadline < now` gate destroy a pinned state. A `none`
-##     record is unconditionally skipped.
+##   * `effectiveDeadline == none` with a `keep` holder named in
+##     `keepHolders`, or — for a pre-v4 record (`keepHoldersKnown == false`)
+##     — "maybe an anonymous keep pin" -> NEVER reap: there is NO reap
+##     deadline. This is deliberately an `Option`, not an epoch-0/PAST
+##     sentinel — a PAST sentinel would make the natural `deadline < now`
+##     gate destroy a pinned state.
+##   * `effectiveDeadline == none` with NO holder of either kind, a known
+##     keep-holder set, and a `lastRenewed` past the epoch -> reap
+##     (Ephemeral-State-Leases.md §3 "Release", §4.2). That is the record a
+##     LAST RELEASE leaves when its own teardown failed or its caller died
+##     before removing the record; the sweep is what retries that teardown.
+##     `lastRenewed` is what separates it from a record no consumer ever
+##     leased (a plain resource, or a leased state no run has consumed yet):
+##     a release changes nothing but the holder sets, so a released record
+##     keeps the `lastRenewed` of its last renewal, while a never-leased one
+##     is still at the epoch and is not due.
 ##   * `effectiveDeadline == some(t)` with `t <= now` AND no LIVE holder ->
 ##     reap. A holder is LIVE if it is a recorded `keep` holder (no expiry)
 ##     or its own deadline is still in the future
@@ -123,11 +132,61 @@ type
     rtInProcess   ## in-process `lookupResourceProvider(typeId).driver.*`
     rtSession     ## over an RP provider session (`observe/applyViaSession`)
 
+  ReapRequestKind* = enum
+    ## Which request a sweep is waiting on for one record — what a
+    ## `ReapProgressHook` is told before each step that can block.
+    rrqNone = "none"
+      ## Between requests: the sweep is at this record but not inside a
+      ## provider call (re-reading it under its lock, removing it, moving on).
+    rrqLaunch = "provider session launch"
+      ## Opening — or reusing — the provider session the record's type is
+      ## reaped over. A launch performs the protocol handshake, which is a
+      ## provider request like any other and can hang like one.
+    rrqObserve = "observe"
+    rrqDestroy = "destroy"
+    rrqHandler = "reap handler"
+      ## The typed `ReapHandler` registered for the record's type (a shared
+      ## service instance's stop, for example), which owns its own waits.
+
+  ReapProgressHook* =
+    proc (address, typeId: string; request: ReapRequestKind) {.closure.}
+    ## Told what a sweep is about to wait on, and told `rrqNone` when it is no
+    ## longer waiting. See `ReapTransport.onRequest`.
+
   ReapTransport* = object
     ## The destroy strategy the reaper uses per record. `rtInProcess`
     ## needs nothing (the driver is linked); `rtSession` needs a resolver
     ## that hands back the launched provider session for a `typeId` (the
     ## same shape the RP5b engine-side reconcile uses).
+    onRequest*: ReapProgressHook
+      ## Optional, and common to both arms: called with the record and the
+      ## request immediately BEFORE each step of a reap that can block on a
+      ## provider — `rrqLaunch`, `rrqObserve`, `rrqDestroy`, or the typed
+      ## handler (`rrqHandler`) — and with `rrqNone` once that step returned
+      ## or raised.
+      ##
+      ## WHY THE SWEEP HAS TO SAY THIS ABOUT ITSELF. Provider requests carry
+      ## no deadline (Low-Level-Provider-Protocol.md §2.6, "Timeouts"), so a
+      ## sweep can wait on one forever, and a waiting sweep reports nothing:
+      ## it has not returned. Ephemeral-State-Leases.md §4.5 ("A sweep that
+      ## does not finish counts against the reaper") requires the daemon to
+      ## record, on every tick that finds the sweep still running, WHICH
+      ## record and WHICH request it is waiting on. Only the sweep knows
+      ## that, so it publishes it here as it goes; the daemon's tick reads
+      ## what was published last (`repro_daemon_core/lease_registry`).
+      ##
+      ## It is a field of the transport rather than a parameter of `reapOnce`
+      ## because the transport is already the one value threaded to every
+      ## place a reap reaches a provider (`observeVia`, `destroyVia`, the
+      ## handler call in `reapRecord`), and a production sweep builds its
+      ## transport through a caller-supplied factory — so the caller that
+      ## wants progress can attach it to whatever transport the factory
+      ## chose, without the reaper growing a second plumbing path.
+      ##
+      ## `nil` (the default, and every transport built by the constructors
+      ## below) reports nothing. The hook runs on the sweeping thread, inside
+      ## the reap; it must be quick and must not raise — a raise would be
+      ## recorded as THIS record's reap failure.
     case kind*: ReapTransportKind
     of rtInProcess:
       discard
@@ -195,6 +254,20 @@ type
     destroyed*: bool
     wasPresent*: bool              ## it existed and this call removed it
     detail*: string                ## required when `destroyed` is false
+    kept*: bool
+      ## The handler found the record NO LONGER DUE and touched nothing: it
+      ## was renewed, or released by its owner, after the sweep selected it.
+      ## The record is left alone and the reap counts as `raKept`, exactly
+      ## as a renew seen on the re-read under the record lock does — a
+      ## healthy outcome, not a failure. `destroyed` is ignored when set.
+      ##
+      ## It exists because that re-read happens BEFORE the handler runs and
+      ## outside whatever lock the handler's own owner serialises renewals
+      ## with. A handler whose renewals are made by another thread of the
+      ## same process (the daemon's service-instance handler, whose
+      ## converges run on the daemon's event loop while the sweep runs on
+      ## its reap worker) has to re-check under that lock, and needs a way
+      ## to say "not due any more" that is not a decline.
 
   ReapHandler* =
     proc (rec: ResourceStateRecord): ReapHandlerOutcome {.closure.}
@@ -469,6 +542,17 @@ proc reapTransportFactory*(primary: openArray[ProviderArtifactBinding];
 # The typed reap-handler registry — a plain module global, for the reason
 # `instance.nim`'s provider registry is one: the handler must be visible to
 # whatever thread runs a sweep, regardless of which thread registered it.
+#
+# VISIBLE IS NOT THE SAME AS SAFE TO SHARE, and the difference is the caller's
+# to keep. There is no lock here, and a lock would not be enough: a handler
+# is a CLOSURE, and under ORC copying one out of the table (`reapHandlerFor`)
+# or replacing one (`registerReapHandler`) adjusts its environment's reference
+# count non-atomically. So every read and write of this table after module
+# init must happen on ONE thread at a time, with ownership handed between
+# threads only through synchronization. In the daemon that thread is the
+# lease-reap worker (`repro_daemon_core/lease_reap_worker`): it installs the
+# service-instance handler, sweeps and restores the declining one, and the
+# daemon's event loop never sweeps or touches this table.
 # ---------------------------------------------------------------------------
 
 var reapHandlers: Table[string, ReapHandler]
@@ -535,13 +619,40 @@ proc hasLiveHolder*(rec: ResourceStateRecord; now: Time): bool =
       return true
   false
 
+proc isReleasedWithNoHolder*(rec: ResourceStateRecord): bool =
+  ## Whether `rec` is what a LAST RELEASE leaves behind: no holder of either
+  ## kind, a keep-holder set the record knows to be complete, and a lease
+  ## that some consumer did hold (Ephemeral-State-Leases.md §3 "Release").
+  ##
+  ## The releasing caller tears such a state down itself, and removes the
+  ## record only afterwards; a record that is still here is one whose
+  ## teardown failed, or whose caller died in between. §4.2 makes it due for
+  ## the sweep, which retries the teardown until it succeeds or a new holder
+  ## renews it (the re-read under the record lock in `reapRecord` sees that
+  ## renewal).
+  ##
+  ## Each conjunct excludes a record that must not be destroyed:
+  ##
+  ##   * a named holder of either kind still holds it;
+  ##   * `keepHoldersKnown == false` (a pre-v4 record): an unnamed `keep`
+  ##     holder may pin it, and "no named holder" proves nothing (§3);
+  ##   * `lastRenewed` at the epoch: no consumer has ever renewed a lease on
+  ##     it, so no release left it here. It is a plain resource, or a leased
+  ##     state in a graph that has not consumed it yet, and nothing has made
+  ##     it due. A release changes only the holder sets, so a released
+  ##     record still carries its last renewal's time.
+  rec.holders.len == 0 and rec.keepHolders.len == 0 and
+    rec.keepHoldersKnown and rec.lastRenewed != fromUnix(0)
+
 proc isReapable*(rec: ResourceStateRecord; now: Time; force = false): bool =
   ## The L3 reap gate.
   ##
   ##   * `force`                     -> reap iff the record is still present
   ##     (ignore deadline + holder liveness — the `--hard-rebuild` path).
-  ##   * `effectiveDeadline.isNone`  -> NEVER reap (a keep holder, possibly
-  ##     an anonymous pre-v4 one, or no dated holder).
+  ##   * `effectiveDeadline.isNone`  -> reap iff `isReleasedWithNoHolder`
+  ##     (a last release whose teardown failed or was interrupted); NEVER
+  ##     otherwise (a keep holder, possibly an anonymous pre-v4 one, or a
+  ##     state no consumer has ever leased).
   ##   * a live holder (a recorded keep holder, or `holders[c] > now`) ->
   ##     NEVER reap (still pinned / in use).
   ##   * otherwise reap iff `effectiveDeadline.get <= now`.
@@ -553,7 +664,7 @@ proc isReapable*(rec: ResourceStateRecord; now: Time; force = false): bool =
   if force:
     return rec.present
   if rec.effectiveDeadline.isNone:
-    return false                       # never-reap: keep dominates
+    return isReleasedWithNoHolder(rec)  # else never-reap: keep dominates
   if hasLiveHolder(rec, now):
     return false                       # a keep or unexpired holder keeps it
   rec.effectiveDeadline.get <= now
@@ -617,23 +728,48 @@ proc reverseTopoOrder*(records: seq[ResourceStateRecord]):
 # Per-record destroy over the selected transport.
 # ---------------------------------------------------------------------------
 
+template announcing(transport: ReapTransport; address, typeId: string;
+                     request: ReapRequestKind; body: untyped): untyped =
+  ## Run `body` — one step that can block on a provider — between a
+  ## `request` announcement and the `rrqNone` that says it is over, whether
+  ## it returned or raised. See `ReapTransport.onRequest`.
+  if transport.onRequest != nil:
+    transport.onRequest(address, typeId, request)
+  try:
+    body
+  finally:
+    if transport.onRequest != nil:
+      transport.onRequest(address, typeId, rrqNone)
+
+proc resolveAnnounced(transport: ReapTransport;
+                      inst: ResourceInstance): ProviderHandle =
+  ## The session for `inst`'s type, its launch announced as its own request:
+  ## a handshake that never completes is a hang in the launch, not in the
+  ## `observe` that would have followed it.
+  announcing(transport, inst.address, inst.typeId, rrqLaunch):
+    result = transport.resolve(inst.typeId)
+
 proc observeVia(transport: ReapTransport; inst: ResourceInstance;
                 prior: Option[ResourceBinding]): ObservedState =
   if transport.kind == rtInProcess or routesInProcess(transport, inst.typeId):
     let drv = lookupResourceProvider(inst.typeId).driver
-    drv.observe(inst, prior)
+    announcing(transport, inst.address, inst.typeId, rrqObserve):
+      result = drv.observe(inst, prior)
   else:
-    let handle = transport.resolve(inst.typeId)
-    observeViaSession(handle, inst, prior)
+    let handle = resolveAnnounced(transport, inst)
+    announcing(transport, inst.address, inst.typeId, rrqObserve):
+      result = observeViaSession(handle, inst, prior)
 
 proc destroyVia(transport: ReapTransport; inst: ResourceInstance;
                 observed: ObservedState): ResourceBinding =
   if transport.kind == rtInProcess or routesInProcess(transport, inst.typeId):
     let drv = lookupResourceProvider(inst.typeId).driver
-    drv.apply(inst, rakDestroy, observed)
+    announcing(transport, inst.address, inst.typeId, rrqDestroy):
+      result = drv.apply(inst, rakDestroy, observed)
   else:
-    let handle = transport.resolve(inst.typeId)
-    applyViaSession(handle, inst, rakDestroy, observed)
+    let handle = resolveAnnounced(transport, inst)
+    announcing(transport, inst.address, inst.typeId, rrqDestroy):
+      result = applyViaSession(handle, inst, rakDestroy, observed)
 
 proc reconstructFor(transport: ReapTransport;
                     rec: ResourceStateRecord): ResourceInstance =
@@ -674,7 +810,8 @@ type
     ## What one `reapRecord` call did with the record it was handed.
     raReaped     ## destroyed (or found already absent) and its record removed
     raInUse      ## a consume holds the state (§4.6): not touched
-    raKept       ## re-read under the record lock, no longer due: not touched
+    raKept       ## re-read under the record lock (or by its typed handler),
+                 ## no longer due: not touched
     raVanished   ## its record was already gone (another reaper removed it)
 
   ReapAttempt* = object
@@ -706,7 +843,9 @@ proc reapRecord*(store: StateStore; transport: ReapTransport;
   ## owns the state's lifecycle outright, so there is nothing for a
   ## provider to be asked over either arm. `transport` is therefore not
   ## consulted on this path -- it selects how a record is RECONSTRUCTED for
-  ## a driver, and a handled record is never reconstructed at all.
+  ## a driver, and a handled record is never reconstructed at all. The one
+  ## exception is its `onRequest` hook, which is told the handler is running
+  ## (`rrqHandler`): a handler can block as long as a provider can.
   ##
   ## Past the handler, the reconstruction IS transport-dependent — see
   ## `reconstructFor`. An in-process reap needs this process to hold the
@@ -751,7 +890,11 @@ proc reapRecord*(store: StateStore; transport: ReapTransport;
     var wasPresent = false
     let handler = reapHandlerFor(fresh.typeId)
     if not handler.isNil:
-      let outcome = handler(fresh)
+      var outcome: ReapHandlerOutcome
+      announcing(transport, fresh.address, fresh.typeId, rrqHandler):
+        outcome = handler(fresh)
+      if outcome.kept:
+        return ReapAttempt(kind: raKept)
       if not outcome.destroyed:
         raise newException(ReapDeclinedError,
           "the reap handler for typeId '" & fresh.typeId &
@@ -927,8 +1070,9 @@ proc reapOnce*(store: StateStore; now: Time = getTime();
                transportFromRecords: ReapTransportFromRecords = nil):
     ReapReport =
   ## One sweep over the whole store (the L3 core). Reads every record,
-  ## selects the reapable set (§4.2 predicate — `none` never reaps, a live
-  ## holder keeps, `force` reaps every present record), destroys them in
+  ## selects the reapable set (§4.2 predicate — a pinned `none` never reaps,
+  ## a holder-less record a last release left does, a live holder keeps,
+  ## `force` reaps every present record), destroys them in
   ## REVERSE topo order over `transport`, and removes each on success.
   ##
   ## `onlyAddresses` (non-empty) restricts the sweep to those addresses —
