@@ -21,7 +21,8 @@
 #
 # `build` runs in an environment that provides a Nim 2.2 compiler and Python 3;
 # CI enters isonim's development shell for that. It runs the retired-API gate
-# (docs/users/tests/test_no_legacy_apis.nim), the reference gate, the
+# (docs/users/tests/test_no_legacy_apis.nim), the reference gate, a compile
+# check of the server-side render entry (docs/users/src/ssr_smoke.nim), the
 # command-equivalents check, and the static build, in that order, and stops at
 # the first failure.
 set -euo pipefail
@@ -85,6 +86,10 @@ build() {
   # repository root, out of the site's compiles (see src/config.nims).
   nim c -r --skipParentCfg --hints:off -o:build/test_no_legacy_apis tests/test_no_legacy_apis.nim
   nim c -r --skipParentCfg --hints:off -o:build/check_links src/check_links.nim
+  # The server-side render entry is not part of the static build, so compile
+  # it here: otherwise nothing notices when it stops compiling against the
+  # framework checkouts in REPRO_DOCS_SIBLING_ROOT.
+  nim check --skipParentCfg --hints:off src/ssr_smoke.nim
   python3 "${repo_root}/scripts/render_command_equivalents.py" --check
   python3 "${repo_root}/scripts/render_user_docs_generated.py" --check
   nim c -r --skipParentCfg --hints:off -o:build/build src/build.nim

@@ -18,7 +18,7 @@ the Markdown the framework renders — is in
 | `src/build.nim` | The static build: fills `{{ name }}` placeholders, then runs the framework's SSG into `public/` |
 | `src/check_links.nim` | The reference gate: an internal link to no page, an anchor to no heading, two pages on one route |
 | `src/main.nim` | The client bundle every page loads (search, theme toggle, sidebar collapse) |
-| `src/dev.nim`, `src/ssr.nim` | The live-reloading server and a one-shot server-side render |
+| `src/dev.nim`, `src/ssr_smoke.nim` | The live-reloading server and a one-shot server-side render |
 | `src/config.nims` | The compiler paths to the framework's checkouts |
 | `tests/test_no_legacy_apis.nim` | The retired-API gate: no source or test uses IsoNim's old resource, suspense or transition API, and the site's code keeps no hand-written async state |
 | `static/` | Fonts and images, copied into `public/assets/` |
