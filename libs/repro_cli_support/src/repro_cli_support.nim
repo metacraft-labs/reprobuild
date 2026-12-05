@@ -1706,7 +1706,7 @@ proc cmakeRegenerationFingerprint(meta: CmakeRegenerationMetadata;
 proc depPrefixVarName*(selector: string): string =
   ## `DEP_<NAME>_PREFIX` for a library selector: upper-cased, every
   ## non-alphanumeric byte an underscore (`sqlite3` -> `DEP_SQLITE3_PREFIX`,
-  ## `nim-shm-queue` -> `DEP_NIM_SHM_QUEUE_PREFIX`). Package-Model.md
+  ## `nim-shm-gset` -> `DEP_NIM_SHM_GSET_PREFIX`). Package-Model.md
   ## §"Environment-provided library prefixes".
   result = "DEP_"
   for ch in selector:
@@ -29757,7 +29757,6 @@ const
     "IO_MON_SRC",
     "STACKABLE_HOOKS_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "CLI_SPEC_SRC",
     "CONFUTILS_SRC",
     "REPRO_FROM_SOURCE_ROOT",
@@ -34301,7 +34300,7 @@ proc committedLockPathBase(projectRoot: string): string =
   ## A LINKED WORKTREE is a checkout of the same repository at a different
   ## depth, and that broke the invariant silently. Refreshed in
   ## ``reprobuild/.claude/worktrees/agent-<id>`` — four levels below the repo
-  ## root — the writer produced ``path = "../../../../nim-shm-queue"``: correct
+  ## root — the writer produced ``path = "../../../../<sibling>"``: correct
   ## from that one worktree, and from the repo root (or any clone, or CI) a
   ## path four levels ABOVE the workspace, outside the home directory. The
   ## verifier cannot catch it either, because the lock is self-consistent for
@@ -68716,7 +68715,7 @@ proc applyCommittedLockRepin(plan: CommittedLockRepinPlan):
 # Unified-Locking-And-Hooks.md §13.5 for `repro.lock`, stage 3c).
 #
 # Two repos can pin each other: `reprobuild`'s flake.lock pins `codetracer`
-# (`codetracer-src`) and its committed repro.lock pins `nim-shm-queue`, while
+# (`codetracer-src`) and its committed repro.lock pins sibling libraries, while
 # each of those reaches `reprobuild` through its own `depends` closure. With a
 # new local commit on both sides, the two pushes refused each other and no
 # ordering terminated: the dependent needs the dependency published first
@@ -82362,7 +82361,7 @@ proc pushArgsOf(c: ReproCommandLinePush): PushArgs =
   # membership came from codetracer's committed lock — 25 repos, `reprobuild`
   # not among them — while the hook fired by its own `git push` walked up to the
   # real workspace, whose 37-repo closure does contain `reprobuild` (through
-  # `nim-shm-queue`). The command published nothing and the gate refused over a
+  # a sibling library). The command published nothing and the gate refused over a
   # repo the command had never considered (reprobuild-pm issue
   # 2026-10-15-codetracer-and-reprobuild-pre-push-gates-deadlock-…; CLI/push.md
   # §"The closure is what the gate requires published").

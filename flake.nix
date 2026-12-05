@@ -85,8 +85,7 @@
       #
       # Bumped to the Lossless-Event-Capture dev tip: io-mon's Linux dependency
       # channel is now the grow-only shared-memory set ``nim-shm-gset`` (Candidate
-      # C — dedup-at-source, no orphan spill), NOT the ``shm_queue`` ring, which
-      # io-mon no longer imports at all. fs_snoop.nim / writer.nim now
+      # C — dedup-at-source, no orphan spill). fs_snoop.nim / writer.nim now
       # ``import shm_gset`` + ``shm_gset/transport``, so this pin requires the
       # nim-shm-gset-src input below and its SHM_GSET_SRC wiring.
       #
@@ -500,7 +499,7 @@
       # ``cmake`` probe storms collapse to the *distinct* dependency set. io-mon's
       # config.nims reads SHM_GSET_SRC (then falls back to a ``../nim-shm-gset``
       # sibling); the sandboxed package build + override-free CI jobs have no
-      # sibling, so seed it from here — exactly like nim-shm-queue-src.
+      # sibling, so seed it from here.
       # Pin c9048e9: it retains AttachFailure and uses a boot-stable Darwin
       # identity instead of a wall-clock second. Writer liveness requires this
       # stability; its authoritative probe additionally rejects OS errors
@@ -533,28 +532,6 @@
       url = "github:metacraft-labs/nim-shm-gset/fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7";
       flake = false;
     };
-    nim-shm-queue-src = {
-      # nim-shm-queue ships the ``shm_queue`` package: the extracted, single
-      # lock-free MPSC ring (Layer 1 ``shm_queue/ring`` + ``segment``, over
-      # byte blobs; Layer 2 ``typed_queue``). repro_shm_index's action-cache
-      # submission ring and io-mon's dependency queue BOTH sit on it, so exactly
-      # one MPSC implementation exists. config.nims reads SHM_QUEUE_SRC (then
-      # falls back to a ``../nim-shm-queue`` sibling); the sandboxed package
-      # build + override-free CI jobs have no sibling, so seed it from here.
-      # repro_shm_index consumes ONLY Layer 1 (pure std/posix, no serialization).
-      #
-      # Includes the Layer-1 EmbeddedRing (repro_shm_index's action-cache ring
-      # embeds it in the control region). 91451f22 aligns the workspace agent
-      # landing branch and its complete compiler source closure.
-      # Bumped 91451f22 -> 84fd76b (2026-10-30, `agents`): the same preallocation
-      # for a new ring segment file as nim-shm-gset's shards.
-      # Bumped 8dff4ad -> 4ef19fe (2026-11-29, `agents`): no source change
-      # (CI, benchmarks and locks only). runquota pins the same revision in
-      # its repro.lock: move the two pins together, as for nim-cli-spec and
-      # nim-confutils, so one workspace checkout serves both gates.
-      url = "github:metacraft-labs/nim-shm-queue/4ef19fef4ed433a1286b5b7f555dd70293d69191";
-      flake = false;
-    };
     nim-cli-spec-src = {
       # nim-cli-spec ships the ``clispec`` package: the ``cli:`` description
       # language and its typed CLI model. repro_project_dsl builds every
@@ -562,7 +539,7 @@
       # compile imports it. config.nims reads CLI_SPEC_SRC (after a
       # ``../nim-cli-spec`` sibling); the sandboxed package build + override-free
       # CI jobs have no sibling, so seed it from here — exactly like
-      # nim-shm-queue-src. Keep this URL, flake.lock, repro.lock and
+      # nim-shm-gset-src. Keep this URL, flake.lock, repro.lock and
       # .github/sibling-repos aligned.
       #
       # Bumped 2026-11-26 from dc7c08a to 4b25b3f, nim-cli-spec's `agents`
@@ -1160,7 +1137,6 @@
       runquota-src,
       io-mon-src,
       nim-shm-gset-src,
-      nim-shm-queue-src,
       nim-cli-spec-src,
       nim-entrypoints-src,
       nim-confutils-src,
@@ -1415,7 +1391,6 @@
               (row "RUNQUOTA_SRC" "runquota-src" "")
               (row "STACKABLE_HOOKS_SRC" "nim-stackable-hooks-src" "/src")
               (row "SHM_GSET_SRC" "nim-shm-gset-src" "/src")
-              (row "SHM_QUEUE_SRC" "nim-shm-queue-src" "/src")
               (row "CLI_SPEC_SRC" "nim-cli-spec-src" "/src")
               (row "ENTRYPOINTS_SRC" "nim-entrypoints-src" "/src")
               (row "CONFUTILS_SRC" "nim-confutils-src" "")
@@ -1665,7 +1640,6 @@
                 export CODETRACER_TRACE_FORMAT_NIM_SRC=${codeTracerTraceFormatNimSrc}
                 export IO_MON_SRC=${io-mon-src}/src
                 export SHM_GSET_SRC=${nim-shm-gset-src}/src
-                export SHM_QUEUE_SRC=${nim-shm-queue-src}/src
                 export CLI_SPEC_SRC=${nim-cli-spec-src}/src
                 export ENTRYPOINTS_SRC=${nim-entrypoints-src}/src
                 export CONFUTILS_SRC=${nim-confutils-src}
@@ -1800,7 +1774,9 @@
               inherit ctTraceFormatSrc;
               ioMonSrc = io-mon-src;
               shmGsetSrc = nim-shm-gset-src;
-              shmQueueSrc = nim-shm-queue-src;
+              # The `src` snapshot of package.nix still carries it; this tree
+              # imports nothing from it (see the argument there).
+              shmQueueSrc = null;
               cliSpecSrc = nim-cli-spec-src;
               entrypointsSrc = nim-entrypoints-src;
               confutilsSrc = nim-confutils-src;
@@ -1972,7 +1948,6 @@
                 REPRO_ENGINE_CODETRACER_TRACE_FORMAT_NIM_SRC|${codeTracerTraceFormatNimSrc}
                 REPRO_ENGINE_IO_MON_SRC|${io-mon-src}/src
                 REPRO_ENGINE_SHM_GSET_SRC|${nim-shm-gset-src}/src
-                REPRO_ENGINE_SHM_QUEUE_SRC|${nim-shm-queue-src}/src
                 CLI_SPEC_SRC|${nim-cli-spec-src}/src
                 ENTRYPOINTS_SRC|${nim-entrypoints-src}/src
                 CONFUTILS_SRC|${nim-confutils-src}
@@ -2204,7 +2179,6 @@
                                       ${ctTraceFormatSrc} \
                                       ${io-mon-src} \
                                       ${nim-shm-gset-src} \
-                                      ${nim-shm-queue-src} \
                                       ${nim-cli-spec-src} \
                                       ${nim-entrypoints-src} \
                                       ${nim-confutils-src} \
@@ -3005,7 +2979,6 @@
             CODETRACER_TRACE_FORMAT_NIM_SRC = codeTracerTraceFormatNimSrc;
             IO_MON_SRC = "${io-mon-src}/src";
             SHM_GSET_SRC = "${nim-shm-gset-src}/src";
-            SHM_QUEUE_SRC = "${nim-shm-queue-src}/src";
             CLI_SPEC_SRC = "${nim-cli-spec-src}/src";
             ENTRYPOINTS_SRC = "${nim-entrypoints-src}/src";
             CONFUTILS_SRC = "${nim-confutils-src}";

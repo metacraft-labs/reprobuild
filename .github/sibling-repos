@@ -356,7 +356,7 @@ nim-stackable-hooks
 # itself changes only runquota's flake inputs; its sources are 3036c66's.
 # Moved to 4019add (2026-11-29), runquota's `agents` tip, with `runquota-src`
 # in flake.lock. Its repro.lock pins nim-shm-queue 4ef19fe, the revision
-# this repository pins, so the two move together. The rest since 41718e4
+# this repository pinned then, so the two moved together. The rest since 41718e4
 # is benchmark and test changes to the memory-cap overhead gate.
 # Moved to c2fef08 (2026-11-30), runquota's `agents` tip, with `runquota-src`
 # in flake.lock: every placed tree spawned with clone3, placement on by
@@ -393,7 +393,6 @@ nim-stackable-hooks
 # already treats as no frame (`gpoNoFrame`). Only additions to the APIs used
 # here; the daemon pin and endpoint classification are unchanged.
 runquota=19a616f2ef07af100522ddce0d5fca948d7ffc83
-nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the
@@ -404,7 +403,7 @@ nim-shm-queue
 # ancestor.
 nim-shm-gset=fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7
 # clispec, the `cli:` language and typed CLI model repro_project_dsl builds
-# on. Cloned at repro.lock's revision, like nim-shm-queue.
+# on. Cloned at repro.lock's revision.
 # Moved to 4b25b3f (2026-11-26), nim-cli-spec's `agents` tip, with
 # `nim-cli-spec-src` in flake.nix and flake.lock: its generators take a
 # `CliLocatedModel` (f1abde5), which repro_project_dsl, repro_cli_support and

@@ -66,7 +66,7 @@ echo
 #
 # It is created as a SIBLING OF THE REPO rather than under /tmp, and that is
 # load-bearing rather than tidy: `config.nims` resolves the workspace's Nim
-# siblings (io-mon, nim-shm-queue, ...) as `../<name>/src` relative to the
+# siblings (io-mon, nim-shm-gset, ...) as `../<name>/src` relative to the
 # project root, so a sandbox anywhere else fails to COMPILE — and a control
 # whose red is a compile failure asserts nothing.
 WORK="$(mktemp -d "$(dirname "$REPO_ROOT")/.repro-mutation-XXXXXX")"

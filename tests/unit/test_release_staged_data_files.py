@@ -72,7 +72,6 @@ SOURCE_ONLY_INPUTS = [
     ("IO_MON_SRC", "io_mon.nim"),
     ("STACKABLE_HOOKS_SRC", "stackable_hooks.nim"),
     ("SHM_GSET_SRC", "shm_gset.nim"),
-    ("SHM_QUEUE_SRC", "shm_queue.nim"),
     ("CLI_SPEC_SRC", "clispec.nim"),
     ("ENTRYPOINTS_SRC", "entrypoints.nim"),
     ("CONFUTILS_SRC", "confutils.nim"),

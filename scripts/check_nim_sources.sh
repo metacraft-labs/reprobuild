@@ -4,12 +4,11 @@ set -euo pipefail
 mkdir -p build/nimcache
 
 # Keep standalone ``nim check`` invocations on the same source-path resolver
-# as the app build and test-suite entry points.  In particular,
-# ``io_mon`` imports the extracted ``shm_queue`` package even when a
-# sibling checkout is absent and the dev shell supplies it from the Nix store.
+# as the app build and test-suite entry points, so a package resolves even
+# when its sibling checkout is absent and the dev shell supplies it from the
+# Nix store.
 # shellcheck source=scripts/source_paths.sh
 source scripts/source_paths.sh
-export SHM_QUEUE_SRC="$(resolve_shm_queue_src)"
 # ``repro_project_dsl`` imports the ``clispec`` package (nim-cli-spec).
 export CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 # The ``entrypoints`` package (nim-entrypoints).

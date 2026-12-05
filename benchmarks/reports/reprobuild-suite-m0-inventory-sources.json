@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3464,
+    "nimTestBinaries": 3465,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 874,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3528
+    "testEntries": 3529
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1939,7 +1939,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1986,
+      "integration": 1987,
       "platform/destructive": 213,
       "pure unit": 874,
       "unclassified": 422
@@ -2162,9 +2162,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3464,
+    "nimTestBinaryCount": 3465,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3528
+    "testEntryCount": 3529
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -9105,7 +9105,7 @@
           "executedVariables": [
             "cmd"
           ],
-          "line": 176,
+          "line": 175,
           "path": "tests/integration/t_ti2_separate_module_producer.nim",
           "patterns": [
             "nim-compile-verb"
@@ -9119,7 +9119,7 @@
           "executedVariables": [
             "cmd"
           ],
-          "line": 178,
+          "line": 177,
           "path": "tests/integration/t_ti2_separate_module_producer.nim",
           "patterns": [
             "nim-compile-verb"
@@ -24233,7 +24233,7 @@
       "targetOs": "soAny"
     },
     {
-      "binary": "build/test-bin/t_consumer_compile_paths_carry_the_shm_packages",
+      "binary": "build/test-bin/t_consumer_compile_paths_carry_shm_gset",
       "class": "unclassified",
       "classificationReason": "mutates the process environment",
       "defines": [],
@@ -24244,7 +24244,7 @@
       ],
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": false,
-      "source": "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_the_shm_packages.nim",
+      "source": "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_shm_gset.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -24737,6 +24737,23 @@
       "sourceSuiteCount": 4,
       "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_recipe_compile_needs_no_nim_shm_queue",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
     {

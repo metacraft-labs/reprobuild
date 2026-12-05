@@ -25,8 +25,8 @@
 #                        (default: the set an installed host needs, below)
 #   --skip-nim           do not cross-build the Nim compiler
 #   --source VAR=DIR     compile against DIR instead of the flake-pinned source
-#                        for VAR (IO_MON_SRC, STACKABLE_HOOKS_SRC, SHM_QUEUE_SRC,
-#                        SHM_GSET_SRC, RUNQUOTA_SRC, REPRO_TEST_ADAPTERS_SRC);
+#                        for VAR (IO_MON_SRC, STACKABLE_HOOKS_SRC, SHM_GSET_SRC,
+#                        RUNQUOTA_SRC, REPRO_TEST_ADAPTERS_SRC);
 #                        recorded as an override in cross-build-info
 #   --install            install the result on the --fetch-sysroot-from host
 #                        (passwordless sudo there): the prefix is unpacked
@@ -91,7 +91,7 @@
 #
 # WHAT IS COMPILED IN IS WHAT THE FLAKE PINS. The sibling sources a `nim c`
 # of this tree resolves through the environment (io-mon, nim-stackable-hooks,
-# nim-shm-queue, nim-shm-gset, runquota, reprobuild-test-adapters) are taken
+# nim-shm-gset, runquota, reprobuild-test-adapters) are taken
 # from this flake's locked inputs, not from the dev shell's environment, which
 # prefers a sibling checkout when one is present -- a checkout at whatever
 # revision it happens to be at, which nothing recorded. `--source VAR=DIR`
@@ -398,7 +398,6 @@ host_system="$(nix eval --raw --impure --expr builtins.currentSystem)"
 pinned_sources=(
   "IO_MON_SRC io-mon-src io-mon /src"
   "STACKABLE_HOOKS_SRC nim-stackable-hooks-src nim-stackable-hooks /src"
-  "SHM_QUEUE_SRC nim-shm-queue-src nim-shm-queue /src"
   "SHM_GSET_SRC nim-shm-gset-src nim-shm-gset /src"
   "CLI_SPEC_SRC nim-cli-spec-src nim-cli-spec /src"
   "ENTRYPOINTS_SRC nim-entrypoints-src nim-entrypoints /src"

@@ -7,7 +7,7 @@
 ## replays its package paths; a package missing from that replay fails the
 ## compile with `cannot open file: clispec/model` as soon as the environment
 ## is allowlisted and no `../nim-cli-spec` sibling exists. This is the same
-## shape as `t_consumer_compile_paths_carry_the_shm_packages.nim`.
+## shape as `t_consumer_compile_paths_carry_shm_gset.nim`.
 ##
 ## HOW. Both arms drive the real `consumerCompilePathFlags`. The first points
 ## `CLI_SPEC_SRC` at a real marker tree and expects exactly that directory.

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22707,
-      "suite": 5347
+      "case": 22709,
+      "suite": 5348
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27026,
+      "nim-unittest": 27029,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28054,
+    "itemsTotal": 28057,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22707,
-    "casesAddressableThroughTheSurface": 21385,
+    "caseItemsInCatalog": 22709,
+    "casesAddressableThroughTheSurface": 21387,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22678,
+    "distinctCaseIdentities": 22680,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3447,
-      "compared": 3456,
+      "agree": 3448,
+      "compared": 3457,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3456,
+    "sourcesAddressableThroughTheSurface": 3457,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3464,
-    "trackedStaticCaseCount": 21801
+    "trackedNimSuiteSources": 3465,
+    "trackedStaticCaseCount": 21803
   },
   "schemaVersion": 2,
   "surface": {
@@ -1268,7 +1268,7 @@
     "libs/repro_interface_artifacts/tests/t_an_envelope_newer_than_the_engine_names_both_versions.nim",
     "libs/repro_interface_artifacts/tests/t_compiler_crash_is_not_a_compile_error.nim",
     "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_clispec.nim",
-    "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_the_shm_packages.nim",
+    "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_shm_gset.nim",
     "libs/repro_interface_artifacts/tests/t_contribution_records.nim",
     "libs/repro_interface_artifacts/tests/t_engine_sdk_mismatch.nim",
     "libs/repro_interface_artifacts/tests/t_envelope_versions_do_not_collide.nim",
@@ -1296,6 +1296,7 @@
     "libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim",
     "libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim",
+    "libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_sources_follow_the_sibling_policy.nim",
