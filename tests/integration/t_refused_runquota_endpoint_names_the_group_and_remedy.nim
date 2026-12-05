@@ -47,6 +47,16 @@
 ## 5. The same daemon hosts a `--daemon=require` build whose arguments
 ##    bypass RunQuota (`--no-runquota`, and `--dry-run`, which implies it):
 ##    such a build never connects, so it is not declined and succeeds.
+## 6. The decline's remedies are the DAEMON's (case 3's message, and the
+##    formatter for the group readings a test cannot produce): the daemon
+##    inherited its groups from the service manager that started it, which a
+##    new login does not restart while the user lingers, so it offers
+##    neither a new login nor `sg`, and names restarting that manager
+##    (`systemctl restart user@<uid>.service` on Linux), `repro daemon stop`
+##    for a daemon no manager started (this test's), and `--daemon=off`.
+##    Measured 2026-12-05 on a fleet host: the caller carried `runquota`,
+##    the daemon under a `systemd --user` older than the grant did not, and
+##    the decline told the operator to start a new login session.
 ##
 ## THE REFUSING ENDPOINTS ARE REAL. Case 1 uses a directory of the host whose
 ## mode grants search to its group only, owned by another user, with a group
@@ -63,8 +73,9 @@
 ##
 ## NO MOCKS: the real CLI, a real daemon, real sockets and directories.
 ##
-## The five assertions above are three test cases (3-5 share one daemon),
-## beside the formatter case for the member branch of 1.
+## The six assertions above are three test cases (3-6 share one daemon),
+## beside the formatter cases for the member branch of 1 and the group
+## readings of 6.
 ##
 ## FALSIFYING MUTATIONS, measured 2026-12-04 on Linux (nixos-ci-bare-004),
 ## each with the apps rebuilt by `just build`:
@@ -89,6 +100,11 @@
 ##   `runquotaEndpoint=Refused`). Its `--dry-run` request was already hosted,
 ##   because the engine exports `REPROBUILD_NO_RUNQUOTA=1` for a dry run
 ##   before it routes; the argument check covers a client that does not.
+## * Measured 2026-12-05 on Linux (nixos-ci-bare-001), the apps built from
+##   `d403543f4` (agents `867124128` plus a merge), whose decline reused the
+##   caller's hint: the daemon case fails on 6 (`start a new login session`
+##   offered, no `--daemon=off`, no `systemctl restart user@<uid>.service`);
+##   cases 1, 2 and the caller's formatter case pass.
 ## * `runQuotaMissingGroupHint` ignoring `userIsMember` (always the member
 ##   wording; the formatter case compiles the library itself, so no app
 ##   rebuild): the formatter case fails (no "is not a member of it", `sg `
@@ -108,6 +124,9 @@ when defined(linux) or defined(macosx):
     BareAdditionalInfo = "Additional info:"
     NewLoginHint = "start a new login session"
     NotAMemberHint = "is not a member of it"
+    DaemonOffRemedy = "--daemon=off"
+    DaemonStopRemedy = "`repro daemon stop`"
+    SgRemedy = "under `sg "
 
   let repoRoot = getCurrentDir()
 
@@ -283,6 +302,37 @@ when defined(linux) or defined(macosx):
       check "An administrator must add the user to `runquota`" in outsiderHint
       check "sg " notin outsiderHint
 
+    test "the daemon's decline names the manager restart, not the caller's remedies":
+      # The daemon's member branch, like the caller's, needs a process older
+      # than the membership, so the three readings of its group are checked
+      # on the formatter the decline calls; the daemon case below checks the
+      # generic one end to end.
+      let base = RunQuotaMissingGroup(found: true, gid: 4242,
+        name: "runquota", path: "/run/runquota", mode: 0o750, user: "alice")
+      var member = base
+      member.userIsMember = true
+      for (label, missing) in [("member", member), ("outsider", base),
+                               ("unknown group", RunQuotaMissingGroup())]:
+        let hint = runQuotaDaemonMissingGroupHint(missing, "build")
+        checkpoint label & ": " & hint
+        check "This repro-daemon" in hint
+        check "changes the caller's groups, not the daemon's" in hint
+        check NewLoginHint notin hint.toLowerAscii
+        check SgRemedy notin hint
+        check "--daemon=auto` runs the build in the caller's process" in hint
+        check DaemonOffRemedy in hint
+        check DaemonStopRemedy in hint
+        when defined(linux):
+          check ("systemctl restart user@" & $getuid() & ".service") in hint
+      let memberHint = runQuotaDaemonMissingGroupHint(member, "watch")
+      check "`runquota` (gid 4242) that /run/runquota (mode 0750)" in
+        memberHint
+      check "user `alice` is a member of it" in memberHint
+      check "runs the watch in the caller's process" in memberHint
+      let outsiderHint = runQuotaDaemonMissingGroupHint(base)
+      check "user `alice` " & NotAMemberHint in outsiderHint
+      check "An administrator must add the user to `runquota`" in outsiderHint
+
     test "lock refresh, a socket that refuses connect":
       doAssert geteuid() != 0, "root bypasses the socket's mode"
       let project = tempRoot / "sockproj"
@@ -358,9 +408,21 @@ when defined(linux) or defined(macosx):
       check "daemon-hosted build failed" notin required.output
       check socket in required.output
       check "EACCES (Permission denied)" in required.output
-      check NewLoginHint in required.output
       check BareAdditionalInfo notin required.output
       check "runquotaEndpoint=Refused" in daemonLog()
+      # The remedies are the DAEMON's, not the caller's: its groups come from
+      # the service manager that started it, so a new login (which does not
+      # restart a lingering manager) and `sg` on the caller cannot give it
+      # the group. It names the manager restart and `--daemon=off`.
+      check NewLoginHint notin required.output.toLowerAscii
+      check SgRemedy notin required.output
+      check DaemonOffRemedy in required.output
+      # This daemon was started by `repro daemon serve`, not by a service
+      # manager, so the stop-and-restart remedy is the one that applies here.
+      check DaemonStopRemedy in required.output
+      when defined(linux):
+        check ("systemctl restart user@" & $getuid() & ".service") in
+          required.output
 
       let declinesBefore = daemonLog().count("runquotaEndpoint=Refused")
       let automatic = build("auto")
@@ -402,6 +464,8 @@ else:
     test "lock refresh, a directory whose group this process lacks":
       skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")
     test "the group hint offers a new session and sg to members only":
+      skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")
+    test "the daemon's decline names the manager restart, not the caller's remedies":
       skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")
     test "lock refresh, a socket that refuses connect":
       skip("Unix-socket endpoints and POSIX groups are Linux/macOS facilities")

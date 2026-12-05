@@ -47062,12 +47062,14 @@ proc daemonRunQuotaEndpointDecline(command: string;
   let probe = probeRunQuotaEndpoint()
   if probe.kind != refRefused:
     return ""
+  # The hint is the daemon's (`runQuotaDaemonRefusedHint`), not the one a
+  # process refused on its own behalf gets: a new login session and `sg`
+  # change the caller's groups, and this process inherited its groups from
+  # whatever started it, normally the user's service manager, which a new
+  # login does not restart while the user lingers.
   "daemon-hosted " & command & " declined: this repro-daemon (pid " &
     $getCurrentProcessId() & ") " & runQuotaFailureReason(probe) & ". " &
-    runQuotaFailureHint(probe) & " The daemon's groups were fixed when the " &
-    "service manager that started it logged in, so only a new login " &
-    "session gives it the group; " & command & " in the caller's process " &
-    "instead"
+    runQuotaDaemonRefusedHint(probe, command)
 
 proc installUserDaemonBuildExecutor() =
   setUserDaemonBuildExecutor(proc(request: UserDaemonBuildRequest;

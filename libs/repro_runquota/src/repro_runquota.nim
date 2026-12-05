@@ -2723,6 +2723,87 @@ proc runQuotaMissingGroupHint*(missing: RunQuotaMissingGroup): string =
       "An administrator must add the user to `" & missing.name & "`; a " &
       "login session started after that carries the group."
 
+proc serviceManagerRestartRemedy(): string =
+  ## How to restart the service manager a per-user daemon inherits its
+  ## groups from. On Linux the daemon is a transient unit of the user's
+  ## `systemd --user` manager (`systemd-run --user`), which `user@<uid>`
+  ## runs and which outlives every login session while the user lingers.
+  when defined(linux):
+    "as root, `systemctl restart user@" & $getuid() & ".service`, or " &
+      "reboot the host"
+  elif defined(posix):
+    "reboot the host"
+  else:
+    "sign out of every session of the user, or reboot the host"
+
+proc runQuotaDaemonMissingGroupHint*(missing: RunQuotaMissingGroup;
+                                     command = "build"): string =
+  ## The hint for a refusal met by the per-user repro-daemon itself while
+  ## it decides whether to host a ``command`` request (``build``,
+  ## ``watch``); ``missing`` is `runQuotaMissingGroup` read in the daemon's
+  ## process (``found: false`` when the modes do not say which group).
+  ##
+  ## NOT `runQuotaMissingGroupHint`: that one's remedies, a new login
+  ## session and `sg <group>`, act on the CALLER, and the daemon does not
+  ## take its groups from the caller. It inherits them from the service
+  ## manager that started it, which on Linux is the user's `systemd
+  ## --user`: that manager logged in before the user joined the group, and
+  ## it outlives every login session while the user lingers. Measured on a
+  ## fleet host on 2026-12-05: the caller carried `runquota`, the daemon
+  ## (child of a `systemd --user` running since before the grant) did not,
+  ## and only `--daemon off` built. So the hint names the group the daemon
+  ## lacks, says that a new login or `sg` does not reach the daemon, and
+  ## names the remedies that do: restarting that manager, and building
+  ## without the daemon.
+  ##
+  ## NOT EVERY DAEMON IS THE MANAGER'S. Where the manager cannot be reached
+  ## (no user bus), the launcher falls back to a detached fork, logged as
+  ## `backend=posix-fork`, and `repro daemon serve` runs one in the
+  ## starting process. Such a daemon took its groups from the session that
+  ## started it, so restarting the manager does nothing for it and
+  ## `repro daemon stop` does, provided the next daemon is started from a
+  ## session that carries the group. The worker that writes this hint cannot
+  ## tell the two apart (it has already taken the request's environment and,
+  ## on Linux, the caller's cgroup), so the hint names both and how to tell.
+  var reason = ""
+  if missing.found:
+    reason = "This repro-daemon does not carry the group `" &
+      missing.name & "` (gid " & $missing.gid & ") that " & missing.path &
+      " (mode " & toOct(missing.mode, 4) & ") admits"
+    if missing.userIsMember:
+      reason.add ", although its user `" & missing.user & "` is a " &
+        "member of it: it inherited its groups from what started it, " &
+        "normally the user's service manager, which logged in before the " &
+        "user was added."
+    else:
+      reason.add ", and its user `" & missing.user & "` is not a member " &
+        "of it. An administrator must add the user to `" & missing.name &
+        "` first."
+  else:
+    reason = "This repro-daemon may not connect to the socket: it " &
+      "inherited its groups from what started it, normally the user's " &
+      "service manager, which logged in before they last changed (for " &
+      "example, before its user was added to the endpoint's group)."
+  reason & " A new login session, or `sg` around the command, changes the " &
+    "caller's groups, not the daemon's. Restart the service manager that " &
+    "starts the daemon so it starts again with the user's current groups (" &
+    serviceManagerRestartRemedy() & "); a daemon started without one (its " &
+    "log says `backend=posix-fork`, or it was started by `repro daemon " &
+    "serve`) is replaced by `repro daemon stop` and a daemon started from " &
+    "a session that carries the group. Until then `--daemon=auto` runs " &
+    "the " & command & " in the caller's process, and `--daemon=off` does " &
+    "not use the daemon at all."
+
+proc runQuotaDaemonRefusedHint*(failure: RunQuotaEndpointFailure;
+                                command = "build"): string =
+  ## `runQuotaDaemonMissingGroupHint` for an endpoint failure met by the
+  ## daemon's own probe: the group is read from the endpoint's modes only
+  ## for a `refused` failure.
+  let missing =
+    if failure.kind == refRefused: runQuotaMissingGroup(failure.endpoint)
+    else: RunQuotaMissingGroup()
+  runQuotaDaemonMissingGroupHint(missing, command)
+
 proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
   ## What the failure usually means, and what to do about it ("" when there
   ## is nothing to add to the error's own words).
