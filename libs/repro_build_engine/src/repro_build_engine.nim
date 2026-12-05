@@ -106,7 +106,8 @@ from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
 from repro_core/path_identity import resolveExistingTraversal, prsResolved
-from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath
+from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath,
+  engineCompanionDir
 from repro_core/nix_realise import nixRealiseArgv, nixRealisePolicy,
   hostNixRealiseSetting
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
@@ -18655,8 +18656,10 @@ proc cargoRustcWrapperEntries(action: BuildAction;
     return
   # Beside the image that re-enters reprobuild (`publicCliImagePath`), not
   # `getAppFilename()`: under the portable Linux archive's bundled loader
-  # that is the loader in `<prefix>/lib`, where no wrapper is.
-  let wrapper = wrapperBinaryPath(publicCliImagePath().parentDir,
+  # that is the loader in `<prefix>/lib`, where no wrapper is. A staged copy
+  # (the dev-mode daemon's) looks beside the image it stands in for
+  # (`engineCompanionDir`), as `rust_plan_mode.planWorkspace` does.
+  let wrapper = wrapperBinaryPath(engineCompanionDir(publicCliImagePath()),
     getEnv(WrapperPathEnv))
   rustcWrapperEntries(env, wrapper)
 
@@ -21881,9 +21884,13 @@ when not defined(windows):
     ## interrupt of one build does not take down the helper every other build
     ## is using, and it is told its socket path explicitly, so the address a
     ## client waits on and the address the helper binds cannot disagree.
+    # The exe-anchored arms use the image a staged copy (the dev-mode
+    # daemon's) stands in for, not the copy under `<state>/dev-bin`.
     let daemonExe = resolveNixDaemonExecutable(
       cwd = cwd,
-      exePath = getAppFilename(),
+      exePath = (if declaredRunningImageSource().len > 0:
+                   declaredRunningImageSource()
+                 else: getAppFilename()),
       envSourceRoot = getEnv("REPROBUILD_SOURCE_ROOT"),
       envBin = getEnv("REPROBUILD_NIX_DAEMON_BIN"))
     let socketPath = nixDaemonSocketPath(nixDaemonHelperKey(daemonExe))

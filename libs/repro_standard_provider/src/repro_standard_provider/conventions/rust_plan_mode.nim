@@ -58,6 +58,7 @@ import repro_cargo_fetch
 import repro_cargo_edge/[plan_edge, plan_run, plan_units_edge, wrapper_env]
 import repro_local_store/store
 from repro_core/source_root import publicCliImagePath
+from repro_core/cli_images import engineCompanionDir
 
 const
   ModeARegistrySwitch* = "REPRO_CARGO_MODE_A_REGISTRY"
@@ -183,8 +184,9 @@ proc planWorkspace*(projectRoot: string; tools: PlanToolchain;
     return
   # Beside the image that re-enters reprobuild (`publicCliImagePath`), not
   # `getAppFilename()`: under the portable Linux archive's bundled loader
-  # that is the loader in `<prefix>/lib`, where no wrapper is.
-  let images = parentDir(publicCliImagePath())
+  # that is the loader in `<prefix>/lib`, where no wrapper is. A staged copy
+  # (the dev-mode daemon's) looks beside the image it stands in for.
+  let images = engineCompanionDir(publicCliImagePath())
   result.wrapper = wrapperBinaryPath(images, getEnv(WrapperPathEnv))
   if result.wrapper.len == 0:
     result.reason = "the record wrapper (" & WrapperBinaryName & ") is " &

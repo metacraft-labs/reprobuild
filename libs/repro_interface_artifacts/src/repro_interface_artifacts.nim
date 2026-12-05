@@ -5853,7 +5853,18 @@ proc reprobuildSourceRootFromBinaryLocation*(exePath = ""): string =
   ## ``<reprobuild-root>/build/bin/repro`` binary. Installed binaries do not
   ## have this layout and deliberately return an empty string; their wrapper
   ## supplies ``REPROBUILD_SOURCE_ROOT`` instead.
-  let resolvedExe = if exePath.len > 0: exePath else: getAppFilename()
+  ##
+  ## Without ``exePath`` the binary is this process's image, and for a
+  ## process that runs a staged copy of another image (the dev-mode user
+  ## daemon, ``<state>/dev-bin/<generation>/repro-daemon``) that is the image
+  ## it declared it stands in for (``declaredRunningImageSource``), as for
+  ## every other source-root lookup. Anchored on the copy, a daemon-hosted
+  ## interface extract of a project outside the checkout got no ``--path:``
+  ## for reprobuild's libs and could not compile its recipe.
+  let resolvedExe =
+    if exePath.len > 0: exePath
+    elif declaredRunningImageSource().len > 0: declaredRunningImageSource()
+    else: getAppFilename()
   if resolvedExe.len == 0:
     return ""
   let candidateRoot = resolvedExe.parentDir.parentDir.parentDir

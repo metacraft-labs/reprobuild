@@ -2322,7 +2322,12 @@ proc resolveMonitorShimLibPath(): string =
   if override.len > 0:
     return override
   const dllExt = HostDynamicLibraryExt
-  let exePath = getAppFilename()
+  # A staged copy (the dev-mode daemon's) answers for the image it stands in
+  # for, so it finds that checkout's shim and seeds that checkout as its
+  # source root, as a direct run of the image does.
+  let exePath =
+    if declaredRunningImageSource().len > 0: declaredRunningImageSource()
+    else: getAppFilename()
   if exePath.len > 0:
     let localSourceRoot =
       reprobuildSourceRootFromBinaryLocation(exePath)
@@ -3507,8 +3512,11 @@ proc relocatableInlineExecAnchors(argv: openArray[string]): seq[string] =
   if store.len > 0:
     roots.add(absolutePath(store))
   # The engine's own installation (`<prefix>/bin/repro`, `<prefix>/lib/` with
-  # the monitor shim the monitored process loads).
-  roots.add(parentDir(parentDir(getAppFilename())))
+  # the monitor shim the monitored process loads). For a staged copy (the
+  # dev-mode daemon's) that is the installation of the image it stands in
+  # for (`engineCompanionDir`), where the shim is, so a daemon-hosted edge
+  # names the same anchors as a direct build of that image.
+  roots.add(parentDir(engineCompanionDir(getAppFilename())))
   if argv.len > 0 and argv[0].isAbsolute:
     let bin = parentDir(argv[0])
     let prefix = parentDir(bin)
@@ -3996,7 +4004,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       raise newException(ValueError,
         "tool-resolution failed: action " & payload.id &
           " (completion files) needs the ``program`` and ``outDir`` slots")
-    let producer = parentDir(publicCliImagePath()) /
+    let producer = engineCompanionDir(publicCliImagePath()) /
       addFileExt(CompletionFilesProducerName, ExeExt)
     let argv = producerArgv(producer, program, argValue("entryList"),
       outDir)
@@ -4323,7 +4331,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       if producerPath.len > 0:
         materialProjectPath(projectRoot, producerPath)
       else:
-        parentDir(publicCliImagePath()) /
+        engineCompanionDir(publicCliImagePath()) /
           addFileExt(TestsFragmentProducerName, ExeExt)
     let cwd = resolveCanonicalExecRoot(payload.cwdKind,
       payload.cwdCustomPath, projectRoot)
@@ -11264,7 +11272,10 @@ proc siblingTryCompileProviderPath(publicCliPath: string): string =
   ## `apps/repro-client/repro_client.nim` resolves the engine's own
   ## ``getAppFilename()`` spelling rather than any other path to the same
   ## bytes.
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy (the dev-mode daemon's) looks beside the image it
+  ## stands in for (``engineCompanionDir``): nothing else is staged with it.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-cmake-trycompile-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -11278,7 +11289,10 @@ proc siblingStandardProviderPath(publicCliPath: string): string =
   ## must fall back to per-project provider compile and surface a
   ## warning. See ``Provider-Compile-Tiering.md`` §"2b — repro-standard-
   ## provider".
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy looks beside the image it stands in for
+  ## (``engineCompanionDir``), as ``siblingTryCompileProviderPath`` does.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-standard-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)

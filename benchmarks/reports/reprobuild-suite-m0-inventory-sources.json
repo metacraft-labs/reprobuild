@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3467,
+    "nimTestBinaries": 3468,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 875,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3531
+    "testEntries": 3532
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1940,7 +1940,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1988,
+      "integration": 1989,
       "platform/destructive": 213,
       "pure unit": 875,
       "unclassified": 422
@@ -2163,9 +2163,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3467,
+    "nimTestBinaryCount": 3468,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3531
+    "testEntryCount": 3532
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -25042,6 +25042,25 @@
       "source": "libs/repro_interface_artifacts/tests/t_sqlite_lib_dir_prefers_the_toolchain_sqlite.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_staged_copy_compiles_recipes_against_its_declared_checkout",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": true,
+      "source": "libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

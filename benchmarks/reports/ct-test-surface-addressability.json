@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22714,
-      "suite": 5350
+      "case": 22716,
+      "suite": 5351
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27036,
+      "nim-unittest": 27039,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28064,
+    "itemsTotal": 28067,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22714,
-    "casesAddressableThroughTheSurface": 21392,
+    "caseItemsInCatalog": 22716,
+    "casesAddressableThroughTheSurface": 21394,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22685,
+    "distinctCaseIdentities": 22687,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3450,
-      "compared": 3459,
+      "agree": 3451,
+      "compared": 3460,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3459,
+    "sourcesAddressableThroughTheSurface": 3460,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3467,
-    "trackedStaticCaseCount": 21808
+    "trackedNimSuiteSources": 3468,
+    "trackedStaticCaseCount": 21810
   },
   "schemaVersion": 2,
   "surface": {
@@ -1313,6 +1313,7 @@
     "libs/repro_interface_artifacts/tests/t_seeded_source_root_ranks_below_sibling_checkout.nim",
     "libs/repro_interface_artifacts/tests/t_sibling_observation_names_an_unfetched_pin.nim",
     "libs/repro_interface_artifacts/tests/t_sqlite_lib_dir_prefers_the_toolchain_sqlite.nim",
+    "libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim",
     "libs/repro_interface_artifacts/tests/t_windows_dynlib_staging.nim",
     "libs/repro_interface_artifacts/tests/t_windows_long_command_script.nim",
     "libs/repro_interface_artifacts/tests/test_catalog_composition_is_order_independent.nim",

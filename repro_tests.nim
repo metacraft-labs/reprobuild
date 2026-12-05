@@ -9745,6 +9745,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_interface_artifacts_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim",
+    binary: "build/test-bin/t_staged_copy_compiles_recipes_against_its_declared_checkout",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_interface_artifacts/tests/t_windows_dynlib_staging.nim",
     binary: "build/test-bin/t_windows_dynlib_staging",
     defines: @[],

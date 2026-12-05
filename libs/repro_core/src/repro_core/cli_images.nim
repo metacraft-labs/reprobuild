@@ -54,6 +54,7 @@
 
 import std/[os, strutils]
 from ./paths import extendedPath
+from ./source_root import declaredRunningImageSource
 
 const
   ReproThinClientName* = "repro"
@@ -126,6 +127,47 @@ type
     ## exists to remove, so a silent fallback would bring the defect back
     ## without anyone seeing it.
 
+proc engineCompanionDir*(engineImage: string): string =
+  ## The directory that holds the images shipped beside ``engineImage``: the
+  ## graph helper, the pre-built providers. That is ``parentDir(engineImage)``
+  ## except for THIS process's own image when it runs a staged copy of
+  ## another one, and "" when ``engineImage`` is "".
+  ##
+  ## The dev-mode user daemon is that case. It runs a copy of the engine
+  ## staged as ``<daemon state>/dev-bin/<generation>/repro-daemon`` and
+  ## declares the image it was staged from
+  ## (``source_root.declareRunningImageSource``). Only the engine is copied,
+  ## so the directory of the copy holds nothing else, and every lookup
+  ## "beside the engine" from the daemon found nothing: a daemon-hosted build
+  ## failed on ``<generation>/reprobuild-helper``
+  ## (``tests/integration/t_daemon_parent_prewarm_e2e.nim`` measured it). The
+  ## companions are resolved beside the DECLARED image instead, the same
+  ## anchor its source root
+  ## (``source_root.runningImagePrefixCandidates``) and its monitor shim
+  ## (``repro_build_engine.monitorShimLibBesideImage``) use, so a
+  ## daemon-hosted build runs the helper at the same path as a direct build
+  ## of that image.
+  ##
+  ## "This process's own image" is any ``engineImage`` in the running
+  ## image's directory, matched by spelling after normalisation (case-folded
+  ## where the file system is case-insensitive): the generation directory is
+  ## the daemon's private staging area, and every file in it stands for the
+  ## staged copy.
+  if engineImage.len == 0:
+    return ""
+  result = parentDir(engineImage)
+  let declared = declaredRunningImageSource()
+  if declared.len == 0:
+    return
+  let running =
+    try: os.normalizedPath(parentDir(getAppFilename()))
+    except CatchableError: ""
+  # `cmpPaths`: case-insensitive where the host's file system is (Windows,
+  # macOS), so a differently-cased spelling of the generation directory
+  # still counts.
+  if running.len > 0 and cmpPaths(os.normalizedPath(result), running) == 0:
+    result = parentDir(declared)
+
 proc graphHelperImagePath*(engineImage: string): string =
   ## Where the graph helper image of the engine at ``engineImage`` is: the
   ## file named ``reprobuildHelperExeName()`` in the same directory, or ""
@@ -139,9 +181,12 @@ proc graphHelperImagePath*(engineImage: string): string =
   ## the same ``bin``), a portable Linux archive's ``bin/reprobuild``
   ## launcher, ``bin\reprobuild.exe`` in a Windows archive, or a test
   ## harness's renamed copy of the engine.
+  ##
+  ## A staged copy's helper is the one beside the image it stands in for
+  ## (``engineCompanionDir``).
   if engineImage.len == 0:
     return ""
-  parentDir(engineImage) / reprobuildHelperExeName()
+  engineCompanionDir(engineImage) / reprobuildHelperExeName()
 
 proc requireGraphHelperImage*(engineImage: string; edge = ""): string =
   ## ``graphHelperImagePath(engineImage)``, or ``GraphHelperImageMissingError``
