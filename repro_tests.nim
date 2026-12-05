@@ -2213,7 +2213,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     binary: "build/test-bin/t_canonical_work_tree_waits_for_an_orphaned_action",
     defines: @[],
     requiresReproBinary: true,
-    requiresMonitorShim: false,
+    requiresMonitorShim: true,
     extraPassC: @[],
     extraPassL: @[],
     targetOs: soAny,

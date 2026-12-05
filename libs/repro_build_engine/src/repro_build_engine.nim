@@ -19699,6 +19699,17 @@ func monitorHostingRequested*(mode: MonitorHostingMode;
   of mhmWhereSupported: launchPathHostsMonitorInProcess(path)
   of mhmRequired: true
 
+func canonicalWorkHostingRefusal*(key: string): string =
+  ## The diagnostic a canonical-key action fails with when io-mon hosting is
+  ## `required`. A hosted action's root stays in the engine's process group,
+  ## so the key could not record the process tree that writes its work tree,
+  ## and a later build could empty that tree under an action the dead engine
+  ## left running.
+  "refusing to host the io monitor in the engine for an action with " &
+    "canonical work key '" & key & "': its process tree must lead a " &
+    "process group of its own, which the in-process host does not give " &
+    "it; run with --monitor-hosting=where-supported or never"
+
 func monitorHostingRefusal*(path: MonitorLaunchPath): string =
   ## The diagnostic an action fails with when its monitor plan says the
   ## engine hosts io-mon and the launch site about to start it does not.
@@ -29124,7 +29135,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         var bypassRunQuota = false
         var inlineRunQuota = false
         if action.kind == bakProcess:
-          if config.inlineRunQuota and not effectiveBypassRunQuota:
+          # An action with a canonical work key never takes the RunQuota
+          # helper route. There the helper starts the action in a process
+          # group of its own that the engine never learns, so the engine
+          # could not record the tree that writes the key's work tree, and a
+          # helper killed with the engine leaves that group running. The
+          # inline route starts the same leased action from the engine, as
+          # the leader of its own group. Its fallback is the inline route's:
+          # with `fallbackToRunQuotaBypass` an unreachable daemon means the
+          # bypass, as for the helper route; without it, opening the session
+          # fails the build instead of failing each action at its launch.
+          if (config.inlineRunQuota or action.canonicalWorkKey.len > 0) and
+              not effectiveBypassRunQuota:
             inlineRunQuota = tryEnsureInlineRunQuotaSession()
             bypassRunQuota = not inlineRunQuota
           else:
@@ -29163,7 +29185,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         let hostMonitorInProcess = InProcessMonitorHostSupported and
           action.kind == bakProcess and
           monitorHostingRequested(config.monitorHosting, launchPath) and
-          not config.hermeticEnv
+          not config.hermeticEnv and
+          # An io-mon host in the engine leaves the action's root in the
+          # engine's process group, which is not the action's tree. A
+          # canonical-key action keeps the wrapper, whose process leads a
+          # group of its own, unless hosting is `required`, which then fails
+          # it at the launch site instead of quietly not hosting.
+          (action.canonicalWorkKey.len == 0 or
+            config.monitorHosting == mhmRequired)
 
         action.ensureOutputParents()
         if action.scratchDirs.len > 0:
@@ -29302,8 +29331,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # walk past this check, it makes every inline action fail with the
         # sentence below until the staging site has actually learned to
         # start a host (In-Process-Monitor-Hosting P4).
-        if plan.hostInProcess and not bypassRunQuota:
-          let refusal = monitorHostingRefusal(launchPath)
+        if plan.hostInProcess and
+            (not bypassRunQuota or plan.action.canonicalWorkKey.len > 0):
+          let refusal =
+            if bypassRunQuota: canonicalWorkHostingRefusal(
+              plan.action.canonicalWorkKey)
+            else: monitorHostingRefusal(launchPath)
           statuses[id] = asFailed
           let refusedIdx = idToIndex.resultIndex(id)
           runResult.results[refusedIdx].status = asFailed

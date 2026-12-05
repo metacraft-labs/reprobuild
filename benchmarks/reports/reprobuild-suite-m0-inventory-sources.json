@@ -13132,13 +13132,14 @@
       "localDependencyShape": [
         "repro_build_engine",
         "repro_core",
+        "repro_runquota",
         "repro_test_support"
       ],
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": true,
       "source": "libs/repro_build_engine/tests/t_canonical_work_tree_waits_for_an_orphaned_action.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 3,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -19040,7 +19041,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_canonical_work_dir.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 19,
+      "staticCaseCount": 21,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
