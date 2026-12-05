@@ -980,11 +980,12 @@ suite "L4: daemon-hosted lease registry + wall-clock reaping":
     ## WHY THIS CASE EXISTS BESIDE THE REGISTRY'S OWN SUITE.
     ## `libs/repro_resources/tests/t_l7_instance_registry_converges_in_any_order.nim`
     ## drives `reapOnce` with the handler installed BY THE TEST. That
-    ## measures the handler. It cannot measure the WIRING -- that
-    ## `runScopedLeaseReapTick` installs it, that it is handed a pointer to
-    ## the daemon's own registry object, and that it is restored afterwards
-    ## -- because in that suite the test is the installer. Here the daemon
-    ## is, and the test only writes a record and waits.
+    ## measures the handler. It cannot measure the WIRING -- that the
+    ## daemon's reap worker (`lease_reap_worker`) installs it, that it
+    ## reaches the daemon's own registry object (through the registry guard),
+    ## and that it is restored afterwards -- because in that suite the test
+    ## is the installer. Here the daemon is, and the test only writes a
+    ## record and waits.
     ##
     ## NOTHING IS STUBBED. The key comes from the real
     ## `serviceInstanceKey` over a real `ServiceIdentityDef`; the record is
@@ -1063,7 +1064,17 @@ suite "L4: daemon-hosted lease registry + wall-clock reaping":
 
     # And the daemon SAID so. Without this, a tick that silently declined
     # every record would be indistinguishable from one that reaped.
-    let log = readFile(config.logPath)
+    #
+    # Waited for rather than read once: the sweep runs on the daemon's reap
+    # worker and the event loop LOGS its outcome when it next collects it
+    # (Ephemeral-State-Leases §4.5 moved the sweep off the loop), so the line
+    # can trail the record's removal by up to one poll interval.
+    var log = readFile(config.logPath)
+    let logDeadline = epochTime() + 10.0
+    while epochTime() < logDeadline and
+        not log.contains("lease reap tick reaped="):
+      sleep(50)
+      log = readFile(config.logPath)
     check log.contains("lease reap tick reaped=")
     check not log.contains("lease reap tick error")
     check not log.contains("cannot reap address=" & address)

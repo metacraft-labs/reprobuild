@@ -6325,6 +6325,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_daemon_core_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim",
+    binary: "build/test-bin/t_daemon_lease_reaper_hung_sweep",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: initLock(gateLock)"),
+  TestSpec(
     source: "libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim",
     binary: "build/test-bin/t_daemon_log_is_bounded_by_rotation",
     defines: @[],

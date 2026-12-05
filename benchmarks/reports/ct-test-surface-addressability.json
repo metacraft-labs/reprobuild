@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22701,
-      "suite": 5346
+      "case": 22707,
+      "suite": 5347
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27019,
+      "nim-unittest": 27026,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28047,
+    "itemsTotal": 28054,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -368,11 +368,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 299
+          "startLine": 349
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 408
+          "startLine": 472
         }
       ]
     },
@@ -383,11 +383,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 233
+          "startLine": 252
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 402
+          "startLine": 464
         }
       ]
     },
@@ -398,11 +398,26 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 286
+          "startLine": 336
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 406
+          "startLine": 470
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim::a-refused-runquota-endpoint-names-the-group-and-the-remedy::the-daemon's-decline-names-the-manager-restart,-not-the-caller's-remedies",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 305
+        },
+        {
+          "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
+          "startLine": 468
         }
       ]
     },
@@ -413,11 +428,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 263
+          "startLine": 282
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 404
+          "startLine": 466
         }
       ]
     },
@@ -469,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22701,
-    "casesAddressableThroughTheSurface": 21379,
-    "collidingIdentities": 26,
-    "distinctCaseIdentities": 22673,
+    "caseItemsInCatalog": 22707,
+    "casesAddressableThroughTheSurface": 21385,
+    "collidingIdentities": 27,
+    "distinctCaseIdentities": 22678,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3446,
-      "compared": 3455,
+      "agree": 3447,
+      "compared": 3456,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3455,
+    "sourcesAddressableThroughTheSurface": 3456,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3463,
-    "trackedStaticCaseCount": 21795
+    "trackedNimSuiteSources": 3464,
+    "trackedStaticCaseCount": 21801
   },
   "schemaVersion": 2,
   "surface": {
@@ -1013,6 +1028,7 @@
     "libs/repro_daemon_core/tests/t_daemon_image_digest_cache.nim",
     "libs/repro_daemon_core/tests/t_daemon_image_path.nim",
     "libs/repro_daemon_core/tests/t_daemon_launchd_label.nim",
+    "libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim",
     "libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim",
     "libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim",
     "libs/repro_daemon_core/tests/t_daemon_missing_feature_refusal.nim",
