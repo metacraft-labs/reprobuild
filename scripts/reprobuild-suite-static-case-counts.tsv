@@ -1258,7 +1258,7 @@ libs/repro_resources/tests/t_dss73_the_instance_attribute_is_durable_and_replace
 libs/repro_resources/tests/t_f5_the_durable_row_carries_its_provenance.nim	nim	7
 libs/repro_resources/tests/t_l1_state_store.nim	nim	7
 libs/repro_resources/tests/t_l2_lease_edge.nim	nim	13
-libs/repro_resources/tests/t_l3_reaper.nim	nim	28
+libs/repro_resources/tests/t_l3_reaper.nim	nim	32
 libs/repro_resources/tests/t_l4_service_instance_identity_and_state.nim	nim	45
 libs/repro_resources/tests/t_l5_environment_is_in_the_instance_key.nim	nim	16
 libs/repro_resources/tests/t_l6_attach_decision_has_three_outcomes.nim	nim	42
