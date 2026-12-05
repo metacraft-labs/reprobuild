@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22724,
-      "suite": 5352
+      "case": 22733,
+      "suite": 5355
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27048,
+      "nim-unittest": 27060,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28076,
+    "itemsTotal": 28088,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22724,
-    "casesAddressableThroughTheSurface": 21402,
+    "caseItemsInCatalog": 22733,
+    "casesAddressableThroughTheSurface": 21411,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22695,
+    "distinctCaseIdentities": 22704,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3452,
-      "compared": 3461,
+      "agree": 3453,
+      "compared": 3462,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3461,
+    "sourcesAddressableThroughTheSurface": 3462,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3469,
-    "trackedStaticCaseCount": 21818
+    "trackedNimSuiteSources": 3470,
+    "trackedStaticCaseCount": 21827
   },
   "schemaVersion": 2,
   "surface": {
@@ -685,6 +685,7 @@
     "libs/repro_build_engine/tests/t_cache_record_for_other_outputs_is_not_served.nim",
     "libs/repro_build_engine/tests/t_cache_refusal_always_names_its_reason.nim",
     "libs/repro_build_engine/tests/t_canonical_work_tree_reproduces_split_bundle.nim",
+    "libs/repro_build_engine/tests/t_canonical_work_tree_waits_for_an_orphaned_action.nim",
     "libs/repro_build_engine/tests/t_child_cpu_stats_row.nim",
     "libs/repro_build_engine/tests/t_container_output_is_not_restored_from_a_snapshot.nim",
     "libs/repro_build_engine/tests/t_create_action_record_carries_dependency_policy.nim",

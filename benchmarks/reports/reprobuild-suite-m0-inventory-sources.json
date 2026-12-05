@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3469,
+    "nimTestBinaries": 3470,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 876,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3533
+    "testEntries": 3534
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,7 +1941,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1989,
+      "integration": 1990,
       "platform/destructive": 213,
       "pure unit": 876,
       "unclassified": 422
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3469,
+    "nimTestBinaryCount": 3470,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3533
+    "testEntryCount": 3534
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13124,6 +13124,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_canonical_work_tree_waits_for_an_orphaned_action",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_canonical_work_tree_waits_for_an_orphaned_action.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_child_cpu_stats_row",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -19020,8 +19039,8 @@
       "owner": "libs/repro_core",
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_canonical_work_dir.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 13,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

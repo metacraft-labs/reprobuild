@@ -2209,6 +2209,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_build_engine_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_canonical_work_tree_waits_for_an_orphaned_action.nim",
+    binary: "build/test-bin/t_canonical_work_tree_waits_for_an_orphaned_action",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_child_cpu_stats_row.nim",
     binary: "build/test-bin/t_child_cpu_stats_row",
     defines: @[],
