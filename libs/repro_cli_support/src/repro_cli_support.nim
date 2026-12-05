@@ -33830,6 +33830,40 @@ proc respelledUnderInvokingAncestor(canonical, invoking: string): string =
     ancestor = parent
   canonical
 
+proc linkedWorktreeLivesInItsOwnWorkspace(top, main: string): bool =
+  ## Is the linked worktree checked out at ``top`` inside an initialized
+  ## workspace that does not contain its main worktree ``main``? Both are
+  ## canonical (git prints them with every symlink resolved).
+  ##
+  ## Such a worktree has siblings of its own: the workspace it lives in
+  ## declares and places them, and the build in it reads them. Placing its
+  ## lock's dependencies at the main worktree's position instead judged them
+  ## against ANOTHER workspace's checkouts: a certifying `repro test` reported
+  ## the worktree's workspace and refused on "pinned sibling revision(s) would
+  ## move backward" observed in the checkouts behind its git common directory.
+  ## The managed `pre-commit` hook and the pre-push gate read the same frame.
+  ##
+  ## The workspace is found from the worktree's own path, never from the
+  ## common directory, and only a real marker counts (settings, state file,
+  ## resolved manifest checkout): the MO-2 committed-lock fallback is the
+  ## worktree's own lock, which every checkout of the repository carries. A
+  ## worktree in the same workspace as its main worktree (a nested
+  ## ``.claude/worktrees/<id>``, or one beside it), and one in no initialized
+  ## workspace (``git worktree add ../elsewhere``), keep the main worktree's
+  ## position, the frame Workspace-Manifests.md places a committed lock in.
+  let found = discoverWorkspaceRoot(top)
+  if found.marker in {wrmNone, wrmCommittedLock} or found.root.len == 0:
+    return false
+  let root =
+    try: os.normalizedPath(expandFilename(found.root))
+    except OSError: os.normalizedPath(absolutePath(found.root))
+  proc inside(path: string): bool =
+    if cmpPaths(path, root) == 0: return true
+    let rel = relativePath(path, root).replace('\\', '/')
+    rel.len > 0 and rel != ".." and not rel.startsWith("../") and
+      not rel.isAbsolute
+  inside(top) and not inside(main)
+
 proc committedLockPathBase(projectRoot: string): string =
   ## The directory a COMMITTED lock's dependency checkouts are placed
   ## relative to — the frame of every in-memory ``LockedDep.path``.
@@ -33881,6 +33915,11 @@ proc committedLockPathBase(projectRoot: string): string =
   ## answer is re-expressed under the invoking spelling
   ## (``respelledUnderInvokingAncestor``).
   ##
+  ## A linked worktree that lives in an initialized workspace of its own, one
+  ## that does not contain the main worktree, keeps its own position
+  ## (``linkedWorktreeLivesInItsOwnWorkspace``): its siblings are that
+  ## workspace's, not the checkouts behind its git common directory.
+  ##
   ## Degrades to ``projectRoot`` whenever the main worktree cannot be
   ## determined: no VCS tool, a directory that is not a checkout, or a layout
   ## whose worktree listing is unavailable. That is the previous behaviour,
@@ -33891,6 +33930,7 @@ proc committedLockPathBase(projectRoot: string): string =
   if top.len == 0: return normalized
   let main = gitMainWorktreeTop(normalized)
   if main.len == 0 or cmpPaths(main, top) == 0: return normalized
+  if linkedWorktreeLivesInItsOwnWorkspace(top, main): return normalized
   # ``top`` is canonical, so the project is measured against it canonically.
   # When the project cannot be canonicalised the invoking spelling is the best
   # remaining guess; it is right whenever no alias is involved.

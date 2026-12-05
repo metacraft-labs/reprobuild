@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22579,
-      "suite": 5314
+      "case": 22580,
+      "suite": 5315
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26868,
+      "nim-unittest": 26870,
       "python-pytest": 7,
       "python-unittest": 1015
     },
-    "itemsTotal": 27893,
+    "itemsTotal": 27895,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -379,21 +379,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.08,
-    "caseItemsInCatalog": 22579,
-    "casesAddressableThroughTheSurface": 21260,
+    "caseItemsInCatalog": 22580,
+    "casesAddressableThroughTheSurface": 21261,
     "collidingIdentities": 20,
-    "distinctCaseIdentities": 22557,
+    "distinctCaseIdentities": 22558,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3420,
-      "compared": 3429,
+      "agree": 3421,
+      "compared": 3430,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3429,
+    "sourcesAddressableThroughTheSurface": 3430,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3437,
-    "trackedStaticCaseCount": 21676
+    "trackedNimSuiteSources": 3438,
+    "trackedStaticCaseCount": 21677
   },
   "schemaVersion": 2,
   "surface": {
@@ -2915,6 +2915,7 @@
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
     "tests/integration/t_lock_store_backend_roundtrip_each_backend.nim",
     "tests/integration/t_lock_store_inside_another_repo_is_not_publishable.nim",
+    "tests/integration/t_lock_update_in_a_linked_worktree_judges_its_own_workspace.nim",
     "tests/integration/t_lock_update_node_does_not_wait_behind_its_own_leases.nim",
     "tests/integration/t_lock_update_node_failure_withholds_only_the_certificate.nim",
     "tests/integration/t_lock_update_node_refreshes_the_flake_lock_through_repro_test.nim",
