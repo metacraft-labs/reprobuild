@@ -7315,6 +7315,54 @@ proc nixConfDir(): string =
   os.normalizedPath(
     if fromEnv.len > 0: absolutePath(fromEnv) else: "/etc/nix")
 
+const
+  NixRealisePassthroughEnv* = ["NIX_CONFIG", "NIX_REMOTE",
+    "NIX_DAEMON_SOCKET_PATH", "NIX_STATE_DIR", "NIX_SSL_CERT_FILE",
+    "SSL_CERT_FILE", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+    ## The host variables a `nix-realise` edge's closed launch passes
+    ## (Edge-Derived-Identities.md §3.2, the amendment "configuration roots",
+    ## item 10, as built): the inline configuration, the store Nix talks to
+    ## and where its daemon listens, and the TLS roots and proxies a fetch
+    ## the client makes uses. Each is bound by value in a published record.
+  NixConfigRootLabel* = "nix-config"
+    ## The configuration root of Nix's system configuration directory
+    ## (`nixConfDir`): Edge-Derived-Identities.md §3.2, the amendment
+    ## "configuration roots", item 4.
+  NixUserConfigRootLabelPrefix* = "nix-user-config."
+    ## Followed by `<i>`: the configuration root of the directory of the
+    ## `i`-th file of Nix's user configuration list on this host
+    ## (`nixUserConfigFiles`), counting from 0.
+
+proc nixConfigurationRoots*(confDir: string;
+                            userFiles: openArray[string] = []):
+    seq[LogicalRoot] =
+  ## The configuration roots of a Nix edge that reads the system
+  ## configuration in `confDir` and the user files `userFiles`
+  ## (`nixUserConfigFiles`): `nix-config` at `confDir`, then
+  ## `nix-user-config.<i>` at the directory of the `i`-th user file. A
+  ## directory already declared, by an earlier user file or as `confDir`,
+  ## gets no second name: one root names it, and the key spells the file
+  ## by that root.
+  result = @[LogicalRoot(label: NixConfigRootLabel,
+    path: os.normalizedPath(absolutePath(confDir)), kind: lrkTracked)]
+  var seen = @[result[0].path]
+  for i, file in userFiles:
+    let dir = os.normalizedPath(absolutePath(parentDir(file)))
+    if dir in seen:
+      continue
+    # A root names a configuration directory, nothing broader: a user file
+    # kept directly in a home or a system directory (`NIX_USER_CONF_FILES=
+    # ~/nix.conf`) would make that whole directory a root of the
+    # invocation, rewriting every path text beneath it. Such a file gets no
+    # root, so a read of it is outside every root and its record stays on
+    # this host.
+    if lastPathPart(dir) != "nix":
+      continue
+    seen.add(dir)
+    result.add(LogicalRoot(label: NixUserConfigRootLabelPrefix & $i,
+      path: dir, kind: lrkTracked))
+
 type
   NixEvalEdges* = object
     ## The edges that evaluate one expression file's `drvPath`, in
@@ -7773,6 +7821,12 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       netDestinations = ["nix://" & plan.expressionFile])
     eval.argv = @[NixEvalProvisionerName, plan.expressionFile]
     result.actions = @[eval]
+  # Every edge here reads Nix's system configuration, and declares it as
+  # the `nix-config` root (Edge-Derived-Identities.md §3.2, the amendment
+  # "configuration roots", item 3): its files are keyed by content under
+  # that name, wherever this host keeps them.
+  for edge in result.actions.mitems:
+    edge.configurationRoots = nixConfigurationRoots(confDir)
 
 proc nixSelectorEvalEdges*(selector, workspaceRoot, storeRoot: string;
                            nix = hostNixExecutable()): NixEvalEdges =
@@ -8003,20 +8057,27 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     evaluation.outputsFile, plan.declaredExecutablePath, receipt, nixExe)
   if helper.len > 0 and fileExists(extendedPath(helper)):
     inputs.add(helper)
-  # Nix's system configuration files, bound by content: `nix.conf` and
-  # every file it includes, as the evaluation edge binds them. The monitor
-  # below ignores what Nix reads for itself on every run (`nixOwnReadRoots`,
-  # which names this file too), so without this declaration those files
-  # would be in no key at all. A user's configuration files are still
-  # captured by the monitor. `NIX_CONFIG` reaches this edge only through
-  # the sandbox setting the key binds (`nixRealiseKeyText`); a setting it
-  # carries beyond that, such as `extra-sandbox-paths`, is a known residual
-  # of the sandbox reading, not bound here.
+  # Nix's configuration, bound by content (Edge-Derived-Identities.md §3.2,
+  # the amendment "configuration roots", approved by the operator on
+  # 2026-12-04): the system files (`nix.conf` in `confDir` and what it
+  # includes) and the user files that exist on this host, in Nix's order
+  # (`nixUserConfigFiles`), with what they include. Each is a declared
+  # input, and each directory Nix reads them from is a configuration root
+  # of this edge (`nixConfigurationRoots`), so a record names them
+  # `nix-config:nix.conf`, `nix-user-config.0:nix.conf`, ..., by content,
+  # and another host with the same bytes is served it. The monitor below
+  # ignores what Nix reads for itself on every run (`nixOwnReadRoots`,
+  # which names the default system file too), so the declaration is what
+  # binds those files. It captures the other reads beneath the roots, such
+  # as a file `NIX_CONFIG` includes, and an absent included file as a probe.
+  let confDir = nixConfDir()
+  let userFiles = nixUserConfigFiles()
+  let closedLaunch = not nixClientBuildsItself(setting)
   let conf =
-    try: nixConfigFiles(nixConfDir())
+    try: nixConfigFileClosure(@[confDir / "nix.conf"] & userFiles)
     except IOError, OSError:
       raise newException(OSError, "tool-resolution failed: cannot read " &
-        "the Nix configuration under " & nixConfDir() & " (" &
+        "the Nix configuration under " & confDir & " or the user's (" &
         getCurrentExceptionMsg() & "), which every realisation of " &
         selector & " reads")
   for file in conf.present:
@@ -8055,7 +8116,33 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     # portable.
     dependencyPolicy = DependencyGatheringPolicy(kind: dgAutomaticMonitor,
       ignoredInputPrefixes: nixOwnReadRoots()),
-    actionCachePolicy = ffpChecksum)
+    actionCachePolicy = ffpChecksum,
+    # A closed launch (the configuration-roots amendment, item 10): a record
+    # crosses hosts only from an edge with a closed environment
+    # (`environmentPublicationRefusal`). The engine pins the account, home,
+    # locale and temporary directory (decision 24), so Nix reads no file
+    # under the user's home that the key does not name. Nix's configuration
+    # is handed over explicitly: the system directory and the user files
+    # this host has, each logicalized in the key by its root. `NIX_CONFIG`
+    # is a passthrough, bound by value in a published record, with the
+    # variables that choose the store and the TLS roots a client that
+    # substitutes for itself uses. Nix refuses to start without a cache
+    # directory it can create, and nothing it keeps there is an input: a
+    # scratch directory of the edge's own.
+    #
+    # Only where a daemon builds. A client that builds itself (root, a
+    # single-user install: `nixClientBuildsItself`) runs the builder's
+    # `post-build-hook`, its remote builders over `ssh` and its substitutions
+    # in this process's environment, which a closed launch would take away
+    # (`PATH`, `~/.ssh`). There the launch inherits the build's environment,
+    # as before, and the record stays on this host
+    # (`environmentPublicationRefusal`).
+    isolateHostEnvironment = closedLaunch,
+    env = (if closedLaunch: @["NIX_CONF_DIR=" & confDir,
+      "NIX_USER_CONF_FILES=" & userFiles.join(":")] else: @[]),
+    envPassthrough = (if closedLaunch: @NixRealisePassthroughEnv else: @[]),
+    scratchEnv = (if closedLaunch: @["XDG_CACHE_HOME"] else: @[]),
+    configurationRoots = nixConfigurationRoots(confDir, userFiles))
   # What the receipt's consumers and the engine's receipt checks read: which
   # derivation this edge realises, and the executable it puts first.
   realisation.builtinText = text

@@ -229,13 +229,14 @@ suite "a Nix realisation is a monitored process":
         check second.receipt == first.receipt
 
   test "a dev-env activation's realisation writes the receipt it declares":
-    # The dev-env runs a tool's edges as nodes of its own graph, with the
-    # realisation renamed into the activation's namespace and its receipt
-    # declared there (`devEnvNixProvisioningActions`). As a process, the
-    # realisation writes the receipt its argv names, so the argv must name
-    # that declared output: otherwise the declared receipt is never
-    # written, and the engine, which trusts the daemon connection only for
-    # the exact argv of the edge's one output, grades the capture as a loss.
+    # The dev-env runs a tool's edges as nodes of its own graph, into its
+    # own tool store, with the receipt at the standard path there
+    # (`devEnvNixProvisioningActions`; Edge-Derived-Identities.md §5.4, the
+    # amendment "5c-ii, item 4"). As a process, the realisation writes the
+    # receipt its argv names, so the argv must name that declared output:
+    # otherwise the declared receipt is never written, and the engine,
+    # which trusts the daemon connection only for the exact argv of the
+    # edge's one output, grades the capture as a loss.
     when not defined(linux):
       skip(LinuxOnlyReason)
     else:
@@ -248,12 +249,16 @@ suite "a Nix realisation is a monitored process":
           outDir, flake, projectRoot = flake)
         var at = -1
         for i, action in actions:
-          if action.id.startsWith("nix-provision."):
+          if action.kind == bakProcess and "nix-realise" in action.argv:
             at = i
         require at >= 0
         let edge = actions[at]
         require edge.outputs.len == 1
         check ("--receipt=" & edge.outputs[0]) in edge.argv
+        # The standard receipt path, in the activation's store.
+        check edge.outputs[0].startsWith(
+          outDir / "tool-store" / "provisioning" / "receipts" /
+            "nix-tool-provision.")
         proc once(): ActionResult =
           registerNixEvaluationProvisioners()
           let built = runBuild(graph(actions), monitoredConfig(cacheRoot))

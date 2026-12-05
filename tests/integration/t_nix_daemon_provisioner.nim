@@ -251,13 +251,23 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
     check realised.len == 2
     check realised[0].id != realised[1].id
     check realised[0].outputs != realised[1].outputs
+    # One package acquired twice (two selectors): neither takes the standard
+    # receipt, so neither's resolution can read the other's
+    # (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4").
+    for edge in realised:
+      check edge.id.startsWith("nix-provision.")
+      check "/nix-provision/" in edge.outputs[0]
     check parseJson(realised[0].builtinText)["drvPathFile"].getStr() in
       realised[0].inputs
     let repeated = devEnvNixProvisioningActions([useDef, useDef],
       tpmNix, fixtureRoot, fixtureRoot)
     check repeated.len == 2
     check realisations(repeated).len == 1
-    check realisations(repeated)[0].id == realised[0].id
+    # Alone, the package's one acquisition takes the standard receipt and
+    # id in the activation's store; beside a second selector of the same
+    # package (above) it is namespaced.
+    check realisations(repeated)[0].id.startsWith("nix-tool-provision.")
+    check realisations(repeated)[0].id != realised[0].id
     check devEnvNixProvisioningActions([useDef], tpmPathOnly,
       fixtureRoot, fixtureRoot).len == 0
 
@@ -296,7 +306,13 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         callerRoot / "other-state", compilerRoot, compilerRoot)
       check evaluation.id != other[0].id
       check evaluation.weakFingerprint != other[0].weakFingerprint
-      check realisation.id != other[^1].id
+      # The realisation has the standard id in each activation's own store
+      # (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4"),
+      # so the two share an id; their receipts and command lines are each
+      # activation's own, and neither record answers for the other.
+      check realisation.outputs != other[^1].outputs
+      check realisation.argv != other[^1].argv
+      check realisation.weakFingerprint != other[^1].weakFingerprint
       writeFile(callerRoot / "tool.nix", "{}")
       var expressionUse = useDef
       expressionUse.nixProvisioning[0].expressionFile = callerRoot / "tool.nix"

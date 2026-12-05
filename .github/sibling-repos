@@ -310,7 +310,12 @@ reprobuild-packages
 # child stack, and sigaltstack run outside the SIGTRAP handler, so a cgo Go
 # program that starts a subprocess keeps its real exit status. a193a6c is an
 # ancestor.
-io-mon=7d3b979dd2014629f3cba0171e268afb9d777f56
+# Moved to 6fb77e2 (2026-12-04), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: on Linux a trapped call whose effect lives in the
+# interrupted context runs in the program's own context through a resume stub,
+# so a signal it raises or that interrupts it sees the program's frame.
+# 7d3b979 is an ancestor.
+io-mon=6fb77e25d272a632327487413600ffe8faaa908c
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
@@ -375,7 +380,7 @@ nim-stackable-hooks
 # `runquota daemon pin` / `runquota_ipc/daemon_pin`, the per-user image pin
 # `findRunQuotaDaemonBin` reads. This repository's handover and auto-start
 # use both, so the two move together.
-runquota=a147df19f121935e936f8d6ab6a7b33a5aa41c01
+runquota=011592d50664b038c83b5067360ad968642ac66f
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops

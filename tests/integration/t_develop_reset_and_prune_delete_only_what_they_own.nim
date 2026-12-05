@@ -15,6 +15,18 @@
 ##     files outside the manifest repo (and an `.md` beside them). Now only a
 ##     `.toml` strictly beneath `repos/` is pruned.
 ##
+## A committed symbolic link defeated both checks while they compared
+## spellings only: `repos/evil -> ../../outside` (or `repos` itself as a link)
+## made `repos/evil/x.toml` look beneath `repos/` and the prune deleted the
+## file it pointed at, and `--reset` handed a `../<name>` that is a link to a
+## checkout elsewhere to `removeDir`, which emptied that checkout (`.git`
+## included) and then failed on the link. A link on the way to the target
+## did the same: a repository's committed `vendor -> ../elsewhere` placed a
+## dependency at `vendor/<name>`, which resolved to a checkout elsewhere that
+## `--reset` then deleted. Now a delete steered by committed content goes
+## through no link below its root, and `--reset` refuses a link at the target
+## or on its path.
+##
 ## Each case plants victims holding a file, runs the command, and asserts the
 ## victims survive and the refusal says REFUSED. The reset case first runs
 ## `--dry-run`, which must refuse the same victims rather than announce a
@@ -167,3 +179,164 @@ suite "deletes fed by lock and manifest values stay on what they own":
       check not fileExists(ws / "repos" / "real.toml")
       check not fileExists(ws / "projects" / "evil.toml")
       check r.code == 0
+
+  test "sets remove --prune-orphan-repos deletes nothing through a committed symlink":
+    when defined(windows):
+      skip("POSIX symlinks in the committed fixture")
+    else:
+      require fileExists(reproBin)
+      let root = createTempDir("repro-prune-symlinks-", "")
+      defer: removeDir(root)
+      # Two manifest repos: one whose `repos/evil` is a committed link to a
+      # directory outside it, one whose `repos` itself is that link.
+      let outside1 = root / "outside1"
+      let outside2 = root / "outside2"
+      createDir(outside1)
+      createDir(outside2)
+      let victims = @[outside1 / "victim.toml", outside1 / "victim.md",
+        outside1 / "inc.toml", outside1 / "inc.md",
+        outside2 / "victim2.toml", outside2 / "victim2.md"]
+      for v in victims: writeFile(v, "precious\n")
+      let ws1 = root / "ws1"
+      createDir(ws1 / "projects")
+      createDir(ws1 / "repos")
+      createSymlink("../../outside1", ws1 / "repos" / "evil")
+      writeFile(ws1 / "repos" / "real.toml", "precious\n")
+      writeFile(ws1 / "projects" / "evil.toml",
+        "schema = \"reprobuild.workspace.project.v1\"\n\n" &
+        "includes = [\"repos/evil/inc.toml\", \"repos/real.toml\"]\n" &
+        "member_repos = [\"evil/victim\"]\n\n" &
+        "[project]\nname = \"evil\"\n")
+      let ws2 = root / "ws2"
+      createDir(ws2 / "projects")
+      createSymlink("../outside2", ws2 / "repos")
+      writeFile(ws2 / "projects" / "evil.toml",
+        "schema = \"reprobuild.workspace.project.v1\"\n\n" &
+        "member_repos = [\"victim2\"]\n\n" &
+        "[project]\nname = \"evil\"\n")
+      for ws in [ws1, ws2]:
+        discard must(Git & " init -q " & q(ws))
+        discard must(Git & " add -A && " & Git & " commit -q -m fixture", ws)
+      check must("git ls-files -s repos/evil", ws1).startsWith("120000")
+      check must("git ls-files -s repos", ws2).startsWith("120000")
+      let r1 = sh(q(reproBin) & " ws sets remove evil --prune-orphan-repos " &
+        "--workspace-root=" & q(ws1) & " 2>&1", ws1, isolatedEnv(root))
+      checkpoint(r1.output)
+      check "REFUSED" in r1.output
+      check "symbolic link" in r1.output
+      # The fragment it really orphaned is still pruned, and committed.
+      check not fileExists(ws1 / "repos" / "real.toml")
+      check not fileExists(ws1 / "projects" / "evil.toml")
+      check r1.code == 0
+      let r2 = sh(q(reproBin) & " ws sets remove evil --prune-orphan-repos " &
+        "--workspace-root=" & q(ws2) & " 2>&1", ws2, isolatedEnv(root))
+      checkpoint(r2.output)
+      check "REFUSED" in r2.output
+      check "symbolic link" in r2.output
+      check r2.code == 0
+      for v in victims:
+        checkpoint(v)
+        check fileExists(v) and readFile(v) == "precious\n"
+
+  test "develop --all --reset does not delete through a symlinked target":
+    when defined(windows):
+      skip("POSIX symlink fixture")
+    else:
+      require fileExists(reproBin)
+      let root = createTempDir("repro-reset-symlink-", "")
+      defer: removeDir(root)
+      let lib = root / "lib.git"
+      discard must(Git & " init -q --bare " & q(lib))
+      discard must(Git & " clone -q " & q(lib) & " " & q(root / "lib-work"))
+      writeFile(root / "lib-work" / "f.txt", "one\n")
+      discard must(Git & " add f.txt && " & Git & " commit -q -m one", root / "lib-work")
+      let locked = must("git rev-parse HEAD", root / "lib-work")
+      writeFile(root / "lib-work" / "f.txt", "two\n")
+      discard must(Git & " commit -q -am two && " & Git & " push -q origin HEAD",
+        root / "lib-work")
+      # `../linkdep` is a link to a real, drifted checkout of the dependency
+      # elsewhere, holding an untracked file.
+      createDir(root / "elsewhere")
+      let real = root / "elsewhere" / "realdep"
+      discard must(Git & " clone -q " & q(lib) & " " & q(real))
+      writeFile(real / "untracked-keep.txt", "precious\n")
+      let realHead = must("git rev-parse HEAD", real)
+      createSymlink("elsewhere/realdep", root / "linkdep")
+      let app = root / "app"
+      createDir(app)
+      discard must(Git & " init -q", app)
+      writeFile(app / "README", "app\n")
+      discard must(Git & " add README && " & Git & " commit -q -m seed", app)
+      let appRev = must("git rev-parse HEAD", app)
+      writeFile(app / "repro.lock",
+        "schema = \"reprobuild.solved-graph-lock.v2\"\n\n[lock]\n" &
+        "platform = \"x86_64-linux\"\noptimal = true\n" &
+        "inputs_digest = \"reset-symlink-fixture\"\nvariants = []\n" &
+        "packages = []\n" &
+        "deps = [" & dep("app", "file://" & app, appRev, "linkdep") & ", " &
+        dep("linkdep", "file://" & lib, locked, "") & "]\n")
+      discard must(Git & " add -A && " & Git & " commit -q -m lock", app)
+      let r = sh(q(reproBin) & " develop --all --reset --tool-provisioning=path 2>&1",
+        app, isolatedEnv(root))
+      checkpoint(r.output)
+      check r.code != 0
+      check "REFUSED" in r.output
+      check symlinkExists(root / "linkdep")
+      check fileExists(real / "untracked-keep.txt") and
+        readFile(real / "untracked-keep.txt") == "precious\n"
+      check dirExists(real / ".git")
+      check must("git rev-parse HEAD", real) == realHead
+
+  test "develop --all --reset does not delete through a committed link on the target's path":
+    when defined(windows):
+      skip("POSIX symlink fixture")
+    else:
+      require fileExists(reproBin)
+      let root = createTempDir("repro-reset-nested-link-", "")
+      defer: removeDir(root)
+      let lib = root / "lib.git"
+      discard must(Git & " init -q --bare " & q(lib))
+      discard must(Git & " clone -q " & q(lib) & " " & q(root / "lib-work"))
+      writeFile(root / "lib-work" / "f.txt", "one\n")
+      discard must(Git & " add f.txt && " & Git & " commit -q -m one", root / "lib-work")
+      let locked = must("git rev-parse HEAD", root / "lib-work")
+      writeFile(root / "lib-work" / "f.txt", "two\n")
+      discard must(Git & " commit -q -am two && " & Git & " push -q origin HEAD",
+        root / "lib-work")
+      # A real, drifted checkout of the dependency two levels from the
+      # workspace, holding an untracked file. No placement rule names it.
+      let real = root / "elsewhere" / "linkdep"
+      createDir(root / "elsewhere")
+      discard must(Git & " clone -q " & q(lib) & " " & q(real))
+      writeFile(real / "untracked-keep.txt", "precious\n")
+      let realHead = must("git rev-parse HEAD", real)
+      # The app commits `vendor -> ../elsewhere`, so the nested placement
+      # `vendor/linkdep` is a git checkout and resolves to it.
+      let app = root / "app"
+      createDir(app)
+      discard must(Git & " init -q", app)
+      createSymlink("../elsewhere", app / "vendor")
+      writeFile(app / "README", "app\n")
+      discard must(Git & " add -A && " & Git & " commit -q -m seed", app)
+      check must("git ls-files -s vendor", app).startsWith("120000")
+      let appRev = must("git rev-parse HEAD", app)
+      writeFile(app / "repro.lock",
+        "schema = \"reprobuild.solved-graph-lock.v2\"\n\n[lock]\n" &
+        "platform = \"x86_64-linux\"\noptimal = true\n" &
+        "inputs_digest = \"reset-nested-link-fixture\"\nvariants = []\n" &
+        "packages = []\n" &
+        "deps = [" & dep("app", "file://" & app, appRev, "linkdep") & ", " &
+        dep("linkdep", "file://" & lib, locked, "") & "]\n")
+      discard must(Git & " add -A && " & Git & " commit -q -m lock", app)
+      for dry in [true, false]:
+        let r = sh(q(reproBin) & " develop --all --reset --tool-provisioning=path" &
+          (if dry: " --dry-run" else: "") & " 2>&1", app, isolatedEnv(root))
+        checkpoint(r.output)
+        check r.code != 0
+        check "REFUSED" in r.output
+        check "symbolic link" in r.output
+        check symlinkExists(app / "vendor")
+        check fileExists(real / "untracked-keep.txt") and
+          readFile(real / "untracked-keep.txt") == "precious\n"
+        check dirExists(real / ".git")
+        check must("git rev-parse HEAD", real) == realHead

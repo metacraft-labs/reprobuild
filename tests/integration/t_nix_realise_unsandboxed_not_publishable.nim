@@ -4,11 +4,12 @@
 ## served locally, is host-bound, and is never published. Under
 ## `sandbox = true` the same realisation is not host-bound, and the
 ## operator's decision of 2026-12-02 on Edge-Derived-Identities.md §5.2
-## item 4 lets its record be published; it is not published yet, because
-## the Nix client reads `/etc/nix/nix.conf`, a file under no logical root,
-## and a record whose reads cannot all be named portably has no portable
-## fingerprint. The control asserts that state: kept and served here, not
-## host-bound, not published, and the unrooted read named. Under `relaxed`,
+## item 4 lets its record be published. The Nix client reads its
+## configuration (`/etc/nix/nix.conf`, the user's files), and the edge names
+## each place it reads as a configuration root, bound by content (§3.2, the
+## amendment "configuration roots", approved by the operator on
+## 2026-12-04), so the control's record is published, and Nix's
+## configuration is no longer a read outside every root. Under `relaxed`,
 ## or with impure derivations enabled, no record is kept.
 ##
 ## "Published" is observed where the engine does it: the remote memo
@@ -158,14 +159,12 @@ suite "an unsandboxed nix-realise is never published":
     removeDir(root)
 
   test "sandboxed: the realisation is cacheable, kept, not host-bound, " &
-      "and not yet published (control)":
+      "and published (control)":
     # Not host-bound: the operator lifted §5.2 item 4 on 2026-12-02 ("a
     # sandboxed realisation's record may be published"), so no rule refuses
-    # it. It is still not published, because the Nix client reads
-    # `/etc/nix/nix.conf`, which is under no logical root: a record that
-    # names a host file it cannot bind portably gets no portable
-    # fingerprint. When Nix's configuration is bound by content into the
-    # portable key, this case asserts publication again.
+    # it. Nix's configuration is bound by content under its configuration
+    # roots (§3.2, the amendment "configuration roots"), and the edge's
+    # launch is closed, so the record is published.
     when not defined(linux):
       skip(LinuxOnlyReason)
     else:
@@ -193,14 +192,15 @@ suite "an unsandboxed nix-realise is never published":
             checkpoint "refused: " & event.detail
         check not run.traced(realise.id, "portable-memo-publish-refused")
         check not run.traced(realise.id, "portable-memo-host-bound")
-        # Not published, and the reason is the unrooted configuration read.
-        check run.unrootedNixConf(realise.id)
-        check made.portableWeakHex notin published
-        check published.len == 0
-        # Kept on this host: the next build is served from the record.
+        # Published: the configuration read is rooted now, and the record
+        # is the one sent.
+        check not run.unrootedNixConf(realise.id)
+        check not run.traced(realise.id, "portable-fingerprint-unavailable")
+        check run.traced(realise.id, "portable-memo-published")
+        check made.portableWeakHex in published
+        # Kept on this host too: the next build is served from the record.
         let second = portableRun(edges, store, shared)
         check second.resultOf(realise.id).cacheDecision == cdHit
-        check published.len == 0
 
   test "sandbox = false, read from Nix: recorded and served here, " &
       "never published":
@@ -234,14 +234,13 @@ suite "an unsandboxed nix-realise is never published":
         checkpoint "publish skip: " & made.cachePublishSkipReason
         check made.cachePublishSkipReason == ""
         checkpoint made.portableReason
-        # Never handed to another host. Host-bound is the edge's class
-        # (checked above). Today the engine stops before that refusal, at
-        # the unrooted read of Nix's configuration, so that is what the
-        # trace names; once that read is bound, this case asserts the
-        # host-bound refusal instead.
+        # Never handed to another host, and for the reason of its class:
+        # Nix's configuration is rooted (`unrootedNixConf` is false), so
+        # what refuses it is the host-bound class (checked above).
         check made.portableWeakHex.len > 0
         check made.portableWeakHex notin published
-        check first.unrootedNixConf(realise.id)
+        check not first.unrootedNixConf(realise.id)
+        check first.traced(realise.id, "portable-memo-host-bound")
         # Kept on this host: the next build is served from the record, and
         # still nothing is sent.
         let second = portableRun(edges, store, shared)

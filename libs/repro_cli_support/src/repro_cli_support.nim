@@ -6399,19 +6399,23 @@ proc lockPinnedProducerCheckoutRoot(dep: LockedDep;
       " is not a full commit id (40 or 64 hex digits); a lock records " &
       "exact object ids only; nothing was fetched, created or removed")
   result = cacheRoot / dep.name / revision
-  if not strictlyInside(result, cacheRoot):
+  # A link anywhere below the workspace (`.repro`, the cache, the name's
+  # directory -- a consumer's commit can carry one) would put the checkout,
+  # its lock file and the "start clean" delete outside the cache.
+  let outside = containedPathRejection(result, cacheRoot,
+    anchor = absolutePath(workspaceRoot))
+  if outside.len > 0:
     raise newException(OSError, "REFUSED: cross-repo producer \"" &
       dep.name & "\": its checkout " & result & " is not inside the " &
-      "producer cache " & cacheRoot & "; nothing was removed")
+      "producer cache " & cacheRoot & ": " & outside &
+      "; nothing was fetched, created or removed")
 
 proc removeProducerCheckout(checkoutRoot, workspaceRoot: string) =
   ## The one delete of a producer checkout: only ever strictly inside the
-  ## producer cache, whatever built the path.
-  let cacheRoot = lockPinnedProducerCacheRoot(workspaceRoot)
-  if not strictlyInside(checkoutRoot, cacheRoot):
-    raise newException(OSError, "REFUSED: not removing " & checkoutRoot &
-      ": it is not inside the producer cache " & cacheRoot)
-  removeDir(extendedPath(checkoutRoot))
+  ## producer cache, whatever built the path, through no link below the
+  ## workspace, and a link at the checkout itself is unlinked, not followed.
+  removeContainedPath(checkoutRoot, lockPinnedProducerCacheRoot(workspaceRoot),
+    anchor = absolutePath(workspaceRoot))
 
 proc lockPinnedProducerGitEnv(): StringTableRef =
   ## The environment of the host ``git`` that fetches and verifies a
@@ -10068,6 +10072,22 @@ proc overriddenToolStoreRoot*(everyToolStore: string; ownStore = ""):
     let shared = buildToolStoreRoot(mode, overridden = true)
     if shared.len > 0: shared else: own
 
+proc activationToolStoreRoot*(everyToolStore, nixStoreRoot: string):
+    proc (mode: ToolProvisioningMode): string {.closure.} =
+  ## The ``storeRootFor`` of a dev-env activation's resolution
+  ## (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4, the
+  ## activation-private store", decided by the operator on 2026-12-04): a
+  ## tool an override moved to Nix resolves against ``nixStoreRoot``, the
+  ## activation's own store, where its graph wrote the receipt; any other
+  ## against ``everyToolStore``, the user store, as before.
+  ## With no ``everyToolStore`` (a ``tarball`` invocation names none) any
+  ## other tool is routed as ``overriddenToolStoreRoot`` routes it, with the
+  ## activation's store as its own.
+  let nixStore = nixStoreRoot
+  let others = overriddenToolStoreRoot(everyToolStore, ownStore = nixStoreRoot)
+  result = proc (mode: ToolProvisioningMode): string =
+    if mode == tpmNix: nixStore else: others(mode)
+
 const BootstrapToolGraphParallelism = 4'u32
   ## How many tool realisations the bootstrap tool graph runs at once. Each
   ## is a Nix build or an archive download and extraction; four keeps the
@@ -10226,7 +10246,8 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   mode: ToolProvisioningMode;
                                   storeRootOverride: string;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: var ToolIdentityKeyInfo):
+                                  keyInfo: var ToolIdentityKeyInfo;
+                                  nixStoreRoot = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``keyInfo``: bound (``boundToolIdentityKeyInfo``) before the call. An
@@ -10240,6 +10261,11 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
   ## the selection it was resolved under.
   ##
   ## ``storeRootOverride`` names the tool store the realizations land in.
+  ##
+  ## ``nixStoreRoot``, when not empty, is where every tool whose mode is
+  ## Nix resolves instead, the invocation mode's or an override's: a
+  ## dev-env activation's own store, whose receipts its graph wrote
+  ## (``activationToolStoreRoot``).
   ##
   ## Empty keeps the historical behaviour — a store under ``outDir`` — which
   ## is what ``repro develop`` wants: its ``outDir`` is the project's own
@@ -10290,16 +10316,22 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
         storeRootOverride != buildToolStoreRoot(mode):
       storeRootOverride
     else: ""
+  let storeRoot =
+    if nixStoreRoot.len > 0 and mode == tpmNix: nixStoreRoot
+    elif storeRootOverride.len > 0: storeRootOverride
+    else: outDir / "tool-store"
   let identity = toolBuildIdentity(artifact, mode,
-    storeRoot =
-      (if storeRootOverride.len > 0: storeRootOverride
-       else: outDir / "tool-store"),
+    storeRoot = storeRoot,
     producerExecutableSelectors = producerExecutableSelectors,
     producerAuxSelectors = producerAuxSelectors,
     pins = pins,
     selections = activeToolModeSelections(artifact, mode),
-    storeRootFor = overriddenToolStoreRoot(everyToolStore,
-      ownStore = outDir / "tool-store"))
+    storeRootFor =
+      (if nixStoreRoot.len > 0:
+         activationToolStoreRoot(everyToolStore, nixStoreRoot)
+       else:
+         overriddenToolStoreRoot(everyToolStore,
+           ownStore = outDir / "tool-store")))
   writePathOnlyBuildIdentity(paths.identityPath, identity)
   writeInspectionJson(paths.inspectionPath, identity)
   if keyInfo.preKey.len > 0:
@@ -10328,14 +10360,15 @@ proc resolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                              outDir: string;
                              mode: ToolProvisioningMode;
                              storeRootOverride = "";
-                             pins: seq[ProvisioningPin] = @[]):
+                             pins: seq[ProvisioningPin] = @[];
+                             nixStoreRoot = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``resolveAndWriteIdentityKeyed`` with the key computed here, once.
   var keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins,
     toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
   resolveAndWriteIdentityKeyed(artifact, outDir, mode, storeRootOverride,
-    pins, keyInfo)
+    pins, keyInfo, nixStoreRoot)
 
 proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
@@ -19175,6 +19208,12 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
     stderr.writeLine(devEnvProvisioningRefusalText(refusal.msg))
     return
   let storeRoot = resolveStoreRoot() / "tool-store"
+  # A Nix tool resolves against the activation's own store instead, where
+  # the activation's graph realised it (Edge-Derived-Identities.md §5.4, the
+  # amendment "5c-ii, item 4", decided by the operator on 2026-12-04): the
+  # resolution reads the receipt that graph wrote and noted, and realises
+  # nothing again (`devEnvNixProvisioningActions`).
+  let activationStore = selection.outDir / "tool-store"
   var binDirs: seq[string] = @[]
   var prefixOps: seq[DevEnvShellOp] = @[]
   proc contributed(identity: PathOnlyBuildIdentity): PathOnlyBuildIdentity =
@@ -19186,7 +19225,7 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
   try:
     let identity = contributed(resolveAndWriteIdentity(interfaceArtifact,
       selection.outDir, mode, storeRootOverride = storeRoot,
-      pins = provisioningPins).identity)
+      pins = provisioningPins, nixStoreRoot = activationStore).identity)
     binDirs = binDirsForDevelop(identity, storeRoot = storeRoot)
     prefixOps = prefixEnvOpsForDevelop(identity)
   except CatchableError as batchErr:
@@ -19215,9 +19254,10 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
         # contribution record, so a pin for another package is accepted and
         # stamped nowhere, and this package stays pinned.
         let singleIdentity = toolBuildIdentity(single, mode,
-          storeRoot = storeRoot, pins = provisioningPins,
+          storeRoot = (if mode == tpmNix: activationStore else: storeRoot),
+          pins = provisioningPins,
           selections = activeToolModeSelections(single, mode),
-          storeRootFor = overriddenToolStoreRoot(storeRoot))
+          storeRootFor = activationToolStoreRoot(storeRoot, activationStore))
         # PATH-only filtering is an activation decision. Keep the unfiltered
         # profiles in inspection, including tools already supplied by PATH.
         partial.profiles.add(singleIdentity.profiles)
@@ -34206,6 +34246,40 @@ proc respelledUnderInvokingAncestor(canonical, invoking: string): string =
     ancestor = parent
   canonical
 
+proc linkedWorktreeLivesInItsOwnWorkspace(top, main: string): bool =
+  ## Is the linked worktree checked out at ``top`` inside an initialized
+  ## workspace that does not contain its main worktree ``main``? Both are
+  ## canonical (git prints them with every symlink resolved).
+  ##
+  ## Such a worktree has siblings of its own: the workspace it lives in
+  ## declares and places them, and the build in it reads them. Placing its
+  ## lock's dependencies at the main worktree's position instead judged them
+  ## against ANOTHER workspace's checkouts: a certifying `repro test` reported
+  ## the worktree's workspace and refused on "pinned sibling revision(s) would
+  ## move backward" observed in the checkouts behind its git common directory.
+  ## The managed `pre-commit` hook and the pre-push gate read the same frame.
+  ##
+  ## The workspace is found from the worktree's own path, never from the
+  ## common directory, and only a real marker counts (settings, state file,
+  ## resolved manifest checkout): the MO-2 committed-lock fallback is the
+  ## worktree's own lock, which every checkout of the repository carries. A
+  ## worktree in the same workspace as its main worktree (a nested
+  ## ``.claude/worktrees/<id>``, or one beside it), and one in no initialized
+  ## workspace (``git worktree add ../elsewhere``), keep the main worktree's
+  ## position, the frame Workspace-Manifests.md places a committed lock in.
+  let found = discoverWorkspaceRoot(top)
+  if found.marker in {wrmNone, wrmCommittedLock} or found.root.len == 0:
+    return false
+  let root =
+    try: os.normalizedPath(expandFilename(found.root))
+    except OSError: os.normalizedPath(absolutePath(found.root))
+  proc inside(path: string): bool =
+    if cmpPaths(path, root) == 0: return true
+    let rel = relativePath(path, root).replace('\\', '/')
+    rel.len > 0 and rel != ".." and not rel.startsWith("../") and
+      not rel.isAbsolute
+  inside(top) and not inside(main)
+
 proc committedLockPathBase(projectRoot: string): string =
   ## The directory a COMMITTED lock's dependency checkouts are placed
   ## relative to — the frame of every in-memory ``LockedDep.path``.
@@ -34257,6 +34331,11 @@ proc committedLockPathBase(projectRoot: string): string =
   ## answer is re-expressed under the invoking spelling
   ## (``respelledUnderInvokingAncestor``).
   ##
+  ## A linked worktree that lives in an initialized workspace of its own, one
+  ## that does not contain the main worktree, keeps its own position
+  ## (``linkedWorktreeLivesInItsOwnWorkspace``): its siblings are that
+  ## workspace's, not the checkouts behind its git common directory.
+  ##
   ## Degrades to ``projectRoot`` whenever the main worktree cannot be
   ## determined: no VCS tool, a directory that is not a checkout, or a layout
   ## whose worktree listing is unavailable. That is the previous behaviour,
@@ -34267,6 +34346,7 @@ proc committedLockPathBase(projectRoot: string): string =
   if top.len == 0: return normalized
   let main = gitMainWorktreeTop(normalized)
   if main.len == 0 or cmpPaths(main, top) == 0: return normalized
+  if linkedWorktreeLivesInItsOwnWorkspace(top, main): return normalized
   # ``top`` is canonical, so the project is measured against it canonically.
   # When the project cannot be canonicalised the invoking spelling is the best
   # remaining guess; it is right whenever no alias is involved.
@@ -39446,10 +39526,13 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
   # also names its inputs by reprobuild's installed images, beside the
   # monitor image it runs (`portableInputRoots`).
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
-  let roots = portableInputRoots(
-    (if config.portableRoots.len > 0: config.portableRoots
-     else: config.filesystemRoots),
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+  let keyRoots =
+    if config.portableRoots.len > 0: config.portableRoots
+    else: config.filesystemRoots
+  let roots = portableInputRoots(keyRoots,
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    configurationRootsOf(keyedGraph.actions, keyRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -39615,7 +39698,9 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   # portable identity is off, which the procedure answers as "not shared".
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    configurationRootsOf(info.actions, config.portableRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -43490,8 +43575,42 @@ proc gitRunPlainQuery(identity: GitToolIdentity;
                       args: openArray[string]):
     tuple[code: int; output: string; diagnostic: string]
 
+proc developResetPathRejection(absTarget, workspaceRoot, intoDir: string):
+    string =
+  ## Why ``--reset`` may not delete ``absTarget`` because of a link at it or
+  ## on its way to it, or "" when there is none.
+  ##
+  ## ``removeDir`` opens a directory link and empties what it points at
+  ## before failing on the link itself ("Not a directory"): a `../<name>`
+  ## linked to a checkout elsewhere lost its working tree, `.git` included,
+  ## and nothing was cloned. So the target must not be a link.
+  ##
+  ## Nor may a directory on its way be one. ``developPlacementRejection``
+  ## judges the RESOLVED target, and a link inside a repository is committed
+  ## content: `vendor -> ../elsewhere` made the nested placement
+  ## `vendor/<name>` resolve to `<parent>/elsewhere/<name>`, a checkout no
+  ## placement rule names, and the resolved path was in scope, so `--reset`
+  ## deleted it. The directories from the placement base down to the
+  ## target's parent must be real ones. The base is `--into` when given,
+  ## else the workspace root when the target is spelled beneath it, else the
+  ## workspace root's parent; links in the base's own spelling, and above it,
+  ## are the operator's.
+  if symlinkExists(absTarget):
+    return "is a symbolic link (or junction), and --reset deletes only a " &
+      "real checkout, never through a link"
+  let root = os.normalizedPath(absolutePath(workspaceRoot))
+  let base =
+    if intoDir.len > 0: os.normalizedPath(absolutePath(intoDir))
+    elif strictlyInside(absTarget, root): root
+    else: parentDir(root)
+  let why = containedPathRejection(absTarget, base)
+  if why.len > 0:
+    return "cannot be deleted as a checkout placed beneath " & base & ": " &
+      why
+  ""
+
 proc developResetVictimRefusal(identity: GitToolIdentity;
-    absTarget, lockUrl: string): string =
+    absTarget, lockUrl, workspaceRoot, intoDir: string): string =
   ## Why ``--reset`` may NOT delete ``absTarget`` to re-clone it from
   ## ``lockUrl``, or "" when it may.
   ##
@@ -43504,6 +43623,12 @@ proc developResetVictimRefusal(identity: GitToolIdentity;
   ## checkout one of whose remotes names the same repository as the lock's
   ## url (``canonicalRemoteIdentity``); anything else is refused and left in
   ## place.
+  ##
+  ## A link at the target or on its path is refused first
+  ## (``developResetPathRejection``).
+  let linked = developResetPathRejection(absTarget, workspaceRoot, intoDir)
+  if linked.len > 0:
+    return linked
   if not (dirExists(absTarget / ".git") or fileExists(absTarget / ".git")):
     return "is not a git checkout, so it is not a checkout of " & lockUrl
   var remotes: seq[string]
@@ -43520,6 +43645,16 @@ proc developResetVictimRefusal(identity: GitToolIdentity;
   "is a git checkout of " &
     (if remotes.len == 0: "no remote" else: remotes.join(", ")) &
     ", not of the lock's " & lockUrl
+
+proc removeResetCheckout(absTarget, workspaceRoot, intoDir: string) =
+  ## ``--reset``'s delete of a checkout ``developResetVictimRefusal`` cleared.
+  ## The link question is asked again of the same path right in front of the
+  ## delete: ``removeDir`` is never handed a link, nor a path through one.
+  let why = developResetPathRejection(absTarget, workspaceRoot, intoDir)
+  if why.len > 0:
+    raise newException(OSError, "REFUSED: --reset will not delete " &
+      absTarget & ": it " & why & "; nothing was removed")
+  removeDir(absTarget)
 
 proc cloneNodeAtLockedRevision(workspaceRoot, absTarget: string;
                                node: LockedDep;
@@ -44331,7 +44466,7 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
         # Asked before the `--dry-run` answer, so the preview refuses what
         # the real run would refuse.
         let victim = developResetVictimRefusal(identity, absTarget,
-          node.coordinates.url)
+          node.coordinates.url, root, args.intoDir)
         if victim.len > 0:
           outcome.mode = "refused"
           outcome.ok = false
@@ -44349,7 +44484,7 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
         continue
       if args.reset and drifted:
         if dirExists(absTarget):
-          removeDir(absTarget)
+          removeResetCheckout(absTarget, root, args.intoDir)
         let resetRes =
           cloneNodeAtLockedRevision(root, absTarget, node, identity,
             args.intoDir)
@@ -44410,7 +44545,8 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
       let resetVictim =
         if args.reset and not (headSha.len > 0 and
             headSha == node.coordinates.revision):
-          developResetVictimRefusal(identity, absTarget, node.coordinates.url)
+          developResetVictimRefusal(identity, absTarget, node.coordinates.url,
+            root, args.intoDir)
         else: ""
       if headSha.len > 0 and headSha == node.coordinates.revision:
         outcome.mode = "adopted"
@@ -44442,7 +44578,7 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
         # ends byte-identical to a fresh lock-pinned checkout regardless of
         # what the prior checkout contained (shallow, dirty, or diverged).
         # ``resetVictim`` above proved it a checkout of this dependency.
-        removeDir(absTarget)
+        removeResetCheckout(absTarget, root, args.intoDir)
         let resetRes =
           cloneNodeAtLockedRevision(root, absTarget, node, identity,
             args.intoDir)
@@ -112233,9 +112369,20 @@ proc nixSaid(output: string): string =
   for line in output.splitLines():
     if line.strip().len > 0: result.add("\n  nix: " & line)
 
-proc lockUpdateFetchUrl(url: string): string =
+proc lockUpdateFetchUrl*(url: string): string =
   ## The url `git fetch` is handed for a lock's ``url``: a `git+` flake
-  ## reference without its scheme prefix and its query.
+  ## reference without its scheme prefix and its query, and a `github:` /
+  ## `gitlab:` flake reference (`github:owner/repo[/ref][?query]`) as the
+  ## forge's https url. Handed verbatim, git read `github:owner/repo` as an
+  ## ssh host named `github` and the mirror that judges a move's direction
+  ## could not be made, so every move of a branch-following `github:` input
+  ## was refused as "relation unknown".
+  for (scheme, host) in [("github:", "github.com"), ("gitlab:", "gitlab.com")]:
+    if url.startsWith(scheme):
+      let parts = url[scheme.len .. ^1].split('?')[0].split('/')
+      if parts.len >= 2 and parts[0].len > 0 and parts[1].len > 0:
+        return "https://" & host & "/" & parts[0] & "/" & parts[1]
+      return url
   if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
 
 proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
@@ -115624,11 +115771,20 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
     if noCheckout.len > 0:
       stderr.writeLine(verb & " remove: " & name & " — " & noCheckout)
       return 1
-    var paths = @[target.rel]
-    removeFile(target.abs)
+    # The definition's own directory (`projects/`, `repo-sets/`) is committed
+    # content too: a link there would make this delete land outside the
+    # manifest repository. Asked before anything is deleted.
     let docRel = target.rel.changeFileExt("md")
-    if fileExists(manifestRoot / docRel):
-      removeFile(manifestRoot / docRel)
+    for rel in [target.rel, docRel]:
+      let outside = containedPathRejection(manifestRoot / rel, manifestRoot)
+      if outside.len > 0:
+        stderr.writeLine(verb & " remove: REFUSED to delete " &
+          argvValueShown(rel) & ": " & outside & "; nothing was removed")
+        return 1
+    var paths = @[target.rel]
+    removeContainedPath(target.abs, manifestRoot)
+    if fileExists(manifestRoot / docRel) or symlinkExists(manifestRoot / docRel):
+      removeContainedPath(manifestRoot / docRel, manifestRoot)
       paths.add(docRel)
     # Now that the definition is gone, anything it alone referenced is an
     # orphan. A fragment is a REUSABLE declaration, so the default is to leave
@@ -115640,12 +115796,18 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
       # can carry, and Nim's `/` folds `..`: `includes = ["../x.toml"]` or
       # `member_repos = ["../../x"]` named a file outside the manifest repo,
       # and the prune deleted it (and its `.md` sibling). Only a `.toml`
-      # strictly beneath `repos/` is a fragment this verb may orphan.
-      if not (fragmentRel.endsWith(".toml") and strictlyInside(
-          manifestRoot / fragmentRel, manifestRoot / "repos")):
+      # strictly beneath `repos/` is a fragment this verb may orphan, and
+      # only through real directories: a committed link (`repos/evil ->
+      # ../../outside`, or `repos` itself) passed the spelling check and the
+      # prune deleted the files it pointed at.
+      let outside =
+        if not fragmentRel.endsWith(".toml"): "it is not a `.toml` file"
+        else: containedPathRejection(manifestRoot / fragmentRel,
+          manifestRoot / "repos", anchor = manifestRoot)
+      if outside.len > 0:
         stderr.writeLine(verb & " remove: REFUSED to treat " &
-          argvValueShown(fragmentRel) & " as a repo fragment: it is not a " &
-          "`.toml` file beneath " & (manifestRoot / "repos") &
+          argvValueShown(fragmentRel) & " as a repo fragment beneath " &
+          (manifestRoot / "repos") & ": " & outside &
           "; it is neither reported nor pruned")
         continue
       let repoName = fragmentRel.splitFile.name
@@ -115653,13 +115815,18 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
         orphans.add(fragmentRel)
     if pruneOrphans:
       for fragmentRel in orphans:
+        # Each delete re-asks the containment question of the path it
+        # removes (``removeContainedPath``), and a link is unlinked itself.
         let abs = manifestRoot / fragmentRel
-        if fileExists(abs):
-          removeFile(abs)
+        if fileExists(abs) or symlinkExists(abs):
+          removeContainedPath(abs, manifestRoot / "repos",
+            anchor = manifestRoot)
           paths.add(fragmentRel)
         let fragmentDocRel = fragmentRel.changeFileExt("md")
-        if fileExists(manifestRoot / fragmentDocRel):
-          removeFile(manifestRoot / fragmentDocRel)
+        let docAbs = manifestRoot / fragmentDocRel
+        if fileExists(docAbs) or symlinkExists(docAbs):
+          removeContainedPath(docAbs, manifestRoot / "repos",
+            anchor = manifestRoot)
           paths.add(fragmentDocRel)
     let msg = "Remove " &
       (if target.kind == mkRepoSet: "repo-set " else: "project ") & name &

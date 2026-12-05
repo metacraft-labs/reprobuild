@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22632,
-      "suite": 5335
+      "case": 22679,
+      "suite": 5343
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26939,
+      "nim-unittest": 26994,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 27967,
+    "itemsTotal": 28022,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,28 +469,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22632,
-    "casesAddressableThroughTheSurface": 21310,
+    "caseItemsInCatalog": 22679,
+    "casesAddressableThroughTheSurface": 21357,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22604,
+    "distinctCaseIdentities": 22651,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3438,
-      "compared": 3447,
+      "agree": 3443,
+      "compared": 3452,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3447,
+    "sourcesAddressableThroughTheSurface": 3452,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3455,
-    "trackedStaticCaseCount": 21726
+    "trackedNimSuiteSources": 3460,
+    "trackedStaticCaseCount": 21773
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "0c35a648a3165b2c2972f2d04904a84e9b54f953685db6f79c4a5c10b48d7bfe"
+    "sha256": "576c5649943386779ae50aeff7e56bc0decffb2046e2b6b55a9de29b891bb79b"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -877,6 +877,7 @@
     "libs/repro_cli_support/tests/t_lock_publish_hook_refusal_classification.nim",
     "libs/repro_cli_support/tests/t_lock_publish_push_race_classification.nim",
     "libs/repro_cli_support/tests/t_lock_record_repo_component_is_one_path_segment.nim",
+    "libs/repro_cli_support/tests/t_lock_update_fetch_url.nim",
     "libs/repro_cli_support/tests/t_loopback_node_admits_only_its_owner.nim",
     "libs/repro_cli_support/tests/t_lowered_action_carries_edge_env_passthrough.nim",
     "libs/repro_cli_support/tests/t_lowered_action_key_covers_its_argv.nim",
@@ -908,6 +909,7 @@
     "libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim",
     "libs/repro_cli_support/tests/t_shared_runquotad_carries_no_owner_token.nim",
     "libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim",
+    "libs/repro_cli_support/tests/t_store_input_check_marks_the_store_root.nim",
     "libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim",
     "libs/repro_cli_support/tests/t_sub_tool_link_channels.nim",
     "libs/repro_cli_support/tests/t_test_counts_line.nim",
@@ -1345,6 +1347,7 @@
     "libs/repro_local_store/tests/t_store_copy.nim",
     "libs/repro_local_store/tests/t_store_index_gains_additive_schema_on_every_open.nim",
     "libs/repro_local_store/tests/t_store_optimise_dedup.nim",
+    "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
     "libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim",
     "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
     "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
@@ -2655,6 +2658,7 @@
     "tests/integration/t_concurrent_publish_disjoint_per_backend.nim",
     "tests/integration/t_concurrent_repro_exec_in_one_project_share_the_dev_env_edge.nim",
     "tests/integration/t_config_layer_determines_tier_not_per_repo_field.nim",
+    "tests/integration/t_configuration_roots_bind_by_content.nim",
     "tests/integration/t_content_id_malformed_and_uncomputable_are_distinct.nim",
     "tests/integration/t_content_id_refuses_states_with_no_honest_identifier.nim",
     "tests/integration/t_content_id_uses_a_temporary_index_and_leaves_staging_untouched.nim",
@@ -3013,6 +3017,7 @@
     "tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim",
     "tests/integration/t_lock_store_backend_roundtrip_each_backend.nim",
     "tests/integration/t_lock_store_inside_another_repo_is_not_publishable.nim",
+    "tests/integration/t_lock_update_in_a_linked_worktree_judges_its_own_workspace.nim",
     "tests/integration/t_lock_update_moves_a_pin_in_a_nested_projects_lock.nim",
     "tests/integration/t_lock_update_node_does_not_wait_behind_its_own_leases.nim",
     "tests/integration/t_lock_update_node_failure_withholds_only_the_certificate.nim",

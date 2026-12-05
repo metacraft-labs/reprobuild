@@ -108,6 +108,10 @@ suite "the RunQuota hold covers the whole invocation":
         putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
         var pids: seq[int] = @[]
         let isolated = isolateUserRunQuota()
+        # The per-user path even where the host's service answers: without
+        # it a provisioned host adopts that service and no foreign daemon
+        # is started here.
+        isolated.enterPerUserPath()
         defer:
           for pid in pids:
             stopUserDaemon(isolated.socket, pid)
