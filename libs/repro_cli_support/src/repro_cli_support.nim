@@ -58263,7 +58263,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
           stderr.writeLine("workspace sync: [" &
             (if isClone: "cloned" else: "updated") & "] " &
             resolved.repos[repoIdx].path)
-      elif outcome.reason == "merge-ff-refused":
+      elif outcome.reason == "merge-ff-refused" or
+          (outcome.reason == CheckoutThroughLinkReason and not isClone):
+        # A checkout reached through a symbolic link or junction is refused,
+        # not failed: nothing was attempted, and the executor's message names
+        # the link and the remedy (`checkoutLinkRefusal`).
         checkoutStatus[repoIdx] = ("refused", outcome.stderr)
       elif isClone:
         # RA-23: cloning a newly-declared dependency failed (auth /
@@ -58297,10 +58301,25 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
             ("declared_branch_missing", diagnostic)
           stderr.writeLine("workspace sync: DECLARED BRANCH MISSING for repo '" &
             offender & "' (continuing with the other repos): " & diagnostic)
+        elif outcome.reason in ["clone-cleanup-refused",
+                                CheckoutThroughLinkReason]:
+          # The clone executor refused the checkout path: it would clone
+          # through a symbolic link or junction, or clear something that
+          # resolves to the workspace or an ancestor of it. Its message names
+          # the offender and carries the remedy for exactly that. Access to
+          # the remote is not the problem, so the generic remedy below would
+          # send the operator the wrong way, and it is not added.
+          let diagnostic = outcome.stderr.strip()
+          checkoutStatus[repoIdx] = ("clone_failed",
+            "clone of newly-declared repo refused: " & diagnostic)
+          stderr.writeLine("workspace sync: REFUSED to clone newly-declared " &
+            "repo '" & offender & "' (continuing with the other repos): " &
+            diagnostic)
         else:
           # Principle 2: name the offending repo AND a concrete remedy. This
           # generic path is for auth/network/URL failures; a bad declared
-          # branch was classified above and gets a different remedy.
+          # branch and a refused checkout path were classified above and get
+          # their own remedies.
           let remedy = "ensure read access to '" & repo.fetchUrl &
             "' (auth / network), then re-run 'repro sync'; or run " &
             "'repro ws remove " & repo.name & "' to drop the repository"
@@ -58501,7 +58520,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     let actionTag =
       if wasForceReset: "force_reset" else: syncActionTag(decision.action)
     let message =
-      if wasForceReset and status == "failed":
+      if wasForceReset and status in ["failed", "refused"]:
         # The overwrite line is a claim about what HAPPENED, so it may only be
         # printed when it did. A force-reset can be REFUSED by the executor —
         # `executeForceReset` locates its target relative to the workspace
@@ -58781,6 +58800,23 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     int(osproc.countProcessors()))
   let cacheRoot = args.workspaceRoot / ".repro" / "workspace" / "engine-cache"
 
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`). The fast-forward, rebase
+  # and merge below run git in the checkout directly, not through the VCS
+  # executor that asks this for `repro sync`, so it is asked here: an
+  # existing checkout that is a link, or is reached through one (a committed
+  # `vendor -> ../elsewhere`), is a checkout outside the workspace. It is
+  # neither fetched, observed nor integrated, and is reported as refused. A
+  # missing checkout is cloned, and the clone executor asks it.
+  var linkRefusal = initTable[int, string]()
+  for idx, repo in resolved.repos:
+    let repoAbs = args.workspaceRoot / repo.path
+    if not dirExists(repoAbs) and not symlinkExists(repoAbs):
+      continue
+    let why = checkoutLinkRefusal(repoAbs, args.workspaceRoot)
+    if why.len > 0:
+      linkRefusal[idx] = checkoutLinkRefusalMessage("syncing", repoAbs, why,
+        "the sync")
+
   # Fetch phase, through the engine so it runs under the bounded `vcs/fetch`
   # pool rather than opening one connection per repo.
   var fetchFailure = initTable[string, string]()
@@ -58797,7 +58833,8 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     if args.dryRun: newSeq[ResolvedRepo]()
     else: resolved.repos
   for idx, repo in reposToFetch:
-    if not hasGitEntry(args.workspaceRoot / repo.path):
+    if not hasGitEntry(args.workspaceRoot / repo.path) or
+        linkRefusal.hasKey(idx):
       continue
     let idSeg = safeRepoIdSegment(repo.name) & "-" & $idx
     let actionId = "workspace-mainline-sync-fetch-" & idSeg
@@ -58863,6 +58900,12 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     if roleResolved.isSome:
       obs.roleBranch = roleResolved.get().branch
       obs.roleDeclaredBy = roleDeclarerText(roleResolved.get())
+    if linkRefusal.hasKey(idx):
+      # Not observed: `git status` may rewrite that checkout's index. It
+      # exists, so nothing clones over it, and the report below refuses it.
+      obs.exists = true
+      observations.add(obs)
+      continue
     if not hasGitEntry(repoAbs):
       obs.exists = false
       observations.add(obs)
@@ -59007,6 +59050,17 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
       headAfter: observations[i].headSha,
       message: decision.message,
       diagnostic: decision.refusalReason)
+
+    # A checkout reached through a link outranks every verdict: it was not
+    # observed, and nothing may be done in it.
+    if linkRefusal.hasKey(i):
+      entry.outcome = "checkout_through_link"
+      entry.action = "none"
+      entry.message = "refusing to sync '" & repo.path & "' through a link"
+      entry.diagnostic = linkRefusal[i]
+      anyRefusal = true
+      result.repos.add(entry)
+      continue
 
     # A fetch failure outranks the planner's verdict: it was reached with refs
     # that may be stale, so reporting `up_to_date` would be a fiction.
@@ -60137,6 +60191,20 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
       entry.outcome = pullOutcomeTag(ppoCloned)
     else:
       entry.outcome = pullOutcomeTag(ppoConvergedExisting)
+
+      # NEVER THROUGH A LINK (`checkoutLinkRefusal`): convergence runs git in
+      # the checkout directly, and a checkout that is a link, or is reached
+      # through one (a committed `vendor -> ../elsewhere`), is one outside the
+      # workspace. `--force` does not lift it: it overrides the work-loss gate
+      # below, not where the checkout is.
+      let linked = checkoutLinkRefusal(absPath, args.workspaceRoot)
+      if linked.len > 0:
+        entry.outcome = pullOutcomeTag(ppoFailed)
+        entry.diagnostic = checkoutLinkRefusalMessage("converging", absPath,
+          linked, "`repro workspace pull`")
+        report.repos.add(entry)
+        anyFailure = true
+        continue
 
       # The work-loss gate. Convergence repoints `<revision>` to the remote
       # tip, so any commit on it that the remote does not carry stops being
@@ -82453,6 +82521,19 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
   result.action = "noop"
   let repoAbs = workspaceRoot / repo.path
   if not discoverGitWorktree(identity, repoAbs).ok:
+    return
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`): the reconcile fetches,
+  # fast-forwards, merges or rebases in the checkout directly, and one that
+  # is a link, or is reached through one, is a checkout outside the
+  # workspace.
+  let linked = checkoutLinkRefusal(repoAbs, workspaceRoot)
+  if linked.len > 0:
+    result.stopped = true
+    result.diagnostic = checkoutLinkRefusalMessage("reconciling", repoAbs,
+      linked, "'repro push --sync'")
+    result.remediation = "remove or replace the link on the way to " &
+      repo.path & " so that it is a real directory, then re-run " &
+      "'repro push --sync'"
     return
   let branchRes = gitRunPlainQuery(identity,
     ["-C", repoAbs, "symbolic-ref", "--short", "-q", "HEAD"])

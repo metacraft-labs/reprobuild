@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22698,
+      "case": 22701,
       "suite": 5346
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27016,
+      "nim-unittest": 27019,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28044,
+    "itemsTotal": 28047,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,10 +469,10 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22698,
-    "casesAddressableThroughTheSurface": 21376,
+    "caseItemsInCatalog": 22701,
+    "casesAddressableThroughTheSurface": 21379,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22670,
+    "distinctCaseIdentities": 22673,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
       "agree": 3446,
@@ -483,7 +483,7 @@
     "sourcesAddressableThroughTheSurface": 3455,
     "sourcesNotAddressable": 8,
     "trackedNimSuiteSources": 3463,
-    "trackedStaticCaseCount": 21792
+    "trackedStaticCaseCount": 21795
   },
   "schemaVersion": 2,
   "surface": {

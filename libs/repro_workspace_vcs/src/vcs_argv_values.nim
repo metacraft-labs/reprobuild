@@ -103,9 +103,14 @@ proc strictlyInside*(path, root: string): bool =
 # and the target a link, and does the target, resolved by the filesystem, still
 # lie inside the resolved root.
 
-proc containedPathRejection*(path, root: string; anchor = ""): string =
+proc containedPathRejection*(path, root: string; anchor = "";
+                             act = "a delete"): string =
   ## Why ``path`` may not be created or deleted as something beneath
   ## ``root``, or "" when it may.
+  ##
+  ## ``act`` names the operation in the refusal of a link ("a delete beneath
+  ## <root> never goes through one"); "" leaves that clause to a caller that
+  ## states its own.
   ##
   ## ``anchor`` (default ``root``) is the directory the caller trusts: the
   ## workspace or the manifest repository it was pointed at. Links in its own
@@ -140,8 +145,10 @@ proc containedPathRejection*(path, root: string; anchor = ""): string =
         return "its path leaves " & anchorPath
       cur = cur / component
       if symlinkExists(extendedPath(cur)):
-        return cur & " is a symbolic link (or junction); a delete " &
-          "beneath " & rootPath & " never goes through one"
+        return cur & " is a symbolic link (or junction)" &
+          (if act.len > 0:
+             "; " & act & " beneath " & rootPath & " never goes through one"
+           else: "")
       if not dirExists(extendedPath(cur)):
         break
   let resolvedRoot = resolveCanonicalPath(rootPath)
