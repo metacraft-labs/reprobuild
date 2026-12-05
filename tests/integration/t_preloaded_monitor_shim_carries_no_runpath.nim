@@ -408,8 +408,6 @@ suite "the preloaded monitor shim carries no DT_RUNPATH":
             ("STACKABLE_HOOKS_SRC",
               siblingSource("STACKABLE_HOOKS_SRC", "nim-stackable-hooks") /
                 "src"),
-            ("SHM_QUEUE_SRC",
-              siblingSource("SHM_QUEUE_SRC", "nim-shm-queue") / "src"),
             ("SHM_GSET_SRC",
               siblingSource("SHM_GSET_SRC", "nim-shm-gset") / "src")]
           let launch =

@@ -197,7 +197,6 @@ const BuiltSourcePackageRoots = [
   ("IO_MON_SRC", compileTimeSourceRoot("IO_MON_SRC")),
   ("STACKABLE_HOOKS_SRC", compileTimeSourceRoot("STACKABLE_HOOKS_SRC")),
   ("GOSTI_SRC", compileTimeSourceRoot("GOSTI_SRC")),
-  ("SHM_QUEUE_SRC", compileTimeSourceRoot("SHM_QUEUE_SRC")),
   ("SHM_GSET_SRC", compileTimeSourceRoot("SHM_GSET_SRC")),
   ("CLI_SPEC_SRC", compileTimeSourceRoot("CLI_SPEC_SRC")),
   ("ENTRYPOINTS_SRC", compileTimeSourceRoot("ENTRYPOINTS_SRC")),
@@ -5854,7 +5853,18 @@ proc reprobuildSourceRootFromBinaryLocation*(exePath = ""): string =
   ## ``<reprobuild-root>/build/bin/repro`` binary. Installed binaries do not
   ## have this layout and deliberately return an empty string; their wrapper
   ## supplies ``REPROBUILD_SOURCE_ROOT`` instead.
-  let resolvedExe = if exePath.len > 0: exePath else: getAppFilename()
+  ##
+  ## Without ``exePath`` the binary is this process's image, and for a
+  ## process that runs a staged copy of another image (the dev-mode user
+  ## daemon, ``<state>/dev-bin/<generation>/repro-daemon``) that is the image
+  ## it declared it stands in for (``declaredRunningImageSource``), as for
+  ## every other source-root lookup. Anchored on the copy, a daemon-hosted
+  ## interface extract of a project outside the checkout got no ``--path:``
+  ## for reprobuild's libs and could not compile its recipe.
+  let resolvedExe =
+    if exePath.len > 0: exePath
+    elif declaredRunningImageSource().len > 0: declaredRunningImageSource()
+    else: getAppFilename()
   if resolvedExe.len == 0:
     return ""
   let candidateRoot = resolvedExe.parentDir.parentDir.parentDir
@@ -6026,8 +6036,8 @@ type SiblingSourceUnavailableError* = object of CatchableError
   ## fail (or pass) for reasons that are not the recipe's, so it is refused,
   ## naming the sibling and the pin.
 
-const SiblingFirstPackageEnvNames* = ["SHM_QUEUE_SRC", "SHM_GSET_SRC",
-  "CLI_SPEC_SRC", "ENTRYPOINTS_SRC", "CONFUTILS_SRC"]
+const SiblingFirstPackageEnvNames* = ["SHM_GSET_SRC", "CLI_SPEC_SRC",
+  "ENTRYPOINTS_SRC", "CONFUTILS_SRC"]
   ## The packages `config.nims` registers with `addSiblingFirstPackagePath`.
   ## Keep in step with that file.
 
@@ -6335,7 +6345,7 @@ proc pinCheckedSiblingRoot(identity: EngineSourceIdentity; sdkRoot,
   ##
   ## Unified-Locking-And-Hooks.md §13.5, "The sources a recipe compile
   ## reads": a recipe compile against a checkout that pins a package refuses
-  ## a stale sibling with no pinned tree named. That held only for the five
+  ## a stale sibling with no pinned tree named. That held only for the
   ## `SiblingFirstPackageEnvNames`, and io-mon is not one of them, so the dev
   ## env's interface extraction compiled an io-mon sibling far behind the
   ## pin into reprobuild's recipe and failed on an `undeclared routine`
@@ -6739,29 +6749,19 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
     ("GOSTI_SRC", anchored([
       ".." / "gosti" / "src",
     ]), "gosti.nim"),
-    # SHM-QUEUE-MIGRATE: ``shm_queue`` — the extracted single MPSC ring —
-    # reaches this closure through io-mon. ``config.nims`` registers it via
-    # ``addPackagePath("SHM_QUEUE_SRC", …, useDevShellFallback = true)``, so it
-    # is on the NORMAL build ``--path`` but was absent here, and any producer
-    # whose ``repro.nim`` transitively pulled it failed to interface-extract
-    # with ``cannot open file: shm_queue/segment``. Mirror config.nims so the
-    # extractor's path set matches the build's: prefer ``$SHM_QUEUE_SRC``, then
-    # the sibling checkout.
-    ("SHM_QUEUE_SRC", anchored([
-      ".." / "nim-shm-queue" / "src",
-    ]), "shm_queue.nim"),
     # io-mon's writer now imports ``shm_gset/transport`` from the
     # ``nim-shm-gset`` sibling (the grow-only shared-memory set, io-mon's Linux
     # dependency-capture channel). Any producer whose ``repro.nim`` transitively
     # pulls ``io_mon`` fails to interface-extract with ``cannot open file:
     # shm_gset/transport`` unless nim-shm-gset is on the extractor's ``--path``.
-    # Mirror config.nims (SHM_GSET_SRC), exactly as SHM_QUEUE_SRC above.
+    # Mirror config.nims (SHM_GSET_SRC), so the extractor's path set matches
+    # the build's: prefer ``$SHM_GSET_SRC``, then the sibling checkout.
     ("SHM_GSET_SRC", anchored([
       ".." / "nim-shm-gset" / "src",
     ]), "shm_gset.nim"),
     # ``repro_project_dsl`` builds every ``cli:`` block on the clispec library
     # (nim-cli-spec), so every producer's ``repro.nim`` imports it. Mirror
-    # config.nims (CLI_SPEC_SRC), exactly as SHM_QUEUE_SRC above.
+    # config.nims (CLI_SPEC_SRC), exactly as SHM_GSET_SRC above.
     ("CLI_SPEC_SRC", anchored([
       ".." / "nim-cli-spec" / "src",
     ]), "clispec.nim"),
@@ -10062,7 +10062,7 @@ proc providerCompileSourceEnvironment*(workDir: string; modulePath = ""):
   ## cannot -- its `PATH` (`providerCompileLaunchEnv`) has no `git`, which
   ## reads as "cannot tell" and keeps the sibling (measured 2026-11-23:
   ## `nim dump` under the provider compile's recorded environment named
-  ## `<ws>/nim-shm-gset/src` and `<ws>/nim-shm-queue/src`).
+  ## `<ws>/nim-shm-gset/src`).
   ##
   ## For the child only (`runProviderCompilerCommand`'s ``withEnv``): never
   ## this process's environment, which the dev env later hands the user's

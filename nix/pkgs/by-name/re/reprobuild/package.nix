@@ -141,6 +141,13 @@
     rev = "6333cc915689559b00f81371734783c2e894ca45";
     hash = "sha256-DHLmzNF3ECzivASL9sfAddPRp1P8CkBhbouD9Y6kXWk=";
   },
+  # nim-shm-queue: the `src` commit's build still requires it (its
+  # `scripts/build_apps.sh` refuses to start without `SHM_QUEUE_SRC`), so the
+  # snapshot keeps it. Nothing in the trees after that commit imports it, and
+  # reprobuild's own flake passes `null`, which leaves it out of the build and
+  # the wrapper. Drop the argument, its `nix/package-source-inputs.json` entry
+  # and the two `shmQueueSrc != null` uses below when `src` moves past the
+  # commit that removed the `nim-shm-queue-src` input.
   shmQueueSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-shm-queue";
@@ -330,7 +337,6 @@ stdenv.mkDerivation (finalAttrs: {
     CODETRACER_TRACE_FORMAT_NIM_SRC = codeTracerTraceFormatNimSrc;
     IO_MON_SRC = "${ioMonSrc}/src";
     SHM_GSET_SRC = "${shmGsetSrc}/src";
-    SHM_QUEUE_SRC = "${shmQueueSrc}/src";
     CLI_SPEC_SRC = "${cliSpecSrc}/src";
     ENTRYPOINTS_SRC = "${entrypointsSrc}/src";
     CONFUTILS_SRC = "${confutilsSrc}";
@@ -366,6 +372,9 @@ stdenv.mkDerivation (finalAttrs: {
     CLINGO_PREFIX = "${clingo}";
     SQLITE_PREFIX = "${sqlite.out}";
     XXHASH_PREFIX = "${xxhash}";
+  }
+  // lib.optionalAttrs (shmQueueSrc != null) {
+    SHM_QUEUE_SRC = "${shmQueueSrc}/src";
   };
 
   buildPhase = ''
@@ -569,7 +578,7 @@ stdenv.mkDerivation (finalAttrs: {
         --set-default REPRO_ENGINE_CODETRACER_TRACE_FORMAT_NIM_SRC ${codeTracerTraceFormatNimSrc} \
         --set-default REPRO_ENGINE_IO_MON_SRC ${ioMonSrc}/src \
         --set-default REPRO_ENGINE_SHM_GSET_SRC ${shmGsetSrc}/src \
-        --set-default REPRO_ENGINE_SHM_QUEUE_SRC ${shmQueueSrc}/src \
+        ${lib.optionalString (shmQueueSrc != null) "--set-default REPRO_ENGINE_SHM_QUEUE_SRC ${shmQueueSrc}/src"} \
         --set-default CLI_SPEC_SRC ${cliSpecSrc}/src \
         --set-default ENTRYPOINTS_SRC ${entrypointsSrc}/src \
         --set-default CONFUTILS_SRC ${confutilsSrc} \

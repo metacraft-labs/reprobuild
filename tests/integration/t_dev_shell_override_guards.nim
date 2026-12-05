@@ -1020,7 +1020,7 @@ suite "dev-shell override guards":
     ## repository that is not a flake — "add a flake.nix to that repository, or
     ## declare the pin". But a checkout that merely PREDATES the commit adding
     ## the `flake.nix` its flake.lock pin already has presents identically on
-    ## disk. Observed: a `nim-shm-queue` checkout seven commits behind its pin
+    ## disk. Observed: a sibling library checkout seven commits behind its pin
     ## failed the pre-commit `just lint` with that remedy, while the cure was a
     ## fast-forward, and neither remedy offered was right.
     ##

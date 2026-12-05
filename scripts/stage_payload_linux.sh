@@ -125,7 +125,6 @@ stage_src STACKABLE_HOOKS_SRC            nim-stackable-hooks/src
 stage_src CODETRACER_TRACE_FORMAT_NIM_SRC codetracer-trace-format-nim
 stage_src IO_MON_SRC                     io-mon/src
 stage_src SHM_GSET_SRC                   nim-shm-gset/src
-stage_src SHM_QUEUE_SRC                  nim-shm-queue/src
 stage_src CLI_SPEC_SRC                   nim-cli-spec/src
 stage_src ENTRYPOINTS_SRC                nim-entrypoints/src
 stage_src CONFUTILS_SRC                  nim-confutils

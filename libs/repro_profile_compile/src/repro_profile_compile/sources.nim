@@ -130,7 +130,7 @@ proc profileNimPaths*(repoRoot: string): seq[string] =
   ##
   ## NOT covered here, by design: packages that live outside `libs/*/src`
   ## (`libs/nimcrypto`, whose `--path:` root is the package dir itself, and
-  ## the sibling checkouts such as `nim-shm-queue`). Those are resolved
+  ## the sibling checkouts such as `nim-shm-gset`). Those are resolved
   ## through the env-var handshake with `config.nims` that `compile.nim`
   ## sets up.
   let libsRoot = repoRoot / LibsDirName

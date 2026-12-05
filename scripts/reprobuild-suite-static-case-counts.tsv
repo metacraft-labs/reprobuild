@@ -534,6 +534,7 @@ libs/repro_daemon_core/tests/t_daemon_dev_bin_retention.nim	nim	7
 libs/repro_daemon_core/tests/t_daemon_image_digest_cache.nim	nim	10
 libs/repro_daemon_core/tests/t_daemon_image_path.nim	nim	8
 libs/repro_daemon_core/tests/t_daemon_launchd_label.nim	nim	12
+libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim	nim	4
 libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim	nim	7
 libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim	nim	10
 libs/repro_daemon_core/tests/t_daemon_missing_feature_refusal.nim	nim	2
@@ -773,7 +774,7 @@ libs/repro_interface_artifacts/tests/t_a_slow_compile_that_progresses_is_not_kil
 libs/repro_interface_artifacts/tests/t_an_envelope_newer_than_the_engine_names_both_versions.nim	nim	4
 libs/repro_interface_artifacts/tests/t_compiler_crash_is_not_a_compile_error.nim	nim	12
 libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_clispec.nim	nim	2
-libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_the_shm_packages.nim	nim	2
+libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_shm_gset.nim	nim	2
 libs/repro_interface_artifacts/tests/t_contribution_records.nim	nim	3
 libs/repro_interface_artifacts/tests/t_engine_sdk_mismatch.nim	nim	11
 libs/repro_interface_artifacts/tests/t_envelope_versions_do_not_collide.nim	nim	30
@@ -801,6 +802,7 @@ libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_va
 libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim	nim	5
 libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim	nim	3
 libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim	nim	17
+libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim	nim	2
 libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim	nim	1
 libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim	nim	9
 libs/repro_interface_artifacts/tests/t_recipe_compile_sources_follow_the_sibling_policy.nim	nim	6
@@ -817,6 +819,7 @@ libs/repro_interface_artifacts/tests/t_sdk_package_roots_come_from_the_sdk.nim	n
 libs/repro_interface_artifacts/tests/t_seeded_source_root_ranks_below_sibling_checkout.nim	nim	3
 libs/repro_interface_artifacts/tests/t_sibling_observation_names_an_unfetched_pin.nim	nim	4
 libs/repro_interface_artifacts/tests/t_sqlite_lib_dir_prefers_the_toolchain_sqlite.nim	nim	8
+libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim	nim	2
 libs/repro_interface_artifacts/tests/t_windows_dynlib_staging.nim	nim	4
 libs/repro_interface_artifacts/tests/t_windows_long_command_script.nim	nim	15
 libs/repro_interface_artifacts/tests/test_catalog_composition_is_order_independent.nim	nim	25
@@ -2401,6 +2404,7 @@ tests/integration/t_impure_nix_expression_reevaluates_every_build.nim	nim	1
 tests/integration/t_in_package_realization_keys.nim	nim	6
 tests/integration/t_inference_commitment_is_hiding_and_binding.nim	nim	15
 tests/integration/t_infra_apply_cache_hit_preserves_present_outputs.nim	nim	3
+tests/integration/t_inline_grant_wait_survives_a_stalled_daemon.nim	nim	2
 tests/integration/t_inline_launch_refuses_unhostable_monitor_hosting.nim	nim	5
 tests/integration/t_install_mirror_atomic_patching.nim	nim	9
 tests/integration/t_installed_engine_reaches_the_catalog_its_release_ships.nim	nim	6
@@ -3255,6 +3259,7 @@ tests/unit/t_engine_built_actions_key_their_argv.nim	nim	10
 tests/unit/t_env_tables_keep_one_path_on_windows.nim	nim	13
 tests/unit/t_every_tool_profile_is_sealed.nim	nim	6
 tests/unit/t_export_plan_carries_tool_ops.nim	nim	4
+tests/unit/t_failed_action_headline.nim	nim	3
 tests/unit/t_false_declares_absence.nim	nim	1
 tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim	nim	2
 tests/unit/t_flake_lock_names_no_private_input.nim	nim	10

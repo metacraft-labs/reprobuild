@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3463,
+    "nimTestBinaries": 3468,
     "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 874,
+    "pureUnitTests": 875,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3527
+    "testEntries": 3532
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1625,6 +1625,21 @@
       "targetOs": "soAny"
     },
     {
+      "count": 4,
+      "defines": [],
+      "dependencyShape": [
+        "repro_build_engine"
+      ],
+      "owner": "tests/unit",
+      "sources": [
+        "tests/unit/t_failed_action_headline.nim",
+        "tests/unit/t_m23_gate_refusal_names_cache_decision.nim",
+        "tests/unit/t_m9r14e_3_action_env_threading.nim",
+        "tests/unit/t_rx_runquotad_forwards_custom_pools.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
       "count": 2,
       "defines": [
         "reproProviderMode"
@@ -1758,20 +1773,6 @@
         "tests/unit/t_repo_v1_and_v2_resolve_identically.nim",
         "tests/unit/t_sync_interrupted_fast_forward_planner.nim",
         "tests/unit/t_workspace_settings_v1_decode.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
-      "count": 3,
-      "defines": [],
-      "dependencyShape": [
-        "repro_build_engine"
-      ],
-      "owner": "tests/unit",
-      "sources": [
-        "tests/unit/t_m23_gate_refusal_names_cache_decision.nim",
-        "tests/unit/t_m9r14e_3_action_env_threading.nim",
-        "tests/unit/t_rx_runquotad_forwards_custom_pools.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1939,10 +1940,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1986,
+      "integration": 1989,
       "platform/destructive": 213,
-      "pure unit": 874,
-      "unclassified": 421
+      "pure unit": 875,
+      "unclassified": 422
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2162,9 +2163,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3463,
+    "nimTestBinaryCount": 3468,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3527
+    "testEntryCount": 3532
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -9105,7 +9106,7 @@
           "executedVariables": [
             "cmd"
           ],
-          "line": 176,
+          "line": 175,
           "path": "tests/integration/t_ti2_separate_module_producer.nim",
           "patterns": [
             "nim-compile-verb"
@@ -9119,7 +9120,7 @@
           "executedVariables": [
             "cmd"
           ],
-          "line": 178,
+          "line": 177,
           "path": "tests/integration/t_ti2_separate_module_producer.nim",
           "patterns": [
             "nim-compile-verb"
@@ -19721,6 +19722,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_daemon_lease_reaper_hung_sweep",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_daemon_core",
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_daemon_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_daemon_log_is_bounded_by_rotation",
       "class": "unclassified",
       "classificationReason": "imports `posix`, which grants out-of-process reach",
@@ -24213,7 +24234,7 @@
       "targetOs": "soAny"
     },
     {
-      "binary": "build/test-bin/t_consumer_compile_paths_carry_the_shm_packages",
+      "binary": "build/test-bin/t_consumer_compile_paths_carry_shm_gset",
       "class": "unclassified",
       "classificationReason": "mutates the process environment",
       "defines": [],
@@ -24224,7 +24245,7 @@
       ],
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": false,
-      "source": "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_the_shm_packages.nim",
+      "source": "libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_shm_gset.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -24720,6 +24741,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_recipe_compile_needs_no_nim_shm_queue",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_recipe_compile_openssl_path_follows_the_installed_package",
       "class": "unclassified",
       "classificationReason": "mutates the process environment",
@@ -25004,6 +25042,25 @@
       "source": "libs/repro_interface_artifacts/tests/t_sqlite_lib_dir_prefers_the_toolchain_sqlite.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_staged_copy_compiles_recipes_against_its_declared_checkout",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": true,
+      "source": "libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -53989,6 +54046,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_inline_grant_wait_survives_a_stalled_daemon",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_depfile",
+        "repro_runquota",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_inline_grant_wait_survives_a_stalled_daemon.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_inline_launch_refuses_unhostable_monitor_hosting",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -69472,6 +69550,23 @@
       "source": "tests/unit/t_export_plan_carries_tool_ops.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_failed_action_headline",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_failed_action_headline.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

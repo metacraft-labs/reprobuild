@@ -407,22 +407,17 @@ proc profileCompileEnvAdditions*(repoRoot: string): StringTableRef =
     repoRootAbs / "libs" / "nim-bearssl",
   ], "bearssl.nim")
   # ``repro_local_store`` imports ``shm_gset`` from the ``nim-shm-gset``
-  # sibling (the action cache's Tier-2 index), and io-mon pulls
-  # ``shm_queue/...`` from ``nim-shm-queue``. Neither package lives under
-  # ``libs/*/src``, so ``profileNimPaths`` cannot supply them.
-  # config.nims resolves both from a sibling checkout beside the source
-  # tree (preferred over ``$SHM_QUEUE_SRC`` / ``$SHM_GSET_SRC`` unless it is
-  # behind the pin or ``$REPRO_SIBLING_POLICY`` says otherwise), then from
-  # those variables, then a nix-devshell
-  # fallback -- but an installed layout has no siblings, and the devshell
-  # fallback is compiled out on Windows (``when defined(windows): ""``). Without the env pin the
-  # profile compile therefore fails on Windows with
-  # ``cannot open file: shm_queue/segment``; on Linux the devshell
-  # fallback happens to mask it. Pin the env vars like every other
-  # sibling package.
-  setPackageEnv("SHM_QUEUE_SRC", [
-    dd / "nim-shm-queue" / "src",
-  ], "shm_queue.nim")
+  # sibling (the action cache's Tier-2 index), and so does io-mon. The
+  # package does not live under ``libs/*/src``, so ``profileNimPaths``
+  # cannot supply it. config.nims resolves it from a sibling checkout beside
+  # the source tree (preferred over ``$SHM_GSET_SRC`` unless it is behind the
+  # pin or ``$REPRO_SIBLING_POLICY`` says otherwise), then from that
+  # variable, then a nix-devshell fallback -- but an installed layout has no
+  # siblings, and the devshell fallback is compiled out on Windows
+  # (``when defined(windows): ""``). Without the env pin the profile compile
+  # therefore fails on Windows with ``cannot open file: shm_gset/...``; on
+  # Linux the devshell fallback happens to mask it. Pin the env var like
+  # every other sibling package.
   setPackageEnv("SHM_GSET_SRC", [
     dd / "nim-shm-gset" / "src",
   ], "shm_gset.nim")

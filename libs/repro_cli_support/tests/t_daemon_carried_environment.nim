@@ -55,7 +55,7 @@ suite "daemon carried environment":
       "STACKABLE_HOOKS_SRC",
       "CLINGO_PREFIX",
       "REPROBUILD_RUNTIME_LIBRARY_PATH",
-      "SHM_QUEUE_SRC",
+      "SHM_GSET_SRC",
       "CLI_SPEC_SRC",
       "CONFUTILS_SRC",
       "TEST_CERTIFICATES_TOOLS_SRC"
@@ -79,7 +79,7 @@ suite "daemon carried environment":
     let stackableHooksSrc = getTempDir() / "stackable-hooks-src-carried-env"
     let clingoPrefix = getTempDir() / "clingo-prefix-carried-env"
     let runtimeLibraryPath = getTempDir() / "runtime-libraries-carried-env"
-    let shmQueueSrc = getTempDir() / "shm-queue-src-carried-env"
+    let shmGsetSrc = getTempDir() / "shm-gset-src-carried-env"
     let cliSpecSrc = getTempDir() / "cli-spec-src-carried-env"
     let confutilsSrc = getTempDir() / "confutils-src-carried-env"
     let testCertificatesToolsSrc = getTempDir() / "test-certificates-tools-carried-env"
@@ -94,7 +94,7 @@ suite "daemon carried environment":
     putEnv("STACKABLE_HOOKS_SRC", stackableHooksSrc)
     putEnv("CLINGO_PREFIX", clingoPrefix)
     putEnv("REPROBUILD_RUNTIME_LIBRARY_PATH", runtimeLibraryPath)
-    putEnv("SHM_QUEUE_SRC", shmQueueSrc)
+    putEnv("SHM_GSET_SRC", shmGsetSrc)
     putEnv("CLI_SPEC_SRC", cliSpecSrc)
     putEnv("CONFUTILS_SRC", confutilsSrc)
     putEnv("TEST_CERTIFICATES_TOOLS_SRC", testCertificatesToolsSrc)
@@ -113,7 +113,7 @@ suite "daemon carried environment":
     check carried.hasEnvPair("CLINGO_PREFIX", clingoPrefix)
     check carried.hasEnvPair("REPROBUILD_RUNTIME_LIBRARY_PATH",
       runtimeLibraryPath)
-    check carried.hasEnvPair("SHM_QUEUE_SRC", shmQueueSrc)
+    check carried.hasEnvPair("SHM_GSET_SRC", shmGsetSrc)
     check carried.hasEnvPair("CLI_SPEC_SRC", cliSpecSrc)
     check carried.hasEnvPair("CONFUTILS_SRC", confutilsSrc)
     check carried.hasEnvPair("TEST_CERTIFICATES_TOOLS_SRC",

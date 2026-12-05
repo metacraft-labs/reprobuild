@@ -162,7 +162,6 @@ proc compileConsumer(consumerDir, witnessPath, producerSelector, bindStmt,
         "REPRO_CT_TEST_RUNNER_SRC",
         "REPRO_TEST_ADAPTERS_SRC",
         "SHM_GSET_SRC",
-        "SHM_QUEUE_SRC",
         "STACKABLE_HOOKS_SRC",
       ]:
       let sourceRoot = getEnv(envName)

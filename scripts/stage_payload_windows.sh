@@ -178,7 +178,6 @@ stage_src "$WS/nim-stackable-hooks/src"       nim-stackable-hooks/src
 stage_src "$WS/codetracer-trace-format-nim"   codetracer-trace-format-nim
 stage_src "$WS/io-mon/src"                    io-mon/src
 stage_src "$WS/nim-shm-gset/src"              nim-shm-gset/src
-stage_src "$WS/nim-shm-queue/src"             nim-shm-queue/src
 stage_src "$WS/nim-cli-spec/src"              nim-cli-spec/src
 stage_src "$WS/nim-entrypoints/src"           nim-entrypoints/src
 stage_src "$WS/nim-confutils"                 nim-confutils

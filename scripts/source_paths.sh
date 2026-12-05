@@ -32,14 +32,6 @@ resolve_repo_source_path() {
   return 1
 }
 
-resolve_shm_queue_src() {
-  if resolve_repo_source_path "SHM_QUEUE_SRC" "shm_queue.nim" "../nim-shm-queue/src"; then
-    return 0
-  fi
-  echo "missing nim-shm-queue source; set SHM_QUEUE_SRC or provide ../nim-shm-queue/src" >&2
-  return 2
-}
-
 # clispec: the `cli:` language and typed CLI model repro_project_dsl builds on,
 # so every DSL compile needs it.
 resolve_cli_spec_src() {

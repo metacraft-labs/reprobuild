@@ -27,9 +27,10 @@
 ##     has not yet seen a materialization must not wedge a reconcile).
 ##   * ``runLeaseReapTick`` — the wall-clock timer tick: run the L3
 ##     ``reapExpiredAtReconcileStart`` against the scoped store. The daemon
-##     event loop calls this on a bounded cadence; it is a plain store sweep,
+##     runs it on a bounded cadence (on its reap worker thread, see
+##     ``lease_reap_worker.nim``); it is a plain store sweep,
 ##     so it SURVIVES a daemon restart by construction (the store is on disk).
-##   * ``runAndRecordLeaseReapTick`` — the tick the daemon event loop calls:
+##   * ``runAndRecordLeaseReapTick`` — the tick the daemon's reap worker runs:
 ##     one sweep, its STANDING VERDICT (``LeaseReapTickHealth``) persisted
 ##     beside the store it swept, and counts plus pre-rendered finding lines
 ##     returned for the caller to log. Sweep and record are ONE call so that a
@@ -37,8 +38,21 @@
 ##   * ``readLeaseReapTickHealth`` + ``probeLeaseStore`` — the reader's half,
 ##     used by ``repro health``'s ``lease-reaper`` row. Logging a finding is
 ##     not reporting it; see the block comment above the constants.
+##   * ``recordLeaseReapSweepStillRunning`` + ``LeaseReapProgressCell`` — the
+##     verdict of a tick that came due while the previous sweep was still
+##     running (§4.5, "A sweep that does not finish counts against the
+##     reaper"), and the cell the running sweep publishes what it is waiting
+##     on into.
+##
+## THREADS. The daemon's sweep runs on a worker thread
+## (``lease_reap_worker.nim``), so that a provider request that never returns
+## cannot stop its event loop. Three pieces of this module's state are
+## therefore reached from two threads, and each says how it is shared where it
+## is declared: the registered-artifact table (a lock), the provider-session
+## pool and its idleness bookkeeping (owned by whichever thread is sweeping),
+## and the verdict file (a lock around its read-modify-write).
 
-import std/[os, options, times, tables, sets, strutils]
+import std/[locks, os, options, times, tables, sets, strutils]
 # Qualified-only: `std/tables` exports a `sort` for ordered tables / count
 # tables, which would shadow the seq overload at every call site below.
 from std/algorithm import sort
@@ -172,11 +186,34 @@ type
     workingDir*: string
 
 var
+  leaseReapProvidersLock: Lock
+    ## Guards ``leaseReapProviders``, and nothing else.
+    ##
+    ## The table is WRITTEN by the ``udkLeaseReapProviders`` handler on the
+    ## daemon's event-loop thread and READ by the sweep on the reap worker, so
+    ## it is the one piece of this module's state the two threads genuinely
+    ## share. It holds only strings, so a reader takes a COPY under the lock
+    ## (``registeredLeaseReapArtifacts``) and never holds the lock across
+    ## anything else — in particular never across a provider request, which
+    ## can take forever and would then stall every registration behind it.
   leaseReapProviders: Table[string, LeaseReapProviderArtifact]
     ## typeId -> the provider artifact the daemon reaps that type over.
+    ## Read and written only under ``leaseReapProvidersLock``.
   leaseReapSessionPool: ProviderSessionPool = nil
     ## The daemon-owned pool, lazily created — one session per artifact id,
     ## reused across reap ticks.
+    ##
+    ## OWNED BY THE SWEEPING THREAD, together with the three bookkeeping
+    ## globals below, and deliberately NOT behind a lock. A lock would have to
+    ## be held across ``openProviderSession`` — a launch and a handshake,
+    ## which is a provider request and can hang like one — or it would protect
+    ## the table and not the ``ProviderHandle``s handed out of it, which are
+    ## references used for the whole of a reap. So the rule is ownership: only
+    ## one thread at a time sweeps or touches the pool, and in the daemon that
+    ## is the reap worker. ``clearLeaseReapProviders(closePool = true)`` is the
+    ## one other writer, and the daemon calls it only after the worker has been
+    ## joined; a daemon that has to abandon a hung worker passes
+    ## ``closePool = false`` and leaves the pool to that worker's thread.
   leaseReapTickArtifactIds: HashSet[string]
     ## The ``providerArtifactId``s this tick SUCCESSFULLY opened a session for.
     ##
@@ -199,6 +236,8 @@ var
     ## ``providerArtifactId`` -> consecutive ticks since a tick last used it.
     ## Only ids that have actually been opened appear here; an entry is removed
     ## when its session is closed.
+
+initLock(leaseReapProvidersLock)
 
 proc resourceArtifactRef*(artifact: LeaseReapProviderArtifact):
     ResourceProviderArtifactRef =
@@ -227,15 +266,16 @@ proc registerLeaseReapProvider*(typeId: string;
   ## it materialized. It used to have no caller at all in the shipped tree,
   ## which is what made the whole session transport unreachable.
   ##
-  ## NO LOCK, and that is a property of the daemon rather than an omission:
-  ## ``runtime.nim`` serves lifecycle frames and runs the reap tick on the SAME
-  ## event-loop thread (``handleLifecycleFrame`` between accepts), so the
-  ## handler that writes this table and the tick that reads it never run
-  ## concurrently. Build and watch work is done by detached worker PROCESSES,
-  ## not threads, so they share no globals with it either.
-  leaseReapProviders[typeId] = artifact
+  ## UNDER ``leaseReapProvidersLock``. This used to say "no lock", because the
+  ## handler and the tick ran on the same event-loop thread. They no longer
+  ## do: the sweep runs on the reap worker so that a hung provider request
+  ## cannot stop the loop (Ephemeral-State-Leases.md §4.5), and it reads this
+  ## table at the start of every sweep while the loop may be serving a
+  ## registration. The lock is held for the table operation only.
+  withLock leaseReapProvidersLock:
+    leaseReapProviders[typeId] = artifact
 
-proc clearLeaseReapProviders*() =
+proc clearLeaseReapProviders*(closePool = true) =
   ## Drop every registered provider artifact + close any pooled sessions.
   ##
   ## Two callers, and the second is what makes the sentence above true: test
@@ -244,7 +284,19 @@ proc clearLeaseReapProviders*() =
   ## records began driving the pool: a stopped daemon would have left one
   ## provider child per artifact it had reaped over, orphaned and holding a
   ## pipe, with nothing left to close them.
-  leaseReapProviders.clear()
+  ##
+  ## ``closePool = false`` drops the registry ONLY, and is for a daemon
+  ## stopping while its sweep is still running on the reap worker
+  ## (§4.5: a hung provider request is not waited for). That sweep may be
+  ## inside a request on one of the pool's sessions, and the pool belongs to
+  ## the thread that sweeps (see ``leaseReapSessionPool``); closing it from
+  ## the stopping thread would race the worker on every session it holds. The
+  ## sessions' children are instead ended with the daemon process: a provider
+  ## reads end-of-file on its stdin when the daemon exits.
+  withLock leaseReapProvidersLock:
+    leaseReapProviders.clear()
+  if not closePool:
+    return
   leaseReapTickArtifactIds.clear()
   leaseReapTickAttempted = false
   leaseReapIdleTicks.clear()
@@ -253,7 +305,8 @@ proc clearLeaseReapProviders*() =
     leaseReapSessionPool = nil
 
 proc hasLeaseReapProviders*(): bool =
-  leaseReapProviders.len > 0
+  withLock leaseReapProvidersLock:
+    result = leaseReapProviders.len > 0
 
 proc leaseReapProviderRefusal*(typeId: string;
                                artifact: LeaseReapProviderArtifact): string =
@@ -319,9 +372,13 @@ proc registeredLeaseReapArtifacts*(): seq[ProviderArtifactBinding] =
   ## resolution procs take, sorted by ``typeId`` for determinism. This is the
   ## FRESH half of the §4.2 artifact resolution, handed to
   ## ``mergeProviderArtifacts`` as the winning side.
+  ##
+  ## A COPY, taken under ``leaseReapProvidersLock``: the caller is usually the
+  ## sweep on the reap worker, and the lock is not held past this proc.
   result = @[]
-  for typeId, a in leaseReapProviders:
-    result.add((typeId: typeId, artifact: resourceArtifactRef(a)))
+  withLock leaseReapProvidersLock:
+    for typeId, a in leaseReapProviders:
+      result.add((typeId: typeId, artifact: resourceArtifactRef(a)))
   result.sort(proc (a, b: ProviderArtifactBinding): int = cmp(a.typeId, b.typeId))
 
 proc openLeaseReapSession(artifact: ResourceProviderArtifactRef):
@@ -377,6 +434,8 @@ proc leaseReapSessionCount*(): int =
   ## The one observable the pool bound can be asserted on from outside: a test
   ## can watch it across ticks without reaching into ``ProviderSessionPool``,
   ## and an operator-facing caller could report it. ``0`` when no pool exists.
+  ## Like everything that reads the pool, it belongs on the thread that sweeps
+  ## (``leaseReapSessionPool``).
   if leaseReapSessionPool == nil: 0
   else: leaseReapSessionPool.sessionCount()
 
@@ -476,6 +535,11 @@ proc buildLeaseReapTransport*(): ReapTransport =
   ## caller here cannot suppress a later tick's eviction, which the earlier
   ## size-comparison rule would have let it do by leaving ids in that tick's
   ## used-set. The sessions it opens age out on the same terms as the tick's.
+  ##
+  ## SAFE OUTSIDE A TICK, NOT BESIDE ONE: the sessions it opens come from the
+  ## pool, which belongs to the thread that sweeps (``leaseReapSessionPool``),
+  ## so it must not be used while a sweep runs on another thread — in a
+  ## running daemon, the reap worker.
   artifactSessionTransport(registeredLeaseReapArtifacts(),
     openLeaseReapSession)
 
@@ -618,6 +682,93 @@ proc applyLeaseRenew*(request: DaemonLeaseRenewRequest;
     else: LeaseRenewKeepSentinel
 
 # ---------------------------------------------------------------------------
+# What a RUNNING sweep is waiting on (§4.5, "A sweep that does not finish
+# counts against the reaper").
+#
+# Provider requests carry no deadline (Low-Level-Provider-Protocol.md §2.6,
+# "Timeouts"), so a sweep can wait on one forever — and a waiting sweep says
+# nothing, because it has not returned. A tick that comes due meanwhile must
+# be recorded as unsuccessful, NAMING the record and the request the sweep is
+# waiting on and when that sweep started. Only the sweep knows the first two,
+# so it publishes them as it goes (the reaper's ``ReapTransport.onRequest``
+# hook) into a cell the ticking thread can read.
+#
+# The cell is a plain object with its own lock, embedded in whoever runs the
+# sweep — the daemon's reap worker — rather than a module global, so that a
+# worker a stopped daemon had to abandon (still hung, §4.5's shutdown rule)
+# can never publish into the cell of the daemon that follows it in the same
+# process. Its contents are value types only (strings, a time, an enum): the
+# reader takes a copy under the lock, and no reference-counted value ever
+# crosses between the threads.
+# ---------------------------------------------------------------------------
+
+type
+  LeaseReapSweepProgress* = object
+    ## A snapshot of a running sweep, as published by the sweep itself.
+    running*: bool
+      ## A sweep is in flight. ``false``: every field below is meaningless.
+    startedAt*: Time
+      ## When the running sweep started (the ``now`` it sweeps against).
+    address*, typeId*: string
+      ## The record the sweep is at, or empty before it reaches one (it is
+      ## still listing the store).
+    request*: ReapRequestKind
+      ## What it is waiting on for that record; ``rrqNone`` when it is at the
+      ## record but not inside a provider request.
+
+  LeaseReapProgressCell* = object
+    ## Where one sweeping thread publishes its ``LeaseReapSweepProgress``.
+    ## Initialise with ``initLeaseReapProgressCell`` before first use, and do
+    ## not move it afterwards: the sweep holds a raw pointer to it.
+    lock: Lock
+    state: LeaseReapSweepProgress
+
+proc initLeaseReapProgressCell*(cell: var LeaseReapProgressCell) =
+  initLock(cell.lock)
+  cell.state = LeaseReapSweepProgress()
+
+proc deinitLeaseReapProgressCell*(cell: var LeaseReapProgressCell) =
+  ## Only once no thread can publish into it any more.
+  cell.state = LeaseReapSweepProgress()
+  deinitLock(cell.lock)
+
+proc beginLeaseReapSweep*(cell: ptr LeaseReapProgressCell; startedAt: Time) =
+  ## A sweep against ``startedAt`` is starting; it has reached no record yet.
+  withLock cell.lock:
+    cell.state = LeaseReapSweepProgress(running: true, startedAt: startedAt,
+      request: rrqNone)
+
+proc endLeaseReapSweep*(cell: ptr LeaseReapProgressCell) =
+  withLock cell.lock:
+    cell.state = LeaseReapSweepProgress()
+
+proc publishLeaseReapProgress(cell: ptr LeaseReapProgressCell;
+                              address, typeId: string;
+                              request: ReapRequestKind) =
+  withLock cell.lock:
+    cell.state.address = address
+    cell.state.typeId = typeId
+    cell.state.request = request
+
+proc leaseReapSweepProgress*(cell: ptr LeaseReapProgressCell):
+    LeaseReapSweepProgress =
+  ## A copy of what the sweep last published.
+  withLock cell.lock:
+    result = cell.state
+
+proc withProgress(transport: ReapTransport;
+                  progress: ptr LeaseReapProgressCell): ReapTransport =
+  ## ``transport``, publishing every request it is about to wait on into
+  ## ``progress``. ``nil`` leaves it as it is. The closure is built on the
+  ## sweeping thread and only ever called there; it captures a raw pointer, so
+  ## nothing reference-counted is shared with the thread that reads the cell.
+  result = transport
+  if progress != nil:
+    result.onRequest = proc (address, typeId: string;
+                             request: ReapRequestKind) =
+      publishLeaseReapProgress(progress, address, typeId, request)
+
+# ---------------------------------------------------------------------------
 # The wall-clock reaper tick (§4.2) — a bounded store sweep the daemon event
 # loop calls on a cadence. Survives daemon restart: it reads the on-disk
 # store, so an expired record left by a prior daemon instance is reaped by
@@ -627,7 +778,8 @@ proc applyLeaseRenew*(request: DaemonLeaseRenewRequest;
 proc runLeaseReapTick*(scope: DaemonLeaseScope = dlsUser;
                        overrideRoot = "";
                        now: Time = getTime();
-                       transport = none(ReapTransport)):
+                       transport = none(ReapTransport);
+                       progress: ptr LeaseReapProgressCell = nil):
     ReapReport =
   ## Run ONE reap sweep against the scoped store (the L3
   ## ``reapExpiredAtReconcileStart`` — ``force = false``, so it never reaps a
@@ -648,15 +800,23 @@ proc runLeaseReapTick*(scope: DaemonLeaseScope = dlsUser;
   ## provider child per artifact it has ever seen. The prune runs even when the
   ## sweep raises: a failed tick is exactly when a provider child is most likely
   ## to be the thing that is wrong with the pool.
+  ##
+  ## ``progress`` (non-nil) receives what the sweep is waiting on as it goes —
+  ## see ``LeaseReapProgressCell``. Whatever transport is chosen, per record or
+  ## explicitly, is the one that publishes.
   let root = leaseStoreRootForScope(scope, overrideRoot)
   if not dirExists(root):
     return ReapReport(reaped: @[], skipped: @[])
   let store = openStateStore(root)
   if transport.isSome:
-    return reapExpiredAtReconcileStart(store, now, transport.get)
+    return reapExpiredAtReconcileStart(store, now,
+      transport.get.withProgress(progress))
   defer: pruneLeaseReapSessionPool()
+  let factory = leaseReapTransportFactory()
   reapExpiredAtReconcileStart(store, now,
-    transportFromRecords = leaseReapTransportFactory())
+    transportFromRecords =
+      proc (artifacts: seq[ProviderArtifactBinding]): ReapTransport =
+        factory(artifacts).withProgress(progress))
 
 proc leaseReapFindings*(report: ReapReport):
     seq[tuple[signature, line: string]] =
@@ -1001,6 +1161,11 @@ proc probeLeaseStore*(scope: DaemonLeaseScope = dlsUser;
     # to answer a question about the reaper with.
     LeaseReapStoreState(kind: lrsUnreadable, reason: err.msg)
 
+var leaseReapHealthLock: Lock
+  ## Serialises the verdict's read-modify-write between the threads of one
+  ## daemon; see ``recordLeaseReapTickOutcome``.
+initLock(leaseReapHealthLock)
+
 proc recordLeaseReapTickOutcome(successful: bool; findings: seq[string];
                                 scope: DaemonLeaseScope;
                                 overrideRoot: string; now: Time) =
@@ -1034,14 +1199,27 @@ proc recordLeaseReapTickOutcome(successful: bool; findings: seq[string];
   ## FIRST tick recorded against this store already failed, and so has every
   ## tick since. That is the live daemon's case and nothing else.
   ##
-  ## ONE TICKER PER STORE is assumed, and it is what the daemon lock already
-  ## gives: a scope's store is swept by the daemon that holds
-  ## ``.repro-daemon.lock`` for it. The read-modify-write below is therefore
-  ## not guarded against a concurrent writer — two tickers on one store could
-  ## lose a count. The individual WRITE is still atomic (temp + rename), so the
-  ## worst case is an undercount, never a corrupt or half-written verdict. A
-  ## hand sweep (``repro reap``) deliberately does not write here at all: it is
-  ## not a tick, and letting it reset the counter would let the operator's
+  ## ONE TICKING PROCESS PER STORE is assumed, and it is what the daemon lock
+  ## already gives: a scope's store is swept by the daemon that holds
+  ## ``.repro-daemon.lock`` for it. Across processes the read-modify-write
+  ## below is therefore not guarded — two daemons on one store could lose a
+  ## count — and the individual WRITE is still atomic (temp + rename), so the
+  ## worst case is an undercount, never a corrupt or half-written verdict.
+  ##
+  ## WITHIN the daemon there are now TWO writers, and they are serialised by
+  ## ``leaseReapHealthLock``: the reap worker records a sweep's outcome when
+  ## it finishes, and the event loop records a tick that came due while that
+  ## sweep was still running (§4.5, ``recordLeaseReapSweepStillRunning``).
+  ## Without the lock the two interleave read-read-write-write and one tick
+  ## is lost — which, for a hung sweep, would be exactly the ticks the finding
+  ## is counted from.
+  ##
+  ## Because a sweep's outcome is recorded at the time it STARTED (``now``)
+  ## and may arrive after ticks recorded later, ``lastTickUnix`` only ever
+  ## moves forward.
+  ##
+  ## A hand sweep (``repro reap``) deliberately does not write here at all: it
+  ## is not a tick, and letting it reset the counter would let the operator's
   ## diagnostic erase the finding that sent them to it.
   let root = leaseStoreRootForScope(scope, overrideRoot)
   # No store, nothing to reap, nothing to report. Writing here would also
@@ -1049,9 +1227,11 @@ proc recordLeaseReapTickOutcome(successful: bool; findings: seq[string];
   # never leased anything, which the tick itself is careful not to do.
   if not dirExists(root):
     return
+  acquire(leaseReapHealthLock)
+  defer: release(leaseReapHealthLock)
   var health = readLeaseReapTickHealth(scope, overrideRoot).get(
     LeaseReapTickHealth(stuck: @[]))
-  health.lastTickUnix = now.toUnix
+  health.lastTickUnix = max(health.lastTickUnix, now.toUnix)
   inc health.totalTicks
   # Bounded, and honest about being bounded (see the two caps' docstrings).
   health.stuck = @[]
@@ -1099,10 +1279,15 @@ type
       ## than raised: a diagnostic that cannot be written must not be able to
       ## take down the tick it describes, and the caller wants to report it
       ## once per run like any other finding.
+    stillRunning*: bool
+      ## This tick started NO sweep, because the previous one was still
+      ## running (``recordLeaseReapSweepStillRunning``). ``findings`` holds the
+      ## one finding naming what that sweep is waiting on; every count is 0.
 
 proc runAndRecordLeaseReapTick*(scope: DaemonLeaseScope = dlsUser;
                                 overrideRoot = "";
-                                now: Time = getTime()):
+                                now: Time = getTime();
+                                progress: ptr LeaseReapProgressCell = nil):
     LeaseReapTickOutcome =
   ## Run ONE tick and persist its verdict, returning what to log.
   ##
@@ -1117,10 +1302,15 @@ proc runAndRecordLeaseReapTick*(scope: DaemonLeaseScope = dlsUser;
   ##
   ## NEVER RAISES. Both the sweep failure and a failure to persist the verdict
   ## come back as fields.
+  ##
+  ## ``progress`` is forwarded to ``runLeaseReapTick``: the daemon's reap
+  ## worker passes its cell so that a tick finding this sweep still running
+  ## can say what it is waiting on.
   var reportFailures: seq[tuple[signature, line: string]] = @[]
   var successful = false
   try:
-    let report = runLeaseReapTick(scope, overrideRoot = overrideRoot, now = now)
+    let report = runLeaseReapTick(scope, overrideRoot = overrideRoot, now = now,
+      progress = progress)
     result.reapedCount = report.reaped.len
     result.keptCount = report.skipped.len
     result.failedCount = report.failed.len
@@ -1151,6 +1341,65 @@ proc runAndRecordLeaseReapTick*(scope: DaemonLeaseScope = dlsUser;
   try:
     recordLeaseReapTickOutcome(successful, findingLines, scope, overrideRoot,
       now)
+  except CatchableError as err:
+    result.healthWriteError = err.msg
+
+proc leaseReapSweepStillRunningFinding*(progress: LeaseReapSweepProgress;
+                                        now: Time):
+    tuple[signature, line: string] =
+  ## The finding a tick records when it found the previous sweep still
+  ## running: the record that sweep is at, the request it is waiting on, and
+  ## when it started (§4.5).
+  ##
+  ## THE SIGNATURE carries the sweep's start time, the record and the request,
+  ## and not the elapsed time: the daemon logs each finding once per run, so
+  ## one hung request is one log line however many ticks it outlasts, while a
+  ## sweep that moves on to hang somewhere else — or a later sweep that hangs
+  ## — is a new finding and is logged again.
+  let startedText = $progress.startedAt.utc
+  let ageSeconds = max(0'i64, (now - progress.startedAt).inSeconds)
+  let waiting =
+    if progress.address.len == 0:
+      "has not reached a record yet (it is still listing the store)"
+    elif progress.request == rrqNone:
+      "is at address=" & progress.address & " typeId=" & progress.typeId &
+        ", between provider requests"
+    else:
+      "is waiting on `" & $progress.request & "` for address=" &
+        progress.address & " typeId=" & progress.typeId
+  result.signature = "sweep-still-running\x00" &
+    $progress.startedAt.toUnix & "\x00" & progress.address & "\x00" &
+    progress.typeId & "\x00" & $progress.request
+  result.line = "sweep still running, so this tick started no second " &
+    "sweep: the sweep started " & startedText & " (" & $ageSeconds &
+    " s ago) " & waiting & ". Provider requests carry no deadline; the " &
+    "sweep resumes when the provider answers or its process is ended"
+
+proc recordLeaseReapSweepStillRunning*(progress: LeaseReapSweepProgress;
+                                       scope: DaemonLeaseScope = dlsUser;
+                                       overrideRoot = "";
+                                       now: Time = getTime()):
+    LeaseReapTickOutcome =
+  ## Record a tick that came due while the previous sweep was still running,
+  ## and return what to log. §4.5, "A sweep that does not finish counts
+  ## against the reaper": such a tick starts NO second sweep and is recorded
+  ## as UNSUCCESSFUL, naming the record and the provider request the running
+  ## sweep is waiting on and when it started — so a hung sweep reaches the
+  ## ``LeaseReapUnhealthyTickThreshold`` finding in that many ticks, like any
+  ## other obstruction, instead of leaving the verdict at whatever the last
+  ## finished sweep said.
+  ##
+  ## Called by the daemon's event loop, on its own thread, while the sweep
+  ## runs on the reap worker; the verdict's read-modify-write is serialised
+  ## with the worker's by ``leaseReapHealthLock``. When the sweep does finish,
+  ## the worker records its own outcome as for any sweep.
+  ##
+  ## NEVER RAISES, like ``runAndRecordLeaseReapTick``.
+  let finding = leaseReapSweepStillRunningFinding(progress, now)
+  result.stillRunning = true
+  result.findings = @[finding]
+  try:
+    recordLeaseReapTickOutcome(false, @[finding.line], scope, overrideRoot, now)
   except CatchableError as err:
     result.healthWriteError = err.msg
 

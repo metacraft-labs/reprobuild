@@ -1706,7 +1706,7 @@ proc cmakeRegenerationFingerprint(meta: CmakeRegenerationMetadata;
 proc depPrefixVarName*(selector: string): string =
   ## `DEP_<NAME>_PREFIX` for a library selector: upper-cased, every
   ## non-alphanumeric byte an underscore (`sqlite3` -> `DEP_SQLITE3_PREFIX`,
-  ## `nim-shm-queue` -> `DEP_NIM_SHM_QUEUE_PREFIX`). Package-Model.md
+  ## `nim-shm-gset` -> `DEP_NIM_SHM_GSET_PREFIX`). Package-Model.md
   ## §"Environment-provided library prefixes".
   result = "DEP_"
   for ch in selector:
@@ -2322,7 +2322,12 @@ proc resolveMonitorShimLibPath(): string =
   if override.len > 0:
     return override
   const dllExt = HostDynamicLibraryExt
-  let exePath = getAppFilename()
+  # A staged copy (the dev-mode daemon's) answers for the image it stands in
+  # for, so it finds that checkout's shim and seeds that checkout as its
+  # source root, as a direct run of the image does.
+  let exePath =
+    if declaredRunningImageSource().len > 0: declaredRunningImageSource()
+    else: getAppFilename()
   if exePath.len > 0:
     let localSourceRoot =
       reprobuildSourceRootFromBinaryLocation(exePath)
@@ -3507,8 +3512,11 @@ proc relocatableInlineExecAnchors(argv: openArray[string]): seq[string] =
   if store.len > 0:
     roots.add(absolutePath(store))
   # The engine's own installation (`<prefix>/bin/repro`, `<prefix>/lib/` with
-  # the monitor shim the monitored process loads).
-  roots.add(parentDir(parentDir(getAppFilename())))
+  # the monitor shim the monitored process loads). For a staged copy (the
+  # dev-mode daemon's) that is the installation of the image it stands in
+  # for (`engineCompanionDir`), where the shim is, so a daemon-hosted edge
+  # names the same anchors as a direct build of that image.
+  roots.add(parentDir(engineCompanionDir(getAppFilename())))
   if argv.len > 0 and argv[0].isAbsolute:
     let bin = parentDir(argv[0])
     let prefix = parentDir(bin)
@@ -3996,7 +4004,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       raise newException(ValueError,
         "tool-resolution failed: action " & payload.id &
           " (completion files) needs the ``program`` and ``outDir`` slots")
-    let producer = parentDir(publicCliImagePath()) /
+    let producer = engineCompanionDir(publicCliImagePath()) /
       addFileExt(CompletionFilesProducerName, ExeExt)
     let argv = producerArgv(producer, program, argValue("entryList"),
       outDir)
@@ -4323,7 +4331,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       if producerPath.len > 0:
         materialProjectPath(projectRoot, producerPath)
       else:
-        parentDir(publicCliImagePath()) /
+        engineCompanionDir(publicCliImagePath()) /
           addFileExt(TestsFragmentProducerName, ExeExt)
     let cwd = resolveCanonicalExecRoot(payload.cwdKind,
       payload.cwdCustomPath, projectRoot)
@@ -8512,6 +8520,11 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
           "id": item.id,
           "status": $item.status,
           "exitCode": item.exitCode,
+          # Whether a process of the action ran. A failed action that never
+          # started (RunQuota stopped it, or it failed before a launch) has
+          # no exit status: its `exitCode` is the 0 every action records
+          # before a launch, and this is what says so.
+          "launched": item.launched,
           "reason": item.reason,
           "blockedBy": item.blockedBy,
           "cacheDecision": $item.cacheDecision,
@@ -11259,7 +11272,10 @@ proc siblingTryCompileProviderPath(publicCliPath: string): string =
   ## `apps/repro-client/repro_client.nim` resolves the engine's own
   ## ``getAppFilename()`` spelling rather than any other path to the same
   ## bytes.
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy (the dev-mode daemon's) looks beside the image it
+  ## stands in for (``engineCompanionDir``): nothing else is staged with it.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-cmake-trycompile-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -11273,7 +11289,10 @@ proc siblingStandardProviderPath(publicCliPath: string): string =
   ## must fall back to per-project provider compile and surface a
   ## warning. See ``Provider-Compile-Tiering.md`` §"2b — repro-standard-
   ## provider".
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy looks beside the image it stands in for
+  ## (``engineCompanionDir``), as ``siblingTryCompileProviderPath`` does.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-standard-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -12563,7 +12582,9 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
                                eventSink: BuildCommandEventSink;
                                renderer: var BuildProgressRenderer;
                                outputAlreadyShown = false) =
-  ## Surface each failed action's id, exit code, and stderr to the terminal.
+  ## Surface each failed action's id, exit code (or, for an action that never
+  ## started, the reason: ``failedActionHeadline``), and stderr to the
+  ## terminal.
   ## Otherwise the only failure signal is a non-zero exit code (and, over the
   ## daemon protocol, the generic "daemon-hosted build failed" line), which
   ## forces the user to open build-report.json to learn what actually broke.
@@ -12574,8 +12595,7 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
   for item in buildResult.results:
     if item.status != asFailed:
       continue
-    var summary = "repro build: action failed: " & item.id &
-      " (exit code " & $item.exitCode & ")"
+    var summary = failedActionHeadline(item)
     if item.stderr.len > 0:
       if not outputAlreadyShown:
         summary.add('\n')
@@ -14281,8 +14301,10 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
           # reason are what tell them apart when no stream was captured.
           var headline = "interface extraction edge " & $item.status &
             " for " & modulePath
-          if item.status == asFailed:
+          if item.status == asFailed and item.launched:
             headline.add(" (exit code " & $item.exitCode & ")")
+          elif item.status == asFailed:
+            headline.add(" (not started)")
           var parts = @[headline]
           if item.reason.len > 0:
             parts.add("reason: " & item.reason)
@@ -29757,7 +29779,6 @@ const
     "IO_MON_SRC",
     "STACKABLE_HOOKS_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "CLI_SPEC_SRC",
     "CONFUTILS_SRC",
     "REPRO_FROM_SOURCE_ROOT",
@@ -34301,7 +34322,7 @@ proc committedLockPathBase(projectRoot: string): string =
   ## A LINKED WORKTREE is a checkout of the same repository at a different
   ## depth, and that broke the invariant silently. Refreshed in
   ## ``reprobuild/.claude/worktrees/agent-<id>`` — four levels below the repo
-  ## root — the writer produced ``path = "../../../../nim-shm-queue"``: correct
+  ## root — the writer produced ``path = "../../../../<sibling>"``: correct
   ## from that one worktree, and from the repo root (or any clone, or CI) a
   ## path four levels ABOVE the workspace, outside the home directory. The
   ## verifier cannot catch it either, because the lock is self-consistent for
@@ -68716,7 +68737,7 @@ proc applyCommittedLockRepin(plan: CommittedLockRepinPlan):
 # Unified-Locking-And-Hooks.md §13.5 for `repro.lock`, stage 3c).
 #
 # Two repos can pin each other: `reprobuild`'s flake.lock pins `codetracer`
-# (`codetracer-src`) and its committed repro.lock pins `nim-shm-queue`, while
+# (`codetracer-src`) and its committed repro.lock pins sibling libraries, while
 # each of those reaches `reprobuild` through its own `depends` closure. With a
 # new local commit on both sides, the two pushes refused each other and no
 # ordering terminated: the dependent needs the dependency published first
@@ -82362,7 +82383,7 @@ proc pushArgsOf(c: ReproCommandLinePush): PushArgs =
   # membership came from codetracer's committed lock — 25 repos, `reprobuild`
   # not among them — while the hook fired by its own `git push` walked up to the
   # real workspace, whose 37-repo closure does contain `reprobuild` (through
-  # `nim-shm-queue`). The command published nothing and the gate refused over a
+  # a sibling library). The command published nothing and the gate refused over a
   # repo the command had never considered (reprobuild-pm issue
   # 2026-10-15-codetracer-and-reprobuild-pre-push-gates-deadlock-…; CLI/push.md
   # §"The closure is what the gate requires published").
@@ -99671,7 +99692,9 @@ proc certificateNodeVerdict(run: CertificateNodeRun;
       result.outputTrees.add(record.scratchTrees)
     if record.status notin {asSucceeded, asCacheHit, asUpToDate}:
       failed.add(id & " (" & $record.status &
-        (if record.status == asFailed: ", exit code " & $record.exitCode
+        (if record.status == asFailed and record.launched:
+           ", exit code " & $record.exitCode
+         elif record.status == asFailed: ", not started"
          else: "") & ")")
     elif record.launched:
       if record.monitorDepfile.len > 0:

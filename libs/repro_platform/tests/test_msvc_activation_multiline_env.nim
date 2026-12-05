@@ -48,8 +48,8 @@ const
   MultiLine = "BEARSSL_SRC=433a5c7372635c6265617273131" & "\n" &
     "NIMCRYPTO_SRC=433a5c7372635c6e696d63727970746f" & "\n" &
     "IO_MON_SRC=433a5c7372635c696f2d6d6f6e5c737263" & "\n" &
-    "SHM_QUEUE_SRC=433a5c7372635c73686d2d7175657565"
-      ## SHM_QUEUE_SRC is set nowhere else: only the list names it.
+    "SHM_GSET_SRC=433a5c7372635c73686d2d67736574"
+      ## SHM_GSET_SRC is set nowhere else: only the list names it.
 
 proc parentEnv(): seq[(string, string)] =
   @[

@@ -106,7 +106,8 @@ from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
 from repro_core/path_identity import resolveExistingTraversal, prsResolved
-from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath
+from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath,
+  engineCompanionDir
 from repro_core/nix_realise import nixRealiseArgv, nixRealisePolicy,
   hostNixRealiseSetting
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
@@ -3456,6 +3457,18 @@ const RunQuotaStaticCapacityDeadlockReason* =
   ## daemon's static budget (docs/runquota-policy.md). The reason is what
   ## tells it from an action whose command failed; its stderr is the
   ## deadlock diagnostic, naming the budget and the remedies.
+
+const RunQuotaNotStartedReason* = "runquota: not started"
+  ## ``ActionResult.reason`` of an inline-RunQuota action that the RunQuota
+  ## coordination failed BEFORE its process started: its queued lease was
+  ## denied, the grant stream failed, the daemon stopped responding, the
+  ## queue bound ran out, only this build's suspended leases held the
+  ## budget, or starting the granted command failed before a process
+  ## existed. Such a result has ``launched == false`` and ``exitCode == 0``
+  ## -- no process ran, so there is no exit status to report, and 0 is the
+  ## field's default, as for every other failure before a launch. The reason
+  ## is what tells it from a command that failed; its stderr carries the
+  ## specific diagnostic (the daemon endpoint, the operation and the bound).
 
 const UnsafePreserveOutputsDomain* = "reprobuild/unsafe-preserve-outputs/v1"
   ## The domain `preserveOutputsWeakFingerprint` frames a step's weak
@@ -15554,6 +15567,21 @@ proc evidenceDiagnosticCount*(item: ActionResult): int =
   if item.evidencePathCounts.elided: item.evidencePathCounts.diagnostics
   else: item.evidence.diagnostics.len
 
+proc failedActionHeadline*(item: ActionResult): string =
+  ## The console's one-line headline for a failed action, before its output.
+  ## An action whose process ran says how it exited. One that never started
+  ## (``launched == false``: RunQuota stopped it, or it failed before a
+  ## launch) has no exit status, so none is printed -- "exit code 1" sent
+  ## readers looking for a compile error in a command that never ran -- and
+  ## the engine's reason is named instead.
+  if item.launched:
+    "repro build: action failed: " & item.id & " (exit code " &
+      $item.exitCode & ")"
+  elif item.reason.len > 0:
+    "repro build: action not started: " & item.id & " (" & item.reason & ")"
+  else:
+    "repro build: action not started: " & item.id
+
 proc describeFailedAction*(item: ActionResult): string =
   ## A failed or blocked action as a caller reports it to the user: the
   ## action, how it ended, and what it wrote. The output alone is not enough.
@@ -18628,8 +18656,10 @@ proc cargoRustcWrapperEntries(action: BuildAction;
     return
   # Beside the image that re-enters reprobuild (`publicCliImagePath`), not
   # `getAppFilename()`: under the portable Linux archive's bundled loader
-  # that is the loader in `<prefix>/lib`, where no wrapper is.
-  let wrapper = wrapperBinaryPath(publicCliImagePath().parentDir,
+  # that is the loader in `<prefix>/lib`, where no wrapper is. A staged copy
+  # (the dev-mode daemon's) looks beside the image it stands in for
+  # (`engineCompanionDir`), as `rust_plan_mode.planWorkspace` does.
+  let wrapper = wrapperBinaryPath(engineCompanionDir(publicCliImagePath()),
     getEnv(WrapperPathEnv))
   rustcWrapperEntries(env, wrapper)
 
@@ -20623,12 +20653,19 @@ proc finishInlineRunQuotaProcess(id, commandStatsId: string;
     result.runQuotaBackend = "runquota-inline"
     result.runQuotaSocket = getEnv("RUNQUOTA_SOCKET", "")
 
-proc inlineRunQuotaFailureResult(id, message: string): ActionResult =
+proc inlineRunQuotaFailureResult(id, message: string;
+                                 launched = false): ActionResult =
+  ## The result of an inline-RunQuota action the coordination failed.
+  ## ``launched`` is true only when a process of the action was started (and
+  ## then cancelled, ``ReproRunQuotaRolledBackLaunchError``); every other
+  ## caller fails the action before it has a process, and the result says so
+  ## (``RunQuotaNotStartedReason``) instead of inventing an exit status.
   ActionResult(
     id: id,
     status: asFailed,
-    exitCode: 1,
-    launched: true,
+    exitCode: (if launched: 1 else: 0),
+    launched: launched,
+    reason: (if launched: "" else: RunQuotaNotStartedReason),
     stderr: message,
     runQuotaBackend: "runquota-inline",
     runQuotaSocket: getEnv("RUNQUOTA_SOCKET", ""))
@@ -21847,9 +21884,13 @@ when not defined(windows):
     ## interrupt of one build does not take down the helper every other build
     ## is using, and it is told its socket path explicitly, so the address a
     ## client waits on and the address the helper binds cannot disagree.
+    # The exe-anchored arms use the image a staged copy (the dev-mode
+    # daemon's) stands in for, not the copy under `<state>/dev-bin`.
     let daemonExe = resolveNixDaemonExecutable(
       cwd = cwd,
-      exePath = getAppFilename(),
+      exePath = (if declaredRunningImageSource().len > 0:
+                   declaredRunningImageSource()
+                 else: getAppFilename()),
       envSourceRoot = getEnv("REPROBUILD_SOURCE_ROOT"),
       envBin = getEnv("REPROBUILD_NIX_DAEMON_BIN"))
     let socketPath = nixDaemonSocketPath(nixDaemonHelperKey(daemonExe))
@@ -26257,7 +26298,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     discard sendPressureReport(inlineRunQuotaSession,
       buildPressure.takeReport(now))
 
-  proc failRunningAction(index: int; message: string) =
+  proc failRunningAction(index: int; message: string; launched = false) =
+    # ``launched``: whether a process of the action was started before it
+    # failed (``inlineRunQuotaFailureResult``). Only a granted start that was
+    # rolled back after its launch passes true.
     # A QUEUED ACTION THAT FAILS GIVES ITS LEASE BACK. Nothing else would:
     # the teardown skips a failed entry, and the daemon would later grant the
     # still-queued lease to nobody, leaving it GRANTED with no child until the
@@ -26276,13 +26320,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         withdrawal = "; withdrawing its queued lease also failed: " & err.msg
     buildPressure.noteWithdrawn(running[index].id, pressureNowMicros())
     running[index].inlineFailure = inlineRunQuotaFailureResult(
-      running[index].id, message & withdrawal)
+      running[index].id, message & withdrawal, launched)
     running[index].processKind = rpkInlineRunQuotaFailed
 
   # RunQuota queue-wait observability and bounds. See ``tickRunQuotaQueue``.
   var runQuotaQueueWait = initRunQuotaQueueWait()
   var runQuotaLastAliveMs = -1
   var runQuotaLastLivenessProbeMs = -1
+  # Whether the last grant poll could not even send its GrantNext (the
+  # daemon was not draining its socket). Traced once per such stretch.
+  var runQuotaGrantRequestDeferred = false
   # ``REPRO_RUNQUOTA_QUEUE_TIMEOUT`` overrides the caller's bound in either
   # direction (it can also bound a ``repro build``, whose default is none).
   let effectiveRunQuotaQueueTimeoutMs =
@@ -26314,9 +26361,27 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # and with it ``repro exec`` -- with nothing on screen. A short window
       # keeps the loop turning; ``tickRunQuotaQueue`` owns the clock that
       # tells a quiet daemon from a wedged one.
-      var polled = pollRunQuotaGrantsBounded(inlineRunQuotaSession, 20)
+      #
+      # A GrantNext the daemon cannot take within the window is the same
+      # silence (``requestDeferred``): nothing was sent, the connection is
+      # intact, and the next poll sends it. It used to raise "RQSP frame write
+      # timed out" and fail the waiting action, which had not started, on
+      # the first slow moment of a loaded host: a ~4 h build lost its last
+      # action that way. The silence clock below bounds it.
+      const InlineGrantPollMs = 20
+      var polled = pollRunQuotaGrantsBounded(inlineRunQuotaSession,
+        InlineGrantPollMs)
       if polled.frameReceived:
         runQuotaLastAliveMs = engineNowMs()
+      if polled.requestDeferred != runQuotaGrantRequestDeferred:
+        runQuotaGrantRequestDeferred = polled.requestDeferred
+        if polled.requestDeferred:
+          for item in running:
+            if item.processKind == rpkInlineRunQuotaPending:
+              runResult.trace(item.id, "runquota-grant-request-deferred",
+                "the daemon at " & runQuotaEndpointText() &
+                " did not take a GrantNext within " & $InlineGrantPollMs &
+                "ms; asking again")
       # EVERY DECISION OF THE BATCH IS CONSUMED. The daemon delivers each
       # grant once and puts a reload's denials ahead of it in the same batch,
       # so returning at the first failed entry dropped the grant behind it:
@@ -26358,9 +26423,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             runResult.trace(running[j].id, "launched", "runquota-grant")
           except CatchableError as err:
             # `startGrantedWithRunQuota` resolved the lease before raising
-            # (finished and released); nothing is left to withdraw.
+            # (finished and released); nothing is left to withdraw. Only a
+            # start rolled back after its process was launched reports the
+            # action launched; any other failure came before a process.
             running[j].queuedRunQuotaProcess.active = false
-            failRunningAction(j, "runquota inline process failed: " & err.msg)
+            failRunningAction(j, "runquota inline process failed: " & err.msg,
+              launched = err of ReproRunQuotaRolledBackLaunchError)
             if result < 0: result = j
           break
         if not claimed:
@@ -26373,8 +26441,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     except CatchableError as err:
       for j in 0 ..< running.len:
         if running[j].processKind == rpkInlineRunQuotaPending:
-          failRunningAction(j, "runquota inline grant polling failed: " &
-            err.msg)
+          failRunningAction(j, "runquota inline grant polling failed at " &
+            runQuotaEndpointText() & ": " & err.msg)
           return j
 
   proc pendingRunQuotaSummary(): tuple[actions: seq[string]; reason: string] =
@@ -29255,6 +29323,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         var offers: seq[ReproRunQuotaOffer]
         var batchFailure = ""
         var batchDeadlocked = false
+        # The staged launches whose command had started when the batch
+        # failed (``ReproRunQuotaError.launchedInputs``); the rest never had
+        # a process.
+        var batchLaunched: seq[int]
         try:
           offers = offerWithRunQuotaBatch(inlineRunQuotaSession, requests, commands)
         except ReproRunQuotaDeadlockError as err:
@@ -29269,6 +29341,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # The batch has already rolled back what it owned.
           batchFailure = err.msg
           batchDeadlocked = true
+          batchLaunched = err.launchedInputs
+        except ReproRunQuotaError as err:
+          batchFailure = err.msg
+          batchLaunched = err.launchedInputs
         except CatchableError as err:
           batchFailure = err.msg
         finishStat("repro runquota launch", batchStart)
@@ -29276,23 +29352,30 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # The whole batch failed (e.g. session died mid-way). Mark
           # each staged launch failed and undo its pool reservation so
           # we don't lose capacity for the rest of the build.
-          for staged in stagedInlineLaunches:
+          # Only a staged launch whose command had started (and was rolled
+          # back) is reported launched, with an exit status; every other one
+          # never had a process, and says so (``RunQuotaNotStartedReason``,
+          # or the deadlock's own reason).
+          for k, staged in stagedInlineLaunches:
             let previousCacheDecision =
               runResult.results[staged.runningIdx].cacheDecision
+            let stagedLaunched = k in batchLaunched
             runResult.results[staged.runningIdx] = ActionResult(
               id: staged.id,
               status: asFailed,
-              exitCode: 1,
-              launched: true,
+              exitCode: (if stagedLaunched: 1 else: 0),
+              launched: stagedLaunched,
               cacheDecision: previousCacheDecision,
               dependencyPolicyKind: staged.action.dependencyPolicy.kind,
               monitorDepfilePath: staged.action.monitorDepfile,
               reason:
                 if batchDeadlocked: RunQuotaStaticCapacityDeadlockReason
+                elif not stagedLaunched: RunQuotaNotStartedReason
                 else: "",
               stderr:
                 if batchDeadlocked: batchFailure
-                else: "process launch failed: " & batchFailure,
+                else: "runquota inline launch failed at " &
+                  runQuotaEndpointText() & ": " & batchFailure,
               runQuotaBackend: "runquota-inline",
               runQuotaSocket: getEnv("RUNQUOTA_SOCKET", ""))
             statuses[staged.id] = asFailed
@@ -29568,7 +29651,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         of rpkInlineRunQuotaPending:
           inlineRunQuotaFailureResult(
             runningItem.id,
-            "runquota inline process failed: queued action selected before grant")
+            "runquota inline process failed: queued action selected before grant",
+            launched = false)
         of rpkInlineRunQuota:
           if declareSizingAfter and actionsById.hasKey(runningItem.id):
             runningItem.runQuotaProcess.declareAfter(afterLeases(

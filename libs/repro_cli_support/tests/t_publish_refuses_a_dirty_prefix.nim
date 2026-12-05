@@ -20,10 +20,10 @@ suite "a dirty prefix is not published":
       "triple=armv7-unknown-linux-gnueabihf\n" &
       "source_revision=abc123-dirty\n" &
       "source IO_MON_SRC=io-mon/src def456\n" &
-      "source SHM_QUEUE_SRC=nim-shm-queue/src 789abc-dirty\n")
+      "source SHM_GSET_SRC=nim-shm-gset/src 789abc-dirty\n")
     check prefixRecordDirtyLines(root) == @[
       "source_revision=abc123-dirty",
-      "source SHM_QUEUE_SRC=nim-shm-queue/src 789abc-dirty"]
+      "source SHM_GSET_SRC=nim-shm-gset/src 789abc-dirty"]
 
   test "a clean record, and a tree with no record, are not refused":
     let root = createTempDir("clean-prefix-", "")
