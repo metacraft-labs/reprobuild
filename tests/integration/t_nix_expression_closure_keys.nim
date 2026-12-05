@@ -56,10 +56,17 @@
 ##     evaluation writes, never by the expression or a file it imports, with
 ##     no nonce.
 ##
-## No Nix realization is run (none is possible on the Windows host this was
-## written on): the keys are measured directly, and the identity is resolved
-## in path mode, which reaches the tool through ``$PATH`` on any host while
-## the use still carries the Nix expression.
+## No Nix realization is run here: the keys are measured directly, the edges are inspected as built, and the identity
+## is resolved in path mode, which reaches the tool through ``$PATH`` while
+## the use still carries the Nix expression. The same property against real
+## Nix -- an edited imported file moves the ``drvPath``, the output and the
+## identity, and an unrelated sibling file moves none -- is
+## ``t_e2e_nix_tool_identity_binds_realised_output``. The cases that build
+## provisioning edges are skipped on Windows, where Nix provisions nothing.
+##
+## This file replaced the scanner's key test rather than being deleted with
+## it: it no longer asserts that a predicted key moves, only that none
+## serves.
 
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).

@@ -225,8 +225,12 @@ type
       ##
       ##   * `none` with non-empty `keepHolders` — PINNED by those keep
       ##     holders; never reap.
-      ##   * `none` with empty `keepHolders` and `keepHoldersKnown` — no holder
-      ##     pins it and none has a deadline: never reap (no lease asks for it).
+      ##   * `none` with empty `keepHolders`, empty `holders` and
+      ##     `keepHoldersKnown` — no holder of either kind. If `lastRenewed`
+      ##     is past the epoch, a last release left it and its teardown failed
+      ##     or was interrupted: DUE for the sweep (Ephemeral-State-Leases.md
+      ##     §3, §4.2; `reaper.isReleasedWithNoHolder`). At the epoch no
+      ##     consumer ever leased it (a plain resource): never reap.
       ##   * `none` with `keepHoldersKnown == false` — a pre-v4 record: may be
       ##     an anonymous keep pin; never reap.
       ##   * `some(t)` — MAX over the dated holders' deadlines; only possible

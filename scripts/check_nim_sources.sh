@@ -208,6 +208,22 @@ describe_status() {
   fi
 }
 
+# Prints, on stderr, the last lines check $1 (its 1-based number; its label is
+# ``labels[$1 - 1]``) wrote,
+# indented under its entry in a report. Its log lives in ``out_dir``, which is
+# deleted when the sweep ends, so for a check that was killed or is being
+# stopped this is the only place what it said last survives: a launcher's
+# refusal, or the diagnostic it was in the middle of. Who sent a signal cannot
+# be recovered afterwards; what the check printed can.
+print_last_lines() {
+  local log="${out_dir}/$1.log"
+  [[ -s "${log}" ]] || return 0
+  printf '    its last lines:\n' >&2
+  # Each line is cut at 400 bytes, so one huge or binary line cannot flood the
+  # report; a report that cannot be written never fails the caller.
+  tail -n 20 "${log}" | cut -c1-400 | sed 's/^/      /' >&2 || true
+}
+
 # Says, on stderr, whether the kernel OOM-killed anything in this cgroup since
 # the sweep started, and which knobs bound the fan-out.
 report_oom_kills() {
@@ -233,13 +249,11 @@ on_signal() {
   # A check is running when it was started (it holds a reservation) and has
   # not written its status; a check still waiting to start has neither.
   for n in $(printf '%s\n' "${!reserved[@]}" | sort -n); do
-    [[ -e "${out_dir}/${n}.status" ]] || running+=("${labels[$((n - 1))]}")
+    [[ -e "${out_dir}/${n}.status" ]] || running+=("${n}")
   done
-  printf 'check_nim_sources: terminated by SIG%s with %d check(s) running:\n' "${sig}" "${#running[@]}" >&2
-  if (( ${#running[@]} )); then
-    printf '  %s (running)\n' "${running[@]}" >&2
-  fi
-  report_oom_kills
+  # The checks are stopped BEFORE anything is reported: ``set -e`` holds in
+  # this handler too, so a report that cannot be written (stderr gone after
+  # a hangup) would otherwise end the handler with the checks still running.
   # Each per-check subshell passes the signal on to the one process it
   # started (see run_check), so signalling the subshells, which are this
   # shell's own jobs, reaches every running check and nothing else.
@@ -249,6 +263,14 @@ on_signal() {
     # shellcheck disable=SC2086 # one pid per word
     kill -TERM ${pids} 2>/dev/null || true
   fi
+  {
+    printf 'check_nim_sources: terminated by SIG%s with %d check(s) running:\n' "${sig}" "${#running[@]}" >&2
+    for n in ${running[@]+"${running[@]}"}; do
+      printf '  %s (running)\n' "${labels[$((n - 1))]}" >&2
+      print_last_lines "${n}"
+    done
+    report_oom_kills
+  } || true
   rm -rf "${out_dir}"
   case "${sig}" in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
 }
@@ -397,12 +419,27 @@ failed=()
 for index in "${!labels[@]}"; do
   n=$((index + 1))
   cat "${out_dir}/${n}.log"
-  status="$(cat "${out_dir}/${n}.status" 2>/dev/null || echo missing)"
-  [[ "${status}" == 0 ]] || failed+=("${labels[$index]} ($(describe_status "${status}"))")
+  status="$(cat "${out_dir}/${n}.status" 2>/dev/null || true)"
+  # A subshell killed between creating its status file and writing to it
+  # leaves the file empty: that status is as missing as no file at all.
+  [[ "${status}" =~ ^[0-9]+$ ]] || status=missing
+  [[ "${status}" == 0 ]] || failed+=("${n}:${status}")
 done
 if (( ${#failed[@]} )); then
   printf 'check_nim_sources: nim check failed for %d of %d source(s):\n' "${#failed[@]}" "${#labels[@]}" >&2
-  printf '  %s\n' "${failed[@]}" >&2
+  for entry in "${failed[@]}"; do
+    n="${entry%%:*}"
+    status="${entry#*:}"
+    printf '  %s (%s)\n' "${labels[$((n - 1))]}" "$(describe_status "${status}")" >&2
+    # A check that ended with an ordinary failure printed its diagnostics in
+    # the list-order output above. One killed by a signal, or one whose
+    # status is missing, most likely did not finish saying anything, and
+    # among every other check's output its last lines are easy to miss, so
+    # they are repeated here, under its entry.
+    if [[ "${status}" == missing ]] || { [[ "${status}" =~ ^[0-9]+$ ]] && (( status > 128 )); }; then
+      print_last_lines "${n}"
+    fi
+  done
   report_oom_kills
   exit 1
 fi

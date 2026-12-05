@@ -129,8 +129,8 @@ output.
 
 After `repro home apply` succeeds:
 
-- `env.ps1`'s `Ensure-<Tool>` calls detect the home profile owns each
-  migrated tool and SKIP with an info banner:
+- `env.ps1`'s `Ensure-<Tool>` calls detect that the home profile owns
+  each migrated tool and SKIP with an info banner:
 
   ```
   Ensure-Jdk: SKIPPED (home profile owns jdk; run `repro home apply` to realize via the catalog)
@@ -142,6 +142,15 @@ After `repro home apply` succeeds:
 
 - A re-source of `env.ps1` in the same shell is silent — each
   `Ensure-<Tool>` checks the M70-detection helper once per session.
+
+The home profile owns a tool when the **current generation** realized
+it: the generation that the last successful `repro home apply` or
+`repro home rollback` activated. `home.nim` alone owns nothing.
+Writing or editing it, by hand or with the synthesizer, changes no
+ownership until an apply succeeds. An apply that fails leaves the
+previous generation current, and the previous ownership with it. A
+rollback moves ownership together with the `current` pointer. With no
+current generation, every `Ensure-<Tool>` runs the legacy path.
 
 If you want to drop `env.ps1` sourcing entirely:
 
@@ -157,16 +166,13 @@ If you want to drop `env.ps1` sourcing entirely:
 
 If something doesn't work after the home apply:
 
-1. The M70 detection branch in `env.ps1` activates only when a
-   `home.nim` exists at `$env:REPRO_HOME_PROFILE_DIR\home.nim`. Move
-   or delete that file and re-source `env.ps1` — every `Ensure-<Tool>`
-   runs the legacy path as before.
-2. Or, edit the `home.nim` to remove the problematic `package(...)`
-   line and re-run `repro home apply` — the legacy `Ensure-<Tool>`
-   reactivates for that one tool.
-3. Or, run `repro home rollback` to revert to the previous activation
+1. Edit the `home.nim` to remove the problematic `package(...)` line
+   and re-run `repro home apply`. The new generation does not realize
+   that tool, so its legacy `Ensure-<Tool>` runs again.
+2. Or, run `repro home rollback` to revert to the previous activation
    generation. The M82 generation pointer rotates back; the PATH
-   contributions come from the previous generation's manifest.
+   contributions come from the previous generation's manifest, and
+   `env.ps1` skips exactly the tools that generation realized.
 
 ## Disk usage
 

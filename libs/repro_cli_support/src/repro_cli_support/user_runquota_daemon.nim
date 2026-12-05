@@ -226,11 +226,63 @@ when defined(posix):
       raise newException(OSError, "cannot prepare " & what &
         " for runquotad (" & $strerror(code) & ")")
 
+  proc requireOwnRegularFile(path: string; info: Stat; what: string) =
+    ## Refuses, never removes, anything at ``path`` that is not a regular
+    ## file owned by the effective uid: the endpoint directory is verified
+    ## owner-only, so something else there is something this user did not
+    ## expect (the rule ``removeStaleUserEndpointSocket`` follows).
+    if not S_ISREG(info.st_mode) or int64(info.st_uid) != int64(geteuid()):
+      raise newException(OSError, "runquotad " & what & " " & path &
+        " is not a regular file owned by this user (uid " & $geteuid() &
+        "); refusing to replace it. Remove it by hand")
+
+  proc renamePath(source, target: cstring): cint
+    {.importc: "rename", header: "<stdio.h>", sideEffect.}
+    ## POSIX ``rename(2)``: atomic within one directory, replacing a regular
+    ## file at ``target``. ``std/os.moveFile`` would fall back to a copy.
+
+  proc keepPreviousUserDaemonLog(path: string) =
+    ## Keeps the previous daemon's log as ``<path>.1`` before the next start
+    ## truncates it. A daemon that ended with nothing anyone read -- idle exit, retirement,
+    ## crash -- otherwise loses its last lines to the daemon that replaces
+    ## it. One generation: an older ``.1`` is replaced. An EMPTY log is not
+    ## kept, so a daemon that wrote nothing does not displace the last one
+    ## that did. Same preconditions as ``openUserDaemonLog``: the caller
+    ## holds the start lock and the lifetime lock is free.
+    var info: Stat
+    if lstat(path.cstring, info) != 0:
+      let code = errno
+      if code == ENOENT:
+        return
+      raise newException(OSError, "the runquotad log " & path &
+        " cannot be inspected (" & $strerror(code) & ")")
+    requireOwnRegularFile(path, info, "log")
+    if info.st_size == 0:
+      return
+    let kept = path & ".1"
+    var keptInfo: Stat
+    if lstat(kept.cstring, keptInfo) == 0:
+      requireOwnRegularFile(kept, keptInfo, "previous log")
+    else:
+      let code = errno
+      if code != ENOENT:
+        raise newException(OSError, "the previous runquotad log " & kept &
+          " cannot be inspected (" & $strerror(code) & ")")
+    # ``rename`` replaces a regular file at ``kept`` atomically, and never
+    # follows a symbolic link at either name.
+    if renamePath(path.cstring, kept.cstring) != 0:
+      let code = errno
+      raise newException(OSError, "cannot keep the runquotad log " & path &
+        " as " & kept & " (" & $strerror(code) & ")")
+
   proc openUserDaemonLog*(path: string): cint =
     ## Opens ``runquotad.log`` for the daemon about to start: TRUNCATED, then
-    ## appended to. The caller holds the start lock and the lifetime lock is
-    ## free, so no daemon is writing it. ``O_NOFOLLOW`` because the
-    ## directory is the user's, not a place a link should redirect a write.
+    ## appended to, after the previous daemon's log is kept as
+    ## ``runquotad.log.1`` (``keepPreviousUserDaemonLog``). The caller holds
+    ## the start lock and the lifetime lock is free, so no daemon is writing
+    ## it. ``O_NOFOLLOW`` because the directory is the user's, not a place a
+    ## link should redirect a write.
+    keepPreviousUserDaemonLog(path)
     result = posix.open(path.cstring,
       O_WRONLY or O_CREAT or O_TRUNC or O_APPEND or O_CLOEXEC or oNoFollow,
       Mode(0o600))
@@ -257,7 +309,10 @@ when defined(posix):
       f.setFilePos(start)
       let text = f.readAll().strip(leading = false)
       if text.len == 0:
-        return "\n(the runquotad log " & path & " is empty)"
+        # The previous daemon's log, kept by ``keepPreviousUserDaemonLog``,
+        # may say what this one did not.
+        return "\n(the runquotad log " & path & " is empty; the previous " &
+          "daemon's log, if one was kept, is " & path & ".1)"
       result = "\nrunquotad log " & path & ":\n"
       if start > 0:
         result.add("[truncated: the first " & $start & " bytes were " &

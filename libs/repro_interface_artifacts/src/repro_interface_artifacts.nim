@@ -6001,6 +6001,22 @@ proc resolveBootstrapPackagePath*(envName: string;
 # `repro_core/sibling_source_policy.chooseSiblingSource`.
 # ---------------------------------------------------------------------------
 
+proc recipeConfigurationWorkspaceRoots*(modulePath: string): seq[string] =
+  ## The workspace roots a compile whose main module is ``modulePath``
+  ## reaches through the recipe's configuration: the parent of every
+  ## directory, the recipe's own and each ancestor, that holds a
+  ## configuration file Nim reads (`recipeConfigCandidateFiles`: the
+  ## `RecipeConfigFileNames`, and in the recipe's own directory also its
+  ## `<name>.nims` / `<name>.nim.cfg` / `<name>.nimcfg`), since such a file
+  ## names its siblings as `../<name>` (reprobuild's `config.nims` does).
+  if modulePath.len == 0:
+    return
+  for path in recipeConfigCandidateFiles(modulePath):
+    if fileExists(extendedPath(path)):
+      let parent = path.parentDir.parentDir
+      if parent.len > 0 and parent notin result:
+        result.add(parent)
+
 type SiblingSourceUnavailableError* = object of CatchableError
   ## A recipe compile against a reprobuild source CHECKOUT found no
   ## acceptable source for a package that checkout pins: the only sibling is
@@ -6014,6 +6030,15 @@ const SiblingFirstPackageEnvNames* = ["SHM_QUEUE_SRC", "SHM_GSET_SRC",
   "CLI_SPEC_SRC", "ENTRYPOINTS_SRC", "CONFUTILS_SRC"]
   ## The packages `config.nims` registers with `addSiblingFirstPackagePath`.
   ## Keep in step with that file.
+
+const BootstrapPackageLibraries* = [
+  ("IO_MON_SRC", @["STACKABLE_HOOKS_SRC", "SHM_GSET_SRC", "CLI_SPEC_SRC"])]
+  ## `(package, libraries it builds on)` among the bootstrap packages: a recipe
+  ## compile takes each package and its libraries from ONE side, the
+  ## project's or this engine's own copy
+  ## (`bootstrapSiblingPackagePathFlagsFor`). io-mon's are the ones its
+  ## `config.nims` puts on its own path (`$STACKABLE_HOOKS_SRC`,
+  ## `$SHM_GSET_SRC`, `$CLI_SPEC_SRC`); keep in step with that file.
 
 proc sdkIsSourceCheckout(sdkRoot: string): bool =
   ## A git working tree (an ordinary clone's `.git` directory, or a linked
@@ -6406,6 +6431,13 @@ type SiblingPackagePaths* = object
     ## the recipe evaluates the recipe's `config.nims` itself, so nothing can
     ## drop what that file adds; told `$<envName>` = this root, the file
     ## selects the same root (`providerCompileSourceEnvironment`).
+  chosenRoots*: seq[(string, string)]
+    ## `(envName, root)` for every package resolved: the one root each
+    ## layer of the compile takes for it. The provider compile hands it to
+    ## its child as `$<envName>` wherever the inherited value names another
+    ## tree (`providerCompileSourceSelection`), so a configuration that adds
+    ## `$<envName>` after the sibling -- codetracer's -- cannot put a second
+    ## root of the package, such as the engine's seeded copy, ahead of it.
 
 proc pathIsWithin(path, dir: string): bool =
   ## ``path`` is ``dir`` or lies under it, both made absolute and normalized.
@@ -6444,6 +6476,111 @@ proc dropDisplacedSiblingPaths*(command: var seq[string]; moduleArg: string;
     kept.add(arg)
   command = kept
 
+proc samePackageRoot(a, b: string): bool =
+  ## ``a`` and ``b`` name the same directory, both made absolute and
+  ## normalized.
+  a.len > 0 and b.len > 0 and
+    cmpPaths(os.normalizedPath(absolutePath(a)),
+      os.normalizedPath(absolutePath(b))) == 0
+
+type ResolvedBootstrapPackage = object
+  ## One package as `bootstrapSiblingPackagePathFlagsFor` resolved it, with
+  ## what `bootstrapSiblingPackagePathFlagsFor` needs to tell which side it came
+  ## from.
+  envName, marker, root: string
+  candidates: seq[string]
+    ## the workspace candidates the resolver tried (``anchored``)
+  engineCopy: bool
+    ## the root is this engine's own copy: neither a tree the caller named
+    ## in `$<envName>` nor a workspace checkout among ``candidates``, but the
+    ## value this engine seeded or the root it was built with
+  sameAsEngine: bool
+    ## the root IS one of the trees this engine has for the package
+    ## (`engineRootsOf`), however it was reached: a development shell that
+    ## names the very trees the engine was built with names the engine's
+    ## revision set, not another one
+
+proc resolvedFromEngineCopy(envName, marker, root: string;
+    candidates: openArray[string]): bool =
+  ## Whether ``root``, resolved for ``envName``, is this engine's own copy of
+  ## the package rather than the project's. The project's side is a tree the
+  ## caller named (`explicitSourceEnv`: a development shell naming its pinned
+  ## input) or a workspace checkout (a candidate: the develop-mode sibling).
+  ## Anything else the resolver can answer -- the seeded `$<envName>`, the
+  ## root compiled into this engine, the built root standing in for a stale
+  ## sibling -- is the engine's. A local build whose built roots ARE the
+  ## workspace's checkouts therefore counts as the project's side, which is
+  ## what those checkouts are.
+  if root.len == 0:
+    return false
+  if samePackageRoot(markedPackageRoot(explicitSourceEnv(envName), marker),
+      root):
+    return false
+  for candidate in candidates:
+    if samePackageRoot(markedPackageRoot(candidate, marker), root):
+      return false
+  true
+
+proc engineRootsOf(identity: EngineSourceIdentity;
+    envName, marker: string): seq[string] =
+  ## The trees this engine has for ``envName``: the value it seeded, the
+  ## root its packaging wrapper names under the private spelling
+  ## (`engineSourceRootName`), and the roots it was built with.
+  var roots: seq[string]
+  if envName in seededSourcePackageEnvironmentNames():
+    roots.add(getEnv(envName))
+  roots.add(getEnv(engineSourceRootName(envName)))
+  roots.add(identity.builtRootOf(envName))
+  roots.add(builtSourcePackageRoot(envName))
+  for root in roots:
+    let marked = markedPackageRoot(root, marker)
+    if marked.len > 0 and marked notin result:
+      result.add(marked)
+
+proc rootIsEngines(identity: EngineSourceIdentity;
+    envName, marker, root: string): bool =
+  for engineRoot in engineRootsOf(identity, envName, marker):
+    if samePackageRoot(engineRoot, root): return true
+  false
+
+proc packageSideText(pkg: ResolvedBootstrapPackage): string =
+  if pkg.engineCopy:
+    "this engine's own copy"
+  elif samePackageRoot(markedPackageRoot(explicitSourceEnv(pkg.envName),
+      pkg.marker), pkg.root):
+    "the tree $" & pkg.envName & " names"
+  else:
+    "the workspace checkout"
+
+proc mixedPackageClosureRefusal(dependent, library: ResolvedBootstrapPackage):
+    string =
+  ## The refusal of a compile that would take ``dependent`` and ``library``,
+  ## a library it builds on, from different sides
+  ## (`bootstrapSiblingPackagePathFlagsFor`).
+  let remedy =
+    if library.engineCopy:
+      "Take " & library.envName & " from the same side: check its " &
+      "repository out beside the recipe's (as the project's own build " &
+      "finds it), or set " & library.envName & " to the tree of the " &
+      "revision the project pins (a development shell that exports " &
+      dependent.envName & " exports it too); or leave " &
+      dependent.envName & " unset to compile against this engine's own " &
+      "copies of both"
+    else:
+      "Take " & dependent.envName & " from the same side: check its " &
+      "repository out beside the recipe's, or set " & dependent.envName &
+      " to the tree of the revision " & library.envName & " goes with; " &
+      "or leave " & library.envName & " unset to compile against this " &
+      "engine's own copies of both"
+  "refusing to compile one package against a library from another " &
+    "revision set: " & dependent.envName & " (" & dependent.marker &
+    ") resolves to " & dependent.root & ", " & packageSideText(dependent) &
+    ", but " & library.envName & " (" & library.marker & "), a library " &
+    "it builds on, resolves to " & library.root & ", " &
+    packageSideText(library) & ". The two were never built together, so " &
+    "the compile would fail (or pass) on a mismatch that is not the " &
+    "recipe's. " & remedy
+
 proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
     consumerParent: string; identity: EngineSourceIdentity;
     configurationRoots: openArray[string] = []): SiblingPackagePaths =
@@ -6472,6 +6609,12 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
   ## that tree is this engine's own and the root it was built with stands in
   ## (`staleSiblingRoot`, via `resolveSiblingFirstPackagePath` and
   ## `pinCheckedSiblingRoot`; Unified-Locking-And-Hooks.md §13.5).
+  ## It raises the same error, before anything compiles, when a package and
+  ## a library it builds on (`BootstrapPackageLibraries`) would come from
+  ## different sides -- one the project's (a tree the caller names, a
+  ## workspace checkout), the other this engine's own copy -- and the
+  ## project's checkout of the library cannot replace the engine's copy
+  ## (Cross-Repo-Source-Consumption.md §9.2b).
   ##
   ## The candidate lists below are written relative to
   ## ``reprobuildRoot`` (the absolute path to reprobuild's repo root)
@@ -6667,6 +6810,7 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
   proc refuse(message: string) =
     if message.len > 0 and message notin refusals:
       refusals.add(message)
+  var resolvedPackages: seq[ResolvedBootstrapPackage]
   for spec in specs:
     # The packages `config.nims` resolves sibling-first take ITS policy
     # (`resolveSiblingFirstPackagePath`), judged against the pins of the
@@ -6695,6 +6839,16 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
     noteDisplaced(spec.envName, spec.candidates, spec.marker, resolved)
     if resolved.len > 0:
       result.flags.add("--path:" & resolved)
+      var known = false
+      for pkg in resolvedPackages:
+        if pkg.envName == spec.envName: known = true
+      if not known:
+        resolvedPackages.add(ResolvedBootstrapPackage(envName: spec.envName,
+          marker: spec.marker, root: resolved, candidates: spec.candidates,
+          engineCopy: resolvedFromEngineCopy(spec.envName, spec.marker,
+            resolved, spec.candidates),
+          sameAsEngine: rootIsEngines(identity, spec.envName, spec.marker,
+            resolved)))
   # The CodeTracer seams are NOT judged against a pin: `config.nims` ranks
   # the live `../codetracer` checkout above the pinned `codetracer-src` on
   # purpose (see ``resolveCtIncrementalAdapterPath``), and a workspace's
@@ -6722,6 +6876,101 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       if root.len > 0: runquotaCandidates.add(root / "runquota")
     noteDisplaced("RUNQUOTA_SRC", runquotaCandidates,
       "libs" / "runquota_core" / "src" / "runquota_core.nim", runquotaRoot)
+  # One side per package and the libraries it builds on
+  # (`BootstrapPackageLibraries`; Cross-Repo-Source-Consumption.md §9.2b).
+  # Each package above was resolved on its own, so a development shell that
+  # names its project's io-mon (`$IO_MON_SRC`) but not nim-shm-gset got the
+  # project's io-mon with this engine's seeded nim-shm-gset: two revisions
+  # never built together. Measured 2026-12-03 with repro 0.2.38 on
+  # codetracer's provider compile: io-mon called `readPolicyWord` on a
+  # producer, which only the newer nim-shm-gset defines, and the compile
+  # failed with a type mismatch inside io-mon. When the package is the project's and a library
+  # is the engine's copy, the project's develop-mode checkout of that library
+  # -- a sibling where the RECIPE's configuration looks, which the resolver
+  # above does not anchor at when the SDK is a store copy -- replaces it.
+  # Any other mix is refused before compiling, naming both.
+  proc packageIndex(envName: string): int =
+    for i, pkg in resolvedPackages:
+      if pkg.envName == envName: return i
+    -1
+  for (dependentName, libraryNames) in BootstrapPackageLibraries:
+    let d = packageIndex(dependentName)
+    if d < 0: continue
+    for libraryName in libraryNames:
+      let l = packageIndex(libraryName)
+      if l < 0: continue
+      let dependent = resolvedPackages[d]
+      var library = resolvedPackages[l]
+      if dependent.engineCopy == library.engineCopy: continue
+      # The engine's copy beside a tree that is the engine's own anyway --
+      # a shell naming exactly the trees the engine was built with -- is one
+      # revision set.
+      if (dependent.engineCopy and library.sameAsEngine) or
+          (library.engineCopy and dependent.sameAsEngine):
+        continue
+      if not dependent.engineCopy:
+        # The project's checkout of the library, where the recipe's
+        # configuration finds it (the candidates re-anchored at each
+        # configuration root, as ``noteDisplaced`` re-anchors them).
+        var checkoutRoot = ""
+        for candidate in library.candidates:
+          if checkoutRoot.len > 0: break
+          if not candidate.startsWith(reprobuildParent & DirSep): continue
+          let rest = candidate[reprobuildParent.len + 1 .. ^1]
+          for root in configRoots:
+            if root.len == 0: continue
+            let marked = markedPackageRoot(root / rest, library.marker)
+            if marked.len > 0 and isWorkspaceSiblingCheckout(
+                packageCheckoutOf(marked), reprobuildRoot,
+                @workspaceRoots & configRoots):
+              checkoutRoot = marked
+              break
+        # The checkout is judged against the pins as any sibling the
+        # resolver takes is (`pinCheckedSiblingRoot`). A sibling stale
+        # against the pin is often exactly why the resolver took the
+        # engine's copy (`staleSiblingRoot`), and taking it here would undo
+        # that verdict and compile the package against a library revision
+        # older than the one it was pinned with -- the mix this check
+        # exists to prevent. Such a set is refused below instead.
+        if checkoutRoot.len > 0:
+          var judged = ""
+          var ignoredNotices: seq[string]
+          try:
+            judged = pinCheckedSiblingRoot(identity, reprobuildRoot,
+              library.envName, library.marker, checkoutRoot,
+              @workspaceRoots & configRoots, ignoredNotices)
+          except SiblingSourceUnavailableError:
+            judged = ""
+          if not samePackageRoot(judged, checkoutRoot):
+            checkoutRoot = ""
+        if checkoutRoot.len > 0:
+          let flagAt = result.flags.find("--path:" & library.root)
+          if flagAt >= 0:
+            result.flags[flagAt] = "--path:" & checkoutRoot
+          let checkout = packageCheckoutOf(checkoutRoot)
+          var keptDisplaced: seq[string]
+          for entry in displaced:
+            if not samePackageRoot(entry, checkout): keptDisplaced.add(entry)
+          displaced = keptDisplaced
+          var keptRoots: seq[(string, string)]
+          for entry in displacedRoots:
+            if entry[0] != library.envName: keptRoots.add(entry)
+          displacedRoots = keptRoots
+          notices.add("repro: notice: " & library.envName & ": compiling " &
+            "against the workspace checkout " & checkoutRoot & ", not this " &
+            "engine's own copy " & library.root & ", because " &
+            dependent.envName & " (" & dependent.root & ") is not this " &
+            "engine's copy either, and a package and the libraries it " &
+            "builds on come from one side")
+          library.root = checkoutRoot
+          library.engineCopy = false
+          resolvedPackages[l] = library
+          continue
+      refuse(mixedPackageClosureRefusal(dependent, library))
+  for pkg in resolvedPackages:
+    result.chosenRoots.add((pkg.envName, pkg.root))
+  if runquotaRoot.len > 0:
+    result.chosenRoots.add(("RUNQUOTA_SRC", runquotaRoot))
   if refusals.len == 1:
     raise newException(SiblingSourceUnavailableError, refusals[0])
   if refusals.len > 1:
@@ -6761,9 +7010,11 @@ proc bootstrapSiblingPackagePaths*(reprobuildRoot: string;
         discard
 
 proc bootstrapSiblingPackagePathFlags*(reprobuildRoot: string;
-                                       consumerParent = ""): seq[string] =
+    consumerParent = ""; configurationRoots: openArray[string] = []):
+    seq[string] =
   ## `bootstrapSiblingPackagePaths`' flags.
-  bootstrapSiblingPackagePaths(reprobuildRoot, consumerParent).flags
+  bootstrapSiblingPackagePaths(reprobuildRoot, consumerParent,
+    configurationRoots).flags
 
 
 proc declaredPackageDeps*(recipePath: string): seq[string] =
@@ -6886,7 +7137,8 @@ proc declaredPackagePathDirs*(recipePath: string): seq[string] =
     if dirExists(extendedPath(depSrc)):
       result.add(os.normalizedPath(depSrc).replace('\\', '/'))
 
-proc reproLibPathFlags(workDir: string): seq[string] =
+proc reproLibPathFlags(workDir: string;
+    configurationRoots: openArray[string] = []): seq[string] =
   ## Build the ``--path:`` flags the engine passes to ``nim c`` when
   ## compiling a project's provider library. Includes:
   ##
@@ -6959,8 +7211,12 @@ proc reproLibPathFlags(workDir: string): seq[string] =
   # ``<reprobuild-root>/libs`` so ``parentDir`` gives the reprobuild
   # repo root the candidate lists are anchored at.
   if reprobuildLibsRoot.len > 0:
+    # ``configurationRoots``: where the recipe being compiled reaches its
+    # workspace (`recipeConfigurationWorkspaceRoots`), so the resolver finds
+    # the project's checkout of a library its other packages need
+    # (`BootstrapPackageLibraries`).
     let siblingFlags = bootstrapSiblingPackagePathFlags(
-      reprobuildLibsRoot.parentDir, workDir.parentDir)
+      reprobuildLibsRoot.parentDir, workDir.parentDir, configurationRoots)
     for flag in siblingFlags:
       result.add(flag)
 
@@ -6980,7 +7236,8 @@ proc recipeLibPathFlags(workDir, recipePath: string): seq[string] =
   ## The declared packages are appended LAST so the reprobuild stdlib still
   ## wins on ambiguity -- a third-party package must not be able to shadow
   ## ``repro_project_dsl`` by shipping a module of the same name.
-  result = reproLibPathFlags(workDir)
+  result = reproLibPathFlags(workDir,
+    recipeConfigurationWorkspaceRoots(recipePath))
   for dir in declaredPackagePathDirs(recipePath):
     let flag = "--path:" & dir
     if flag notin result:
@@ -7556,7 +7813,8 @@ proc interfaceExtractionCacheContext(modulePath: string;
   # left out; the recipe's declared packages are the recipe's own and stay.
   var libPathFlags =
     if immutableStorePath(workDir): @[]
-    else: reproLibPathFlags(workDir)
+    else: reproLibPathFlags(workDir,
+      recipeConfigurationWorkspaceRoots(modulePath))
   for dir in declaredPackagePathDirs(modulePath):
     let flag = "--path:" & dir
     if flag notin libPathFlags:
@@ -8268,9 +8526,11 @@ proc reproPackagePaths(workDir: string;
   # did here, so the environment and the built-in roots still apply.
   bootstrapSiblingPackagePaths(workDir, workDir.parentDir, configurationRoots)
 
-proc reproPackagePathFlags(workDir: string): seq[string] =
-  ## `reproPackagePaths`' flags.
-  reproPackagePaths(workDir).flags
+proc reproPackagePathFlags(workDir: string; recipePath = ""): seq[string] =
+  ## `reproPackagePaths`' flags, for a compile of ``recipePath`` when there
+  ## is one (its configuration's workspace, `recipeConfigurationWorkspaceRoots`).
+  reproPackagePaths(workDir,
+    recipeConfigurationWorkspaceRoots(recipePath)).flags
 
 type RuntimeLinkTarget* = enum
   rltWindows
@@ -8588,7 +8848,8 @@ proc providesAnyModule(root: string; names: HashSet[string]): bool =
   false
 
 proc protectSdkCompilePaths(command: var seq[string]; workDir, moduleArg: string;
-                            packageFlags: openArray[string]) =
+                            packageFlags: openArray[string];
+                            configurationRoots: openArray[string] = []) =
   ## Recipe/configuration paths remain usable, but may not replace the SDK's
   ## selected libraries or their bootstrap dependencies. Do not promote a
   ## consumer's other auto-discovered/declared package roots with the SDK.
@@ -8622,7 +8883,7 @@ proc protectSdkCompilePaths(command: var seq[string]; workDir, moduleArg: string
       for name in topLevelModuleNames(root):
         sdkModules.incl(name)
     for flag in bootstrapSiblingPackagePathFlags(sdkLibs.parentDir,
-        workDir.parentDir):
+        workDir.parentDir, configurationRoots):
       if flag.startsWith("--path:"): protectedFlags.incl(flag)
   for flag in packageFlags:
     if flag.startsWith("--path:"): protectedFlags.incl(flag)
@@ -8659,7 +8920,8 @@ proc protectSdkCompilePaths(command: var seq[string]; workDir, moduleArg: string
 
 proc applyRecipeConfigurationSearchPaths*(command: var seq[string];
     workDir, moduleArg: string; recipeConfigFlags: openArray[string];
-    packagePaths: SiblingPackagePaths) =
+    packagePaths: SiblingPackagePaths;
+    configurationRoots: openArray[string] = []) =
   ## The last step of an interface extraction's search path: the recipe's
   ## own configuration's `--path`s (`recipeConfigSearchPathFlags`) go in
   ## before ``moduleArg``, every `--path` into a sibling checkout the
@@ -8671,7 +8933,9 @@ proc applyRecipeConfigurationSearchPaths*(command: var seq[string];
     let runnerAt = command.find(moduleArg)
     command.insert(recipeConfigFlags, runnerAt)
   dropDisplacedSiblingPaths(command, moduleArg, packagePaths.displaced)
-  protectSdkCompilePaths(command, workDir, moduleArg, packagePaths.flags)
+  # ``configurationRoots``: those ``packagePaths`` was resolved with.
+  protectSdkCompilePaths(command, workDir, moduleArg, packagePaths.flags,
+    configurationRoots)
 
 proc externalHashFlags(workDir = ""): seq[string] =
   # Generated helpers live outside config.nims. Replay its default portable
@@ -8900,7 +9164,7 @@ proc consumerCompilePathFlags*(workDir = getCurrentDir();
   ## Its declared packages (``uses "<name>"``) then join the path exactly as
   ## they do for the engine's own compiles of it (``recipeLibPathFlags``).
   result.add(recipeLibPathFlags(workDir, recipePath))
-  result.add(reproPackagePathFlags(workDir))
+  result.add(reproPackagePathFlags(workDir, recipePath))
   result.add(externalHashFlags(workDir))
 
 proc fnvHex64(parts: openArray[string]): string =
@@ -9722,22 +9986,6 @@ proc isNimPrefixPath*(path, prefix: string): bool =
 # Trust in the configuration files above a recipe: see
 # `repro_core/nim_configuration_trust`, re-exported from this module.
 
-proc recipeConfigurationWorkspaceRoots*(modulePath: string): seq[string] =
-  ## The workspace roots a compile whose main module is ``modulePath``
-  ## reaches through the recipe's configuration: the parent of every
-  ## directory, the recipe's own and each ancestor, that holds a
-  ## configuration file Nim reads (`recipeConfigCandidateFiles`: the
-  ## `RecipeConfigFileNames`, and in the recipe's own directory also its
-  ## `<name>.nims` / `<name>.nim.cfg` / `<name>.nimcfg`), since such a file
-  ## names its siblings as `../<name>` (reprobuild's `config.nims` does).
-  if modulePath.len == 0:
-    return
-  for path in recipeConfigCandidateFiles(modulePath):
-    if fileExists(extendedPath(path)):
-      let parent = path.parentDir.parentDir
-      if parent.len > 0 and parent notin result:
-        result.add(parent)
-
 type ProviderCompileSourceSelection* = object
   ## `providerCompileSourceSelection`'s answer.
   env*: seq[(string, string)]
@@ -9758,6 +10006,25 @@ proc providerCompileSourceSelection*(workDir: string; modulePath = ""):
     recipeConfigurationWorkspaceRoots(modulePath))
   result.displaced = paths.displaced
   result.env = paths.displacedRoots
+  # Every other package whose inherited `$<PKG>_SRC` names a tree the
+  # resolver did not choose -- typically the value this engine SEEDED, which
+  # the provider launch declares by value (`providerCompileLaunchEnv`): a
+  # configuration that adds the sibling and then `$<PKG>_SRC` (codetracer's)
+  # would otherwise put that tree ahead of the resolver's root, and the
+  # compile would take the package from it: the project's io-mon then met
+  # the engine's nim-shm-gset (measured 2026-12-03, codetracer's provider
+  # compile, a type mismatch on `readPolicyWord`).
+  for (envName, root) in paths.chosenRoots:
+    var named = false
+    for entry in result.env:
+      if entry[0] == envName: named = true
+    let inherited = getEnv(envName)
+    # A value naming the checkout whose `src` the resolver chose is the same
+    # tree, spelled as the resolver's candidates spell it.
+    if not named and inherited.len > 0 and
+        not samePackageRoot(inherited, root) and
+        not samePackageRoot(inherited / "src", root):
+      result.env.add((envName, root))
   var pinned: seq[string]
   for (envName, _) in paths.displacedRoots:
     if envName in SiblingFirstPackageEnvNames:
@@ -10658,7 +10925,8 @@ proc extractInterfaceFromModuleBody(modulePath, artifactPath,
   let recipeConfigFlags = recipeConfigSearchPathFlags(absoluteModulePath,
     cwd = tempRoot)
   applyRecipeConfigurationSearchPaths(command, workDir, runnerPlaceholder,
-    recipeConfigFlags, packagePaths)
+    recipeConfigFlags, packagePaths,
+    recipeConfigurationWorkspaceRoots(absoluteModulePath))
   # WHAT IS LAUNCHED. `command` stays the compile's identity: the nimcache
   # key below is computed from it. What runs is `launch.argv`, which leaves
   # the SDK roots' reassertion pairs to a NimScript beside the runner
@@ -11770,7 +12038,7 @@ proc providerCompileCommand*(modulePath, outputBinaryPath: string;
   # output binary path.
   let hostFlags = hostCCompilerFlags()
   let libFlags = recipeLibPathFlags(workDir, modulePath)
-  let packageFlags = reproPackagePathFlags(workDir)
+  let packageFlags = reproPackagePathFlags(workDir, modulePath)
   # The nimcache root stays independent of the per-recipe scratch/out tree
   # to bound intermediate storage (auto-recurse has one scratchDir per recipe)
   # and so the SAME recipe rebuilt in a fresh scratch dir still finds its own
@@ -11845,7 +12113,8 @@ proc providerCompileCommand*(modulePath, outputBinaryPath: string;
   # Flags after the module argument are run arguments, so these go before it.
   for flag in extraFlags:
     result.insert(flag, result.len - 1)
-  protectSdkCompilePaths(result, workDir, modulePath, packageFlags)
+  protectSdkCompilePaths(result, workDir, modulePath, packageFlags,
+    recipeConfigurationWorkspaceRoots(modulePath))
   let nimcache =
     if providerNimcacheMode() == "per-binary":
       nimcacheRoot / providerNimcacheKey(outputBinaryPath)

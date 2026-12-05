@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3460,
+    "nimTestBinaries": 3463,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 874,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3524
+    "testEntries": 3527
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1939,10 +1939,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1984,
+      "integration": 1986,
       "platform/destructive": 213,
       "pure unit": 874,
-      "unclassified": 420
+      "unclassified": 421
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2162,9 +2162,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3460,
+    "nimTestBinaryCount": 3463,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3524
+    "testEntryCount": 3527
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -14022,7 +14022,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_build_engine/tests/t_monitor_shim_resolver_memo_keys_its_inputs.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -17712,6 +17712,23 @@
       "source": "libs/repro_cli_support/tests/t_runquota_auto_spawn_defers_to_host_config.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_runquotad_log_keeps_the_previous_generation",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -24593,6 +24610,23 @@
       "source": "libs/repro_interface_artifacts/tests/t_provider_compile_environment_selects_the_resolved_root.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -33137,7 +33171,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_l3_reaper.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 28,
+      "staticCaseCount": 32,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35269,6 +35303,27 @@
       "source": "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
       "sourceSuiteCount": 5,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nix_realise_receipt_names_only_the_derivation_outputs",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -51439,7 +51494,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_develop_reset_and_prune_delete_only_what_they_own.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

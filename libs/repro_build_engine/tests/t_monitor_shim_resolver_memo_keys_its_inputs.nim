@@ -63,6 +63,11 @@
 ## answers. A memo keyed only on the environment returns the first one
 ## twice and this test fails.
 ##
+## THE FIFTH CASE re-execs for the same reason, as the user daemon's
+## STAGED COPY: an image copied into a directory with no ``../lib`` that
+## declares the installed original it stands in for. The shim beside that
+## original is the answer; before this arm existed it was empty.
+##
 ## MOCK POLICY — NO MOCKS ARE USED IN THIS FILE, AND NONE MAY BE ADDED.
 ## The resolver under test is the production
 ## ``repro_build_engine.resolveMonitorShimLibForInstall``; the shim
@@ -76,6 +81,7 @@ import std/[os, osproc, streams, strtabs, strutils, tempfiles, unittest]
 
 import repro_build_engine
 from io_mon import ShimLibOverrideEnv
+from repro_core/source_root import declareRunningImageSource
 
 proc shimLeaf(): string =
   ## The leaf ``findShimLibrary`` probes for on this host.
@@ -85,6 +91,8 @@ const
   NegativeProbeFlag = "--repro-internal-shim-memo-negative-probe"
     ## Private seam of THIS file; see the header for why it is an argv
     ## flag rather than an environment variable.
+  StagedImageProbeFlag = "--repro-internal-shim-staged-image-probe"
+    ## The staged-image child role; an argv flag for the same reason.
   RuntimeLibraryPathEnv = "REPROBUILD_RUNTIME_LIBRARY_PATH"
     ## The resolver's installed-package arm, unset for the child so the
     ## first call has to come back empty.
@@ -119,8 +127,23 @@ proc runNegativeCacheProbe() =
   echo ProbePrefix, "expected=", late
   quit(0)
 
+proc runStagedImageProbe(originalImage: string) =
+  ## THE STAGED-IMAGE CHILD ROLE, the user daemon's layout: this copy runs
+  ## from ``<root>/dev-bin/<generation>/``, whose ``../lib`` does not
+  ## exist, and stands in for ``originalImage`` at ``<root>/pkg/bin/``,
+  ## whose ``../lib`` holds the shim. The cwd has no ``build/lib``.
+  ##
+  ## BEFORE the declaration nothing names the shim, which the parent
+  ## checks so a green run means the declaration is what found it.
+  echo ProbePrefix, "undeclared=", resolveMonitorShimLibForInstall()
+  declareRunningImageSource(originalImage)
+  echo ProbePrefix, "declared=", resolveMonitorShimLibForInstall()
+  quit(0)
+
 if paramCount() >= 1 and paramStr(1) == NegativeProbeFlag:
   runNegativeCacheProbe()
+if paramCount() >= 2 and paramStr(1) == StagedImageProbeFlag:
+  runStagedImageProbe(paramStr(2))
 
 proc probeField(output, name: string): string =
   ## Pull one reported fact out of the child's output, or fail loudly
@@ -279,3 +302,49 @@ suite "monitor shim resolver memoisation":
     if second.len > 0:
       check sameFile(second, expected)
       check sameFile(second, workDir / "build" / "lib" / shimLeaf())
+
+  test "a staged copy finds the shim beside the image it was staged from":
+    ## The user daemon runs a copy of an installed ``repro`` staged under
+    ## its state directory. io-mon's ``<appDir>/../lib`` arm looks beside
+    ## the copy, so without an arm for the declared original the resolver
+    ## answered empty, no ``REPRO_MONITOR_SHIM_LIB`` was seeded, and every
+    ## monitor the daemon spawned from the copy failed with "cannot find
+    ## librepro_monitor_shim". A controlled ``appDir`` needs a child.
+    let pkgBin = root / "pkg" / "bin"
+    let pkgLib = root / "pkg" / "lib"
+    let generationDir = root / "dev-bin" / "dev-start-1-abc"
+    let workDir = root / "work"
+    for dir in [pkgBin, pkgLib, generationDir, workDir]:
+      createDir(dir)
+    let originalImage = pkgBin / "reprobuild"
+    writeFile(originalImage, "the original image; only its location is read")
+    writeFile(pkgLib / shimLeaf(), "the package's shim")
+    # The copy's ``<appDir>/../lib``. Never created: it is the arm that
+    # misses in the real daemon.
+    check not dirExists(root / "dev-bin" / "lib")
+
+    let childExe = generationDir / extractFilename(getAppFilename())
+    copyFileWithPermissions(getAppFilename(), childExe)
+
+    var childEnv = newStringTable(modeCaseSensitive)
+    for key, value in envPairs():
+      childEnv[key] = value
+    childEnv.del(ShimLibOverrideEnv)
+    childEnv.del(RuntimeLibraryPathEnv)
+
+    let child = startProcess(childExe, workingDir = workDir,
+      args = [StagedImageProbeFlag, originalImage], env = childEnv,
+      options = {poStdErrToStdOut})
+    let output = drainStream(child.outputStream)
+    let status = child.waitForExit()
+    child.close()
+
+    checkpoint("child output:\n" & output)
+    check status == 0
+
+    # The precondition: no other arm finds a shim for this copy.
+    check probeField(output, "undeclared") == ""
+    let declared = probeField(output, "declared")
+    check declared.len > 0
+    if declared.len > 0:
+      check sameFile(declared, pkgLib / shimLeaf())

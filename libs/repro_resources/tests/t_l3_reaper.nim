@@ -53,6 +53,11 @@ type
 var stubWorld {.threadvar.}: Table[string, string]   ## resourceId -> realized value
 var destroyLog {.threadvar.}: seq[string]             ## addresses destroyed, in order
 var observeLog {.threadvar.}: seq[string]             ## addresses observed, in order
+var failDestroys {.threadvar.}: int
+  ## How many of the next `apply(rakDestroy)` calls raise instead of
+  ## destroying: a provider teardown that fails (cases 28-31). The failure is
+  ## the provider's own, raised from the real driver call the reaper makes,
+  ## so the sweep's handling of it is the production path.
 
 proc stubIdentity(inst: ResourceInstance): string =
   "stub:" & inst.address
@@ -78,6 +83,10 @@ proc stubApply(inst: ResourceInstance; action: ResourceActionKind;
   let a = TypedExtensionBox[StubAttrs](inst.attrs).val
   case action
   of rakDestroy:
+    if failDestroys > 0:
+      dec failDestroys
+      raise newException(IOError,
+        "l3.stub: the teardown of `" & inst.address & "` failed")
     destroyLog.add(inst.address)          # <-- the destroy witness
     stubWorld.del(id)
     result = ResourceBinding(
@@ -130,12 +139,35 @@ proc materialize(store: StateStore; stateName, consumerId: string;
     consumes = @[leased(stateName, consumerId, policy)])
   discard reconcileResources(collectedResources(), store = some(store), now = now)
 
+proc releaseHolder(store: StateStore; address, consumerId: string) =
+  ## A RELEASE as Ephemeral-State-Leases.md §3 defines it: the consumer
+  ## removes its own id from whichever of `holders` and `keepHolders` names
+  ## it, and changes nothing else. Applied under the record lock, as a
+  ## release must be (§4.6). Written here rather than called because the
+  ## state-record lane has no release primitive of its own; the service
+  ## registry's release is `releaseServiceInstance`, over its own records.
+  ## `effectiveDeadline` is re-derived the way the merge derives it: `none`
+  ## once no dated holder is left.
+  withStateRecordLock(store, address):
+    var rec = readStateRecord(store, address)
+    rec.holders.del(consumerId)
+    let at = rec.keepHolders.find(consumerId)
+    if at >= 0:
+      rec.keepHolders.delete(at)
+    rec.effectiveDeadline = none(Time)
+    if rec.keepHolders.len == 0 and rec.keepHoldersKnown:
+      for _, dl in rec.holders:
+        if rec.effectiveDeadline.isNone or dl > rec.effectiveDeadline.get:
+          rec.effectiveDeadline = some(dl)
+    writeStateRecord(store, rec)
+
 suite "L3: crash-safe reaper":
 
   setup:
     stubWorld = initTable[string, string]()
     destroyLog = @[]
     observeLog = @[]
+    failDestroys = 0
     resetDesiredResources()
     registerStub()
 
@@ -1600,3 +1632,144 @@ suite "L3: crash-safe reaper":
         " spaced`") in reason
       # The bare spelling — two words in `sh` — is gone.
       check ("--state-root=" & store.root & " ") notin reason
+
+  # -------------------------------------------------------------------------
+  # A record that names no holder (Ephemeral-State-Leases.md §3 "Release",
+  # §4.2): what a last release leaves when its teardown fails, or when the
+  # releasing caller dies between writing the release and removing the
+  # record. The sweep retries that teardown; it used to refuse every record
+  # with no `effectiveDeadline`, so such a state stayed up for good.
+  # -------------------------------------------------------------------------
+
+  test "(28) a record a last release left with no holder is reaped by the sweep":
+    let t0 = fromUnix(1_700_000_000)
+    # Both lease kinds a last holder can release: a dated one well before
+    # its deadline (so a deadline is not what makes it due), and a `keep`.
+    for (name, policy) in @[("dated", delayed(initDuration(days = 30))),
+                            ("pinned", keep())]:
+      let store = scratchStore("holderless-" & name)
+      stubWorld = initTable[string, string]()  # each iteration its own world
+      destroyLog = @[]
+      materialize(store, "cluster", "smoke", policy, t0)
+      releaseHolder(store, "cluster", "smoke")
+      let rec = readStateRecord(store, "cluster")
+      check rec.holders.len == 0
+      check rec.keepHolders.len == 0
+      check rec.keepHoldersKnown
+      check rec.effectiveDeadline.isNone
+      check rec.lastRenewed == t0            # it WAS leased, by `smoke`
+
+      let sweepAt = t0 + initDuration(minutes = 1)
+      check isReapable(rec, sweepAt)
+      let report = reapOnce(store, now = sweepAt)
+      check destroyLog == @["cluster"]
+      check not hasStateRecord(store, "cluster")
+      check report.reaped.len == 1 and report.reaped[0].address == "cluster"
+      check report.failed.len == 0
+
+  test "(29) a holder-less record whose teardown fails is retried until it succeeds":
+    let store = scratchStore("holderless-retry")
+    let t0 = fromUnix(1_700_000_000)
+    materialize(store, "cluster", "smoke", keep(), t0)
+    releaseHolder(store, "cluster", "smoke")
+
+    failDestroys = 1                         # the first teardown fails
+    let first = reapOnce(store, now = t0 + initDuration(minutes = 1))
+    check destroyLog.len == 0
+    check hasStateRecord(store, "cluster")   # the record stays for the retry
+    check first.failed.len == 1 and first.failed[0].address == "cluster"
+
+    let second = reapOnce(store, now = t0 + initDuration(minutes = 2))
+    check destroyLog == @["cluster"]
+    check not hasStateRecord(store, "cluster")
+    check second.reaped.len == 1
+    check second.failed.len == 0
+
+  test "(30) a holder-less record is still subject to the in-use claim and the re-read":
+    let store = scratchStore("holderless-protocol")
+    let t0 = fromUnix(1_700_000_000)
+    materialize(store, "cluster", "smoke", delayed(initDuration(days = 30)), t0)
+    releaseHolder(store, "cluster", "smoke")
+
+    # A consume holds it in use: the record IS due (so what keeps it below is
+    # the in-use claim, not the gate), yet it is not destroyed, and it is
+    # kept rather than failed.
+    check isReapable(readStateRecord(store, "cluster"),
+                     t0 + initDuration(minutes = 1))
+    var hold = holdStateInUse(store, "cluster")
+    let busy = reapOnce(store, now = t0 + initDuration(minutes = 1))
+    releaseStateLock(hold)
+    check destroyLog.len == 0
+    check hasStateRecord(store, "cluster")
+    check busy.failed.len == 0
+    check "cluster" in busy.skipped
+
+    # A new holder renews it after a scan saw it holder-less: the re-read
+    # under the record lock finds the holder and keeps the state.
+    let scanned = readStateRecord(store, "cluster")
+    check isReapable(scanned, t0 + initDuration(minutes = 2))
+    withStateRecordLock(store, "cluster"):
+      var rec = readStateRecord(store, "cluster")
+      applyHolderRenewal(rec, "late", keep(), t0 + initDuration(minutes = 2))
+      writeStateRecord(store, rec)
+    let attempt = reapRecord(store, inProcessTransport(), scanned,
+      now = t0 + initDuration(minutes = 2))
+    check attempt.kind == raKept
+    check destroyLog.len == 0
+    check hasStateRecord(store, "cluster")
+
+  test "(31) controls: unknown keep holders, a keep holder, and a never-leased record are not selected":
+    let t0 = fromUnix(1_700_000_000)
+    let farFuture = fromUnix(1_900_000_000)
+
+    # An UNKNOWN keep-holder set with no named holder (a pre-v4 record):
+    # an unnamed `keep` holder may pin it, so it is never selected (§3).
+    block:
+      let store = scratchStore("holderless-unknown")
+      stubWorld = initTable[string, string]()  # each block its own world
+      materialize(store, "cluster", "smoke", keep(), t0)
+      releaseHolder(store, "cluster", "smoke")
+      withStateRecordLock(store, "cluster"):
+        var rec = readStateRecord(store, "cluster")
+        rec.keepHoldersKnown = false
+        writeStateRecord(store, rec)
+      let rec = readStateRecord(store, "cluster")
+      check not rec.keepHoldersKnown
+      check not isReapable(rec, farFuture)
+      let report = reapOnce(store, now = farFuture)
+      check destroyLog.len == 0
+      check hasStateRecord(store, "cluster")
+      check "cluster" in report.skipped
+
+    # One `keep` holder: never selected, before and after the change.
+    block:
+      let store = scratchStore("holderless-keep-control")
+      stubWorld = initTable[string, string]()  # each block its own world
+      materialize(store, "cluster", "pinner", keep(), t0)
+      let rec = readStateRecord(store, "cluster")
+      check rec.keepHolders == @["pinner"]
+      check not isReapable(rec, farFuture)
+      discard reapOnce(store, now = farFuture)
+      check destroyLog.len == 0
+      check hasStateRecord(store, "cluster")
+
+    # A record no consumer has ever leased (a plain resource): it names no
+    # holder either, but it was never renewed (`lastRenewed` at the epoch),
+    # so no release left it behind and nothing makes it due.
+    block:
+      let store = scratchStore("never-leased")
+      stubWorld = initTable[string, string]()  # each block its own world
+      resetDesiredResources()
+      discard stubState("plain", "up")
+      discard reconcileResources(collectedResources(), store = some(store),
+                                 now = t0)
+      let rec = readStateRecord(store, "plain")
+      check rec.holders.len == 0
+      check rec.keepHolders.len == 0
+      check rec.keepHoldersKnown
+      check rec.lastRenewed == fromUnix(0)
+      check not isReapable(rec, farFuture)
+      let report = reapOnce(store, now = farFuture)
+      check destroyLog.len == 0
+      check hasStateRecord(store, "plain")
+      check "plain" in report.skipped

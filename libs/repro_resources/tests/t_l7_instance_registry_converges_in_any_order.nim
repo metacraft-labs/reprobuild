@@ -1400,12 +1400,11 @@ suite "L7 §4.5 — `an instance is reaped when its last lease lapses`":
     let process = registry.lookupServiceInstance(key).get.record.process
     let store = openStateStore(storeRoot)
     let record = readStateRecord(store, address)
-    # THE GROUND OF `recordMaterialisedInstance`'s REFUSAL, measured: a
-    # `keep` holder's name is not in the record and the fold is `none`,
-    # which the gate never selects. That is why an instance registered
-    # with NO holder would be unreapable rather than "reaped by the next
-    # sweep", and why that refusal says so.
+    # A `keep` holder is named in `keepHolders`, not in the dated map, and
+    # the fold is `none`: a pinned record, which the gate never selects
+    # without `force`.
     check record.holders.len == 0
+    check record.keepHolders.len == 1
     check record.effectiveDeadline.isNone
     check not isReapable(record, getTime() + initDuration(days = 3650))
     check isReapable(record, getTime(), force = true)

@@ -6,15 +6,19 @@ Reprobuild integrates compilation, caching, and execution under a single native 
 
 ## Conceptual Mapping
 
-Reprobuild models the workspace as a directed acyclic graph (DAG) of type-checked build targets, combining the correctness of sandboxed engines with the performance of shared-memory caches.
+Reprobuild models the workspace as a directed acyclic graph (DAG) of type-checked build targets. It reaches the dependency correctness of sandboxed engines by observing every file an action touches rather than by confining the action, and adds the performance of shared-memory caches.
 
 | Modern Build System Concept | Reprobuild Equivalent | How Repro Solves It |
 |---|---|---|
 | **Starlark / BUILD files** (Bazel/Buck2) | Project DSL (`repro.nim`) | Declarative, statically type-checked rules written in standard Nim. |
-| **Sandboxed Execution** (Bazel) | Environment Activation | Merges locked, isolated tool paths into active subprocess execution blocks. |
-| **OS-Level Interception / Sandbox** (BuildXL/Tup) | Filesystem Shim | Preloads `librepro_monitor_shim` in user-space to snoop read/write syscalls without kernel drivers. Mismatched/undeclared inputs trigger build errors. |
+| **Sandboxed Execution** (Bazel) | Environment Activation | Runs each action with only its locked, isolated tool paths in its environment. This gives the reproducibility of a sandbox, not its isolation (see "Not a security boundary"). |
+| **OS-Level Interception / Sandbox** (BuildXL/Tup) | Filesystem Shim | Preloads `librepro_monitor_shim` in user-space to observe read/write syscalls without kernel drivers. Mismatched/undeclared inputs trigger build errors. |
 | **Action Cache** (Buck2) | Shared-memory index over a per-edge disk store | A host-wide grow-only set of record references, mapped by every engine, answers "this edge has no record" without a syscall. No daemon. |
 | **Remote Build Execution** (Bazel RBE) | Binary Caches | Secure HTTP/TLS publishing and substitution via `repro-binary-cache`. |
+
+## Not a security boundary
+
+A local action runs as your user, with your user's access to files, credentials and the network. The monitor shim runs inside the action's own processes: it observes dependencies so that an undeclared input fails the build, and code that sets out to evade it can (a static binary, a direct system call). Build a repository you do not trust the way you would run any untrusted program: under a separate user, in a VM or in a container.
 
 ## Key Commands
 

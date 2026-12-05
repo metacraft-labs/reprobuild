@@ -11,13 +11,22 @@
 ##
 ## The SELECTION PREDICATE (the L2 reap-safety property, verified here):
 ##
-##   * `effectiveDeadline == none`  -> NEVER reap. `none` means "a `keep`
-##     holder pins it" (named in `keepHolders`), "no dated holder", or — for
-##     a pre-v4 record (`keepHoldersKnown == false`) — "maybe an anonymous
-##     keep pin": there is NO reap deadline. This is deliberately an
-##     `Option`, not an epoch-0/PAST sentinel — a PAST sentinel would make
-##     the natural `deadline < now` gate destroy a pinned state. A `none`
-##     record is unconditionally skipped.
+##   * `effectiveDeadline == none` with a `keep` holder named in
+##     `keepHolders`, or — for a pre-v4 record (`keepHoldersKnown == false`)
+##     — "maybe an anonymous keep pin" -> NEVER reap: there is NO reap
+##     deadline. This is deliberately an `Option`, not an epoch-0/PAST
+##     sentinel — a PAST sentinel would make the natural `deadline < now`
+##     gate destroy a pinned state.
+##   * `effectiveDeadline == none` with NO holder of either kind, a known
+##     keep-holder set, and a `lastRenewed` past the epoch -> reap
+##     (Ephemeral-State-Leases.md §3 "Release", §4.2). That is the record a
+##     LAST RELEASE leaves when its own teardown failed or its caller died
+##     before removing the record; the sweep is what retries that teardown.
+##     `lastRenewed` is what separates it from a record no consumer ever
+##     leased (a plain resource, or a leased state no run has consumed yet):
+##     a release changes nothing but the holder sets, so a released record
+##     keeps the `lastRenewed` of its last renewal, while a never-leased one
+##     is still at the epoch and is not due.
 ##   * `effectiveDeadline == some(t)` with `t <= now` AND no LIVE holder ->
 ##     reap. A holder is LIVE if it is a recorded `keep` holder (no expiry)
 ##     or its own deadline is still in the future
@@ -535,13 +544,40 @@ proc hasLiveHolder*(rec: ResourceStateRecord; now: Time): bool =
       return true
   false
 
+proc isReleasedWithNoHolder*(rec: ResourceStateRecord): bool =
+  ## Whether `rec` is what a LAST RELEASE leaves behind: no holder of either
+  ## kind, a keep-holder set the record knows to be complete, and a lease
+  ## that some consumer did hold (Ephemeral-State-Leases.md §3 "Release").
+  ##
+  ## The releasing caller tears such a state down itself, and removes the
+  ## record only afterwards; a record that is still here is one whose
+  ## teardown failed, or whose caller died in between. §4.2 makes it due for
+  ## the sweep, which retries the teardown until it succeeds or a new holder
+  ## renews it (the re-read under the record lock in `reapRecord` sees that
+  ## renewal).
+  ##
+  ## Each conjunct excludes a record that must not be destroyed:
+  ##
+  ##   * a named holder of either kind still holds it;
+  ##   * `keepHoldersKnown == false` (a pre-v4 record): an unnamed `keep`
+  ##     holder may pin it, and "no named holder" proves nothing (§3);
+  ##   * `lastRenewed` at the epoch: no consumer has ever renewed a lease on
+  ##     it, so no release left it here. It is a plain resource, or a leased
+  ##     state in a graph that has not consumed it yet, and nothing has made
+  ##     it due. A release changes only the holder sets, so a released
+  ##     record still carries its last renewal's time.
+  rec.holders.len == 0 and rec.keepHolders.len == 0 and
+    rec.keepHoldersKnown and rec.lastRenewed != fromUnix(0)
+
 proc isReapable*(rec: ResourceStateRecord; now: Time; force = false): bool =
   ## The L3 reap gate.
   ##
   ##   * `force`                     -> reap iff the record is still present
   ##     (ignore deadline + holder liveness — the `--hard-rebuild` path).
-  ##   * `effectiveDeadline.isNone`  -> NEVER reap (a keep holder, possibly
-  ##     an anonymous pre-v4 one, or no dated holder).
+  ##   * `effectiveDeadline.isNone`  -> reap iff `isReleasedWithNoHolder`
+  ##     (a last release whose teardown failed or was interrupted); NEVER
+  ##     otherwise (a keep holder, possibly an anonymous pre-v4 one, or a
+  ##     state no consumer has ever leased).
   ##   * a live holder (a recorded keep holder, or `holders[c] > now`) ->
   ##     NEVER reap (still pinned / in use).
   ##   * otherwise reap iff `effectiveDeadline.get <= now`.
@@ -553,7 +589,7 @@ proc isReapable*(rec: ResourceStateRecord; now: Time; force = false): bool =
   if force:
     return rec.present
   if rec.effectiveDeadline.isNone:
-    return false                       # never-reap: keep dominates
+    return isReleasedWithNoHolder(rec)  # else never-reap: keep dominates
   if hasLiveHolder(rec, now):
     return false                       # a keep or unexpired holder keeps it
   rec.effectiveDeadline.get <= now
@@ -927,8 +963,9 @@ proc reapOnce*(store: StateStore; now: Time = getTime();
                transportFromRecords: ReapTransportFromRecords = nil):
     ReapReport =
   ## One sweep over the whole store (the L3 core). Reads every record,
-  ## selects the reapable set (§4.2 predicate — `none` never reaps, a live
-  ## holder keeps, `force` reaps every present record), destroys them in
+  ## selects the reapable set (§4.2 predicate — a pinned `none` never reaps,
+  ## a holder-less record a last release left does, a live holder keeps,
+  ## `force` reaps every present record), destroys them in
   ## REVERSE topo order over `transport`, and removes each on success.
   ##
   ## `onlyAddresses` (non-empty) restricts the sweep to those addresses —

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22678,
-      "suite": 5343
+      "case": 22701,
+      "suite": 5346
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 26993,
+      "nim-unittest": 27019,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28021,
+    "itemsTotal": 28047,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -469,28 +469,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22678,
-    "casesAddressableThroughTheSurface": 21356,
+    "caseItemsInCatalog": 22701,
+    "casesAddressableThroughTheSurface": 21379,
     "collidingIdentities": 26,
-    "distinctCaseIdentities": 22650,
+    "distinctCaseIdentities": 22673,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3443,
-      "compared": 3452,
+      "agree": 3446,
+      "compared": 3455,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3452,
+    "sourcesAddressableThroughTheSurface": 3455,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3460,
-    "trackedStaticCaseCount": 21772
+    "trackedNimSuiteSources": 3463,
+    "trackedStaticCaseCount": 21795
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "576c5649943386779ae50aeff7e56bc0decffb2046e2b6b55a9de29b891bb79b"
+    "sha256": "718ed542cec29ad80693b039a50c139e804216f68c78666c5fd0832dc523f02b"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -906,6 +906,7 @@
     "libs/repro_cli_support/tests/t_revocation_takes_effect_on_the_next_frame.nim",
     "libs/repro_cli_support/tests/t_run_edge_dev_env_merge_and_key.nim",
     "libs/repro_cli_support/tests/t_runquota_auto_spawn_defers_to_host_config.nim",
+    "libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim",
     "libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim",
     "libs/repro_cli_support/tests/t_shared_runquotad_carries_no_owner_token.nim",
     "libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim",
@@ -1273,6 +1274,7 @@
     "libs/repro_interface_artifacts/tests/t_one_root_per_package_in_a_recipe_compile.nim",
     "libs/repro_interface_artifacts/tests/t_pinned_siblings_codec.nim",
     "libs/repro_interface_artifacts/tests/t_provider_compile_environment_selects_the_resolved_root.nim",
+    "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
     "libs/repro_interface_artifacts/tests/t_provider_link_flags_bake_no_host_rpath.nim",
     "libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_value_from_line_information.nim",
     "libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim",
@@ -1840,6 +1842,7 @@
     "libs/repro_tool_profiles/tests/t_installed_prefix_nim_route.nim",
     "libs/repro_tool_profiles/tests/t_n48_tool_profiles_tar_operands.nim",
     "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
+    "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
     "libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_probes_the_binary_a_realization_names.nim",

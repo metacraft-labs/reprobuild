@@ -315,7 +315,10 @@ reprobuild-packages
 # interrupted context runs in the program's own context through a resume stub,
 # so a signal it raises or that interrupts it sees the program's frame.
 # 7d3b979 is an ancestor.
-io-mon=6fb77e25d272a632327487413600ffe8faaa908c
+# Moved to 0e76510 (2026-12-05), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: the Linux shim build tolerates compiler
+# by-products beside --out and needs no getconf. 6fb77e2 is an ancestor.
+io-mon=0e76510a74c4e802f53ff11de98468a7ea50dc18
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
