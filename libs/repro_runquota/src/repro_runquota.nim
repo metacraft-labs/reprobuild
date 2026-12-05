@@ -184,6 +184,32 @@ type
     active*: bool
     completed*: bool
     execution*: ReproRunQuotaExecution
+    report: ReproActionReport
+      ## The action's reporting-only sub-lease inside a bridge
+      ## (``attachReport``); inactive otherwise.
+
+  ReproBridgeReporter* = ref object
+    ## Reports the actions of a build that joined a jobserver bridge. The
+    ## engine has no statistics key of its own, so each action is recorded
+    ## as a REPORTING-ONLY sub-lease of the bridge's lease
+    ## (`RUNQUOTA_BRIDGE_LEASE`) under its own command stats id, the way the
+    ## rustc wrapper reports each unit: one thousandth of a slot and 4 KiB
+    ## taken out of the bridge's lease, so nothing reaches the host ledger,
+    ## and finished with the action's totals so its learned estimates keep
+    ## growing. Reporting never decides whether or how an action runs: with
+    ## no bridge lease, no daemon, a daemon that predates sub-leases, or any
+    ## failure, the actions run unreported. A ref, because each report's
+    ## lease points at the session held here.
+    client: RunQuotaClient
+    session: RunQuotaSession
+    bridge: LeaseId
+    active: bool
+
+  ReproActionReport* = object
+    ## One action's reporting-only sub-lease (``beginReport``).
+    lease: RunQuotaLease
+    reporter: ReproBridgeReporter
+    active: bool
 
   ReproRunQuotaQueuedProcess* = object
     candidateId*: uint64
@@ -2395,6 +2421,121 @@ proc executionFromCompletion(leaseId: uint64; completion: ProcessCompletion;
     leaseFinishedSent: leaseFinishedSent,
     leaseReleased: leaseReleased)
 
+proc openBridgeReporter*(project = ""; entryPoint = ""): ReproBridgeReporter =
+  ## The reporter for a build that joined a jobserver bridge, or nil when its
+  ## actions run unreported: no `RUNQUOTA_BRIDGE_LEASE`, no daemon, or one
+  ## that predates sub-leases. Never raises.
+  let bridge = bridgeLeaseFromEnvironment()
+  if bridge.isNone:
+    return nil
+  var reporter = ReproBridgeReporter(bridge: bridge.get())
+  try:
+    reporter.client = connectDefault()
+    if not reporter.client.supportsSubLeases():
+      reporter.client.close()
+      return nil
+    reporter.session = reporter.client.registerSession(
+      "reprobuild bridge actions", "0.1.0", project, entryPoint)
+    reporter.active = true
+    reporter
+  except CatchableError:
+    try:
+      reporter.client.close()
+    except CatchableError:
+      discard
+    nil
+
+proc disable(reporter: ReproBridgeReporter) =
+  ## Stops reporting for the rest of the build. Closing the CONNECTION
+  ## withdraws a reporting request left queued (``requestReportingSubLease``)
+  ## and ends what the session still holds.
+  if reporter.isNil or not reporter.active:
+    return
+  reporter.active = false
+  try:
+    reporter.client.close()
+  except CatchableError:
+    discard
+
+proc close*(reporter: ReproBridgeReporter) =
+  ## Ends the reporter's session at the end of the build.
+  if reporter.isNil or not reporter.active:
+    return
+  try:
+    reporter.session.closeSession()
+  except CatchableError:
+    discard
+  reporter.disable()
+
+proc beginReport*(reporter: ReproBridgeReporter;
+                  label, commandStatsId: string): ReproActionReport =
+  ## The reporting-only sub-lease for one action about to launch, or an
+  ## inactive report. A request refused, denied or not granted within its
+  ## bound leaves this action unreported and turns reporting off for the
+  ## rest of the build: the work must never wait on its own record.
+  if reporter.isNil or not reporter.active:
+    return
+  try:
+    result.lease = reporter.session.requestReportingSubLease(reporter.bridge,
+      label, commandStatsId)
+    result.reporter = reporter
+    result.active = true
+  except CatchableError:
+    reporter.disable()
+
+proc abandonReport*(report: var ReproActionReport) =
+  ## Gives back a report whose action never started (its launch failed).
+  if not report.active:
+    return
+  report.active = false
+  if not report.reporter.active:
+    return
+  try:
+    report.lease.finish(outcome = launchFailed())
+  except CatchableError:
+    discard
+  try:
+    report.lease.release()
+  except CatchableError:
+    report.reporter.disable()
+
+proc attachReport*(running: var ReproDirectRunningProcess;
+                   report: ReproActionReport) =
+  ## Ties a report to the action it records: the sub-lease is marked starting
+  ## and running with the child's identity, and is finished with its totals
+  ## when the action is reaped (``finishCompleted``, ``cancelAndWait``).
+  running.report = report
+  if not running.report.active:
+    return
+  try:
+    running.report.lease.markStarting()
+    running.report.lease.markRunning(
+      childProcessId = running.child.info.processId)
+  except CatchableError:
+    running.report.active = false
+    running.report.reporter.disable()
+
+proc finishReport(running: var ReproDirectRunningProcess;
+                  completion: ProcessCompletion) =
+  ## Finishes and releases the action's report with what `wait4` returned.
+  ## A failure leaves the action unreported; it never changes its result.
+  if not running.report.active:
+    return
+  running.report.active = false
+  if not running.report.reporter.active:
+    return
+  try:
+    running.report.lease.finish(
+      outcome = finishOutcome(completion, running.child),
+      peakMemoryBytes = completion.peakResidentMemoryBytes,
+      processCount = completion.processCount,
+      totals = completion.totals,
+      cpuProfile = completion.cpuProfile,
+      sizing = completion.finishSizing())
+    running.report.lease.release()
+  except CatchableError:
+    running.report.reporter.disable()
+
 proc startDirect*(command: ReproCommandSpec): ReproDirectRunningProcess =
   ## Launch ``command.argv`` directly, with no shell and no RunQuota lease.
   ## The shared process backend preserves argument boundaries and drains child
@@ -2444,6 +2585,7 @@ proc finishCompleted*(running: var ReproDirectRunningProcess):
       discard running.child.waitForCompletion()
     let completion = running.child.completion
     let backendName = running.child.info.backend.name
+    running.finishReport(completion)
     running.child.close()
     running.execution = executionFromCompletion(
       0'u64,
@@ -2466,6 +2608,7 @@ proc cancelAndWait*(running: var ReproDirectRunningProcess):
   try:
     let completion = running.child.cancelAndWait()
     let backendName = running.child.info.backend.name
+    running.finishReport(completion)
     running.child.close()
     running.execution = executionFromCompletion(
       0'u64,

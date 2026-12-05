@@ -962,6 +962,13 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
                # session's leases are sub-leases of it (a field read).
                # Neither starts anything.
                "inheritedParentLeaseSet", "subLeasing",
+               # Reporting inside a jobserver bridge: a session on the
+               # daemon, one reporting-only sub-lease per action and the
+               # lease traffic that marks it running and gives it back. All
+               # four act on an action someone else launched (`startDirect`);
+               # none starts a process.
+               "openBridgeReporter", "beginReport", "abandonReport",
+               "attachReport",
                "pollRunQuotaGrantsBounded", "probeRunQuotaLiveness",
                "runQuotaLeaseHolders", "summarizeRunQuotaLeaseHolders",
                "runQuotaEndpointText", "runQuotaQueueTimeoutMs",

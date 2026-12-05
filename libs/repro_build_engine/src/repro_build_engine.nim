@@ -19756,7 +19756,8 @@ proc bypassWidthMilli*(hostCores, heldCores, contenders: int): uint32 =
 proc startBypassRunQuotaProcess(action: BuildAction;
                                 config: BuildEngineConfig;
                                 widthMilli: uint32;
-                                heldWidth: var int):
+                                heldWidth: var int;
+                                reporter: ReproBridgeReporter = nil):
     ReproDirectRunningProcess =
   ## Use RunQuota's native process backend without acquiring a lease. On
   ## Windows this preserves argument boundaries instead of expanding valid
@@ -19768,6 +19769,10 @@ proc startBypassRunQuotaProcess(action: BuildAction;
   ## runs at (a smaller value it already asks for is kept), which the
   ## scheduler counts as held until the action is reaped; 0 for an unsized
   ## action.
+  ##
+  ## Inside a jobserver bridge, ``reporter`` records the action as a
+  ## reporting-only sub-lease of the bridge's lease (``beginReport``); nil
+  ## leaves it unreported, as on the bypass path.
   heldWidth = 0
   if action.argv.len == 0:
     raiseEngine("bypassRunQuota: action has empty argv: " & action.id)
@@ -19779,12 +19784,21 @@ proc startBypassRunQuotaProcess(action: BuildAction;
       writeFile(extendedPath(path), "")
     except CatchableError:
       discard
+  var command: ReproCommandSpec
   if action.widthFlag.len == 0:
-    return startDirect(preparedRunQuotaCommand(action, config))
-  var command = preparedRunQuotaCommand(action.withWidthPlaceholders(), config)
-  command.widthFlag = action.widthFlag
-  heldWidth = filledWidth(command.argv, grantedSlots(widthMilli))
-  return startDirect(command.applyGrantedWidth(widthMilli))
+    command = preparedRunQuotaCommand(action, config)
+  else:
+    command = preparedRunQuotaCommand(action.withWidthPlaceholders(), config)
+    command.widthFlag = action.widthFlag
+    heldWidth = filledWidth(command.argv, grantedSlots(widthMilli))
+    command = command.applyGrantedWidth(widthMilli)
+  var report = reporter.beginReport(action.id, action.commandStatsId)
+  try:
+    result = startDirect(command)
+  except CatchableError:
+    report.abandonReport()
+    raise
+  result.attachReport(report)
 
 proc withWidthPlaceholders(action: BuildAction): BuildAction =
   ## The action with a placeholder where its width flag's value goes, before
@@ -25351,7 +25365,15 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     if jobserver.fifo.len > 0:
       bridge = joinInheritedBridge(jobserver, int(maxParallel))
       maxParallel = uint32(max(1, bridge.width))
+  # Each action of a joined build is recorded as a reporting-only sub-lease
+  # of the bridge's lease under its own command stats id (the engine has no
+  # statistics key of its own); nil when it cannot be (`openBridgeReporter`).
+  var bridgeReporter: ReproBridgeReporter = nil
+  if bridge.joined:
+    bridgeReporter = openBridgeReporter(runQuotaSizingProject(),
+      runQuotaSizingEntryPoint())
   defer:
+    bridgeReporter.close()
     if bridge.joined:
       leaveInheritedBridge()
 
@@ -28635,7 +28657,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 if bridge.joined: int(maxParallel) else: countProcessors(),
                 held, contenders)
             directProcess = startBypassRunQuotaProcess(plan.action, config,
-              widthMilli, bypassWidth)
+              widthMilli, bypassWidth, bridgeReporter)
           else:
             process = startRunQuotaProcess(plan.action, config, resultPath,
               runQuotaPoolCaps.getOrDefault(plan.action.pool, 0'u32),
