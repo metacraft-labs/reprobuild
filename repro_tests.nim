@@ -38113,6 +38113,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g19",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_wrapped_monitor_leaves_the_action_environment_alone.nim",
+    binary: "build/test-bin/t_wrapped_monitor_leaves_the_action_environment_alone",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath("),
+  TestSpec(
     source: "tests/integration/test_cs_m12_editor_checks_repro_nim.nim",
     binary: "build/test-bin/test_cs_m12_editor_checks_repro_nim",
     defines: @[],

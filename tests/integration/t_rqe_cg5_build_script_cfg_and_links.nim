@@ -585,15 +585,15 @@ suite "a build script as edges":
       "REPRO_MONITOR_SESSION", "REPRO_MONITOR_EVIDENCE",
       "REPRO_MONITOR_EXEC_GEN", "REPRO_MONITOR_APP_ID",
       "REPRO_MONITOR_INTEREST", "REPRO_MONITOR_DEP_SHM"]
-    # What the wrapped io monitor's own process seeds and passes on to every
-    # monitored child: the engine withholds its seeded source roots from an
-    # action (`withheldSeededSourceRoots`), but the `repro` process hosting
-    # the monitor seeds them again and its child inherits them, outside the
-    # action's declared environment and its key. That is an engine defect,
-    # not the run edge's. Listed by name, so that any other variable
-    # reaching the script fails this check.
-    const MonitorReseeds = ["REPRO_INVOKING_CLI", "REPRO_SHARED_POOL_CLI",
-      "REPRO_BOOTSTRAP_SOURCE_ENV",
+    # The source roots the engine seeded for its own compiles. It withholds
+    # them from an action by naming each with an EMPTY value
+    # (`withheldSeededSourceRoots`), so they reach the script, blank. The
+    # wrapped monitor's `repro` process used to seed them again, and set
+    # `REPRO_INVOKING_CLI` and `REPRO_SHARED_POOL_CLI`, so the script saw the
+    # engine's trees under no key; it now leaves the action's environment
+    # alone. Listed by name and checked to be empty, so a value reaching the
+    # script fails this check, as does any other variable.
+    const WithheldRoots = ["REPRO_BOOTSTRAP_SOURCE_ENV",
       "BEARSSL_SRC", "CLI_SPEC_SRC", "CODETRACER_PINNED_SRC", "CONFUTILS_SRC",
       "ENTRYPOINTS_SRC", "IO_MON_SRC", "NIMCRYPTO_SRC",
       "REPRO_CT_TEST_RUNNER_SRC", "REPRO_TEST_ADAPTERS_SRC", "RUNQUOTA_SRC",
@@ -606,7 +606,12 @@ suite "a build script as edges":
       if name in CargoOnly:
         check name notin ours
         continue
-      if name in MonitorInjection or name in MonitorReseeds:
+      if name in MonitorInjection:
+        check name notin theirs
+        continue
+      if name in WithheldRoots:
+        checkpoint name & ": ours " & ours.getOrDefault(name, "<unset>")
+        check ours.getOrDefault(name, "") == ""
         check name notin theirs
         continue
       if name in EngineLaunch:
