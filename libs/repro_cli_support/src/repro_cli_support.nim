@@ -47079,14 +47079,27 @@ proc daemonBuildRequestBypassesRunQuota(rawArgs: openArray[string]): bool =
   ## ``--no-runquota`` (the last of it and ``--runquota`` wins, which the
   ## parser already settles into ``noRunquota``), or ``--dry-run`` without an
   ## explicit ``--runquota`` -- the rule ``repro build`` applies to itself.
-  ## Read with the parser the worker reads the request with
-  ## (``buildRequestOf``). Arguments it rejects bypass nothing; the build
-  ## then reports them itself.
-  let request = buildRequestOf(rawArgs)
-  if request.isNone:
-    return false
-  let c = request.get
-  c.noRunquota or (c.dryRun and not c.runquota)
+  ##
+  ## Read with the very parse the worker builds the request with
+  ## (``loadBuildCommandLine``, which also reads the variables the flags
+  ## declare), so it is called after the request's environment is
+  ## installed. A command line that parse REJECTS bypasses RunQuota too:
+  ## the worker refuses it with the usage error before anything could
+  ## connect, so the daemon's credentials cannot stand in its way either.
+  ## Declining it instead handed the line to the client's engine, which
+  ## refused it itself -- the same text, but no longer the daemon's
+  ## diagnostic, so a thin client's routed refusal differed from every
+  ## other routed one (issue
+  ## 2026-12-06-a-routed-repro-build-refusal-lacks-the-thin-client-s-progress-line-clear).
+  ## Any other failure of the parse proves nothing about the line, and
+  ## bypasses nothing.
+  try:
+    let c = loadBuildCommandLine(rawArgs).conf
+    c.noRunquota or (c.dryRun and not c.runquota)
+  except CliUsageError:
+    true
+  except CatchableError:
+    false
 
 proc daemonRunQuotaEndpointDecline(command: string;
                                    argsBypass = false): string =
