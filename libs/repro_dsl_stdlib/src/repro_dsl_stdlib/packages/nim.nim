@@ -1196,16 +1196,18 @@ proc nimRepropathsConfig*(pkg: NimPackage;
   var lines: seq[string] = @[]
   for p in paths:
     lines.add("switch(\"path\", \"" & p & "\")")
-  # Nim-Package-Path-Handling.md § 5: then one line per Nimble catalog
+  # Nim-Package-Path-Handling.md § 5: then the lines of each Nimble catalog
   # package of the lock -- its verified store tree joined with its record's
-  # `srcDir` -- in the lock's topological order, then name, as the build
-  # resolved them. The lines differ between two hosts only in the store's
-  # prefix. A path under `$HOME/.nimble` never appears: only store trees
-  # do.
+  # `srcDir`, then joined with each of its record's `paths` entries in
+  # record order (NPC-M18) -- packages in the lock's topological order,
+  # then name, as the build resolved them. The lines differ between two
+  # hosts only in the store's prefix. A path under `$HOME/.nimble` never
+  # appears: only store trees do.
   #
   # A catalog package a develop sibling overrides (NPC-AREQ27) arrives as
-  # the sibling's source directory in its place; the file says so, with
-  # the sibling read through its `.nimble` as the CLI read it.
+  # the sibling's source directory, then the sibling's own `paths`, in its
+  # place; the file says so before the first of them, with the sibling read
+  # through its `.nimble` as the CLI read it.
   #
   # The line before such a package's line says which override put it there
   # (Nim-Package-Path-Handling.md § 5): `# develop override of nimble:<name>:

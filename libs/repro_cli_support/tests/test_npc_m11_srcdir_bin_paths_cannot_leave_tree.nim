@@ -12,12 +12,19 @@
 ##   (`prepareLockedNimbleSources`);
 ## * a `bin` entry with a `..` component, or an absolute one, refuses the
 ##   binary plan (`planNimbleBinaries`, `insideTree`);
-## * `paths` (Nimble's extra search directories) is not applied at all
-##   (plan M7-P6): a record whose `paths` names `/etc` and `../../..` adds no
-##   root.
+## * a `paths` entry (Nimble's extra search directories, applied since
+##   NPC-M18) that is absolute, has a `..` component, or climbs out through
+##   one refuses the build's preparation, naming the package and the entry.
 ##
 ## Positive control: the same package with `srcDir = "src"` prepares, and
 ## its one root is `<store tree>/src`.
+##
+## Both `srcDir` and every `paths` entry go through one check
+## (``treeSubdir``), which also follows links: a directory that resolves
+## outside the tree is refused even when its name stays inside. The fetch's
+## extractor already refuses such a link in a tree it writes (threat model
+## G11), so the second test drives the check directly on a planted tree;
+## a link that stays inside is the positive control.
 ##
 ## No mock: real source repositories served over the shared HTTPS fixture as
 ## a mirror, a real index repository, the production lock verbs and build
@@ -26,7 +33,7 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[options, os, strutils, tables, unittest]
+import std/[options, os, strutils, tables, tempfiles, unittest]
 
 import ./nimble_m6_fixtures
 import ../../repro_nimble_fetch/tests/fetch_fixtures
@@ -46,7 +53,7 @@ proc recordOf(name: string; s: PublishedSource; srcDir: string): VersionRecord =
   result.layout.srcDir = srcDir
 
 suite "NPC-M11: srcDir, bin and paths cannot leave the package's tree":
-  test "escaping srcDir and bin are refused by name; paths adds no root":
+  test "escaping srcDir, paths and bin are refused by name":
     var w = newWorld("m11-srcdir")
     let mirrorDir = w.root / "mirror"
     createDir(mirrorDir)
@@ -54,7 +61,7 @@ suite "NPC-M11: srcDir, bin and paths cannot leave the package's tree":
       @[Route(prefix: "/mirror/", serveDir: mirrorDir)])
     let local = parseMirror(mirrorDir)
     let cases = @[("good", "src"), ("updir", "../outside"), ("absolute", "/etc"),
-      ("climbs", "src/../..")]
+      ("climbs", "src/../.."), ("pathsout", "src")]
     var packages: seq[PackageEnvelope]
     for (name, srcDir) in cases:
       let s = f.package("owner/" & name & ".git", @[nimbleFile(name),
@@ -63,8 +70,9 @@ suite "NPC-M11: srcDir, bin and paths cannot leave the package's tree":
       local.putSource(s)
       var rec = recordOf(name, s, srcDir)
       if name == "good":
-        rec.layout.paths = @["/etc", "../../..", "src/../../.."]
         rec.binaries.bin = @["tool", "../../../etc/evil", "/abs/evil"]
+      if name == "pathsout":
+        rec.layout.paths = @["/etc", "../../..", "src/../../.."]
       var p = package(name, @[rec])
       p.origins = @[PackageOrigin(url: f.url(s.path), vcs: ovGit)]
       packages.add p
@@ -74,8 +82,9 @@ suite "NPC-M11: srcDir, bin and paths cannot leave the package's tree":
       store = store)
     cfg.useClosureIndex = false
 
-    # The escaping srcDirs: one project locks all three.
-    let bad = w.newProject(@[("updir", ""), ("absolute", ""), ("climbs", "")])
+    # The escaping srcDirs and paths: one project locks all four.
+    let bad = w.newProject(@[("updir", ""), ("absolute", ""), ("climbs", ""),
+      ("pathsout", "")])
     let r1 = refreshProvisioning(bad)
     checkpoint r1.output
     check r1.rc == 0
@@ -89,9 +98,12 @@ suite "NPC-M11: srcDir, bin and paths cannot leave the package's tree":
     check "nimble:updir 1.0.0: the record's srcDir \"../outside\" leaves the package's tree" in refusal
     check "nimble:absolute 1.0.0: the record's srcDir \"/etc\" leaves the package's tree" in refusal
     check "nimble:climbs 1.0.0: the record's srcDir \"src/../..\" leaves the package's tree" in refusal
+    check "nimble:pathsout 1.0.0: the record's paths entry \"/etc\" leaves the package's tree" in refusal
+    check "nimble:pathsout 1.0.0: the record's paths entry \"../../..\" leaves the package's tree" in refusal
+    check "nimble:pathsout 1.0.0: the record's paths entry \"src/../../..\" leaves the package's tree" in refusal
 
-    # The control: srcDir `src` prepares, `paths` adds nothing, and the
-    # escaping `bin` entries refuse the binary plan.
+    # The control: srcDir `src` prepares to one root, and the escaping
+    # `bin` entries refuse the binary plan.
     let good = w.newProject(@[("good", "")])
     let r2 = refreshProvisioning(good)
     checkpoint r2.output
@@ -118,3 +130,33 @@ suite "NPC-M11: srcDir, bin and paths cannot leave the package's tree":
     onlyAbs.record.binaries.bin = @["/abs/evil"]
     check planNimbleBinaries(report, onlyAbs).refusal ==
       "nimble:good: bin \"/abs/evil\" leaves the package's tree"
+
+  test "a srcDir or paths entry that links out of the tree is refused":
+    let base = createTempDir("npc-m11-links-", "")
+    let root = base / "tree"
+    let outside = base / "outside"
+    createDir(root / "src")
+    createDir(outside)
+    writeFile(outside / "secret.nim", "discard\n")
+    createSymlink("src", root / "inlink")          # stays inside
+    createSymlink(outside, root / "outlink")      # absolute, out
+    createSymlink("../outside", root / "climblink") # relative, out
+    createDir(root / "nested")
+    createSymlink("../../outside", root / "nested" / "deep") # out, nested
+    var dir = ""
+    check treeSubdir(root, "src", dir) == ""
+    check dir == root / "src"
+    check treeSubdir(root, "", dir) == ""
+    check dir == root
+    dir = ""
+    check treeSubdir(root, "inlink", dir) == ""
+    check dir == root / "inlink"
+    for entry in ["outlink", "climblink", "nested/deep", "outlink/"]:
+      dir = ""
+      checkpoint entry
+      check treeSubdir(root, entry, dir) == "links out"
+      check dir == ""
+    check treeSubdir(root, "src/../..", dir) == "leaves"
+    check treeSubdir(root, "/etc", dir) == "leaves"
+    check treeSubdir(root, "missing", dir) == "missing"
+    removeDir(base)

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22836,
-      "suite": 5370
+      "case": 22839,
+      "suite": 5372
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27178,
+      "nim-unittest": 27183,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28206,
+    "itemsTotal": 28211,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22836,
-    "casesAddressableThroughTheSurface": 21514,
+    "caseItemsInCatalog": 22839,
+    "casesAddressableThroughTheSurface": 21517,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22807,
+    "distinctCaseIdentities": 22810,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3463,
-      "compared": 3472,
+      "agree": 3465,
+      "compared": 3474,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3472,
+    "sourcesAddressableThroughTheSurface": 3474,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3480,
-    "trackedStaticCaseCount": 21930
+    "trackedNimSuiteSources": 3482,
+    "trackedStaticCaseCount": 21933
   },
   "schemaVersion": 2,
   "surface": {
@@ -959,6 +959,8 @@
     "libs/repro_cli_support/tests/test_npc_m17_accepted_revived_origin_is_solved.nim",
     "libs/repro_cli_support/tests/test_npc_m17_develop_overlay_reads_acceptances.nim",
     "libs/repro_cli_support/tests/test_npc_m17_source_set_override_accepts_an_origin.nim",
+    "libs/repro_cli_support/tests/test_npc_m18_bindir_places_binaries.nim",
+    "libs/repro_cli_support/tests/test_npc_m18_layout_paths_reach_the_compile_path.nim",
     "libs/repro_cli_support/tests/test_npc_m6_pin_survives_repoint.nim",
     "libs/repro_cli_support/tests/test_npc_m6_refresh_rewind_refused.nim",
     "libs/repro_cli_support/tests/test_npc_m6_refresh_shows_index_age.nim",

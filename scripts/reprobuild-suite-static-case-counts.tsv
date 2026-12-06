@@ -453,7 +453,7 @@ libs/repro_cli_support/tests/test_npc_compile_edge_has_no_package_but_locked.nim
 libs/repro_cli_support/tests/test_npc_m10_force_pushed_head_snapshot_is_an_event.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m10_refusals_are_captured.nim	nim	4
 libs/repro_cli_support/tests/test_npc_m10_retired_snapshot_lock_still_builds.nim	nim	1
-libs/repro_cli_support/tests/test_npc_m11_srcdir_bin_paths_cannot_leave_tree.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m11_srcdir_bin_paths_cannot_leave_tree.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m14_build_refuses_other_nim_for_condition.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m15_alias_retarget_is_an_event_not_followed.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m15_conditional_layout_and_binaries_are_applied.nim	nim	2
@@ -465,6 +465,8 @@ libs/repro_cli_support/tests/test_npc_m17_accepted_repointed_origin_is_solved.ni
 libs/repro_cli_support/tests/test_npc_m17_accepted_revived_origin_is_solved.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m17_develop_overlay_reads_acceptances.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m17_source_set_override_accepts_an_origin.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m18_bindir_places_binaries.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m18_layout_paths_reach_the_compile_path.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m6_pin_survives_repoint.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m6_refresh_rewind_refused.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m6_refresh_shows_index_age.nim	nim	2

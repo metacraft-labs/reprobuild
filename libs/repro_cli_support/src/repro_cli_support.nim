@@ -6146,7 +6146,8 @@ proc registerNimbleCatalogProducers*(report: NimbleSourcesReport) =
   ## Nimble-Package-Catalog NPC-AREQ21 (Cross-Repo-Source-Consumption
   ## §4.2a.2b): each locked catalog package becomes a Nim source producer
   ## of the build -- ``producerMaterializedAuxPaths["nimble:<name>"]`` holds
-  ## its `<store tree>/<srcDir>`, read from its version record with no
+  ## its `<store tree>/<srcDir>`, then each `<store tree>/<entry>` of its
+  ## record's `paths` (NPC-M18), read from its version record with no
   ## provider run and no sub-build (SC-12) -- in the lock's topological
   ## order, then name. ``attachProducerAuxRefs`` puts the roots on every Nim
   ## compile in that order; the tool-identity resolver returns them.
@@ -6163,25 +6164,34 @@ proc registerNimbleCatalogProducers*(report: NimbleSourcesReport) =
   nimbleCatalogChannelKeys.clear()
   for p in report.packages:
     let selector = NimbleCatalogSelectorPrefix & p.row.name
+    # NPC-M18: the source directory, then the record's `paths` entries.
     producerMaterializedAuxPaths[selector] =
-      ProducerAuxPaths(nimPathDirs: @[p.srcPath])
+      ProducerAuxPaths(nimPathDirs: p.packageRoots)
     if p.developDir.len > 0:
       # NPC-AREQ27: a develop sibling replaces the store tree. No digest
       # names a working tree, so the key takes the content of the source
-      # directory the compile is handed (Cross-Repo-Source-Consumption §4.3
-      # rule 2): any edit under it moves every compile's key. A tree that
-      # cannot be read fails the build rather than key on a partial digest.
+      # directories the compile is handed (Cross-Repo-Source-Consumption
+      # §4.3 rule 2): any edit under one moves every compile's key. A tree
+      # that cannot be read fails the build rather than key on a partial
+      # digest.
       producerMaterializedSourceRoots[selector] = p.developDir
-      let content = producerChannelContent(selector,
-        [ProducerChannelDir(channel: "nimpath", path: p.srcPath)])
+      var dirs: seq[ProducerChannelDir]
+      for d in p.packageRoots:
+        dirs.add ProducerChannelDir(channel: "nimpath", path: d)
+      let content = producerChannelContent(selector, dirs)
       if not content.complete:
         raise newException(NimbleDevelopError, "the develop sibling of " &
           selector & " cannot be read (" & content.failure & ")")
       nimbleCatalogChannelKeys[selector] = "develop:" & content.digest
     else:
       producerMaterializedSourceRoots[selector] = p.storePath
-      nimbleCatalogChannelKeys[selector] = "blake3:" & p.row.tree & "/" &
+      # A package without `paths` keeps the key it had before they were
+      # applied; each entry is appended, so the key names every root.
+      var key = "blake3:" & p.row.tree & "/" &
         relativePath(p.srcPath, p.storePath, '/')
+      for d in p.pathDirs:
+        key.add "+" & relativePath(d, p.storePath, '/')
+      nimbleCatalogChannelKeys[selector] = key
     nimbleCatalogSelectorOrder.add selector
 
 proc foldNimbleCatalogChannels*(actions: var seq[BuildAction]) =

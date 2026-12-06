@@ -25,7 +25,11 @@
 ##   present in the source store -- verified in place when already there,
 ##   so a warm build evaluates no fetch edge and opens no connection
 ##   (NPC-AREQ29 claim 3); otherwise fetched by `nimble.fetch` edges from the
-##   index's declared mirrors (NPC-AREQ20).
+##   index's declared mirrors (NPC-AREQ20). Each package's `--path:` roots
+##   are its `srcDir`, then each of its record's `paths` entries in record
+##   order, every one checked to stay inside the verified tree; the modules
+##   under the `paths` entries count in the module collision check
+##   (``layoutModuleCollisions``).
 
 import std/[algorithm, options, os, sequtils, sets, strutils, tables, times]
 
@@ -413,6 +417,10 @@ type
     srcPath*: string
       ## `<storePath>/<srcDir>`, the `--path` entry; under a develop
       ## override, the sibling's source directory
+    pathDirs*: seq[string]
+      ## `<storePath>/<entry>` of each effective `paths` entry of the record,
+      ## in record order: the `--path` entries after ``srcPath``. Under a
+      ## develop override, the sibling's own `paths` in its checkout
     developDir*: string
       ## the develop sibling that replaces the store tree on `--path`
       ## (NPC-AREQ27); "" when the store tree is built
@@ -427,9 +435,10 @@ type
     fetchEdges*: int       ## `nimble.fetch` edges whose executor ran
     storePaths*: Table[string, string] ## name -> verified store tree
     nimPathDirs*: seq[string]
-      ## `<store tree>/<srcDir>` of every package, in the build order: the
-      ## Nim source roots the compile edges receive (`--path:`) and the
-      ## lines of `repro.paths`
+      ## the roots of every package (``packageRoots``: `<store tree>/<srcDir>`
+      ## then its `paths` entries), packages in the build order: the Nim
+      ## source roots the compile edges receive (`--path:`) and the lines of
+      ## `repro.paths`
     configuredMirrors*: seq[ConfiguredMirror]
     natives*: seq[NativeOverride]
       ## the native overrides (`[[native]]`, NPC-AREQ24) of the pinned
@@ -464,6 +473,94 @@ proc recordSrcDir*(rec: VersionRecord; p: NimblePlatform;
       "on the Nim version (`" & undecided & "`), " &
       "and the lock records no Nim: declare `uses: nim` and re-lock")
   e.layout.srcDir
+
+proc recordPaths*(rec: VersionRecord; p: NimblePlatform;
+                  nim = none(NimVersionValue)): seq[string] =
+  ## The record's `paths` (Nimble's extra search directories of a package)
+  ## on platform ``p`` (at Nim ``nim``): the plain list, then every
+  ## conditional entry whose condition holds there, in record order (an
+  ## append extends, an assignment replaces). Raises ``NimbleLockError``
+  ## for an entry whose condition depends on the Nim version when ``nim``
+  ## is none.
+  let e = effectiveLayout(rec, p, nim)
+  let undecided = e.undecidedText({rfPaths})
+  if undecided.len > 0:
+    raise newException(NimbleLockError, "the record's paths depend " &
+      "on the Nim version (`" & undecided & "`), " &
+      "and the lock records no Nim: declare `uses: nim` and re-lock")
+  e.layout.paths
+
+proc packageRoots*(p: LockedNimblePackage): seq[string] =
+  ## The package's `--path:` roots in order: its source directory, then its
+  ## `paths` entries in record order.
+  result = @[p.srcPath]
+  result.add p.pathDirs
+
+proc treeSubdir*(root, rel: string; dir: var string): string =
+  ## Checks ``rel`` (a record's `srcDir` or `paths` entry, the generator's
+  ## reading of a hostile `.nimble`) as a directory of the tree ``root``:
+  ## not absolute, no `..` component, an existing directory, and -- with
+  ## links resolved -- still inside ``root``. Sets ``dir`` and returns ""
+  ## when it is one; otherwise returns why not ("leaves", "missing" or
+  ## "links out").
+  let r = rel.replace('\\', '/')
+  var parts: seq[string]
+  for c in r.split('/'):
+    if c.len > 0 and c != ".": parts.add c
+  if r.isAbsolute or ".." in parts:
+    return "leaves"
+  let d = if parts.len == 0: root else: root / parts.join("/")
+  if not dirExists(d):
+    return "missing"
+  try:
+    let realRoot = expandFilename(root)
+    let realDir = expandFilename(d)
+    if realDir != realRoot and
+        not realDir.startsWith(realRoot & DirSep):
+      return "links out"
+  except OSError:
+    return "missing"
+  dir = d
+  ""
+
+proc treeModules*(dir: string): seq[string] =
+  ## The top-level module names of a source directory of a verified tree:
+  ## `<dir>/<name>.nim`, as the generator lists them for a record.
+  if not dirExists(dir):
+    return
+  for kind, path in walkDir(dir):
+    if kind in {pcFile, pcLinkToFile} and path.endsWith(".nim"):
+      let name = extractFilename(path)[0 ..< extractFilename(path).len - 4]
+      if name.len > 0 and name notin result: result.add name
+  result.sort()
+
+proc layoutModuleCollisions*(packages: openArray[LockedNimblePackage]):
+    seq[string] =
+  ## The module collision check (NPC-AREQ18, threat model G16) with the
+  ## modules under each package's `paths` entries counted as the package's
+  ## modules: a module two packages export, through `srcDir` or `paths`,
+  ## refuses the build, naming both, as the solve refuses a `srcDir`
+  ## collision. A record lists only the modules under its `srcDir`, so the
+  ## modules are read from the trees once they are present: those directly
+  ## under the source directory the compile is handed (in a store tree,
+  ## the `<srcDir>/<name>.nim` the generator lists in the record; under a
+  ## develop override, the checkout's) and those directly under each
+  ## `paths` entry. Nothing is checked unless some
+  ## package has a `paths` entry: the solve refused the `srcDir` collisions.
+  var hasPaths = false
+  for p in packages:
+    if p.pathDirs.len > 0: hasPaths = true
+  if not hasPaths:
+    return
+  var owners: seq[tuple[who: string; modules: seq[string]]]
+  for p in packages:
+    var modules = treeModules(p.srcPath)
+    for d in p.pathDirs:
+      for m in treeModules(d):
+        if m notin modules: modules.add m
+    owners.add ("nimble:" & p.row.name & " " & versionText(p.record.version),
+      modules)
+  moduleCollisions(owners)
 
 proc nimbleBuildOrder*(packages: seq[LockedNimblePackage]):
     seq[LockedNimblePackage] =
@@ -657,26 +754,50 @@ proc prepareLockedNimbleSources*(projectRoot, lockPath: string;
     except NimbleLockError as e:
       refusals.add "nimble:" & p.row.name & " " & p.version & ": " & e.msg
       continue
-    var parts: seq[string]
-    for c in srcDir.split('/'):
-      if c.len > 0 and c != ".": parts.add c
     # The record's `srcDir` is the generator's reading of a hostile
-    # `.nimble`: a path that leaves the tree would hand the compile a
-    # directory no digest covers.
-    if srcDir.isAbsolute or ".." in parts:
+    # `.nimble`: a path that leaves the tree, by name or through a link,
+    # would hand the compile a directory no digest covers. The same check
+    # as each `paths` entry's below.
+    let srcWhy = treeSubdir(p.storePath, srcDir, p.srcPath)
+    if srcWhy.len > 0:
       refusals.add "nimble:" & p.row.name & " " & p.version & ": the " &
-        "record's srcDir " & srcDir.escape() & " leaves the package's tree"
+        "record's srcDir " & srcDir.escape() &
+        (case srcWhy
+         of "leaves": " leaves the package's tree"
+         of "links out": " links out of the package's tree"
+         else: " is not a directory of the verified tree " & p.storePath)
       continue
-    p.srcPath = if parts.len == 0: p.storePath
-                else: p.storePath / parts.join("/")
-    if not dirExists(p.srcPath):
-      refusals.add "nimble:" & p.row.name & " " & p.version & ": the " &
-        "record's srcDir " & srcDir.escape() & " is not a directory of " &
-        "the verified tree " & p.storePath
+    # NPC-M18: each effective `paths` entry, relative to the package's
+    # tree and checked like `srcDir`, follows the source directory on
+    # `--path`, in record order.
+    var entries: seq[string]
+    try:
+      entries = recordPaths(p.record, platform, solvedNim)
+    except NimbleLockError as e:
+      refusals.add "nimble:" & p.row.name & " " & p.version & ": " & e.msg
       continue
-    result.nimPathDirs.add p.srcPath
+    var bad = false
+    for entry in entries:
+      var dir = ""
+      let why = treeSubdir(p.storePath, entry, dir)
+      if why.len > 0:
+        bad = true
+        refusals.add "nimble:" & p.row.name & " " & p.version & ": the " &
+          "record's paths entry " & entry.escape() &
+          (case why
+           of "leaves": " leaves the package's tree"
+           of "links out": " links out of the package's tree"
+           else: " is not a directory of the verified tree " & p.storePath)
+      elif dir notin p.pathDirs and dir != p.srcPath:
+        p.pathDirs.add dir
+    if bad:
+      continue
+    result.nimPathDirs.add p.packageRoots
   if refusals.len > 0:
     nimbleError(refusals.join("\n  "))
+  let collisions = layoutModuleCollisions(anchored)
+  if collisions.len > 0:
+    nimbleError(collisions.join("\n  "))
   result.packages = anchored
 
 proc nimConditionsOf(rec: VersionRecord):
