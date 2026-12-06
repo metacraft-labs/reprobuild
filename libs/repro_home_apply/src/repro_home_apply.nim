@@ -37,6 +37,7 @@ import repro_home_apply/materialize_files
 import repro_home_apply/materialize_managed_blocks
 import repro_home_apply/materialize_launchers
 import repro_home_apply/current_rotation
+import repro_home_apply/completion_tree
 import repro_home_apply/partial_recovery
 import repro_home_apply/stow
 import repro_home_apply/suppression
@@ -60,6 +61,7 @@ export materialize_files
 export materialize_managed_blocks
 export materialize_launchers
 export current_rotation
+export completion_tree
 export partial_recovery
 export stow
 export suppression

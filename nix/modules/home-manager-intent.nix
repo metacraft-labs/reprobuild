@@ -55,6 +55,19 @@
 # hm-session-vars.sh (`eval "$(brew shellenv)"`, path_helper) must
 # re-prepend this one after it.
 #
+# The profile's shell completion (the home-profile design,
+# "Shell Completion Of Profile Packages" §2a): on the same hosts the
+# evaluation carries `profileShare`, the stable directory of the active
+# generation's completion tree (output `reprobuild.intent.profileShare`), and
+# the `environment` category makes the shells read it with the text
+# `reprobuild.lib.completionInitTexts` gives -- the text `repro home apply`
+# writes where it applies the environment itself: into
+# programs.bash.initExtra and programs.zsh.initContent (effective where Home
+# Manager manages that shell; the Zsh text runs before Home Manager's own
+# compinit), and into xdg.configFile."fish/conf.d/repro-home-completion.fish",
+# which every fish reads. A Bash Home Manager does not manage still finds the
+# tree through bash-completion's PATH lookup next to `profileBin`.
+#
 # User documentation: docs/users/content/reference/nix-library.md (options and
 # functions) and the guide
 # docs/users/content/guides/machines/drive-home-manager-from-a-profile.md.
@@ -123,6 +136,24 @@ let
     inherit (config.home) homeDirectory;
     xdgStateHome = config.xdg.stateHome;
   };
+
+  # Where the shell-completion tree of the active generation is, on the same
+  # hosts (null otherwise, or when the export predates it).
+  profileShare = reprobuildLib.profileSharePath {
+    inherit (result) evaluation;
+    inherit (config.home) homeDirectory;
+    xdgStateHome = config.xdg.stateHome;
+  };
+  completionTexts =
+    if profileShare == null then
+      {
+        bash = "";
+        zsh = "";
+        fish = "";
+      }
+    else
+      reprobuildLib.completionInitTexts profileShare;
+  activateCompletion = cfg.environment.enable && profileShare != null;
 
   describe = e: "${e.category}: ${e.id}: ${e.reason}";
   policyMessages =
@@ -285,6 +316,11 @@ in
       readOnly = true;
       description = "The directory holding the launchers of the concerns reprobuild applies on this host (output). It is set when the host's `hosts:` entry gives reprobuild `packages` or `applications` and leaves `environment` to Nix, and is `null` otherwise. The `environment` category puts it first on `home.sessionPath`.";
     };
+    profileShare = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      readOnly = true;
+      description = "The directory of the active generation's shell-completion tree (output). Set on the same hosts as `profileBin`, when the export publishes it, and `null` otherwise. The `environment` category makes Bash and Zsh read it through `programs.bash.initExtra` and `programs.zsh.initContent` (only where Home Manager manages that shell) and Fish through `fish/conf.d/repro-home-completion.fish`.";
+    };
     unmapped = lib.mkOption {
       type = lib.types.listOf (lib.types.attrsOf lib.types.str);
       readOnly = true;
@@ -300,7 +336,7 @@ in
   config = lib.mkIf cfg.enable {
     reprobuild.intent = {
       inherit (result) evaluation;
-      inherit profileBin;
+      inherit profileBin profileShare;
       # Forcing the source check here makes a refused mapping fail the
       # evaluation even for a host whose profile selects no package.
       unmapped = builtins.seq checkedSources mapped.unmapped;
@@ -319,6 +355,14 @@ in
         mapped.sessionPath
       ]
     );
+    # The profile's shell completion: before Home Manager's own fpath entries
+    # (order 520) and compinit (570), so a compinit that runs after it scans
+    # the tree too.
+    programs.bash.initExtra = lib.mkIf activateCompletion completionTexts.bash;
+    programs.zsh.initContent = lib.mkIf activateCompletion (lib.mkOrder 515 completionTexts.zsh);
+    xdg.configFile."fish/conf.d/repro-home-completion.fish" = lib.mkIf activateCompletion {
+      text = completionTexts.fish;
+    };
 
     assertions = map (r: {
       assertion = false;

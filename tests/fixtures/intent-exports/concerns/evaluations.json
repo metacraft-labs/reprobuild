@@ -1546,6 +1546,10 @@
       "profileBin": {
         "base": "xdgStateHome",
         "path": "repro/home/current/bin"
+      },
+      "profileShare": {
+        "base": "xdgStateHome",
+        "path": "repro/home/current/share"
       }
     },
     "aarch64-linux": {
@@ -1666,6 +1670,10 @@
       "profileBin": {
         "base": "xdgStateHome",
         "path": "repro/home/current/bin"
+      },
+      "profileShare": {
+        "base": "xdgStateHome",
+        "path": "repro/home/current/share"
       }
     },
     "x86_64-darwin": {
@@ -1786,6 +1794,10 @@
       "profileBin": {
         "base": "home",
         "path": "Library/Application Support/repro/home/current/bin"
+      },
+      "profileShare": {
+        "base": "home",
+        "path": "Library/Application Support/repro/home/current/share"
       }
     },
     "aarch64-darwin": {
@@ -1906,6 +1918,10 @@
       "profileBin": {
         "base": "home",
         "path": "Library/Application Support/repro/home/current/bin"
+      },
+      "profileShare": {
+        "base": "home",
+        "path": "Library/Application Support/repro/home/current/share"
       }
     },
     "x86_64-windows": {
@@ -2018,6 +2034,10 @@
       "profileBin": {
         "base": "localAppData",
         "path": "repro/home/bin"
+      },
+      "profileShare": {
+        "base": "localAppData",
+        "path": "repro/home/share"
       }
     },
     "aarch64-windows": {
@@ -2130,6 +2150,10 @@
       "profileBin": {
         "base": "localAppData",
         "path": "repro/home/bin"
+      },
+      "profileShare": {
+        "base": "localAppData",
+        "path": "repro/home/share"
       }
     }
   }

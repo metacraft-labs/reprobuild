@@ -45,6 +45,7 @@ import ./materialize_files
 import ./materialize_managed_blocks
 import ./materialize_launchers
 import ./current_rotation
+import ./completion_tree
 import ./partial_recovery
 import ./stow
 import ./suppression
@@ -1699,6 +1700,21 @@ proc verifyManifestDigests(stateDir: string; store: var Store;
   let manifestBytes = readCasBlob(store, manifestKey)
   let manifest = decodeManifestBytes(manifestBytes)
   outVerified = 0
+  # The shell-completion tree (the home-profile design,
+  # "No-Op Detection", item 6): a generation an older repro wrote has no
+  # tree, so it is not a no-op where this build stages one -- the same
+  # generation id is re-applied into its directory and gains it. Every
+  # recorded entry must still resolve to a file.
+  when CompletionTreeSupported:
+    if not manifest.completionsRecorded:
+      return false
+    var rels: seq[string]
+    for c in manifest.exportedCompletions:
+      rels.add c.shareRelativePath
+    if not completionTreeIntact(generationDir(stateDir, activeGenIdHex),
+        rels):
+      return false
+    outVerified += rels.len
   # Generated files: postWriteDigest matches live content (for owned/
   # merged) or stow source still resolves (for stow-symlink / stow-
   # junction; phase A treats both as "live link exists").
@@ -3634,6 +3650,38 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
           generationBinDir(opts.stateDir, activeGenIdHex), perGenBin,
           carriedCommands(prevManifest.get, written).filterIt(
             it.commandName notin adoptedCommandNames))
+      # The shell-completion tree (the home-profile design,
+      # "Shell Completion Of Profile Packages" §2): linked from the realized
+      # prefixes of the packages this apply realized. An adopt realizes only
+      # the packages owning the adopted addresses (application bundles,
+      # which carry no tree entries), so it re-creates the active
+      # generation's entries as recorded.
+      var completionEntries: seq[CompletionEntry]
+      var completionsStaged = false
+      when CompletionTreeSupported:
+        if not opts.recordOnlyGeneratedFiles:
+          if adoptOnly:
+            if prevManifest.isSome and prevManifest.get.completionsRecorded:
+              for c in prevManifest.get.exportedCompletions:
+                if c.packageId in adoptedIds:
+                  continue
+                var shell = csBash
+                for s in CompletionShell:
+                  if $s == c.shell: shell = s
+                var key: PrefixIdBytes
+                for i in 0 ..< 32:
+                  key[i] = c.realizedPrefixId[i]
+                completionEntries.add CompletionEntry(packageId: c.packageId,
+                  shell: shell, shareRelativePath: c.shareRelativePath,
+                  targetPath: c.targetPath, prefixId: key)
+              completionEntries.add planCompletionEntries(realized)
+              completionsStaged = true
+          else:
+            completionEntries = planCompletionEntries(realized)
+            completionsStaged = true
+          if completionsStaged:
+            stageCompletionTree(generationDir(opts.stateDir,
+              generationIdHex(candidateId)), completionEntries)
       if shouldKillAfter(9):
         raiseKilledByTestHook(9)
 
@@ -3677,6 +3725,16 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
         # (Store-And-Installation-Layout.md § macOS Application Bundles).
         for appRes in planAppBundleActivations(realized, opts.homeDir):
           desiredResources.resources[appRes.address] = appRes
+        # One completion block per present shell, naming the stable
+        # `<state-dir>/current/share`, when this host's environment is
+        # Reprobuild's and the tree has any entry. Where Nix applies the
+        # environment the Nix side activates the tree (`profileShare`).
+        if completionsStaged and hcEnvironment in owned:
+          for blockRes in planCompletionBlocks(completionEntries,
+              absolutePath(profileShareDir(opts.stateDir)), opts.homeDir,
+              presentShells()):
+            if blockRes.address notin desiredResources.resources:
+              desiredResources.resources[blockRes.address] = blockRes
       # M69 Phase C follow-up: defence-in-depth layer 1. The four
       # POSIX/macOS home drivers (`gsettings`, `defaults`,
       # `systemd_user`, `launchd_user`) interpolate operator-controlled
@@ -4294,6 +4352,16 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
         manifest.concernsDeclared = applied.declared
         if applied.declared:
           manifest.ownedConcerns = concernNames(owned)
+      # Schema 4: the generation's completion tree, possibly empty.
+      if completionsStaged:
+        manifest.completionsRecorded = true
+        manifest.exportedCompletions = @[]
+        for e in completionEntries:
+          manifest.exportedCompletions.add ExportedCompletion(
+            packageId: e.packageId, shell: $e.shell,
+            shareRelativePath: e.shareRelativePath,
+            targetPath: e.targetPath,
+            realizedPrefixId: digestFromKey(e.prefixId))
       let manifestBytes = encodeManifest(manifest)
 
       # Build the envelope before rotation; writeGeneration also

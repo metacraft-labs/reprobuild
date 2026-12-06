@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22819,
-      "suite": 5368
+      "case": 22822,
+      "suite": 5369
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27159,
+      "nim-unittest": 27163,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28187,
+    "itemsTotal": 28191,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22819,
-    "casesAddressableThroughTheSurface": 21497,
+    "caseItemsInCatalog": 22822,
+    "casesAddressableThroughTheSurface": 21500,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22790,
+    "distinctCaseIdentities": 22793,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3462,
-      "compared": 3471,
+      "agree": 3463,
+      "compared": 3472,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3471,
+    "sourcesAddressableThroughTheSurface": 3472,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3479,
-    "trackedStaticCaseCount": 21913
+    "trackedNimSuiteSources": 3480,
+    "trackedStaticCaseCount": 21916
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "5481aa244c3cb51dce98715af4214cb0b2e8f3e6799aef75cf3d87deac4065a4"
+    "sha256": "40ed844f3970563f8b612c40a2aed734348d45c65def2768a6f37ad3e2998d0f"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2194,6 +2194,7 @@
     "tests/e2e/cmake-path-hermeticity/t_cmake_actions_declare_their_path.nim",
     "tests/e2e/cmake-trycompile-reuse/t_cmake_trycompile_probes_are_served_across_configures.nim",
     "tests/e2e/configurable-system/t_e2e_configurable_system_in_dsl.nim",
+    "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim",
     "tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim",

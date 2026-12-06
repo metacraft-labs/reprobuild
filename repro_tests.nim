@@ -20317,6 +20317,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_prefix_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim",
+    binary: "build/test-bin/t_e2e_cs_m8d_home_apply_package_completes",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_prefix_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim",
     binary: "build/test-bin/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests",
     defines: @[],

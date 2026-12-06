@@ -18,6 +18,10 @@
 #   profileBinPath     an evaluation's `profileBin` -> the absolute directory
 #                      holding the launchers of the concerns Reprobuild
 #                      applies, for the Nix side to put on PATH
+#   profileSharePath   an evaluation's `profileShare` -> the absolute directory
+#                      of the profile's shell-completion tree
+#   completionInitTexts  a tree directory -> the Bash, Zsh and Fish text that
+#                      makes each shell read it
 #   homeManagerFacts   a Home Manager configuration -> host facts, the Nix
 #                      side of `repro home compare` (homeEquivalenceCheck
 #                      runs the comparison as a check)
@@ -87,6 +91,13 @@ in
   # `packages` / `applications` and Nix the environment (the evaluation's
   # `profileBin`), or null (nix/lib/intent.nix).
   inherit (intent) profileBinPath;
+
+  # `profileSharePath { evaluation, homeDirectory, xdgStateHome ? <home>/.local/state }`
+  # -> the absolute directory of the active generation's shell-completion
+  # tree on such a host (the evaluation's `profileShare`), or null; and
+  # `completionInitTexts <dir>` -> `{ bash; zsh; fish; }`, the text that makes
+  # each shell read it (nix/lib/intent.nix).
+  inherit (intent) profileSharePath completionInitTexts;
 
   # `hostSystemManagement { host, snapshot ? null, document ? null }` ->
   # `{ host, managed = "here" | "elsewhere", managedBy }`: who manages a

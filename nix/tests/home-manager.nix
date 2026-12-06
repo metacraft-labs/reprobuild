@@ -152,7 +152,7 @@ let
   # MESSAGES cannot be read from a real Home Manager evaluation -- only the
   # failure, which `fails` below asserts on the real one. To check that the
   # messages name the entries, the same module is also evaluated with
-  # `lib.evalModules` against a minimal declaration of the six Home Manager
+  # `lib.evalModules` against a minimal declaration of the nine Home Manager
   # options it writes (justified stand-in: it reads nothing back from them,
   # and stands in only for reading `assertions` unchecked).
   hmOptionsStub = {
@@ -180,6 +180,19 @@ let
       warnings = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ ];
+      };
+      # Written by the environment category's shell completion.
+      programs.bash.initExtra = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+      };
+      programs.zsh.initContent = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+      };
+      xdg.configFile = lib.mkOption {
+        type = lib.types.attrsOf lib.types.raw;
+        default = { };
       };
     };
   };
@@ -523,6 +536,37 @@ let
     )
     && !(lib.elem expected envOff.home.sessionPath);
 
+  # The profile's shell completion (the home-profile design,
+  # "Shell Completion Of Profile Packages" §2a): on server (Reprobuild's
+  # packages, Nix's environment) the evaluation carries `profileShare`, the
+  # module resolves it like `profileBin`, and the environment category writes
+  # the Bash, Zsh and Fish text naming it; m1 and home-pc get none, and the
+  # category switched off writes nothing.
+  concernsProfileShareOk =
+    let
+      expected =
+        if isDarwin then
+          "/Users/gm7/Library/Application Support/repro/home/current/share"
+        else
+          "/home/gm7/.local/state/repro/home/current/share";
+      fishFile = cfg: cfg.xdg.configFile."fish/conf.d/repro-home-completion.fish" or null;
+      envOff = concernsConfig "server" { reprobuild.intent.environment.enable = false; };
+      shells = concernsConfig "server" {
+        programs.bash.enable = true;
+        programs.zsh.enable = true;
+      };
+    in
+    concernsServer.reprobuild.intent.evaluation.profileShare.base == (if isDarwin then "home" else "xdgStateHome")
+    && concernsServer.reprobuild.intent.profileShare == expected
+    && lib.hasInfix "${expected}/fish/vendor_completions.d" (fishFile concernsServer).text
+    && lib.hasInfix expected shells.programs.bash.initExtra
+    && lib.hasInfix "${expected}/zsh/site-functions" shells.programs.zsh.initContent
+    && concernsM1.reprobuild.intent.profileShare == null
+    && !(concernsM1.reprobuild.intent.evaluation ? profileShare)
+    && fishFile concernsM1 == null
+    && concernsHomePc.reprobuild.intent.profileShare == null
+    && fishFile envOff == null;
+
   # Realization sources, from the shared fixture
   # tests/fixtures/realization-sources/cases.nix with real derivations: a
   # package comes from the named set or derivation instead of `pkgs`, a
@@ -570,6 +614,7 @@ let
     realization-sources-refusals-fail = sourcedRefusalsOk;
     realization-sources-unresolved-is-unmapped = sourcedUnresolvedOk;
     concerns-profile-bin = concernsProfileBinOk;
+    concerns-profile-share = concernsProfileShareOk;
     concerns-complement-defaults = concernsOk;
     concerns-package-split = concernsPackagesOk;
     concerns-overridable = concernsOverrideOk;

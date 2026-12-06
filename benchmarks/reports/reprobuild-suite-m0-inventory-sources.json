@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3479,
+    "nimTestBinaries": 3480,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
-    "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3543
+    "staticallyDetectedRuntimeCompilerFlowTests": 170,
+    "testEntries": 3544
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,7 +1941,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1996,
+      "integration": 1997,
       "platform/destructive": 214,
       "pure unit": 877,
       "unclassified": 423
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3479,
+    "nimTestBinaryCount": 3480,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3543
+    "testEntryCount": 3544
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -3651,6 +3651,28 @@
         }
       ],
       "source": "tests/e2e/cmake-trycompile-reuse/t_cmake_trycompile_probes_are_served_across_configures.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "",
+          "callableReachable": true,
+          "commandVariableExecuted": false,
+          "directExecutionLine": false,
+          "enclosingCallable": "applyOptions",
+          "executedVariables": [],
+          "line": 211,
+          "path": "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim",
+          "patterns": [
+            "repro-compile-profile-edge"
+          ],
+          "runtimeCompilerApi": "compileProfileToRbpi",
+          "runtimeCompilerApiModule": "repro_profile_compile",
+          "snippet": "let artifact = compileProfileToRbpi(result.profilePath,"
+        }
+      ],
+      "source": "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim"
     },
     {
       "class": "integration",
@@ -41159,6 +41181,31 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_cs_m8d_home_apply_package_completes",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_home_apply",
+        "repro_home_generations",
+        "repro_home_intent",
+        "repro_home_rollback",
+        "repro_local_store",
+        "repro_profile_compile",
+        "repro_profile_intent",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {
