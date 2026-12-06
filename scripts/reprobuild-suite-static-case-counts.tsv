@@ -1700,6 +1700,7 @@ tests/e2e/cmake-develop/t_e2e_repro_develop_cmake.nim	nim	3
 tests/e2e/cmake-path-hermeticity/t_cmake_actions_declare_their_path.nim	nim	4
 tests/e2e/cmake-trycompile-reuse/t_cmake_trycompile_probes_are_served_across_configures.nim	nim	2
 tests/e2e/configurable-system/t_e2e_configurable_system_in_dsl.nim	nim	4
+tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim	nim	4
 tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim	nim	9
 tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim	nim	5
 tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim	nim	2
@@ -2398,6 +2399,7 @@ tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim
 tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim	nim	1
 tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim	nim	1
 tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim	nim	3
+tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim	nim	3
 tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim	nim	18
 tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim	nim	1
 tests/integration/t_hooks_ensure_restores_dispatcher_displaced_by_prek.nim	nim	1
@@ -3140,7 +3142,7 @@ tests/integration/t_workspace_manifests_snapshot_round_trip.nim	nim	5
 tests/integration/t_workspace_manifests_variant_manifest_round_trip.nim	nim	5
 tests/integration/t_workspace_manifests_workspace_local_round_trip.nim	nim	7
 tests/integration/t_workspace_marker_accepts_committed_lock_only_repo.nim	nim	1
-tests/integration/t_workspace_membership_enable_disable.nim	nim	4
+tests/integration/t_workspace_membership_enable_disable.nim	nim	6
 tests/integration/t_workspace_metadata_branch_round_trips_through_reader.nim	nim	5
 tests/integration/t_workspace_metadata_branch_survives_init_and_status.nim	nim	3
 tests/integration/t_workspace_metadata_resolves_at_a_git_revision.nim	nim	4
@@ -3398,7 +3400,7 @@ tests/unit/t_m9r83_install_mirror_publish.nim	nim	9
 tests/unit/t_m9r8_dispatcher_gate.nim	nim	5
 tests/unit/t_m9r9_auto_recurse.nim	nim	20
 tests/unit/t_managed_hook_release_records.nim	nim	6
-tests/unit/t_manifest_editor_edge_cases.nim	nim	28
+tests/unit/t_manifest_editor_edge_cases.nim	nim	31
 tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim	nim	6
 tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim	nim	3
 tests/unit/t_manifest_editor_places_a_new_scalar_with_the_scalars.nim	nim	1

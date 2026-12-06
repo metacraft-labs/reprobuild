@@ -72,6 +72,13 @@
 #     `PATH` (`profileBinPath`; Gradual-Nix-To-Reprobuild-Migration.md
 #     §Concern-scoped apply, "The profile's commands"). Absent otherwise. A
 #     document without that row is refused for such a host.
+#   * profile share: for the same hosts, `profileShare` -- where the active
+#     generation's shell-completion tree is (`concerns.profileShare.<system>`,
+#     the same shape) -- so the Nix side makes the shells read it
+#     (`profileSharePath`, `completionInitTexts`;
+#     the home profile's "Shell Completion Of Profile
+#     Packages" §2a). A document without that row is NOT refused (an older
+#     repro's export): the evaluation then carries no `profileShare`.
 #   * system: who manages the host's system scope, and how (GM10 and
 #     ReproOS add-on mode; Gradual-Nix-To-Reprobuild-Migration.md §Hosts,
 #     feature 2) -- from `intent.hostSystems`: `{ managed = "elsewhere";
@@ -346,6 +353,16 @@ let
         doc.concerns.packages.${system}
           or (throw "reprobuild.lib.readIntent: host ${selectedHost} declares the concerns Reprobuild applies, but the document carries no package classification for ${system} (concerns.packages.${system}); it was produced by a repro that does not publish one -- re-export");
       packageKey = p: if p.version == "" then p.name else "${p.name}@${p.version}";
+      # The completion tree's directory, for the same hosts; optional (see
+      # the header).
+      profileShareRow =
+        let
+          location = doc.concerns.profileShare.${system} or null;
+        in
+        if location == null || !(location ? base) || !(location ? path) then
+          null
+        else
+          { inherit (location) base path; };
       # Reprobuild writes launchers (`packages` / `applications`) and Nix
       # writes the shell environment: the launchers' directory is Nix's to
       # put on PATH.
@@ -400,7 +417,13 @@ let
         system = systemManagementOf doc selectedHost;
       }
       // (if applies == null then { } else { inherit applies; })
-      // (if needsProfileBin then { inherit profileBin; } else { });
+      // (if needsProfileBin then { inherit profileBin; } else { })
+      // (
+        if needsProfileBin && profileShareRow != null then
+          { profileShare = profileShareRow; }
+        else
+          { }
+      );
 
   # The derivation IFD mode imports: `repro home export` of `profileDir` for
   # `host`, run by the packaged `repro` in the build sandbox with a private
@@ -489,6 +512,97 @@ let
       "${xdgStateHome}/${location.path}"
     else
       throw "reprobuild.lib.profileBinPath: the profile bin directory of ${evaluation.host} on ${evaluation.target} is under `${location.base}`, which a Nix consumer does not manage";
+  # The absolute directory an evaluation's `profileShare` names (the active
+  # generation's shell-completion tree), resolved like `profileBinPath`; null
+  # when the evaluation carries none. `localAppData` is refused.
+  profileSharePath =
+    {
+      evaluation,
+      homeDirectory,
+      xdgStateHome ? "${homeDirectory}/.local/state",
+    }:
+    let
+      location = evaluation.profileShare or null;
+    in
+    if location == null then
+      null
+    else if location.base == "home" then
+      "${homeDirectory}/${location.path}"
+    else if location.base == "xdgStateHome" then
+      "${xdgStateHome}/${location.path}"
+    else
+      throw "reprobuild.lib.profileSharePath: the completion tree of ${evaluation.host} on ${evaluation.target} is under `${location.base}`, which a Nix consumer does not manage";
+
+  # The text that makes each shell read the completion tree under `shareDir`
+  # (a `profileSharePath`): `{ bash; zsh; fish; }`. The SAME text
+  # `repro home apply` writes into its blocks where Reprobuild applies the
+  # environment (libs/repro_home_apply/src/repro_home_apply/completion_tree.nim,
+  # `completionBlockText`); keep the two in step. Bash: `shareDir` first on
+  # XDG_DATA_DIRS (bash-completion searches `completions/` under each entry),
+  # and the files sourced when no bash-completion loader is defined. Zsh: the
+  # tree's `site-functions` first on `fpath`, and the functions registered
+  # when `compinit` has already run. Fish: the tree's `vendor_completions.d`
+  # in `fish_complete_path`, after the user's and the administrator's own
+  # completion directories.
+  completionInitTexts =
+    shareDir:
+    let
+      shQuote = s: "'" + builtins.replaceStrings [ "'" ] [ "'\\''" ] s + "'";
+      fishQuote = s: "'" + builtins.replaceStrings [ "\\" "'" ] [ "\\\\" "\\'" ] s + "'";
+    in
+    {
+      bash = ''
+        __repro_share=${shQuote shareDir}
+        case ":''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
+          *":$__repro_share:"*) ;;
+          *) export XDG_DATA_DIRS="$__repro_share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+        esac
+        if ! declare -F _comp_load >/dev/null 2>&1 &&
+           ! declare -F __load_completion >/dev/null 2>&1 &&
+           ! declare -F _completion_loader >/dev/null 2>&1; then
+          for __repro_f in "$__repro_share"/bash-completion/completions/*; do
+            if [ -r "$__repro_f" ]; then . "$__repro_f"; fi
+          done
+          unset __repro_f
+        fi
+        unset __repro_share
+      '';
+      zsh = ''
+        () {
+          local d=${shQuote "${shareDir}/zsh/site-functions"} f w
+          fpath=("$d" ''${fpath:#''${(b)d}})
+          if (( ''${+functions[compdef]} )); then
+            for f in "$d"/_*(N); do
+              autoload -Uz -- "''${f:t}"
+              w='''
+              IFS= read -r w < "$f"
+              if [[ $w == '#compdef '* ]]; then
+                compdef "''${f:t}" ''${''${=''${w#\#compdef }}:#-*}
+              fi
+            done
+          fi
+        }
+      '';
+      fish = ''
+        set -l __repro_d ${fishQuote "${shareDir}/fish/vendor_completions.d"}
+        if not contains -- $__repro_d $fish_complete_path
+            set -l __repro_at 0
+            for __repro_p in $__fish_config_dir/completions $__fish_sysconf_dir/completions
+                set -l __repro_i (contains -i -- $__repro_p $fish_complete_path)
+                and test $__repro_i -gt $__repro_at
+                and set __repro_at $__repro_i
+            end
+            if test $__repro_at -eq 0
+                set -g fish_complete_path $__repro_d $fish_complete_path
+            else if test $__repro_at -ge (count $fish_complete_path)
+                set -g fish_complete_path $fish_complete_path $__repro_d
+            else
+                set -g fish_complete_path $fish_complete_path[1..$__repro_at] $__repro_d $fish_complete_path[(math $__repro_at + 1)..-1]
+            end
+        end
+      '';
+    };
+
   # `evaluate` without the `nixos` fact: a guard that reaches it is refused.
   evaluate = evaluateWith null;
 
@@ -543,6 +657,8 @@ in
 {
   inherit
     profileBinPath
+    profileSharePath
+    completionInitTexts
     selectedPackageNames
     evaluate
     evaluateWith

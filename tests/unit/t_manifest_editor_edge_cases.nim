@@ -9,7 +9,11 @@
 ## `end-of-file-fixer` pre-commit hook rewrites anything else and that rewrite
 ## aborts the commit a `repro ws` verb then makes), malformed input, and the
 ## typed renderers (each round-trips through the strict reader, and the ones
-## that replaced string-built stubs produce the bytes those stubs produced).
+## that replaced string-built stubs produce the bytes those stubs produced),
+## and the state file's empty active project set (Workspace-Manifests.md
+## §"Active Project Set": `projects = []` with no `project`), which the writer,
+## the renderer and the editor record and the strict reader tells apart from
+## the shapes it rejects.
 ##
 ## No mocks: real files where the reader is involved, the real reader.
 
@@ -373,3 +377,92 @@ suite "manifest editor edge cases":
       "branch = \"feature/y\"\nfeature_started = true\n")
     writeWorkspaceBranchWithStarted(dir, "a", "main", featureStarted = false)
     check readFile(path) == src
+
+  test "the empty active set is written as projects = [] with no project":
+    let dir = createTempDir("repro-editor-empty-set-", "")
+    defer: removeDir(dir)
+    createDir(dir / ".repro")
+    let path = workspaceTomlPath(dir)
+    let src = "schema = \"reprobuild.workspace.state.v1\"\n\n" &
+      "# managed by repro; this comment is mine\n[workspace]\n" &
+      "project = \"a\"\nbranch = \"main\"\n"
+    writeFile(path, src)
+    # The editor path: the `project` key gives way to `projects = []`, and
+    # every other key and the hand comment stay.
+    writeWorkspaceProjects(dir, @[])
+    check readFile(path) == src.replace("project = \"a\"\n",
+      "projects = []\n")
+    let st = readWorkspaceLocal(path)
+    check st.workspace.project == ""
+    check st.workspace.projects.len == 0
+    check st.workspace.branch == some("main")
+    check readWorkspaceProjects(dir).len == 0
+    # Idempotent, and an all-empty-names set is the empty set too.
+    writeWorkspaceProjects(dir, @["", ""])
+    check readFile(path) == src.replace("project = \"a\"\n",
+      "projects = []\n")
+    # A branch write keeps the empty set: it is never replaced by a project.
+    writeWorkspaceBranchWithStarted(dir, "b", "feature/y", featureStarted = true)
+    check readWorkspaceLocal(path).workspace.project == ""
+    check readFile(path).contains("projects = []\n")
+    writeWorkspaceBranchWithStarted(dir, "b", "main", featureStarted = false)
+    # Enabling a project again writes the single-project form back.
+    writeWorkspaceProjects(dir, @["a"])
+    check readFile(path) == src
+
+  test "the renderer writes the empty set and it round-trips":
+    let dir = createTempDir("repro-editor-empty-render-", "")
+    defer: removeDir(dir)
+    var local = WorkspaceLocal(schema: schemaWorkspaceStateV1)
+    local.workspace.branch = some("main")
+    let text = workspaceStateText(local)
+    check text == "schema = \"reprobuild.workspace.state.v1\"\n\n" &
+      "[workspace]\nprojects = []\nbranch = \"main\"\n"
+    writeWorkspaceManifestFile(dir / "state.toml", text)
+    let st = readWorkspaceLocal(dir / "state.toml")
+    check st.workspace.project == ""
+    check st.workspace.projects.len == 0
+    check st.workspace.branch == some("main")
+    # The renderer refuses a non-empty set without its primary: that shape
+    # has no serialization the reader accepts.
+    local.workspace.projects = @["a"]
+    expect ManifestEditError:
+      discard workspaceStateText(local)
+    # writeWorkspaceProjects with no state file creates the empty-set file.
+    createDir(dir / "ws")
+    writeWorkspaceProjects(dir / "ws", @[])
+    check readFile(workspaceTomlPath(dir / "ws")) ==
+      "schema = \"reprobuild.workspace.state.v1\"\n\n[workspace]\n" &
+      "projects = []\n"
+
+  test "the state reader tells the empty set from the shapes it rejects":
+    let dir = createTempDir("repro-editor-empty-reader-", "")
+    defer: removeDir(dir)
+    let head = "schema = \"reprobuild.workspace.state.v1\"\n\n[workspace]\n"
+    proc readsAs(body: string): WorkspaceLocal =
+      writeFile(dir / "state.toml", head & body)
+      readWorkspaceLocal(dir / "state.toml")
+    proc rejectedAt(body: string): string =
+      writeFile(dir / "state.toml", head & body)
+      try:
+        discard readWorkspaceLocal(dir / "state.toml")
+        "accepted"
+      except WorkspaceManifestParseError as e:
+        e.keyPath
+    # Accepted: the empty set, alone or beside the other fields.
+    check readsAs("projects = []\n").workspace.project == ""
+    check readsAs("projects = []\nbranch = \"main\"\n").workspace.branch ==
+      some("main")
+    # Accepted: a lone `project` (the single-project set) and both keys.
+    check readsAs("project = \"a\"\n").workspace.project == "a"
+    check readsAs("project = \"a\"\nprojects = [\"a\", \"b\"]\n"
+      ).workspace.projects == @["a", "b"]
+    # Rejected: neither key, so the file records no set at all.
+    check rejectedAt("branch = \"main\"\n") == "workspace.project"
+    check rejectedAt("") == "workspace.project"
+    # Rejected: the empty set beside a primary project contradicts itself.
+    check rejectedAt("project = \"a\"\nprojects = []\n") ==
+      "workspace.projects"
+    # Rejected: an empty primary name, and a non-empty set with no primary.
+    check rejectedAt("project = \"\"\nprojects = []\n") == "workspace.project"
+    check rejectedAt("projects = [\"a\"]\n") == "workspace.project"

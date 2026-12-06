@@ -544,15 +544,38 @@ proc workspaceSettingsText*(cfg: WorkspaceSettings): string =
   assemble(schemaWorkspaceSettingsV1, top, blocks,
     extensionsBlock(cfg.extensions))
 
+proc recordsEmptyProjectSet*(body: WorkspaceBody): bool =
+  ## True when ``body`` is the EMPTY active project set
+  ## (Workspace-Manifests.md §"Active Project Set"): no primary ``project``
+  ## and no ``projects``. On disk that is ``projects = []`` with no
+  ## ``project`` key; the strict reader decodes exactly that file to this
+  ## value and rejects every other file that would decode to it.
+  body.project.len == 0 and body.projects.len == 0
+
+proc stateSetRejection(body: WorkspaceBody): string =
+  ## Why ``body``'s project set has no serialization the strict reader
+  ## accepts, or "" when it has one. A set with members needs its primary:
+  ## the first entry of a non-empty ``projects`` must be ``project``, so a
+  ## set without one cannot be written.
+  if body.project.len == 0 and body.projects.len > 0:
+    return "refusing to record a project set without its primary project " &
+      "name (`projects` is non-empty, `project` is empty)"
+  ""
+
 proc stateWorkspaceEntries(body: WorkspaceBody): seq[RenderEntry] =
   ## The ``[workspace]`` table of the state file, in its fixed key order. The
   ## ``projects`` array is omitted in the single-project steady state (empty,
   ## or one element equal to the primary) and ``feature_started`` is written
-  ## only when true: the reader treats absent and ``false`` alike.
-  result.add(entry("project", tomlStr(body.project)))
-  let ps = body.projects
-  if not (ps.len == 0 or (ps.len == 1 and ps[0] == body.project)):
-    result.add(entry("projects", tomlStrings(ps)))
+  ## only when true: the reader treats absent and ``false`` alike. The EMPTY
+  ## set (``recordsEmptyProjectSet``) is written ``projects = []`` with no
+  ## ``project`` key, the one spelling the reader accepts for it.
+  if recordsEmptyProjectSet(body):
+    result.add(entry("projects", tomlStrings(newSeq[string]())))
+  else:
+    result.add(entry("project", tomlStr(body.project)))
+    let ps = body.projects
+    if not (ps.len == 0 or (ps.len == 1 and ps[0] == body.project)):
+      result.add(entry("projects", tomlStrings(ps)))
   if body.branch.isSome and body.branch.get().len > 0:
     result.add(entry("branch", tomlStr(body.branch.get())))
   if body.feature_started.isSome and body.feature_started.get():
@@ -562,15 +585,17 @@ proc workspaceStateText*(local: WorkspaceLocal): string =
   ## The per-checkout state file (``.repro/workspace-state.toml``,
   ## ``reprobuild.workspace.state.v1``) from a typed value: the
   ## ``[workspace]`` table. Always ``state.v1``, whatever ``local.schema``
-  ## says. Refuses an empty project name, which the strict reader would
-  ## reject later, and a record carrying ``[[manifest]]`` layers: the state
+  ## says. An empty ``project`` with an empty ``projects`` is the empty active
+  ## set and is written as ``projects = []``. Refuses a non-empty set without
+  ## its primary (``stateSetRejection``), which the strict reader would reject
+  ## later, and a record carrying ``[[manifest]]`` layers: the state
   ## file carries none (Workspace-Settings-Files.md §5) and its reader refuses
   ## them, so rendering one would write a file no verb can read. An old
   ## state file's layers are moved to ``repro-workspace.local.toml`` instead
   ## (``workspace_branch.moveLayersToLocalSettings``).
-  if local.workspace.project.len == 0:
-    raise editError("", "workspace.project",
-      "refusing to write a workspace state file with an empty project name")
+  let rejection = stateSetRejection(local.workspace)
+  if rejection.len > 0:
+    raise editError("", "workspace.project", rejection)
   if local.manifest.len > 0:
     raise editError("", "manifest",
       "refusing to write `[[manifest]]` layers into the workspace state " &
@@ -1587,21 +1612,30 @@ proc applyWorkspaceState*(doc: var ManifestDoc; body: WorkspaceBody): bool =
   ## (``project``, ``projects``, ``branch``, ``feature_started``) when they
   ## are added, and the omission rules of ``workspaceStateText`` apply: a
   ## single-project set and a false feature-started mark are removed rather
-  ## than written.
-  if body.project.len == 0:
-    raise editError(doc.path, "workspace.project",
-      "refusing to record an empty project name")
+  ## than written. The empty set replaces ``project`` with ``projects = []``;
+  ## a set with members replaces ``projects = []`` with its ``project``.
+  let rejection = stateSetRejection(body)
+  if rejection.len > 0:
+    raise editError(doc.path, "workspace.project", rejection)
   for e in stateWorkspaceEntries(body):
     let order =
       case e.key
-      of "project": newSeq[string]()
+      # ``project`` leads the table. ``setKey`` puts a new key first when
+      # none of the keys it follows is present, and ``project`` is absent
+      # whenever it is inserted, so naming it here puts it first rather than
+      # after the table's last scalar (where an empty list would put it):
+      # re-enabling a project in an empty-set file restores the canonical
+      # order.
+      of "project": @["project"]
       of "projects": @["project"]
       of "branch": @["project", "projects"]
       else: @["project", "projects", "branch"]
     if doc.setKey("workspace", e.key, e.value, alInline, order):
       result = true
   let ps = body.projects
-  if ps.len == 0 or (ps.len == 1 and ps[0] == body.project):
+  if recordsEmptyProjectSet(body):
+    if doc.removeKey("workspace", "project"): result = true
+  elif ps.len == 0 or (ps.len == 1 and ps[0] == body.project):
     if doc.removeKey("workspace", "projects"): result = true
   if body.branch.isNone or body.branch.get().len == 0:
     if doc.removeKey("workspace", "branch"): result = true

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22823,
-      "suite": 5369
+      "case": 22835,
+      "suite": 5371
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27164,
+      "nim-unittest": 27178,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28192,
+    "itemsTotal": 28206,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22823,
-    "casesAddressableThroughTheSurface": 21501,
+    "caseItemsInCatalog": 22835,
+    "casesAddressableThroughTheSurface": 21513,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22794,
+    "distinctCaseIdentities": 22806,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3463,
-      "compared": 3472,
+      "agree": 3465,
+      "compared": 3474,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3472,
+    "sourcesAddressableThroughTheSurface": 3474,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3480,
-    "trackedStaticCaseCount": 21917
+    "trackedNimSuiteSources": 3482,
+    "trackedStaticCaseCount": 21929
   },
   "schemaVersion": 2,
   "surface": {
@@ -2194,6 +2194,7 @@
     "tests/e2e/cmake-path-hermeticity/t_cmake_actions_declare_their_path.nim",
     "tests/e2e/cmake-trycompile-reuse/t_cmake_trycompile_probes_are_served_across_configures.nim",
     "tests/e2e/configurable-system/t_e2e_configurable_system_in_dsl.nim",
+    "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim",
     "tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim",
@@ -2892,6 +2893,7 @@
     "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
     "tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim",
     "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
+    "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",
     "tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim",
     "tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim",
     "tests/integration/t_hooks_ensure_restores_dispatcher_displaced_by_prek.nim",

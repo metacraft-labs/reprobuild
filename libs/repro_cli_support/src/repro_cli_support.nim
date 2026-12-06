@@ -24450,6 +24450,83 @@ proc gitHooksDir(targetPath: string): string =
   result = if raw.isAbsolute: os.normalizedPath(raw)
     else: os.normalizedPath(repoRoot / raw)
 
+proc hooksDirLinkRefusal(repoRoot: string): string =
+  ## Why the managed hooks may not be written into the hooks directory of the
+  ## repository at ``repoRoot``, or "" when they may. The refusal carries the
+  ## fact and its remedy.
+  ##
+  ## The rule is the one ``checkoutLinkRefusal`` applies to a checkout: links
+  ## the operator spelled are the operator's, and a link that committed
+  ## content supplies is never written through. ``core.hooksPath`` is the
+  ## operator's (it is local git config, never committed), and so is the git
+  ## directory: Git refuses to track a path named ``.git``, so no commit puts
+  ## a link under it, and a ``.git/hooks`` that is a link was made by hand and
+  ## is where Git itself runs this repository's hooks from. But a
+  ## ``core.hooksPath`` that names a directory INSIDE the work tree
+  ## (``.githooks``, ``.husky``) names committed content, and the repository
+  ## can commit that directory, or a directory above it, as a link to
+  ## ``../../elsewhere``. Writing the dispatcher and the managed body there,
+  ## and moving the hook found there aside, then writes into a directory
+  ## outside the repository. So no directory from the work tree's top down to
+  ## the hooks directory may be a symbolic link or junction, and the hooks
+  ## directory must still resolve inside the work tree
+  ## (``containedPathRejection``).
+  ##
+  ## A linked worktree's hooks path names a directory of its MAIN worktree
+  ## (the value is shared and made absolute against it,
+  ## ``ensureWorktreeSafeHooksPath``), so the main worktree's tree is checked
+  ## too. A RELATIVE value is judged both as Git reads it here (against this
+  ## worktree's top) and as the repair will write it (against the main
+  ## worktree's top), so a caller can ask before the repair writes anything.
+  let top = gitTopLevel(repoRoot)
+  if top.len == 0:
+    return ""
+  let read = hooksGitQuery(["-C", top, "config", "--get", "core.hooksPath"])
+  if read.code != 0:
+    # Unset: Git's default, `$GIT_COMMON_DIR/hooks`, inside the git directory.
+    return ""
+  let raw = read.output.strip()
+  if raw.len == 0:
+    return ""
+  var trees = @[top]
+  let mainTop = gitMainWorktreeTop(top)
+  if mainTop.len > 0 and mainTop != top:
+    trees.add(mainTop)
+  var candidates: seq[string]
+  if raw.isAbsolute:
+    candidates.add(os.normalizedPath(raw))
+  else:
+    for tree in trees:
+      let c = os.normalizedPath(tree / raw)
+      if c notin candidates:
+        candidates.add(c)
+  for spelled in candidates:
+    for tree in trees:
+      if not strictlyInside(spelled, tree):
+        continue
+      let gitDir = tree / ".git"
+      if spelled == gitDir or strictlyInside(spelled, gitDir):
+        continue
+      # The walk covers every directory from `tree` down to the hooks
+      # directory itself: it is the parent of the hook file named here. A
+      # linked worktree can lie inside its main worktree, so a pass from one
+      # tree does not decide: the walk from every tree containing it must pass.
+      let why = containedPathRejection(spelled / "pre-push", tree, act = "")
+      if why.len == 0:
+        continue
+      return "REFUSED: not installing the managed hooks into " & spelled &
+        ": core.hooksPath is '" & raw & "', a directory inside the work " &
+        "tree " & tree & ", and " & why & ". The hooks are never written " &
+        "through a symbolic link or junction in the work tree, which is " &
+        "committed content, since that writes them outside the repository. " &
+        "Nothing was written. Remedy: remove or replace the link yourself " &
+        "(it may be committed content of this repository), so that " &
+        spelled & " is a real directory, or point core.hooksPath at a real " &
+        "directory (git -C " & remedyPathWord(top) & " config --local " &
+        "core.hooksPath <dir>), then re-run `repro hooks ensure --vcs " &
+        remedyPathWord(top) & "`."
+  ""
+
 proc hooksDirCanExist(hooksDir: string): bool =
   ## False when ``hooksDir`` can never be created because one of its ancestors
   ## exists and is NOT a directory — the shape a relative ``core.hooksPath``
@@ -24491,7 +24568,13 @@ proc isReprobuildVcsHook(path, hookName: string): bool =
     fileContains(path, "reprobuild managed " & hookName & " hook")
 
 proc ensureExecutable(path: string) =
-  if not fileExists(extendedPath(path)):
+  ## Add the execute bits to the hook FILE at ``path``. Never through a link:
+  ## `chmod(2)` follows one, so a hook slot that is a link (to a script the
+  ## repository commits, or one outside it) had its TARGET made executable.
+  ## A link's own mode means nothing to Git, which runs the target as it
+  ## finds it; a managed file that is a link is replaced, not followed
+  ## (``writeExecutableIfChanged``).
+  if symlinkExists(extendedPath(path)) or not fileExists(extendedPath(path)):
     return
   var permissions = getFilePermissions(extendedPath(path))
   permissions.incl(fpUserExec)
@@ -24500,7 +24583,15 @@ proc ensureExecutable(path: string) =
   setFilePermissions(extendedPath(path), permissions)
 
 proc writeExecutableIfChanged(path, content: string): bool =
-  if fileExists(extendedPath(path)) and readFile(extendedPath(path)) == content:
+  ## Write a MANAGED file (a dispatcher, a ``.repro-managed`` body). A link at
+  ## ``path`` is replaced with the file, never written or chmod'ed through:
+  ## these names are Reprobuild's within the hooks directory, the rename
+  ## below replaces the link itself and leaves its target as it was, and a
+  ## body served through a link is one any other writer of the target can
+  ## change under the gate. Its content matching is therefore not "up to
+  ## date".
+  if not symlinkExists(extendedPath(path)) and
+      fileExists(extendedPath(path)) and readFile(extendedPath(path)) == content:
     ensureExecutable(path)
     return false
   # A managed hook can reconcile itself while its shell still has the
@@ -24509,6 +24600,10 @@ proc writeExecutableIfChanged(path, content: string): bool =
   # with one rename so existing readers retain the complete old inode.
   let staged = path & ".repro-write-" & $getCurrentProcessId() & ".tmp"
   try:
+    # A leftover (or planted) link at the staging name would be written
+    # through; remove it, never follow it.
+    if symlinkExists(extendedPath(staged)) or fileExists(extendedPath(staged)):
+      removeFile(extendedPath(staged))
     writeFile(extendedPath(staged), content)
     ensureExecutable(staged)
     moveFile(extendedPath(staged), extendedPath(path))
@@ -27813,6 +27908,14 @@ proc selfHealManagedHooks*(repoRoot: string): seq[string] =
   # fail and nothing else.
   if pathFinding.previous.len > 0 and not hooksDirCanExist(hooksDir):
     return
+  # NEVER THROUGH A LINK (`hooksDirLinkRefusal`): a hooks path inside the work
+  # tree that runs through a committed link names a directory outside the
+  # repository. Said on every fire, like a foreign contract, and nothing is
+  # written.
+  let dirRefusal = hooksDirLinkRefusal(top)
+  if dirRefusal.len > 0:
+    result.add("repro hooks: " & dirRefusal)
+    return
   # One guard for the five hooks of this repo: the contract probe is a
   # subprocess and this proc runs from post-commit / post-merge /
   # post-checkout, i.e. on every commit in every repo.
@@ -27868,7 +27971,9 @@ type
     ## is the ``vcsHookOutcomeTag`` of the ``vheo*`` outcome (``installed`` /
     ## ``already-up-to-date`` / ``chained-user-hook`` / ``refreshed-drifted``
     ## / ``rewrote-contractless-body`` / ``reclaimed-shadowed`` /
-    ## ``migrated-older-body`` / ``refused-foreign-contract``);
+    ## ``migrated-older-body`` / ``refused-foreign-contract``), or
+    ## ``refused-checkout-through-link`` (``VcsHookRefusedThroughLinkTag``:
+    ## one entry for the repo, ``hook`` empty, ``remedy`` the refusal);
     ## ``hookPath`` and ``managedPath`` are the absolute paths the installer
     ## touched (or would touch).
     repo*: string
@@ -27899,6 +28004,12 @@ type
     skippedUnmaterialized*: bool    ## no git checkout at that path yet.
     refusedForeignContract*: bool   ## at least one hook was left untouched
                                     ## as ``refused-foreign-contract``; the
+                                    ## invocation must exit non-zero.
+    refusedThroughLink*: string     ## the refusal, when the checkout or its
+                                    ## hooks directory is reached through a
+                                    ## link (`checkoutLinkRefusal`,
+                                    ## `hooksDirLinkRefusal`): nothing was
+                                    ## written to the repo, and the
                                     ## invocation must exit non-zero.
     entries*: seq[VcsHookEntry]
 
@@ -27935,6 +28046,12 @@ const VcsHookRefusedForeignContractTag* = "refused-foreign-contract"
   ## ``vcsHookOutcomeTag(vheoRefusedForeignContract)``, named for the callers
   ## that test an entry's ``outcome`` string.
 
+const VcsHookRefusedThroughLinkTag* = "refused-checkout-through-link"
+  ## The ``outcome`` of the one entry a repo gets when no hook was written to
+  ## it because its checkout, or its hooks directory, is reached through a
+  ## symbolic link or junction (``RepoHookWiring.refusedThroughLink``). Its
+  ## ``hook`` is empty and its ``remedy`` carries the refusal.
+
 proc toJsonNode*(report: HooksEnsureReport): JsonNode =
   result = newJObject()
   result["workspaceRoot"] = %report.workspaceRoot
@@ -27959,7 +28076,9 @@ proc toJsonNode*(report: HooksEnsureReport): JsonNode =
       obj["build"] = %e.build
       obj["installedAuthor"] = %e.installedAuthor
       obj["remedy"] = %e.remedy
-    if e.outcome == VcsHookMigratedOlderBodyTag:
+    elif e.outcome == VcsHookRefusedThroughLinkTag:
+      obj["remedy"] = %e.remedy
+    elif e.outcome == VcsHookMigratedOlderBodyTag:
       obj["migratedFrom"] = %e.migratedFrom
     entriesNode.add(obj)
   for e in report.completion:
@@ -28003,12 +28122,17 @@ proc detectWorkspaceProjectName(workspaceRoot: string): string =
   ## A state file that exists but does not parse raises the strict reader's
   ## diagnostic: guessing a project from ``projects/`` instead would resolve
   ## a workspace other than the one the file records.
+  ##
+  ## A state file recording the EMPTY active set (``projects = []``) answers
+  ## "": the empty set is never replaced by a default project
+  ## (Workspace-Manifests.md §"Active Project Set").
   let workspaceToml = workspaceTomlPath(workspaceRoot)
   if fileExists(workspaceToml):
-    let recorded =
-      readWorkspaceLocal(absolutePath(workspaceToml)).workspace.project
-    if recorded.len > 0:
-      return recorded
+    let recorded = readWorkspaceLocal(absolutePath(workspaceToml)).workspace
+    if recorded.project.len > 0:
+      return recorded.project
+    if recordsEmptyProjectSet(recorded):
+      return ""
   let projectsDir = manifestsRoot(workspaceRoot) / "projects"
   if dirExists(projectsDir):
     var single = ""
@@ -28145,9 +28269,20 @@ proc enumerateParticipatingRepos(workspaceRoot: string):
     result = (mode: "workspace", projectName: "",
       repos: newSeq[HookRepoTarget]())
 
+proc refuseRepoHooksThroughLink(wiring: var RepoHookWiring;
+                                repoName, repoPath, refusal: string) =
+  ## Record a repo whose hooks were not written because of a link: said on
+  ## stderr (so `--json` keeps stdout one document) and carried in one report
+  ## entry, which is what a script reads.
+  wiring.refusedThroughLink = refusal
+  stderr.writeLine("repro hooks: " & repoName & ": " & refusal)
+  wiring.entries.add(VcsHookEntry(repo: repoName, repoPath: repoPath,
+    outcome: VcsHookRefusedThroughLinkTag, remedy: refusal))
+
 proc ensureRepoVcsHooks(repoName, repoPath: string;
                         guard: HookWriteGuard;
-                        reAnchor = false): RepoHookWiring =
+                        reAnchor = false;
+                        workspaceRoot = ""): RepoHookWiring =
   ## Install or repair the managed VCS hooks of ONE materialized repo.
   ##
   ## Extracted from `ensureWorkspaceHooks` so that the sweep and every other
@@ -28171,12 +28306,44 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
   ## foreign contract is left untouched, reported on stderr and in its entry,
   ## and `refusedForeignContract` is set; the remaining hooks are still
   ## visited.
+  ##
+  ## `workspaceRoot` is the workspace `repoPath` is a member of; "" for a
+  ## target the operator named directly. A member reached through a link is
+  ## refused (`refusedThroughLink`), and so is a hooks directory reached
+  ## through a committed one; nothing is written to the repo in either case.
   result.ok = true
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`), asked before Git is asked
+  # anything: `gitTopLevel` resolves the path, so a member that is a link
+  # (`dep -> /elsewhere/repo`), or is reached through one (a committed
+  # `vendor -> ../elsewhere` above `vendor/dep`), had its `core.hooksPath`
+  # rewritten and the managed hooks written into the repository outside the
+  # workspace, at exit 0. A missing checkout (no directory, no link) is
+  # skipped below as unmaterialized, as `repro sync` does.
+  if workspaceRoot.len > 0 and (dirExists(extendedPath(repoPath)) or
+      symlinkExists(extendedPath(repoPath))):
+    let why = checkoutLinkRefusal(repoPath, workspaceRoot)
+    if why.len > 0:
+      refuseRepoHooksThroughLink(result, repoName, repoPath,
+        checkoutLinkRefusalMessage("installing the managed hooks into",
+          repoPath, why, "`repro hooks ensure --vcs " &
+          remedyPathWord(workspaceRoot) & "`"))
+      return
   if gitTopLevel(repoPath).len == 0:
     # Not materialized yet: skipped rather than failed, which is what lets
     # the sweep run against a partially-synced workspace.
     result.skippedUnmaterialized = true
     return
+  # NEVER THROUGH A LINK, for the hooks directory (`hooksDirLinkRefusal`):
+  # a `core.hooksPath` inside the work tree that runs through a committed link
+  # names a directory outside the repository. Asked before the path repair
+  # below, which writes `core.hooksPath`, so a refused repo has nothing
+  # written to it (a relative value is judged as read here and as the repair
+  # would write it); and asked again of the value the repair left.
+  block:
+    let dirRefusal = hooksDirLinkRefusal(repoPath)
+    if dirRefusal.len > 0:
+      refuseRepoHooksThroughLink(result, repoName, repoPath, dirRefusal)
+      return
   # Make the hook PATH worktree-safe before writing hooks into it; see
   # `ensureWorktreeSafeHooksPath`. A repo whose path cannot be repaired has
   # ungated worktrees, which must be reported as a FAILURE rather than counted
@@ -28195,6 +28362,11 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
       ": could NOT make core.hooksPath worktree-safe (it is '" &
       pathRepair.previous & "'): " & pathRepair.diagnostic)
     result.ok = false
+  # The same question of the value the repair left (see above).
+  let dirRefusal = hooksDirLinkRefusal(repoPath)
+  if dirRefusal.len > 0:
+    refuseRepoHooksThroughLink(result, repoName, repoPath, dirRefusal)
+    return
   let hooksDir = gitHooksDir(repoPath)
   discard removeObsoleteStoreHooks(repoPath, hooksDir)
   for hookName in applicableVcsHookNames(repoPath):
@@ -28269,7 +28441,9 @@ proc ensureWorkspaceHooks(workspaceRoot: string;
   ## ``chained-user-hook`` / ``rewrote-contractless-body`` /
   ## ``reclaimed-shadowed``; 1 when any entry is
   ## ``refused-foreign-contract`` (the one classified non-success outcome:
-  ## nothing was written, and the sweep still visited every other repo) or a
+  ## nothing was written, and the sweep still visited every other repo), when
+  ## a repo is ``refused-checkout-through-link`` (its checkout or hooks
+  ## directory is reached through a link; nothing was written to it), or a
   ## repo's ``core.hooksPath`` could not be made worktree-safe.
   result.workspaceRoot = workspaceRoot
   let enumerated = enumerateParticipatingRepos(workspaceRoot)
@@ -28283,9 +28457,11 @@ proc ensureWorkspaceHooks(workspaceRoot: string;
   # it.
   let guard = newHookWriteGuard()
   for repo in enumerated.repos:
-    let wiring = ensureRepoVcsHooks(repo.name, repo.repoPath, guard, reAnchor)
+    let wiring = ensureRepoVcsHooks(repo.name, repo.repoPath, guard, reAnchor,
+      workspaceRoot)
     if wiring.skippedUnmaterialized: continue
-    if not wiring.ok or wiring.refusedForeignContract:
+    if not wiring.ok or wiring.refusedForeignContract or
+        wiring.refusedThroughLink.len > 0:
       result.exitCode = 1
     for entry in wiring.entries:
       result.entries.add(entry)
@@ -28351,6 +28527,16 @@ proc runVcsHooksCommand(action: HookActionKind;
   let targetPath =
     if parsed.targetPath.len > 0: parsed.targetPath
     else: resolveHooksWorkspaceRoot(parsed)
+  # The target is the operator's, links in its spelling included; a hooks
+  # path through a committed link in its work tree is not
+  # (`hooksDirLinkRefusal`). Asked of every action, `uninstall` included
+  # (it deletes and moves hook files), and before the first write: the
+  # record-store registration and the path repair below both write git
+  # config.
+  block:
+    let dirRefusal = hooksDirLinkRefusal(targetPath)
+    if dirRefusal.len > 0:
+      raise newException(ValueError, dirRefusal)
   if parsed.recordStore:
     registerRecordStoreCheckout(targetPath)
   if action == hakEnsure or action == hakReinstall:
@@ -28367,6 +28553,10 @@ proc runVcsHooksCommand(action: HookActionKind;
           pathRepair.previous &
           "', a relative path that names nothing in a linked worktree, and " &
           "it could not be rewritten: " & pathRepair.diagnostic)
+    # Again of the value the repair left.
+    let dirRefusal = hooksDirLinkRefusal(targetPath)
+    if dirRefusal.len > 0:
+      raise newException(ValueError, dirRefusal)
   let hooksDir = gitHooksDir(targetPath)
   let preserveCanonicalUser = isRecordStoreCheckout(targetPath)
   let actionName =
@@ -42805,6 +42995,10 @@ proc resolveDevelopWorkspacePrimary(
     let recorded = readWorkspaceLocal(absolutePath(workspaceToml))
     if rootDefinesManifestName(workspaceRoot, recorded.workspace.project):
       return resolveManifestName(workspaceRoot, recorded.workspace.project)
+    # The EMPTY active set resolves no repos; the single-`projects/*.toml`
+    # guess below would substitute a default for it.
+    if recordsEmptyProjectSet(recorded.workspace):
+      return ResolvedProject()
   # Last resort: a workspace with exactly one ``projects/*.toml`` and no
   # metadata file. M22's primary callers always have a workspace.toml
   # (M9 init writes one) so this arm mostly serves tests that pre-seed
@@ -51343,6 +51537,14 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
     # ACROSS projects. Both axes apply, layers first.
     return (extendWithActiveProjectSet(workspaceRoot,
       composeManifestLayers(wl, workspaceRoot, absToml)), some(wl))
+  # The EMPTY active set (`projects = []`, what `repro workspace disable` of
+  # the last project records) is a workspace that resolves NO repos
+  # (Workspace-Manifests.md §"Active Project Set"). Answer exactly that —
+  # before the committed-lock fallback and the name lookup below, either of
+  # which would substitute a project the workspace does not have enabled. A
+  # `<project>` the caller names still resolves that project.
+  if projectName.len == 0 and workspaceRecordsEmptyProjectSet(workspaceRoot):
+    return (ResolvedProject(), none(WorkspaceLocal))
   # MO-2 — manifest-optional fallback. When there is no resolved manifest
   # checkout (and no compositional workspace.toml, handled above), a
   # committed-lock-only workspace resolves its participating repo set from
@@ -58677,13 +58879,17 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
       let repoAbs = args.workspaceRoot / repo.path
       var wiring: RepoHookWiring
       try:
-        wiring = ensureRepoVcsHooks(repo.name, repoAbs, hookGuard)
+        wiring = ensureRepoVcsHooks(repo.name, repoAbs, hookGuard,
+          workspaceRoot = args.workspaceRoot)
       except CatchableError as err:
         # The installer raises rather than classifying a write failure, so a
         # raise here is the only way a wiring failure reaches us.
         ungated.add(repo.path & " (" & err.msg & ")")
         continue
       if wiring.skippedUnmaterialized: continue
+      if wiring.refusedThroughLink.len > 0:
+        ungated.add(repo.path & " (" & wiring.refusedThroughLink & ")")
+        continue
       if not wiring.ok:
         ungated.add(repo.path & " (core.hooksPath is not worktree-safe)")
       inc wiredRepos
@@ -87973,6 +88179,13 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     var shadowed: seq[string]
     var stale: seq[string]
     var pathUnsafe: seq[string]
+    # Members whose checkout, or whose hooks directory, is reached through a
+    # symbolic link or junction: ``hooks ensure`` refuses them
+    # (``refused-checkout-through-link``), so their hooks are not read here
+    # either. Reading them would report on the repository OUTSIDE the
+    # workspace the link names, and every arm below hands out a ``hooks
+    # ensure`` that would only refuse again.
+    var throughLink: seq[string]
     # Chained ``<hook>.repro-local`` bodies that cannot start, swept beside
     # the managed hooks and reported in their own ``chained-hooks`` row.
     var unstartable: seq[string]
@@ -88001,8 +88214,20 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     var writers: seq[string]
     for index, repo in enumerated.repos:
       parsed.progress.beginItem(repo.name, index + 1, enumerated.repos.len)
+      # NEVER THROUGH A LINK: the rule `ensureRepoVcsHooks` refuses by, asked
+      # before Git is asked anything (`gitTopLevel` resolves the link).
+      if dirExists(extendedPath(repo.repoPath)) or
+          symlinkExists(extendedPath(repo.repoPath)):
+        let why = checkoutLinkRefusal(repo.repoPath, parsed.workspaceRoot)
+        if why.len > 0:
+          throughLink.add(repo.name & " (checkout: " & why & ")")
+          continue
       if gitTopLevel(repo.repoPath).len == 0:
         continue        # not materialized; the siblings check owns that.
+      if hooksDirLinkRefusal(repo.repoPath).len > 0:
+        throughLink.add(repo.name & " (hooks directory: core.hooksPath " &
+          "names a directory in the work tree reached through a link)")
+        continue
       inc reposInspected
       # Read-only: health REPORTS the path; the repair is the remedy's
       # (``hooks ensure --vcs``, also reached through ``--fix``).
@@ -88146,9 +88371,49 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
           detail: "single-repo target; workspace hook enumeration not " &
             "applicable (core.hooksPath is worktree-safe)",
           remedy: "", fixKind: hfNone))
+    elif throughLink.len > 0:
+      # Ahead of every other arm: they all hand out `hooks ensure`, which
+      # refuses these members, and the link itself is not `--fix`-able (it
+      # may be committed content; removing it is the operator's call).
+      # Whatever else is wrong is named in the same detail. `--fix` still
+      # runs the sweep when the OTHER repos need it (it refuses these members
+      # and wires the rest) unless a STALE body is live, which the stale arm
+      # below explains.
+      proc throughLinkDetailFor(full: bool): string =
+        $throughLink.len & " participating repo(s) REFUSED-THROUGH-LINK — " &
+          "the checkout, or its hooks directory, is reached through a " &
+          "symbolic link or junction, so `hooks ensure` writes no hook " &
+          "there (that would write outside the workspace) and their hooks " &
+          "were not read: " &
+          (if full: throughLink.join(", ")
+           else: formatFindingList(throughLink, parsed.verbose)) & ". " &
+          census &
+          alsoClause("STALE", stale, full, parsed.verbose) &
+          alsoClause(pathUnsafeAlsoLabel, pathUnsafe, full, parsed.verbose) &
+          alsoClause("SHADOWED", shadowed, full, parsed.verbose) &
+          alsoClause("missing", missing, full, parsed.verbose)
+      let fullThroughLinkDetail = throughLinkDetailFor(full = true)
+      let throughLinkDetail = throughLinkDetailFor(full = false)
+      checks.add(HealthCheck(
+        name: "vcs-hooks",
+        status: hsFail,
+        detail: throughLinkDetail,
+        fullDetail: if throughLinkDetail != fullThroughLinkDetail:
+            fullThroughLinkDetail
+          else: "",
+        # The remedy of `checkoutLinkRefusalMessage` / `hooksDirLinkRefusal`.
+        remedy: "remove or replace the link yourself (it may be committed " &
+          "content of the repository above it, or of the repo itself), so " &
+          "that the checkout path and its hooks directory are real " &
+          "directories, then re-run " & remedy,
+        fixKind:
+          if stale.len == 0 and (pathUnsafe.len > 0 or shadowed.len > 0 or
+              missing.len > 0): hfEnsureVcsHooks
+          else: hfNone))
     elif stale.len > 0:
-      # FIRST, ahead of ``path-unsafe``, ``shadowed`` and ``missing``, and that
-      # ordering is the safety property rather than a preference: the other
+      # FIRST after the through-link arm (which offers no ``--fix`` while a
+      # stale body is live), ahead of ``path-unsafe``, ``shadowed`` and
+      # ``missing``, and that ordering is the safety property rather than a preference: the other
       # three arms hand out an ``--fix``-able ``hooks ensure``, and running
       # that while a contract mismatch is live is how the diagnostic gets
       # deleted instead of the defect. Whatever else is wrong is NAMED here, in

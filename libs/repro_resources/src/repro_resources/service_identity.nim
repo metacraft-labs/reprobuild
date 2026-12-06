@@ -120,10 +120,12 @@ type
       ## partly on "workspace identity when available", and the workspace
       ## manifests already carry exactly one such name: `[workspace]
       ## project` in `.repro/workspace-state.toml` — the PRIMARY project of the
-      ## active set, which `WorkspaceBody.project` is required to be
-      ## non-empty for. That is the notion reused.
+      ## active set. That is the notion reused.
       ##
-      ## Empty when unavailable, and §4.1's `workspace` scope then
+      ## Empty when unavailable — including a workspace whose active set is
+      ## EMPTY (`projects = []`, no `project`: Workspace-Manifests.md
+      ## §"Active Project Set"), which has no primary project to name — and
+      ## §4.1's `workspace` scope then
       ## DEGRADES rather than guessing; `resolveServiceScope` says to
       ## what and why.
     workspaceIdUnreadable*: string
