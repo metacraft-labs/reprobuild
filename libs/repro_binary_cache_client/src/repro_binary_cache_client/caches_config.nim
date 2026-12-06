@@ -471,12 +471,8 @@ proc applyPublishOptedIn*(): bool =
   ## including unset, is no.
   envFlagIsSet(ApplyPublishOptInVar)
 
-const BinaryCacheDisableVar* = "REPRO_CACHE_DISABLE"
-  ## Turns every in-process substitute and publish path off. Read it only
-  ## through ``binaryCacheDisabled``: every path must agree on which values
-  ## disable. A second reading is how they once stopped agreeing: the
-  ## ``repro build`` publisher took any non-empty value, ``0`` included, as
-  ## "off" while every other path took ``0`` as "on".
+import ./cache_disable_var
+export cache_disable_var
 
 proc binaryCacheDisabled*(): bool =
   ## ``REPRO_CACHE_DISABLE`` turns every in-process substitute and publish

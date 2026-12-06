@@ -1,0 +1,28 @@
+diff --git a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+index 31d59f3920..76342780f7 100644
+--- a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
++++ b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+@@ -1427,6 +1427,13 @@ proc portableWeakFingerprint*(roots: openArray[LogicalRoot];
+   portableWeakFingerprint(portableKeyDescription(roots, argv, cwd, env,
+     declaredInputs, staticFields, hostIdentity))
+ 
++proc contentOnly(identity: string): string =
++  for prefix in ["file:", "exec:"]:
++    let at = identity.rfind(prefix)
++    if at == 0 or (at > 1 and identity[at - 2 .. at - 1] == "=>"):
++      return identity[at + prefix.len .. ^1]
++  ""
++
+ proc portableStrongFingerprint*(weakHex: string;
+                                 inputs: openArray[PortableInput]): string =
+   ## Weak fingerprint plus every input's identity -- declared and observed,
+@@ -1446,7 +1453,8 @@ proc portableStrongFingerprint*(weakHex: string;
+     payload.add(frame($input.role))
+     payload.add(frame($ord(input.kind)))
+     payload.add(frame(input.path))
+-    payload.add(frame(input.digest))
++    payload.add(frame(if input.kind in {pikRead, pikProbe}:
++      contentOnly(input.digest) else: input.digest))
+   blake3.digest(payload).toHex()
+ 
+ const MaxLinkHops = 40

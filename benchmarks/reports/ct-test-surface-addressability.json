@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24536,
-      "suite": 5778
+      "case": 24545,
+      "suite": 5781
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29278,
+      "nim-unittest": 29290,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30314,
+    "itemsTotal": 30326,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24536,
-    "casesAddressableThroughTheSurface": 23206,
+    "caseItemsInCatalog": 24545,
+    "casesAddressableThroughTheSurface": 23215,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24500,
+    "distinctCaseIdentities": 24509,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3661,
-      "compared": 3671,
+      "agree": 3664,
+      "compared": 3674,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3671,
+    "sourcesAddressableThroughTheSurface": 3674,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3679,
-    "trackedStaticCaseCount": 23628
+    "trackedNimSuiteSources": 3682,
+    "trackedStaticCaseCount": 23637
   },
   "schemaVersion": 2,
   "surface": {
@@ -3517,6 +3517,9 @@
     "tests/integration/t_publication_probe_is_one_walk_on_a_large_reference_tree.nim",
     "tests/integration/t_published_record_binds_passthrough_values.nim",
     "tests/integration/t_published_record_scratch_env_is_logical.nim",
+    "tests/integration/t_published_trace_consumer_mutations_rebuild.nim",
+    "tests/integration/t_published_trace_gate_imports_no_identity_code.nim",
+    "tests/integration/t_published_trace_verifier_falsifiers.nim",
     "tests/integration/t_pull_refuses_to_rewind_unpublished_work.nim",
     "tests/integration/t_push_gateway_opt_out_is_a_settings_key.nim",
     "tests/integration/t_push_of_a_flake_lock_only_change_names_the_certified_content.nim",

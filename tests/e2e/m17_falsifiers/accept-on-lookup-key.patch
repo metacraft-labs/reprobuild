@@ -1,0 +1,12 @@
+diff --git a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+index c9306647b4..83f4cc58c9 100644
+--- a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
++++ b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+@@ -936,7 +936,6 @@ proc portableStrongFingerprint*(weakHex: string;
+     payload.add(frame($input.role))
+     payload.add(frame($ord(input.kind)))
+     payload.add(frame(input.path))
+-    payload.add(frame(input.digest))
+   blake3.digest(payload).toHex()
+ 
+ const MaxLinkHops = 40

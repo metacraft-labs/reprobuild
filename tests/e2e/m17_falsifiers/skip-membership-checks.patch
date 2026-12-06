@@ -1,0 +1,12 @@
+diff --git a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+index c9306647b4..df9dc0ca66 100644
+--- a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
++++ b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+@@ -933,6 +933,7 @@ proc portableStrongFingerprint*(weakHex: string;
+   payload.add(frame(weakHex))
+   payload.add(frame($sortedInputs.len))
+   for input in sortedInputs:
++    if input.kind == pikEnumeration: continue
+     payload.add(frame($input.role))
+     payload.add(frame($ord(input.kind)))
+     payload.add(frame(input.path))

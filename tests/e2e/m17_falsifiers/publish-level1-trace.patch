@@ -1,0 +1,25 @@
+diff --git a/libs/repro_build_engine/src/repro_build_engine.nim b/libs/repro_build_engine/src/repro_build_engine.nim
+index ec9079af08..8cc13fd0a1 100644
+--- a/libs/repro_build_engine/src/repro_build_engine.nim
++++ b/libs/repro_build_engine/src/repro_build_engine.nim
+@@ -10732,7 +10732,6 @@ proc applyMonitorEvidenceStatus(action: BuildAction;
+       "Failure-Semantics.md §Monitoring Failures and " &
+       "Monitor-Loss-Path-Invalidation.md")
+     if action.cacheable:
+-      col.refuseCachePublication(cirMonitorLoss)
+       for output in action.outputs:
+         col.invalidatedPaths.incl(materialPath(action.cwd, output))
+   of mesUnknownScopeLoss:
+diff --git a/libs/repro_local_store/src/repro_local_store/publication_rule.nim b/libs/repro_local_store/src/repro_local_store/publication_rule.nim
+index 4d19a58f61..50cf86ffc5 100644
+--- a/libs/repro_local_store/src/repro_local_store/publication_rule.nim
++++ b/libs/repro_local_store/src/repro_local_store/publication_rule.nim
+@@ -159,7 +159,7 @@ proc publicationRuleRefusal*(policy: FileFingerprintPolicy;
+       "carries no content hash for, under the " & $policy & " policy; " &
+       "such a record does not leave this host " &
+       "(Edge-Derived-Identities.md §3.3a)"
+-  if level != elComplete:
++  if level notin {elComplete, elKnownScopeLoss}:
+     return "the record's monitor evidence is " &
+       describeEvidenceLevel(level) & "; only Level-0 records leave this " &
+       "host (Edge-Derived-Identities.md §3.4 item 1)"

@@ -1,0 +1,16 @@
+diff --git a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+index c9306647b4..6b3b62c60f 100644
+--- a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
++++ b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+@@ -1239,10 +1239,7 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
+             result.inputs.add(PortableInput(kind: pikProbe, path: ancestorKey,
+               digest: ancestorProbeIdentity(roots, ancestorKey)))
+           continue
+-      if result.portable:
+-        result.portable = false
+-        result.reason = "observed " & $inputKind & " outside every logical " &
+-          "root: " & physical
++      continue
+     of lpkTracked:
+       let key = $ord(inputKind) & "|" & render(logical)
+       if key notin seen:

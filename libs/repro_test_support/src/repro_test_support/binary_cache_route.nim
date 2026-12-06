@@ -58,7 +58,7 @@ import ./scoped_env
 import ./foreign_preload_guard
 export scoped_env.ScopedEnv
 
-from repro_binary_cache_client/caches_config import BinaryCacheDisableVar
+from repro_binary_cache_client/cache_disable_var import BinaryCacheDisableVar
 
 const
   CacheDisableVar* = BinaryCacheDisableVar

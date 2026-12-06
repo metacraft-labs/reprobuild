@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3679,
+    "nimTestBinaries": 3682,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 938,
-    "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3744
+    "staticallyDetectedRuntimeCompilerFlowTests": 174,
+    "testEntries": 3747
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2127,7 +2127,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2091,
+      "integration": 2094,
       "platform/destructive": 231,
       "pure unit": 938,
       "unclassified": 450
@@ -2362,9 +2362,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3679,
+    "nimTestBinaryCount": 3682,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3744
+    "testEntryCount": 3747
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -8508,6 +8508,26 @@
         }
       ],
       "source": "tests/integration/t_provisioning_contributions.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "args",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "args"
+          ],
+          "line": 45,
+          "path": "tests/integration/t_published_trace_gate_imports_no_identity_code.nim",
+          "patterns": [
+            "nim-argv"
+          ],
+          "snippet": "let args = @[\"nim\", \"check\", \"--hint:all:off\", \"--hint:Processing:on\","
+        }
+      ],
+      "source": "tests/integration/t_published_trace_gate_imports_no_identity_code.nim"
     },
     {
       "class": "integration",
@@ -63911,6 +63931,58 @@
       "source": "tests/integration/t_published_record_scratch_env_is_logical.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_published_trace_consumer_mutations_rebuild",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_published_trace_consumer_mutations_rebuild.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_published_trace_gate_imports_no_identity_code",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_published_trace_gate_imports_no_identity_code.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_published_trace_verifier_falsifiers",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_published_trace_verifier_falsifiers.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

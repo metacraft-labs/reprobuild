@@ -1,0 +1,19 @@
+diff --git a/libs/repro_local_store/src/repro_local_store/publication_rule.nim b/libs/repro_local_store/src/repro_local_store/publication_rule.nim
+index 4d19a58f61..633b8c4dda 100644
+--- a/libs/repro_local_store/src/repro_local_store/publication_rule.nim
++++ b/libs/repro_local_store/src/repro_local_store/publication_rule.nim
+@@ -149,12 +149,12 @@ proc publicationRuleRefusal*(policy: FileFingerprintPolicy;
+   ## The reason names the policy, the level, the source or the missing
+   ## evidence, because a refusal at publication is a diagnostic, never an
+   ## error: the record stays local and keeps serving this host.
+-  if policy notin {ffpChecksum, ffpHybrid}:
++  if policy notin {ffpTimestamp, ffpChecksum, ffpHybrid}:
+     return "the record was made under the " & $policy & " input-check " &
+       "policy; only ffpChecksum and ffpHybrid records leave this host " &
+       "(Edge-Derived-Identities.md §3.3a). Select checksum or hybrid for " &
+       "an edge whose results should be shared"
+-  if unhashedRegularInput.len > 0:
++  if unhashedRegularInput.len > 0 and policy != ffpTimestamp:
+     return "input " & unhashedRegularInput & " is a regular file the record " &
+       "carries no content hash for, under the " & $policy & " policy; " &
+       "such a record does not leave this host " &

@@ -1,0 +1,26 @@
+diff --git a/libs/repro_build_engine/src/repro_build_engine.nim b/libs/repro_build_engine/src/repro_build_engine.nim
+index 7536a44d5b..ae5223a4ee 100644
+--- a/libs/repro_build_engine/src/repro_build_engine.nim
++++ b/libs/repro_build_engine/src/repro_build_engine.nim
+@@ -22933,8 +22933,7 @@ proc portablePassthroughEnvPairs*(action: BuildAction;
+   ## BuildXL's passthrough semantics, the name only (`portableStaticFields`
+   ## names them too), so a local re-run with another value is still a hit.
+   for v in launchedHostEnvValues(action, hermeticEnv):
+-    result.add((PassthroughValueEnvPrefix & v.name,
+-      if v.present: "=" & v.value else: "unset"))
++    result.add((PassthroughValueEnvPrefix & v.name, "unchecked"))
+ 
+ proc passthroughValuesPeerKey*(action: BuildAction;
+                                hermeticEnv: bool): ContentDigest =
+diff --git a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+index 31d59f3920..dc4004d2fc 100644
+--- a/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
++++ b/libs/repro_local_store/src/repro_local_store/portable_fingerprint.nim
+@@ -1443,6 +1443,7 @@ proc portableStrongFingerprint*(weakHex: string;
+   payload.add(frame(weakHex))
+   payload.add(frame($sortedInputs.len))
+   for input in sortedInputs:
++    if input.kind == pikEnvironment: continue
+     payload.add(frame($input.role))
+     payload.add(frame($ord(input.kind)))
+     payload.add(frame(input.path))

@@ -1,0 +1,26 @@
+diff --git a/libs/repro_build_engine/src/repro_build_engine.nim b/libs/repro_build_engine/src/repro_build_engine.nim
+index 7536a44d5b..18779740ef 100644
+--- a/libs/repro_build_engine/src/repro_build_engine.nim
++++ b/libs/repro_build_engine/src/repro_build_engine.nim
+@@ -11263,7 +11263,7 @@ proc applyMonitorEvidenceStatus(action: BuildAction;
+       "action-cache publish skipped this session per " &
+       "Failure-Semantics.md §Monitoring Failures")
+     if action.cacheable:
+-      col.refuseCachePublication(cirMonitorLoss)
++      discard
+   of mesMonitorUnavailable:
+     # Unreachable from foldMonitorDepFileEvidence today (Level 3 is
+     # asserted here only when the iomon path was empty), but future
+diff --git a/libs/repro_local_store/src/repro_local_store/publication_rule.nim b/libs/repro_local_store/src/repro_local_store/publication_rule.nim
+index 0f91e4d1f4..8bcb39e1b2 100644
+--- a/libs/repro_local_store/src/repro_local_store/publication_rule.nim
++++ b/libs/repro_local_store/src/repro_local_store/publication_rule.nim
+@@ -161,7 +161,7 @@ proc publicationRuleRefusal*(policy: FileFingerprintPolicy;
+       "carries no content hash for, under the " & $policy & " policy; " &
+       "such a record does not leave this host " &
+       "(Edge-Derived-Identities.md §3.3a)"
+-  if level != elComplete:
++  if level notin {elComplete, elUnknownScopeLoss}:
+     return "the record's monitor evidence is " &
+       describeEvidenceLevel(level) & "; only Level-0 records leave this " &
+       "host (Edge-Derived-Identities.md §3.4 item 1)"
