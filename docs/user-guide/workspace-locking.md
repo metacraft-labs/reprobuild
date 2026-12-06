@@ -371,8 +371,11 @@ directory its `core.hooksPath` names inside its work tree is a symbolic link
 or junction, and following it would write the hooks into a repository outside
 the workspace. The other repositories are still wired and the command exits
 non-zero. Remove or replace the link (it may be committed content), then run
-the command again. A link that you made yourself at `.git/hooks`, an absolute
-`core.hooksPath`, and a member that is a linked worktree are left working.
+the command again. `repro health` reports the same repositories in its
+`vcs-hooks` row. A link that you made yourself at `.git/hooks`, an absolute
+`core.hooksPath`, and a member that is a linked worktree are left working. A
+managed hook file (`<hook>` or `<hook>.repro-managed`) that is a link is
+replaced with the managed file and its target is left as it was.
 
 Run the same `hooks ensure` command for a separately checked-out lock backend
 named by the diagnostic. The command preserves existing user hooks; preserved

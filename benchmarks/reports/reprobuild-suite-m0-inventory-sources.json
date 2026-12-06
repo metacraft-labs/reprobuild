@@ -53932,7 +53932,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

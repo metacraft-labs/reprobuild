@@ -24565,7 +24565,13 @@ proc isReprobuildVcsHook(path, hookName: string): bool =
     fileContains(path, "reprobuild managed " & hookName & " hook")
 
 proc ensureExecutable(path: string) =
-  if not fileExists(extendedPath(path)):
+  ## Add the execute bits to the hook FILE at ``path``. Never through a link:
+  ## `chmod(2)` follows one, so a hook slot that is a link (to a script the
+  ## repository commits, or one outside it) had its TARGET made executable.
+  ## A link's own mode means nothing to Git, which runs the target as it
+  ## finds it; a managed file that is a link is replaced, not followed
+  ## (``writeExecutableIfChanged``).
+  if symlinkExists(extendedPath(path)) or not fileExists(extendedPath(path)):
     return
   var permissions = getFilePermissions(extendedPath(path))
   permissions.incl(fpUserExec)
@@ -24574,7 +24580,15 @@ proc ensureExecutable(path: string) =
   setFilePermissions(extendedPath(path), permissions)
 
 proc writeExecutableIfChanged(path, content: string): bool =
-  if fileExists(extendedPath(path)) and readFile(extendedPath(path)) == content:
+  ## Write a MANAGED file (a dispatcher, a ``.repro-managed`` body). A link at
+  ## ``path`` is replaced with the file, never written or chmod'ed through:
+  ## these names are Reprobuild's within the hooks directory, the rename
+  ## below replaces the link itself and leaves its target as it was, and a
+  ## body served through a link is one any other writer of the target can
+  ## change under the gate. Its content matching is therefore not "up to
+  ## date".
+  if not symlinkExists(extendedPath(path)) and
+      fileExists(extendedPath(path)) and readFile(extendedPath(path)) == content:
     ensureExecutable(path)
     return false
   # A managed hook can reconcile itself while its shell still has the
@@ -24583,6 +24597,10 @@ proc writeExecutableIfChanged(path, content: string): bool =
   # with one rename so existing readers retain the complete old inode.
   let staged = path & ".repro-write-" & $getCurrentProcessId() & ".tmp"
   try:
+    # A leftover (or planted) link at the staging name would be written
+    # through; remove it, never follow it.
+    if symlinkExists(extendedPath(staged)) or fileExists(extendedPath(staged)):
+      removeFile(extendedPath(staged))
     writeFile(extendedPath(staged), content)
     ensureExecutable(staged)
     moveFile(extendedPath(staged), extendedPath(path))
@@ -88012,6 +88030,13 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     var shadowed: seq[string]
     var stale: seq[string]
     var pathUnsafe: seq[string]
+    # Members whose checkout, or whose hooks directory, is reached through a
+    # symbolic link or junction: ``hooks ensure`` refuses them
+    # (``refused-checkout-through-link``), so their hooks are not read here
+    # either. Reading them would report on the repository OUTSIDE the
+    # workspace the link names, and every arm below hands out a ``hooks
+    # ensure`` that would only refuse again.
+    var throughLink: seq[string]
     # Chained ``<hook>.repro-local`` bodies that cannot start, swept beside
     # the managed hooks and reported in their own ``chained-hooks`` row.
     var unstartable: seq[string]
@@ -88040,8 +88065,20 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     var writers: seq[string]
     for index, repo in enumerated.repos:
       parsed.progress.beginItem(repo.name, index + 1, enumerated.repos.len)
+      # NEVER THROUGH A LINK: the rule `ensureRepoVcsHooks` refuses by, asked
+      # before Git is asked anything (`gitTopLevel` resolves the link).
+      if dirExists(extendedPath(repo.repoPath)) or
+          symlinkExists(extendedPath(repo.repoPath)):
+        let why = checkoutLinkRefusal(repo.repoPath, parsed.workspaceRoot)
+        if why.len > 0:
+          throughLink.add(repo.name & " (checkout: " & why & ")")
+          continue
       if gitTopLevel(repo.repoPath).len == 0:
         continue        # not materialized; the siblings check owns that.
+      if hooksDirLinkRefusal(repo.repoPath).len > 0:
+        throughLink.add(repo.name & " (hooks directory: core.hooksPath " &
+          "names a directory in the work tree reached through a link)")
+        continue
       inc reposInspected
       # Read-only: health REPORTS the path; the repair is the remedy's
       # (``hooks ensure --vcs``, also reached through ``--fix``).
@@ -88176,9 +88213,49 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
           detail: "single-repo target; workspace hook enumeration not " &
             "applicable (core.hooksPath is worktree-safe)",
           remedy: "", fixKind: hfNone))
+    elif throughLink.len > 0:
+      # Ahead of every other arm: they all hand out `hooks ensure`, which
+      # refuses these members, and the link itself is not `--fix`-able (it
+      # may be committed content; removing it is the operator's call).
+      # Whatever else is wrong is named in the same detail. `--fix` still
+      # runs the sweep when the OTHER repos need it (it refuses these members
+      # and wires the rest) unless a STALE body is live, which the stale arm
+      # below explains.
+      proc throughLinkDetailFor(full: bool): string =
+        $throughLink.len & " participating repo(s) REFUSED-THROUGH-LINK — " &
+          "the checkout, or its hooks directory, is reached through a " &
+          "symbolic link or junction, so `hooks ensure` writes no hook " &
+          "there (that would write outside the workspace) and their hooks " &
+          "were not read: " &
+          (if full: throughLink.join(", ")
+           else: formatFindingList(throughLink, parsed.verbose)) & ". " &
+          census &
+          alsoClause("STALE", stale, full, parsed.verbose) &
+          alsoClause(pathUnsafeAlsoLabel, pathUnsafe, full, parsed.verbose) &
+          alsoClause("SHADOWED", shadowed, full, parsed.verbose) &
+          alsoClause("missing", missing, full, parsed.verbose)
+      let fullThroughLinkDetail = throughLinkDetailFor(full = true)
+      let throughLinkDetail = throughLinkDetailFor(full = false)
+      checks.add(HealthCheck(
+        name: "vcs-hooks",
+        status: hsFail,
+        detail: throughLinkDetail,
+        fullDetail: if throughLinkDetail != fullThroughLinkDetail:
+            fullThroughLinkDetail
+          else: "",
+        # The remedy of `checkoutLinkRefusalMessage` / `hooksDirLinkRefusal`.
+        remedy: "remove or replace the link yourself (it may be committed " &
+          "content of the repository above it, or of the repo itself), so " &
+          "that the checkout path and its hooks directory are real " &
+          "directories, then re-run " & remedy,
+        fixKind:
+          if stale.len == 0 and (pathUnsafe.len > 0 or shadowed.len > 0 or
+              missing.len > 0): hfEnsureVcsHooks
+          else: hfNone))
     elif stale.len > 0:
-      # FIRST, ahead of ``path-unsafe``, ``shadowed`` and ``missing``, and that
-      # ordering is the safety property rather than a preference: the other
+      # FIRST after the through-link arm (which offers no ``--fix`` while a
+      # stale body is live), ahead of ``path-unsafe``, ``shadowed`` and
+      # ``missing``, and that ordering is the safety property rather than a preference: the other
       # three arms hand out an ``--fix``-able ``hooks ensure``, and running
       # that while a contract mismatch is live is how the diagnostic gets
       # deleted instead of the defect. Whatever else is wrong is NAMED here, in

@@ -22,6 +22,15 @@
 ## invocation exits 1, and each refused repo carries one
 ## `refused-checkout-through-link` entry in the report.
 ##
+## A hook FILE that is a link is never written or chmod'ed through either:
+## `chmod(2)` follows a link, so a managed body or dispatcher that was a link
+## to a byte-identical file had its target made executable, and so did a
+## foreign hook chained to `<hook>.repro-local`. A managed name that is a link
+## is replaced with the managed file (the names are Reprobuild's in the hooks
+## directory, and the rename replaces the link itself); a chained foreign hook
+## keeps its link, unchanged. `repro health`'s `vcs-hooks` row reports the
+## refused members as refused, without reading their hooks.
+##
 ## Kept working: a member that is a linked worktree of a repository outside
 ## the workspace (its `.git` is a gitfile and its hooks directory is the main
 ## repository's), which is what Git itself runs hooks from.
@@ -139,6 +148,20 @@ proc gitConfig(fx: Fixture; dir, key: string): string =
   let res = execCmdEx(q(fx.git) & " -C " & q(dir) & " config --get " & key)
   if res.exitCode == 0: res.output.strip() else: ""
 
+proc vcsHooksRow(fx: Fixture): JsonNode =
+  ## The `vcs-hooks` row of `repro health --json`. stdout alone: health
+  ## writes progress to stderr.
+  let output = execProcess(reproBinary(), args = @["health", "--json",
+    "--workspace-root=" & fx.workspace], options = {})
+  checkpoint("health --json output:\n" & output)
+  for entry in parseJson(output)["checks"]:
+    if entry["name"].getStr() == "vcs-hooks":
+      return entry
+  doAssert false, "health emitted no vcs-hooks row"
+
+proc isExecutable(path: string): bool =
+  fpUserExec in getFilePermissions(path)
+
 suite "repro hooks ensure --vcs never writes hooks through a link":
 
   test "a member reached through a link, and a hooks path through one, are refused":
@@ -187,6 +210,24 @@ suite "repro hooks ensure --vcs never writes hooks through a link":
       check outcomes(rep, "lib-e").len == 5
       check "refused-checkout-through-link" notin outcomes(rep, "lib-e")
       check managedBodies(fx.outsideMainE / ".git" / "hooks") == 5
+      # `repro health` reports the same members as refused, reads nothing
+      # through their links, and offers no `--fix` for them: the rest is
+      # wired, so there is nothing a sweep would change.
+      let row = vcsHooksRow(fx)
+      let detail = row["detail"].getStr()
+      check row["status"].getStr() == "fail"
+      check "REFUSED-THROUGH-LINK" in detail
+      check "lib-b (checkout: " & fx.workspace / "lib-b" &
+        " is a symbolic link (or junction))" in detail
+      check "lib-c (checkout: " & fx.workspace / "vendor" &
+        " is a symbolic link (or junction))" in detail
+      check "lib-d (hooks directory: " in detail
+      check "lib-a" notin detail
+      check row["remedy"].getStr().startsWith(
+        "remove or replace the link yourself")
+      check row["fixable"].getBool() == false
+      check managedBodies(fx.outsideB / ".git" / "hooks") == 0
+      check toSeq(walkDir(fx.outsideHusky)).len == 0
 
   test "a single-repo ensure refuses a hooks path through a committed link":
     if findExe("git").len == 0:
@@ -223,3 +264,59 @@ suite "repro hooks ensure --vcs never writes hooks through a link":
       checkpoint("output: " & again.output)
       check again.code == 0
       check managedBodies(fx.workspace / "lib-d" / ".husky") == 5
+
+  test "a managed or chained hook FILE that is a link is never written or chmod'ed through":
+    if findExe("git").len == 0:
+      skip("git is not on PATH; this case needs real git repositories")
+    else:
+      let fx = setupFixture("hookfile")
+      defer: removeDir(fx.scratch)
+      let lib = fx.workspace / "lib-a"
+      let hooks = lib / ".git" / "hooks"
+      let first = runShell(shellCommand(@[reproBinary(), "hooks", "ensure",
+        "--vcs", lib]))
+      checkpoint("output: " & first.output)
+      check first.code == 0
+      check managedBodies(hooks) == 5
+      # Three link shapes, each to a mode-644 file outside the repository:
+      #   pre-push.repro-managed -> a byte-identical managed body
+      #   post-commit            -> a byte-identical dispatcher
+      #   post-merge             -> a foreign user hook (chained)
+      let outside = fx.scratch / "outside-hook-files"
+      createDir(outside)
+      var targets: seq[(string, string)]
+      for (name, body) in [
+          ("pre-push.repro-managed",
+           readFile(hooks / "pre-push.repro-managed")),
+          ("post-commit", readFile(hooks / "post-commit")),
+          ("post-merge", "#!/bin/sh\necho user post-merge\n")]:
+        let target = outside / name
+        writeFile(target, body)
+        setFilePermissions(target, {fpUserRead, fpUserWrite, fpGroupRead,
+          fpOthersRead})
+        removeFile(hooks / name)
+        createSymlink(target, hooks / name)
+        targets.add((target, body))
+      let res = runShell(shellCommand(@[reproBinary(), "hooks", "ensure",
+        "--vcs", lib]))
+      checkpoint("output: " & res.output)
+      check res.code == 0
+      # No target was written or made executable.
+      for (target, body) in targets:
+        checkpoint("target " & target)
+        check readFile(target) == body
+        check not isExecutable(target)
+      # The managed names hold real, executable files again, with the
+      # managed content; the foreign hook is chained as the link it was.
+      for name in ["pre-push.repro-managed", "post-commit"]:
+        checkpoint("managed " & name)
+        check not symlinkExists(hooks / name)
+        check fileExists(hooks / name)
+        check isExecutable(hooks / name)
+      check readFile(hooks / "pre-push.repro-managed") == targets[0][1]
+      check readFile(hooks / "post-commit") == targets[1][1]
+      check symlinkExists(hooks / "post-merge.repro-local")
+      check expandSymlink(hooks / "post-merge.repro-local") == targets[2][0]
+      check not symlinkExists(hooks / "post-merge")
+      check isExecutable(hooks / "post-merge")
+      check managedBodies(hooks) == 5
