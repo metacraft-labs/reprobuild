@@ -77,6 +77,7 @@ import std/[json, net, os, osproc, sequtils, strtabs, streams, strutils,
 import repro_test_support
 import repro_cli_support/dev_session
 import repro_dev_env_artifacts
+import repro_dev_env_engine
 when defined(posix):
   from repro_test_support/process_fixtures import terminateAtProcessExit
 
@@ -235,6 +236,35 @@ proc writeDevFixture(dir: string) =
     (name: "worker", metadata: serviceJson(@["sh", "scripts/worker.sh"],
       "state/worker.ready"))
   ], taskCommand = "sh scripts/watch-task.sh", readSource = true))
+
+proc writeGenerationFixture(dir, service: string) =
+  ## One service named ``service`` that records its start in
+  ## ``state/starts.log`` and becomes ready at once. Rewriting the recipe
+  ## with another name is a CHANGE TO THE DEV-ENV: the next activation
+  ## writes a different ``DevEnvArtifact`` to the same ``<outDir>``, which
+  ## is the condition the generation check exists for.
+  createDir(dir)
+  createDir(dir / "scripts")
+  writeExecutable(dir / "scripts" / (service & ".sh"),
+    "#!/bin/sh\n" &
+      "mkdir -p state\n" &
+      "printf '" & service & "-start\\n' >> state/starts.log\n" &
+      "touch state/" & service & ".ready\n" &
+      "trap 'exit 0' TERM INT\n" &
+      "while :; do sleep 1; done\n")
+  writeFile(dir / "reprobuild.nim", providerText([
+    (name: service, metadata: serviceJson(
+      @["sh", "scripts/" & service & ".sh"], "state/" & service & ".ready"))
+  ]))
+
+proc processArgv(pid: int): seq[string] =
+  ## The argument vector a live process was started with, exactly: NUL
+  ## separated in ``/proc/<pid>/cmdline``, so an empty argument survives
+  ## (which a whitespace split of ``ps`` output would lose).
+  let raw = readFile("/proc/" & $pid & "/cmdline")
+  result = raw.split('\0')
+  if result.len > 0 and result[^1].len == 0:
+    result.setLen(result.len - 1)
 
 type
   M8Case = object
@@ -801,11 +831,14 @@ suite "e2e_repro_dev_sessions":
     # admission. No activation can occur here; the resolver is unused.
     let artifact = root / "artifact.ssz"
     writeDevEnvArtifact(artifact, DevEnvArtifact(projectRoot: root))
+    let artifactBytes = readFile(artifact)
     writeFile(dir / "session.json", "existing session record")
     var refusal = ""
     try:
       discard runDevSessionSupervisor(DevSessionSupervisorConfig(
         outDir: root, artifactPath: artifact, projectRoot: root,
+        artifactDigest: devEnvArtifactDigest(
+          artifactBytes.toOpenArrayByte(0, artifactBytes.high)),
         publicCliPath: reproBinary()), nil)
     except IOError as err:
       refusal = err.msg
@@ -2240,3 +2273,108 @@ suite "e2e_repro_dev_sessions":
           # and the only one where its effect can be asserted; see that
           # proc for why the others keep the unguarded reap.
           check outsider.running()
+
+  when isIoMonitorSupported and defined(linux):
+    # LINUX ONLY because of how the launch is CAPTURED, not because of what
+    # is tested: the case replays the exact argument vector `repro up` handed
+    # its detached supervisor, read NUL-separated from `/proc/<pid>/cmdline`.
+    # Nothing else in the product records that vector, and a `ps` split on
+    # whitespace drops the empty arguments it contains. The generation check
+    # itself is platform-independent code (`readActivatedDevEnvArtifact`).
+    test "e2e_detached_supervisor_starts_only_the_generation_it_was_activated_with":
+      # Development-Environments-And-Control-API §"Concurrent Activations Of
+      # One Project", item 1. Activation A decodes `<outDir>`'s artifact and
+      # launches a detached supervisor; activation B of the same project
+      # rewrites `<outDir>` before that supervisor reads it. The supervisor
+      # used to read the file whole and start B's services under A's
+      # session. It must instead refuse, start nothing, and say the
+      # environment changed since activation.
+      let c = prepareCase("repro-generation",
+        writeFixture = proc (dir: string) = writeGenerationFixture(dir, "first"))
+      defer:
+        reapSession(c.projectRoot)
+        removeDir(c.tempRoot)
+      let state = c.projectRoot / "state"
+      let metadataPath = sessionMetadataPath(c.projectRoot)
+
+      # Activation A, through the real `repro up`, and the launch it made.
+      discard requireRepro(c, @["up", c.projectRoot, "--http=127.0.0.1:0"])
+      let launched = waitForStatus(metadataPath, "up")
+      let launchArgv = processArgv(launched["supervisorPid"].getInt())
+      checkpoint("captured supervisor argv: " & launchArgv.join(" | "))
+      require launchArgv.len > 1
+      require launchArgv.find("dev-session-supervisor") >= 0
+      let artifactPath = launched["artifactPath"].getStr()
+      let generationA = readFile(artifactPath)
+      discard requireRepro(c, @["down", c.projectRoot])
+      discard waitForStatus(metadataPath, "down")
+      removeDir(state)
+
+      proc replay(): Process =
+        startProcess(c.reproBin, args = launchArgv[1 .. ^1],
+          workingDir = c.projectRoot, env = c.envFor(),
+          options = {poStdErrToStdOut})
+
+      proc waitExited(process: Process; timeoutMs: int): bool =
+        var waited = 0
+        while waited < timeoutMs:
+          if not process.running():
+            return true
+          sleep(50)
+          waited.inc(50)
+        not process.running()
+
+      # CONTROL: with no other activation in between, the same launch
+      # starts the first generation's service. Without this, a supervisor
+      # that refused every replayed launch would pass the case below.
+      block:
+        let supervisor = replay()
+        defer:
+          if supervisor.running(): supervisor.kill()
+          discard supervisor.waitForExit()
+          supervisor.close()
+        discard waitForStatus(metadataPath, "up", timeoutMs = 60000)
+        check fileExists(state / "first.ready")
+        check readFile(state / "starts.log") == "first-start\n"
+        discard requireRepro(c, @["down", c.projectRoot])
+        discard waitForStatus(metadataPath, "down")
+        check supervisor.waitExited(30000)
+        check supervisor.peekExitCode() == 0
+      removeDir(state)
+
+      # Activation B of the same project, after a change to its dev-env.
+      writeGenerationFixture(c.projectRoot, "second")
+      discard requireRepro(c, @["exec", c.projectRoot, "--", "true"])
+      # Anti-vacuity: B really replaced the file A's launch names. If it
+      # had activated into another `<outDir>`, there would be no race to
+      # lose and the refusal below would prove nothing.
+      require readFile(artifactPath) != generationA
+      let recordBefore = readFile(metadataPath)
+
+      # A's launch, replayed now, must refuse and start nothing.
+      let supervisor = replay()
+      defer:
+        if supervisor.running(): supervisor.kill()
+        discard supervisor.waitForExit()
+        supervisor.close()
+      let exited = supervisor.waitExited(60000)
+      check exited
+      if not exited:
+        # The defect: it went on to start B's service. Stop that session so
+        # the assertions below report it rather than a leaked process.
+        discard runRepro(c, @["down", c.projectRoot])
+        discard supervisor.waitExited(30000)
+      let output =
+        if supervisor.running(): ""
+        else: drainStream(supervisor.outputStream)
+      checkpoint("replayed supervisor output:\n" & output)
+      check not supervisor.running() and supervisor.peekExitCode() != 0
+      check output.contains("changed since activation")
+      check output.contains(c.projectRoot)
+      check not fileExists(state / "second.ready")
+      check not fileExists(state / "first.ready")
+      check not fileExists(state / "starts.log")
+      # Refused before the session record was touched: it still describes
+      # the session that was stopped.
+      if exited:
+        check readFile(metadataPath) == recordBefore

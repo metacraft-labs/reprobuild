@@ -2492,6 +2492,7 @@ flag	repro internal native-shell-activate	--shell
 command	repro internal dev-session-supervisor
 flag	repro internal dev-session-supervisor	--activity
 flag	repro internal dev-session-supervisor	--artifact
+flag	repro internal dev-session-supervisor	--artifact-digest
 flag	repro internal dev-session-supervisor	--debounce-ms
 flag	repro internal dev-session-supervisor	--develop-overrides
 flag	repro internal dev-session-supervisor	--foreground

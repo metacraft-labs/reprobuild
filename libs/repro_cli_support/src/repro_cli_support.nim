@@ -21330,6 +21330,7 @@ proc supervisorConfig(parsed: ParsedDevSessionCommand;
     monitorCliPath: publicDevEnvMonitor(publicCliPath).path,
     monitorShimLibPath: resolveMonitorShimLibPath(),
     artifactPath: edge.artifactPath,
+    artifactDigest: edge.artifactDigest,
     activity: parsed.selection.activity,
     lockSliceId: parsed.selection.lockSliceId,
     developOverridesPath: parsed.selection.developOverridesPath,
@@ -21348,6 +21349,7 @@ proc supervisorCliArgs(config: DevSessionSupervisorConfig): seq[string] =
     ("outDir", @[config.outDir]),
     ("workDir", @[config.workDir]),
     ("artifact", @[config.artifactPath]),
+    ("artifactDigest", @[config.artifactDigest]),
     ("activity", @[config.activity]),
     ("lockSlice", @[config.lockSliceId]),
     ("developOverrides", @[config.developOverridesPath]),
@@ -23090,7 +23092,7 @@ proc runUpOrDevCommand(parsed: ParsedDevSessionCommand;
   # that must refuse its already-held supervisor lock.
   var status = reusableDevSession(config)
   if status.isNil:
-    let budget = config.readyBudget(parsed.readyTimeoutMs)
+    let budget = edge.artifact.readyBudget(parsed.readyTimeoutMs)
     # Only the locked supervisor may clear an old bind; the parent accepts
     # a ready marker only for this new launch's session ID.
     let launch = config.startBackgroundSupervisor()
@@ -23323,6 +23325,7 @@ proc runDevSessionSupervisorHelper[T](c: T; publicCliPath: string): int =
     monitorCliPath: c.monitorCli,
     monitorShimLibPath: c.monitorShim,
     artifactPath: c.artifact,
+    artifactDigest: c.artifactDigest,
     activity: c.activity,
     lockSliceId: c.lockSlice,
     developOverridesPath: c.developOverrides,
