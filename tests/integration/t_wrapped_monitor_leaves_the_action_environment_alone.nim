@@ -44,6 +44,13 @@
 ##      roots are blanked, as the engine launches it. Same assertions, and an
 ##      engine payload assignment (``--payload-env``) still reaches the
 ##      command: the payload path is not part of what the entry withholds.
+##   3. NOTHING TAKEN AWAY EITHER. The entry also scopes
+##      ``REPRO_PUBLIC_CLI_PATH`` to the running install, removing a value
+##      that names another install. Under the monitor that value is the
+##      action's own (the engine scoped its own at its entry), e.g. a test
+##      that runs a different install's ``repro``, so it must arrive as
+##      declared. Run against the engine image, which is what the build
+##      engine starts as the monitor.
 ##
 ## POSITIVE CONTROLS, so that an absent variable proves something:
 ##   * the test process itself holds every project-visible root with a value
@@ -67,6 +74,7 @@ import repro_test_support/reasoned_skip
 import repro_build_engine
 import repro_core
 import repro_core/process_streams
+import repro_core/cli_images
 import repro_core/source_root
 import repro_interface_artifacts
 import repro_test_support
@@ -301,3 +309,50 @@ suite "t_wrapped_monitor_leaves_the_action_environment_alone":
     else:
       skip("Linux only: reads the environment with GNU `env -0`, which " &
         "keeps a multi-line value one entry")
+
+  test "3. the monitor entry keeps a declared REPRO_PUBLIC_CLI_PATH":
+    when defined(linux):
+      let repoRoot = findRepoRoot()
+      let tools = prepareMonitorTools(repoRoot,
+        repoRoot / "build" / "test-monitor-wrapped-env", "wrapped-env")
+      let envExe = findExe("env", followSymlinks = false)
+      # The ENGINE image, which is what the build engine starts as the
+      # monitor (it names itself, ``selfSpawnIoMonitorPath``). Not the thin
+      # client: that one drops a foreign ``REPRO_PUBLIC_CLI_PATH`` itself
+      # before it execs the engine, which is a different entry.
+      let engine = requireBinary(reproBinaryPath(repoRoot, stem = "reprobuild"),
+        "reprobuild.apps.reprobuild")
+      # An engine image of ANOTHER install: a real executable file outside
+      # every image directory of the monitor's install, so the entry's
+      # install scoping (``scopePublicCliPathToInstallOf``) would remove it.
+      let foreign = TmpDir / "other-install" / "bin" / "reprobuild"
+      createDir(parentDir(foreign))
+      writeFile(foreign, "#!/bin/sh\nexit 0\n")
+      setFilePermissions(foreign, {fpUserRead, fpUserWrite, fpUserExec})
+      # Positive control: the scoping really removes this value when it
+      # runs, anchored on the monitor's own image.
+      withEnv([(PublicCliPathEnvVar, foreign)]):
+        check scopePublicCliPathToInstallOf([engine]) == foreign
+        check not existsEnv(PublicCliPathEnvVar)
+      let childEnv = newStringTable(modeCaseSensitive)
+      childEnv["PATH"] = parentDir(envExe)
+      childEnv["HOME"] = PinnedHome
+      childEnv["REPRO_CACHE_DISABLE"] = "1"
+      childEnv["REPRO_MONITOR_SHIM_LIB"] = tools.shim
+      childEnv[MarkerName] = MarkerValue
+      childEnv[PublicCliPathEnvVar] = foreign
+      let args = tools.monitorCliArgs & @[
+        "--depfile", TmpDir / "probe-public.iomon", "--", envExe, "-0"]
+      let p = startProcess(engine, workingDir = TmpDir,
+        args = args, env = childEnv, options = {})
+      let (output, errors) = drainStdoutAndStderr(p)
+      let code = p.waitForExit()
+      p.close()
+      checkpoint("stderr: " & errors)
+      require code == 0
+      let dump = parseEnvDump(output)
+      checkpoint("environment the command received:\n" & $dump)
+      check dump.valueOf(MarkerName) == MarkerValue
+      check dump.valueOf(PublicCliPathEnvVar) == foreign
+    else:
+      skip("Linux only: reads the environment with GNU `env -0`")

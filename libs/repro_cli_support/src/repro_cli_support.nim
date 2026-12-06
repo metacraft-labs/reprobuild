@@ -118099,10 +118099,16 @@ proc monitorsAnAction(args: openArray[string]): bool =
   ##   * ``REPRO_INVOKING_CLI`` and ``REPRO_SHARED_POOL_CLI``, which name
   ##     this image to what IT starts. The action is started by the monitor
   ##     on the engine's behalf and gets what the engine composed for it:
-  ##     the engine's own values when it inherits, none when it is isolated.
+  ##     the engine's own values when it inherits, none when it is isolated;
+  ##   * the scoping of ``REPRO_PUBLIC_CLI_PATH`` to this install
+  ##     (``scopePublicCliPathToRunningInstall``), which REMOVES a value that
+  ##     names another install. The engine already scoped its own value at its
+  ##     entry, so a value naming another install here is one the action
+  ##     declared (a test that runs a different install's ``repro``), and
+  ##     removing it would take a declared variable away from the action.
   ##
   ## The monitor needs none of them itself: it compiles nothing, wires no
-  ## shared pool, and calls no provider back.
+  ## shared pool, calls no provider back and spawns no ``repro``.
   args.len >= internalIoMonitorArgs.len and
     args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
 
@@ -118224,9 +118230,12 @@ proc runThinApp*(programName: string): int =
   ## engine names, spawns and bakes into managed hooks ITS OWN image, and its
   ## children do not inherit the other install's
   ## (``scopePublicCliPathToInstallOf``).
-  discard scopePublicCliPathToRunningInstall(
-    [stagedDaemonSourceImage(commandLineParams())])
   let monitoringAnAction = monitorsAnAction(commandLineParams())
+  # Not under the monitor, whose environment is the action's
+  # (``monitorsAnAction``).
+  if not monitoringAnAction:
+    discard scopePublicCliPathToRunningInstall(
+      [stagedDaemonSourceImage(commandLineParams())])
   if programName == "repro":
     markRunningImageAsReproCli()
     # M5 rules 1 and 3: the project's pins are applied BEFORE dispatch, so a
