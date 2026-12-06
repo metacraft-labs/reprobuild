@@ -668,7 +668,7 @@ suite "RA-30 — repro health reports each layer status with remedy":
         block:
           let row = leaseRow()
           check row["status"].getStr() == "warn"
-          check row["detail"].getStr().contains("Unidentified quarantined")
+          check row["detail"].getStr().contains("Unidentified quarantined entries")
           check row["detail"].getStr().contains(qdir / "notes.txt")
         removeFile(qdir / "notes.txt")
         when not defined(windows):
@@ -677,7 +677,7 @@ suite "RA-30 — repro health reports each layer status with remedy":
             let row = leaseRow()
             check row["status"].getStr() == "warn"
             check row["detail"].getStr().contains("Quarantine unlistable")
-            check row["remedy"].getStr().contains("readable by this user")
+            check row["remedy"].getStr().contains("a directory this user can read")
           finally:
             setFilePermissions(qdir, {fpUserRead, fpUserWrite, fpUserExec})
         block:

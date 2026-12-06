@@ -1275,8 +1275,8 @@ type
     addresses*: seq[QuarantinedAddress]
       ## files whose name holds an address, sorted by address then path
     unidentified*: seq[string]
-      ## every other regular file there (an operator's note, a file renamed
-      ## by hand), sorted: no consume can be tied to one, but while it is
+      ## every other entry there, sorted: an operator's note, a file renamed
+      ## by hand, a directory (even one named like a record): no consume can be tied to one, but while it is
       ## there the directory is not resolved (§4.4), so it is reported too
 
   QuarantineListingError* = object of CatchableError
@@ -1305,13 +1305,26 @@ proc listQuarantine*(storeRoot: string): QuarantineListing =
         "cannot list " & qdir & ": it is not a directory")
   except OSError as err:
     if isMissingPathError(err.errorCode.OSErrorCode):
+      # A symlink whose target is gone is not an absent directory: whatever
+      # it used to point at may hold a quarantined address.
+      if symlinkExists(qdir):
+        raise newException(QuarantineListingError,
+          "cannot list " & qdir & ": it is a symlink to a missing target")
       return
     raise newException(QuarantineListingError,
       "cannot list " & qdir & ": " & err.msg)
+  # POSIX `walkDir` reads an error from `readdir` after the directory opened
+  # as the end of the listing; that limit is the standard library's.
   try:
     for kind, path in walkDir(qdir, checkDir = true):
-      if kind notin {pcFile, pcLinkToFile}: continue
-      let (ok, address) = quarantinedFileAddress(extractFilename(path))
+      # A quarantined record is a file (or a link to one). Anything else
+      # there, a directory included, is not one, but it is still something
+      # an operator left in `quarantine/`, so it is listed as unidentified.
+      let (ok, address) =
+        if kind in {pcFile, pcLinkToFile}:
+          quarantinedFileAddress(extractFilename(path))
+        else:
+          (false, "")
       if ok:
         result.addresses.add(QuarantinedAddress(address: address, path: path))
       else:
@@ -1370,8 +1383,16 @@ const ConsumeProbeAttempts = 3
   ## a full move-aside-and-put-back by another process, so one is already
   ## rare; past this many it fails rather than guess.
 
-proc probeConsumedRecord*(store: StateStore;
-                          address: string): Option[ResourceStateRecord] =
+type
+  ConsumeProbeStep* = enum
+    ## The points between `probeConsumedRecord`'s filesystem reads, named for
+    ## `onStep`, so a test can move a record exactly where a sweep would.
+    cpsFoundRecord      ## the record path held a file; it is about to be read
+    cpsFoundNoRecord    ## the record path was empty; quarantine is next
+
+proc probeConsumedRecord*(store: StateStore; address: string;
+                          onStep: proc (step: ConsumeProbeStep) {.closure.} = nil):
+                          Option[ResourceStateRecord] =
   ## The record a consume decides reuse-or-materialize on (§4.4, §4.6):
   ## `some(record)` when one is at `address`, `none` only when the address is
   ## neither recorded nor quarantined. Raises `QuarantinedStateAddressError`
@@ -1386,24 +1407,30 @@ proc probeConsumedRecord*(store: StateStore;
   ## "Absent" is therefore concluded only from an absent probe, then a
   ## quarantine listing that does not hold the address, then a second absent
   ## probe: a record put back between the first two is found by the third.
+  ##
+  ## `onStep` is a test seam and is nil in production.
   for _ in 0 ..< ConsumeProbeAttempts:
     if hasStateRecord(store, address):
+      if onStep != nil: onStep(cpsFoundRecord)
       try:
         return some(readStateRecord(store, address))
       except ForeignStateRecordError:
         raise                           # a newer repro's record: never ours
       except CatchableError as err:
-        # Moved aside after the probe: report it the §4.4 way. Still at its
-        # path: it does not decode and no sweep has moved it yet, so the
-        # codec error, which says why, is the answer. Gone (reaped, or the
-        # sweep's move is being undone): probe again.
-        refuseQuarantinedAddress(store, address)
+        # Still at its path: it does not decode and no sweep has moved it
+        # yet, so the codec error, which says why, is the answer. Gone (a
+        # sweep moved it aside after the probe): probe again, which reaches
+        # the quarantine check below.
         if hasStateRecord(store, address):
           raise err
         continue
+    if onStep != nil: onStep(cpsFoundNoRecord)
     refuseQuarantinedAddress(store, address)
     if not hasStateRecord(store, address):
       return none(ResourceStateRecord)
+  # Out of rounds. If the record is in quarantine now, that is the answer
+  # (§4.4); only otherwise is it the race itself that is reported.
+  refuseQuarantinedAddress(store, address)
   raise newException(IOError, "the lease record for '" & address &
     "' kept moving in and out of " & store.root / QuarantineDirName &
     " while this consume read it (a concurrent sweep); refusing to decide " &

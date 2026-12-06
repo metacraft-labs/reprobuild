@@ -303,7 +303,7 @@ type
       ## consume until an operator resolves it, so a by-hand sweep reports it
       ## on every run, not only on the run that moved it.
     unidentifiedQuarantine*: seq[string]
-      ## every other file in `quarantine/` (its name holds no address): no
+      ## every other entry in `quarantine/` (not a quarantined record file): no
       ## consume is refused over one, but the directory is not resolved while
       ## it is there, so a by-hand sweep reports it and fails too
     quarantineListError*: string
@@ -1438,7 +1438,7 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
   # its name ties it to no address: someone put it there, or renamed one.
   if report.unidentifiedQuarantine.len > 0:
     emit("unidentified quarantined files: " &
-         $report.unidentifiedQuarantine.len & " (the name holds no address; " &
+         $report.unidentifiedQuarantine.len & " (not quarantined record files; " &
          "find what state it described, then remove it from " &
          store.root / QuarantineDirName & ")")
     for path in report.unidentifiedQuarantine:
@@ -1446,7 +1446,8 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
   if report.quarantineListError.len > 0:
     emit("quarantine unlistable: " & report.quarantineListError &
          " (it may hold quarantined addresses, whose consumes are refused " &
-         "until it can be listed; make it readable by this user)")
+         "until it can be listed; make it a directory this user can read, or " &
+         "remove what stands in its place)")
   # A selected record the sweep could NOT reap is reported, never swallowed:
   # dropping it here would reproduce, at the CLI, the same invisibility that
   # let the daemon's tick fail for 60 days unnoticed. It is also why the exit

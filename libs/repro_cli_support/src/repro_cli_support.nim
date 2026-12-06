@@ -87368,7 +87368,7 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     # is raised to `warn`, because a refused consume is not healthy.
     # A directory that cannot be listed is reported the same way, never read
     # as empty: it may hold an address whose consumes are being refused. A
-    # file whose name holds no address is reported too: the directory is not
+    # entry that is not a quarantined record file is reported too: the directory is not
     # resolved while it is there.
     var quarantinedAddrs: seq[QuarantinedAddress] = @[]
     var unidentified: seq[string] = @[]
@@ -87392,8 +87392,8 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
             "moved aside; a consume of each fails until an operator " &
             "resolves it: " & formatFindingList(items, verbose))
         if unidentified.len > 0:
-          result.add(". Unidentified quarantined file(s), whose name holds " &
-            "no address: " & formatFindingList(unidentified, verbose))
+          result.add(". Unidentified quarantined entries, which are not " &
+            "quarantined record files: " & formatFindingList(unidentified, verbose))
         if listError.len > 0:
           result.add(". Quarantine unlistable, so a quarantined address " &
             "may be hidden there: " & listError)
@@ -87407,14 +87407,14 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         row.status = hsWarn
       var fixes: seq[string] = @[]
       if quarantinedAddrs.len > 0 or unidentified.len > 0:
-        fixes.add(quarantinedAddressRemedy(storeRoot))
+        fixes.add("for each quarantined file: " &
+          quarantinedAddressRemedy(storeRoot))
       if listError.len > 0:
         fixes.add("make " & storeRoot / QuarantineDirName &
-          " readable by this user, then re-run " & self & " health")
-      let fix = fixes.join("; ")
-      row.remedy =
-        if row.remedy.len > 0: row.remedy & "; for each quarantined address: " & fix
-        else: fix
+          " a directory this user can read (or remove what stands in its place), then re-run " & self & " health")
+      if row.remedy.len > 0:
+        fixes.insert(row.remedy, 0)
+      row.remedy = fixes.join("; ")
       checks[^1] = row
 
   # 3. Store health. The content-addressed store root must be present
