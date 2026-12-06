@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3478,
+    "nimTestBinaries": 3479,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3542
+    "testEntries": 3543
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,7 +1941,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1995,
+      "integration": 1996,
       "platform/destructive": 214,
       "pure unit": 877,
       "unclassified": 423
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3478,
+    "nimTestBinaryCount": 3479,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3542
+    "testEntryCount": 3543
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -53915,6 +53915,24 @@
       "source": "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_hooks_ensure_never_writes_hooks_through_a_link",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

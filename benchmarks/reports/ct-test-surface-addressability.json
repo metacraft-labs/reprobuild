@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22812,
-      "suite": 5367
+      "case": 22818,
+      "suite": 5368
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27151,
+      "nim-unittest": 27158,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28179,
+    "itemsTotal": 28186,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22812,
-    "casesAddressableThroughTheSurface": 21490,
+    "caseItemsInCatalog": 22818,
+    "casesAddressableThroughTheSurface": 21496,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22783,
+    "distinctCaseIdentities": 22789,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3461,
-      "compared": 3470,
+      "agree": 3462,
+      "compared": 3471,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3470,
+    "sourcesAddressableThroughTheSurface": 3471,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3478,
-    "trackedStaticCaseCount": 21906
+    "trackedNimSuiteSources": 3479,
+    "trackedStaticCaseCount": 21912
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "718ed542cec29ad80693b039a50c139e804216f68c78666c5fd0832dc523f02b"
+    "sha256": "5481aa244c3cb51dce98715af4214cb0b2e8f3e6799aef75cf3d87deac4065a4"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2891,6 +2891,7 @@
     "tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim",
     "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
     "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
+    "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",
     "tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim",
     "tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim",
     "tests/integration/t_hooks_ensure_restores_dispatcher_displaced_by_prek.nim",

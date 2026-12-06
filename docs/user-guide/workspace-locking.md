@@ -365,6 +365,15 @@ written by a different build of `repro`; see
 [The hook does not recognize the `repro` it found](#the-hook-does-not-recognize-the-repro-it-found)
 before re-anchoring them with `--re-anchor`.
 
+If it reports `refused-checkout-through-link` for a repository, nothing was
+written to that repository: its checkout path, a directory above it, or the
+directory its `core.hooksPath` names inside its work tree is a symbolic link
+or junction, and following it would write the hooks into a repository outside
+the workspace. The other repositories are still wired and the command exits
+non-zero. Remove or replace the link (it may be committed content), then run
+the command again. A link that you made yourself at `.git/hooks`, an absolute
+`core.hooksPath`, and a member that is a linked worktree are left working.
+
 Run the same `hooks ensure` command for a separately checked-out lock backend
 named by the diagnostic. The command preserves existing user hooks; preserved
 hooks run without Reprobuild's internal capability or legacy recursion marker
