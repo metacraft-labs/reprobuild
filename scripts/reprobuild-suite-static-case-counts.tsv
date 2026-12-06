@@ -3141,7 +3141,7 @@ tests/integration/t_workspace_manifests_snapshot_round_trip.nim	nim	5
 tests/integration/t_workspace_manifests_variant_manifest_round_trip.nim	nim	5
 tests/integration/t_workspace_manifests_workspace_local_round_trip.nim	nim	7
 tests/integration/t_workspace_marker_accepts_committed_lock_only_repo.nim	nim	1
-tests/integration/t_workspace_membership_enable_disable.nim	nim	4
+tests/integration/t_workspace_membership_enable_disable.nim	nim	6
 tests/integration/t_workspace_metadata_branch_round_trips_through_reader.nim	nim	5
 tests/integration/t_workspace_metadata_branch_survives_init_and_status.nim	nim	3
 tests/integration/t_workspace_metadata_resolves_at_a_git_revision.nim	nim	4
@@ -3398,7 +3398,7 @@ tests/unit/t_m9r83_install_mirror_action_shapes.nim	nim	9
 tests/unit/t_m9r83_install_mirror_publish.nim	nim	9
 tests/unit/t_m9r8_dispatcher_gate.nim	nim	5
 tests/unit/t_m9r9_auto_recurse.nim	nim	20
-tests/unit/t_manifest_editor_edge_cases.nim	nim	28
+tests/unit/t_manifest_editor_edge_cases.nim	nim	31
 tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim	nim	6
 tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim	nim	3
 tests/unit/t_manifest_editor_places_a_new_scalar_with_the_scalars.nim	nim	1

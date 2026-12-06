@@ -665,10 +665,19 @@ type
       ## RA-6 — the active PROJECT SET layered into this workspace.
       ## ``repro workspace enable`` tracks a SET of project names (not a
       ## single project); this array records that set. The
-      ## scalar ``project`` field remains the PRIMARY project (the first
-      ## entry of the set, kept non-empty for the M6/M8 single-project
-      ## resolver and every existing reader). An empty array means
-      ## "single-project workspace" — only ``project`` is meaningful.
+      ## scalar ``project`` field is the PRIMARY project (the first
+      ## entry of the set, read by the M6/M8 single-project resolver and
+      ## every existing reader). An empty array beside a non-empty
+      ## ``project`` means "single-project workspace" — only ``project`` is
+      ## meaningful.
+      ##
+      ## Both empty is the EMPTY active set (Workspace-Manifests.md §"Active
+      ## Project Set"): written ``projects = []`` with no ``project`` key, a
+      ## valid state that records no project and resolves no repos. The
+      ## typed decoder cannot see which keys a file writes, so the strict
+      ## reader (``checkActiveProjectSet``) checks that on the file itself and
+      ## rejects a file with neither key or with ``projects = []`` beside a
+      ## ``project``; a value read through it is therefore unambiguous.
     branch*: Option[string]
     feature_started*: Option[bool]
       ## M16 — when ``true``, the current ``branch`` value names a

@@ -28000,12 +28000,17 @@ proc detectWorkspaceProjectName(workspaceRoot: string): string =
   ## A state file that exists but does not parse raises the strict reader's
   ## diagnostic: guessing a project from ``projects/`` instead would resolve
   ## a workspace other than the one the file records.
+  ##
+  ## A state file recording the EMPTY active set (``projects = []``) answers
+  ## "": the empty set is never replaced by a default project
+  ## (Workspace-Manifests.md §"Active Project Set").
   let workspaceToml = workspaceTomlPath(workspaceRoot)
   if fileExists(workspaceToml):
-    let recorded =
-      readWorkspaceLocal(absolutePath(workspaceToml)).workspace.project
-    if recorded.len > 0:
-      return recorded
+    let recorded = readWorkspaceLocal(absolutePath(workspaceToml)).workspace
+    if recorded.project.len > 0:
+      return recorded.project
+    if recordsEmptyProjectSet(recorded):
+      return ""
   let projectsDir = manifestsRoot(workspaceRoot) / "projects"
   if dirExists(projectsDir):
     var single = ""
@@ -42858,6 +42863,10 @@ proc resolveDevelopWorkspacePrimary(
     let recorded = readWorkspaceLocal(absolutePath(workspaceToml))
     if rootDefinesManifestName(workspaceRoot, recorded.workspace.project):
       return resolveManifestName(workspaceRoot, recorded.workspace.project)
+    # The EMPTY active set resolves no repos; the single-`projects/*.toml`
+    # guess below would substitute a default for it.
+    if recordsEmptyProjectSet(recorded.workspace):
+      return ResolvedProject()
   # Last resort: a workspace with exactly one ``projects/*.toml`` and no
   # metadata file. M22's primary callers always have a workspace.toml
   # (M9 init writes one) so this arm mostly serves tests that pre-seed
@@ -51396,6 +51405,14 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
     # ACROSS projects. Both axes apply, layers first.
     return (extendWithActiveProjectSet(workspaceRoot,
       composeManifestLayers(wl, workspaceRoot, absToml)), some(wl))
+  # The EMPTY active set (`projects = []`, what `repro workspace disable` of
+  # the last project records) is a workspace that resolves NO repos
+  # (Workspace-Manifests.md §"Active Project Set"). Answer exactly that —
+  # before the committed-lock fallback and the name lookup below, either of
+  # which would substitute a project the workspace does not have enabled. A
+  # `<project>` the caller names still resolves that project.
+  if projectName.len == 0 and workspaceRecordsEmptyProjectSet(workspaceRoot):
+    return (ResolvedProject(), none(WorkspaceLocal))
   # MO-2 — manifest-optional fallback. When there is no resolved manifest
   # checkout (and no compositional workspace.toml, handled above), a
   # committed-lock-only workspace resolves its participating repo set from
