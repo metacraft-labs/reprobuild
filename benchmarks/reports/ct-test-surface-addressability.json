@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22812,
-      "suite": 5366
+      "case": 22825,
+      "suite": 5369
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27150,
+      "nim-unittest": 27166,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28178,
+    "itemsTotal": 28194,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -368,11 +368,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 349
+          "startLine": 354
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 472
+          "startLine": 506
         }
       ]
     },
@@ -383,11 +383,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 252
+          "startLine": 257
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 464
+          "startLine": 498
         }
       ]
     },
@@ -398,11 +398,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 336
+          "startLine": 341
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 470
+          "startLine": 504
         }
       ]
     },
@@ -413,11 +413,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 305
+          "startLine": 310
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 468
+          "startLine": 502
         }
       ]
     },
@@ -428,11 +428,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 282
+          "startLine": 287
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 466
+          "startLine": 500
         }
       ]
     },
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22812,
-    "casesAddressableThroughTheSurface": 21490,
+    "caseItemsInCatalog": 22825,
+    "casesAddressableThroughTheSurface": 21503,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22783,
+    "distinctCaseIdentities": 22796,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3460,
-      "compared": 3469,
+      "agree": 3463,
+      "compared": 3472,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3469,
+    "sourcesAddressableThroughTheSurface": 3472,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3477,
-    "trackedStaticCaseCount": 21906
+    "trackedNimSuiteSources": 3480,
+    "trackedStaticCaseCount": 21919
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "718ed542cec29ad80693b039a50c139e804216f68c78666c5fd0832dc523f02b"
+    "sha256": "40ed844f3970563f8b612c40a2aed734348d45c65def2768a6f37ad3e2998d0f"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2194,6 +2194,7 @@
     "tests/e2e/cmake-path-hermeticity/t_cmake_actions_declare_their_path.nim",
     "tests/e2e/cmake-trycompile-reuse/t_cmake_trycompile_probes_are_served_across_configures.nim",
     "tests/e2e/configurable-system/t_e2e_configurable_system_in_dsl.nim",
+    "tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim",
     "tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim",
@@ -2232,6 +2233,7 @@
     "tests/e2e/dev-env/t_e2e_shell_hook_templates.nim",
     "tests/e2e/dev-env/t_e2e_unknown_activity_selector_is_refused.nim",
     "tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_on_real_host.nim",
+    "tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_rollback_restores_before_images.nim",
     "tests/e2e/external-packages/t_e2e_local_store_unified_across_adapters.nim",
     "tests/e2e/generated-config/t_e2e_generated_config_file_block_macro.nim",
     "tests/e2e/generated-config/t_e2e_generated_config_file_external_template.nim",
@@ -2890,6 +2892,7 @@
     "tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim",
     "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
     "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
+    "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",
     "tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim",
     "tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim",
     "tests/integration/t_hooks_ensure_restores_dispatcher_displaced_by_prek.nim",

@@ -2517,6 +2517,14 @@ type
       ## in this build, or "". One note per build: every action of a build
       ## shares the reason (the host, the root, the platform), so the build
       ## output says it once rather than once per action.
+    portableLookupFailure*: string
+      ## The first remote portable lookup of this build that could not get a
+      ## configured cache's answer (`PortableMemoLookupResult.failure`, or
+      ## the message of an exception the lookup raised), or "". One note per
+      ## build: an unreachable cache fails every edge's lookup for the same
+      ## reason, so the build output and report say it once, while each
+      ## edge's trace carries its own `portable-lookup-failed`
+      ## (Binary-Caches.md §"Preferred Consumption Model").
 
   BuildProgressEvent* = object
     kind*: BuildProgressKind
@@ -2686,16 +2694,30 @@ type
     ## plane (`repro_binary_cache_client/portable_memo_cache.publishMemo`).
     ## Returns "" on success, otherwise the reason — traced, never fatal.
 
+  PortableMemoLookupResult* = object
+    ## What one remote portable lookup found.
+    hit*: Option[PortableMemoRecord]
+      ## The verified record, or none on a miss.
+    failure*: string
+      ## On a miss, why a configured cache could not give its answer (its URL
+      ## and the error: unreachable, timed out, refused, untrusted or
+      ## unverifiable), or "" when the miss is every cache's own answer.
+      ## Binary-Caches.md §"Preferred Consumption Model": the engine traces
+      ## it as `portable-lookup-failed` and keeps the build's first one in
+      ## `BuildRunResult.portableLookupFailure`, so a cache that cannot be
+      ## asked never reads as one without the record.
+
   PortableMemoLookup* = proc(roots: seq[LogicalRoot]; weakHex: string;
                              resolve: IdentityResolver;
                              nixStore: NixStoreResolver;
                              nixStorePrefetch: NixStorePrefetch):
-                            Option[PortableMemoRecord] {.gcsafe, closure.}
+                            PortableMemoLookupResult {.gcsafe, closure.}
     ## Cache-Scope P3.4. Remote half of the lookup-without-materialization
     ## walk: the verified record whose strong fingerprint, computed HERE
     ## (with `resolve` supplying upstream outputs by their records), matches
     ## one published for `weakHex`
-    ## (`portable_memo_cache.lookupRemoteMemo`). Metadata only.
+    ## (`portable_memo_cache.lookupRemoteMemo`), or on a miss whether a
+    ## cache failed to answer. Metadata only.
 
   PortableMemoRestorer* = proc(roots: seq[LogicalRoot];
                                record: PortableMemoRecord): string
@@ -27190,11 +27212,23 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       runResult.trace(id, "portable-lookup-failed", err.msg)
     if hit.isNone and config.portableMemoLookup != nil:
       source = "remote"
+      # A cache that could not be asked is reported apart from a cache
+      # that has no record (Binary-Caches.md §"Preferred Consumption
+      # Model"): traced for this edge, and kept once for the build. The
+      # edge still falls back to the miss path below.
+      var failure = ""
       try:
-        hit = config.portableMemoLookup(portableLookupRoots, weak, resolver,
-          config.portableNixStore, config.portableNixStorePrefetch)
+        let remote = config.portableMemoLookup(portableLookupRoots, weak,
+          resolver, config.portableNixStore, config.portableNixStorePrefetch)
+        hit = remote.hit
+        if hit.isNone:
+          failure = remote.failure
       except CatchableError as err:
-        runResult.trace(id, "portable-lookup-failed", err.msg)
+        failure = err.msg
+      if failure.len > 0:
+        runResult.trace(id, "portable-lookup-failed", failure)
+        if runResult.portableLookupFailure.len == 0:
+          runResult.portableLookupFailure = failure
       if hit.isSome:
         try: recordMemo(portableMemoRoot, hit.get())
         except CatchableError: discard

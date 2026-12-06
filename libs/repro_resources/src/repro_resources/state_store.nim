@@ -1276,8 +1276,9 @@ type
       ## files whose name holds an address, sorted by address then path
     unidentified*: seq[string]
       ## every other entry there, sorted: an operator's note, a file renamed
-      ## by hand, a directory (even one named like a record): no consume can be tied to one, but while it is
-      ## there the directory is not resolved (§4.4), so it is reported too
+      ## by hand, a directory (even one named like a record). No consume can
+      ## be tied to one, but while it is there the directory is not resolved
+      ## (§4.4), so it is reported too
 
   QuarantineListingError* = object of CatchableError
     ## `quarantine/` exists (or may) but could not be listed. Callers fail

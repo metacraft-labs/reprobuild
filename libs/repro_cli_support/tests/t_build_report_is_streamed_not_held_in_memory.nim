@@ -25,6 +25,9 @@
 ##      their documented order.
 ##   3. FAILURE: a write that raises leaves the earlier report untouched and
 ##      no partial file behind, as the whole-document ``writeFile`` did.
+##   4. PORTABLE CACHE: both reports carry ``portableCache.lookupFailed``, and
+##      the build output's warning for it is at most one line
+##      (Binary-Caches.md §"Preferred Consumption Model").
 ##
 ## Fixtures, not fakes
 ## -------------------
@@ -167,11 +170,38 @@ suite "build report: streamed to disk, byte-identical to the tree form":
     check $node == text
     check toSeq(node.keys) == @["schemaId", "target", "projectRoot",
       "outDir", "exitCode", "counts", "failedActions", "blockedActions",
-      "runQuota"]
+      "runQuota", "portableCache"]
     check node["failedActions"].len == 1
     check node["failedActions"][0]["argv"].len == 3
     check node["blockedActions"].len == 1
     check node["counts"]["total"].getInt == 3
+
+  test "a portable cache that could not be asked is in both reports and said once":
+    # Binary-Caches.md §"Preferred Consumption Model": the build's first
+    # remote portable lookup that could not get a cache's answer is carried
+    # as `portableCache.lookupFailed` by the full and the failure report,
+    # and the build output says it in at most one line.
+    let scratch = createTempDir("repro-report-portable-cache-", "")
+    defer: removeDir(scratch)
+    var fixture = variedFixture()
+    check portableCacheWarningLines(fixture.build).len == 0
+    check portableCacheReportJson(fixture.build)["lookupFailed"].getStr == ""
+    let failure = "path-set slot 0 cannot be read (endpoint " &
+      "http://127.0.0.1:9/: Connection refused)"
+    fixture.build.portableLookupFailure = failure
+    let lines = portableCacheWarningLines(fixture.build)
+    check lines == @["repro build: WARNING portable cache lookup failed: " &
+      failure & "; edges it could not answer for run here"]
+    let full = scratch / "build-report.json"
+    writeBuildReport(full, loweredGraphCacheReportContext("/work/l.rbsz"),
+      BuildRunResult(), fixture.build)
+    check parseJson(readFile(full))["portableCache"]["lookupFailed"].getStr ==
+      failure
+    let failed = scratch / "build-failure-report.json"
+    writeBuildFailureReport(failed, fixture.build, newSeq[BuildAction](),
+      ".#x", "/work", "/work/out", 1)
+    check parseJson(readFile(failed))["portableCache"]["lookupFailed"].getStr ==
+      failure
 
   test "a write that raises keeps the earlier report and leaves no partial":
     let scratch = createTempDir("repro-report-stream-raise-", "")

@@ -226,10 +226,15 @@ proc wirePortableCache*(config: var BuildEngineConfig;
   let target = remote.get()
   config.portableMemoLookup = proc (roots: seq[LogicalRoot]; weakHex: string;
       resolve: IdentityResolver; nixStore: NixStoreResolver;
-      nixStorePrefetch: NixStorePrefetch): Option[PortableMemoRecord] =
+      nixStorePrefetch: NixStorePrefetch): PortableMemoLookupResult =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve,
-        nixStore, nixStorePrefetch).hit
+      # The miss's `failure` goes through: a cache that could not be asked
+      # is reported apart from one without the record (Binary-Caches.md
+      # §"Preferred Consumption Model").
+      let found = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch)
+      result = PortableMemoLookupResult(hit: found.hit,
+        failure: found.failure)
   config.portableMemoRestorer = proc (roots: seq[LogicalRoot];
       record: PortableMemoRecord): string =
     {.cast(gcsafe).}:

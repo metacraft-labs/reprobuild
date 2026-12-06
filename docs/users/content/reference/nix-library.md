@@ -120,6 +120,34 @@ The directory of the launchers reprobuild places for the concerns it applies
 on a host, or null when the evaluation names none. Refuses an evaluation for
 Windows, whose directory is under `%LOCALAPPDATA%`.
 
+### `reprobuild.lib.profileSharePath`
+
+```nix
+profileSharePath { evaluation, homeDirectory, xdgStateHome ? "${homeDirectory}/.local/state" }
+```
+
+The directory of the shell-completion tree of the profile's active
+generation (`<state-dir>/current/share`), on the same hosts as
+`profileBinPath`, or null when the evaluation names none (including an
+export made by a `repro` that predates it). Refuses an evaluation for
+Windows.
+
+### `reprobuild.lib.completionInitTexts`
+
+```nix
+completionInitTexts shareDir
+```
+
+`{ bash; zsh; fish; }`: the shell text that makes each shell read the
+completion tree under `shareDir`, the same text `repro home apply` writes into
+its own blocks when it applies the shell environment itself. Bash: `shareDir`
+first on `XDG_DATA_DIRS` (bash-completion searches `bash-completion/completions/`
+under each entry), and the files sourced when no bash-completion loader is
+defined. Zsh: the tree's `zsh/site-functions` first on `fpath`, and its
+functions registered when `compinit` has already run. Fish: the tree's
+`fish/vendor_completions.d` added to `fish_complete_path` after your own
+completion directories.
+
 ### `reprobuild.lib.nixRealizationOf`
 
 ```nix
@@ -434,6 +462,13 @@ For import-from-derivation mode: a `reprobuild-packages` checkout that the sandb
 ### `reprobuild.intent.profileBin`
 
 The directory holding the launchers of the concerns reprobuild applies on this host (output). It is set when the host's `hosts:` entry gives reprobuild `packages` or `applications` and leaves `environment` to Nix, and is `null` otherwise. The `environment` category puts it first on `home.sessionPath`.
+
+- Type: null or string
+- Read-only: set by the module
+
+### `reprobuild.intent.profileShare`
+
+The directory of the active generation's shell-completion tree (output). It is set on the same hosts as `profileBin`, when the export publishes it, and is `null` otherwise. The `environment` category makes Bash and Zsh read it through `programs.bash.initExtra` and `programs.zsh.initContent`, which take effect only where Home Manager manages that shell, and Fish through `fish/conf.d/repro-home-completion.fish`.
 
 - Type: null or string
 - Read-only: set by the module

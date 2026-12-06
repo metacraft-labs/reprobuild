@@ -44,8 +44,9 @@
 ##   (q) a record a sweep quarantines DURING the reconcile (here: inside an
 ##       earlier state's observe) is refused at its own reuse decision, under
 ##       its in-use hold, though the up-front check passed;
-##   (r) `repro reap` fails on ANY file left in `quarantine/`, including one
-##       whose name holds no address, and on a directory it cannot list.
+##   (r) `repro reap` fails on ANY entry left in `quarantine/`, including one
+##       that is not a quarantined record file, and on a directory it cannot
+##       list.
 
 import std/[tables, options, times, os, strutils, unittest]
 
@@ -801,7 +802,7 @@ suite "L2: per-consume-edge lease policy + renewal + max-deadline":
       check stubMatByAddr.getOrDefault("cluster") == 1   # never re-created
       check not hasStateRecord(store, "cluster")
 
-  test "(r) reap fails on an unidentified quarantined file and an unlistable directory":
+  test "(r) reap fails on an unidentified quarantined entry and an unlistable directory":
     let store = scratchStore("quarantine-unidentified")
     let t0 = fromUnix(1_702_000_000)
     proc reap(): (int, seq[string]) =

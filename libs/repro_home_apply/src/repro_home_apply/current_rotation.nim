@@ -66,6 +66,31 @@ proc defaultProfileBinLocation*(platform: string): StateDirLocation =
   for component in profileBinComponents(platform):
     result.components.add component
 
+proc profileShareComponents*(platform: string): seq[string] =
+  ## The directory that reaches the active generation's shell-completion
+  ## tree (`completion_tree`), relative to the state directory, on
+  ## `platform`: `current/share` through the `current` symlink on POSIX,
+  ## the stable mirror `share` on Windows. Like `profileBinComponents`, it
+  ## never names a generation.
+  if platform == "windows": @["share"]
+  else: @[CurrentSymlinkName, "share"]
+
+proc profileShareDir*(stateDir: string): string =
+  ## `profileShareComponents` of the platform this binary runs on, under
+  ## `stateDir`: the directory every completion block names.
+  result = stateDir
+  for component in profileShareComponents(HostStatePlatform):
+    result = result / component
+
+proc defaultProfileShareLocation*(platform: string): StateDirLocation =
+  ## The completion tree's stable directory on a host of `platform` that
+  ## uses the OS-default state directory: what `repro home export`
+  ## publishes as `concerns.profileShare`, so the Nix side of a concern
+  ## split can make the shells read it without restating the layout.
+  result = defaultStateDirLocation(platform)
+  for component in profileShareComponents(platform):
+    result.components.add component
+
 proc clearDirEntries(dir: string) =
   if not dirExists(extendedPath(dir)):
     return

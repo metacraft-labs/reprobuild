@@ -163,7 +163,7 @@ libs/repro_binary_cache_client/tests/t_cache_connect_is_bounded.nim	nim	4
 libs/repro_binary_cache_client/tests/t_cache_reads_are_bounded.nim	nim	12
 libs/repro_binary_cache_client/tests/t_client_cli_prefix_substitute.nim	nim	1
 libs/repro_binary_cache_client/tests/t_local_platform_is_named_and_unknown_refuses.nim	nim	2
-libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim	nim	20
+libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim	nim	22
 libs/repro_binary_cache_client/tests/t_portable_memo_refuses_timestamp_records.nim	nim	1
 libs/repro_binary_cache_client/tests/t_portable_record_untrusted_signature_refused.nim	nim	1
 libs/repro_binary_cache_client/tests/t_publish_compressed_payload_is_exclusive_and_verified.nim	nim	3
@@ -351,7 +351,7 @@ libs/repro_cli_support/tests/t_addon_platform_dispatch.nim	nim	7
 libs/repro_cli_support/tests/t_anywhere_plan_digest_covers_what_it_applies.nim	nim	6
 libs/repro_cli_support/tests/t_audit_holds_at_the_gate_rate.nim	nim	3
 libs/repro_cli_support/tests/t_build_phases_reach_a_log.nim	nim	2
-libs/repro_cli_support/tests/t_build_report_is_streamed_not_held_in_memory.nim	nim	6
+libs/repro_cli_support/tests/t_build_report_is_streamed_not_held_in_memory.nim	nim	7
 libs/repro_cli_support/tests/t_build_source_trees_follow_a_membership_edit.nim	nim	2
 libs/repro_cli_support/tests/t_build_worker_holds_no_daemon_key.nim	nim	1
 libs/repro_cli_support/tests/t_catalog_preparation_anchor.nim	nim	8
@@ -1263,7 +1263,7 @@ libs/repro_resources/tests/t_dss72_registrar_provenance_is_marked_and_refusable.
 libs/repro_resources/tests/t_dss72_reuse_is_keyed_on_the_registrar.nim	nim	7
 libs/repro_resources/tests/t_dss73_the_instance_attribute_is_durable_and_replaced.nim	nim	18
 libs/repro_resources/tests/t_f5_the_durable_row_carries_its_provenance.nim	nim	7
-libs/repro_resources/tests/t_l1_state_store.nim	nim	13
+libs/repro_resources/tests/t_l1_state_store.nim	nim	14
 libs/repro_resources/tests/t_l2_lease_edge.nim	nim	18
 libs/repro_resources/tests/t_l3_reaper.nim	nim	32
 libs/repro_resources/tests/t_l4_service_instance_identity_and_state.nim	nim	45
@@ -1700,6 +1700,7 @@ tests/e2e/cmake-develop/t_e2e_repro_develop_cmake.nim	nim	3
 tests/e2e/cmake-path-hermeticity/t_cmake_actions_declare_their_path.nim	nim	4
 tests/e2e/cmake-trycompile-reuse/t_cmake_trycompile_probes_are_served_across_configures.nim	nim	2
 tests/e2e/configurable-system/t_e2e_configurable_system_in_dsl.nim	nim	4
+tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim	nim	4
 tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim	nim	9
 tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim	nim	5
 tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim	nim	2
@@ -1738,6 +1739,7 @@ tests/e2e/dev-env/t_e2e_shell_hook_realistic_workload.nim	nim	1
 tests/e2e/dev-env/t_e2e_shell_hook_templates.nim	nim	10
 tests/e2e/dev-env/t_e2e_unknown_activity_selector_is_refused.nim	nim	1
 tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_on_real_host.nim	nim	2
+tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_rollback_restores_before_images.nim	nim	2
 tests/e2e/external-packages/t_e2e_local_store_unified_across_adapters.nim	nim	1
 tests/e2e/generated-config/t_e2e_generated_config_file_block_macro.nim	nim	4
 tests/e2e/generated-config/t_e2e_generated_config_file_external_template.nim	nim	1
@@ -2396,6 +2398,7 @@ tests/integration/t_hooks_ensure_coexists_with_pre_commit_shim.nim	nim	1
 tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim	nim	1
 tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim	nim	1
 tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim	nim	3
+tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim	nim	3
 tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim	nim	18
 tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim	nim	1
 tests/integration/t_hooks_ensure_restores_dispatcher_displaced_by_prek.nim	nim	1

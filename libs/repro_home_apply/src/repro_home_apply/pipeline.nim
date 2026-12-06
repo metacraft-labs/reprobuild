@@ -45,6 +45,7 @@ import ./materialize_files
 import ./materialize_managed_blocks
 import ./materialize_launchers
 import ./current_rotation
+import ./completion_tree
 import ./partial_recovery
 import ./stow
 import ./suppression
@@ -1699,6 +1700,36 @@ proc verifyManifestDigests(stateDir: string; store: var Store;
   let manifestBytes = readCasBlob(store, manifestKey)
   let manifest = decodeManifestBytes(manifestBytes)
   outVerified = 0
+  # The shell-completion tree (the home-profile design,
+  # "No-Op Detection", item 6): a generation an older repro wrote has no
+  # tree, so it is not a no-op where this build stages one -- the same
+  # generation id is re-applied into its directory and gains it. Every
+  # recorded entry must still resolve to a file.
+  when CompletionTreeSupported:
+    if not manifest.completionsRecorded:
+      return false
+    var rels: seq[string]
+    for c in manifest.exportedCompletions:
+      rels.add c.shareRelativePath
+    if not completionTreeIntact(generationDir(stateDir, activeGenIdHex),
+        rels):
+      return false
+    outVerified += rels.len
+    # The blocks follow the shells present now, which the generation id
+    # does not cover: a shell installed since the last apply (by the host,
+    # or by this profile's own generation) makes the re-apply write its
+    # block ("Shells": "a shell installed later gets its block at the next
+    # apply"). Only where the generation applied `environment`, and only
+    # for a non-empty tree, as `planCompletionBlocks` writes them.
+    if rels.len > 0 and (not manifest.concernsDeclared or
+        $hcEnvironment in manifest.ownedConcerns):
+      var bound = initHashSet[string]()
+      for rb in manifest.resourceBindings:
+        bound.incl rb.resourceAddress
+      for address in completionBlockAddresses(presentShells(
+          [generationBinDir(stateDir, activeGenIdHex)])):
+        if address notin bound:
+          return false
   # Generated files: postWriteDigest matches live content (for owned/
   # merged) or stow source still resolves (for stow-symlink / stow-
   # junction; phase A treats both as "live link exists").
@@ -1922,6 +1953,27 @@ proc bindingOfLiveObject(address: string; desired: Resource;
     of rkMacosAppBundle: "app-bundle-identity"
   toResourceBinding(address, desired.kind, realWorldIdentity(desired),
     observed, observed.rawBytes, payloadKind, desired.lifecyclePolicy)
+
+proc registryPreImageOf(address: string; desired: Resource;
+    recordedBindings: OrderedTable[string, RecordedBinding]): seq[byte] =
+  ## The pre-write image (`drivers/registry.encodeRegistryPreImage`) the
+  ## new binding of a `windows.registryValue` carries, so that rollback can
+  ## put the value back as it was before Reprobuild first wrote it
+  ## (Home-Profile-Resource-Lifecycle.md §`windows.registryValue`).
+  ##
+  ## While the previous generation owns the same value, its image is
+  ## carried unchanged: the live value is then Reprobuild's own write (or a
+  ## drifted copy of it that `--reconcile-drift` is replacing), and taking
+  ## it as the "before" value would make a rollback past every generation
+  ## restore Reprobuild's data instead of the user's. Otherwise the value
+  ## is read now, before the driver writes it. Call before the write.
+  if address in recordedBindings:
+    let prev = recordedBindings[address]
+    if prev.kind == rkWindowsRegistryValue and
+        prev.resourceId == realWorldIdentity(desired) and
+        not isZeroDigest(prev.postWriteDigest):
+      return prev.recordedAttributes
+  captureRegistryPreImage(desired.registryKey, desired.registryName)
 
 proc previewStowItem(profileDir, homeDir: string;
                      entry: StowEntry;
@@ -3613,6 +3665,38 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
           generationBinDir(opts.stateDir, activeGenIdHex), perGenBin,
           carriedCommands(prevManifest.get, written).filterIt(
             it.commandName notin adoptedCommandNames))
+      # The shell-completion tree (the home-profile design,
+      # "Shell Completion Of Profile Packages" §2): linked from the realized
+      # prefixes of the packages this apply realized. An adopt realizes only
+      # the packages owning the adopted addresses (application bundles,
+      # which carry no tree entries), so it re-creates the active
+      # generation's entries as recorded.
+      var completionEntries: seq[CompletionEntry]
+      var completionsStaged = false
+      when CompletionTreeSupported:
+        if not opts.recordOnlyGeneratedFiles:
+          if adoptOnly:
+            if prevManifest.isSome and prevManifest.get.completionsRecorded:
+              for c in prevManifest.get.exportedCompletions:
+                if c.packageId in adoptedIds:
+                  continue
+                var shell = csBash
+                for s in CompletionShell:
+                  if $s == c.shell: shell = s
+                var key: PrefixIdBytes
+                for i in 0 ..< 32:
+                  key[i] = c.realizedPrefixId[i]
+                completionEntries.add CompletionEntry(packageId: c.packageId,
+                  shell: shell, shareRelativePath: c.shareRelativePath,
+                  targetPath: c.targetPath, prefixId: key)
+              completionEntries.add planCompletionEntries(realized)
+              completionsStaged = true
+          else:
+            completionEntries = planCompletionEntries(realized)
+            completionsStaged = true
+          if completionsStaged:
+            stageCompletionTree(generationDir(opts.stateDir,
+              generationIdHex(candidateId)), completionEntries)
       if shouldKillAfter(9):
         raiseKilledByTestHook(9)
 
@@ -3656,6 +3740,24 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
         # (Store-And-Installation-Layout.md § macOS Application Bundles).
         for appRes in planAppBundleActivations(realized, opts.homeDir):
           desiredResources.resources[appRes.address] = appRes
+        # One completion block per present shell, naming the stable
+        # `<state-dir>/current/share`, when this host's environment is
+        # Reprobuild's and the tree has any entry. Where Nix applies the
+        # environment the Nix side activates the tree (`profileShare`).
+        # The shells of the generation being written count as present.
+        if completionsStaged:
+          let blocks = planCompletionBlocks(completionEntries,
+            absolutePath(profileShareDir(opts.stateDir)), opts.homeDir,
+            presentShells([generationBinDir(opts.stateDir,
+              generationIdHex(candidateId))]))
+          if hcEnvironment in owned:
+            for blockRes in blocks:
+              if blockRes.address notin desiredResources.resources:
+                desiredResources.resources[blockRes.address] = blockRes
+          else:
+            # Nix applies the environment: the blocks are among the
+            # operations not applied ("Concerns").
+            result.notAppliedCount += blocks.len
       # M69 Phase C follow-up: defence-in-depth layer 1. The four
       # POSIX/macOS home drivers (`gsettings`, `defaults`,
       # `systemd_user`, `launchd_user`) interpolate operator-controlled
@@ -3764,6 +3866,11 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
             # Adopt the live bytes verbatim: preWrite == postWrite
             # == digest(observed). No driver write happened.
             rb = bindingOfLiveObject(action.address, desired, observed)
+            if desired.kind == rkWindowsRegistryValue:
+              # Adopted as it is: the value existed before, so rollback
+              # puts it back rather than deleting it.
+              rb.recordedAttributes = registryPreImageOf(action.address,
+                desired, recordedBindings)
             # `toResourceBinding` sets preWriteDigest from the
             # observed state when present — for adopt the pre- and
             # post-write digests are intentionally equal.
@@ -3803,7 +3910,8 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
               payloadKind:
                 if action.deferred: withDeferredMark(prev.payloadKind)
                 else: withoutDeferredMark(prev.payloadKind),
-              payloadBytes: prev.payloadBytes)
+              payloadBytes: prev.payloadBytes,
+              recordedAttributes: prev.recordedAttributes)
             appliedResourceBindings.add(rb)
             if action.deferred:
               result.deferred.add(action.address & " " & action.summary)
@@ -3824,18 +3932,26 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
             let desired = desiredResources.resources[action.address]
             let observed = observeResource(desired)
             if observed.present and desired.kind != rkMacosAppBundle:
-              appliedResourceBindings.add(
-                bindingOfLiveObject(action.address, desired, observed))
+              var rb = bindingOfLiveObject(action.address, desired, observed)
+              if desired.kind == rkWindowsRegistryValue:
+                rb.recordedAttributes = registryPreImageOf(action.address,
+                  desired, recordedBindings)
+              appliedResourceBindings.add(rb)
         of rakCreate, rakUpdate, rakReplace:
           let desired = desiredResources.resources[action.address]
           let identity = realWorldIdentity(desired)
           var preWrite = observeResource(desired)
+          # Taken before the driver writes, so it is the value as it was.
+          let registryPreImage =
+            if desired.kind == rkWindowsRegistryValue:
+              registryPreImageOf(action.address, desired, recordedBindings)
+            else: @[]
           # Drive the driver per kind.
           var postWriteBytes: seq[byte]
           var payloadKindStr = ""
           case desired.kind
           of rkWindowsRegistryValue:
-            when defined(windows):
+            if registryDriverReachable():
               let subkey = stripHkcuPrefix(desired.registryKey)
               let regType = registryValueKindToRegType(
                 desired.registryPayload.kind)
@@ -4022,9 +4138,10 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
                   "placement", err.msg)
             postWriteBytes = placed
             payloadKindStr = "app-bundle-identity"
-          let rb = toResourceBinding(action.address, desired.kind,
+          var rb = toResourceBinding(action.address, desired.kind,
             identity, preWrite, postWriteBytes, payloadKindStr,
             desired.lifecyclePolicy)
+          rb.recordedAttributes = registryPreImage
           appliedResourceBindings.add(rb)
         of rakDestroy:
           let prev = recordedBindings[action.address]
@@ -4033,7 +4150,7 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
           case prev.kind
           of rkWindowsRegistryValue:
             preWrite = observeRecorded(action.address, prev)
-            when defined(windows):
+            if registryDriverReachable():
               let bs = prev.resourceId.rfind('\\')
               if bs > 0:
                 let subkey = stripHkcuPrefix(prev.resourceId[0 ..< bs])
@@ -4188,7 +4305,8 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
             resourceKind: $prev.kind,
             postWriteDigest: prev.postWriteDigest,
             payloadKind: prev.payloadKind,
-            payloadBytes: prev.payloadBytes)
+            payloadBytes: prev.payloadBytes,
+            recordedAttributes: prev.recordedAttributes)
           appliedResourceBindings.add(rb)
 
       # ---- Step 10: atomic switch of `current` --------------------------
@@ -4257,6 +4375,16 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
         manifest.concernsDeclared = applied.declared
         if applied.declared:
           manifest.ownedConcerns = concernNames(owned)
+      # Schema 4: the generation's completion tree, possibly empty.
+      if completionsStaged:
+        manifest.completionsRecorded = true
+        manifest.exportedCompletions = @[]
+        for e in completionEntries:
+          manifest.exportedCompletions.add ExportedCompletion(
+            packageId: e.packageId, shell: $e.shell,
+            shareRelativePath: e.shareRelativePath,
+            targetPath: e.targetPath,
+            realizedPrefixId: digestFromKey(e.prefixId))
       let manifestBytes = encodeManifest(manifest)
 
       # Build the envelope before rotation; writeGeneration also

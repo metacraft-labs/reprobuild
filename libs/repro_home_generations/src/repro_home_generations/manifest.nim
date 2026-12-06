@@ -31,6 +31,15 @@
 ##                          §Concern-scoped apply). A schema-2 manifest
 ##                          owns every concern.
 ##
+## Schema 4 replaces 6 with:
+##
+##   6. concernsDeclared    u8 (0/1), then, when 1, the ownedConcerns list
+##                          as in schema 3
+##   7. exportedCompletions u32 LE count + count*ExportedCompletion records:
+##                          the generation's shell-completion tree
+##                          (the home profile's "Shell
+##                          Completion Of Profile Packages" §2, "Manifest")
+##
 ## Each record is a sequence of length-prefixed strings and fixed-size
 ## fields documented inline below. The "ResourceBinding" record is
 ## defined here at M62 but expected to be empty until M68 wires up the
@@ -59,6 +68,13 @@ const
     ## trailing `ownedConcerns` section. A generation without a declaration
     ## is still written as V2, so its bytes (and the CAS dedup of gate 2)
     ## are unchanged.
+  ManifestSchemaVersionV4*: uint16 = 4
+    ## Writer for a generation whose apply staged the shell-completion tree
+    ## (`completionsRecorded`): V2 plus the concern declaration (as a flag,
+    ## so an undeclared generation can be V4 too) and `exportedCompletions`.
+    ## Every apply on a platform that builds the tree writes it, so a
+    ## current generation of an older schema is never taken as a no-op
+    ## there, and gains its tree at the next apply.
   ManifestSchemaVersion*: uint16 = ManifestSchemaVersionV2
     ## Current writer version. The decoder accepts both V1 (treats
     ## resourceBindings as the reserved tuple) and V2 (full M68
@@ -90,6 +106,19 @@ type
     binDirRelativePath*: string
     binDirArtifactKind*: string
       ## "symlink" | "launcher-script" | "windows-launcher"
+
+  ExportedCompletion* = object
+    ## One entry of the generation's shell-completion tree: the link
+    ## `generations/<id>/share/<shareRelativePath>` to `targetPath`, a file
+    ## in the realized prefix `realizedPrefixId` of `packageId`. Consumers:
+    ## no-op detection (the entry must exist) and `repro home adopt`, which
+    ## re-creates the entries of the packages it does not touch.
+    packageId*: string
+    shell*: string
+      ## "bash" | "zsh" | "fish" | "powershell"
+    shareRelativePath*: string
+    targetPath*: string
+    realizedPrefixId*: Digest256
 
   GeneratedFileOwnership* = enum
     ## Spec-mandated set. Stow modes are documented in
@@ -180,6 +209,11 @@ type
       ## (`repro_profile/concerns`). Meaningful only when
       ## `concernsDeclared`; may be empty (a host where Reprobuild applies
       ## nothing).
+    completionsRecorded*: bool
+      ## The apply staged the generation's shell-completion tree, and
+      ## `exportedCompletions` lists it (possibly empty). The encoder writes
+      ## schema 4 exactly when this is true.
+    exportedCompletions*: seq[ExportedCompletion]
 
 # ---------------------------------------------------------------------------
 # Encoder helpers
@@ -247,6 +281,13 @@ proc writeResourceBinding(outp: var seq[byte]; rec: ResourceBinding) =
       $ManifestResourcePayloadMaxBytes & "-byte cap")
   outp.writeBlob(rec.payloadBytes)
 
+proc writeExportedCompletion(outp: var seq[byte]; rec: ExportedCompletion) =
+  outp.writeString(rec.packageId)
+  outp.writeString(rec.shell)
+  outp.writeString(rec.shareRelativePath)
+  outp.writeString(rec.targetPath)
+  outp.writeDigest(rec.realizedPrefixId)
+
 proc encodeBody(manifest: ActivationManifest): seq[byte] =
   result.writeU32Le(uint32(manifest.realizedPackages.len))
   for rec in manifest.realizedPackages:
@@ -263,10 +304,16 @@ proc encodeBody(manifest: ActivationManifest): seq[byte] =
   result.writeU32Le(uint32(manifest.resourceBindings.len))
   for rec in manifest.resourceBindings:
     result.writeResourceBinding(rec)
+  if manifest.completionsRecorded:
+    result.add(if manifest.concernsDeclared: 1'u8 else: 0'u8)
   if manifest.concernsDeclared:
     result.writeU32Le(uint32(manifest.ownedConcerns.len))
     for c in manifest.ownedConcerns:
       result.writeString(c)
+  if manifest.completionsRecorded:
+    result.writeU32Le(uint32(manifest.exportedCompletions.len))
+    for rec in manifest.exportedCompletions:
+      result.writeExportedCompletion(rec)
 
 proc encodeManifest*(manifest: ActivationManifest): seq[byte] =
   ## Serialize the manifest to bytes with the envelope shape documented
@@ -279,8 +326,10 @@ proc encodeManifest*(manifest: ActivationManifest): seq[byte] =
     ManifestHeaderSize + body.len + ManifestTrailerSize)
   for ch in ManifestMagic:
     result.add(byte(ord(ch)))
-  result.writeU16Le(if manifest.concernsDeclared: ManifestSchemaVersionV3
-                    else: ManifestSchemaVersion)
+  result.writeU16Le(
+    if manifest.completionsRecorded: ManifestSchemaVersionV4
+    elif manifest.concernsDeclared: ManifestSchemaVersionV3
+    else: ManifestSchemaVersion)
   result.writeU32Le(bodyLen)
   result.writeBytes(body)
   let checksum = blake3.digest(result)
@@ -341,7 +390,8 @@ proc decodeManifestBytes*(bytes: openArray[byte];
   let version = readU16Le(bytes, pos)
   if version != ManifestSchemaVersionV1 and
      version != ManifestSchemaVersionV2 and
-     version != ManifestSchemaVersionV3:
+     version != ManifestSchemaVersionV3 and
+     version != ManifestSchemaVersionV4:
     raiseManifestCorrupt(filePath, "schemaVersion",
       "unsupported manifest schema version " & $version)
   let bodyLen = int(readU32Le(bytes, pos))
@@ -461,14 +511,38 @@ proc decodeManifestBytes*(bytes: openArray[byte];
           "payload size " & $rec.payloadBytes.len & " exceeds " &
           $ManifestResourcePayloadMaxBytes & "-byte cap")
     result.resourceBindings[i] = rec
-  if version >= ManifestSchemaVersionV3:
+  if version == ManifestSchemaVersionV4:
+    if pos >= bodyEnd:
+      raiseManifestCorrupt(filePath, "concernsDeclared", "truncated bool")
+    let flag = bytes[pos]; inc pos
+    if flag > 1'u8:
+      raiseManifestCorrupt(filePath, "concernsDeclared",
+        "expected 0 or 1, found " & $flag)
+    result.concernsDeclared = flag == 1'u8
+  elif version == ManifestSchemaVersionV3:
     result.concernsDeclared = true
+  if result.concernsDeclared:
     let ocCount = int(readU32Le(bytes, pos))
     if ocCount > 64:
       raiseManifestCorrupt(filePath, "ownedConcerns",
         "implausible concern count " & $ocCount)
     for i in 0 ..< ocCount:
       result.ownedConcerns.add readString(bytes, pos)
+  if version == ManifestSchemaVersionV4:
+    result.completionsRecorded = true
+    let ccCountRaw = readU32Le(bytes, pos)
+    if not elementCountFits(ccCountRaw, bodyEnd - pos, 48):
+      raiseManifestCorrupt(filePath, "ccCount",
+        "element count exceeds remaining body")
+    for i in 0 ..< int(ccCountRaw):
+      var rec: ExportedCompletion
+      rec.packageId = readString(bytes, pos)
+      rec.shell = readString(bytes, pos)
+      rec.shareRelativePath = readString(bytes, pos)
+      rec.targetPath = readString(bytes, pos)
+      rec.realizedPrefixId = readDigest(bytes, pos, filePath,
+        "exportedCompletions[" & $i & "].realizedPrefixId")
+      result.exportedCompletions.add rec
   if pos != bodyEnd:
     raiseManifestCorrupt(filePath, "body",
       "trailing " & $(bodyEnd - pos) & " bytes after audited record set")

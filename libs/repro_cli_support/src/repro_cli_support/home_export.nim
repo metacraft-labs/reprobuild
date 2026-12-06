@@ -272,15 +272,25 @@ proc concernsDocument*(): JsonNode =
   var kinds = newJObject()
   for (kind, concern) in resourceKindConcerns():
     kinds[kind] = %($concern)
+  ##
+  ## `profileShare` is the same for the generation's shell-completion tree
+  ## (`defaultProfileShareLocation`), which the Nix side makes the shells
+  ## read on such a host (the home
+  ## profile's completion design, its `profileShare` part).
   var profileBin = newJObject()
+  var profileShare = newJObject()
   for t in ProfileTargetPlatforms:
     let location = defaultProfileBinLocation(t.platform)
     profileBin[t.system] = %*{"base": $location.base,
       "path": location.components.join("/")}
+    let share = defaultProfileShareLocation(t.platform)
+    profileShare[t.system] = %*{"base": $share.base,
+      "path": share.components.join("/")}
   %*{"names": stringArray(homeConcernNames()),
     "resourceKinds": kinds,
     "configOverrides": $ConfigOverrideConcern,
-    "profileBin": profileBin}
+    "profileBin": profileBin,
+    "profileShare": profileShare}
 
 proc sortedNames(s: HashSet[string]): JsonNode =
   var items: seq[string]
@@ -838,3 +848,11 @@ proc evaluateHomeExport*(doc: JsonNode; system: string; host = "";
           "repro that does not publish it -- re-export")
       result["profileBin"] = %*{"base": location["base"].getStr,
         "path": location["path"].getStr}
+      # The completion tree's directory, for the Nix side to make the shells
+      # read. A document without it (an older repro's) is not refused:
+      # the host then gets no completion from the profile.
+      let share = docAt(doc, ["concerns", "profileShare", system])
+      if not share.isNil and share.kind == JObject and
+          not share{"base"}.isNil and not share{"path"}.isNil:
+        result["profileShare"] = %*{"base": share["base"].getStr,
+          "path": share["path"].getStr}

@@ -398,6 +398,38 @@ suite "L1: persistent resource-state store":
       check err.files == @[qpath]
     check raised
 
+  test "a probe out of rounds with the record in quarantine is refused":
+    # A sweep that keeps moving the record (aside during each read, back
+    # before each listing) uses up the probe's rounds. If the record ends in
+    # quarantine, the answer is the §4.4 refusal naming it, not the generic
+    # "re-run" error.
+    let store = scratchStore("probe-out-of-rounds")
+    discard stubThing("db", "v1")
+    let inst = collectedResources()[0]
+    writeStateRecord(store, inst, ResourceBinding(address: "db",
+      typeId: inst.typeId, resourceId: stubIdentity(inst),
+      postWriteDigest: stubDigest(inst), present: true))
+    let path = store.root / "db.rec"
+    let qdir = store.root / QuarantineDirName
+    let qpath = qdir / "db.rec.1700000000-1-1"
+    createDir(qdir)
+    var steps: seq[ConsumeProbeStep] = @[]
+    var raised = false
+    try:
+      discard probeConsumedRecord(store, "db",
+        onStep = proc (step: ConsumeProbeStep) =
+          steps.add(step)
+          if step == cpsFoundRecord and fileExists(path):
+            moveFile(path, qpath)
+          elif step == cpsFoundNoRecord and fileExists(qpath):
+            moveFile(qpath, path))
+    except QuarantinedStateAddressError as err:
+      raised = true
+      check err.files == @[qpath]
+    check raised
+    # The record moved on every round: the probe did run out of them.
+    check steps == @[cpsFoundRecord, cpsFoundNoRecord, cpsFoundRecord]
+
   test "every entry in quarantine is listed, and a dangling link is not absent":
     let store = scratchStore("quarantine-entries")
     let qdir = store.root / QuarantineDirName
