@@ -440,12 +440,25 @@ or re-anchor the hooks to it, so hook and CLI match again:
 $ /path/to/current/repro hooks ensure --vcs --re-anchor <repo-or-workspace>
 ```
 
-`--re-anchor` is required. A plain `repro hooks ensure` installs missing hooks
-and repairs displaced ones, but it never replaces a hook that a different build
-of `repro` wrote: it leaves that hook as it is, reports it as
-`refused-foreign-contract`, names both builds, and exits non-zero. That keeps
-an out-of-date shell that runs `hooks ensure` on entry from quietly replacing
-your hooks with its own older ones.
+Hooks that an earlier **release** of `repro` wrote need no flag. Each release
+of `repro` knows the hooks every earlier release generated, so a plain
+`repro hooks ensure` (including the one your shell runs on entry) replaces such
+a hook with its own and reports it as `migrated-older-body`, naming the
+release that wrote it:
+
+```console
+repro hooks: my-repo/pre-push: migrated-older-body: the installed body was written by reprobuild v0.2.27 through v0.2.29, an earlier release; replaced with this build's body.
+```
+
+For any other hook a different build wrote, `--re-anchor` is required. A plain
+`repro hooks ensure` installs missing hooks and repairs displaced ones, but it
+never replaces a hook it cannot tell is older: it leaves that hook as it is,
+reports it as `refused-foreign-contract`, names both builds, and exits
+non-zero. That keeps an out-of-date shell that runs `hooks ensure` on entry
+from quietly replacing your hooks with its own older ones. A migration is
+refused the same way as a `--re-anchor` replacement when the `repro` the new
+hook would run (`REPROBUILD_REPRO`, when it is set) can service the installed
+hook but not the new one.
 
 Hooks installed by a current `repro` resolve the build that installed them
 before anything on `PATH`, so a shell that puts a different `repro` first on

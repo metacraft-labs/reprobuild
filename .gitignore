@@ -56,6 +56,9 @@ libs/*/src/**/*
 # pinned archives a tarball realization unpacks beside its primary archive,
 # resolved against the declaring package module's own directory.
 !libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/closures/*.manifest
+# The managed-hook contract tokens of every release, compiled into the build
+# with `staticRead` (scripts/release/managed_hook_release_records.sh writes it).
+!libs/repro_cli_support/src/repro_cli_support/managed_hook_release_contracts.txt
 
 # Same pattern for app entry points compiled in-place during local
 # iteration (e.g. `nim c apps/repro-peer-cache-sim/repro_peer_cache_sim.nim`).

@@ -2396,6 +2396,7 @@ tests/integration/t_hooks_consult_only_the_repos_own_dependencies.nim	nim	4
 tests/integration/t_hooks_ensure_coexists_with_pre_commit_shim.nim	nim	1
 tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim	nim	1
 tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim	nim	1
+tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim	nim	1
 tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim	nim	3
 tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim	nim	18
 tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim	nim	1
@@ -3396,6 +3397,7 @@ tests/unit/t_m9r83_install_mirror_action_shapes.nim	nim	9
 tests/unit/t_m9r83_install_mirror_publish.nim	nim	9
 tests/unit/t_m9r8_dispatcher_gate.nim	nim	5
 tests/unit/t_m9r9_auto_recurse.nim	nim	20
+tests/unit/t_managed_hook_release_records.nim	nim	6
 tests/unit/t_manifest_editor_edge_cases.nim	nim	28
 tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim	nim	6
 tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim	nim	3

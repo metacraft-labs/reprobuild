@@ -38,6 +38,9 @@ import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
 import repro_cli_support/shell_invocation
 import repro_cli_support/stdin_terminal
+# The contract tokens earlier releases generated (CLI/hooks.md §"Re-anchoring
+# is explicit; migrating a known older body is not").
+import repro_cli_support/managed_hook_releases
 # The content identity of a producer's channel directories, folded into the
 # keys of consumer actions whose reads nothing observes (§4.3 rule 2).
 import repro_cli_support/producer_channel_content
@@ -26306,6 +26309,56 @@ proc managedHookNameFromContract*(contract: string): string =
     return ""
   rest[0 ..< lastDot]
 
+# ---- Known older contracts (CLI/hooks.md §"Re-anchoring is explicit; ---------
+#      migrating a known older body is not")
+#
+# The per-release records the release step writes
+# (`scripts/release/managed_hook_release_records.sh`), compiled in. A record
+# exists only for a release among this tree's ancestors: the release step
+# commits it into the release commit itself, and `... check` fails on a record
+# whose tag is not an ancestor of HEAD. The rules are enforced HERE as well as
+# by the release step, so a record that breaks them fails every build rather
+# than reaching a single `ensure`.
+const ManagedHookReleaseRecordsText =
+  staticRead("repro_cli_support/managed_hook_release_contracts.txt")
+
+const ManagedHookReleaseRecords = block:
+  let parsed = parseReleaseContractRecords(ManagedHookReleaseRecordsText)
+  let problems = parsed.errors &
+    releaseContractRecordViolations(parsed.records)
+  if problems.len > 0:
+    raiseAssert "managed_hook_release_contracts.txt breaks the record " &
+      "rules:\n  " & problems.join("\n  ")
+  parsed.records
+
+const KnownOlderManagedHookReleases = knownOlderReleases(ManagedHookReleaseRecords)
+const NewestReleasedManagedHookContracts =
+  newestReleaseContracts(ManagedHookReleaseRecords)
+
+proc knownOlderReleaseOfContract*(hookName, contract: string):
+    tuple[known: bool; releases: string] =
+  ## Whether ``contract`` -- demanded by an installed ``hookName`` body -- is
+  ## one an EARLIER release generated, so plain ``ensure`` may migrate the
+  ## body; ``releases`` names them (``reprobuild v0.2.10 through v0.2.17``).
+  ##
+  ## Not known: a token this build generates itself (that body is current),
+  ## a token no record holds (written by a newer build or by one that is not
+  ## a release), and every token while THIS build's own token for the hook is
+  ## one a later release already replaced. That last case is an unreleased
+  ## build that went back to an old body; the release check would refuse to
+  ## release it, and until then migrating would move newer bodies backwards.
+  let mine = managedHookContract(hookName)
+  if contract.len == 0 or contract == mine:
+    return (false, "")
+  if managedHookNameFromContract(contract) != hookName:
+    return (false, "")
+  if mine in KnownOlderManagedHookReleases and
+      NewestReleasedManagedHookContracts.getOrDefault(hookName, "") != mine:
+    return (false, "")
+  if contract notin KnownOlderManagedHookReleases:
+    return (false, "")
+  (true, describeReleaseSpan(KnownOlderManagedHookReleases[contract]))
+
 # ---- PG-14: the handshake as a predicate, not only as a hook line ----------
 #
 # The generated body asks its resolved interpreter one question
@@ -26508,8 +26561,18 @@ proc managedHookContractServiceVerdict*(contract: string):
       "' is not a managed-hook contract token this build recognizes")
   let mine = managedHookContract(hookName)
   if contract != mine:
+    # The hook relays this text verbatim in its refusal. When an earlier
+    # release generated the demanded token, the one remedy that needs no
+    # judgement is this build's plain `hooks ensure`, which migrates it
+    # (CLI/hooks.md §"Re-anchoring is explicit; migrating a known older body
+    # is not"); the exit status stays 3 -- this build still does not service
+    # that body.
+    let older = knownOlderReleaseOfContract(hookName, contract)
     return (3, "repro hooks: this build generates '" & mine & "' for " &
-      hookName & ", not '" & contract & "'")
+      hookName & ", not '" & contract & "'" &
+      (if older.known: " (" & contract & " is " & older.releases &
+         "'s; this build's 'hooks ensure --vcs' migrates it)"
+       else: ""))
   (0, "")
 
 proc buildServicesManagedHookContract*(contract: string): bool =
@@ -26987,7 +27050,8 @@ proc vcsManagedHookContent(hookName, repoRoot: string;
   ## exact string. A hook whose body demands this same token but differs
   ## elsewhere (its site) is refreshed by the next ``repro hooks ensure
   ## --vcs``; one demanding a token this build does NOT generate is replaced
-  ## only under ``--re-anchor`` (CLI/hooks.md §"Re-anchoring is explicit").
+  ## when an earlier release generated that token, and otherwise only under
+  ## ``--re-anchor`` (CLI/hooks.md §"Re-anchoring is explicit").
   ##
   ## This build's own path goes in beside the token, twice: as the escape
   ## hatch the refusal can print, and as the installing build the body
@@ -27040,7 +27104,9 @@ type
       ## PG-14 deliverable 2 names.
     vheoRefusedForeignContract
       ## The managed body demands a contract token this build does not
-      ## generate, and ``--re-anchor`` was not given, so the hook -- body AND
+      ## generate and no earlier release generated (so it is not
+      ## ``vheoMigratedOlderBody``), and ``--re-anchor`` was not given, so the
+      ## hook -- body AND
       ## dispatcher -- was left byte-for-byte as it was (CLI/hooks.md
       ## §"Re-anchoring is explicit").
       ##
@@ -27064,6 +27130,21 @@ type
       ## installer rewrote the same bytes and the case where it REGENERATED
       ## its shim against new tool paths, which is the same shadowing with a
       ## different-looking file.
+    vheoMigratedOlderBody
+      ## The managed body demanded a contract token this build does not
+      ## generate, and that token is one an EARLIER release generated
+      ## (``knownOlderReleaseOfContract``), so the body was replaced with this
+      ## build's without ``--re-anchor`` (CLI/hooks.md §"Re-anchoring is
+      ## explicit; migrating a known older body is not"). Reported with the
+      ## release named, from any caller: an explicit ``ensure``, the dev
+      ## shell's entry and the hooks' own self-heal alike.
+
+  VcsHookEnsureResult* = object
+    ## ``ensureVcsHookDetailed``'s outcome plus what only it knows.
+    outcome*: VcsHookEnsureOutcome
+    migratedFrom*: string
+      ## ``vheoMigratedOlderBody`` only: the release(s) that wrote the body
+      ## it replaced (``reprobuild v0.2.10 through v0.2.17``).
 
 proc sanitizePreCommitLegacyHook(hooksDir, hookName: string): bool =
   ## RA-4: pre-commit's ``hook-impl`` shim chains into
@@ -27244,6 +27325,15 @@ proc hookContractWriteRefusal(hooksDir, hookName, oldContract,
       remedyPathWord(interpreterPath) & " hooks ensure --vcs --re-anchor " &
       remedyPathWord(repoRoot))
 
+proc migratedOlderBodyLine*(repoLabel, hookName, releases: string): string =
+  ## What every ``ensure`` caller says about a ``migrated-older-body`` hook
+  ## (CLI/hooks.md §"Re-anchoring is explicit; migrating a known older body
+  ## is not"): which release wrote the body that was replaced, and that no
+  ## ``--re-anchor`` was needed for it.
+  "repro hooks: " & repoLabel & "/" & hookName & ": migrated-older-body: " &
+    "the installed body was written by " & releases & ", an earlier " &
+    "release; replaced with this build's body."
+
 proc foreignContractRefusalLines*(repoLabel, repoPath, hookName,
     managedPath: string): seq[string] =
   ## What ``ensure`` says about a hook it left untouched as
@@ -27268,9 +27358,9 @@ proc foreignContractRefusalLines*(repoLabel, repoPath, hookName,
   let author = managedHookAuthorBin(body)
   result.add("repro hooks: " & repoLabel & "/" & hookName &
     ": refused-foreign-contract: left untouched (body and dispatcher). The " &
-    "installed body demands a contract this build does not generate, so a " &
-    "different build wrote it, and a different build is not known to be an " &
-    "older one.")
+    "installed body demands a contract this build does not generate and no " &
+    "earlier release generated, so a different build wrote it, and a " &
+    "different build is not known to be an older one.")
   result.add("repro hooks:   installed body demands: " & installed)
   result.add("repro hooks:   this build generates:   " & mine)
   result.add("repro hooks:   this build:             " &
@@ -27311,7 +27401,7 @@ proc removeStaleManagedLocalHook(hooksDir, hookName: string): bool =
 proc ensureVcsHookDetailed(hooksDir, hookName: string;
                            guard: HookWriteGuard = nil;
                            repoRoot = "";
-                           reAnchor = false): VcsHookEnsureOutcome =
+                           reAnchor = false): VcsHookEnsureResult =
   ## Idempotent installer for one (hooksDir, hookName) pair. Returns a
   ## structured outcome so callers can surface per-repo per-hook status
   ## in the JSON report and the human-readable summary line.
@@ -27322,14 +27412,16 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   ## (``certificateGatePlan``).
   ##
   ## Outcome priority (the higher-impact change wins when several apply):
-  ##   refused-foreign-contract (nothing written)  >  reclaimed-shadowed  >
-  ##   chained-user-hook  >  rewrote-contractless-body  >  refreshed-drifted
-  ##   >  installed  >  already-up-to-date
+  ##   refused-foreign-contract (nothing written)  >  migrated-older-body  >
+  ##   reclaimed-shadowed  >  chained-user-hook  >  rewrote-contractless-body
+  ##   >  refreshed-drifted  >  installed  >  already-up-to-date
   ##
   ## ``reAnchor`` is ``--re-anchor``: without it a managed body that demands a
-  ## contract token this build does not generate is never replaced
-  ## (``vheoRefusedForeignContract``); with it the replacement proceeds,
-  ## still subject to the writer-versus-runner guard (3) below.
+  ## contract token this build does not generate is replaced only when an
+  ## earlier release generated that token (``vheoMigratedOlderBody``) and is
+  ## otherwise left alone (``vheoRefusedForeignContract``); with it the
+  ## replacement proceeds. Both replacements stay subject to the
+  ## writer-versus-runner guard (3) below.
   ##
   ## ``guard`` memoises the PG-14 contract probe across the repos of one
   ## ``ensure`` run; pass ``nil`` and one is created for this call alone.
@@ -27347,12 +27439,23 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   # see the dangerous case when the interpreter it resolves is this build.
   # A missing body is still installed, and a body with NO contract line is
   # still rewritten (step (4)): neither can hide a mismatch.
-  if not reAnchor and fileExists(extendedPath(managed)) and
+  #
+  # The one foreign token that IS known to be older is one an earlier release
+  # generated: its record is compiled into this build. Such a body is
+  # migrated -- replaced like any other, under the same guard (3) -- and
+  # reported as ``migrated-older-body`` naming the release, with or without
+  # ``--re-anchor``.
+  var migratedFrom = ""
+  if fileExists(extendedPath(managed)) and
       isReprobuildVcsHook(managed, hookName):
     let demanded = managedHookBodyContractDemand(
       readFile(extendedPath(managed)))
     if demanded.len > 0 and demanded != managedHookContract(hookName):
-      return vheoRefusedForeignContract
+      let older = knownOlderReleaseOfContract(hookName, demanded)
+      if older.known:
+        migratedFrom = older.releases
+      elif not reAnchor:
+        return VcsHookEnsureResult(outcome: vheoRefusedForeignContract)
   createDir(extendedPath(hooksDir))
 
   var chainedUser = false
@@ -27488,12 +27591,14 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
       "' and the body this build writes demands none. Writing it would " &
       "delete the only line that reports a mismatch.")
 
-  # (3) WRITER vs RUNNER. Reached only under ``--re-anchor`` (without it a
-  #     foreign-contract body returned ``vheoRefusedForeignContract`` above),
-  #     where replacing a body another build wrote is what the operator asked
-  #     for. What must still not happen is the strictly destructive case: the
-  #     interpreter the NEW body will resolve services what is installed and
-  #     does NOT service what we would write. Then the rewrite converts a
+  # (3) WRITER vs RUNNER. Reached for a body an earlier release wrote (a
+  #     migration) and, under ``--re-anchor``, for any other foreign-contract
+  #     body (without the flag that one returned ``vheoRefusedForeignContract``
+  #     above). Replacing such a body is what this build knows to be an
+  #     upgrade, or what the operator asked for. What must still not happen
+  #     is the strictly destructive case: the interpreter the NEW body will
+  #     resolve services what is installed and does NOT service what we would
+  #     write. Then the rewrite converts a
   #     working pairing into a broken one, and nothing afterwards reports it
   #     (§1.6c measures `health` scoring exactly that state ``ok``). That
   #     interpreter is ``$REPROBUILD_REPRO`` when set, else this build (the
@@ -27537,19 +27642,24 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   let dispatcherChanged = writeExecutableIfChanged(standard, canonicalDispatcher)
   anyChange = anyChange or managedChanged or dispatcherChanged
 
+  if migratedFrom.len > 0:
+    # Ranked above every repair: the body an earlier release wrote is gone,
+    # and the release that wrote it is the one fact the report must carry.
+    return VcsHookEnsureResult(outcome: vheoMigratedOlderBody,
+      migratedFrom: migratedFrom)
   if reclaimedShadowed:
-    return vheoReclaimedShadowed
+    return VcsHookEnsureResult(outcome: vheoReclaimedShadowed)
   if chainedUser:
-    return vheoChainedUserHook
+    return VcsHookEnsureResult(outcome: vheoChainedUserHook)
   if rewroteContractless:
     # Ranked above plain drift: both rewrote a body, but only this one says
     # that a build which cannot speak the handshake has been writing here.
-    return vheoRewroteContractlessBody
+    return VcsHookEnsureResult(outcome: vheoRewroteContractlessBody)
   if refreshedDrift:
-    return vheoRefreshedDrifted
+    return VcsHookEnsureResult(outcome: vheoRefreshedDrifted)
   if anyChange:
-    return vheoInstalled
-  vheoAlreadyUpToDate
+    return VcsHookEnsureResult(outcome: vheoInstalled)
+  VcsHookEnsureResult(outcome: vheoAlreadyUpToDate)
 
 # `ensureVcsHook`, the boolean-returning single-hook wrapper, is gone: its one
 # caller (`runVcsHooksCommand`) now reads the structured outcome directly,
@@ -27714,7 +27824,8 @@ proc selfHealManagedHooks*(repoRoot: string): seq[string] =
       top & ": " & err.msg)
   for hookName in applicableVcsHookNames(top):
     try:
-      let outcome = ensureVcsHookDetailed(hooksDir, hookName, guard, top)
+      let ensured = ensureVcsHookDetailed(hooksDir, hookName, guard, top)
+      let outcome = ensured.outcome
       if outcome in {vheoChainedUserHook, vheoReclaimedShadowed}:
         let notice = chainedShimMissingConfigNotice(lastPathPart(top), top,
           hooksDir, hookName)
@@ -27737,6 +27848,9 @@ proc selfHealManagedHooks*(repoRoot: string): seq[string] =
       of vheoReclaimedShadowed:
         result.add("repro hooks: repaired " & hookName & " in " & top &
           " (reclaimed-shadowed)")
+      of vheoMigratedOlderBody:
+        result.add(migratedOlderBodyLine(lastPathPart(top), hookName,
+          ensured.migratedFrom))
       of vheoRefusedForeignContract:
         # The self-heal follows plain `ensure`'s rule: it repairs and
         # installs, it never re-anchors. Said on every fire, because the
@@ -27754,7 +27868,7 @@ type
     ## is the ``vcsHookOutcomeTag`` of the ``vheo*`` outcome (``installed`` /
     ## ``already-up-to-date`` / ``chained-user-hook`` / ``refreshed-drifted``
     ## / ``rewrote-contractless-body`` / ``reclaimed-shadowed`` /
-    ## ``refused-foreign-contract``);
+    ## ``migrated-older-body`` / ``refused-foreign-contract``);
     ## ``hookPath`` and ``managedPath`` are the absolute paths the installer
     ## touched (or would touch).
     repo*: string
@@ -27770,6 +27884,8 @@ type
     build*: string              ## this build, ``describeReproBuild``
     installedAuthor*: string    ## the build the installed body names
     remedy*: string             ## the re-anchoring command, offered last
+    # Filled only for ``migrated-older-body``, and emitted only then.
+    migratedFrom*: string       ## the release(s) that wrote the replaced body
 
   RepoHookWiring* = object
     ## What `ensureRepoVcsHooks` did to one repo. Deliberately not a
@@ -27810,6 +27926,10 @@ proc vcsHookOutcomeTag(outcome: VcsHookEnsureOutcome): string =
   of vheoRewroteContractlessBody: "rewrote-contractless-body"
   of vheoReclaimedShadowed: "reclaimed-shadowed"
   of vheoRefusedForeignContract: "refused-foreign-contract"
+  of vheoMigratedOlderBody: "migrated-older-body"
+
+const VcsHookMigratedOlderBodyTag* = "migrated-older-body"
+  ## ``vcsHookOutcomeTag(vheoMigratedOlderBody)``.
 
 const VcsHookRefusedForeignContractTag* = "refused-foreign-contract"
   ## ``vcsHookOutcomeTag(vheoRefusedForeignContract)``, named for the callers
@@ -27839,6 +27959,8 @@ proc toJsonNode*(report: HooksEnsureReport): JsonNode =
       obj["build"] = %e.build
       obj["installedAuthor"] = %e.installedAuthor
       obj["remedy"] = %e.remedy
+    if e.outcome == VcsHookMigratedOlderBodyTag:
+      obj["migratedFrom"] = %e.migratedFrom
     entriesNode.add(obj)
   for e in report.completion:
     entriesNode.add(e.toJsonNode())
@@ -28081,9 +28203,13 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
       # line per rule (stderr, so `--json` keeps stdout one document).
       for line in certificateGatePlan(repoPath).lines:
         stderr.writeLine("repro hooks: " & repoName & ": " & line)
-    let outcome = ensureVcsHookDetailed(hooksDir, hookName, guard, repoPath,
+    let ensured = ensureVcsHookDetailed(hooksDir, hookName, guard, repoPath,
       reAnchor)
+    let outcome = ensured.outcome
     let tag = vcsHookOutcomeTag(outcome)
+    if outcome == vheoMigratedOlderBody:
+      stderr.writeLine(migratedOlderBodyLine(repoName, hookName,
+        ensured.migratedFrom))
     if outcome in {vheoChainedUserHook, vheoReclaimedShadowed}:
       # Chaining keeps the body (CLI/hooks.md §"Reclaiming the slot"); a shim
       # whose configuration is gone then refuses every fire of the
@@ -28108,7 +28234,8 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
       hook: hookName,
       outcome: tag,
       hookPath: hookPath(hooksDir, hookName),
-      managedPath: managedHookPath(hooksDir, hookName))
+      managedPath: managedHookPath(hooksDir, hookName),
+      migratedFrom: ensured.migratedFrom)
     if outcome == vheoRefusedForeignContract:
       # Said out loud (stderr, so `--json` keeps stdout one document) AND
       # carried in the entry, because the JSON report is what a script reads.
@@ -28266,8 +28393,13 @@ proc runVcsHooksCommand(action: HookActionKind;
           stderr.writeLine("repro hooks: " & line)
       # `reinstall` removed every managed body above, so `--re-anchor` makes
       # no difference to it; for `ensure` it is the operator's flag.
-      let outcome = ensureVcsHookDetailed(hooksDir, hookName, guard,
+      let ensured = ensureVcsHookDetailed(hooksDir, hookName, guard,
         resolveHooksTarget(targetPath), parsed.reAnchor)
+      let outcome = ensured.outcome
+      if outcome == vheoMigratedOlderBody:
+        stderr.writeLine(migratedOlderBodyLine(
+          lastPathPart(resolveHooksTarget(targetPath)), hookName,
+          ensured.migratedFrom))
       if outcome == vheoRefusedForeignContract:
         refused.add(hookName)
         for line in foreignContractRefusalLines(
@@ -87915,9 +88047,18 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
               "handshake, so nothing verifies the writer and the runner are " &
               "one build)")
           of mhfForeignContract:
+            let demanded = managedHookBodyContractDemand(body)
+            # A body an earlier release wrote is the one foreign body the
+            # remedy below (a plain `hooks ensure`) replaces; say so, so the
+            # operator does not reach for `--re-anchor` (CLI/hooks.md
+            # §"Re-anchoring is explicit; migrating a known older body is
+            # not").
+            let older = knownOlderReleaseOfContract(hookName, demanded)
             stale.add(repo.name & "/" & hookName & " (demands '" &
-              managedHookBodyContractDemand(body) &
-              "'; this build generates '" & expected & "')")
+              demanded & "'; this build generates '" & expected & "'" &
+              (if older.known: "; written by " & older.releases &
+                 ", which plain 'hooks ensure' migrates"
+               else: "") & ")")
           # The body names the build that WROTE it. Naming the writer is what
           # turns "stale" from an accusation into a diagnosis: one build wrote
           # these hooks, another is reading them, and the operator needs both.

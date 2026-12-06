@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22812,
-      "suite": 5367
+      "case": 22823,
+      "suite": 5369
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27151,
+      "nim-unittest": 27164,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28179,
+    "itemsTotal": 28192,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22812,
-    "casesAddressableThroughTheSurface": 21490,
+    "caseItemsInCatalog": 22823,
+    "casesAddressableThroughTheSurface": 21501,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22783,
+    "distinctCaseIdentities": 22794,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3461,
-      "compared": 3470,
+      "agree": 3463,
+      "compared": 3472,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3470,
+    "sourcesAddressableThroughTheSurface": 3472,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3478,
-    "trackedStaticCaseCount": 21906
+    "trackedNimSuiteSources": 3480,
+    "trackedStaticCaseCount": 21917
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "718ed542cec29ad80693b039a50c139e804216f68c78666c5fd0832dc523f02b"
+    "sha256": "5481aa244c3cb51dce98715af4214cb0b2e8f3e6799aef75cf3d87deac4065a4"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2890,6 +2890,7 @@
     "tests/integration/t_hooks_ensure_coexists_with_pre_commit_shim.nim",
     "tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim",
     "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
+    "tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim",
     "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
     "tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim",
     "tests/integration/t_hooks_ensure_refuses_to_strand_a_hook_the_runner_can_service.nim",
@@ -3887,6 +3888,7 @@
     "tests/unit/t_m9r83_install_mirror_publish.nim",
     "tests/unit/t_m9r8_dispatcher_gate.nim",
     "tests/unit/t_m9r9_auto_recurse.nim",
+    "tests/unit/t_managed_hook_release_records.nim",
     "tests/unit/t_manifest_editor_edge_cases.nim",
     "tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim",
     "tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim",

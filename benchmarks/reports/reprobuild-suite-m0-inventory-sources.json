@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3478,
+    "nimTestBinaries": 3480,
     "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 877,
+    "pureUnitTests": 878,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3542
+    "testEntries": 3544
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1521,7 +1521,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 10,
+      "count": 11,
       "defines": [],
       "dependencyShape": [
         "repro_cli_support"
@@ -1533,6 +1533,7 @@
         "tests/unit/t_cs_m6_spec_pages_match_declarations.nim",
         "tests/unit/t_da1i_evidence_help_names_the_hazard.nim",
         "tests/unit/t_health_progress_renders_lines_and_a_live_status.nim",
+        "tests/unit/t_managed_hook_release_records.nim",
         "tests/unit/t_recipe_dependency_edit.nim",
         "tests/unit/t_recipe_lock_consistency_check.nim",
         "tests/unit/t_recipe_pin_edit.nim",
@@ -1941,9 +1942,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1995,
+      "integration": 1996,
       "platform/destructive": 214,
-      "pure unit": 877,
+      "pure unit": 878,
       "unclassified": 423
     },
     "graphOwnedTestArtifacts": [
@@ -2164,9 +2165,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3478,
+    "nimTestBinaryCount": 3480,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3542
+    "testEntryCount": 3544
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -53901,6 +53902,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -72050,6 +72069,23 @@
       "source": "tests/unit/t_m9r9_auto_recurse.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 20,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_managed_hook_release_records",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_managed_hook_release_records.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
