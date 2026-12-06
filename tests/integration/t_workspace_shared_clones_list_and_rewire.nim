@@ -844,8 +844,8 @@ suite "RA-5 — repro workspace shared-clones":
     # resolved as a manifest-optional workspace of its own: the listing named
     # the member as `workspaceRoot` and swept only its lock siblings, and
     # `status --fix` -- one of the two repair routes for a checkout whose
-    # shared cache was deleted (Shared-Clone-Pool-Integrity §4.5) -- never
-    # reached the checkouts the real workspace declares beneath it.
+    # shared cache was deleted -- never reached the checkouts the real
+    # workspace declares beneath it.
     # The layout: `app` is a member with its own lock, `app/references/lib`
     # a member nested in it whose canonical shared cache has been deleted.
     let git = findExe("git")

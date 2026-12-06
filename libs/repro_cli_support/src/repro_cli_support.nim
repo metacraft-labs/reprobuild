@@ -85661,14 +85661,14 @@ proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     result.hooks = true
   # Without ``--workspace-root`` the reported workspace is the one that
   # encloses the current directory (``resolveInvokedWorkspaceRoot``), as for
-  # `repro branch`, `repro switch` and `repro health` (CLI/workspace.md,
-  # "every workspace verb finds its workspace"). Taken verbatim, a run from
-  # inside a member checkout that carries its own committed ``repro.lock``
-  # resolved that member as a manifest-optional workspace of its own: the
-  # listing named it as the workspace, swept only its few lock siblings, and
-  # ``--fix`` -- a repair route for a checkout whose shared cache was deleted
-  # (Shared-Clone-Pool-Integrity §4.5) -- never reached the checkouts the
-  # real workspace declares beneath it.
+  # `repro branch`, `repro switch` and `repro health`: every workspace verb
+  # finds its workspace from the current directory. Taken verbatim, a run
+  # from inside a member checkout that carries its own committed
+  # ``repro.lock`` resolved that member as a manifest-optional workspace of
+  # its own: the listing named it as the workspace, swept only its few lock
+  # siblings, and ``--fix`` -- a repair route for a checkout whose shared
+  # cache was deleted -- never reached the checkouts the real workspace
+  # declares beneath it.
   result.workspaceRoot = resolveInvokedWorkspaceRoot(c.workspaceRoot)
 
 proc resolveWorkspaceStatusProject(parsed: WorkspaceStatusArgs):
