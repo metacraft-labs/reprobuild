@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3475,
+    "nimTestBinaries": 3476,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3539
+    "testEntries": 3540
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1942,7 +1942,7 @@
     "classificationCounts": {
       "graph-fixture": 33,
       "integration": 1994,
-      "platform/destructive": 213,
+      "platform/destructive": 214,
       "pure unit": 877,
       "unclassified": 422
     },
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3475,
+    "nimTestBinaryCount": 3476,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3539
+    "testEntryCount": 3540
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -41832,6 +41832,27 @@
       "requiresReproBinary": true,
       "source": "tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_on_real_host.nim",
       "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_dotfiles_replacement_rollback_restores_before_images",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_home_generations",
+        "repro_home_resources",
+        "repro_profile",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_rollback_restores_before_images.nim",
+      "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"

@@ -26,9 +26,33 @@
 ##   * Step 6a writes an HKCU `windows.registryValue` under an
 ##     ISOLATED per-run subkey `HKCU\Software\Reprobuild-Tests\
 ##     m70-<ts>\` (the same isolation pattern M68 gate 2 used). No
-##     live user-facing registry value is perturbed.
+##     live user-facing registry value is perturbed. The gate seeds that
+##     value with data of its own before the first apply, standing in for
+##     the setting a user's dotfiles already made (the test design's
+##     `HideFileExt`), so rollback has a pre-write value to restore and
+##     not only a value to delete.
 ##   * Step 6b asserts the deferred `--include-system` path is
 ##     rejected; no elevated operation is attempted.
+##
+## BEFORE-IMAGES (test design §"Pre-Flight (Mandatory)" item 1): before
+## the first apply the gate records every object its steps write -- each
+## registry value's existence, type and data, and each file's existence
+## and bytes -- in memory and in the recovery log under the per-run log
+## dir, outside `~/dotfiles` and the state dir. Step 7 asserts that every
+## one of them is back (`m70_before_images.mismatches`).
+##
+## FORCED ROLLBACK (test design §"Failure Modes And Recovery"): Step 7
+## drifts the managed file, asserts the plain rollback is refused, saves
+## the file's current bytes to a `.repro-rescued` sibling and the log
+## dir, then rolls back with `--accept-overwrite` and asserts the saved
+## bytes are the drifted ones.
+##
+## MODES (test design §"Pass Criteria"): a full run is Steps 1-8. With
+## `REPRO_M70_ROLLBACK_ONLY=1` it is a rollback-only run, Steps 1-7, for
+## a host that must be left as it was found: Step 8 is skipped and the
+## verdict rests on Step 7's before-image assertions. (The design names
+## the mode `--rollback-only`; a unittest binary's command line selects
+## test cases, so the gate takes the mode from the environment.)
 ##
 ## RECOVERY: if pre-flight or any step fails the gate rolls the
 ## isolated environment back to the captured baseline generation and
@@ -44,6 +68,8 @@ import repro_home_resources
 import repro_local_store
 
 import repro_test_support
+
+import ./m70_before_images
 
 const ProjectRoot = currentSourcePath().parentDir().parentDir()
   .parentDir().parentDir()
@@ -225,6 +251,17 @@ proc pathMapEnv(extraFd: string = ""): string =
     entries.add("fd=" & extraFd)
   entries.join(";")
 
+const
+  RollbackOnlyEnvVar = "REPRO_M70_ROLLBACK_ONLY"
+    ## `1`: a rollback-only run (Steps 1-7); see the header.
+  M70ValueName = "M70Value"
+    ## Step 6a's value. Seeded before the first apply with
+    ## `M70PreExistingData`, the declared data is `M70DesiredData`.
+  M70FreshName = "M70Fresh"
+    ## A second Step 6a value nothing set before: rollback deletes it.
+  M70PreExistingData = 7'u32
+  M70DesiredData = 305419896'u32
+
 const PackageCatalog =
   "age,gnupg,git,gh,windows-terminal,vscode,neovim,pwsh,direnv," &
   "ripgrep,firefox,googlechrome,codex,claude-code,fd"
@@ -321,6 +358,36 @@ else:
             (k: "REPRO_TEST_PACKAGE_SCOOP", v: scoopMapEnv()),
             (k: "REPRO_TEST_PACKAGE_SOURCE", v: pathMapEnv(fdExe)),
           ]
+
+        # --- Pre-flight: seed Step 6a's value and take the before-images
+        # of every object the steps write, before the first apply. ---
+        # The value stands in for a setting the user's dotfiles already
+        # made: it exists, with data of its own, before Reprobuild writes
+        # it. The cleanup removes the gate's own values when the case ends,
+        # AFTER Step 7 has checked them.
+        proc cleanupSubkey() =
+          for name in [M70ValueName, M70FreshName]:
+            try: deleteRegistryValue(testSubkey, name)
+            except CatchableError: discard
+        cleanupSubkey()
+        defer: cleanupSubkey()
+        writeRegistryValue(testSubkey, M70ValueName, 4'u32,
+          encodeDword(M70PreExistingData))
+        let managedFile = homeDir / ".repro-m70-drift"
+        let beforeImages = BeforeImages(
+          registry: @[captureRegistry(testSubkey, M70ValueName),
+                      captureRegistry(testSubkey, M70FreshName)],
+          files: @[captureFile(managedFile)])
+        var recoveryLog = beforeImageLog(beforeImages)
+        # Anti-vacuity: Step 7 has a pre-write value to restore (not only a
+        # deletion to make), a value to delete and a file to remove.
+        doAssert beforeImages.registry[0].present and
+          beforeImages.registry[0].bytes == encodeDword(M70PreExistingData),
+          "M70 pre-flight: could not seed " & testSubkey & "\\" &
+          M70ValueName & ". ABORT."
+        doAssert not beforeImages.registry[1].present and
+          not beforeImages.files[0].present,
+          "M70 pre-flight: the per-run write set is not fresh. ABORT."
 
         # --- Pre-flight: capture the baseline. ---
         let baselineScoopApps = scoopInstalledApps()
@@ -534,7 +601,6 @@ else:
         # aliases any real-repo file. The user's hand-edit is still
         # stashed to a `.repro-rescued` sibling per the failure-recovery
         # section before `--reconcile-drift` runs.
-        let managedFile = homeDir / ".repro-m70-drift"
         let managedBlockId = "repro.m70.drift"
         let managedBlockBody = "# m70 managed drift-test block"
         var mbEnv = baseEnv()
@@ -587,27 +653,42 @@ else:
         # design), the gate uses a dedicated per-run subkey under
         # `HKCU\Software\Reprobuild-Tests\m70-<ts>\`. Disclosed in the
         # gate notes and the milestone Completion Notes.
-        proc cleanupSubkey() =
-          try: deleteRegistryValue(testSubkey, "M70Value")
-          except CatchableError: discard
-        cleanupSubkey()
-        defer: cleanupSubkey()
-
+        # The managed block stays declared alongside the registry values,
+        # so the generation Step 7 rolls back from owns all three objects
+        # of the write set.
         var regEnv = baseEnv()
-        let regResource = "registry:m70.reg:" & testSubkey &
-          ";M70Value;dword;305419896"
+        let regResource = mbResource & "|" &
+          "registry:m70.reg:" & testSubkey & ";" & M70ValueName &
+          ";dword;" & $M70DesiredData & "|" &
+          "registry:m70.fresh:" & testSubkey & ";" & M70FreshName &
+          ";string;m70-fresh"
         regEnv.add((k: "REPRO_TEST_RESOURCES", v: regResource))
-        let step6a = runRepro(regEnv, ["home", "apply"])
+        # The seeded value differs from the declaration and Reprobuild
+        # does not own it: a plain apply reports drift and leaves it.
+        let step6aFirst = runRepro(regEnv, ["home", "apply"])
+        logStep("step 6a: apply over the user's value", step6aFirst.output)
+        check step6aFirst.exitCode != 0
+        check (step6aFirst.output.contains("drift") or
+               step6aFirst.output.contains("DRIFT"))
+        block:
+          let r = readRegistryValue(testSubkey, M70ValueName)
+          check r.present
+          check r.bytes == encodeDword(M70PreExistingData)
+        # `--reconcile-drift` authorizes replacing it.
+        var regTakeEnv = regEnv
+        regTakeEnv.add((k: "REPRO_HOME_APPLY_RECONCILE_DRIFT", v: "1"))
+        let step6a = runRepro(regTakeEnv, ["home", "apply"])
         logStep("step 6a: apply registryValue", step6a.output)
         check step6a.exitCode == 0
         block:
-          let r = readRegistryValue(testSubkey, "M70Value")
+          let r = readRegistryValue(testSubkey, M70ValueName)
           check r.present
           check r.regType == 4'u32                       # REG_DWORD
-          check r.bytes == encodeDword(305419896'u32)    # postWriteValue
+          check r.bytes == encodeDword(M70DesiredData)   # postWriteValue
+          check readRegistryValue(testSubkey, M70FreshName).present
 
         # Flip the value out-of-band; re-apply must report drift.
-        writeRegistryValue(testSubkey, "M70Value", 4'u32,
+        writeRegistryValue(testSubkey, M70ValueName, 4'u32,
           encodeDword(0xDEADBEEF'u32))
         let step6aDrift = runRepro(regEnv, ["home", "apply"])
         logStep("step 6a: apply with registry drift", step6aDrift.output)
@@ -622,9 +703,9 @@ else:
         logStep("step 6a: registry --reconcile-drift", step6aR.output)
         check step6aR.exitCode == 0
         block:
-          let r = readRegistryValue(testSubkey, "M70Value")
+          let r = readRegistryValue(testSubkey, M70ValueName)
           check r.present
-          check r.bytes == encodeDword(305419896'u32)
+          check r.bytes == encodeDword(M70DesiredData)
 
         # -------------------------------------------------------------------
         # STEP 6b: system scope is DEFERRED (M69). Assert rejection; do NOT
@@ -640,17 +721,80 @@ else:
                step6b.output.contains("M69"))
 
         # -------------------------------------------------------------------
-        # STEP 7: rollback to the baseline generation.
+        # STEP 7: rollback to the baseline generation, blocked by drift and
+        # then forced (test design §"Failure Modes And Recovery").
         # -------------------------------------------------------------------
-        let step7 = runRepro(baseEnv(), ["home", "rollback", baselineGenId])
-        logStep("step 7: rollback to baseline", step7.output)
+        proc persistApplyLog() =
+          ## Deliverable 4: the apply log and the recovery log, for human
+          ## review, in the repo's test-logs and beside the rescued edits.
+          let logsRoot = ProjectRoot / "test-logs"
+          createDir(logsRoot)
+          let applyLogPath = logsRoot /
+            "e2e_dotfiles_replacement_on_real_host.apply-log.txt"
+          writeFile(applyLogPath, applyLog.join("\n"))
+          writeFile(logDir / "apply-log.txt", applyLog.join("\n"))
+          writeFile(logDir / "recovery-log.txt", recoveryLog.join("\n"))
+          checkpoint "apply log written to " & applyLogPath
+          checkpoint "recovery log written to " & logDir / "recovery-log.txt"
+
+        # The user edits the managed file after the last apply.
+        let step7Managed = readFile(managedFile)
+        let step7Drifted = step7Managed.replace(managedBlockBody,
+          managedBlockBody & " EDITED-BEFORE-ROLLBACK")
+        doAssert step7Drifted != step7Managed,
+          "M70 step 7: the managed block is not where Step 6 put it"
+        writeFile(managedFile, step7Drifted)
+        let step7GenBefore = readCurrentGenerationId(stateDir)
+
+        # A plain rollback refuses the drift and writes nothing.
+        let step7Refused = runRepro(baseEnv(),
+          ["home", "rollback", baselineGenId])
+        logStep("step 7: rollback refused for drift", step7Refused.output)
+        check step7Refused.exitCode != 0
+        check step7Refused.output.contains("user edit detected")
+        check readCurrentGenerationId(stateDir) == step7GenBefore
+        check readFile(managedFile) == step7Drifted
+        check readRegistryValue(testSubkey, M70ValueName).bytes ==
+          encodeDword(M70DesiredData)
+
+        # Save every drifted object, then force the rollback.
+        let step7Rescued = rescueDriftedFile(managedFile, logDir, recoveryLog)
+        let step7 = runRepro(baseEnv(),
+          ["home", "rollback", baselineGenId, "--accept-overwrite"])
+        logStep("step 7: rollback to baseline --accept-overwrite",
+          step7.output)
         check step7.exitCode == 0
+        check step7.output.contains("drift detected at resource:m70.mb")
         check readCurrentGenerationId(stateDir) == baselineGenId
         rolledBackToBaseline = true
+
+        # The edit the forced rollback overwrote is recoverable.
+        check readFile(step7Rescued) == step7Drifted
+
+        # Every object of the pre-flight write set matches its
+        # before-image: the seeded value has its type and data again, the
+        # value nothing set is absent, and the managed file is gone with
+        # its sentinels.
+        let step7Mismatches = mismatches(beforeImages)
+        recoveryLog.add("step 7 before-image mismatches: " &
+          $step7Mismatches.len)
+        for m in step7Mismatches:
+          recoveryLog.add("  " & m)
+        checkpoint "step 7 before-image mismatches:\n" &
+          step7Mismatches.join("\n")
+        check step7Mismatches.len == 0
 
         # Scoop apps remain installed — rollback does NOT uninstall.
         let step7ScoopApps = scoopInstalledApps()
         check step7ScoopApps == baselineScoopApps
+
+        if getEnv(RollbackOnlyEnvVar) == "1":
+          # Rollback-only run: the host is left at the captured baseline,
+          # and Step 7's assertions above are the verdict.
+          checkpoint "M70 rollback-only run: environment left at captured " &
+            "baseline " & baselineGenId
+          persistApplyLog()
+          return
 
         # -------------------------------------------------------------------
         # STEP 8: re-apply + non-destructive verification.
@@ -710,17 +854,7 @@ else:
         # -------------------------------------------------------------------
         # Persist the apply log (Deliverable 4) for human review.
         # -------------------------------------------------------------------
-        let logsRoot = ProjectRoot / "test-logs"
-        createDir(logsRoot)
-        let applyLogPath = logsRoot /
-          "e2e_dotfiles_replacement_on_real_host.apply-log.txt"
-        writeFile(applyLogPath, applyLog.join("\n"))
-        # Also keep a copy alongside the rescued user edit in the temp log
-        # dir so the full artifact set is co-located.
-        writeFile(logDir / "apply-log.txt", applyLog.join("\n"))
-        checkpoint "apply log written to " & applyLogPath
-        checkpoint "rescued user edit at " & logDir /
-          "git-gitconfig.repro-rescued"
+        persistApplyLog()
 
         # RECOVERY GUARD: if a later assertion failed and left the env at
         # baseline, this annotation makes the post-state explicit.

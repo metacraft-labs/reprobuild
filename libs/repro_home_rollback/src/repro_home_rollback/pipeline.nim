@@ -892,17 +892,20 @@ proc runRollback*(rawOpts: RollbackOptions): RollbackOutcome =
         case (if removal: rokRemoveResource else: op.kind)
         of rokRemoveResource:
           # The current generation had this resource; the target
-          # didn't (or records it destroyed). Reverse the write: delete
-          # the value / strip the managed block / etc.
+          # didn't (or records it destroyed). Reverse the write: put
+          # the value back as it was / strip the managed block / etc.
           case kindEnum
           of rkWindowsRegistryValue:
-            when defined(windows):
-              let bs = rec.realWorldIdentity.rfind('\\')
-              if bs > 0:
-                let subkey = stripHkcuPrefix(
-                  rec.realWorldIdentity[0 ..< bs])
-                deleteRegistryValue(subkey,
-                  rec.realWorldIdentity[bs + 1 .. ^1])
+            # Home-Profile-Resource-Lifecycle.md §`windows.registryValue`:
+            # restore the pre-write value if it existed before Reprobuild
+            # wrote it, else delete it. The image is the current record's:
+            # carried from the generation that first wrote the value. A
+            # target that records the value destroyed had it absent (its
+            # apply deleted it), so that rollback deletes.
+            let preImage =
+              if op.kind == rokRemoveResource: rec.recordedAttributes
+              else: @[]
+            reverseRegistryValueWrite(rec.realWorldIdentity, preImage)
           of rkEnvUserVariable:
             let name = userVariableNameFromIdentity(rec.realWorldIdentity)
             if name.len > 0:
@@ -934,7 +937,7 @@ proc runRollback*(rawOpts: RollbackOptions): RollbackOutcome =
           # Re-apply the target generation's recorded bytes.
           case kindEnum
           of rkWindowsRegistryValue:
-            when defined(windows):
+            if registryDriverReachable():
               let bs = rec.realWorldIdentity.rfind('\\')
               if bs > 0:
                 let subkey = stripHkcuPrefix(

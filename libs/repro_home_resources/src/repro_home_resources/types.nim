@@ -497,6 +497,11 @@ type
     payloadKind*: string
     payloadBytes*: seq[byte]
     lifecyclePolicy*: LifecyclePolicy
+    recordedAttributes*: seq[byte]
+      ## The record's per-kind attribute blob, carried unchanged into the
+      ## next generation's record while it keeps owning the object. For
+      ## `windows.registryValue` it is the value's pre-write image
+      ## (`drivers/registry.encodeRegistryPreImage`).
 
   ResourceState* = object
     ## Composite "plan input" for one resource: what the previous

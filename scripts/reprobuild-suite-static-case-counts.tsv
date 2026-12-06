@@ -1737,6 +1737,7 @@ tests/e2e/dev-env/t_e2e_shell_hook_realistic_workload.nim	nim	1
 tests/e2e/dev-env/t_e2e_shell_hook_templates.nim	nim	10
 tests/e2e/dev-env/t_e2e_unknown_activity_selector_is_refused.nim	nim	1
 tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_on_real_host.nim	nim	2
+tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_rollback_restores_before_images.nim	nim	2
 tests/e2e/external-packages/t_e2e_local_store_unified_across_adapters.nim	nim	1
 tests/e2e/generated-config/t_e2e_generated_config_file_block_macro.nim	nim	4
 tests/e2e/generated-config/t_e2e_generated_config_file_external_template.nim	nim	1

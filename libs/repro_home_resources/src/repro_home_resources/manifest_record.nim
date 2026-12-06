@@ -53,6 +53,7 @@ proc toRecorded*(rb: ResourceBinding): RecordedBinding =
   result.postWriteDigest = rb.postWriteDigest
   result.payloadKind = rb.payloadKind
   result.payloadBytes = rb.payloadBytes
+  result.recordedAttributes = rb.recordedAttributes
   if rb.lifecyclePolicy.len > 0:
     try:
       result.lifecyclePolicy = lifecyclePolicyFromString(rb.lifecyclePolicy)
