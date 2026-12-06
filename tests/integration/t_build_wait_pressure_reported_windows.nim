@@ -17,21 +17,29 @@
 ## offers all three, one is granted and two queue, so they run one after
 ## another. While the first two run, at least one other waits, so the build is
 ## held up (*some*) from the offer until the last grant, about 1.5 + 1.5 = 3 s
-## (the two waits overlap: *some* is their union, not their sum), and *full*
-## stays near zero because the running action is not held up (the daemon has no
-## expected duration for it: capture is off, so the reports are queue-only).
+## on a quiet host (the two waits overlap: *some* is their union, not their
+## sum), and *full* stays near zero because the running action is not held up
+## (the daemon has no expected duration for it: capture is off, so the reports
+## are queue-only).
+##
+## On a loaded host each action takes longer than its 1.5 s sleep, so *some*
+## grows with it. The bounds are therefore not fixed: each fixture stamps when
+## it ran, and `repro_test_support/queued_sleep_schedule` derives from those
+## stamps the window *some* must fall in and the most *full* can be.
 ##
 ## WHAT IS GUARDED, with the mutation that breaks it:
 ##
 ## * The engine reports, and the daemon's figures for the build's session group
-##   match the schedule: *some* within wide bounds, *full* small, two queue
-##   waits, every report queue-only. Mutation: drop the `noteReady` calls at
-##   the offer, and nothing is tracked or reported.
+##   match the schedule that ran: *some* from the first action's start to the
+##   second's end at least and up to the third's start at most, *full* no more
+##   than the time no action ran, two queue waits, every report queue-only.
+##   Mutation: drop the `noteReady` calls at the offer, and nothing is tracked
+##   or reported; count a running action as held up, and *full* exceeds its
+##   bound.
 ## * With the switch off (the default) the same build reports nothing.
 ##   Mutation: ignore the switch.
 ##
-## The bounds are wide because the schedule is real processes on a shared host;
-## the exact arithmetic is checked over a scripted schedule in
+## The exact arithmetic is checked over a scripted schedule in
 ## `tests/unit/t_build_wait_pressure_schedule`.
 ##
 ## NO MOCKS, ONE FIXTURE: each action is this file's own executable in
@@ -51,6 +59,7 @@ when defined(windows):
   import runquota_protocol
 
   import repro_test_support
+  import repro_test_support/queued_sleep_schedule
 
   proc startDaemon(repoRoot: string; cpuMilli: int; tag: string):
       tuple[process: owned(Process), socket: string] =
@@ -88,7 +97,8 @@ when defined(windows):
   proc buildThreeQueued(repoRoot, tempRoot, group, measurement: string):
       JsonNode =
     ## Run the three-action build against a one-CPU daemon and return the
-    ## daemon's pressure answer for `group`.
+    ## daemon's pressure answer for `group`, with the bounds the schedule
+    ## that ran puts on it under `"schedule_bounds"`.
     var daemon = startDaemon(repoRoot, 1000, group)
     defer:
       daemon.process.terminate()
@@ -111,6 +121,7 @@ when defined(windows):
         workRoot / (id & ".txt")], cwd = workRoot, outputs = [id & ".txt"],
         cpuMilli = 1000'u32, commandStatsId = "pressure-" & id,
         governingLockIdentity = lockIdentityOutsideSolvedGraph()))
+    let beforeBuild = monotonicMicros()
     let buildResult = runBuild(graph(actions, []), BuildEngineConfig(
       cacheRoot: tempRoot / ".repro-cache",
       runQuotaCliPath: app,
@@ -125,9 +136,16 @@ when defined(windows):
       checkpoint item.id & ": " & $item.status & " " & item.stderr
       check item.status == asSucceeded
     check not buildResult.runQuotaBypassed
+    var spans: seq[SleepSpan]
+    for id in ["one", "two", "three"]:
+      spans.add(readSleepSpan(workRoot / (id & ".txt")))
+    let bounds = queuedSleepBounds(beforeBuild, spans)
     var client = connectDefault()
     defer: client.close()
     result = parseJson(client.queryPressure())
+    result["schedule_bounds"] = %*{"some_low": bounds.someLow,
+      "some_high": bounds.someHigh, "full_high": bounds.fullHigh,
+      "sequential": bounds.sequential}
     # `repro pressure --json` reads the same figures, when a `reprobuild`
     # binary is present (it is not built on the Windows gate); optional.
     let reproBin = repoRoot / "build" / "bin" / "reprobuild.exe"
@@ -146,9 +164,8 @@ when defined(windows):
   when isMainModule:
     let params = commandLineParams()
     if params.len > 0 and params[0] == "fixture-sleep":
-      # `fixture-sleep <millis> <output>`
-      sleep(parseInt(params[1]))
-      writeFile(params[2], "done\n")
+      # `fixture-sleep <millis> <output>`: the output records when it ran.
+      runSleepFixture(parseInt(params[1]), params[2])
       quit 0
     if selectsRunQuotaHelper(params):
       quit runRunQuotaHelperArgs(params)
@@ -164,13 +181,17 @@ when defined(windows):
       checkpoint $answer
       let group = answer.groupNamed("pressure-on")
       check group.kind == JObject
+      let bounds = answer["schedule_bounds"]
+      # One CPU for three one-CPU actions: they ran one after another.
+      check bounds["sequential"].getBool
       if group.kind == JObject:
         let some = group["some"]["total_micros"].getBiggestInt
         let full = group["full"]["total_micros"].getBiggestInt
-        # Wide bounds: real processes on a shared Windows host, where each
-        # action's start takes longer than on Linux.
-        check some >= 2_800_000 and some <= 8_000_000
-        check full < 1_000_000
+        # The two sleeps alone are 3 s of the window, whatever the load.
+        check bounds["some_low"].getBiggestInt >= 2_950_000
+        check some >= bounds["some_low"].getBiggestInt
+        check some <= bounds["some_high"].getBiggestInt
+        check full <= bounds["full_high"].getBiggestInt
         check group["waits"]["queue"]["count"].getInt == 2
         check group["reports"].getInt >= 1
         check group["queue_only_reports"].getInt >= 1

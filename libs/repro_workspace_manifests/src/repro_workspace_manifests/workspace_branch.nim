@@ -396,9 +396,10 @@ proc isCompositionalWorkspaceToml*(workspaceRoot: string;
     return composes and projectName.len > 0
   let local = readWorkspaceLocal(path)
   if local.workspace.project.len == 0 and projectName.len == 0:
-    # A state file the strict reader accepts always records a project, so
-    # this is ``repro health`` reading a malformed one it set aside
-    # (``toleratingMalformedWorkspaceFiles``): with no project there is
+    # The state records no project: either the EMPTY active set
+    # (``projects = []``, Workspace-Manifests.md §"Active Project Set"), or
+    # ``repro health`` reading a malformed file it set aside
+    # (``toleratingMalformedWorkspaceFiles``). With no project there is
     # nothing to compose, exactly as with no state file and no project named.
     return false
   if local.manifest.len > 0:
@@ -868,8 +869,10 @@ proc readWorkspaceProjects*(workspaceRoot: string): seq[string] =
   ## the state file. The set is the ``[workspace] projects``
   ## array when present; otherwise it degrades to the single
   ## ``[workspace] project`` scalar (the single-project steady state).
-  ## Returns an empty seq when the file is missing. A malformed
-  ## workspace.toml propagates the M5 reader's structured diagnostic.
+  ## Returns an empty seq when the file is missing, and when it records the
+  ## empty set (``projects = []``, Workspace-Manifests.md §"Active Project
+  ## Set"). A malformed state file propagates the strict reader's structured
+  ## diagnostic.
   let path = workspaceTomlPath(workspaceRoot)
   if not fileExists(path):
     return @[]
@@ -880,14 +883,33 @@ proc readWorkspaceProjects*(workspaceRoot: string): seq[string] =
     return @[local.workspace.project]
   @[]
 
+proc workspaceRecordsEmptyProjectSet*(workspaceRoot: string): bool =
+  ## True when ``workspaceRoot`` has a state file and it records the EMPTY
+  ## active project set (``projects = []``, Workspace-Manifests.md §"Active
+  ## Project Set"): the directory is a workspace, and it resolves no repos.
+  ## False when there is no state file, which is a different question (a
+  ## directory that has not declared a workspace yet). Resolvers ask this
+  ## before they fall back to guessing a project, because the empty set is
+  ## never replaced by a default. A malformed state file raises the strict
+  ## reader's diagnostic.
+  let path = workspaceTomlPath(workspaceRoot)
+  fileExists(path) and
+    recordsEmptyProjectSet(readWorkspaceLocal(absolutePath(path)).workspace)
+
 proc writeWorkspaceProjects*(workspaceRoot: string; projects: seq[string]) =
   ## RA-6 — record the active PROJECT SET in the state file.
   ##
   ## The FIRST entry of ``projects`` becomes the primary
-  ## ``[workspace] project`` (kept non-empty for the M6/M8 resolver and
-  ## every existing reader); the full ordered set is stored in the
-  ## ``[workspace] projects`` array. Duplicates are folded out preserving
-  ## first-seen order so re-adding an already-active project is a no-op.
+  ## ``[workspace] project``; the full ordered set is stored in the
+  ## ``[workspace] projects`` array. Duplicates and empty names are folded
+  ## out preserving first-seen order so re-adding an already-active project
+  ## is a no-op.
+  ##
+  ## A set with no names left is the EMPTY set (Workspace-Manifests.md
+  ## §"Active Project Set"), what ``repro workspace disable`` of the last
+  ## enabled project records: ``projects = []`` and no ``project``. It is a
+  ## valid state that resolves no repos, and nothing here replaces it with a
+  ## default project.
   ##
   ## When the state file already exists the writer reads it
   ## through the strict reader and preserves the branch and feature-started
@@ -897,10 +919,6 @@ proc writeWorkspaceProjects*(workspaceRoot: string; projects: seq[string]) =
   for p in projects:
     if p.len > 0 and p notin deduped:
       deduped.add(p)
-  if deduped.len == 0:
-    raiseManifestError(workspaceTomlPath(workspaceRoot),
-      "workspace.projects", schemaWorkspaceStateV1, schemaWorkspaceStateV1,
-      "writeWorkspaceProjects refuses to record an empty project set")
 
   let path = workspaceTomlPath(workspaceRoot)
 
@@ -909,7 +927,7 @@ proc writeWorkspaceProjects*(workspaceRoot: string; projects: seq[string]) =
     local = readWorkspaceLocal(path)
   local.schema = schemaWorkspaceStateV1
 
-  local.workspace.project = deduped[0]
+  local.workspace.project = if deduped.len > 0: deduped[0] else: ""
   local.workspace.projects = deduped
   recordWorkspaceState(workspaceRoot, local)
 
@@ -924,7 +942,8 @@ proc writeWorkspaceBranch*(workspaceRoot, project, branch: string) =
   ##   ``workspace.branch``, and re-emits the canonical TOML.
   ##   ``project`` is IGNORED when the file already exists — the
   ##   existing project name is authoritative (the settings files' layers
-  ##   compose for it, and changing it would orphan them).
+  ##   compose for it, and changing it would orphan them), and a file
+  ##   recording the empty active set keeps recording it.
   ## - If the file does NOT exist, a metadata-only state file is
   ##   created with ``[workspace] project = "<project>"`` and
   ##   ``branch = "<branch>"`` and no ``[[manifest]]`` entries. This

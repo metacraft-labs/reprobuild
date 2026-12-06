@@ -24,11 +24,19 @@
 ##   4. `--keep-checkouts` records the membership change and leaves the tree.
 ##   5. `enable` of an UNDEFINED project is refused (exit 2) and names the
 ##      definition verbs; membership is unchanged.
+##   6. Disabling the LAST enabled project records the empty active set
+##      (Workspace-Manifests.md §"Active Project Set": `projects = []`, no
+##      `project`, every other field kept), which the listing and
+##      `workspace status`
+##      read as "no project", and `enable` adds the first project back.
+##   7. Control for 6: disabling the PRIMARY of two projects records the
+##      remaining one as primary (CLI/workspace.md §"repro workspace disable").
 ##
 ## No mocks: every git operation runs against real local repositories, and the
 ## CLI under test is the engine-built `build/bin/repro`.
 
-import std/[os, osproc, strutils, tempfiles, unittest]
+import std/[json, options, os, osproc, strutils, tempfiles, unittest]
+import repro_test_support/reasoned_skip
 
 import repro_test_support
 import repro_workspace_manifests
@@ -237,3 +245,97 @@ suite "WV-1/WV-2 — workspace membership (enable / disable / ws alias)":
       # the thing it defines (Workspace-Membership-Model.md retires "project").
       check refused.output.contains("sets add")
       check activeSet(fx) == @["alpha"]
+
+  test "t_workspace_disable_last_project_records_the_empty_set":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH; the fixture needs real local repositories")
+    else:
+      let fx = setupFixture(gitBin, "lastproject")
+      defer: removeDir(fx.scratch)
+      # The empty set must keep the state file's other fields, so record one.
+      writeWorkspaceBranch(fx.workspaceRoot, "alpha", "main")
+      let statePath = workspaceStatePath(fx.workspaceRoot)
+
+      let res = runRepro(fx, ["workspace", "disable", "alpha"])
+      if res.code != 0:
+        checkpoint("output: " & res.output)
+      check res.code == 0
+      # The serialized empty set: `projects = []` and no `project` key.
+      let text = readFile(statePath)
+      checkpoint("state file:\n" & text)
+      var lines: seq[string]
+      for line in text.splitLines():
+        lines.add(line.strip())
+      check "projects = []" in lines
+      for line in lines:
+        check not line.startsWith("project ")
+        check not line.startsWith("project=")
+      check "branch = \"main\"" in lines
+      # The strict reader accepts the shape and reads it as no project.
+      let local = readWorkspaceLocal(statePath)
+      check local.workspace.project == ""
+      check local.workspace.projects.len == 0
+      check local.workspace.branch == some("main")
+      check readWorkspaceProjects(fx.workspaceRoot).len == 0
+      # Both checkouts were unique to alpha and clean, so they are gone.
+      check not dirExists(fx.workspaceRoot / "shared")
+      check not dirExists(fx.workspaceRoot / "alpha-only")
+
+      let listed = runRepro(fx,
+        ["workspace", "projects", "list", "--enabled", "--json"])
+      if listed.code != 0:
+        checkpoint("list output: " & listed.output)
+      check listed.code == 0
+      if listed.code == 0:
+        let doc = parseJson(listed.output)
+        check doc["primary"].getStr() == ""
+        check doc["sets"].len == 0
+
+      # `repro status` in the issue's wording is `repro workspace status`:
+      # the engine has no top-level `status` verb.
+      let status = runRepro(fx, ["workspace", "status"])
+      if status.code != 0:
+        checkpoint("status output: " & status.output)
+      check status.code == 0
+      check "workspace-state.toml" notin status.output
+
+      # Only `enable` adds a project back. The writer's canonical single-project
+      # form omits `projects` (Workspace-Manifests.md lets a reader treat a
+      # lone `project` as `[project]`), so the set is asserted through the
+      # reader and the key, not through a byte layout.
+      let enabled = runRepro(fx, ["workspace", "enable", "alpha"])
+      if enabled.code != 0:
+        checkpoint("enable output: " & enabled.output)
+      check enabled.code == 0
+      let back = readWorkspaceLocal(statePath)
+      check back.workspace.project == "alpha"
+      check back.workspace.projects.len == 0 or
+        back.workspace.projects == @["alpha"]
+      check back.workspace.branch == some("main")
+      check readWorkspaceProjects(fx.workspaceRoot) == @["alpha"]
+      check "projects = []" notin readFile(statePath)
+      check activeSet(fx) == @["alpha"]
+
+  test "t_workspace_disable_primary_promotes_the_next_project":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH; the fixture needs real local repositories")
+    else:
+      let fx = setupFixture(gitBin, "primary")
+      defer: removeDir(fx.scratch)
+
+      check runRepro(fx, ["workspace", "enable", "beta"]).code == 0
+      check activeSet(fx) == @["alpha", "beta"]
+
+      let res = runRepro(fx, ["workspace", "disable", "alpha"])
+      if res.code != 0:
+        checkpoint("output: " & res.output)
+      check res.code == 0
+      let local = readWorkspaceLocal(workspaceStatePath(fx.workspaceRoot))
+      check local.workspace.project == "beta"
+      check readWorkspaceProjects(fx.workspaceRoot) == @["beta"]
+      check activeSet(fx) == @["beta"]
+      # `shared` is still declared by beta; only alpha's own tree goes.
+      check dirExists(fx.workspaceRoot / "shared" / ".git")
+      check not dirExists(fx.workspaceRoot / "alpha-only")

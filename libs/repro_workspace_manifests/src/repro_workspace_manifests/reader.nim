@@ -1412,6 +1412,47 @@ proc readSnapshot*(path: string): Snapshot =
 
 # ---- .repro/workspace-state.toml ------------------------------------------
 
+proc checkActiveProjectSet(path, schema: string; tree: TomlValueRef;
+                           body: WorkspaceBody) =
+  ## The schema rules of the active project set (Workspace-Manifests.md
+  ## §"Active Project Set"), checked against which of the two keys the file
+  ## actually WRITES. The typed decoder cannot tell: it fills an absent
+  ## `project` with "" and an absent `projects` with `@[]`, so `projects = []`
+  ## (the empty set, valid) and a file with neither key (rejected) decode to
+  ## the same value. The generic tree of the same text can.
+  ##
+  ## * `project`, when present, is non-empty.
+  ## * `projects = []` with no `project` is the EMPTY SET. It decodes as
+  ##   `project == ""` and `projects == @[]`, which is how every caller sees
+  ##   it: a workspace that records no project and resolves no repos.
+  ## * Neither key: rejected, naming `workspace.project`.
+  ## * `projects = []` beside a `project`: rejected, naming
+  ##   `workspace.projects` — the file says both "no project" and "this one".
+  ## * A non-empty `projects` with no `project`: rejected, naming
+  ##   `workspace.project` — a non-empty set's first entry must equal it.
+  let wsNode =
+    if "workspace" in tree.tableVal: tree.tableVal["workspace"] else: nil
+  let wsTable = not wsNode.isNil and
+    wsNode.kind in {TomlKind.Table, TomlKind.InlineTable}
+  let hasProject = wsTable and "project" in wsNode.tableVal
+  let hasProjects = wsTable and "projects" in wsNode.tableVal
+  if hasProject:
+    requireNonEmpty(path, schema, "workspace.project", body.project)
+    if hasProjects and body.projects.len == 0:
+      raiseManifestError(path, "workspace.projects", schema, schema,
+        "`projects = []` records the empty project set, but the file also " &
+          "names the primary project `project = \"" & body.project & "\"`; " &
+          "the empty set is written with no `project` key")
+  elif hasProjects:
+    if body.projects.len > 0:
+      raiseManifestError(path, "workspace.project", schema, schema,
+        "required key `workspace.project` is missing: a non-empty " &
+          "`projects` names its first entry as the primary `project`")
+  else:
+    raiseManifestError(path, "workspace.project", schema, schema,
+      "required key `workspace.project` is missing or empty (a workspace " &
+        "with no enabled project records `projects = []` instead)")
+
 proc readWorkspaceLocalStrict(path: string;
                               migrating = false): WorkspaceLocal =
   ## Read the per-checkout state file `.repro/workspace-state.toml`
@@ -1439,8 +1480,8 @@ proc readWorkspaceLocalStrict(path: string;
       validateSchema(path, content, schemaWorkspaceStateV1)
       schemaWorkspaceStateV1
   result = decodeStrict(path, content, schema, WorkspaceLocal)
-  requireNonEmpty(path, schema, "workspace.project",
-                  result.workspace.project)
+  checkActiveProjectSet(path, schema,
+    decodeTree(path, content, schema), result.workspace)
   for i, m in result.manifest:
     let hasUrl = m.url.isSome and m.url.get().len > 0
     let hasLocal = m.local_path.isSome and m.local_path.get().len > 0

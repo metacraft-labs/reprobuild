@@ -26586,12 +26586,15 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           buildPressure.noteGranted(running[j].id, pressureNowMicros())
           try:
             var queued = running[j].queuedRunQuotaProcess
+            # The tree is recorded the moment its process exists, before
+            # RunQuota is told it runs (see the batched launch below).
+            let grantedId = running[j].id
             running[j].runQuotaProcess = startGrantedWithRunQuota(
-              inlineRunQuotaSession, queued, grant)
+              inlineRunQuotaSession, queued, grant,
+              proc (processId: int) = recordCanonicalTree(grantedId,
+                processId))
             running[j].queuedRunQuotaProcess = queued
             running[j].processKind = rpkInlineRunQuota
-            recordCanonicalTree(running[j].id,
-              running[j].runQuotaProcess.processId())
             runResult.trace(running[j].id, "launched", "runquota-grant")
           except CatchableError as err:
             # `startGrantedWithRunQuota` resolved the lease before raising
@@ -29369,8 +29372,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         if plan.hostInProcess and
             (not bypassRunQuota or plan.action.canonicalWorkKey.len > 0):
           let refusal =
-            if bypassRunQuota: canonicalWorkHostingRefusal(
-              plan.action.canonicalWorkKey)
+            if plan.action.canonicalWorkKey.len > 0:
+              canonicalWorkHostingRefusal(plan.action.canonicalWorkKey)
             else: monitorHostingRefusal(launchPath)
           statuses[id] = asFailed
           let refusedIdx = idToIndex.resultIndex(id)
@@ -29561,7 +29564,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # a process.
         var batchLaunched: seq[int]
         try:
-          offers = offerWithRunQuotaBatch(inlineRunQuotaSession, requests, commands)
+          # A keyed action's process tree is recorded the moment its process
+          # exists: before RunQuota is told it runs (a round trip with no
+          # deadline of its own), and not when the whole batch returns (a
+          # later member that is denied is retried with backoff for up to the
+          # denial timeout). An engine killed in either wait, or a start whose
+          # rollback cannot stop the child, must not leave a running action
+          # with no record behind.
+          var stagedIds = newSeqOfCap[string](stagedInlineLaunches.len)
+          for staged in stagedInlineLaunches:
+            stagedIds.add(staged.id)
+          offers = offerWithRunQuotaBatch(inlineRunQuotaSession, requests,
+            commands, proc (index, processId: int) =
+              recordCanonicalTree(stagedIds[index], processId))
         except ReproRunQuotaDeadlockError as err:
           # A request the authority can never admit ends in a static-capacity
           # deadlock (docs/runquota-policy.md). It fails the actions it
@@ -29637,7 +29652,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             of rqokStarted:
               runQuotaProcess = offer.running
               processKind = rpkInlineRunQuota
-              recordCanonicalTree(staged.id, runQuotaProcess.processId())
+              # Its tree was recorded when its process was launched.
               buildPressure.noteGranted(staged.id, pressureNowMicros())
               inc grantedAtOnce
             of rqokQueued:

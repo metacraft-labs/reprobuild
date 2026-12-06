@@ -58,7 +58,8 @@ when defined(posix):
   import repro_core
   import repro_core/canonical_work_dir
   import repro_runquota
-  from repro_test_support import prepareMonitorTools
+  from repro_test_support import prepareMonitorTools,
+    useGraphBuiltMonitorShim
   import repro_test_support/reasoned_skip
 
   const
@@ -316,8 +317,9 @@ when defined(posix):
     ## the engine can host io-mon on.
     let tools = prepareMonitorTools(getCurrentDir(),
       getCurrentDir() / "build" / "test-canonical-route", "canonical-route")
-    # The monitor shim comes from the environment, where
-    # `prepareMonitorTools` pins it when no shim is set yet.
+    # Pins the graph-built monitor shim in the environment when none is set,
+    # so the hosted and wrapped runs use the shim the test edge declares.
+    useGraphBuiltMonitorShim(getCurrentDir())
     result = defaultBuildEngineConfig("unused")
     result.runQuotaCliPath = tools.monitorCliPath
     result.monitorCliPath = tools.monitorCliPath
