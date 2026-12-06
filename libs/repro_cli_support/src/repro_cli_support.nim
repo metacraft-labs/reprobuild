@@ -7794,6 +7794,24 @@ proc memoryCapWarningLines*(buildResult: BuildRunResult): seq[string] =
         "; Reprobuild's actions run without it"
        else: "; no peak is recorded for the actions of this build"))
 
+proc portableCacheWarningLines*(buildResult: BuildRunResult): seq[string] =
+  ## The build output's portable-cache warning: AT MOST ONE line, naming the
+  ## first remote portable lookup of the build that could not get a
+  ## configured cache's answer (Binary-Caches.md §"Preferred Consumption
+  ## Model"). An unreachable cache fails every edge's lookup for the same
+  ## reason, so the build says it once; each edge's trace carries its own
+  ## `portable-lookup-failed`.
+  if buildResult.portableLookupFailure.len > 0:
+    result.add("repro build: WARNING portable cache lookup failed: " &
+      buildResult.portableLookupFailure.strip(leading = false) &
+      "; edges it could not answer for run here")
+
+proc portableCacheReportJson*(buildResult: BuildRunResult): JsonNode =
+  ## The report's `portableCache` member (CLI/build.md §"Persist" and
+  ## §"The failure report"): `lookupFailed` is the build's first portable
+  ## lookup that could not get a configured cache's answer, or "".
+  %*{"lookupFailed": buildResult.portableLookupFailure}
+
 proc runQuotaReportJson*(bypassed: bool;
     memoryCap = newJNull()): JsonNode =
   ## RA-13: machine-readable resource-authority status for the run report.
@@ -8354,6 +8372,7 @@ proc emitBuildReport(sink: var BuildReportSink;
     memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
       buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
       buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+  sink.member("portableCache", portableCacheReportJson(buildResult))
   sink.member("stats", statsJson(buildResult.stats))
 
 proc buildReportJson*(context: BuildReportProviderContext;
@@ -8555,6 +8574,7 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
       memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
         buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
         buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+    sink.member("portableCache", portableCacheReportJson(buildResult))
     commitStreamedReport(sink)
   finally:
     abandonStreamedReport(sink)
@@ -14913,6 +14933,10 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     # without failing it, and once per build a cap that applies but is not
     # enforced.
     for line in memoryCapWarningLines(runResult):
+      logSummary(line)
+    # A configured portable cache that could not be asked, once per build
+    # (Binary-Caches.md §"Preferred Consumption Model").
+    for line in portableCacheWarningLines(runResult):
       logSummary(line)
     # STAGE 2: report the undeclared-environment population beside the
     # resource-authority line, for the same reason — a state the build

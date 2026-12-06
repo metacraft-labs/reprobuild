@@ -112,6 +112,16 @@ type
     hit*: Option[PortableMemoRecord]
     reason*: string
       ## Populated on a miss. A refused entry says why it was refused.
+    failure*: string
+      ## Populated on a miss when a configured cache could not give its
+      ## answer: a read of a path-set slot or of a matching record failed for
+      ## any reason other than the key being absent (the cache could not be
+      ## reached or did not answer in time, refused the request, or sent an
+      ## entry that failed trust or verification). It carries that read's
+      ## reason, which names the cache's URL and the error. Empty on a hit
+      ## and on a miss that every cache answered: Binary-Caches.md
+      ## §"Preferred Consumption Model" requires the two kinds of miss to be
+      ## reported apart.
 
   MemoPublishAttempt* = object
     ok*: bool
@@ -455,6 +465,10 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
             basenames.add(base)
     if basenames.len > 0:
       nixStorePrefetch(basenames)
+  if unreadable.len > 0:
+    # The walk ended on a slot the cache did not answer for, so whatever
+    # the candidates read so far say, this miss is not the cache's answer.
+    result.failure = unreadable
   if candidates.len == 0:
     result.reason =
       if unreadable.len > 0:
@@ -481,8 +495,11 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
     case fetched.state
     of fsAbsent: continue
     of fsUnreadable:
-      refusals.add("the record for a matching path set cannot be read (" &
-        fetched.reason & ")")
+      let failed = "the record for a matching path set cannot be read (" &
+        fetched.reason & ")"
+      refusals.add(failed)
+      if result.failure.len == 0:
+        result.failure = failed
       continue
     of fsFetched: discard
     let verdict = verifyStagedEntry(dir, weakHex, psHash, strong.get(),
@@ -500,6 +517,8 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
       refusals.add("the record may not cross hosts: " & ruleRefusal)
       continue
     result.hit = verdict.record
+    # A hit is the cache's answer, whatever an earlier read could not get.
+    result.failure = ""
     return
   result.reason =
     if refusals.len > 0:

@@ -61,11 +61,16 @@ type
     outcomes*: seq[SubstituteOutcome]
     ok*: bool
     reason*: string
+      ## Why no endpoint produced the closure: the text of the last endpoint
+      ## that FAILED (transport, trust, verification), or, when every endpoint
+      ## answered "no such key", the last one's absence. An absence never
+      ## replaces an earlier failure, so the reason names the cache that
+      ## could not give its answer.
     trustRejected*: bool
       ## At least one endpoint refused the root (or a member) on TRUST. OR-ed
       ## across every endpoint tried, so a trust refusal on a higher-priority
       ## cache followed by a plain miss on a lower one is still reported as a
-      ## trust refusal; `reason` alone keeps only the last endpoint's text.
+      ## trust refusal, whichever endpoint `reason` names.
     rootAbsent*: bool
       ## Every endpoint tried answered that the root's key does not exist
       ## (`ClosureWalkAbsentError`). False on success and whenever any
@@ -833,7 +838,13 @@ proc substituteInProcess*(rootEntryKeyHex: string;
       result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
       continue
     except ClosureWalkAbsentError as e:
-      result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
+      # An endpoint that answered "no such key" does not replace the
+      # reason an earlier endpoint FAILED: that failure is why the miss is
+      # not known to be an absence, and its URL is the cache a caller must
+      # report as not answering (Binary-Caches.md §"Preferred Consumption
+      # Model").
+      if absentEverywhere:
+        result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
       continue
     except CatchableError as e:
       absentEverywhere = false
