@@ -1263,7 +1263,7 @@ libs/repro_resources/tests/t_dss72_registrar_provenance_is_marked_and_refusable.
 libs/repro_resources/tests/t_dss72_reuse_is_keyed_on_the_registrar.nim	nim	7
 libs/repro_resources/tests/t_dss73_the_instance_attribute_is_durable_and_replaced.nim	nim	18
 libs/repro_resources/tests/t_f5_the_durable_row_carries_its_provenance.nim	nim	7
-libs/repro_resources/tests/t_l1_state_store.nim	nim	13
+libs/repro_resources/tests/t_l1_state_store.nim	nim	14
 libs/repro_resources/tests/t_l2_lease_edge.nim	nim	18
 libs/repro_resources/tests/t_l3_reaper.nim	nim	32
 libs/repro_resources/tests/t_l4_service_instance_identity_and_state.nim	nim	45

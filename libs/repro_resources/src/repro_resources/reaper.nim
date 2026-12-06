@@ -1434,12 +1434,12 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
          quarantinedAddressRemedy(store.root) & ")")
     for q in report.quarantinedAddresses:
       emit("  - " & q.address & ": " & q.path)
-  # Any other file there keeps the directory unresolved (§4.4) even though
-  # its name ties it to no address: someone put it there, or renamed one.
+  # Any other entry there keeps the directory unresolved (§4.4) though it is
+  # not a quarantined record file: someone put it there, or renamed one.
   if report.unidentifiedQuarantine.len > 0:
-    emit("unidentified quarantined files: " &
-         $report.unidentifiedQuarantine.len & " (not quarantined record files; " &
-         "find what state it described, then remove it from " &
+    emit("unidentified quarantined entries: " &
+         $report.unidentifiedQuarantine.len & " (not quarantined record " &
+         "files; find what state each described, then remove it from " &
          store.root / QuarantineDirName & ")")
     for path in report.unidentifiedQuarantine:
       emit("  - " & path)

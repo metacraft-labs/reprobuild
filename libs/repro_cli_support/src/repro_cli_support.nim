@@ -87380,9 +87380,9 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     # cannot persist anything — and an `ok` arm (no store records at all, say)
     # is raised to `warn`, because a refused consume is not healthy.
     # A directory that cannot be listed is reported the same way, never read
-    # as empty: it may hold an address whose consumes are being refused. A
-    # entry that is not a quarantined record file is reported too: the directory is not
-    # resolved while it is there.
+    # as empty: it may hold an address whose consumes are being refused. An
+    # entry that is not a quarantined record file is reported too: the
+    # directory is not resolved while it is there.
     var quarantinedAddrs: seq[QuarantinedAddress] = @[]
     var unidentified: seq[string] = @[]
     var listError = ""
