@@ -61,15 +61,23 @@ when defined(windows):
   import repro_test_support
   import repro_test_support/queued_sleep_schedule
 
-  proc startDaemon(repoRoot: string; cpuMilli: int; tag: string):
+  proc startDaemon(repoRoot, configDir: string; cpuMilli: int; tag: string):
       tuple[process: owned(Process), socket: string] =
     ## A private `runquotad` on a scratch named pipe under the default `host`
     ## scope (Windows refuses the `private` scope the POSIX fixture uses).
     let daemonBin = requireRunQuotaDaemonBin(repoRoot)
     let socketPath = runquotaSocketEndpoint(
       "repro-pressure-win-" & tag & "-" & $getCurrentProcessId())
+    # The daemon's host config is this test's own, empty file. Without
+    # `--host-config` the daemon reads the host's own file, and an
+    # `[admission] oversubscription` there lets a
+    # 1000m budget grant two 1000m actions at once: the three actions then
+    # no longer run one after another, which every check below assumes.
+    let hostConfig = configDir / "runquotad.toml"
+    writeFile(hostConfig, "schema = \"runquota.host-config.v1\"\n")
     let daemon = startProcess(daemonBin, args = [
       "--socket", socketPath,
+      "--host-config", hostConfig,
       "--cpu-milli", $cpuMilli,
       "--memory-bytes", "34359738368"
     ], options = {poUsePath, poStdErrToStdOut})
@@ -99,7 +107,7 @@ when defined(windows):
     ## Run the three-action build against a one-CPU daemon and return the
     ## daemon's pressure answer for `group`, with the bounds the schedule
     ## that ran puts on it under `"schedule_bounds"`.
-    var daemon = startDaemon(repoRoot, 1000, group)
+    var daemon = startDaemon(repoRoot, tempRoot, 1000, group)
     defer:
       daemon.process.terminate()
       discard daemon.process.waitForExit()
