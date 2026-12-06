@@ -103,6 +103,7 @@ repro health --json
 | `lock-writer` | Reads the `post-commit` lock-writer trace to surface silent lock-refresh refusals. | No |
 | `push-gateway` | Compares participating repositories' push remotes against their enacted test-certificate gate policy. | No |
 | `sibling-exact-pins` | Lists informational exact commit pins of workspace siblings across participating project files. | No |
+| `dependency-links` | Compares each repository's `.repro/deps/` links with the dependencies its develop overrides and `repro.lock` resolve to, naming every stale, missing, extra or non-link entry; any `repro build`, `repro test`, `repro exec` or shell entry refreshes them. | No |
 | `toolchain` | Confirms that the platform Git toolchain required by workspace operations is provisioned. | No |
 | `certificate-policy` | Reads each participating repository's `repro.lock` certificate policy and validates its branch rules. | No |
 | `workspace-ergonomics` | Checks that `workspace-projects.md` exists, is ignored in `.gitignore` and is referenced in `AGENTS.md`. | Yes |

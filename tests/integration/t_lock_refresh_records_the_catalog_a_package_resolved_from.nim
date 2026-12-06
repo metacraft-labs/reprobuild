@@ -123,6 +123,13 @@ suite "lock refresh records the catalog a package resolved from":
     require fileExists(reproBinary)
     let scratch = createTempDir("repro-lock-catalog-fetched-", "")
     defer: removeDir(scratch)
+    # The pinned catalog is realised, read-only, in a store this case owns.
+    defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+    let savedStore = getEnv("REPRO_STORE_ROOT")
+    putEnv("REPRO_STORE_ROOT", scratch / "store")
+    defer:
+      if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+      else: delEnv("REPRO_STORE_ROOT")
     # No sibling catalog: the provider must fetch the committed pin itself.
     let source = scratch / "catalog-source"
     initRepo(source, "https://example.invalid/reprobuild-packages.git")
@@ -149,7 +156,8 @@ suite "lock refresh records the catalog a package resolved from":
         check dep.coordinates.url == pin.coordinates.url
         check dep.coordinates.revision == head
         check dep.integrity == pin.integrity
-    let cached = consumer / ".repro" / "cross-repo-producers" / pin.name / head
+    let cached = scratch / "store" / "sources" / pin.name / head
+    check not dirExists(consumer / ".repro" / "cross-repo-producers")
     check dirExists(cached / ".git")
     check git(cached, "remote").len == 0
 

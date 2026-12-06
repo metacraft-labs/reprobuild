@@ -23,7 +23,8 @@
 ## ## Test-double policy: NO mocks, doubles, or fakes
 ##
 ## The production ``fetchLockPinnedProducer`` runs the real ``git`` against a
-## real (missing) local remote in a real temporary workspace.
+## real (missing) local remote in a real temporary workspace, realising into
+## a store (``REPRO_STORE_ROOT``) under the test's own scratch directory.
 
 import std/[os, strutils, unittest]
 
@@ -49,6 +50,12 @@ suite "a failing lock-pinned producer fetch reports git's reason":
       defer: removeDir(scratch)
       let workspace = scratch / "consumer"
       createDir(workspace)
+      let store = scratch / "store"
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", store)
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
       let missingRemote = scratch / "no-such-remote.git"
       let dep = LockedDep(
         name: ProducerName,
@@ -70,5 +77,7 @@ suite "a failing lock-pinned producer fetch reports git's reason":
       # (2) and for both attempts.
       check message.count(GitReason) >= 2
       # (3) nothing that looks materialized is left behind.
-      check not dirExists(workspace / ".repro" / "cross-repo-producers" /
-        ProducerName / PinnedRevision)
+      check not dirExists(store / "sources" / ProducerName / PinnedRevision)
+      check not fileExists(store / "sources" / ProducerName /
+        (PinnedRevision & ".realised"))
+      check not dirExists(workspace / ".repro")

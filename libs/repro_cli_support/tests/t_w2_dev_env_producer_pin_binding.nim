@@ -87,6 +87,9 @@ proc scratchRoot(slug: string): string =
   result = getTempDir() / "w2-" & slug & "-" & $getCurrentProcessId()
   removeDir(result)
   createDir(result)
+  # Each case realises lock-pinned producers (or asserts it does not) in a
+  # store of its own, never in the user's.
+  putEnv("REPRO_STORE_ROOT", result / "store")
 
 proc writeOverride(workspaceRoot: string;
                    entries: openArray[tuple[package, localPath: string]]) =
@@ -280,9 +283,10 @@ suite "w2_dev_env_producer_pin_binding":
     # The load-bearing assertion: an activation must not perform a network
     # operation. The revision-keyed tree the build would clone into must still
     # not exist.
-    let cacheRoot = consumer / ".repro" / "cross-repo-producers"
-    checkpoint("cross-repo-producers exists=" & $dirExists(cacheRoot))
+    let cacheRoot = scratch / "store" / "sources"
+    checkpoint("store sources exist=" & $dirExists(cacheRoot))
     check not dirExists(cacheRoot)
+    check not dirExists(consumer / ".repro" / "cross-repo-producers")
 
   test "an already-fetched lock-pinned revision tree binds":
     checkpoint("mutation: probing only the workspace sibling and not the " &
@@ -292,14 +296,20 @@ suite "w2_dev_env_producer_pin_binding":
     let consumer = absolutePath(scratch / "consumer")
     createDir(consumer)
     writeLockPin(consumer)
-    # Exactly where ``fetchLockPinnedProducer`` puts a verified checkout:
-    # ``<workspace>/.repro/cross-repo-producers/<name>/<revision>``. Reading
-    # the same location the build writes is what makes "built once, then bound
-    # by every shell" true rather than aspirational.
-    let fetched = consumer / ".repro" / "cross-repo-producers" /
-      producerName / pinnedRevision
+    # Exactly where a store producer is built: its realisation
+    # ``<store>/sources/<name>/<revision>`` (marked complete) and the build
+    # root ``<store>/builds/<name>/<revision>`` (marked ready) that holds its
+    # products. Reading the same location the build writes is what makes
+    # "built once, then bound by every shell" true rather than aspirational.
+    let realised = scratch / "store" / "sources" / producerName /
+      pinnedRevision
+    createDir(realised)
+    writeFile(realised / "repro.nim", "package prod:\n  discard\n")
+    writeFile(realised & ".realised", pinnedRevision & "\n")
+    let fetched = scratch / "store" / "builds" / producerName /
+      pinnedRevision
     createDir(fetched)
-    writeFile(fetched / "repro.nim", "package prod:\n  discard\n")
+    writeFile(fetched & ".ready", pinnedRevision & "\n")
     materializeProducerOutput(fetched, addFileExt(producerName, ExeExt))
 
     let pins = devEnvProducerPins(artifactDeclaring(consumer, [producerName]),

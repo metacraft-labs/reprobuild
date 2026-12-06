@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22907,
-      "suite": 5387
+      "case": 22910,
+      "suite": 5390
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27266,
+      "nim-unittest": 27272,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28294,
+    "itemsTotal": 28300,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22907,
-    "casesAddressableThroughTheSurface": 21585,
+    "caseItemsInCatalog": 22910,
+    "casesAddressableThroughTheSurface": 21588,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22878,
+    "distinctCaseIdentities": 22881,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3477,
-      "compared": 3486,
+      "agree": 3480,
+      "compared": 3489,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3486,
+    "sourcesAddressableThroughTheSurface": 3489,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3494,
-    "trackedStaticCaseCount": 22001
+    "trackedNimSuiteSources": 3497,
+    "trackedStaticCaseCount": 22004
   },
   "schemaVersion": 2,
   "surface": {
@@ -2525,6 +2525,7 @@
     "tests/integration/t_a_refused_volatile_root_is_never_certified.nim",
     "tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim",
     "tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim",
+    "tests/integration/t_a_repository_reaches_its_dependencies_wherever_they_are.nim",
     "tests/integration/t_a_reused_result_is_attested_only_over_byte_identical_inputs.nim",
     "tests/integration/t_a_root_repo_flake_is_reported_not_refused.nim",
     "tests/integration/t_a_shared_checkout_at_another_repos_pin_is_not_refused.nim",
@@ -3034,6 +3035,7 @@
     "tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim",
     "tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim",
     "tests/integration/t_lock_pinned_fetch_stays_inside_its_cache.nim",
+    "tests/integration/t_lock_pinned_producers_share_one_store_realisation.nim",
     "tests/integration/t_lock_publish_hook_refusal_is_not_read_as_connectivity.nim",
     "tests/integration/t_lock_publish_recovers_verified_ahead_chain.nim",
     "tests/integration/t_lock_refresh_and_validate_without_building.nim",
@@ -3598,6 +3600,7 @@
     "tests/integration/t_verdict_enumerates_checks.nim",
     "tests/integration/t_verify_e2e_mock.nim",
     "tests/integration/t_when_each_case_runs_alone_no_fixture_outlives_its_process.nim",
+    "tests/integration/t_windows_dependency_links_are_junctions_and_relative_symlinks.nim",
     "tests/integration/t_windows_sh_leaves_path_unchanged.nim",
     "tests/integration/t_worker_evidence_liveness_and_fail_closed.nim",
     "tests/integration/t_worker_executes_only_the_hydrated_graph.nim",

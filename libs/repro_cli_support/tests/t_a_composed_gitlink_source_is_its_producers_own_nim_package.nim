@@ -3,7 +3,7 @@
 ## A ``sourceGitlinks`` producer is handed to a consumer as an owned copy
 ## (``composeGitlinkSourceArtifact``, Cross-Repo-Source-Consumption
 ## §4.2a.2a) placed under the consumer's checkout, in
-## ``<consumer>/.repro/cross-repo-producers/.source-artifacts/``. Nim assigns
+## ``<consumer>/.repro/gitlink-source-artifacts/``. Nim assigns
 ## a module to the package of the nearest ``.nimble`` above it. The copy held
 ## only the exported root (``src``) and the gitlinks, so that nearest
 ## ``.nimble`` was the CONSUMER's: the producer's modules compiled as the
@@ -133,8 +133,7 @@ suite "a composed gitlink source keeps its producer's Nim package":
     createDir(consumer / "src")
     writeFile(consumer / "consumer.nimble", "version = \"1.0.0\"\n")
     writeFile(consumer / "src/app.nim", consumerApp)
-    let artifactDir = consumer / ".repro/cross-repo-producers" /
-      ".source-artifacts/prod/prod"
+    let artifactDir = consumer / ".repro/gitlink-source-artifacts/prod/prod"
     createDir(artifactDir.parentDir)
 
     let requirements = @[GitlinkSourceRequirement(relativePath: "src/prod/vend")]

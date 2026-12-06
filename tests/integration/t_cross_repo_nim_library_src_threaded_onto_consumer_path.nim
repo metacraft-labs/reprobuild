@@ -340,6 +340,14 @@ suite "SC-11: Nim library src threaded onto consumer nim c --path:":
       removeDir(scratch)
       createDir(scratch)
       defer: removeDir(scratch)
+      # Store realisations are read-only; restore write permission first.
+      defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+      # A lock-pinned producer is realised in a store this case owns.
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
 
       # ==================================================================
       # DEVELOP MODE — override → the sibling checkout's src/ (§4.2a.6, §5.1)
@@ -470,13 +478,18 @@ created_at = "2026-07-04T00:00:00Z"
         checkpoint("lock-pinned exit=" & $code)
         checkpoint(output)
         check code == 0
-        # The producer was fetched into the workspace-local cache by this run.
-        let fetched = consumerRoot / ".repro" / "cross-repo-producers" /
-          "greetlib" / rev / "repro.nim"
+        # The producer was realised in the store by this run, and nothing
+        # was fetched into the consumer.
+        let fetched = scratch / "store" / "sources" / "greetlib" / rev /
+          "repro.nim"
+        check not dirExists(consumerRoot / ".repro" / "cross-repo-producers")
         check fileExists(fetched)
         check not dirExists(parentDir(consumerRoot) / "greetlib")
         # A cache containing the pin is insufficient if its checkout moved.
+        # The realisation is read-only; only a deliberate edit, which first
+        # takes write permission back, can move it.
         let fetchedRoot = parentDir(fetched)
+        require run("chmod -R u+w " & q(fetchedRoot)).code == 0
         let movedCache = run(q(gitBin) & " -C " & q(fetchedRoot) &
           " -c user.name=SC11 -c user.email=sc11@example.invalid" &
           " commit --quiet --allow-empty -m 'move cached HEAD'")
@@ -509,8 +522,8 @@ created_at = "2026-07-04T00:00:00Z"
         checkpoint("lock-pinned exit2=" & $code2)
         checkpoint(output2)
         check code2 == 0
-        let fetched2 = consumerRoot / ".repro" / "cross-repo-producers" /
-          "greetlib" / rev2 / "repro.nim"
+        let fetched2 = scratch / "store" / "sources" / "greetlib" / rev2 /
+          "repro.nim"
         check fileExists(fetched2)
         check fileExists(marker)
         if fileExists(marker):
@@ -579,6 +592,14 @@ created_at = "2026-07-04T00:00:00Z"
       removeDir(scratch)
       createDir(scratch)
       defer: removeDir(scratch)
+      # Store realisations are read-only; restore write permission first.
+      defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+      # A lock-pinned producer is realised in a store this case owns.
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
 
       let devRoot = absolutePath(scratch / "develop")
       createDir(devRoot)
@@ -637,6 +658,12 @@ created_at = "2026-07-04T00:00:00Z"
     removeDir(scratch)
     createDir(scratch)
     defer: removeDir(scratch)
+    defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+    let savedStore = getEnv("REPRO_STORE_ROOT")
+    putEnv("REPRO_STORE_ROOT", scratch / "store")
+    defer:
+      if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+      else: delEnv("REPRO_STORE_ROOT")
     let sibling = scratch / "greetlib"
     let consumer = scratch / "consumer"
     writeProducerSrc(sibling, "older revision")

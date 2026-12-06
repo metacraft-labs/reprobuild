@@ -30,12 +30,14 @@
 ## ## Test-double policy: NO mocks, doubles, or fakes
 ##
 ## The production ``fetchLockPinnedProducer`` runs the real ``git`` against a
-## real local remote. The poisoned library is a real shared object loaded by
-## the real dynamic loader.
+## real local remote, realising into a store (``REPRO_STORE_ROOT``) under the
+## test's scratch directory. The poisoned library is a real shared object
+## loaded by the real dynamic loader.
 
 import std/[os, osproc, streams, strtabs, strutils, unittest]
 
 import repro_cli_support
+import repro_core/dependency_links
 import repro_core/process_streams
 import repro_lock
 import repro_test_support/reasoned_skip
@@ -65,6 +67,13 @@ when defined(linux):
         removeDir(scratch)
         createDir(scratch)
         defer: removeDir(scratch)
+        # The realisation is read-only; make it removable first.
+        defer: makeTreeWritable(scratch)
+        let savedStore = getEnv("REPRO_STORE_ROOT")
+        putEnv("REPRO_STORE_ROOT", scratch / "store")
+        defer:
+          if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+          else: delEnv("REPRO_STORE_ROOT")
 
         # The producer: a real repository with one commit.
         let remote = scratch / "producer"
@@ -128,8 +137,8 @@ when defined(linux):
         # An empty root would make the reads below answer for the enclosing
         # checkout instead.
         require root.len > 0
-        check root == workspace / ".repro" / "cross-repo-producers" /
-          ProducerName / revision
+        check root == scratch / "store" / "sources" / ProducerName / revision
+        check not dirExists(workspace / ".repro")
         check fileExists(root / "repro.nim")
         let fetched = runIn(root, [git, "rev-parse", "HEAD"])
         check fetched.code == 0

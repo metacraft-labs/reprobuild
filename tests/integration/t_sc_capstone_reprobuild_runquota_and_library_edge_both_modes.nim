@@ -332,6 +332,14 @@ suite "SC-7: capstone — consume sibling exe AND lib from source in BOTH modes"
       removeDir(scratch)
       createDir(scratch)
       defer: removeDir(scratch)
+      # Store realisations are read-only; restore write permission first.
+      defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+      # Lock-pinned producers are realised in a store this case owns.
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
 
       # No host ``exeprod`` may satisfy the bare name by accident, and this test
       # sets NO aux env var — the ONLY way both consume steps resolve is via the
@@ -471,7 +479,7 @@ created_at = "2026-07-03T00:00:00Z"
         check not dirExists(parentDir(consumerRoot) / "exeprod")
         check not dirExists(parentDir(consumerRoot) / "libprod")
 
-        let producerCache = consumerRoot / ".repro" / "cross-repo-producers"
+        let producerCache = scratch / "store" / "sources"
         let exeFetched = producerCache / "exeprod" / exeRev / "repro.nim"
         let libFetched = producerCache / "libprod" / libRev / "repro.nim"
         check not fileExists(exeFetched)
@@ -488,10 +496,12 @@ created_at = "2026-07-03T00:00:00Z"
         checkpoint(output)
         check code == 0
 
-        # (2) BOTH producers were FETCHED by THIS RUN and NEITHER checked out
-        # beside the consumer.
+        # (2) BOTH producers were REALISED in the store by THIS RUN, nothing
+        # was fetched under the consumer, and NEITHER was checked out beside
+        # it.
         check fileExists(exeFetched)
         check fileExists(libFetched)
+        check not dirExists(consumerRoot / ".repro" / "cross-repo-producers")
         check not dirExists(parentDir(consumerRoot) / "exeprod")
         check not dirExists(parentDir(consumerRoot) / "libprod")
 

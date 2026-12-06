@@ -474,6 +474,8 @@ import repro_binary_cache_client/cli_dispatch as bcCliDispatch
 from repro_binary_cache_client/in_process import renameIntoPlace
 # Removal that never follows a link, shared with the engine's scratch trees.
 import repro_core/tree_removal
+import repro_core/dependency_links
+import repro_core/store_root
 
 export home.runHomeCommand, home.setPackageCatalogLookup,
        home.PackageCatalogLookup, home.CatalogEnvVar,
@@ -6407,17 +6409,49 @@ proc gitObjectFormatOf(repoRoot: string): string
   ## Forward-declared for SC-6's ``fetchLockPinnedProducer`` integrity check;
   ## the body (MO-8) lives with the other lock-integrity helpers below.
 
-proc lockPinnedProducerCacheRoot(workspaceRoot: string): string =
-  ## Where a fetched lock-pinned producer checkout is materialized. Under the
-  ## consumer workspace's ``.repro`` tree (workspace-local, never ``$HOME``), so
-  ## the fetch is hermetic to the consumer and cleaned with the workspace. Keyed
-  ## per-producer + per-revision below so a refreshed pin fetches a fresh tree.
-  absolutePath(workspaceRoot) / ".repro" / "cross-repo-producers"
+proc recipeUsesSelectors(root: string): seq[string] =
+  ## The selectors the recipe of the repository at ``root`` names in its
+  ## dependency blocks, in source order and deduplicated, read as text
+  ## (``scanReproUsesDeclarations``): nothing is compiled, so this works
+  ## before the recipe's own imports can be resolved. A namespaced selector
+  ## (`nimble:zip`) names a catalog package, never a repository.
+  for name in ["repro.nim", "reprobuild.nim"]:
+    let path = root / name
+    if not fileExists(extendedPath(path)):
+      continue
+    for decl in scanReproUsesDeclarations(readFile(extendedPath(path)), path):
+      let selector = decl.constraint.selector
+      if selector.len > 0 and ':' notin selector and selector notin result:
+        result.add(selector)
+    return
 
-proc lockPinnedProducerCheckoutRoot(dep: LockedDep;
-    workspaceRoot: string): string =
-  ## ``<cache>/<dep.name>/<revision>``, the directory a lock-pinned producer
-  ## is materialized in, removed and recreated -- or a refusal.
+proc lockPinnedProducerStoreRoot(): string =
+  ## The store root lock-pinned producers are realised under: the one every
+  ## store user resolves (`$REPRO_STORE_ROOT`, else the per-user default),
+  ## absolute. Cross-Repo-Source-Consumption.md SC-AREQ1, §5.2.1.
+  absolutePath(resolveStoreRoot())
+
+proc lockPinnedProducerCacheRoot(): string =
+  ## ``<store root>/sources``: where a lock-pinned producer is realised, once
+  ## per host and revision, read-only (SC-AREQ1). Never under a consumer: a
+  ## second consumer of the same revision, in any workspace, resolves the
+  ## same tree.
+  lockPinnedProducerStoreRoot() / StoreSourcesDirName
+
+proc lockPinnedProducerBuildsRoot(): string =
+  ## ``<store root>/builds``: the link trees store realisations are built in
+  ## (§5.2.1 "Store placement"), so no build product lands in a realisation.
+  lockPinnedProducerStoreRoot() / StoreBuildsDirName
+
+proc realisationMarkerPath(checkoutRoot: string): string =
+  ## ``<store>/sources/<name>/<revision>.realised``: written as the LAST step
+  ## of a materialisation. A realisation without it is unfinished.
+  checkoutRoot & ".realised"
+
+proc lockPinnedProducerCheckoutRoot(dep: LockedDep): string =
+  ## ``<store root>/sources/<dep.name>/<revision>``, the directory a
+  ## lock-pinned producer is realised in, removed and recreated when
+  ## unfinished -- or a refusal.
   ##
   ## Both values are the lock's, which a teammate's commit or a pull request
   ## chooses, and Nim's `/` folds `..`: a revision of `../../../../x` or a
@@ -6426,13 +6460,13 @@ proc lockPinnedProducerCheckoutRoot(dep: LockedDep;
   ## safe path component and the revision an exact object id, and the result
   ## must lie strictly inside the cache root. Refused before anything is
   ## created, locked or deleted.
-  let cacheRoot = lockPinnedProducerCacheRoot(workspaceRoot)
+  let cacheRoot = lockPinnedProducerCacheRoot()
   let nameProblem = pathComponentRejection(dep.name)
   if nameProblem.len > 0:
     raise newException(OSError, "REFUSED: cross-repo producer " &
       argvValueShown(dep.name) & ": the lock's dependency name " &
       nameProblem & ", so it cannot name a directory of the producer " &
-      "cache " & cacheRoot & "; correct the lock (or revert the commit " &
+      "store " & cacheRoot & "; correct the lock (or revert the commit " &
       "that introduced it); nothing was fetched, created or removed")
   let revision = dep.coordinates.revision
   if not isExactObjectId(revision):
@@ -6440,24 +6474,35 @@ proc lockPinnedProducerCheckoutRoot(dep: LockedDep;
       dep.name & "\": the lock's revision " & argvValueShown(revision) &
       " is not a full commit id (40 or 64 hex digits); a lock records " &
       "exact object ids only; nothing was fetched, created or removed")
-  result = cacheRoot / dep.name / revision
-  # A link anywhere below the workspace (`.repro`, the cache, the name's
-  # directory -- a consumer's commit can carry one) would put the checkout,
-  # its lock file and the "start clean" delete outside the cache.
+  result = storeSourceRealisationPath(lockPinnedProducerStoreRoot(),
+    dep.name, revision)
+  # A link anywhere below the store root (`sources`, the name's directory)
+  # would put the realisation, its lock file and the "start clean" delete
+  # outside the store.
   let outside = containedPathRejection(result, cacheRoot,
-    anchor = absolutePath(workspaceRoot))
+    anchor = lockPinnedProducerStoreRoot())
   if outside.len > 0:
     raise newException(OSError, "REFUSED: cross-repo producer \"" &
-      dep.name & "\": its checkout " & result & " is not inside the " &
-      "producer cache " & cacheRoot & ": " & outside &
+      dep.name & "\": its realisation " & result & " is not inside the " &
+      "producer store " & cacheRoot & ": " & outside &
       "; nothing was fetched, created or removed")
 
-proc removeProducerCheckout(checkoutRoot, workspaceRoot: string) =
-  ## The one delete of a producer checkout: only ever strictly inside the
-  ## producer cache, whatever built the path, through no link below the
-  ## workspace, and a link at the checkout itself is unlinked, not followed.
-  removeContainedPath(checkoutRoot, lockPinnedProducerCacheRoot(workspaceRoot),
-    anchor = absolutePath(workspaceRoot))
+proc removeProducerCheckout(checkoutRoot: string) =
+  ## The one delete of a producer realisation: only ever strictly inside the
+  ## producer store, whatever built the path, through no link below the
+  ## store root, and a link at the realisation itself is unlinked, not
+  ## followed. Write permission is restored first: a realisation is
+  ## read-only, and only an unfinished one (never marked complete) is ever
+  ## deleted.
+  let cacheRoot = lockPinnedProducerCacheRoot()
+  let anchor = lockPinnedProducerStoreRoot()
+  let why = containedPathRejection(checkoutRoot, cacheRoot, anchor)
+  if why.len > 0:
+    raise newException(OSError, "REFUSED: " & why)
+  if dirExists(extendedPath(checkoutRoot)) and
+      not symlinkExists(extendedPath(checkoutRoot)):
+    makeTreeWritable(checkoutRoot)
+  removeContainedPath(checkoutRoot, cacheRoot, anchor = anchor)
 
 proc lockPinnedProducerGitEnv(): StringTableRef =
   ## The environment of the host ``git`` that fetches and verifies a
@@ -6538,6 +6583,112 @@ proc verifyLockPinnedProducerSource(dep: LockedDep;
         ", actual checkout integrity is " & observed &
         "; regenerate the consumer lock or restore the pinned source.")
 
+proc verifyStoreRealisationContent(dep: LockedDep; root: string) =
+  ## SC-AREQ4: a store realisation is the git content of the pinned revision
+  ## plus, at most, a generated ``.repro/deps/`` holding links. Refuses, by
+  ## path, any changed or added file outside ``.repro/`` and any entry under
+  ## ``.repro/`` that is not a ``deps/`` link. Never deletes anything.
+  proc refuse(detail: string) =
+    raise newException(OSError, "cross-repo producer \"" & dep.name &
+      "\" store realisation " & root & " does not match revision " &
+      dep.coordinates.revision & ": " & detail & ". A realisation is " &
+      "read-only and is never edited; remove " & root & " and " &
+      realisationMarkerPath(root) & " (after `chmod -R u+w " &
+      quoteShellPosix(root) & "`) to have it fetched again")
+  let gitBin = uncontrolledFindExe("git")
+  if gitBin.len == 0:
+    refuse("git is not available to verify it")
+  var env = lockPinnedProducerGitEnv()
+  # A realisation's `.git` is read-only: no index refresh may be attempted.
+  env["GIT_OPTIONAL_LOCKS"] = "0"
+  let status = gitRunSeparated(gitBin, ["-C", root, "status",
+    "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
+    "--ignore-submodules=none", "--", ".", ":(exclude).repro"], env)
+  if status.code != 0:
+    refuse("`git status` failed: " & status.diagnostic.strip())
+  if status.output.len > 0:
+    # The pathspec excludes `.repro/` from the tracked comparison, but git
+    # still lists an IGNORED `.repro/` (a repository whose `.gitignore`
+    # names it, as recorders do) under `--ignored`; it is checked below.
+    var paths: seq[string]
+    for record in status.output.split('\0'):
+      if record.len > 3:
+        let path = record[3 .. ^1]
+        if path == ".repro" or path.startsWith(".repro/"):
+          continue
+        paths.add(path)
+    if paths.len > 0:
+      refuse("these paths differ from the pinned revision: " &
+        paths.join(", "))
+  let dot = root / ".repro"
+  if symlinkExists(extendedPath(dot)) or fileExists(extendedPath(dot)):
+    refuse(dot & " is not a directory")
+  if dirExists(extendedPath(dot)):
+    for kind, entry in walkDir(dot):
+      if extractFilename(entry) != "deps" or kind != pcDir:
+        refuse(entry & " is not the generated `.repro/deps/` directory")
+    let deps = dot / "deps"
+    if dirExists(extendedPath(deps)):
+      for kind, entry in walkDir(deps):
+        if not isDependencyLinkEntry(entry):
+          refuse(entry & " under `.repro/deps/` is not a link")
+
+var realisationsInProgress: seq[string]
+  ## ``<name>@<revision>`` of the realisations this process is materialising,
+  ## outermost first: a producer whose own lock reaches itself again is a
+  ## cycle, refused with this path rather than deadlocking on its own
+  ## materialisation lock.
+
+const StoreRealisationLinkPrefix = "../../../../"
+  ## From ``<store>/sources/<name>/<rev>/.repro/deps/<dep>``: up through
+  ## ``deps``, ``.repro``, the revision and the name, to ``sources/``.
+
+proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string
+
+proc storeRealisationDependencyLinks(root: string): seq[DependencyLink] =
+  ## The links a realisation's own ``.repro/deps/`` holds (§5.2.1 "A
+  ## producer's own dependencies"): every dependency its ``repro.nim`` names
+  ## in ``uses:`` that its OWN committed lock pins at a VCS revision,
+  ## materialised in the store first (transitively), each named relatively
+  ## (``../../../../<dep>/<dep revision>``). No develop override applies in
+  ## the store.
+  let selectors = recipeUsesSelectors(root)
+  if selectors.len == 0:
+    return
+  let lockPath = root / "repro.lock"
+  if not fileExists(extendedPath(lockPath)):
+    return
+  let lock = parseLockedDependencies(readFile(extendedPath(lockPath)))
+  for selector in selectors:
+    for dep in lock.deps:
+      if dep.name != selector or isSelfLockedDep(dep) or
+          dep.coordinates.kind != ckVcs:
+        continue
+      discard fetchLockPinnedProducer(dep, root)
+      result.add(DependencyLink(name: dep.name,
+        target: StoreRealisationLinkPrefix & dep.name & "/" &
+          dep.coordinates.revision))
+      break
+
+proc finalizeStoreRealisation(dep: LockedDep; checkoutRoot: string) =
+  ## The last steps of a materialisation, in order: the realisation's own
+  ## dependency links, read-only marking, and the completion marker.
+  discard reconcileDependencyLinks(checkoutRoot,
+    storeRealisationDependencyLinks(checkoutRoot), relative = true)
+  # The working files first, then a refresh of the index so `git status`
+  # (which cannot write a read-only `.git`) still answers from stat data
+  # rather than re-hashing every file, then `.git` and the root itself.
+  for kind, entry in walkDir(checkoutRoot):
+    if extractFilename(entry) != ".git":
+      makeTreeReadOnly(entry)
+  let gitBin = uncontrolledFindExe("git")
+  if gitBin.len > 0:
+    discard gitRunSeparated(gitBin, ["-C", checkoutRoot, "update-index",
+      "-q", "--refresh"], lockPinnedProducerGitEnv())
+  makeTreeReadOnly(checkoutRoot)
+  writeFile(extendedPath(realisationMarkerPath(checkoutRoot)),
+    dep.coordinates.revision & "\n")
+
 proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
   ## SC-6 (§5.2): materialize a lock-pinned producer's source at its pinned
   ## revision and verify integrity. Returns the checkout root of the fetched
@@ -6547,11 +6698,20 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
   ## primary workspace-repo case, ``repro_lock.nim:110-133``); a non-VCS
   ## coordinate returns "" (left to its own resolution path).
   ##
-  ## Idempotent + revision-keyed: the checkout lives at
-  ## ``<workspace>/.repro/cross-repo-producers/<name>/<revision>``. A second
-  ## consume of the SAME pin reuses the existing verified checkout; a REFRESHED
-  ## pin (new revision) materializes a fresh sibling tree, so a changed pin is
-  ## observable to the SC-4 fold AND rebuilds from the new source.
+  ## Idempotent + revision-keyed, once per host (SC-AREQ1, §5.2.1): the
+  ## realisation lives at ``<store root>/sources/<name>/<revision>``, so every
+  ## consumer of the SAME pin, in any workspace, reuses the one verified,
+  ## read-only tree; a REFRESHED pin (new revision) materializes a fresh tree,
+  ## so a changed pin is observable to the SC-4 fold AND rebuilds from the new
+  ## source. ``workspaceRoot`` is the repository whose lock pins ``dep``; it
+  ## names that lock in diagnostics and places nothing.
+  ##
+  ## A realisation is complete only once its marker
+  ## (``realisationMarkerPath``) is written, after its own dependency links
+  ## (``storeRealisationDependencyLinks``, transitively) and its read-only
+  ## marking. One without the marker is the remains of an interrupted run and
+  ## is fetched again; one with it is verified (``verifyLockPinnedProducerSource``
+  ## and ``verifyStoreRealisationContent``) and reused, or refused.
   if dep.coordinates.kind != ckVcs:
     return ""
   let url = dep.coordinates.url
@@ -6569,7 +6729,16 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
       "cross-repo producer \"" & dep.name &
       "\" must be fetched from its VCS at the pinned revision " & revision &
       " but no ``git`` binary is on PATH.")
-  let checkoutRoot = lockPinnedProducerCheckoutRoot(dep, workspaceRoot)
+  let checkoutRoot = lockPinnedProducerCheckoutRoot(dep)
+  # A producer whose own lock reaches itself again would wait forever on its
+  # own materialisation lock below: refuse the cycle by its path instead.
+  let realisationKey = dep.name & "@" & revision
+  if realisationKey in realisationsInProgress:
+    raise newException(OSError, "cross-repo producer dependency cycle in " &
+      "the store: " & (realisationsInProgress & @[realisationKey]).join(
+      " -> ") & ". Each producer's own repro.lock pins the next; break the " &
+      "`uses:` cycle in one of them")
+  createDir(extendedPath(parentDir(checkoutRoot)))
   # A .git directory appears before fetch and checkout have finished. Serialize
   # both creation and reuse so another activation cannot verify an unfinished
   # tree. Keep the lock beside the revision directory: partial-checkout cleanup
@@ -6577,6 +6746,8 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
   var materializationLock = acquireExclusiveFileLock(
     checkoutRoot & ".materialize.lock")
   defer: releaseExclusiveFileLock(materializationLock)
+  realisationsInProgress.add(realisationKey)
+  defer: discard realisationsInProgress.pop()
 
   proc git(args: openArray[string]; cwd = ""): tuple[code: int; output: string] =
     var cmd = quoteShell(gitBin)
@@ -6596,38 +6767,36 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
   proc verifyRevisionIntegrity() =
     verifyLockPinnedProducerSource(dep, checkoutRoot, workspaceRoot)
 
-  proc headReachesACommit(): bool =
-    # Ask the checkout's own repository: Git's discovery skips an invalid
-    # ``.git`` and would otherwise answer for an enclosing workspace checkout.
-    git(["--git-dir=" & (checkoutRoot / ".git"), "rev-parse", "--verify",
-      "--quiet", "--end-of-options", "HEAD^{commit}"]).code == 0
-
-  # Reuse an already-materialized checkout for the SAME pin, verifying it
-  # first. Materialization sets HEAD only in its final step, the detached
-  # checkout of the pin, so a ``.git`` whose HEAD reaches no commit at all is
-  # the remains of a run that stopped before finishing (killed, or a fetch
-  # that never delivered the pin). Nothing has been built from it; rebuild it
-  # below rather than report a lock mismatch neither remedy can fix. A HEAD
-  # that reaches some OTHER commit is a finished checkout that was moved, and
-  # the verification refuses it.
-  if dirExists(extendedPath(checkoutRoot / ".git")) or
-      fileExists(extendedPath(checkoutRoot / ".git")):
-    if headReachesACommit():
+  # Reuse a COMPLETE realisation of the SAME pin, verifying it first: its
+  # HEAD and integrity, and that it is still exactly the pinned revision
+  # (SC-AREQ4). A failure refuses; a finished realisation is never deleted
+  # here, because nothing tells an edit from tampering. The marker is written
+  # as the very last step, so a realisation without it is the remains of a
+  # run that stopped before finishing (killed, a fetch that never delivered
+  # the pin, a dependency that could not be realised). Nothing has been built
+  # from it; it is rebuilt below rather than reported as a lock mismatch
+  # neither remedy can fix.
+  let marker = realisationMarkerPath(checkoutRoot)
+  if fileExists(extendedPath(marker)):
+    if dirExists(extendedPath(checkoutRoot)):
       verifyRevisionIntegrity()
+      verifyStoreRealisationContent(dep, checkoutRoot)
       return checkoutRoot
+    # A marker whose tree is gone (removed by hand): not a realisation.
+    removeFile(extendedPath(marker))
 
-  createDir(extendedPath(parentDir(checkoutRoot)))
   # A partially-materialized directory from a prior interrupted fetch is not
   # trustworthy — start clean so the integrity check governs.
-  if dirExists(extendedPath(checkoutRoot)):
-    removeProducerCheckout(checkoutRoot, workspaceRoot)
+  if dirExists(extendedPath(checkoutRoot)) or
+      symlinkExists(extendedPath(checkoutRoot)):
+    removeProducerCheckout(checkoutRoot)
   createDir(extendedPath(checkoutRoot))
 
   proc fail(detail: string) =
     # Leave no directory behind: a later run must start over, never find a
     # repository that looks materialized but does not hold the pin.
     try:
-      removeProducerCheckout(checkoutRoot, workspaceRoot)
+      removeProducerCheckout(checkoutRoot)
     except OSError:
       discard
     raise newException(OSError,
@@ -6694,7 +6863,18 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
 
   # Verify integrity AFTER materialization — a tampered integrity or an
   # unreachable revision fails the fetch loudly (§5.2 "verifies integrity").
-  verifyRevisionIntegrity()
+  # Then the realisation's own dependency links, its read-only marking and,
+  # last, its completion marker. A failure in any of them leaves no
+  # directory behind, as a failed fetch does.
+  try:
+    verifyRevisionIntegrity()
+    finalizeStoreRealisation(dep, checkoutRoot)
+  except CatchableError as err:
+    try:
+      removeProducerCheckout(checkoutRoot)
+    except OSError:
+      discard
+    raise newException(OSError, err.msg, err)
   checkoutRoot
 
 var lockedRevisionNoticesAnnounced = initHashSet[string]()
@@ -6704,18 +6884,20 @@ proc materializeLockedRevision*(dep: LockedDep;
                                 workspaceRoot, placedCheckout: string): string =
   ## Workspace-And-Develop-Mode.md §"A locked build sets aside every develop
   ## override": the tree of ``dep``'s locked revision, checked out detached
-  ## in the revision-keyed cache ``fetchLockPinnedProducer`` uses, from a
+  ## in the store realisation ``fetchLockPinnedProducer`` uses, from a
   ## clone that holds the commit -- ``placedCheckout``'s own object store
   ## first (a commit-time re-pin can name a commit only it holds), then the
   ## locked remote. Never the working tree: a dirty checkout does not
   ## change a locked build. Refuses, naming the revision, when no clone
-  ## holds it.
+  ## holds it. A complete realisation of the revision is verified and reused
+  ## whichever clone filled it; a new one is finished exactly as a fetched
+  ## one is (``finalizeStoreRealisation``).
   let revision = dep.coordinates.revision
   # Validated (name a single path component, revision an exact object id,
   # the result inside the cache) before anything is created or removed; the
   # refusal names the lock's values, quoted.
   let checkoutRoot =
-    try: lockPinnedProducerCheckoutRoot(dep, workspaceRoot)
+    try: lockPinnedProducerCheckoutRoot(dep)
     except OSError as e:
       raise newException(OSError, "--locked: " & e.msg)
   var fromClone = ""
@@ -6728,7 +6910,7 @@ proc materializeLockedRevision*(dep: LockedDep;
   if not isObjectId:
     cloneWhy = "the locked revision is not a commit id"
   if placedCheckout.len > 0 and isObjectId and
-      not (dirExists(extendedPath(checkoutRoot / ".git"))):
+      not fileExists(extendedPath(realisationMarkerPath(checkoutRoot))):
     let gitBin = findExe("git")
     proc git(args: openArray[string]): tuple[code: int; output: string] =
       var cmd = quoteShell(gitBin)
@@ -6738,38 +6920,56 @@ proc materializeLockedRevision*(dep: LockedDep;
       let r = execCmdEx(cmd, options = {poStdErrToStdOut, poUsePath},
         env = lockPinnedProducerGitEnv())
       (code: r.exitCode, output: r.output)  # git-merged-text: only quoted in failures, never parsed
-    if gitBin.len > 0:
+    let realisationKey = dep.name & "@" & revision
+    if gitBin.len > 0 and realisationKey notin realisationsInProgress:
+      createDir(extendedPath(parentDir(checkoutRoot)))
       var lock = acquireExclusiveFileLock(checkoutRoot & ".materialize.lock")
+      # Its own dependencies are realised inside this lock; one that leads
+      # back here is a cycle (``fetchLockPinnedProducer`` refuses it).
+      realisationsInProgress.add(realisationKey)
       try:
-        if dirExists(extendedPath(checkoutRoot)):
-          removeProducerCheckout(checkoutRoot, workspaceRoot)
-        createDir(extendedPath(checkoutRoot))
-        var step = git(["-C", checkoutRoot, "init", "--quiet"])
-        if step.code == 0:
-          # The placed checkout's object store, asked for exactly the
-          # commit: a local upload-pack serves an unadvertised commit when
-          # this fetch allows it, so a commit no branch names is found too.
-          step = git(["-C", checkoutRoot, "-c", "protocol.ext.allow=never",
-            "-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "--quiet",
-            "--no-tags", "--end-of-options", placedCheckout, revision])
-        if step.code == 0:
-          # ``isObjectId`` has already required hex, so the revision cannot
-          # start with ``-``; the trailing ``--`` keeps it from being read as
-          # a path. Not ``--end-of-options``: an older git reads it as a
-          # pathspec after ``--detach`` and refuses (git 2.40.1 exits 128,
-          # git 2.53.0 exits 0).
-          step = git(["-C", checkoutRoot, "checkout", "--quiet", "--detach",
-            revision, "--"])
-        if step.code == 0:
-          fromClone = placedCheckout
-        else:
-          cloneWhy = step.output.strip()
-          try: removeProducerCheckout(checkoutRoot, workspaceRoot)
-          except OSError: discard
+        # Another process may have finished the realisation while this one
+        # waited for the lock: a realisation with its completion marker is
+        # never deleted, so it is left to ``fetchLockPinnedProducer`` below,
+        # which verifies and reuses it. Only an unfinished one is replaced.
+        if not fileExists(extendedPath(realisationMarkerPath(checkoutRoot))):
+          if dirExists(extendedPath(checkoutRoot)) or
+              symlinkExists(extendedPath(checkoutRoot)):
+            removeProducerCheckout(checkoutRoot)
+          createDir(extendedPath(checkoutRoot))
+          var step = git(["-C", checkoutRoot, "init", "--quiet"])
+          if step.code == 0:
+            # The placed checkout's object store, asked for exactly the
+            # commit: a local upload-pack serves an unadvertised commit when
+            # this fetch allows it, so a commit no branch names is found too.
+            step = git(["-C", checkoutRoot, "-c", "protocol.ext.allow=never",
+              "-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "--quiet",
+              "--no-tags", "--end-of-options", placedCheckout, revision])
+          if step.code == 0:
+            # ``isObjectId`` has already required hex, so the revision cannot
+            # start with ``-``; the trailing ``--`` keeps it from being read as
+            # a path. Not ``--end-of-options``: an older git reads it as a
+            # pathspec after ``--detach`` and refuses (git 2.40.1 exits 128,
+            # git 2.53.0 exits 0).
+            step = git(["-C", checkoutRoot, "checkout", "--quiet", "--detach",
+              revision, "--"])
+          if step.code == 0:
+            try:
+              verifyLockPinnedProducerSource(dep, checkoutRoot, workspaceRoot)
+              finalizeStoreRealisation(dep, checkoutRoot)
+              fromClone = placedCheckout
+            except CatchableError as err:
+              try: removeProducerCheckout(checkoutRoot)
+              except OSError: discard
+              raise newException(OSError, "--locked: " & err.msg, err)
+          else:
+            cloneWhy = step.output.strip()
+            try: removeProducerCheckout(checkoutRoot)
+            except OSError: discard
       finally:
+        discard realisationsInProgress.pop()
         releaseExclusiveFileLock(lock)
   if fromClone.len > 0:
-    verifyLockPinnedProducerSource(dep, checkoutRoot, workspaceRoot)
     result = checkoutRoot
   else:
     try:
@@ -9291,7 +9491,7 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
   # producer directories into the tool-identity cache key. Both channels are
   # passed explicitly to identity construction, so a changed producer
   # realized dir (a refreshed lock pin fetches into a NEW revision-keyed dir,
-  # ``<ws>/.repro/cross-repo-producers/<name>/<rev>/build``) would
+  # ``<store>/builds/<name>/<rev>/build``) would
   # otherwise reuse the stale on-disk tool identity from the previous pin and
   # execute/link/load the old product. Folding the realized dirs here re-resolves
   # the identity when the pin changes; an unchanged pin (same dirs) keeps the
@@ -10961,6 +11161,20 @@ type
 
 proc resolveProducerBinding*(selector: string;
                              workspaceRoot: string): ProducerBinding
+
+proc prepareRepositoryDependencies*(projectRoot: string):
+    seq[(string, string)]
+  ## SC-AREQ5 — forward declaration; the body sits beside the producer
+  ## binding resolver it uses. Reconciles ``.repro/deps/`` and returns the
+  ## ``REPRO_DEP_*`` entries.
+
+proc swapDependencyProcessEnv*(entries: openArray[(string, string)]):
+    seq[(string, string)]
+  ## Forward declaration; see the body.
+
+proc applyDependencyEnvToActions*(actions: var seq[BuildAction];
+                                  projectRoot: string)
+  ## Forward declaration; see the body.
 
 proc devEnvProducerEdgesPossible*(projectRoot: string): bool
   ## W2 — the cheapest honest answer to "could ANY selector in this workspace
@@ -13029,6 +13243,86 @@ proc selectorFilesystemKey(selector: string): string =
   if result.len == 0:
     result = "package"
 
+const BuildRootOutputDirs = ["build", "target", "nimcache", ".repro"]
+  ## The top-level directories of a store build root that are real and
+  ## writable (§5.2.1 "Store placement"): the conventional homes of build
+  ## products (`build/`, Cargo's `target/`, Nim's `nimcache/`) and the
+  ## engine's own `.repro/`. Every other entry is a link into the read-only
+  ## realisation.
+
+proc linkBuildTreeEntries(src, dst: string) =
+  ## Fill the real directory ``dst`` with links to the entries of ``src``,
+  ## recreating ``src``'s directories as real directories so a build can add
+  ## files beside the tracked ones. Each link is relative, like every link in
+  ## the store (SC-AREQ3).
+  for kind, entry in walkDir(src):
+    let target = dst / extractFilename(entry)
+    if kind == pcDir:
+      createDir(extendedPath(target))
+      linkBuildTreeEntries(entry, target)
+    else:
+      createStoreDependencyLink(target, relativePath(entry, dst))
+
+proc lockPinnedProducerBuildRoot(dep: LockedDep; realisation: string): string =
+  ## ``<store root>/builds/<name>/<revision>``: the link tree a store
+  ## realisation is built in (§5.2.1 "Store placement"), so its build
+  ## products land outside the read-only realisation and are shared by every
+  ## consumer on the host. Built once per revision under its own lock; its
+  ## ``.ready`` marker is written last, and a tree without it is rebuilt.
+  ## The tree's ``.repro/deps/`` holds relative links to the same
+  ## realisations the realisation's own links name.
+  let storeRoot = lockPinnedProducerStoreRoot()
+  let buildsRoot = lockPinnedProducerBuildsRoot()
+  result = buildsRoot / dep.name / dep.coordinates.revision
+  let outside = containedPathRejection(result, buildsRoot, anchor = storeRoot)
+  if outside.len > 0:
+    raise newException(OSError, "REFUSED: cross-repo producer \"" &
+      dep.name & "\": its build root " & result & " is not inside " &
+      buildsRoot & ": " & outside & "; nothing was built")
+  createDir(extendedPath(parentDir(result)))
+  var treeLock = acquireExclusiveFileLock(result & ".tree.lock")
+  defer: releaseExclusiveFileLock(treeLock)
+  let ready = result & ".ready"
+  if fileExists(extendedPath(ready)) and dirExists(extendedPath(result)):
+    return
+  if dirExists(extendedPath(result)) or symlinkExists(extendedPath(result)) or
+      fileExists(extendedPath(result)):
+    removeContainedPath(result, buildsRoot, anchor = storeRoot)
+  createDir(extendedPath(result))
+  for kind, entry in walkDir(realisation):
+    let name = extractFilename(entry)
+    let target = result / name
+    if kind == pcDir and name in BuildRootOutputDirs:
+      createDir(extendedPath(target))
+      if name == ".repro":
+        let deps = entry / "deps"
+        if dirExists(extendedPath(deps)):
+          let linkDir = target / "deps"
+          createDir(extendedPath(linkDir))
+          for _, link in walkDir(deps):
+            let root = resolvedDependencyRoot(link)
+            if root.len > 0:
+              createStoreDependencyLink(linkDir / extractFilename(link),
+                relativePath(root, linkDir))
+      else:
+        linkBuildTreeEntries(entry, target)
+    else:
+      createStoreDependencyLink(target, relativePath(entry, result))
+  writeFile(extendedPath(ready), dep.coordinates.revision & "\n")
+
+proc isUnderProducerStore*(path: string): bool =
+  ## Does ``path`` lie in the producer store (a realisation under
+  ## ``<store root>/sources/`` or a build root under ``<store root>/builds/``)?
+  ## A producer built there resolves its dependencies from its own lock and
+  ## links only, never from a directory that happens to sit above the store.
+  if path.len == 0:
+    return false
+  let candidate = os.normalizedPath(absolutePath(path))
+  for root in [lockPinnedProducerCacheRoot(), lockPinnedProducerBuildsRoot()]:
+    if strictlyInside(candidate, os.normalizedPath(root)):
+      return true
+  false
+
 proc producerSourceRoot(binding: ProducerBinding; selector,
                         workspaceRoot: string;
                         fetchMissingPinnedSource: bool;
@@ -13046,19 +13340,31 @@ proc producerSourceRoot(binding: ProducerBinding; selector,
   of pbkDevelopOverride:
     result = binding.localPathAbsolute
   of pbkLockPinned:
-    let sibling = findSiblingProjectFile(selector, workspaceRoot)
+    # A producer that is itself built from the store resolves its own
+    # dependencies from its own lock, in the store: a directory of the same
+    # name above the store root is not its sibling (§5.2.1 "A producer's own
+    # dependencies").
+    let sibling =
+      if isUnderProducerStore(workspaceRoot): ""
+      else: findSiblingProjectFile(selector, workspaceRoot)
     if lockedBuildActive and binding.lockedDep.coordinates.kind == ckVcs:
       # `--locked`: the tree of the locked revision, read from a clone that
       # holds the commit (the placed checkout's own object store first),
       # never from that checkout's working tree.
-      result = materializeLockedRevision(binding.lockedDep, workspaceRoot,
-        if sibling.len > 0: parentDir(sibling) else: "")
+      let realisation = materializeLockedRevision(binding.lockedDep,
+        workspaceRoot, if sibling.len > 0: parentDir(sibling) else: "")
+      result = lockPinnedProducerBuildRoot(binding.lockedDep, realisation)
     elif sibling.len > 0:
       result = parentDir(sibling)
       if verifyPlacedSibling:
         verifyLockPinnedProducerSource(binding.lockedDep, result, workspaceRoot)
     elif fetchMissingPinnedSource:
-      result = fetchLockPinnedProducer(binding.lockedDep, workspaceRoot)
+      # The realisation is read-only and shared; the producer is built in its
+      # build root, a link tree beside it in the store.
+      let realisation = fetchLockPinnedProducer(binding.lockedDep,
+        workspaceRoot)
+      if realisation.len > 0:
+        result = lockPinnedProducerBuildRoot(binding.lockedDep, realisation)
   of pbkOnDiskSibling, pbkNotProducer:
     discard
 
@@ -13103,15 +13409,17 @@ proc producerNativeLibraryNeedsBuild(lib: InterfaceLibrary;
 proc gitlinkSourceArtifactDir(consumerRoot, selector, library: string):
     string =
   ## Where the composed gitlink source artifact of ``library`` from producer
-  ## ``selector`` lives: beside the consumer's fetched pinned producers, in
-  ## its workspace ``.repro`` tree, under a name made of the selector and
+  ## ``selector`` lives: in the consumer's own ``.repro`` tree
+  ## (``.repro/gitlink-source-artifacts/``; it is a per-consumer composition,
+  ## not a copy of a producer, so it is not in the store), under a name made
+  ## of the selector and
   ## the library alone. The name is deliberately NOT content- or
   ## revision-dependent (§4.2a.2a "Identity and invalidation"): the
   ## directory is on every consumer compile's ``--path:``, so a name that
   ## moved with the source would miss every compile on any edit. Its content
   ## reaches keys through the reads compiles make there, and through the
   ## channel-content fold for actions nothing observes.
-  lockPinnedProducerCacheRoot(consumerRoot) / ".source-artifacts" /
+  absolutePath(consumerRoot) / ".repro" / "gitlink-source-artifacts" /
     selectorFilesystemKey(selector) / selectorFilesystemKey(library)
 
 proc composeProducerGitlinkSource(selector, producerRootAbs: string;
@@ -13130,7 +13438,18 @@ proc composeProducerGitlinkSource(selector, producerRootAbs: string;
     fetchLockPinnedProducer(LockedDep(name: name,
       coordinates: Coordinates(kind: ckVcs, url: url, revision: commit)),
       consumerRoot)
-  result = composeGitlinkSourceArtifact(selector, lib.name, producerRootAbs,
+  # A producer built from the store is built in its link tree, whose
+  # top-level entries are symbolic links; the composition refuses to read a
+  # source through a link, so it reads the realisation the tree links to,
+  # which is the same content (§5.2.1 "Store placement").
+  var sourceRoot = producerRootAbs
+  let buildsRoot = os.normalizedPath(lockPinnedProducerBuildsRoot())
+  if strictlyInside(os.normalizedPath(producerRootAbs), buildsRoot):
+    let realised = lockPinnedProducerCacheRoot() /
+      relativePath(os.normalizedPath(producerRootAbs), buildsRoot)
+    if fileExists(extendedPath(realisationMarkerPath(realised))):
+      sourceRoot = realised
+  result = composeGitlinkSourceArtifact(selector, lib.name, sourceRoot,
     (if lib.exportedPath.len > 0: lib.exportedPath else: "src"),
     lib.sourceGitlinks,
     gitlinkSourceArtifactDir(consumerRoot, selector, lib.name), acquire)
@@ -13921,7 +14240,7 @@ proc ensureLockPinnedCatalog*(modulePath, consumerRoot: string): string =
   ## Provisioning-Contributions.md §Lookup: before compiling a recipe whose
   ## committed repro.lock pins reprobuild-packages, the build engine
   ## materializes that revision under
-  ## ``<lockDir>/.repro/cross-repo-producers/reprobuild-packages/<rev>`` (or
+  ## ``<store root>/sources/reprobuild-packages/<rev>`` (or
   ## verifies it is already present), unless $REPROBUILD_PACKAGES_ROOT is set
   ## or a checkout is selected in the pin's place.
   ##
@@ -14224,6 +14543,11 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
   # The lock-pinned catalog, resolved here so the extraction does not read
   # the lock (and depend on all of it); see `LockedCatalogEnv`.
   var extractEnv = @[LockedCatalogEnv & "=" & lockedCatalogDeclaration(modulePath)]
+  # And the store the pinned catalog is realised in, resolved here for the
+  # same reason: the extraction's environment is scrubbed, so without it the
+  # compile would look for (and fetch) the catalog in the per-user default
+  # store rather than the one this invocation uses (`$REPRO_STORE_ROOT`).
+  extractEnv.add(StoreRootEnvVarName & "=" & lockPinnedProducerStoreRoot())
   # `PATH` declared from the compilers the extraction runs, as the provider
   # compile declares it (`recipeCompilePathEnv`): the C compiler driver
   # reads `PATH`, so an inherited one keyed the record on the caller's shell,
@@ -14799,6 +15123,16 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   result.outDir = outDir
   # Local copy: the failure-report closure below must not capture ``result``.
   let reportProjectRoot = result.projectRoot
+  # Cross-Repo-Source-Consumption SC-AREQ5: before anything else runs for
+  # this repository -- before its recipe is compiled, which may import a
+  # dependency's recipe module through `.repro/deps/` -- bring its dependency
+  # links up to date with its own develop overrides and lock, and expose
+  # them as `REPRO_DEP_*` to its provider (`dependencyRoot`) and, through
+  # `applyDependencyEnvToActions`, to its edges. A producer sub-build swaps
+  # in its own and restores the consumer's when it returns.
+  let dependencyEnv = prepareRepositoryDependencies(result.projectRoot)
+  let callerDependencyEnv = swapDependencyProcessEnv(dependencyEnv)
+  defer: discard swapDependencyProcessEnv(callerDependencyEnv)
   # When --no-runquota was passed (or the env knob is set), skip the daemon
   # entirely: every action goes through the bypass-spawn path with no lease
   # round-trip. Default is "use runquota when reachable, fall back if not".
@@ -15376,6 +15710,9 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     # uncacheable when that content cannot be read). No-op when nothing was
     # materialized (byte-identical to today).
     foldProducerSourceIdentities(scheduledActions)
+    # SC-AREQ2: every edge of this repository gets `REPRO_DEP_<NAME>`, folded
+    # into its key. No-op for a repository with no such dependency.
+    applyDependencyEnvToActions(scheduledActions, reportProjectRoot)
     # HL-10: a certifying run adds its lock-update node here, after every
     # fold, so the node changes no other action's cache key.
     if graphAugmenter != nil:
@@ -16465,6 +16802,18 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
           verifyLockPinnedProducerSource(producer.lockedDep, producerRootAbs,
             result.projectRoot)
         if needsProducerBuild:
+          # A producer built in its store build root is shared by every
+          # workspace on the host: one build of a revision at a time, and the
+          # next one reuses its products (§5.2.1 "Store placement").
+          var storeBuildLock: ReproFileLock
+          let storeBuild = strictlyInside(os.normalizedPath(producerRootAbs),
+            os.normalizedPath(lockPinnedProducerBuildsRoot()))
+          if storeBuild:
+            storeBuildLock = acquireExclusiveFileLock(
+              producerRootAbs & ".build.lock")
+          defer:
+            if storeBuild:
+              releaseExclusiveFileLock(storeBuildLock)
           let producerOutcome = executeBuildTarget(producerProjectFile,
             effectiveMode, publicCliPath,
             selectDefaultAction = true,
@@ -17288,6 +17637,9 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     # uncacheable when that content cannot be read). No-op when nothing was
     # materialized (byte-identical to today).
     foldProducerSourceIdentities(scheduledActions)
+    # SC-AREQ2: every edge of this repository gets `REPRO_DEP_<NAME>`, folded
+    # into its key. No-op for a repository with no such dependency.
+    applyDependencyEnvToActions(scheduledActions, reportProjectRoot)
     # HL-10: a certifying run adds its lock-update node here, after every
     # fold, so the node changes no other action's cache key.
     if graphAugmenter != nil:
@@ -18617,6 +18969,20 @@ proc computePublicDevEnv(selection: DevEnvCliSelection;
     progressCallback = proc(event: BuildProgressEvent) =
       printForeignProgress(final = false)
       progress.renderProgress(event)
+  # Cross-Repo-Source-Consumption SC-AREQ5: dev-shell entry (and `repro
+  # exec` / `shell` / `run`) brings `.repro/deps/` up to date before the
+  # recipe is compiled, and exports `REPRO_DEP_*` to the provider. Never
+  # fatal: a link that cannot be refreshed (a pin that cannot be fetched
+  # offline, an entry that is not a link) is reported, and the shell still
+  # starts; `repro health` keeps naming the link until it is fixed.
+  try:
+    discard swapDependencyProcessEnv(
+      prepareRepositoryDependencies(selection.projectRoot))
+  except CatchableError as err:
+    stderr.writeLine("repro dev-env: warning: the dependency links in " &
+      dependencyLinksDir(selection.projectRoot) & " could not be brought " &
+      "up to date: " & err.msg)
+    stderr.flushFile()
   let activationBypassesRunQuota = bypassRunQuota or runQuotaBypassedByEnv()
   var autoRunQuota = startAutoRunQuotaIfNeeded(activationBypassesRunQuota)
   defer: releaseAutoRunQuotaProcess(autoRunQuota)
@@ -18987,18 +19353,31 @@ proc devEnvProducerSourceRootNoFetch(binding: ProducerBinding;
   of pbkDevelopOverride:
     result = binding.localPathAbsolute
   of pbkLockPinned:
-    let sibling = findSiblingProjectFile(selector, projectRoot)
+    let sibling =
+      if isUnderProducerStore(projectRoot): ""
+      else: findSiblingProjectFile(selector, projectRoot)
     if sibling.len > 0:
       return parentDir(sibling)
     let revision = binding.lockedDep.coordinates.revision
     if binding.lockedDep.name.len > 0 and revision.len > 0:
       # The same validated path the fetch uses: a lock name or revision that
-      # would point outside the producer cache names no fetched tree.
-      let fetched =
-        try: lockPinnedProducerCheckoutRoot(binding.lockedDep, projectRoot)
+      # would point outside the producer store names no realised tree. A
+      # producer built from the store has its products in its build root
+      # (``lockPinnedProducerBuildRoot``); one only realised, in the
+      # realisation.
+      let realised =
+        try: lockPinnedProducerCheckoutRoot(binding.lockedDep)
         except OSError: ""
-      if fetched.len > 0 and dirExists(extendedPath(fetched)):
-        return fetched
+      if realised.len == 0:
+        return ""
+      let buildRoot = lockPinnedProducerBuildsRoot() /
+        binding.lockedDep.name / revision
+      if fileExists(extendedPath(buildRoot & ".ready")) and
+          dirExists(extendedPath(buildRoot)):
+        return buildRoot
+      if fileExists(extendedPath(realisationMarkerPath(realised))) and
+          dirExists(extendedPath(realised)):
+        return realised
   of pbkOnDiskSibling, pbkNotProducer:
     discard
 
@@ -19494,6 +19873,18 @@ proc devEnvProducerActivation(artifact: DevEnvArtifact; projectRoot: string;
   emitDevEnvProducerNotices(pins, appliesToPath)
   if appliesToPath:
     result = devEnvProducerShellOps(pins)
+    # SC-AREQ2: `REPRO_DEP_<NAME>` for each `.repro/deps/` link, as the
+    # activation reconciled it, and no stale `REPRO_DEP_*` inherited from a
+    # shell activated for another repository. The prompt-time surfaces
+    # (`appliesToPath = false`) bind no ops for the reasons recorded at their
+    # call sites; there the links are what a tool reads.
+    let entries = dependencyEnvFromLinks(projectRoot)
+    for key, _ in envPairs():
+      if key.startsWith(DependencyEnvVarPrefix) and
+          not entries.anyIt(it[0] == key):
+        result.add(DevEnvShellOp(kind: deskUnsetEnv, name: key))
+    for (key, value) in entries:
+      result.add(DevEnvShellOp(kind: deskSetEnv, name: key, value: value))
 
 proc devEnvProducerOpsResolver*(projectRoot: string):
     DevSessionProducerOpsResolver =
@@ -32992,6 +33383,135 @@ proc resolveProducerBinding*(selector: string;
         overrides = some(overrides.get().removeOverride(selector))
   resolveProducerBinding(selector, workspaceRoot, lock, overrides)
 
+# ---------------------------------------------------------------------------
+# Cross-Repo-Source-Consumption SC-AREQ2 / SC-AREQ5 (§5.2.1, §6) — a
+# repository's dependency directory and environment. Every repository
+# reprobuild builds or activates gets `.repro/deps/<name>` for each `uses:`
+# dependency that resolves to a develop checkout or to a lock-pinned VCS
+# producer, and `REPRO_DEP_<NAME>` naming the same root. Both resolve from
+# THAT repository's develop overrides and committed lock, never from the
+# consumer that caused it to be built.
+# ---------------------------------------------------------------------------
+
+proc repositoryDependencyLinks*(repoRoot: string; materialize: bool):
+    seq[DependencyLink] =
+  ## The links ``<repoRoot>/.repro/deps/`` should hold, in the order the
+  ## recipe names the dependencies: a develop override's checkout, else the
+  ## store realisation of the revision the repository's own lock pins
+  ## (``materialize`` fetches it when absent; without it nothing is fetched,
+  ## which is what `repro health` asks). A repository with no lock and no
+  ## develop overrides pays three ``fileExists`` calls
+  ## (``devEnvProducerEdgesPossible``).
+  let root = absolutePath(repoRoot)
+  if not devEnvProducerEdgesPossible(root):
+    return
+  for selector in recipeUsesSelectors(root):
+    if dependencyLinkNameProblem(selector).len > 0:
+      continue
+    let binding = resolveProducerBinding(selector, root)
+    case binding.kind
+    of pbkDevelopOverride:
+      result.add(DependencyLink(name: selector,
+        target: os.normalizedPath(absolutePath(binding.localPathAbsolute))))
+    of pbkLockPinned:
+      let dep = binding.lockedDep
+      if dep.coordinates.kind != ckVcs:
+        continue
+      let target = lockPinnedProducerCheckoutRoot(dep)
+      if materialize:
+        discard fetchLockPinnedProducer(dep, root)
+      result.add(DependencyLink(name: selector, target: target))
+    of pbkOnDiskSibling, pbkNotProducer:
+      discard
+
+proc dependencyEnvEntriesOf(links: openArray[DependencyLink]):
+    seq[(string, string)] =
+  ## ``REPRO_DEP_<NAME>=<root>`` for each link, sorted by variable name.
+  for link in links:
+    result.add((dependencyEnvVarName(link.name), link.target))
+  result.sort(proc (a, b: (string, string)): int = cmp(a[0], b[0]))
+
+var dependencyEnvByProjectRoot = initTable[string, seq[(string, string)]]()
+  ## The ``REPRO_DEP_*`` entries ``prepareRepositoryDependencies`` resolved
+  ## for each project root this process built, for the edge environments
+  ## (``applyDependencyEnvToActions``).
+
+proc prepareRepositoryDependencies*(projectRoot: string):
+    seq[(string, string)] =
+  ## SC-AREQ5: bring ``<projectRoot>/.repro/deps/`` up to date with the
+  ## repository's develop overrides and lock, materialising a lock-pinned
+  ## dependency in the store when it is absent, and return the
+  ## ``REPRO_DEP_*`` entries. Run before anything else for that repository
+  ## at the start of `repro build`, `repro test` and `repro exec` and on
+  ## dev-shell activation. Raises ``DependencyLinkError`` for an entry that
+  ## is not a link, and the fetch's own refusal for a pin it cannot
+  ## materialise.
+  let root = absolutePath(projectRoot)
+  let links = repositoryDependencyLinks(root, materialize = true)
+  if links.len > 0 or dirExists(extendedPath(dependencyLinksDir(root))):
+    discard reconcileDependencyLinks(root, links)
+  result = dependencyEnvEntriesOf(links)
+  dependencyEnvByProjectRoot[os.normalizedPath(root)] = result
+
+proc swapDependencyProcessEnv*(entries: openArray[(string, string)]):
+    seq[(string, string)] =
+  ## Make this process's ``REPRO_DEP_*`` variables exactly ``entries`` and
+  ## return the ones it had, for the caller to restore. The provider of a
+  ## recipe inherits this environment, which is where
+  ## ``dependencyRoot("<name>")`` reads it; a producer sub-build swaps in
+  ## its own and restores the consumer's after.
+  for key, value in envPairs():
+    if key.startsWith(DependencyEnvVarPrefix):
+      result.add((key, value))
+  for (key, _) in result:
+    delEnv(key)
+  for (key, value) in entries:
+    putEnv(key, value)
+
+proc applyDependencyEnvToActions*(actions: var seq[BuildAction];
+                                  projectRoot: string) =
+  ## SC-AREQ2 "The environment": every edge of ``projectRoot``'s graph gets
+  ## ``REPRO_DEP_<NAME>``, and the entries are folded into its weak
+  ## fingerprint under the same framing as a producer channel path
+  ## (§4.3): a develop toggle or a moved pin changes the key of every edge
+  ## handed the root. An edge that sets the variable itself keeps its own
+  ## value. A repository with no such dependency leaves every action
+  ## byte-identical.
+  let entries = dependencyEnvByProjectRoot.getOrDefault(
+    os.normalizedPath(absolutePath(projectRoot)))
+  if entries.len == 0:
+    return
+  for action in actions.mitems:
+    var added = false
+    for (name, value) in entries:
+      let prefix = name & "="
+      if action.env.anyIt(it.startsWith(prefix)):
+        continue
+      action.env.add(prefix & value)
+      added = true
+    if not added:
+      continue
+    var payload = "repro-dependency-env.v1\x00" &
+      digestHex(action.weakFingerprint) & "\x00"
+    for (name, value) in entries:
+      payload.add(name & "=" & value & "\x00")
+    action.weakFingerprint =
+      blake3DomainDigest(payload.bytesOf(), hdActionFingerprint)
+
+proc dependencyLinksHealthFindings*(repoRoot: string):
+    tuple[findings: seq[DependencyLinkFinding]; failure: string] =
+  ## SC-AREQ5's report: every entry of ``<repoRoot>/.repro/deps/`` that does
+  ## not match the repository's develop overrides and lock, and every
+  ## missing link. Fetches nothing and changes nothing.
+  try:
+    let links = repositoryDependencyLinks(repoRoot, materialize = false)
+    if links.len == 0 and
+        not dirExists(extendedPath(dependencyLinksDir(repoRoot))):
+      return
+    result.findings = inspectDependencyLinks(absolutePath(repoRoot), links)
+  except CatchableError as err:
+    result.failure = err.msg
+
 proc packageRefProducerSelectors*(selectors: openArray[string];
                                   projectRoot: string): HashSet[string] =
   ## One read of the committed lock and the develop overrides for the whole
@@ -34431,12 +34951,19 @@ proc cachedProducerLockedDep(checkoutRoot, consumerRoot, pathBase: string;
     if isSelfLockedDep(pinned) or pinned.coordinates.kind != ckVcs or
         pinned.coordinates.revision.len == 0:
       continue
-    let expected = lockPinnedProducerCacheRoot(consumerRoot) / pinned.name /
+    # The realisation, or the build root a producer built from the store
+    # was built in (§5.2.1): either is a materialization of this pin.
+    let realised = lockPinnedProducerCacheRoot() / pinned.name /
       pinned.coordinates.revision
-    if not dirExists(extendedPath(expected)):
-      continue
-    if cmpPaths(os.normalizedPath(expandFilename(expected)),
-        os.normalizedPath(expandFilename(checkoutRoot))) != 0:
+    let buildRoot = lockPinnedProducerBuildsRoot() / pinned.name /
+      pinned.coordinates.revision
+    var matched = false
+    for expected in [realised, buildRoot]:
+      if dirExists(extendedPath(expected)) and
+          cmpPaths(os.normalizedPath(expandFilename(expected)),
+            os.normalizedPath(expandFilename(checkoutRoot))) == 0:
+        matched = true
+    if not matched:
       continue
     verifyLockPinnedProducerSource(pinned, checkoutRoot, consumerRoot)
     var kept = pinned
@@ -79833,7 +80360,7 @@ proc absentLockedSiblingsOutsideWorkspace(repoRoot: string):
   ## The ``reprobuild-packages`` catalog pin is never reported. It is not a
   ## sibling the derivation needs checked out: when no checkout stands in for
   ## the pin, the recipe compile materializes the pinned revision under
-  ## ``.repro/cross-repo-producers/`` (Provisioning-Contributions.md
+  ## ``<store root>/sources/`` (Provisioning-Contributions.md
   ## §"Lookup", ``selectExternalCatalog`` / ``ensureLockPinnedCatalog``), so
   ## a stand-alone clone whose only absent pin is the catalog derives its set
   ## truthfully and must not be refused. It is told apart the way the lock
@@ -89048,6 +89575,71 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
       detail: digested,
       fullDetail: if digested != full: full else: "",
       remedy: "", fixKind: hfNone))
+
+  # 9b. Dependency links (Cross-Repo-Source-Consumption.md SC-AREQ5,
+  #     §5.2.1). Every `.repro/deps/` entry of the workspace's repositories
+  #     that does not match the repository's develop overrides and lock: a
+  #     stale link (the target it has and the target expected), a missing
+  #     one, a link for a dependency no longer named, and an entry that is
+  #     not a link. Reads only: a link is refreshed by the next `repro
+  #     build` / `test` / `exec` or shell entry, and this row never fetches
+  #     the revision a lock names. A link may be stale between refreshes, for
+  #     a plain `cargo` in a terminal that has not re-entered the shell since
+  #     a lock change (SC-AREQ5), which is why this row warns rather than
+  #     fails.
+  parsed.progress.beginRow("dependency-links")
+  block dependencyLinksCheck:
+    let ws = os.normalizedPath(absolutePath(parsed.workspaceRoot))
+    var repos = @[ws]
+    if ctx.resolvedOk:
+      for r in ctx.resolved.repos:
+        if r.path.len == 0 or r.path == ".": continue
+        let co = os.normalizedPath(absolutePath(ws / r.path))
+        if co notin repos and dirExists(extendedPath(co)):
+          repos.add(co)
+    var lines: seq[string]
+    var stale: seq[string]
+    var unreadable: seq[string]
+    var linked = 0
+    for index, repo in repos:
+      parsed.progress.beginItem(relativePath(repo, ws), index + 1, repos.len)
+      let report = dependencyLinksHealthFindings(repo)
+      if report.failure.len > 0:
+        unreadable.add(repo & ": " & report.failure)
+        continue
+      let deps = dependencyLinksDir(repo)
+      if dirExists(extendedPath(deps)):
+        for kind, entry in walkDir(deps):
+          inc linked
+      for finding in report.findings:
+        stale.add(repo)
+        lines.add(repo / DependencyLinksRelDir / finding.name & ": " &
+          describeFinding(finding))
+    if lines.len == 0 and unreadable.len == 0:
+      checks.add(HealthCheck(
+        name: "dependency-links",
+        status: hsOk,
+        detail: (if linked == 0: "no dependency links"
+                 else: $linked & " dependency link(s) match the lock and " &
+                   "develop overrides"),
+        remedy: "", fixKind: hfNone))
+    else:
+      var detail = ""
+      if lines.len > 0:
+        detail = $lines.len & " dependency link(s) do not match the lock " &
+          "and develop overrides: " & lines.join("; ")
+      if unreadable.len > 0:
+        if detail.len > 0: detail.add(". ")
+        detail.add("not resolved: " & unreadable.join("; "))
+      let target = if stale.len > 0: stale[0] else: ws
+      checks.add(HealthCheck(
+        name: "dependency-links",
+        status: hsWarn,
+        detail: detail,
+        # Any `repro build`, `repro test` or `repro exec`, or shell entry,
+        # retargets the links before it runs anything (SC-AREQ5).
+        remedy: self & " exec " & remedyPathWord(target) & " -- true",
+        fixKind: hfNone))
 
   # 10. Toolchain provisioning for the active platform. Structural: the
   #     git toolchain probe above is the load-bearing one for workspace
@@ -101976,6 +102568,30 @@ proc runReproTest(opts: ReproTestShardOpts; publicCliPath: string): int =
   # `REPRO_VARIANTS`; the builds get them on their command line
   # (`withCallerVariants`).
   exportTestVariants(opts)
+  # Cross-Repo-Source-Consumption SC-AREQ5: the run evaluates the recipe
+  # itself (the certificate plan, the lock refresh, the sharded path) before
+  # any build it starts, so the repository's dependency links are brought up
+  # to date first. Each build then does it again for its own project root.
+  block testDependencyLinks:
+    var root = getCurrentDir()
+    var found = false
+    for _ in 0 ..< 16:
+      if fileExists(extendedPath(root / "repro.nim")) or
+          fileExists(extendedPath(root / "reprobuild.nim")):
+        found = true
+        break
+      let parent = parentDir(root)
+      if parent.len == 0 or parent == root:
+        break
+      root = parent
+    if found:
+      try:
+        discard swapDependencyProcessEnv(prepareRepositoryDependencies(root))
+      except CatchableError as err:
+        emitShardDiagnostic("the dependency links in " &
+          dependencyLinksDir(root) & " could not be brought up to date: " &
+          err.msg)
+        return 2
 
   # ``--peer-cache=lan://CIDR[:port]`` — Peer-Cache M2 wires this
   # through to the multicast discovery plane. The CI-Sharding M3

@@ -93,6 +93,8 @@ import repro_core/file_lock
 from repro_core/durable_replace import replaceFileDurably,
   syncDirectoryDurably, syncExistingFileDurably
 import repro_core/workspace_siblings
+from repro_core/dependency_links import dependencyRootFromLinks
+from repro_core/store_root import StoreRootEnvVarName, userStoreRootOrEmpty
 import repro_core/variant_assignments
 when defined(posix):
   import repro_core/owned_directory
@@ -5799,6 +5801,12 @@ proc providerCompileLaunchEnv*(homeDir: string; modulePath = "";
   # rewrites it, recompiles the recipe. See `LockedCatalogEnv`.
   if modulePath.len > 0:
     result.add(LockedCatalogEnv & "=" & lockedCatalogDeclaration(modulePath))
+    # The store that catalog is realised in (`<store root>/sources/`),
+    # resolved here, unmonitored, so the compile finds the realisation this
+    # invocation uses rather than the per-user default store.
+    let storeRoot = userStoreRootOrEmpty()
+    if storeRoot.len > 0:
+      result.add(StoreRootEnvVarName & "=" & absolutePath(storeRoot))
 
 proc recipeCCompilerPath*(): string =
   ## The C compiler the next recipe compile (interface extractor or provider)
@@ -7239,6 +7247,16 @@ proc resolvePackageRoot*(consumerDir, name: string): string =
   ## the one the workspace-producer import and the command line's
   ## ``<pkg>:<target>`` selector use, so one name names one checkout for all
   ## of them.
+  ## The repository's own dependency link comes first
+  ## (Cross-Repo-Source-Consumption.md §5.2.1, SC-AREQ2): `.repro/deps/<name>`
+  ## of the recipe's directory or the nearest ancestor that has one names the
+  ## develop checkout or the store realisation of the revision the
+  ## repository's own lock pins. Only a name with no link falls back to the
+  ## sibling search, which is what a repository outside any lock or develop
+  ## override has.
+  let linked = dependencyRootFromLinks(consumerDir, name)
+  if linked.len > 0 and dirExists(extendedPath(linked)):
+    return os.normalizedPath(linked).replace('\\', '/')
   let found = nearestWorkspaceSibling(consumerDir, name)
   if found.dir.len > 0:
     return os.normalizedPath(found.dir).replace('\\', '/')
@@ -9360,7 +9378,7 @@ const
     "REPRO_PROVIDER_NIMCACHE_MODE",
     ProviderParallelBuildEnv] &
     @ScratchLocationEnvNames &
-    @[LockedCatalogEnv]
+    @[LockedCatalogEnv, StoreRootEnvVarName]
     ## Environment values already represented by the provider compile command
     ## or affecting scratch placement only. The command-derived action key
     ## carries the compiler, C toolchain, and parallelism; the remaining names
@@ -9371,6 +9389,9 @@ const
     ## directory list the profile compile and `nim.c` share with this one.
     ## `LockedCatalogEnv`: its revision is in both edges' identity
     ## (`catalogSelectionIdentity`), its paths are the recipe's own location.
+    ## `REPRO_STORE_ROOT`: where that same revision is realised on this host
+    ## (Cross-Repo-Source-Consumption.md §5.2.1); the revision, not the
+    ## location, is what the compile depends on.
 
 proc activeVariantSignature*(): string =
   ## Canonical (sorted, de-duplicated) form of the active variant

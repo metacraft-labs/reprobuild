@@ -11,8 +11,8 @@
 ## 2. Catalogs inside the consumer's own repository
 ## 3. ONE external catalog. When the lock pins it: a develop override, the
 ##    workspace's declared checkout, a sibling AT the pinned revision, else
-##    the lock-pinned catalog (materialized under
-##    .repro/cross-repo-producers/reprobuild-packages/<rev>). A sibling at
+##    the lock-pinned catalog (realised in the store under
+##    <store root>/sources/reprobuild-packages/<rev>). A sibling at
 ##    any other revision is ignored. With no pin: the nearest sibling, else
 ##    the catalog beside the reprobuild checkout.
 
@@ -109,11 +109,25 @@ proc initGitRepo(dir, origin: string) =
   if origin.len > 0:
     discard git(dir, "remote", "add", "origin", origin)
 
+proc useStore(scratch: string): string =
+  ## Point ``REPRO_STORE_ROOT`` (inherited by the probe and by `repro`) at a
+  ## store inside ``scratch``: the lock-pinned catalog is realised there,
+  ## never in the user's store.
+  result = scratch / "store"
+  putEnv("REPRO_STORE_ROOT", result)
+
+proc releaseStore(scratch: string) =
+  ## Store realisations are read-only; restore write permission so the
+  ## scratch can be removed.
+  discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+
 suite "locked catalog revision is materialized and consulted":
 
   test "reprobuildPackagesSearch finds lock-pinned catalog when repro.lock pins it":
     let scratch = createTempDir("repro-test-search-", "")
     defer: removeDir(scratch)
+    defer: releaseStore(scratch)
+    let store = useStore(scratch)
     let consumer = scratch / "consumer"
     createDir(consumer)
     writeFile(consumer / "repro.nim", ConsumerRecipe)
@@ -128,9 +142,9 @@ suite "locked catalog revision is materialized and consulted":
       "version = \"\", visibility = \"public\", participation = \"\", depends = \"\", tags = \"\" }]\n"
     writeFile(consumer / "repro.lock", lockBody)
 
-    # Materialize the catalog under .repro/cross-repo-producers/reprobuild-packages/<lockedSha>
-    let lockedCatalogRoot = consumer / ".repro" / "cross-repo-producers" /
-      "reprobuild-packages" / lockedSha
+    # Plant the catalog where it is realised: <store>/sources/reprobuild-packages/<lockedSha>
+    let lockedCatalogRoot = store / "sources" / "reprobuild-packages" /
+      lockedSha
     let interfaceDir = lockedCatalogRoot / "packages" / "interfaces" / "rplockedfixture"
     createDir(interfaceDir)
     writeFile(interfaceDir / "repro.nim", FixtureInterfaceA)
@@ -155,6 +169,8 @@ suite "locked catalog revision is materialized and consulted":
   test "a sibling replaces the lock-pinned catalog only at the pinned revision":
     let scratch = createTempDir("repro-test-precedence-", "")
     defer: removeDir(scratch)
+    defer: releaseStore(scratch)
+    let store = useStore(scratch)
     let consumer = scratch / "consumer"
     createDir(consumer)
     writeFile(consumer / "repro.nim", ConsumerRecipe)
@@ -170,8 +186,8 @@ suite "locked catalog revision is materialized and consulted":
     writeFile(consumer / "repro.lock", lockBody)
 
     # Materialize lock-pinned catalog with FixtureInterfaceA
-    let lockedCatalogRoot = consumer / ".repro" / "cross-repo-producers" /
-      "reprobuild-packages" / lockedSha
+    let lockedCatalogRoot = store / "sources" / "reprobuild-packages" /
+      lockedSha
     createDir(lockedCatalogRoot / "packages" / "interfaces" / "rplockedfixture")
     writeFile(lockedCatalogRoot / "packages" / "interfaces" / "rplockedfixture" / "repro.nim",
       FixtureInterfaceA)
@@ -213,6 +229,8 @@ suite "locked catalog revision is materialized and consulted":
 
     let scratch = createTempDir("repro-test-fetch-", "")
     defer: removeDir(scratch)
+    defer: releaseStore(scratch)
+    let store = useStore(scratch)
 
     # 1. Create a remote git repository for the catalog
     let catalogRemote = scratch / "catalog-remote.git"
@@ -241,9 +259,9 @@ suite "locked catalog revision is materialized and consulted":
       "{ name = \"reprobuild-packages\", path = \"../reprobuild-packages\", coord_kind = \"vcs\", url = \"" & catalogRemote & "\", revision = \"" & catalogCommit & "\", integrity = \"git-sha1:" & catalogCommit & "\", version = \"\", visibility = \"public\", participation = \"\", depends = \"\", tags = \"\" }]\n"
     writeFile(consumer / "repro.lock", lockBody)
 
-    # Confirm that .repro/cross-repo-producers does not exist yet
-    let expectedMaterialized = consumer / ".repro" / "cross-repo-producers" /
-      "reprobuild-packages" / catalogCommit
+    # Confirm that the store realisation does not exist yet
+    let expectedMaterialized = store / "sources" / "reprobuild-packages" /
+      catalogCommit
     check not dirExists(expectedMaterialized)
 
     # 3. Run repro build on consumer (with no sibling reprobuild-packages and no REPROBUILD_PACKAGES_ROOT)
@@ -253,3 +271,4 @@ suite "locked catalog revision is materialized and consulted":
     # Confirm catalog was materialized at the locked revision
     check dirExists(expectedMaterialized)
     check fileExists(expectedMaterialized / "packages" / "interfaces" / "rplockedfixture" / "repro.nim")
+    check not dirExists(consumer / ".repro" / "cross-repo-producers")

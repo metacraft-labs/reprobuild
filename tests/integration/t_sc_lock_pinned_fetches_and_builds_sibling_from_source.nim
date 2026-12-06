@@ -56,9 +56,11 @@
 ## Assertions:
 ##   1. ``repro build`` on the consumer exits 0 (the producers were fetched at the
 ##      pinned revision, verified, built from source, and consumed).
-##   2. Each producer was FETCHED into the workspace-local cache BY THIS RUN
-##      (``consumer/.repro/cross-repo-producers/<name>/<rev>/repro.nim`` — absent
-##      before), and NEITHER producer was checked out beside the consumer.
+##   2. Each producer was REALISED in the store BY THIS RUN
+##      (``<store>/sources/<name>/<rev>/repro.nim`` — absent before; the store
+##      is ``REPRO_STORE_ROOT``, a directory of this test's scratch), nothing
+##      was fetched under the consumer, and NEITHER producer was checked out
+##      beside the consumer.
 ##   3. The exe marker carries the executable producer's unique stamp AND the lib
 ##      marker carries the library producer's unique stamp — proving BOTH channels
 ##      resolved from the FETCHED source in the SAME build.
@@ -316,6 +318,13 @@ suite "SC-6: lock-pinned fetches and builds sibling from source":
       removeDir(scratch)
       createDir(scratch)
       defer: removeDir(scratch)
+      # Store realisations are read-only; restore write permission first.
+      defer: discard execCmdEx("chmod -R u+w " & q(scratch))
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
 
       # ---- The producer "remotes" — real git repos the lock pins. They live
       # under <scratch>/remotes, NOT one level up from the consumer, so there is
@@ -356,7 +365,7 @@ suite "SC-6: lock-pinned fetches and builds sibling from source":
       # Nothing prebuilt, no host ``exeprod`` that could satisfy the bare name.
       check findExe("exeprod").len == 0
 
-      let producerCache = consumerRoot / ".repro" / "cross-repo-producers"
+      let producerCache = scratch / "store" / "sources"
       let exeFetched = producerCache / "exeprod" / exeRev / "repro.nim"
       let libFetched = producerCache / "libprod" / libRev / "repro.nim"
       check not fileExists(exeFetched)
@@ -389,10 +398,11 @@ suite "SC-6: lock-pinned fetches and builds sibling from source":
       checkpoint(output)
       check code == 0
 
-      # (2) BOTH producers were FETCHED into the workspace-local cache BY THIS
-      # RUN, and NEITHER was checked out beside the consumer.
+      # (2) BOTH producers were REALISED in the store BY THIS RUN, nothing was
+      # fetched under the consumer, and NEITHER was checked out beside it.
       check fileExists(exeFetched)
       check fileExists(libFetched)
+      check not dirExists(consumerRoot / ".repro" / "cross-repo-producers")
       check not dirExists(parentDir(consumerRoot) / "exeprod")
       check not dirExists(parentDir(consumerRoot) / "libprod")
 

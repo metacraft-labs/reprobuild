@@ -925,6 +925,55 @@ keep substituting it, run `repro develop --only=<dependency>` again, which
 records the explicit provenance; to clear it, run `repro develop
 --drop=<dependency>`.
 
+### Reaching a dependency's files: `.repro/deps/` and `dependencyRoot`
+
+A dependency your `repro.nim` names in `uses:` lives in one of two places.
+In develop mode it is your checkout of it. Otherwise it is the revision
+your `repro.lock` pins, fetched once per machine into the reprobuild store
+(`<store root>/sources/<name>/<revision>/`, read-only and shared by every
+workspace on the machine that pins the same revision; `$REPRO_STORE_ROOT`
+moves the store). Never write `../<dependency>` to reach it: that path
+exists only when the dependency happens to be checked out beside you, and
+then it is whatever revision that checkout holds, not your pin.
+
+Reach it through one of these instead. Each adapts on its own when you
+turn develop mode on or off, and no file of your repository changes:
+
+- **`.repro/deps/<name>`** — a link to the dependency's root, kept in your
+  repository's `.repro/` (which git should ignore). Use it wherever a path
+  is fixed in a file, for example a Cargo `path` dependency:
+
+  ```toml
+  [dependencies]
+  codetracer_trace_types = { path = ".repro/deps/codetracer-trace-format/codetracer_trace_types" }
+  ```
+
+  A path dependency's `Cargo.lock` entry has no `source`, so `Cargo.lock`
+  does not change when the link moves.
+- **`REPRO_DEP_<NAME>`** — the same root in the environment of every build
+  edge and of `repro shell`, `repro exec` and `repro run`. `<NAME>` is the
+  dependency's name upper-cased with each other character replaced by `_`
+  (`REPRO_DEP_CODETRACER_TRACE_FORMAT_NIM`).
+- **`dependencyRoot("<name>")`** — the same root as a value in `repro.nim`,
+  for a call that takes a directory. A recipe module of the dependency is
+  imported by name (`import build_writer_artifacts`) after naming the
+  dependency with a nested `uses: "<name>"`; the compile finds it through
+  the same link.
+
+`repro build`, `repro test`, `repro exec` and entering the dev shell bring
+`.repro/deps/` up to date before they run anything. A plain `cargo` in a
+terminal that has not re-entered the shell since your lock changed can see
+an old link until then; `repro health` lists every link that does not match
+your lock and develop overrides, with the target it has and the one
+expected. On Windows the links in your repository are directory junctions,
+and the links reprobuild makes inside the store are symbolic links, which
+need Developer Mode (Settings > System > For developers).
+
+A dependency built from the store builds in a separate directory beside it
+(`<store root>/builds/<name>/<revision>/`), so its build products never land
+in the shared source tree, and it reads its own dependencies at its own
+pins, through its own `.repro/deps/`.
+
 ### Exact pins of workspace siblings: guidance, never a refusal
 
 An exact revision in a recipe is legitimate, so no rule refuses one. But a
