@@ -225,10 +225,12 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
   result.elapsedMillis = inMilliseconds(getMonoTime() - started)
 
 proc writeOneActionProject*(project, actionScript: string;
-                            actionCount = 1) =
+                            actionCount = 1; statsIdPrefix = "") =
   ## A recipe whose build is `actionCount` independent, uncacheable actions,
   ## each running `actionScript` with `sh` and its index as `$1`
-  ## (`m26.action.<i>`, output `out/<i>.done`).
+  ## (`m26.action.<i>`, output `out/<i>.done`). With `statsIdPrefix`, each
+  ## action's command stats id is `<statsIdPrefix><i>`, unlike its id, so a
+  ## case can tell which of the two a lease was recorded under.
   let sh = findExe("sh")
   doAssert sh.len > 0, "no sh on PATH"
   createDir(project)
@@ -248,6 +250,9 @@ proc writeOneActionProject*(project, actionScript: string;
       "      inlineExecCall(@[" & escape(sh) & ", " &
         escape(project / "action.sh") & ", \"" & $i & "\"]),\n" &
       "      outputs = @[\"out/" & $i & ".done\"],\n" &
+      (if statsIdPrefix.len > 0:
+        "      commandStatsId = " & escape(statsIdPrefix & $i) & ",\n"
+       else: "") &
       "      cacheable = false)\n"
   writeFile(project / "repro.nim", "import repro_project_dsl\n\n" &
     "package m26_nested_engine:\n" &

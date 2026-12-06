@@ -34,10 +34,18 @@
 ##   denies the first sub-lease and the build fails.
 ## * a_denied_sub_lease_fails_the_build: the same, with
 ##   `RUNQUOTA_PARENT_CPU_MILLI` removed, so the minimum is sent unclamped and
-##   denied. The build fails promptly, saying so, and asks the host for
-##   nothing. Mutations: retrying the denial as a host denial (the build keeps
-##   waiting until the bound), or falling back to a host lease (a second host
-##   lease appears, queued behind the acquire's half of the budget).
+##   denied. The build fails at once, saying a sub-lease its parent can never
+##   hold fails the build, and asks the host for nothing. Mutations: retrying
+##   the denial as a host denial (it is retried until the static-capacity
+##   deadlock deadline, 34 s here, and the build fails with that diagnostic
+##   instead), or falling back to a host lease (a second host lease appears,
+##   queued behind the acquire's half of the budget).
+## * an_unusable_parent_falls_back_to_a_host_lease: `RUNQUOTA_PARENT_LEASE`
+##   names a lease the daemon does not know (left over from another tree, or
+##   from another daemon). There is no reservation to wait behind, so the
+##   build says so once and takes host leases; its action runs on one.
+##   Mutation: treating the daemon's `invalid argument` decision as a denial
+##   fails the build.
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon.
 ## Observation: `nested_engine_fixture` (a poller plus the action's own
@@ -216,7 +224,52 @@ suite "repro build inside a RunQuota lease":
     check not run.timedOut
     check run.code != 0
     check "denied" in run.output.toLowerAscii
+    # Final at once: the sub-lease rule says so, and the denial was never
+    # retried until the static-capacity deadline.
+    check "can never hold fails the build" in run.output
+    check "static-capacity deadlock" notin run.output
     # It asked the host for nothing: the acquire's is the only host lease.
     check run.maxHostLeases == 1
     # And the action never ran.
     check not fileExists(s.project / "out" / "0.done")
+
+  test "an_unusable_parent_falls_back_to_a_host_lease":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let daemon = startLoggedDaemon(repoRoot, 1000)
+    defer: daemon.stop()
+    let s = setUp("m26-unusable-", daemon)
+    defer: removeDir(s.scratch)
+
+    # A parent no daemon run ever granted: the daemon refuses it with
+    # `invalid argument`, in the sub-lease's decision.
+    let script = s.scratch / "stale-parent.sh"
+    writeFile(script, "#!/bin/sh\nRUNQUOTA_PARENT_LEASE=999999\n" &
+      "RUNQUOTA_PARENT_CPU_MILLI=1000\n" &
+      "export RUNQUOTA_PARENT_LEASE RUNQUOTA_PARENT_CPU_MILLI\n" &
+      "exec \"$@\"\n")
+    setFilePermissions(script, {fpUserRead, fpUserWrite, fpUserExec})
+    let run = daemon.runBounded(s.runquotaCli,
+      @[script] & reproBuildArgs(s.reproBin, s.project, s.scratch),
+      s.project, BoundSeconds, maxHostLeases = 1)
+    report(run)
+    check not run.sawExtraHostLease
+    check not run.timedOut
+    check run.code == 0
+    check "cannot be used" in run.output
+    check fileExists(s.project / "out" / "0.done")
+
+    # The action ran on a host lease of its own.
+    let snapshot = readSnapshot(s.project)
+    checkpoint "action snapshot: " &
+      (if snapshot.isNil: "none" else: $snapshot)
+    check not snapshot.isNil
+    if snapshot.isNil: return
+    let env = readEnv(s.project)
+    checkpoint "action env: " & $env
+    check env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    if not (env.lease.allCharsInSet(Digits) and env.lease.len > 0): return
+    let mine = snapshot.leaseById(parseBiggestInt(env.lease))
+    check not mine.isNil
+    if mine.isNil: return
+    check mine{"parent_lease_id"}.getBiggestInt() == 0

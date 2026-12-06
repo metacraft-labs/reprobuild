@@ -60306,7 +60306,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_repro_build_inside_a_lease_sub_leases.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

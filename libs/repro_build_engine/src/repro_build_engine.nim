@@ -19784,21 +19784,22 @@ proc startBypassRunQuotaProcess(action: BuildAction;
       writeFile(extendedPath(path), "")
     except CatchableError:
       discard
-  var command: ReproCommandSpec
-  if action.widthFlag.len == 0:
-    command = preparedRunQuotaCommand(action, config)
-  else:
-    command = preparedRunQuotaCommand(action.withWidthPlaceholders(), config)
-    command.widthFlag = action.widthFlag
-    heldWidth = filledWidth(command.argv, grantedSlots(widthMilli))
-    command = command.applyGrantedWidth(widthMilli)
+  # Each arm keeps its own spawn; the report wraps both, and is given back
+  # when the action never starts.
   var report = reporter.beginReport(action.id, action.commandStatsId)
   try:
-    result = startDirect(command)
+    if action.widthFlag.len == 0:
+      return startDirect(preparedRunQuotaCommand(action, config))
+        .attachReport(report)
+    var command =
+      preparedRunQuotaCommand(action.withWidthPlaceholders(), config)
+    command.widthFlag = action.widthFlag
+    heldWidth = filledWidth(command.argv, grantedSlots(widthMilli))
+    return startDirect(command.applyGrantedWidth(widthMilli))
+      .attachReport(report)
   except CatchableError:
     report.abandonReport()
     raise
-  result.attachReport(report)
 
 proc withWidthPlaceholders(action: BuildAction): BuildAction =
   ## The action with a placeholder where its width flag's value goes, before

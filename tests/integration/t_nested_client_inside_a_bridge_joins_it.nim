@@ -42,8 +42,9 @@
 ##   thousandth of a slot and 4 KiB, which the host ledger never sees. The
 ##   action finds its own sub-lease while it runs, and the host ledger's held
 ##   CPU and memory are the same before the build and while the action runs.
-##   Mutation: the engine not reporting: no sub-lease carries the action's
-##   stats id.
+##   Mutations: the engine not reporting, or reporting under the action's
+##   id instead of its stats id (the recipe makes the two differ): no
+##   sub-lease carries the action's stats id.
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon,
 ## and `/bin/sh` scripts standing in for the build step the bridge runs.
@@ -61,14 +62,16 @@ const BoundSeconds = 600
 type Setup = object
   repoRoot, reproBin, runquotaCli, scratch, project: string
 
-proc setUp(prefix, actionScript: string; actionCount = 1): Setup =
+proc setUp(prefix, actionScript: string; actionCount = 1;
+           statsIdPrefix = ""): Setup =
   result.repoRoot = currentSourcePath().parentDir.parentDir.parentDir
   result.reproBin = requireBinary(reproBinaryPath(result.repoRoot),
     "reprobuild.apps.repro")
   result.runquotaCli = requireRunQuotaCliBin(result.repoRoot)
   result.scratch = createTempDir(prefix, "")
   result.project = result.scratch / "recipe"
-  writeOneActionProject(result.project, actionScript, actionCount)
+  writeOneActionProject(result.project, actionScript, actionCount,
+    statsIdPrefix)
 
 proc writeScript(path, body: string) =
   writeFile(path, "#!/bin/sh\n" & body)
@@ -230,7 +233,7 @@ echo "build-done"
     let s = setUp("m26-report-", "#!/bin/sh\nmkdir -p out\n" &
       rq & " leases --json > out/leases.json\n" &
       rq & " status --json > out/status-during.json\n" &
-      "touch out/$1.done\n")
+      "touch out/$1.done\n", statsIdPrefix = "m26.stats.")
     defer: removeDir(s.scratch)
     let script = s.bridgeScript("""
 "$RQ" status --json > "$DIR/status-before.json"
@@ -261,12 +264,15 @@ echo "build-done"
     if hosts.len != 1: return
     let bridge = hosts[0]
     check bridge{"command_stats_id"}.getStr() == "bridge"
+    # Under the action's command stats id, which this recipe makes differ
+    # from its id (the label).
     var mine: JsonNode = nil
     for lease in leases["leases"]:
-      if lease{"command_stats_id"}.getStr() == "m26.action.0":
+      if lease{"command_stats_id"}.getStr() == "m26.stats.0":
         mine = lease
     check not mine.isNil
     if mine.isNil: return
+    check mine{"label"}.getStr() == "m26.action.0"
     check mine{"parent_lease_id"}.getBiggestInt() ==
       bridge{"id"}.getBiggestInt()
     check mine{"resources"}{"cpu_milli"}.getBiggestInt() == 1

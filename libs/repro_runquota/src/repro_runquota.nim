@@ -2499,21 +2499,24 @@ proc abandonReport*(report: var ReproActionReport) =
   except CatchableError:
     report.reporter.disable()
 
-proc attachReport*(running: var ReproDirectRunningProcess;
-                   report: ReproActionReport) =
-  ## Ties a report to the action it records: the sub-lease is marked starting
-  ## and running with the child's identity, and is finished with its totals
-  ## when the action is reaped (``finishCompleted``, ``cancelAndWait``).
-  running.report = report
-  if not running.report.active:
+proc attachReport*(running: sink ReproDirectRunningProcess;
+                   report: ReproActionReport): ReproDirectRunningProcess =
+  ## `running`, with `report` tied to the action it records: the sub-lease
+  ## is marked starting and running with the child's identity, and is
+  ## finished with its totals when the action is reaped (``finishCompleted``,
+  ## ``cancelAndWait``). Never raises: a failed mark leaves the action
+  ## unreported.
+  result = running
+  result.report = report
+  if not result.report.active:
     return
   try:
-    running.report.lease.markStarting()
-    running.report.lease.markRunning(
-      childProcessId = running.child.info.processId)
+    result.report.lease.markStarting()
+    result.report.lease.markRunning(
+      childProcessId = result.child.info.processId)
   except CatchableError:
-    running.report.active = false
-    running.report.reporter.disable()
+    result.report.active = false
+    result.report.reporter.disable()
 
 proc finishReport(running: var ReproDirectRunningProcess;
                   completion: ProcessCompletion) =
@@ -3115,6 +3118,21 @@ proc offerDecisions(session: ReproRunQuotaSession; candidateId: uint64;
   (session.session.offerCandidates(
     [toCandidate(candidateId, request.toRunQuotaRequest())]), false)
 
+proc parentRefused(session: ReproRunQuotaSession;
+                   decision: OfferedLease): bool =
+  ## Whether a sub-lease's decision refused the PARENT as unusable (`invalid
+  ## argument`: unknown, ended, or another owner's) rather than the request.
+  ## The daemon may say so in the decision instead of refusing the message
+  ## (``offerDecisions``); either way the parent is said once and dropped,
+  ## and the caller offers the request to the host instead, since no
+  ## reservation stands to wait behind.
+  if session.parent.isNone or decision.diagnostic.code != diagInvalidArgument:
+    return false
+  stderr.writeLine(unusableParentText(session.parent.get(),
+    decision.diagnostic.diagnosticText()))
+  session.parent = none(LeaseId)
+  true
+
 proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
                             request: ReproResourceRequest;
                             command: ReproCommandSpec;
@@ -3139,6 +3157,7 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
       raise newException(ReproRunQuotaError, err.msg)
     var sawDecision = false
     var denied = false
+    var parentDropped = false
     var denialMessage = ""
     for decision in decisions:
       if decision.clientCandidateId != candidateId:
@@ -3165,8 +3184,14 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
       denied = true
       denialMessage = decision.diagnostic.diagnosticText()
       if viaSubLease:
+        if session.parentRefused(decision):
+          parentDropped = true
+          break
         raise newException(ReproRunQuotaError,
           subLeaseDeniedText(request, session.parent.get(), denialMessage))
+    if parentDropped:
+      # Offered again at once, to the host.
+      continue
     if denied:
       waitAfterDenial(rqRequest.label, rqRequest.commandStatsId,
         denialMessage, attempts, firstDeniedMs, backoffMs)
@@ -3365,6 +3390,14 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
               command: commands[inputIndex],
               active: true,
               reason: decision.diagnostic.diagnosticText()))
+        elif viaSubLease and session.parentRefused(decision):
+          # The parent is unusable: this request goes to the host instead.
+          var attempts = 1
+          var backoff = 0
+          var firstDeniedMs = -1
+          result[inputIndex] = session.offerWithRunQuotaRetry(
+            requests[inputIndex], commands[inputIndex], attempts, backoff,
+            firstDeniedMs)
         elif viaSubLease:
           # A sub-lease its parent can never hold: final, at once. Retrying
           # cannot make it fit, and the host must not be asked instead.
