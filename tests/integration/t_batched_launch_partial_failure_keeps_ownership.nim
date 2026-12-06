@@ -39,6 +39,14 @@
 ## progress callback that then raises -- the daemon really goes away, so the
 ## cleanup's lease traffic and the close really fail.
 ##
+## A last engine-level case checks what a batch member that started must
+## not wait for: a canonical work key records the process tree that writes
+## its work tree as soon as that tree starts, not when the whole batch
+## returns. A later member that the daemon denies is retried with backoff for
+## up to the denial timeout, and an engine killed in that time would
+## otherwise leave a running action with no record, whose tree the next
+## build would empty under it.
+##
 ## NO MOCKS: every decision is the daemon's, every child is a real process.
 
 # The RunQuota helper role of the image this test stands in for: its
@@ -52,6 +60,7 @@ when defined(posix):
 import runquota_client
 import repro_build_engine
 import repro_core
+import repro_core/canonical_work_dir
 import repro_depfile
 import repro_runquota
 
@@ -84,6 +93,23 @@ proc fixtureMain(args: seq[string]) =
     fixtureWrite(dir / (tag & ".survived"), $epochTime())
   of "quick":
     fixtureWrite(dir / (tag & ".done"), $epochTime())
+  of "watch-record":
+    # A keyed action: says whether its key's process-tree record exists
+    # within two seconds of its start, then lingers well past the denial
+    # timeout its case sets, so the failed batch's rollback is what ends it.
+    fixtureWrite(dir / (tag & ".started"), $getCurrentProcessId())
+    let record = getEnv(CanonicalWorkDirEnv) / ".." /
+      CanonicalWorkTreeRecordName
+    var seen = false
+    for _ in 0 ..< 40:
+      if getEnv(CanonicalWorkDirEnv).len > 0 and fileExists(record):
+        seen = true
+        break
+      sleep(50)
+    fixtureWrite(dir / (tag & ".observed"),
+      if seen: "recorded" else: "missing")
+    sleep(20_000)
+    fixtureWrite(dir / (tag & ".survived"), $epochTime())
   else:
     quit 64
   # The engine cases declare a recognized depfile; write one when asked.
@@ -500,3 +526,72 @@ suite "the engine keeps the initiating failure of a batched inline launch":
     # evidence that it completed.
     waitPastLinger(finishedAt)
     check checkDrained(markers, "only")
+
+suite "a keyed action in a batch is recorded when it starts":
+  let repoRoot = getCurrentDir()
+
+  test "its record exists while a later member is still being denied":
+    let root = createTempDir("repro-batchown-k1", "")
+    defer: removeDir(root)
+    # Two CPUs: the second member asks for four, so it is denied on every
+    # offer and retried until the denial deadline, after the first started.
+    var daemon = startDaemon(repoRoot, root, cpuMilli = 2000)
+    defer: stopDaemon(daemon)
+    let savedTimeout = getEnv("REPRO_RUNQUOTA_DENIAL_TIMEOUT")
+    putEnv("REPRO_RUNQUOTA_DENIAL_TIMEOUT", "6000")
+    defer:
+      if savedTimeout.len > 0:
+        putEnv("REPRO_RUNQUOTA_DENIAL_TIMEOUT", savedTimeout)
+      else: delEnv("REPRO_RUNQUOTA_DENIAL_TIMEOUT")
+    let savedRoot = getEnv(ExecRootOverrideEnv)
+    putEnv(ExecRootOverrideEnv, root / "exec-root")
+    defer:
+      if savedRoot.len > 0: putEnv(ExecRootOverrideEnv, savedRoot)
+      else: delEnv(ExecRootOverrideEnv)
+    let app = getAppFilename()
+    let workRoot = root / "work"
+    let markers = root / "markers"
+    createDir(workRoot)
+    createDir(markers)
+    let depfile = "deps/a-keyed.d"
+    var keyed = action("a-keyed", [app, "fixture-action", "watch-record",
+      markers, "a-keyed", workRoot / "out" / "a-keyed.txt",
+      workRoot / depfile],
+      cwd = workRoot, outputs = ["out/a-keyed.txt"],
+      commandStatsId = "a-keyed",
+      dependencyPolicy = depfilePolicy(depfile),
+      governingLockIdentity = lockIdentityOutsideSolvedGraph())
+    keyed.canonicalWorkKey = "t-batch-record-" & $getCurrentProcessId()
+    keyed.cpuMilli = 1000
+    var huge = lingerAction(app, workRoot, markers, "z-huge")
+    huge.cpuMilli = 4000
+    let startedAt = epochTime()
+    var run: BuildRunResult
+    try:
+      run = runBuild(graph([keyed, huge]), engineConfig(root, app))
+    except CatchableError as err:
+      checkpoint("build raised: " & err.msg)
+    let elapsed = epochTime() - startedAt
+    for res in run.results:
+      checkpoint(res.id & " " & $res.status & ": " & res.stderr)
+    checkpoint("build took " & $elapsed & " s")
+    # Vacuity guards: both were in one batch -- the keyed action launched,
+    # and the batch then failed on the second member's static-capacity
+    # deadlock -- and the second member was held up past the window in
+    # which the first looked for its record.
+    var keyedLaunched, hugeDeadlocked = false
+    for res in run.results:
+      if res.id == "a-keyed":
+        keyedLaunched = res.launched
+      elif res.id == "z-huge":
+        hugeDeadlocked = "static-capacity deadlock" in res.stderr
+    check keyedLaunched
+    check hugeDeadlocked
+    check elapsed >= 3.0
+    check not fileExists(markers / "z-huge.started")
+    let observed = markers / "a-keyed.observed"
+    check fileExists(observed)
+    if fileExists(observed):
+      check readFile(observed) == "recorded"
+    waitPastLinger(epochTime())
+    check checkDrained(markers, "a-keyed")

@@ -602,6 +602,16 @@ type
     rootPid*: int
     rootStamp*: string
       ## The action's root process and its start stamp.
+    pidNamespace*: string
+      ## The pid namespace the pids above belong to, as Linux names it
+      ## (`readlink /proc/self/ns/pid`, e.g. `pid:[4026532483]`), or
+      ## `UnknownPidNamespace` when the writer could not read it. "" is the
+      ## initial namespace, where nearly every engine runs; it is left out
+      ## of the record then, which keeps such a record readable by engines
+      ## that predate the field (they refuse a field they do not know, and
+      ## would hold the key for good). Always "" on other OSes. The
+      ## canonical root is shared by every engine on the host, sandboxed ones
+      ## included, and a pid means nothing outside its namespace.
 
   CanonicalWorkTreeVerdict* = enum
     ctvGone    ## proved gone: the key may be emptied and reused
@@ -610,13 +620,26 @@ type
 proc canonicalWorkTreeRecordPath*(keyDir: string): string =
   keyDir / CanonicalWorkTreeRecordName
 
+const
+  InitialPidNamespace = "pid:[4026531836]"
+    ## Linux's initial pid namespace: `PROC_PID_INIT_INO` is fixed by the
+    ## kernel (include/linux/proc_ns.h).
+    ## https://github.com/torvalds/linux/blob/v6.12/include/linux/proc_ns.h
+  UnknownPidNamespace* = "unknown"
+    ## Recorded when the writer could not read its own pid namespace (no
+    ## `/proc` in its sandbox, say): its pids may name processes of any
+    ## namespace, so its tree is never proved gone by them.
+
 proc encodeCanonicalWorkTree*(identity: CanonicalWorkTreeIdentity): string =
   CanonicalWorkTreeRecordHeader & "\n" &
     "boot=" & identity.bootId & "\n" &
     "process-group=" & $identity.processGroup & "\n" &
     "leader-stamp=" & identity.leaderStamp & "\n" &
     "root-pid=" & $identity.rootPid & "\n" &
-    "root-stamp=" & identity.rootStamp & "\n"
+    "root-stamp=" & identity.rootStamp & "\n" &
+    (if identity.pidNamespace.len > 0:
+      "pid-namespace=" & identity.pidNamespace & "\n"
+    else: "")
 
 proc decodeCanonicalWorkTree*(text: string): Option[CanonicalWorkTreeIdentity] =
   ## The identity `text` records, or none when it is not a complete record
@@ -647,11 +670,22 @@ proc decodeCanonicalWorkTree*(text: string): Option[CanonicalWorkTreeIdentity] =
       of "leader-stamp": identity.leaderStamp = value
       of "root-pid": identity.rootPid = parseInt(value)
       of "root-stamp": identity.rootStamp = value
+      of "pid-namespace":
+        # Only what a writer of this version records: a value this version
+        # does not know cannot be judged by its rules.
+        if value != UnknownPidNamespace and not (value.startsWith("pid:[") and
+            value.endsWith("]") and value.len > 6 and
+            value[5 ..< value.len - 1].allCharsInSet(Digits)):
+          return none(CanonicalWorkTreeIdentity)
+        identity.pidNamespace = value
       else: return none(CanonicalWorkTreeIdentity)
       seen.add(name)
   except ValueError:
     return none(CanonicalWorkTreeIdentity)
-  if seen.len != 5 or identity.processGroup < 0 or identity.rootPid < 0 or
+  # The five original fields are required; `pid-namespace` is present only
+  # for a writer outside the initial namespace (see `pidNamespace`).
+  let required = seen.len - (if "pid-namespace" in seen: 1 else: 0)
+  if required != 5 or identity.processGroup < 0 or identity.rootPid < 0 or
       (identity.processGroup == 0 and identity.rootPid == 0):
     return none(CanonicalWorkTreeIdentity)
   some(identity)
@@ -663,12 +697,135 @@ proc currentBootText(): string =
   else:
     ""
 
-proc describeCanonicalWorkTree*(identity: CanonicalWorkTreeIdentity): string =
-  if identity.processGroup > 0:
-    "process group " & $identity.processGroup & " (root pid " &
-      $identity.rootPid & ")"
+proc pidNamespaceOf(pid: string): string =
+  ## `readlink /proc/<pid>/ns/pid`, or "" when it cannot be read (not
+  ## Linux, no such process, or not ours to read).
+  when defined(linux):
+    try:
+      expandSymlink("/proc" / pid / "ns" / "pid")
+    except OSError:
+      ""
   else:
-    "root pid " & $identity.rootPid
+    discard pid
+    ""
+
+proc nestedPidDepth(statusPath: string): int =
+  ## How many pid namespaces the `NSpid:` line of a `/proc/<pid>/status`
+  ## file lists (1: the initial namespace only), or 0 when it cannot be read.
+  ## https://man7.org/linux/man-pages/man5/proc_pid_status.5.html
+  try:
+    for line in readFile(statusPath).splitLines():
+      if line.startsWith("NSpid:"):
+        return line["NSpid:".len .. ^1].splitWhitespace().len
+  except IOError, OSError:
+    discard
+  0
+
+proc currentPidNamespace*(): string =
+  ## This process's pid namespace as Linux names it, or "" (see
+  ## `CanonicalWorkTreeIdentity.pidNamespace`).
+  pidNamespaceOf("self")
+
+proc recordedPidNamespace(): string =
+  ## What a record written now says about the writer's pid namespace: ""
+  ## for the initial one, so the record is byte-for-byte what engines that
+  ## predate the field write and read; the namespace otherwise; and
+  ## `UnknownPidNamespace` when it cannot be read.
+  when defined(linux):
+    let ns = currentPidNamespace()
+    if ns.len == 0: UnknownPidNamespace
+    elif ns == InitialPidNamespace: ""
+    else: ns
+  else:
+    ""
+
+proc effectivePidNamespace(recorded: string): string =
+  ## The namespace a record's pids belong to: an absent field is the initial
+  ## namespace on Linux, and means nothing elsewhere.
+  when defined(linux):
+    if recorded.len == 0: InitialPidNamespace else: recorded
+  else:
+    recorded
+
+type PidNamespaceStatus = enum
+  pnsSame      ## the recorded pids are in the reader's namespace
+  pnsEmpty     ## the recorded namespace has no process left
+  pnsUnsettled ## another namespace, possibly with processes in it
+
+when defined(linux):
+  proc namespaceHasOwnProcess(recorded: string): bool =
+    ## Whether any process of this user is, or may be, in the `recorded`
+    ## pid namespace, scanning `/proc` from the initial namespace, where
+    ## every process is visible. Any error answers true: an unreadable
+    ## `/proc` must not read as an empty namespace.
+    ##
+    ## Linux shows another user's namespace link only to a reader that may
+    ## ptrace it. The processes that write a key's tree are the key owner's,
+    ## and so is every reader (a key directory another account owns is
+    ## refused), so only a process of our own whose link we cannot read
+    ## leaves the answer open. `NSpid:` in its world-readable status file
+    ## lists its pid in each namespace from the initial one down, so one
+    ## entry puts it in the initial namespace, which is not the recorded one
+    ## (non-dumpable processes, such as an ssh or gpg agent, hide their link
+    ## even from their own user).
+    let dir = opendir("/proc")
+    if dir == nil:
+      return true
+    defer: discard closedir(dir)
+    let uid = getuid()
+    while true:
+      errno = 0
+      let entry = readdir(dir)
+      if entry == nil:
+        # End of the directory, or an error that cut the listing short.
+        return errno != 0
+      let name = $cast[cstring](addr entry.d_name)
+      if name.len == 0 or not name.allCharsInSet(Digits):
+        continue
+      let ns = pidNamespaceOf(name)
+      if ns == recorded:
+        return true
+      if ns.len == 0:
+        var st: Stat
+        let path = "/proc" / name
+        if stat(cstring(path), st) == 0 and st.st_uid == uid and
+            nestedPidDepth(path / "status") != 1:
+          return true
+
+proc recordedPidNamespaceStatus(recorded: string): PidNamespaceStatus =
+  ## Whether the reader can judge the recorded pids itself. A namespace
+  ## lives only while a process is in it, so it is empty exactly when no
+  ## process on the host is in it, which only a reader in the initial
+  ## namespace can see: from any other namespace the processes of the
+  ## others are invisible. Anything less certain is unsettled.
+  when defined(linux):
+    let wanted = effectivePidNamespace(recorded)
+    if wanted == UnknownPidNamespace:
+      return pnsUnsettled
+    let current = currentPidNamespace()
+    if current.len == 0:
+      return pnsUnsettled
+    if current == wanted:
+      return pnsSame
+    if current != InitialPidNamespace:
+      return pnsUnsettled
+    if namespaceHasOwnProcess(wanted): pnsUnsettled else: pnsEmpty
+  else:
+    if recorded.len == 0: pnsSame else: pnsUnsettled
+
+proc describeCanonicalWorkTree*(identity: CanonicalWorkTreeIdentity): string =
+  result =
+    if identity.processGroup > 0:
+      "process group " & $identity.processGroup & " (root pid " &
+        $identity.rootPid & ")"
+    else:
+      "root pid " & $identity.rootPid
+  let ns = effectivePidNamespace(identity.pidNamespace)
+  if ns.len > 0 and ns != currentPidNamespace():
+    result.add(" of pid namespace " & ns)
+
+proc ownTreeVerdict(identity: CanonicalWorkTreeIdentity):
+    CanonicalWorkTreeVerdict
 
 proc canonicalWorkTreeVerdict*(identity: CanonicalWorkTreeIdentity):
     CanonicalWorkTreeVerdict =
@@ -691,6 +848,21 @@ proc canonicalWorkTreeVerdict*(identity: CanonicalWorkTreeIdentity):
       let now = currentBootText()
       if now.len > 0 and now != identity.bootId:
         return ctvGone
+    # Pids recorded in another pid namespace (an engine in a sandbox that
+    # shares the canonical root) name other processes here, so the checks
+    # below would answer about the wrong ones. That tree is gone only when
+    # its whole namespace is.
+    case recordedPidNamespaceStatus(identity.pidNamespace)
+    of pnsSame: discard
+    of pnsEmpty: return ctvGone
+    of pnsUnsettled: return ctvRunning
+  ownTreeVerdict(identity)
+
+proc ownTreeVerdict(identity: CanonicalWorkTreeIdentity):
+    CanonicalWorkTreeVerdict =
+  ## `canonicalWorkTreeVerdict` for pids of the reader's own namespace: the
+  ## group, then the root alone.
+  when defined(posix):
     if identity.processGroup > 0:
       if kill(Pid(-identity.processGroup), 0) != 0 and errno == ESRCH:
         return ctvGone
@@ -720,6 +892,7 @@ proc canonicalWorkTreeIdentityOf*(rootPid: int): CanonicalWorkTreeIdentity =
   result.rootPid = rootPid
   result.rootStamp = processStartStamp(rootPid)
   result.bootId = currentBootText()
+  result.pidNamespace = recordedPidNamespace()
   when defined(posix):
     if rootPid > 0:
       let group = getpgid(Pid(rootPid))
@@ -779,7 +952,11 @@ proc recordedTreeStillRuns(keyDir: string): string =
   except CatchableError:
     return ""
   let identity = decodeCanonicalWorkTree(text)
-  if identity.isNone or canonicalWorkTreeVerdict(identity.get()) == ctvGone:
+  # The holder launched this tree, so its pids are in the holder's own pid
+  # namespace whatever the record says about it (`unknown` included): judge
+  # them directly, or a writer that cannot read its namespace would keep its
+  # own key held for good once its tree ended.
+  if identity.isNone or ownTreeVerdict(identity.get()) == ctvGone:
     return ""
   "the action's root process exited, but its " &
     describeCanonicalWorkTree(identity.get()) & " still has a running " &
@@ -816,8 +993,9 @@ proc recordedTreeHoldsKey(keyDir: string): string =
       "once no process of that build is running"
   if canonicalWorkTreeVerdict(identity.get()) == ctvRunning:
     return "the process tree a previous build launched in " & keyDir /
-      "work" & " is still running (" & describeCanonicalWorkTree(
-      identity.get()) & ", recorded in " & path & ")"
+      "work" & " is still running, or cannot be proved gone from here (" &
+      describeCanonicalWorkTree(identity.get()) & ", recorded in " & path &
+      "); remove the record once no process of that build is running"
   let removed = removeRecordFile(keyDir)
   if removed.len > 0:
     return removed

@@ -5854,8 +5854,8 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_libs_repro_core_tests_g01",
-    singleReason: ""),
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
   TestSpec(
     source: "libs/repro_core/tests/t_deps_refresh_check.nim",
     binary: "build/test-bin/t_deps_refresh_check",
