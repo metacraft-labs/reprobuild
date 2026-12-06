@@ -85618,6 +85618,11 @@ type
       ## a selective query flag does not ask for it.
     report: ReportSpec    ## Opt-in ``--write-report[=PATH]`` artifact.
 
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro workspace status` and `repro health` resolve
+  ## the workspace they act on the way `repro branch` and `repro switch` do
+  ## (defined below).
+
 proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     WorkspaceStatusArgs =
   ## ``repro workspace status`` from its configuration. With no section
@@ -85641,8 +85646,17 @@ proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     result.aheadBehind = true
     result.unmerged = true
     result.hooks = true
-  result.workspaceRoot =
-    if c.workspaceRoot.len > 0: absolutePath(c.workspaceRoot) else: getCurrentDir()
+  # Without ``--workspace-root`` the reported workspace is the one that
+  # encloses the current directory (``resolveInvokedWorkspaceRoot``), as for
+  # `repro branch`, `repro switch` and `repro health` (CLI/workspace.md,
+  # "every workspace verb finds its workspace"). Taken verbatim, a run from
+  # inside a member checkout that carries its own committed ``repro.lock``
+  # resolved that member as a manifest-optional workspace of its own: the
+  # listing named it as the workspace, swept only its few lock siblings, and
+  # ``--fix`` -- a repair route for a checkout whose shared cache was deleted
+  # (Shared-Clone-Pool-Integrity §4.5) -- never reached the checkouts the
+  # real workspace declares beneath it.
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(c.workspaceRoot)
 
 proc resolveWorkspaceStatusProject(parsed: WorkspaceStatusArgs):
     tuple[resolved: ResolvedProject;
@@ -86254,10 +86268,6 @@ type
     staleIndexCheckouts: seq[tuple[checkout, commonDir: string]]
       ## ``clone-integrity``: the checkouts whose multi-pack-index names a
       ## missing pack, with the common directory ``--fix`` rewrites it in.
-
-proc resolveInvokedWorkspaceRoot(explicit: string): string
-  ## Forward declaration: `repro health` resolves the workspace it diagnoses
-  ## the way `repro branch` and `repro switch` do (defined below).
 
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
