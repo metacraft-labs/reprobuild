@@ -43,7 +43,12 @@
       # builds on that API too: a newer sibling must not mask an older
       # packaged daemon that ignores RUNQUOTA_ENDPOINT_SCOPE or refuses
       # ``--idle-exit-after``.
-      url = "github:metacraft-labs/runquota/agents";
+      #
+      # TEMPORARY, on this feature branch only: the nested-client API this
+      # branch builds against (sub-lease offers, bridge joining, reporting
+      # sub-leases) is on runquota's `rq-heavy-work-m26-engine-client` and not
+      # yet on `agents`. Return to `agents` once it lands there.
+      url = "github:metacraft-labs/runquota/2fdfbefb73d99a303ea0bbe1c1937e2b1965e7dd";
       # A FLAKE INPUT, NOT A BARE SOURCE TREE. Both uses are served by the one
       # pin: ``${runquota-src}`` still coerces to the fetched source root (so
       # ``RUNQUOTA_SRC`` and every ``--path:`` into ``libs/*/src`` are

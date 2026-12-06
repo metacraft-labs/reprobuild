@@ -340,7 +340,12 @@ nim-stackable-hooks
 # quietly off where the host cannot, which `hostPlacementRoot` relies on
 # through `enforcementCgroupsSetting`, `DefaultCgroupsOn` and
 # `switchByDefault`), and the launcher's wait woken at the command's exit.
-runquota=c2fef08f8516c4406955273867616467f1852cb6
+# Moved to 2fdfbefb (2026-12-01), runquota's `rq-heavy-work-m26-engine-client`
+# tip, with `runquota-src` in flake.nix and flake.lock, ON THIS FEATURE BRANCH
+# ONLY: the engine's nested-build support needs its sub-lease offer, bridge
+# joining and reporting sub-leases, which are not on `agents` yet. Back to
+# `agents` with the flake input once they land there.
+runquota=2fdfbefb73d99a303ea0bbe1c1937e2b1965e7dd
 nim-shm-queue
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
