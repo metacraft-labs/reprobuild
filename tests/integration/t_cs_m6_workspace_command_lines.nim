@@ -61,11 +61,18 @@ proc reproBinary(): string =
     "reprobuild.apps.repro")
 
 type Scratch = object
-  cwd, home: string
+  root, cwd, home: string
   env: seq[(string, string)]
 
 proc newScratch(): Scratch =
-  result.cwd = createTempDir("repro-ws-cli-cwd-", "")
+  # ``cwd`` sits one level inside a private ``root`` rather than directly in
+  # ``$TMPDIR``: the retired-flag case runs ``repro branch ../x`` from it and
+  # asserts ``../x`` was not created, and ``../x`` must be a path this case
+  # owns. Directly under ``$TMPDIR`` it was the host-shared ``$TMPDIR/x``,
+  # so a ``/tmp/x`` any other process had created failed the case.
+  result.root = createTempDir("repro-ws-cli-", "")
+  result.cwd = result.root / "cwd"
+  createDir(result.cwd)
   result.home = createTempDir("repro-ws-cli-home-", "")
   let home = result.home
   result.env = @[("HOME", home), ("XDG_STATE_HOME", home / "state"),
@@ -80,7 +87,7 @@ proc newScratch(): Scratch =
     ("PATH", reproBinary().parentDir & PathSep & getEnv("PATH"))]
 
 proc dispose(s: Scratch) =
-  removeDir(s.cwd)
+  removeDir(s.root)
   removeDir(s.home)
 
 proc run(s: Scratch; argv: openArray[string]): tuple[code: int,
