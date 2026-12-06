@@ -187,6 +187,13 @@ type
       ## The leases of the actions this one waited for, declared by the
       ## engine (`declareAfter`) and sent with the finish for sizing replay.
 
+  ReproRunQuotaUpgradeRequired* = object of ReproRunQuotaError
+    ## This process runs under a parent lease (`RUNQUOTA_PARENT_LEASE`) and
+    ## its daemon predates sub-leases. The build stops here rather than take
+    ## host leases, which would wait behind the reservation its own ancestor
+    ## holds. Never a reason to fall back to running without RunQuota: the
+    ## daemon is there, it is only too old.
+
   ReproDirectRunningProcess* = object
     ## A directly launched command that uses RunQuota's argv-preserving,
     ## output-draining process backend without acquiring a daemon lease.
@@ -759,13 +766,18 @@ proc unusableParentText(parent: ParentLeaseRef; reason: string): string =
     reason & "); taking host leases"
 
 proc parentForSession(client: RunQuotaClient): Option[ParentLeaseRef] =
-  ## The inherited parent this session's leases are sub-leases of, or none:
-  ## no variable, or a daemon that predates sub-leases (which is said).
+  ## The inherited parent this session's leases are sub-leases of, or none
+  ## when there is no variable. Raises `ReproRunQuotaUpgradeRequired` when
+  ## there is one and the daemon predates sub-leases: a host lease would
+  ## wait behind the reservation that parent already holds, for ever when it
+  ## holds the whole budget, so the build stops and names the upgrade, as
+  ## every supervising client does (`subLeaseUpgradeRefusal`). A parent the
+  ## daemon does not know is another matter: that one falls back to host
+  ## leases when the daemon says so (`leaseWaiting`, `parentRefused`).
   result = parentLeaseFromEnvironment()
   if result.isSome and not client.supportsSubLeases():
-    stderr.writeLine("repro: the RunQuota daemon predates sub-leases; " &
-      "taking host leases although " & ParentLeaseEnvVar & " is set")
-    result = none(ParentLeaseRef)
+    raise newException(ReproRunQuotaUpgradeRequired,
+      "repro: " & client.subLeaseUpgradeRefusal(result.get()))
 
 proc leaseWaiting(session: var RunQuotaSession;
                   parent: var Option[ParentLeaseRef];
@@ -3285,6 +3297,11 @@ proc openRunQuotaSession*(name = "reprobuild action";
     result.nextCandidateId = 1'u64
     result.active = true
     result.parent = parentForSession(result.client)
+  except ReproRunQuotaUpgradeRequired:
+    # The daemon answered; it is only too old for this build's parent. Not
+    # a connection failure, which a caller may answer by running unleased.
+    result.client.close()
+    raise
   except CatchableError as err:
     result.client.close()
     var raised = newException(ReproRunQuotaConnectError, err.msg)

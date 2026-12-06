@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3479,
+    "nimTestBinaries": 3480,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3543
+    "testEntries": 3544
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,7 +1941,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1997,
+      "integration": 1998,
       "platform/destructive": 213,
       "pure unit": 877,
       "unclassified": 423
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3479,
+    "nimTestBinaryCount": 3480,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3543
+    "testEntryCount": 3544
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -61621,6 +61621,25 @@
       "source": "tests/integration/t_repro_reap_verb_is_dispatched.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repro_runquota_refuses_a_daemon_without_sub_leases",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "runquotaTestKnobs"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_runquota"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_repro_runquota_refuses_a_daemon_without_sub_leases.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -26325,6 +26325,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         let declaration = declareRunQuotaPools(inlineRunQuotaSession,
           runQuotaPools)
         reportPoolDeclarationUnsupported(declaration, runQuotaPoolNames)
+    except ReproRunQuotaUpgradeRequired:
+      # The daemon is reachable but predates sub-leases, and this build
+      # runs under a parent lease: it stops, naming the upgrade. Never the
+      # unleased fallback below, which is for a daemon that is not there.
+      runQuotaDaemonReachable = some(true)
+      raise
     except CatchableError as err:
       runQuotaDaemonReachable = some(false)
       if config.fallbackToRunQuotaBypass:

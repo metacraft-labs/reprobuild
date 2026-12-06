@@ -1037,6 +1037,12 @@ proc definesFor(edge: TestEdge): seq[string] =
   if edge.source in ["tests/unit/t_source_fetch_tool_metadata.nim",
                      "tests/unit/t_install_mirror_tool_metadata.nim"]:
     result.add("reproInterfaceMode")
+  # RunQuota's client-library test knobs (`RUNQUOTA_TEST_DAEMON_MINOR`), which
+  # a shipped binary never reads: this case makes the client meet a daemon
+  # older than sub-leases the way RunQuota's own tests do.
+  if edge.source ==
+      "tests/integration/t_repro_runquota_refuses_a_daemon_without_sub_leases.nim":
+    result.add("runquotaTestKnobs")
 
 # ---------------------------------------------------------------------------
 # Test-Binary-Grouping M2: which sources share a binary.

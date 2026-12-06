@@ -33793,6 +33793,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g14",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_repro_runquota_refuses_a_daemon_without_sub_leases.nim",
+    binary: "build/test-bin/t_repro_runquota_refuses_a_daemon_without_sub_leases",
+    defines: @["runquotaTestKnobs"],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "tests/integration/t_repro_runtime_dlopen_without_library_path.nim",
     binary: "build/test-bin/t_repro_runtime_dlopen_without_library_path",
     defines: @[],
