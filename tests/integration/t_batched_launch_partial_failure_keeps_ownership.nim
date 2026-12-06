@@ -575,8 +575,18 @@ suite "a keyed action in a batch is recorded when it starts":
     for res in run.results:
       checkpoint(res.id & " " & $res.status & ": " & res.stderr)
     checkpoint("build took " & $elapsed & " s")
-    # Vacuity guard: the second member really was held up past the window
-    # in which the first looked for its record.
+    # Vacuity guards: both were in one batch -- the keyed action launched,
+    # and the batch then failed on the second member's static-capacity
+    # deadlock -- and the second member was held up past the window in
+    # which the first looked for its record.
+    var keyedLaunched, hugeDeadlocked = false
+    for res in run.results:
+      if res.id == "a-keyed":
+        keyedLaunched = res.launched
+      elif res.id == "z-huge":
+        hugeDeadlocked = "static-capacity deadlock" in res.stderr
+    check keyedLaunched
+    check hugeDeadlocked
     check elapsed >= 3.0
     check not fileExists(markers / "z-huge.started")
     let observed = markers / "a-keyed.observed"

@@ -3324,9 +3324,20 @@ proc close*(session: ReproRunQuotaSession) =
     session.client.close()
     session.active = false
 
+type ReproRunQuotaLaunchedHook* = proc (processId: int) {.closure.}
+  ## Told a started child's pid the moment its process exists: after the
+  ## fork, before RunQuota is told the lease runs (`markRunning`, a round
+  ## trip to the daemon with no deadline of its own). A caller that must
+  ## record what it started -- a canonical work key records the process tree
+  ## that writes its work tree -- learns of the child before anything can
+  ## hold the start up, and even when the start then fails and its rollback
+  ## cannot stop the child. An exception from the hook fails the start,
+  ## which then cancels the child it launched.
+
 proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
                               lease: RunQuotaLease;
-                              command: ReproCommandSpec):
+                              command: ReproCommandSpec;
+                              onLaunched: ReproRunQuotaLaunchedHook = nil):
     ReproRunQuotaRunningProcess =
   if not session.active:
     raise newException(ReproRunQuotaError, "runquota session is not active")
@@ -3344,6 +3355,8 @@ proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
     spec.applyActionMemoryCap(cap)
     child = launchProcess(spec)
     launched = true
+    if onLaunched != nil:
+      onLaunched(int(child.info.processId))
     lease.markRunning(
       childProcessId = child.info.processId,
       processGroupId = child.info.processGroupId,
@@ -3428,7 +3441,9 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
                             command: ReproCommandSpec;
                             attempts: var int;
                             backoffMs: var int;
-                            firstDeniedMs: var int): ReproRunQuotaOffer =
+                            firstDeniedMs: var int;
+                            onLaunched: ReproRunQuotaLaunchedHook = nil):
+    ReproRunQuotaOffer =
   ## A denied lease is retried with backoff until the daemon grants or queues
   ## it, bounded by the static-capacity deadlock deadline. Protocol failures
   ## and requests that remain impossible beyond that deadline raise.
@@ -3458,7 +3473,8 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
         try:
           return ReproRunQuotaOffer(
             kind: rqokStarted,
-            running: session.startGrantedWithRunQuota(decision.lease, command))
+            running: session.startGrantedWithRunQuota(decision.lease, command,
+              onLaunched))
         except ReproRunQuotaRolledBackLaunchError as err:
           # Keeps its kind: the command did start before it was rolled back.
           raise newException(ReproRunQuotaRolledBackLaunchError, err.msg)
@@ -3590,14 +3606,22 @@ proc rollbackBatchOwnership(offers: var seq[ReproRunQuotaOffer];
       unresolvedPids.join(", ") & "]")
 
 type ReproRunQuotaStartedHook* = proc (index, processId: int) {.closure.}
-  ## Told, as soon as a batch member's process has started and before the
-  ## batch moves on to the next member, which input it was and its pid. A
-  ## batch can go on for a long time after a start (a later member that is
-  ## denied is retried with backoff), and a caller that must record what it
-  ## started (a canonical work key records the process tree that writes its
-  ## work tree) cannot wait for the whole batch to return. The hook must not
-  ## raise: an exception from it fails the batch, which rolls back what it
+  ## Told which batch member's process was just launched, and its pid, the
+  ## moment that process exists (see `ReproRunQuotaLaunchedHook`): before
+  ## RunQuota is told it runs and before the batch moves on to the next
+  ## member. A batch can go on for a long time after a start (a later member
+  ## that is denied is retried with backoff), and a caller that must record
+  ## what it started (a canonical work key records the process tree that
+  ## writes its work tree) cannot wait for the whole batch to return. An
+  ## exception from the hook fails the batch, which rolls back what it
   ## started.
+
+proc memberLaunchHook(onStarted: ReproRunQuotaStartedHook;
+                      index: int): ReproRunQuotaLaunchedHook =
+  ## `onStarted` bound to batch member `index`, or nil without one.
+  if onStarted == nil:
+    return nil
+  result = proc (processId: int) = onStarted(index, processId)
 
 proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
                              requests: openArray[ReproResourceRequest];
@@ -3669,10 +3693,9 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokStarted,
             running: session.startGrantedWithRunQuota(
-              decision.lease, commands[inputIndex]))
+              decision.lease, commands[inputIndex],
+              memberLaunchHook(onStarted, inputIndex)))
           startingIndex = -1
-          if onStarted != nil:
-            onStarted(inputIndex, result[inputIndex].running.processId())
         elif decision.lease.active and decision.queued:
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokQueued,
@@ -3701,10 +3724,9 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           startingIndex = inputIndex
           result[inputIndex] = session.offerWithRunQuotaRetry(
             requests[inputIndex], commands[inputIndex], deniedRetryAttempts,
-            deniedRetryBackoff, firstDeniedMs)
+            deniedRetryBackoff, firstDeniedMs,
+            memberLaunchHook(onStarted, inputIndex))
           startingIndex = -1
-          if onStarted != nil and result[inputIndex].kind == rqokStarted:
-            onStarted(inputIndex, result[inputIndex].running.processId())
       processed += chunk
   except CatchableError as err:
     # The partial ``result`` never reaches the caller, so nothing else can
@@ -4214,7 +4236,8 @@ proc runQuotaSelfBlockedMessage*(actions: openArray[string];
 
 proc startGrantedWithRunQuota*(session: ReproRunQuotaSession;
                                queued: var ReproRunQuotaQueuedProcess;
-                               grant: ReproRunQuotaGrant):
+                               grant: ReproRunQuotaGrant;
+                               onLaunched: ReproRunQuotaLaunchedHook = nil):
     ReproRunQuotaRunningProcess =
   if not queued.active:
     raise newException(ReproRunQuotaError, "runquota queued process is not active")
@@ -4224,7 +4247,7 @@ proc startGrantedWithRunQuota*(session: ReproRunQuotaSession;
     raise newException(ReproRunQuotaError,
       "runquota denied queued lease: " & grant.diagnostic)
   queued.active = false
-  session.startGrantedWithRunQuota(grant.lease, queued.command)
+  session.startGrantedWithRunQuota(grant.lease, queued.command, onLaunched)
 
 proc cancelQueued*(queued: var ReproRunQuotaQueuedProcess) =
   if not queued.active:
