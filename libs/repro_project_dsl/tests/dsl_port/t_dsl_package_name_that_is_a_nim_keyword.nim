@@ -59,6 +59,18 @@ package "method":
       source = "tests/keyword/single.nim",
       binary = "build/keyword/single")
 
+# A consumer of that binding: its `uses:` names the keyword package, and its
+# reference reaches it through the derived value identifier.
+package methodConsumer:
+  uses:
+    "method"
+  build:
+    # `typeof` types the reference without reading it: outside provider mode
+    # this body runs at module init, before any producer body has published
+    # its value, and a read there raises the accessor's build-order error.
+    let viaDerived = default(typeof(pkg_method.build.singleEdge))
+    discard viaDerived
+
 # The backtick-quoted spelling the issue also tried.
 package `out`:
   discard
@@ -142,9 +154,15 @@ suite "package names that are Nim keywords":
     check declared(pkg_is_not)
 
   test "the cross-project binding resolves through the derived identifier":
-    check compiles(pkg_method.build.singleEdge)
-    check compiles(PackageBuild["method"]().singleEdge)
-    check not compiles(pkg_method.build.noSuchBinding)
+    # ``methodConsumer`` declares ``uses: "method"`` and reads the binding through
+    # the derived identifier; the storage its own binding lifts to exists
+    # only if that reference typed, which needs the macro to recognise
+    # ``pkg_method`` as the value identifier of its ``uses:`` entry.
+    check declared(composeBindingInit_methodConsumer_viaDerived)
+    check compiles(UsesAuthorizedBuild["method"]().singleEdge)
+    check not compiles(UsesAuthorizedBuild["method"]().noSuchBinding)
+    # Outside every package the reference is refused: no ``uses:`` names it.
+    check not compiles(pkg_method.build.singleEdge)
 
   test "depends_on records a quoted keyword name without its quotes":
     var deps: seq[string] = @[]

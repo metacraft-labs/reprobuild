@@ -125,11 +125,11 @@ proc build(name: string; caches: openArray[string];
     (false, "never installed: the fetcher answers none")
   config.portableMemoLookup = proc (roots: seq[LogicalRoot]; weakHex: string;
       resolve: IdentityResolver; nixStore: NixStoreResolver;
-      nixStorePrefetch: NixStorePrefetch): Option[PortableMemoRecord] {.gcsafe,
+      nixStorePrefetch: NixStorePrefetch): PortableMemoLookupResult {.gcsafe,
       closure.} =
     {.cast(gcsafe).}:
       inc offered.remoteLookup
-    none(PortableMemoRecord)
+    PortableMemoLookupResult(hit: none(PortableMemoRecord))
 
   let run = runBuild(graph(@[action], newSeq[BuildPool]()), config)
   require run.results.len == 1

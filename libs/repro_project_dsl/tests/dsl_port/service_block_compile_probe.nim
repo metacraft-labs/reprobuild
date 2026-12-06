@@ -76,7 +76,9 @@ proc mentions*(probe: ServiceCompileProbeResult; text: string): bool =
   probe.output.contains(text)
 
 proc checkConsumerWithProducer*(producerSelector, producerSource,
-                                consumerSource, tag: string):
+                                consumerSource, tag: string;
+                                consumerSiblings: openArray[
+                                  (string, string)] = []):
     ServiceCompileProbeResult =
   ## Shared-Development-Services L3: write a PRODUCER project and a
   ## CONSUMER recipe as workspace siblings and run ``nim check`` on the
@@ -125,6 +127,9 @@ proc checkConsumerWithProducer*(producerSelector, producerSource,
   ## only the consumer module differs between them, so the library half
   ## is compiled once.
   ##
+  ## ``consumerSiblings`` are further ``(file name, source)`` modules
+  ## written beside the consumer -- a helper module it imports.
+  ##
   ## Test-double policy: NO mocks. Two real recipes on a real filesystem,
   ## compiled by the real ``nim``.
   let scratch = repoRoot() / "build" /
@@ -137,6 +142,8 @@ proc checkConsumerWithProducer*(producerSelector, producerSource,
   writeFile(scratch / producerSelector / "repro.nim", producerSource)
   let consumerPath = scratch / "consumer" / "recipe.nim"
   writeFile(consumerPath, consumerSource)
+  for (fileName, source) in consumerSiblings:
+    writeFile(scratch / "consumer" / fileName, source)
   let nimcache = repoRoot() / "build" /
     ("l3-consumer-probe-nimcache-" & $getCurrentProcessId())
   let (output, exitCode) = execCmdEx(

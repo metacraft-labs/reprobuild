@@ -63,6 +63,18 @@ package "3dProducer":
       source = "tests/digit/single.nim",
       binary = "build/digit/single")
 
+# A consumer of that binding: its `uses:` names the digit-led package, and its
+# reference reaches it through the derived value identifier.
+package digitConsumer:
+  uses:
+    "3dProducer"
+  build:
+    # `typeof` types the reference without reading it: outside provider mode
+    # this body runs at module init, before any producer body has published
+    # its value, and a read there raises the accessor's build-order error.
+    let viaDerived = default(typeof(pkg_3d_producer.build.singleEdge))
+    discard viaDerived
+
 # `depends_on` names a package the way `package` does.
 depends_on "3dProducer":
   "7zip"
@@ -115,9 +127,15 @@ suite "package names starting with a digit":
     check declared(pkg_3d_producer)
 
   test "the cross-project binding resolves through the derived identifier":
-    check compiles(pkg_3d_producer.build.singleEdge)
-    check compiles(PackageBuild["3dProducer"]().singleEdge)
-    check not compiles(pkg_3d_producer.build.noSuchBinding)
+    # ``digitConsumer`` declares ``uses: "3dProducer"`` and reads the binding through
+    # the derived identifier; the storage its own binding lifts to exists
+    # only if that reference typed, which needs the macro to recognise
+    # ``pkg_3d_producer`` as the value identifier of its ``uses:`` entry.
+    check declared(composeBindingInit_digitConsumer_viaDerived)
+    check compiles(UsesAuthorizedBuild["3dProducer"]().singleEdge)
+    check not compiles(UsesAuthorizedBuild["3dProducer"]().noSuchBinding)
+    # Outside every package the reference is refused: no ``uses:`` names it.
+    check not compiles(pkg_3d_producer.build.singleEdge)
 
   test "depends_on records a quoted package name without its quotes":
     var deps: seq[string] = @[]

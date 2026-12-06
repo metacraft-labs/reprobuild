@@ -7794,6 +7794,24 @@ proc memoryCapWarningLines*(buildResult: BuildRunResult): seq[string] =
         "; Reprobuild's actions run without it"
        else: "; no peak is recorded for the actions of this build"))
 
+proc portableCacheWarningLines*(buildResult: BuildRunResult): seq[string] =
+  ## The build output's portable-cache warning: AT MOST ONE line, naming the
+  ## first remote portable lookup of the build that could not get a
+  ## configured cache's answer (Binary-Caches.md §"Preferred Consumption
+  ## Model"). An unreachable cache fails every edge's lookup for the same
+  ## reason, so the build says it once; each edge's trace carries its own
+  ## `portable-lookup-failed`.
+  if buildResult.portableLookupFailure.len > 0:
+    result.add("repro build: WARNING portable cache lookup failed: " &
+      buildResult.portableLookupFailure.strip(leading = false) &
+      "; edges it could not answer for run here")
+
+proc portableCacheReportJson*(buildResult: BuildRunResult): JsonNode =
+  ## The report's `portableCache` member (CLI/build.md §"Persist" and
+  ## §"The failure report"): `lookupFailed` is the build's first portable
+  ## lookup that could not get a configured cache's answer, or "".
+  %*{"lookupFailed": buildResult.portableLookupFailure}
+
 proc runQuotaReportJson*(bypassed: bool;
     memoryCap = newJNull()): JsonNode =
   ## RA-13: machine-readable resource-authority status for the run report.
@@ -8354,6 +8372,7 @@ proc emitBuildReport(sink: var BuildReportSink;
     memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
       buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
       buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+  sink.member("portableCache", portableCacheReportJson(buildResult))
   sink.member("stats", statsJson(buildResult.stats))
 
 proc buildReportJson*(context: BuildReportProviderContext;
@@ -8555,6 +8574,7 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
       memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
         buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
         buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+    sink.member("portableCache", portableCacheReportJson(buildResult))
     commitStreamedReport(sink)
   finally:
     abandonStreamedReport(sink)
@@ -14913,6 +14933,10 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     # without failing it, and once per build a cap that applies but is not
     # enforced.
     for line in memoryCapWarningLines(runResult):
+      logSummary(line)
+    # A configured portable cache that could not be asked, once per build
+    # (Binary-Caches.md §"Preferred Consumption Model").
+    for line in portableCacheWarningLines(runResult):
       logSummary(line)
     # STAGE 2: report the undeclared-environment population beside the
     # resource-authority line, for the same reason — a state the build
@@ -47079,14 +47103,27 @@ proc daemonBuildRequestBypassesRunQuota(rawArgs: openArray[string]): bool =
   ## ``--no-runquota`` (the last of it and ``--runquota`` wins, which the
   ## parser already settles into ``noRunquota``), or ``--dry-run`` without an
   ## explicit ``--runquota`` -- the rule ``repro build`` applies to itself.
-  ## Read with the parser the worker reads the request with
-  ## (``buildRequestOf``). Arguments it rejects bypass nothing; the build
-  ## then reports them itself.
-  let request = buildRequestOf(rawArgs)
-  if request.isNone:
-    return false
-  let c = request.get
-  c.noRunquota or (c.dryRun and not c.runquota)
+  ##
+  ## Read with the very parse the worker builds the request with
+  ## (``loadBuildCommandLine``, which also reads the variables the flags
+  ## declare), so it is called after the request's environment is
+  ## installed. A command line that parse REJECTS bypasses RunQuota too:
+  ## the worker refuses it with the usage error before anything could
+  ## connect, so the daemon's credentials cannot stand in its way either.
+  ## Declining it instead handed the line to the client's engine, which
+  ## refused it itself -- the same text, but no longer the daemon's
+  ## diagnostic, so a thin client's routed refusal differed from every
+  ## other routed one (issue
+  ## 2026-12-06-a-routed-repro-build-refusal-lacks-the-thin-client-s-progress-line-clear).
+  ## Any other failure of the parse proves nothing about the line, and
+  ## bypasses nothing.
+  try:
+    let c = loadBuildCommandLine(rawArgs).conf
+    c.noRunquota or (c.dryRun and not c.runquota)
+  except CliUsageError:
+    true
+  except CatchableError:
+    false
 
 proc daemonRunQuotaEndpointDecline(command: string;
                                    argsBypass = false): string =
@@ -85618,6 +85655,11 @@ type
       ## a selective query flag does not ask for it.
     report: ReportSpec    ## Opt-in ``--write-report[=PATH]`` artifact.
 
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro workspace status` and `repro health` resolve
+  ## the workspace they act on the way `repro branch` and `repro switch` do
+  ## (defined below).
+
 proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     WorkspaceStatusArgs =
   ## ``repro workspace status`` from its configuration. With no section
@@ -85641,8 +85683,17 @@ proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     result.aheadBehind = true
     result.unmerged = true
     result.hooks = true
-  result.workspaceRoot =
-    if c.workspaceRoot.len > 0: absolutePath(c.workspaceRoot) else: getCurrentDir()
+  # Without ``--workspace-root`` the reported workspace is the one that
+  # encloses the current directory (``resolveInvokedWorkspaceRoot``), as for
+  # `repro branch`, `repro switch` and `repro health`: every workspace verb
+  # finds its workspace from the current directory. Taken verbatim, a run
+  # from inside a member checkout that carries its own committed
+  # ``repro.lock`` resolved that member as a manifest-optional workspace of
+  # its own: the listing named it as the workspace, swept only its few lock
+  # siblings, and ``--fix`` -- a repair route for a checkout whose shared
+  # cache was deleted -- never reached the checkouts the real workspace
+  # declares beneath it.
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(c.workspaceRoot)
 
 proc resolveWorkspaceStatusProject(parsed: WorkspaceStatusArgs):
     tuple[resolved: ResolvedProject;
@@ -86254,10 +86305,6 @@ type
     staleIndexCheckouts: seq[tuple[checkout, commonDir: string]]
       ## ``clone-integrity``: the checkouts whose multi-pack-index names a
       ## missing pack, with the common directory ``--fix`` rewrites it in.
-
-proc resolveInvokedWorkspaceRoot(explicit: string): string
-  ## Forward declaration: `repro health` resolves the workspace it diagnoses
-  ## the way `repro branch` and `repro switch` do (defined below).
 
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
@@ -87357,9 +87404,9 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     # cannot persist anything — and an `ok` arm (no store records at all, say)
     # is raised to `warn`, because a refused consume is not healthy.
     # A directory that cannot be listed is reported the same way, never read
-    # as empty: it may hold an address whose consumes are being refused. A
-    # file whose name holds no address is reported too: the directory is not
-    # resolved while it is there.
+    # as empty: it may hold an address whose consumes are being refused. An
+    # entry that is not a quarantined record file is reported too: the
+    # directory is not resolved while it is there.
     var quarantinedAddrs: seq[QuarantinedAddress] = @[]
     var unidentified: seq[string] = @[]
     var listError = ""
@@ -87382,8 +87429,8 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
             "moved aside; a consume of each fails until an operator " &
             "resolves it: " & formatFindingList(items, verbose))
         if unidentified.len > 0:
-          result.add(". Unidentified quarantined file(s), whose name holds " &
-            "no address: " & formatFindingList(unidentified, verbose))
+          result.add(". Unidentified quarantined entries, which are not " &
+            "quarantined record files: " & formatFindingList(unidentified, verbose))
         if listError.len > 0:
           result.add(". Quarantine unlistable, so a quarantined address " &
             "may be hidden there: " & listError)
@@ -87397,14 +87444,14 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         row.status = hsWarn
       var fixes: seq[string] = @[]
       if quarantinedAddrs.len > 0 or unidentified.len > 0:
-        fixes.add(quarantinedAddressRemedy(storeRoot))
+        fixes.add("for each quarantined file: " &
+          quarantinedAddressRemedy(storeRoot))
       if listError.len > 0:
         fixes.add("make " & storeRoot / QuarantineDirName &
-          " readable by this user, then re-run " & self & " health")
-      let fix = fixes.join("; ")
-      row.remedy =
-        if row.remedy.len > 0: row.remedy & "; for each quarantined address: " & fix
-        else: fix
+          " a directory this user can read (or remove what stands in its place), then re-run " & self & " health")
+      if row.remedy.len > 0:
+        fixes.insert(row.remedy, 0)
+      row.remedy = fixes.join("; ")
       checks[^1] = row
 
   # 3. Store health. The content-addressed store root must be present
@@ -118099,10 +118146,16 @@ proc monitorsAnAction(args: openArray[string]): bool =
   ##   * ``REPRO_INVOKING_CLI`` and ``REPRO_SHARED_POOL_CLI``, which name
   ##     this image to what IT starts. The action is started by the monitor
   ##     on the engine's behalf and gets what the engine composed for it:
-  ##     the engine's own values when it inherits, none when it is isolated.
+  ##     the engine's own values when it inherits, none when it is isolated;
+  ##   * the scoping of ``REPRO_PUBLIC_CLI_PATH`` to this install
+  ##     (``scopePublicCliPathToRunningInstall``), which REMOVES a value that
+  ##     names another install. The engine already scoped its own value at its
+  ##     entry, so a value naming another install here is one the action
+  ##     declared (a test that runs a different install's ``repro``), and
+  ##     removing it would take a declared variable away from the action.
   ##
   ## The monitor needs none of them itself: it compiles nothing, wires no
-  ## shared pool, and calls no provider back.
+  ## shared pool, calls no provider back and spawns no ``repro``.
   args.len >= internalIoMonitorArgs.len and
     args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
 
@@ -118224,9 +118277,12 @@ proc runThinApp*(programName: string): int =
   ## engine names, spawns and bakes into managed hooks ITS OWN image, and its
   ## children do not inherit the other install's
   ## (``scopePublicCliPathToInstallOf``).
-  discard scopePublicCliPathToRunningInstall(
-    [stagedDaemonSourceImage(commandLineParams())])
   let monitoringAnAction = monitorsAnAction(commandLineParams())
+  # Not under the monitor, whose environment is the action's
+  # (``monitorsAnAction``).
+  if not monitoringAnAction:
+    discard scopePublicCliPathToRunningInstall(
+      [stagedDaemonSourceImage(commandLineParams())])
   if programName == "repro":
     markRunningImageAsReproCli()
     # M5 rules 1 and 3: the project's pins are applied BEFORE dispatch, so a

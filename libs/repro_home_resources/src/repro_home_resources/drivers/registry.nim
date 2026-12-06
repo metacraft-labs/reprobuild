@@ -224,6 +224,20 @@ proc resolveRegistryWriteTarget*(subkey, name, operation: string):
   enforceTestRegistryFence(subkey, name, operation)
   RegistryTarget(kind: rtkRealHive)
 
+proc registryDriverReachable*(): bool =
+  ## Whether the apply and rollback pipelines may drive this driver's
+  ## writes and deletes: always on Windows; elsewhere only while the
+  ## `REPRO_REGISTRY_ROOT` fake hive is set. Off Windows the real hive
+  ## does not exist, so a production apply there records a registry
+  ## resource without writing it, exactly as before; with the seam set,
+  ## the writes reach the fake hive that `observeRegistryValue` already
+  ## reads, so a test on any host sees the same apply/rollback behaviour
+  ## Windows has.
+  when defined(windows):
+    true
+  else:
+    registryRootOverride().len > 0
+
 proc normalizeSubkey(subkey: string): string =
   ## Windows treats subkeys case-insensitively; mirror that by
   ## lowercasing each path component. Also normalize both `\` and
@@ -597,3 +611,105 @@ else:
     result.present = false
     result.digest = zeroDigest()
     result.rawBytes = @[]
+
+# ---------------------------------------------------------------------------
+# Pre-write image: what a value was before Reprobuild first wrote it.
+# ---------------------------------------------------------------------------
+#
+# Home-Profile-Resource-Lifecycle.md §`windows.registryValue`: "Rollback
+# restores `preWriteValue` if the value existed before the apply;
+# otherwise deletes the value". A digest cannot be written back, so the
+# binding keeps the value itself -- its type and data -- in the record's
+# `recordedAttributes` blob (Home-Profile-Generations-And-State.md
+# §`ResourceBinding`). Layout:
+#
+#   ""                                       absent before (or a record
+#                                            written before this field
+#                                            existed): rollback deletes
+#   "RPV1" [u32 regType LE] [raw value bytes] present before: rollback
+#                                            writes it back
+#
+# The raw bytes are what `RegQueryValueExW` returned, so the restore hands
+# `RegSetValueExW` the same type and bytes and the value is byte-identical.
+
+const RegistryPreImageMagic = "RPV1"
+
+type RegistryPreImage* = object
+  present*: bool
+  regType*: uint32
+  bytes*: seq[byte]
+
+proc encodeRegistryPreImage*(present: bool; regType: uint32;
+                             bytes: openArray[byte]): seq[byte] =
+  ## The `recordedAttributes` blob for a value observed as given.
+  if not present:
+    return @[]
+  result = newSeqOfCap[byte](RegistryPreImageMagic.len + 4 + bytes.len)
+  for ch in RegistryPreImageMagic:
+    result.add(byte(ord(ch)))
+  for shift in [0, 8, 16, 24]:
+    result.add(byte((regType shr shift) and 0xff))
+  for b in bytes:
+    result.add(b)
+
+proc decodeRegistryPreImage*(blob: openArray[byte]): RegistryPreImage =
+  ## Inverse of `encodeRegistryPreImage`. An empty blob is an absent
+  ## pre-image. A non-empty blob that is not one raises: rollback must not
+  ## guess at what to write into the user's registry.
+  if blob.len == 0:
+    return RegistryPreImage(present: false)
+  let headerLen = RegistryPreImageMagic.len + 4
+  var magicOk = blob.len >= headerLen
+  if magicOk:
+    for i, ch in RegistryPreImageMagic:
+      if blob[i] != byte(ord(ch)):
+        magicOk = false
+        break
+  if not magicOk:
+    raiseResourceDriver("recordedAttributes", "windows.registryValue",
+      "decodeRegistryPreImage",
+      "recorded pre-write image is not an RPV1 blob (" & $blob.len &
+      " bytes)")
+  let m = RegistryPreImageMagic.len
+  result.present = true
+  result.regType =
+    uint32(blob[m]) or (uint32(blob[m + 1]) shl 8) or
+    (uint32(blob[m + 2]) shl 16) or (uint32(blob[m + 3]) shl 24)
+  result.bytes = newSeq[byte](blob.len - headerLen)
+  for i in 0 ..< result.bytes.len:
+    result.bytes[i] = blob[headerLen + i]
+
+proc captureRegistryPreImage*(key, name: string): seq[byte] =
+  ## Read `HKCU\<key>\<name>` as it is now and encode it as a pre-write
+  ## image. Called before the driver's write; empty when the driver is not
+  ## reachable on this host (`registryDriverReachable`), since nothing is
+  ## written then either.
+  if not registryDriverReachable():
+    return @[]
+  let r = readRegistryValue(stripHkcuPrefix(key), name)
+  encodeRegistryPreImage(r.present, r.regType, r.bytes)
+
+proc splitRegistryIdentity*(identity: string):
+    tuple[ok: bool; subkey, name: string] =
+  ## `HKCU\<subkey>\<name>` (the recorded `realWorldIdentity`) split
+  ## into the HKCU-relative subkey and the value name.
+  let bs = identity.rfind('\\')
+  if bs <= 0:
+    return (false, "", "")
+  (true, stripHkcuPrefix(identity[0 ..< bs]), identity[bs + 1 .. ^1])
+
+proc reverseRegistryValueWrite*(identity: string;
+                                preImage: openArray[byte]) =
+  ## Undo every write Reprobuild made to the value: put its pre-write
+  ## image back, or delete it when it was absent before. Only the value
+  ## is touched, never its key, which may hold other values.
+  if not registryDriverReachable():
+    return
+  let id = splitRegistryIdentity(identity)
+  if not id.ok:
+    return
+  let pre = decodeRegistryPreImage(preImage)
+  if pre.present:
+    writeRegistryValue(id.subkey, id.name, pre.regType, pre.bytes)
+  else:
+    deleteRegistryValue(id.subkey, id.name)

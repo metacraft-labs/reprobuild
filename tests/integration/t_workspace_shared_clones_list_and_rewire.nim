@@ -837,6 +837,115 @@ suite "RA-5 — repro workspace shared-clones":
     check deadAlternates(leaf).len == 0
     check readAlternates(leaf) == @[canonical / "objects"]
 
+  test "workspace status run from inside a member checkout reports the enclosing workspace and repairs a nested borrower":
+    # `repro workspace status`, run from inside a member checkout without
+    # --workspace-root, used to take the current directory verbatim as the
+    # workspace. The member carries its own committed `repro.lock`, so it
+    # resolved as a manifest-optional workspace of its own: the listing named
+    # the member as `workspaceRoot` and swept only its lock siblings, and
+    # `status --fix` -- one of the two repair routes for a checkout whose
+    # shared cache was deleted -- never reached the checkouts the real
+    # workspace declares beneath it.
+    # The layout: `app` is a member with its own lock, `app/references/lib`
+    # a member nested in it whose canonical shared cache has been deleted.
+    let git = findExe("git")
+    require git.len > 0
+    let scratch = createTempDir("repro-status-from-member-", "")
+    defer: removeDir(scratch)
+    let libOrigin = scratch / "lib-origin.git"
+    let head = seedGitOrigin(git, libOrigin, scratch / "seed-lib")
+    let appOrigin = scratch / "app-origin.git"
+    discard requireGit(q(git) & " init --bare -b main " & q(appOrigin))
+    let appSeed = scratch / "seed-app"
+    discard requireGit(q(git) & " init -b main " & q(appSeed))
+    writeFile(appSeed / "repro.lock", "")
+    writeFile(appSeed / ".gitignore", "/references/\n")
+    discard requireGit(q(git) & " -C " & q(appSeed) &
+      " -c user.name=Tester -c user.email=tester@example.invalid" &
+      " add -A")
+    discard requireGit(q(git) & " -C " & q(appSeed) &
+      " -c user.name=Tester -c user.email=tester@example.invalid" &
+      " commit -m app")
+    discard requireGit(q(git) & " -C " & q(appSeed) & " push " &
+      q(appOrigin) & " main")
+
+    let ws = scratch / "ws"
+    createDir(ws / "projects")
+    createDir(ws / "repos")
+    writeFile(ws / "projects" / "ra5proj.toml",
+      "schema = \"reprobuild.workspace.project.v1\"\n\n" &
+      "[project]\nname = \"ra5proj\"\n\n" &
+      "[[remote]]\nname = \"app-origin\"\nfetch = \"" & fileUrl(appOrigin) &
+      "\"\n\n" &
+      "[[remote]]\nname = \"lib-origin\"\nfetch = \"" & fileUrl(libOrigin) &
+      "\"\n\n" &
+      "includes = [\n  \"repos/app.toml\",\n  \"repos/lib.toml\",\n]\n")
+    writeFile(ws / "repos" / "app.toml",
+      "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
+      "name = \"app\"\npath = \"app\"\nremote = \"app-origin\"\n" &
+      "mainline = \"main\"\n")
+    writeFile(ws / "repos" / "lib.toml",
+      "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
+      "name = \"lib\"\npath = \"app/references/lib\"\n" &
+      "remote = \"lib-origin\"\nmainline = \"main\"\n")
+    let cache = scratch / "canonical"
+    let env = @[("REPRO_WORKSPACE_CLONES", cache)]
+    let bin = reproBinary()
+    let inited = runShell(shellCommand(@[bin, "ws", "init", "ra5proj",
+      "--workspace-root=" & ws], env))
+    checkpoint inited.output
+    require inited.code == 0
+    let app = ws / "app"
+    let leaf = app / "references" / "lib"
+    require fileExists(app / "repro.lock")
+    require dirExists(leaf / ".git")
+    let listing = runShell(shellCommand(@[bin, "ws", "shared-clones", "list",
+      "ra5proj", "--workspace-root=" & ws, "--json"], env))
+    require listing.code == 0
+    var canonical = ""
+    for entry in parseJson(listing.output)["repos"]:
+      if entry["path"].getStr() == "app/references/lib":
+        canonical = entry["sharedBarePath"].getStr()
+    require canonical.len > 0
+    require readAlternates(leaf) == @[canonical / "objects"]
+    removeDir(cache)
+    let broken = runCmd(q(git) & " -C " & q(leaf) & " status --porcelain")
+    checkpoint broken.output
+    require broken.code != 0
+
+    # No --workspace-root: the operator stands inside the member checkout.
+    let reported = runShellSplit(shellCommand(@[bin, "workspace", "status",
+      "--json"], env), cwd = app)
+    checkpoint reported.stdout
+    checkpoint reported.stderr
+    let report = parseJson(reported.stdout)
+    check sameFile(report["workspaceRoot"].getStr(), ws)
+    check report["project"].getStr() == "ra5proj"
+    var paths: seq[string]
+    for repo in report["repos"]:
+      paths.add repo["path"].getStr()
+    check "app" in paths
+    check "app/references/lib" in paths
+    check "the shared cache it reads objects from no longer exists" in
+      reported.stdout
+    check "repro workspace status --fix" in reported.stdout
+    # Report-only: nothing was re-created or rewritten.
+    check not dirExists(canonical)
+    check readAlternates(leaf) == @[canonical / "objects"]
+
+    let fixed = runShell(shellCommand(@[bin, "workspace", "status", "--fix",
+      "--json"], env), cwd = app)
+    checkpoint fixed.output
+    check "no longer exists" notin fixed.output
+    check "could not re-wire" notin fixed.output
+    let readable = runCmd(q(git) & " -C " & q(leaf) & " status --porcelain")
+    checkpoint readable.output
+    check readable.code == 0
+    check readable.output.strip() == ""
+    check requireGit(q(git) & " -C " & q(leaf) & " rev-parse HEAD").strip() ==
+      head
+    check readAlternates(leaf) == @[canonical / "objects"]
+
   test "a deleted canonical cache is diagnosed without writes and repaired by status --fix":
     # Shared-Clone-Pool-Integrity §4.5, the common case: the checkout borrows
     # only from its own canonical pool and the whole cache root is deleted.

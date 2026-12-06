@@ -1923,6 +1923,27 @@ proc bindingOfLiveObject(address: string; desired: Resource;
   toResourceBinding(address, desired.kind, realWorldIdentity(desired),
     observed, observed.rawBytes, payloadKind, desired.lifecyclePolicy)
 
+proc registryPreImageOf(address: string; desired: Resource;
+    recordedBindings: OrderedTable[string, RecordedBinding]): seq[byte] =
+  ## The pre-write image (`drivers/registry.encodeRegistryPreImage`) the
+  ## new binding of a `windows.registryValue` carries, so that rollback can
+  ## put the value back as it was before Reprobuild first wrote it
+  ## (Home-Profile-Resource-Lifecycle.md §`windows.registryValue`).
+  ##
+  ## While the previous generation owns the same value, its image is
+  ## carried unchanged: the live value is then Reprobuild's own write (or a
+  ## drifted copy of it that `--reconcile-drift` is replacing), and taking
+  ## it as the "before" value would make a rollback past every generation
+  ## restore Reprobuild's data instead of the user's. Otherwise the value
+  ## is read now, before the driver writes it. Call before the write.
+  if address in recordedBindings:
+    let prev = recordedBindings[address]
+    if prev.kind == rkWindowsRegistryValue and
+        prev.resourceId == realWorldIdentity(desired) and
+        not isZeroDigest(prev.postWriteDigest):
+      return prev.recordedAttributes
+  captureRegistryPreImage(desired.registryKey, desired.registryName)
+
 proc previewStowItem(profileDir, homeDir: string;
                      entry: StowEntry;
                      recordedStow: Table[string, GeneratedFile]): PlanItem =
@@ -3764,6 +3785,11 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
             # Adopt the live bytes verbatim: preWrite == postWrite
             # == digest(observed). No driver write happened.
             rb = bindingOfLiveObject(action.address, desired, observed)
+            if desired.kind == rkWindowsRegistryValue:
+              # Adopted as it is: the value existed before, so rollback
+              # puts it back rather than deleting it.
+              rb.recordedAttributes = registryPreImageOf(action.address,
+                desired, recordedBindings)
             # `toResourceBinding` sets preWriteDigest from the
             # observed state when present — for adopt the pre- and
             # post-write digests are intentionally equal.
@@ -3803,7 +3829,8 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
               payloadKind:
                 if action.deferred: withDeferredMark(prev.payloadKind)
                 else: withoutDeferredMark(prev.payloadKind),
-              payloadBytes: prev.payloadBytes)
+              payloadBytes: prev.payloadBytes,
+              recordedAttributes: prev.recordedAttributes)
             appliedResourceBindings.add(rb)
             if action.deferred:
               result.deferred.add(action.address & " " & action.summary)
@@ -3824,18 +3851,26 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
             let desired = desiredResources.resources[action.address]
             let observed = observeResource(desired)
             if observed.present and desired.kind != rkMacosAppBundle:
-              appliedResourceBindings.add(
-                bindingOfLiveObject(action.address, desired, observed))
+              var rb = bindingOfLiveObject(action.address, desired, observed)
+              if desired.kind == rkWindowsRegistryValue:
+                rb.recordedAttributes = registryPreImageOf(action.address,
+                  desired, recordedBindings)
+              appliedResourceBindings.add(rb)
         of rakCreate, rakUpdate, rakReplace:
           let desired = desiredResources.resources[action.address]
           let identity = realWorldIdentity(desired)
           var preWrite = observeResource(desired)
+          # Taken before the driver writes, so it is the value as it was.
+          let registryPreImage =
+            if desired.kind == rkWindowsRegistryValue:
+              registryPreImageOf(action.address, desired, recordedBindings)
+            else: @[]
           # Drive the driver per kind.
           var postWriteBytes: seq[byte]
           var payloadKindStr = ""
           case desired.kind
           of rkWindowsRegistryValue:
-            when defined(windows):
+            if registryDriverReachable():
               let subkey = stripHkcuPrefix(desired.registryKey)
               let regType = registryValueKindToRegType(
                 desired.registryPayload.kind)
@@ -4022,9 +4057,10 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
                   "placement", err.msg)
             postWriteBytes = placed
             payloadKindStr = "app-bundle-identity"
-          let rb = toResourceBinding(action.address, desired.kind,
+          var rb = toResourceBinding(action.address, desired.kind,
             identity, preWrite, postWriteBytes, payloadKindStr,
             desired.lifecyclePolicy)
+          rb.recordedAttributes = registryPreImage
           appliedResourceBindings.add(rb)
         of rakDestroy:
           let prev = recordedBindings[action.address]
@@ -4033,7 +4069,7 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
           case prev.kind
           of rkWindowsRegistryValue:
             preWrite = observeRecorded(action.address, prev)
-            when defined(windows):
+            if registryDriverReachable():
               let bs = prev.resourceId.rfind('\\')
               if bs > 0:
                 let subkey = stripHkcuPrefix(prev.resourceId[0 ..< bs])
@@ -4188,7 +4224,8 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
             resourceKind: $prev.kind,
             postWriteDigest: prev.postWriteDigest,
             payloadKind: prev.payloadKind,
-            payloadBytes: prev.payloadBytes)
+            payloadBytes: prev.payloadBytes,
+            recordedAttributes: prev.recordedAttributes)
           appliedResourceBindings.add(rb)
 
       # ---- Step 10: atomic switch of `current` --------------------------

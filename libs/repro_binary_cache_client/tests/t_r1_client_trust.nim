@@ -309,12 +309,12 @@ suite "R1 — client trust + default-untrusted substitution":
 
 
   test "a trust refusal on the preferred cache survives a plain miss on the next":
-    # `InProcessOutcome.reason` keeps only the LAST endpoint's text, so a
-    # caller that read "trust refused" out of it would see the 404 of the
-    # lower-priority cache instead and report a refusal as an absence. The
-    # typed `trustRejected` flag is OR-ed across every endpoint tried, so the
-    # refusal survives. Control: two empty caches are a plain miss, and the
-    # flag stays false.
+    # A plain 404 from a lower-priority cache must not hide the refusal on
+    # the preferred one: the typed `trustRejected` flag is OR-ed across every
+    # endpoint tried, and `reason` keeps the refusing cache's text rather
+    # than the later absence (an absence never replaces an earlier failure),
+    # so a caller never reports a refusal as an absence. Control: two empty
+    # caches are a plain miss, and the flag stays false.
     randomize()
     let portA = pickPort()
     var portB = pickPort()
@@ -349,7 +349,10 @@ suite "R1 — client trust + default-untrusted substitution":
     let res = substituteInProcess(entryA.entryKeyHex, clientRoot, endpoints)
     check not res.ok
     check res.trustRejected                  # the refusal on A survived
-    check "127.0.0.1:" & $portB in res.reason # while `reason` is B's miss
+    # `reason` names A, the cache that refused, not B's later 404.
+    check ("127.0.0.1:" & $portA) in res.reason
+    check "not trusted" in res.reason
+    check ("127.0.0.1:" & $portB) notin res.reason
     # Control: the same two caches, an entry neither holds.
     let absent = substituteInProcess("ab" & entryA.entryKeyHex[2 .. ^1],
                                      clientRoot, endpoints)

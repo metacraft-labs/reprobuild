@@ -113,13 +113,22 @@ suite "Project-DSL-Composition M5 smoke":
     # "Reachable" means the section accessor resolves THROUGH the handle, so
     # assert that -- ``build`` off the producer handle and the producer's one
     # cross-project binding off the build handle.
+    #
+    # A binding is read off the ``UsesAuthorizedBuild`` receiver, which only
+    # a package declaring ``uses: "m5Producer"`` obtains (its macro rewrites
+    # its own ``m5Producer.build.<binding>`` chains). This suite is outside
+    # every package, so it names that receiver directly to reach the
+    # accessor, and the plain handle it would get from ``m5Producer.build``
+    # is refused (``t_treject_composition_cross_project_undeclared_uses``
+    # has the refusal and its authorized control on real recipes).
     let p = Package["m5Producer"]()
     let b = PackageBuild["m5Producer"]()
     discard p
-    check compiles(b.singleEdge)
+    check compiles(UsesAuthorizedBuild["m5Producer"]().singleEdge)
+    check not compiles(b.singleEdge)
     # And the namespace is not a catch-all that would make the line above
     # vacuous: an unknown binding must NOT resolve off the same receiver.
-    check not compiles(b.noSuchBinding)
+    check not compiles(UsesAuthorizedBuild["m5Producer"]().noSuchBinding)
 
   test "init flag for the cross-project binding starts false":
     # The accessor template guards on `composeBindingInit_m5Producer_singleEdge`.

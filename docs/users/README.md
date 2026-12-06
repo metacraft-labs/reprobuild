@@ -18,7 +18,7 @@ the Markdown the framework renders — is in
 | `src/build.nim` | The static build: fills `{{ name }}` placeholders, then runs the framework's SSG into `public/` |
 | `src/check_links.nim` | The reference gate: an internal link to no page, an anchor to no heading, two pages on one route |
 | `src/main.nim` | The client bundle every page loads (search, theme toggle, sidebar collapse) |
-| `src/dev.nim`, `src/ssr.nim` | The live-reloading server and a one-shot server-side render |
+| `src/dev.nim`, `src/ssr_smoke.nim` | The live-reloading server and a one-shot server-side render |
 | `src/config.nims` | The compiler paths to the framework's checkouts |
 | `tests/test_no_legacy_apis.nim` | The retired-API gate: no source or test uses IsoNim's old resource, suspense or transition API, and the site's code keeps no hand-written async state |
 | `static/` | Fonts and images, copied into `public/assets/` |
@@ -53,10 +53,11 @@ From the repository root:
 bash scripts/build_user_docs.sh build
 ```
 
-That runs the retired-API gate, the reference gate, the command-equivalents
-check and the static build, in that order, and writes the site to
-`docs/users/public/`. From this
-directory the same steps are `just check` and `just build`; `just dev-docs`
+That runs this directory's `just check` (the retired-API gate, the reference
+gate, a compile check of the server-side render entry and the
+command-equivalents check), the generated-pages check and the static build, in
+that order, and writes the site to `docs/users/public/`. From this
+directory the checks are `just check` and the build `just build`; `just dev-docs`
 serves the site at <http://127.0.0.1:8000> and reloads every open tab when a page
 changes.
 

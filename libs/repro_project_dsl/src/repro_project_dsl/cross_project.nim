@@ -65,6 +65,115 @@ proc detectCrossProjectCycle(packageName: string;
   return ""
 
 # ---------------------------------------------------------------------------
+# Build references are restricted to projects named in `uses:`
+# (Project-Composition-And-Edge-References.md §"Workspace-graph
+# implications"; Project-DSL-Composition M3 item 5).
+#
+# A Nim import is enough to make a producer's accessor templates visible, so
+# visibility cannot be the gate: a consumer that imported the producer's
+# module without declaring it in `uses:` read its bindings, and the
+# reference bypassed the registry the cycle check above walks. The gate is
+# instead a capability the consumer's own `package` macro hands out. It
+# rewrites each `<project>.build.<binding>` chain in its body whose
+# `<project>` is one of its declared uses into
+# `reproUsesAuthorizedBuild(<project>.build, "<selector>").<binding>`, which
+# turns the handle into `UsesAuthorizedBuild[...]` when its package is that
+# selector, the only receiver an accessor
+# reads from. The accessor on the plain `PackageBuild[...]` handle is a
+# compile error naming the missing entry, so every reference the rewrite did
+# not authorize -- one in a package without the entry, one in a helper module
+# or a template expanded from one, one outside any package -- fails where it
+# is written.
+# ---------------------------------------------------------------------------
+
+proc crossProjectDeclaredUses(pkg: PackageDef;
+                              consumerSourceFile: string): seq[string] =
+  ## The selectors this package's build references may name: its `uses:`
+  ## entries, minus those an explicit `usesImportPath` takes (they import a
+  ## contract module, not the project's recipe, so they are no build
+  ## reference and cannot close a cycle; a recipe names the other side of a
+  ## mutual dependency that way, Unified-Locking-And-Hooks.md §14.9).
+  ##
+  ## The same set feeds the cycle check and the reference gate, which is
+  ## what keeps the registry complete: a reference is authorized exactly
+  ## when its project is in the registry entry the cycle check walks.
+  let contracted = explicitlyContractedSelectors(pkg, consumerSourceFile)
+  result = @[]
+  for u in pkg.toolUses:
+    if u.packageSelector.len > 0 and u.packageSelector notin contracted and
+        u.packageSelector notin result:
+      result.add(u.packageSelector)
+
+proc namesDeclaredUse(head: NimNode; declaredUses: seq[string]): string =
+  ## The selector of `declaredUses` whose value identifier `head` -- the
+  ## `<project>` of a `<project>.build` chain -- spells, or "" when none. A selector that is a Nim
+  ## identifier is reached by its own name; any selector also by the
+  ## sanitized identifier the producer's const carries
+  ## (`packageValueIdent`, e.g. `pkg_method` for `"method"`). `eqIdent`
+  ## compares the way Nim resolves the identifier (style-insensitively).
+  if head.kind notin {nnkIdent, nnkSym, nnkAccQuoted}:
+    return ""
+  for selector in declaredUses:
+    if selector.isNimIdentifier and head.eqIdent(selector):
+      return selector
+    if head.eqIdent(packageValueIdent(selector)):
+      return selector
+  return ""
+
+proc authorizeDeclaredBuildReferences(node: NimNode;
+                                      declaredUses: seq[string]) =
+  ## Rewrite, IN PLACE, every `<project>.build.<binding>` chain under `node`
+  ## whose `<project>` names one of `declaredUses` into
+  ## `reproUsesAuthorizedBuild(<project>.build, "<selector>").<binding>`.
+  ##
+  ## The selector rides along because the match is by spelling: the name
+  ## written before `.build` need not resolve to that project's const (a
+  ## local `let producer = other` shadows it). `reproUsesAuthorizedBuild`
+  ## authorizes only when the handle's package IS the selector, so a
+  ## shadowing name yields the plain handle and the refusal names the
+  ## project actually read.
+  ##
+  ## In place because the package macro's many walkers each copy the body
+  ## from the one tree: rewriting it before they run means every lowering
+  ## (the builder proc, lifted `for` procs, artifact build bodies, the
+  ## cross-project storage `typeof`) carries the authorized form, with no
+  ## walker able to miss it.
+  ##
+  ## Only the full chain is rewritten. `<project>.build` alone (a
+  ## `let b = producer.build`) stays the plain handle, so reading a binding
+  ## through it later is refused: the authorization does not outlive the
+  ## expression the macro saw. A call `<x>.build(...)` -- a typed-tool
+  ## subcommand -- has a call node, not a dot expression, under the outer
+  ## dot, and is never matched.
+  for i in 0 ..< node.len:
+    let child = node[i]
+    if child.kind == nnkDotExpr and child.len == 2 and
+        child[0].kind == nnkDotExpr and child[0].len == 2 and
+        child[0][1].kind in {nnkIdent, nnkSym} and
+        child[0][1].eqIdent("build"):
+      let selector = namesDeclaredUse(child[0][0], declaredUses)
+      if selector.len > 0:
+        child[0] = newCall(ident("reproUsesAuthorizedBuild"), child[0],
+          newLit(selector))
+    authorizeDeclaredBuildReferences(child, declaredUses)
+
+proc undeclaredUsesBuildReferenceMessage(producer, binding: string): string =
+  "build reference '" & producer & ".build." & binding & "' names project '" &
+    producer & "', which is not in the `uses:` of the package whose body " &
+    "contains it. Add `uses: \"" & producer & "\"` to that package. A " &
+    "build reference compiles only when written in the body of a package " &
+    "that names its project in `uses:`; importing the producer's module, " &
+    "or reaching the reference through a helper module, does not " &
+    "authorize it."
+
+macro reproUndeclaredUsesBuildReference*(site: typed;
+                                         producer, binding: static string):
+                                         untyped =
+  ## The accessor overload on the unauthorized `PackageBuild[...]` handle
+  ## expands to this. It fails at `site`, the reading expression.
+  error(undeclaredUsesBuildReferenceMessage(producer, binding), site)
+
+# ---------------------------------------------------------------------------
 # Top-level binding collection (v8 lines 1162-1225).
 # ---------------------------------------------------------------------------
 
@@ -302,15 +411,23 @@ proc generatedCrossProjectAccessors(packageName: string;
     # not exposed (see `generatedCrossProjectStorage`), so its accessor
     # must be skipped too — otherwise it would reference an undeclared
     # `storageIdent`.
+    #
+    # Two overloads. The one on `UsesAuthorizedBuild` reads; only the
+    # consumer's `package` macro produces that receiver, for a project in
+    # its `uses:` (`authorizeDeclaredBuildReferences`). The one on the plain
+    # `PackageBuild` handle is what every other reference resolves to, and
+    # it is a compile error naming the missing `uses:` entry.
     result.add quote do:
       when declared(`storageIdent`):
-        template `templateIdent`*(b: PackageBuild[`packageLit`]): auto =
+        template `templateIdent`*(b: UsesAuthorizedBuild[`packageLit`]): auto =
           if not `initIdent`:
             raise newException(ValueError,
               "cross-project build binding '" & `packageLit` & ".build." &
               `bindingLit` & "' read before producer build: block ran. " &
               "Ensure '" & `packageLit` & "' is built before the consumer.")
           `storageIdent`
+        template `templateIdent`*(b: PackageBuild[`packageLit`]): untyped =
+          reproUndeclaredUsesBuildReference(b, `packageLit`, `bindingLit`)
 
 proc instrumentBuildBindings(body: NimNode;
                              packageName: string;
