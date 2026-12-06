@@ -29,7 +29,10 @@
 ##   The build's report says it was bound to the bridge, not that it
 ##   bypassed RunQuota (`runQuota.bridgeBound`, `bypassed: false`).
 ##   Mutation: the engine's state before that field, which recorded every
-##   launch inside a bridge as a bypass.
+##   launch inside a bridge as a bypass. Nor does the report call it safe for
+##   concurrent invocations (`concurrentInvocationsSafe: false`): its named
+##   pools are gated by the build alone. Mutation: that field computed from
+##   `bypassed` alone.
 ## * action_concurrency_is_the_width_it_got: a bridge of width 3 serves two
 ##   tokens; the engine takes both and runs six one-second actions at most
 ##   three at a time, and at least two at a time. Mutation: the engine's
@@ -172,6 +175,10 @@ echo "build-done"
         check runQuota{"bridgeBound"}.getBool(false)
         check not runQuota{"bypassed"}.getBool(true)
         check runQuota{"authority"}.getStr() == "runquota-jobserver-bridge"
+        # Its named pools are gated by the build alone, so concurrent
+        # invocations are not made safe (RA-13). Mutation: the field
+        # computed from `bypassed` alone reads true here.
+        check not runQuota{"concurrentInvocationsSafe"}.getBool(true)
 
   test "action_concurrency_is_the_width_it_got":
     scrubInheritedSupervisor()

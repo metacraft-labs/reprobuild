@@ -1204,13 +1204,33 @@ proc withParentLease*(command: ReproCommandSpec;
   result.env.add(ParentCpuMilliEnvVar & "=" & $cpuMilli)
   result.env.add(ParentLeaseEnvVar & "=" & $parent)
 
-proc applyGrant*(command: ReproCommandSpec;
-                 lease: RunQuotaLease): ReproCommandSpec =
+proc applyGrant*(command: ReproCommandSpec; lease: RunQuotaLease;
+                 daemonSubLeases: bool): ReproCommandSpec =
   ## `command` as it is launched under `lease`: the granted width in its
-  ## width flag (``applyGrantedWidth``) and the lease as the parent of its
-  ## own RunQuota clients (``withParentLease``).
-  command.applyGrantedWidth(lease.resources.cpu.value)
-    .withParentLease(lease.parentLeaseReference(), lease.resources.cpu.value)
+  ## width flag (``applyGrantedWidth``) and, when the daemon that granted
+  ## the lease speaks sub-leases (`daemonSubLeases`: the minor its connection
+  ## negotiated is at or above `SubLeaseMinor`, `supportsSubLeases`), the
+  ## lease as the parent of its own RunQuota clients (``withParentLease``).
+  ##
+  ## AGAINST AN OLDER DAEMON THE PARENT IS NOT NAMED. No client in the
+  ## action's tree could take a sub-lease of it there: a nested
+  ## `repro build` stops with `ReproRunQuotaUpgradeRequired`
+  ## (`parentForSession`), which fails the action, and a `runquota` client
+  ## refuses the same way. So the command keeps the environment every
+  ## leased action had before sub-leases: the engine's
+  ## `REPROBUILD_NO_RUNQUOTA=1` and no parent, under which a nested build
+  ## runs its actions unmanaged inside this lease. Fleet hosts run daemons
+  ## below that minor, and a build that runs `repro build` inside an action
+  ## must keep working there.
+  ##
+  ## The answer is the granting connection's own (the inline session's, or
+  ## the helper's), never a probe of some other endpoint: it is that daemon
+  ## a nested client would ask.
+  let sized = command.applyGrantedWidth(lease.resources.cpu.value)
+  if not daemonSubLeases:
+    return sized
+  sized.withParentLease(lease.parentLeaseReference(),
+    lease.resources.cpu.value)
 
 # ---------------------------------------------------------------------------
 # The advertised frontier
@@ -2468,7 +2488,8 @@ proc runWithRunQuota*(request: ReproResourceRequest;
       let cap = resolveActionMemoryCap(memoryCap, lease.memoryCap)
       refuseInvalidMemoryCap(cap)
       lease.markStarting()
-      var spec = launchSpec(command.applyGrant(lease))
+      var spec = launchSpec(command.applyGrant(lease,
+        client.supportsSubLeases()))
       spec.applyActionMemoryCap(cap)
       var child = launchProcess(spec)
       let capNote = cap.actionMemoryCapNote(child.info)
@@ -2882,9 +2903,16 @@ proc resolvedRunQuotaEndpoint(): string =
 proc probeRunQuotaEndpoint*(): RunQuotaEndpointFailure =
   ## ``isRunQuotaDaemonReachable`` that says WHY not: ``refNone`` when a
   ## Hello round trip succeeds, the classified failure otherwise.
+  ##
+  ## It connects as the helpers it decides for do (`connectDefault`, which
+  ## goes to the socket of the class `RUNQUOTA_CLASS` names when there is
+  ## one). The build engine's helper path takes this answer as whether its
+  ## actions are leased at all; asking the shared endpoint directly answered
+  ## "unreachable" wherever only the class socket is, and the build then ran
+  ## every action unleased beside a daemon its helpers could have used.
   let endpoint = resolvedRunQuotaEndpoint()
   try:
-    var client = connect(defaultEndpoint())
+    var client = connectDefault()
     client.close()
     RunQuotaEndpointFailure(kind: refNone, endpoint: endpoint)
   except CatchableError as error:
@@ -3644,7 +3672,8 @@ proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
     let cap = resolveActionMemoryCap(session.memoryCap, lease.memoryCap)
     refuseInvalidMemoryCap(cap)
     lease.markStarting()
-    var spec = launchSpec(command.applyGrant(lease))
+    var spec = launchSpec(command.applyGrant(lease,
+      session.client.supportsSubLeases()))
     spec.applyActionMemoryCap(cap)
     child = launchProcess(spec)
     launched = true
@@ -3747,11 +3776,18 @@ proc helperLeasesAreSubLeases*(): bool =
   ## meets that itself). A parent the daemon turns out not to know still
   ## answers true: each helper falls back to a host lease then, and the
   ## caller's local pool gate only stays on longer than it had to.
+  ##
+  ## IT CONNECTS AS THE HELPERS DO (`connectDefault`, as `runWithRunQuota`
+  ## does): to the socket of the class `RUNQUOTA_CLASS` names when there is
+  ## one, else to the shared endpoint. Asking the shared endpoint directly
+  ## answered "no daemon" wherever only the class socket is reachable (a CI
+  ## container given that socket alone), so the build kept no local pool
+  ## gate and skipped the refusal, while every helper reached the daemon.
   if parentLeaseFromEnvironment().isNone:
     return false
   var client: RunQuotaClient
   try:
-    client = connect(defaultEndpoint())
+    client = connectDefault()
   except CatchableError:
     return false
   try:
@@ -3910,6 +3946,14 @@ proc reofferWithoutParent*(session: ReproRunQuotaSession;
   if session.parent.isSome:
     noteUnusableParent(session.parent.get(), grant.diagnostic)
     session.parent = none(ParentLeaseRef)
+  # A HOST DENIAL HERE IS RETRIED IN PLACE, blocking the caller's grant poll
+  # for the backoff (`waitAfterDenial` sleeps). There is no path that hands
+  # a denied candidate back to the scheduler instead: the batch offer
+  # retries its denials the same way (`offerWithRunQuotaBatch`), and the
+  # deferred offer kind that would let both requeue it does not exist yet.
+  # A current daemon denies only a request that can never fit its static
+  # capacity, so the wait ends in the static-capacity deadlock error rather
+  # than in a grant; it does not hold a build that can progress.
   some(session.offerWithRunQuota(queued.request, queued.command))
 
 proc maxOfferBatchSize*(session: ReproRunQuotaSession): int =

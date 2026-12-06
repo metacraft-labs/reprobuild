@@ -80,11 +80,13 @@ proc stop*(daemon: LoggedDaemon) =
   except OSError:
     discard
 
-proc startLoggedDaemon*(repoRoot: string; cpuMilli: int): LoggedDaemon =
+proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
+                        extraArgs: openArray[string] = []): LoggedDaemon =
   ## `rqe_m15_width_fixture.startPrivateDaemon`'s daemon (same flags, same
   ## endpoint rules), with its
   ## output in a log file under the temporary directory instead of a pipe
-  ## this process would never drain.
+  ## this process would never drain. `extraArgs` go to `runquotad` after
+  ## those flags (a case's own `--host-config`, for example).
   let daemonBin = requireRunQuotaDaemonBin(repoRoot)
   let socketPath = runquotaSocketEndpoint(
     "repro-m26-rq-" & $getCurrentProcessId())
@@ -93,9 +95,9 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int): LoggedDaemon =
   let logPath = getTempDir() / ("repro-m26-rq-" & $getCurrentProcessId() &
     ".log")
   putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
-  let args = logged([daemonBin, "--socket", socketPath,
+  let args = logged(@[daemonBin, "--socket", socketPath,
     "--cpu-milli", $cpuMilli, "--memory-bytes", "34359738368",
-    "--no-write-stats"], logPath)
+    "--no-write-stats"] & @extraArgs, logPath)
   let daemon = startProcess(args[0], args = args[1 .. ^1], options = {})
   putEnv("RUNQUOTA_SOCKET", socketPath)
   for _ in 0 ..< 1200:

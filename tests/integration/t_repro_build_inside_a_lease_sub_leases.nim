@@ -27,7 +27,11 @@
 ## * the_action_names_its_own_lease_and_width: the action sees its own lease
 ##   id (not the run's) in `RUNQUOTA_PARENT_LEASE` and that lease's granted
 ##   CPU in `RUNQUOTA_PARENT_CPU_MILLI`. Mutation: the engine not exporting
-##   the CPU leaves the variable unset (or the run's value).
+##   the CPU leaves the variable unset (or the run's value). The build's
+##   report says its leases were sub-leases (`runQuota.subLeased`) and does
+##   not call it safe for concurrent invocations: a sub-lease carries no
+##   named pool, so the build gates its named pools alone. Mutation: the
+##   report computing `concurrentInvocationsSafe` from `bypassed` alone.
 ## * minimum_clamped_to_the_parent: under `runquota acquire --cpu 500` (half a
 ##   slot) the one-slot minimum of every action is clamped to 500 and the
 ##   build finishes on 500-milli sub-leases. Mutation: no clamp: the daemon
@@ -144,9 +148,11 @@ suite "repro build inside a RunQuota lease":
     let s = setUp("m26-run-", daemon)
     defer: removeDir(s.scratch)
 
+    let reportPath = s.scratch / "build-report.json"
     let run = daemon.runBounded(s.runquotaCli,
       @[s.runquotaCli, "run", "--width", "1", "--stats-key", "outer-run",
-        "--"] & reproBuildArgs(s.reproBin, s.project, s.scratch),
+        "--"] & reproBuildArgs(s.reproBin, s.project, s.scratch) &
+        @["--write-report=" & reportPath],
       s.project, BoundSeconds, maxHostLeases = 1)
     report(run)
     check not run.sawExtraHostLease
@@ -154,6 +160,17 @@ suite "repro build inside a RunQuota lease":
     check run.code == 0
     # The run's is the only lease the host ledger ever held.
     check run.maxHostLeases == 1
+    # The report says the build sub-leased, and not that it was safe for
+    # concurrent invocations: it gated its named pools itself.
+    check fileExists(reportPath)
+    if fileExists(reportPath):
+      let runQuota = parseFile(reportPath){"runQuota"}
+      checkpoint "report runQuota: " & $runQuota
+      check not runQuota.isNil
+      if not runQuota.isNil:
+        check not runQuota{"bypassed"}.getBool(true)
+        check runQuota{"subLeased"}.getBool(false)
+        check not runQuota{"concurrentInvocationsSafe"}.getBool(true)
 
     let snapshot = readSnapshot(s.project)
     checkpoint "action snapshot: " &

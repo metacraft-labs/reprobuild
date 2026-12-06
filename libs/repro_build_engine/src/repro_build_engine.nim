@@ -2511,6 +2511,16 @@ type
       ## which the bridge's lease holds. Not a bypass, and reported as
       ## bridge-bound in the build header and run report. Its named pools are
       ## still gated by the engine alone, as on the bypass path.
+    runQuotaSubLeased*: bool
+      ## RA-13: at least one action was launched while this build took its
+      ## leases as sub-leases of an inherited parent (`RUNQUOTA_PARENT_LEASE`:
+      ## the inline session's `subLeasing`, or the helper path's
+      ## `helperLeasesAreSubLeases`). A sub-lease carries no named pool, so
+      ## the engine's local gate was the only one on the named pools of that
+      ## launch, and the report does not call the build safe for concurrent
+      ## invocations. Set when the launch is decided, before its offer, so a
+      ## parent the daemon then refuses still counts: the local gate was the
+      ## one in force when the action was admitted.
     memoryCap*: ReproMemoryCapPolicy
       ## The memory-cap policy this build's RunQuota launches applied
       ## (`currentReproMemoryCapPolicy`), resolved once, at the first leased
@@ -29524,6 +29534,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             runResult.runQuotaBridgeBound = true
           else:
             runResult.runQuotaBypassed = true
+        elif (inlineRunQuota and inlineRunQuotaSession.subLeasing()) or
+            (not inlineRunQuota and helperSubLeasing()):
+          # Leased, but as a sub-lease: the local gate above was the only
+          # one on this action's named pool (`willBypassRunQuota`).
+          runResult.runQuotaSubLeased = true
         if inlineRunQuota:
           # Pipelined path: defer the actual offer round-trip and stage
           # this launch. After the launch wave we'll dispatch every
