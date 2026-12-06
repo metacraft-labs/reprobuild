@@ -487,7 +487,15 @@
       # `getconf` (0e76510). On Linux the shim also carries the virtual
       # SIGTRAP block to CLONE_SETTLS tasks. io-mon's nim-cli-spec,
       # nim-shm-gset and nim-stackable-hooks pins equal this flake's.
-      url = "github:metacraft-labs/io-mon/0e76510a74c4e802f53ff11de98468a7ea50dc18";
+      # Bumped 0e76510 -> 82e4ce5 (2026-12-06, io-mon `agents`): a program
+      # linked with a static AddressSanitizer runtime no longer aborts with
+      # "attempting double-free" before main when the Linux shim is preloaded
+      # (1665185: the shim never re-enters real-function resolution on a
+      # thread). On Linux SIGTRAP also stays virtual across an SA_SIGINFO
+      # handler's uc_sigmask, and 32-bit ARM's time64 waits strip the trap
+      # signal. io-mon's nim-cli-spec, nim-shm-gset and nim-stackable-hooks
+      # pins equal this flake's.
+      url = "github:metacraft-labs/io-mon/82e4ce5cfde42763f9e3d8ee7e3122ed6ce7fc85";
       flake = false;
     };
     nim-shm-gset-src = {
