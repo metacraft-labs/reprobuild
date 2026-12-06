@@ -47,6 +47,11 @@
 ## 5. The same daemon hosts a `--daemon=require` build whose arguments
 ##    bypass RunQuota (`--no-runquota`, and `--dry-run`, which implies it):
 ##    such a build never connects, so it is not declined and succeeds.
+##    Nor is a command line `repro build` rejects (`--bogus`, `--dry-urn`),
+##    sent through the thin client, which routes it unparsed: the worker's
+##    parse refuses it before anything could connect, so the daemon hosts
+##    it and the refusal is the worker's usage error (exit 2, the parser's
+##    text after the thin client's "\r"), with no decline in the log.
 ## 6. The decline's remedies are the DAEMON's (case 3's message, and the
 ##    formatter for the group readings a test cannot produce): the daemon
 ##    inherited its groups from the service manager that started it, which a
@@ -454,6 +459,35 @@ when defined(linux) or defined(macosx):
         check daemonLog().count("runquotaEndpoint=Refused") == declines
       # The `--no-runquota` build ran its action; the dry run ran none.
       check fileExists(bypassProject / "build" / "ok.txt")
+
+      # 7. A command line `repro build` rejects never connects either: the
+      # worker's own parse refuses it first. So it is hosted, not declined,
+      # and the refusal is the worker's usage error. Sent through the THIN
+      # client (`build/bin/repro` with no `--daemon`, quiet progress and
+      # stderr on a pipe), which routes it unparsed. A decline would make
+      # the thin client hand over to the engine, which refuses the same line
+      # itself: the same message and exit code, so the daemon log's decline
+      # count and the thin client's leading "\r" (its progress-line clear
+      # before a daemon diagnostic) are what tell the two apart.
+      for (extra, needle) in [
+          ("--bogus", "error: unknown flag '--bogus' for 'repro build'"),
+          ("--dry-urn", "tip: a similar flag exists: '--dry-run'")]:
+        let declines = daemonLog().count("runquotaEndpoint=Refused")
+        let accepted = daemonLog().count("build request accepted")
+        let refused = runShell(shellCommand(@[publicReproBin(), "build",
+          bypassProject, "--tool-provisioning=path",
+          "--action-cache-root=" & cacheRoot, "--progress=quiet",
+          "--log=summary", extra], env), repoRoot, CommandTimeoutMs)
+        checkpoint extra & ":\n" & refused.output
+        checkpoint "daemon log:\n" & daemonLog()
+        check refused.code == 2
+        check needle in refused.output
+        check "Usage: repro build" in refused.output
+        check "daemon-hosted build declined" notin refused.output
+        check "daemon-hosted build failed" notin refused.output
+        check daemonLog().count("build request accepted") == accepted + 1
+        check daemonLog().count("runquotaEndpoint=Refused") == declines
+        check refused.output.startsWith("\r" & "error: ")
 
   try: removeDir(tempRoot) except OSError: discard
 else:

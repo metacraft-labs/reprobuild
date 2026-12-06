@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22796,
-      "suite": 5364
+      "case": 22812,
+      "suite": 5367
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27132,
+      "nim-unittest": 27151,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28160,
+    "itemsTotal": 28179,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -368,11 +368,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 349
+          "startLine": 354
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 472
+          "startLine": 506
         }
       ]
     },
@@ -383,11 +383,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 252
+          "startLine": 257
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 464
+          "startLine": 498
         }
       ]
     },
@@ -398,11 +398,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 336
+          "startLine": 341
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 470
+          "startLine": 504
         }
       ]
     },
@@ -413,11 +413,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 305
+          "startLine": 310
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 468
+          "startLine": 502
         }
       ]
     },
@@ -428,11 +428,11 @@
       "sites": [
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 282
+          "startLine": 287
         },
         {
           "file": "tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim",
-          "startLine": 466
+          "startLine": 500
         }
       ]
     },
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22796,
-    "casesAddressableThroughTheSurface": 21474,
+    "caseItemsInCatalog": 22812,
+    "casesAddressableThroughTheSurface": 21490,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22767,
+    "distinctCaseIdentities": 22783,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3459,
-      "compared": 3468,
+      "agree": 3461,
+      "compared": 3470,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3468,
+    "sourcesAddressableThroughTheSurface": 3470,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3476,
-    "trackedStaticCaseCount": 21890
+    "trackedNimSuiteSources": 3478,
+    "trackedStaticCaseCount": 21906
   },
   "schemaVersion": 2,
   "surface": {
@@ -1727,6 +1727,7 @@
     "libs/repro_project_dsl/tests/t_sub_tool_refs_codec.nim",
     "libs/repro_project_dsl/tests/t_sub_tools_per_platform.nim",
     "libs/repro_project_dsl/tests/t_tool_identity_ref_kind_codec.nim",
+    "libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim",
     "libs/repro_project_dsl/tests/test_depends_on_macro.nim",
     "libs/repro_project_dsl/tests/test_library_macro.nim",
     "libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim",
@@ -3348,6 +3349,7 @@
     "tests/integration/t_role_refresh_fetches_the_role_branch_not_the_configured_refspec.nim",
     "tests/integration/t_role_validation_refused_through_repro.nim",
     "tests/integration/t_roles_resolve_from_settings_committed_at_the_revision.nim",
+    "tests/integration/t_rolled_back_launch_reports_it_started.nim",
     "tests/integration/t_root_help_tiered_and_help_all_complete.nim",
     "tests/integration/t_rp1_provider_compile_edge_materializes.nim",
     "tests/integration/t_rp2_provider_session_invoke.nim",

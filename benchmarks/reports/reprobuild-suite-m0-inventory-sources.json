@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3476,
+    "nimTestBinaries": 3478,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3540
+    "testEntries": 3542
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,10 +1941,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1994,
+      "integration": 1995,
       "platform/destructive": 214,
       "pure unit": 877,
-      "unclassified": 422
+      "unclassified": 423
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3476,
+    "nimTestBinaryCount": 3478,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3540
+    "testEntryCount": 3542
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20657,7 +20657,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32707,6 +32707,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_treject_composition_cross_project_undeclared_uses",
+      "class": "unclassified",
+      "classificationReason": "spawns a subprocess (through `libs/repro_project_dsl/tests/dsl_port/service_block_compile_probe.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_project_dsl",
+      "requiresReproBinary": false,
+      "source": "libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_depends_on_macro",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -33247,7 +33264,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_l1_state_store.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -62168,6 +62185,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_rolled_back_launch_reports_it_started",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_runquota",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_rolled_back_launch_reports_it_started.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_root_help_tiered_and_help_all_complete",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -67884,7 +67919,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_workspace_shared_clones_list_and_rewire.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 13,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68233,7 +68268,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_wrapped_monitor_leaves_the_action_environment_alone.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

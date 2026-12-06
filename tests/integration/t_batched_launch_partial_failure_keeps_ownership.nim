@@ -391,12 +391,40 @@ suite "the engine keeps the initiating failure of a batched inline launch":
     checkpoint("build failure: " & buildFailure)
     check "session still owns leases" notin buildFailure
     check buildFailure.len == 0
+    let endpoint = getEnv("RUNQUOTA_SOCKET")
+    check endpoint.len > 0
     var brokenStderr = ""
+    var reported = 0
     for res in run.results:
-      checkpoint(res.id & " " & $res.status & ": " & res.stderr)
-      if res.id == "b-broken":
-        brokenStderr = res.stderr
+      checkpoint(res.id & " " & $res.status & " launched=" & $res.launched &
+        " exitCode=" & $res.exitCode & " reason=" & res.reason & ": " &
+        res.stderr)
+      # Each staged action is reported failed by the batch, and the
+      # diagnostic names the daemon.
+      if res.id in ["a-first", "b-broken", "c-later"]:
+        inc reported
         check res.status == asFailed
+        check res.runQuotaBackend == "runquota-inline"
+        check endpoint in res.stderr
+      # Only the command that had started before the failure (and was
+      # rolled back) is reported launched; the action whose launch failed
+      # and the one never reached had no process.
+      case res.id
+      of "a-first":
+        check res.launched
+        check res.exitCode == 1
+        check res.reason == ""
+      of "b-broken":
+        brokenStderr = res.stderr
+        check not res.launched
+        check res.exitCode == 0
+        check res.reason == RunQuotaNotStartedReason
+      of "c-later":
+        check not res.launched
+        check res.exitCode == 0
+        check res.reason == RunQuotaNotStartedReason
+      else: discard
+    check reported == 3
     check "empty argv" in brokenStderr
     check daemonLeases().len == 0
     waitPastLinger(finishedAt)
