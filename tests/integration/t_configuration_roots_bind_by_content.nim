@@ -22,6 +22,15 @@
 ## And a configuration root declared at two locations refuses the
 ## invocation, naming both.
 ##
+## A DECLARED CREDENTIAL (item 11 of the amendment, operator decision of
+## 2026-12-05): the user file `!include`s an `access-tokens.conf`, which each
+## Nix user root declares a credential. It is bound by presence alone:
+##   * two hosts whose token files differ only in the token share the
+##     record (the falsifier of the decision: bound by content, they miss);
+##   * a host without the file is not served the record of one with it;
+##   * no file of the action cache holds the token, its published BLAKE3
+##     digest or its local content hash.
+##
 ## MOCK POLICY -- NO MOCKS. The edges run through the real provisioning
 ## engine, the graph helper's `internal nix-realise` under the real monitor,
 ## and the host's Nix daemon. The configuration copies are real Nix
@@ -30,13 +39,15 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[options, os, strutils, tempfiles, unittest]
+import std/[options, os, sequtils, strutils, tempfiles, unittest]
 
 import repro_build_engine
 import repro_core/nix_eval
 import repro_core/nix_realise
 import repro_interface_artifacts
 import repro_local_store
+import repro_local_store/portable_fingerprint
+import repro_hash
 import repro_local_store/nix_store_resolver
 import repro_test_support
 import repro_test_support/reasoned_skip
@@ -203,6 +214,16 @@ suite "configuration roots bind Nix's configuration by content":
       ("XDG_CONFIG_DIRS", dir / "no-xdg"),
       ("NIX_CONFIG", nixConfig)])
 
+  proc hostWithToken(name, token: string): Host =
+    ## A host whose user file `!include`s an `access-tokens.conf` holding
+    ## `token`, or none when `token` is "": Nix's `!include` of an absent
+    ## file is no error.
+    result = hostWith(name, "", "log-lines = 30\n!include access-tokens.conf",
+      "")
+    if token.len > 0:
+      writeFile(root / name / "config" / "nix" / "access-tokens.conf",
+        "access-tokens = example.invalid=" & token & "\n")
+
   template skipUnlessNix(body: untyped) =
     when not defined(linux):
       skip(LinuxOnlyReason)
@@ -237,6 +258,106 @@ suite "configuration roots bind Nix's configuration by content":
       check servedAcross(a, same, expression, shared)
       let apart = hostWith("c", "", "log-lines = 30", "log-lines = 41")
       check not servedAcross(a, apart, expression, root / "shared-2")
+
+  test "a declared credential: tokens apart share, a missing file does not":
+    skipUnlessNix:
+      let a = hostWithToken("a", "tokenOfHostA0123456789")
+      let other = hostWithToken("b", "theOtherHostsToken_9876543210")
+      check servedAcross(a, other, expression, shared)
+      let without = hostWithToken("c", "")
+      check not servedAcross(a, without, expression, root / "shared-2")
+
+  test "no file of the action cache holds a credential or its digest":
+    skipUnlessNix:
+      const Token = "tokenNobodyMayKeep_0123456789"
+      let a = hostWithToken("a", Token)
+      let made = build(a, expression, shared)
+      let produced = made.run.resultOf(made.realiseId)
+      require produced.status == asSucceeded
+      require produced.portable
+      let tokenFile = root / "a" / "config" / "nix" / "access-tokens.conf"
+      let published = fileContentHex(tokenFile)
+      # The local content hash, computed from the bytes: hashing the FILE
+      # here would memoize its hash in the content table the build set up
+      # under `shared`, the very thing the scan looks for.
+      let content = readFile(tokenFile)
+      var payload = newSeq[byte](content.len)
+      for i, ch in content:
+        payload[i] = byte(ord(ch))
+      let local = localHash(payload).value
+      var localBytes = newString(8)
+      for i in 0 ..< 8:
+        localBytes[i] = char((local shr (8 * i)) and 0xff)
+      var scanned = 0
+      for path in walkDirRec(shared):
+        let bytes =
+          try: readFile(path)
+          except IOError: continue
+        inc scanned
+        if Token in bytes or published in bytes or localBytes in bytes or
+            $local in bytes or
+            toHex(local).toLowerAscii() in bytes.toLowerAscii():
+          checkpoint "holds the credential or its digest: " & path
+          fail()
+      checkpoint "scanned " & $scanned & " files"
+      check scanned > 0
+
+  test "the Nix user roots declare access-tokens.conf a credential":
+    let roots = nixConfigurationRoots(root / "etc-nix",
+      [root / "xdg" / "nix" / "nix.conf"])
+    var userRoots = 0
+    for r in roots:
+      if r.label.startsWith("nix-user-config."):
+        inc userRoots
+        check r.credentials == @["access-tokens.conf"]
+      else:
+        check r.credentials.len == 0
+    check userRoots == 1
+    # Credentials two actions declare for one root are merged; one that
+    # leaves its root refuses the invocation.
+    let one = action("declares-one", @["/bin/true"],
+      governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+      configurationRoots = [LogicalRoot(label: "nix-config",
+        path: root / "one", kind: lrkTracked, credentials: @["netrc"])])
+    let two = action("declares-two", @["/bin/true"],
+      governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+      configurationRoots = [LogicalRoot(label: "nix-config",
+        path: root / "one", kind: lrkTracked,
+        credentials: @["access-tokens.conf", "netrc"])])
+    let merged = configurationRootsOf([one, two])
+    check merged.len == 1
+    check merged[0].credentials == @["access-tokens.conf", "netrc"]
+    # Only an action that declares a credential binds it by presence: the
+    # invocation's roots are scoped to each action's own declaration.
+    let bystander = action("reads-the-same-file", @["/bin/true"],
+      governingLockIdentity = lockIdentityOutsideSolvedGraph())
+    check credentialScopedRoots(bystander, merged)[0].credentials.len == 0
+    check credentialScopedRoots(one, merged)[0].credentials == @["netrc"]
+    check credentialScopedRoots(two, merged)[0].credentials ==
+      @["access-tokens.conf", "netrc"]
+    check withoutCredentials(merged)[0].credentials.len == 0
+    # And the declaration is part of the action's key, local and published:
+    # the same edge without it binds the file by content.
+    let undeclared = action("declares-one", @["/bin/true"],
+      governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+      configurationRoots = [LogicalRoot(label: "nix-config",
+        path: root / "one", kind: lrkTracked)])
+    check one.weakFingerprint != undeclared.weakFingerprint
+    check "credential=nix-config:netrc" in portableStaticFields(one, false)
+    check portableStaticFields(undeclared, false).allIt(
+      not it.startsWith("credential="))
+    let climbing = action("declares-climbing", @["/bin/true"],
+      governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+      configurationRoots = [LogicalRoot(label: "nix-config",
+        path: root / "one", kind: lrkTracked,
+        credentials: @["../secrets"])])
+    var refusal = ""
+    try:
+      discard configurationRootsOf([climbing])
+    except ValueError as err:
+      refusal = err.msg
+    checkpoint refusal
+    check "../secrets" in refusal and "declares-climbing" in refusal
 
   test "a configuration root declared at two locations refuses, naming both":
     let first = action("declares-a", @["/bin/true"],

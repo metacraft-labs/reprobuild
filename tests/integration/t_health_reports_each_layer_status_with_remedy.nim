@@ -606,3 +606,80 @@ suite "RA-30 — repro health reports each layer status with remedy":
         check row.hasKey("digest")
         check row["digest"].getStr().contains("(+3 more)")
         check not row["digest"].getStr().contains("address=rec7")
+
+      # ── A QUARANTINED address. A record the reaper could not decode is moved
+      # into `quarantine/`, and its address then reads as absent while the
+      # state it described may still exist; a consume of it is refused until
+      # an operator resolves it. The row must name it on EVERY run, whatever
+      # the verdict — before this, only the sweep that moved it said so once.
+      block quarantinedAddress:
+        removeFile(verdict)
+        removeFile(leaseStore / "nic0.rec")
+        seedRecord()
+        # Damage the real record, then let a real scan move it aside.
+        let recPath = leaseStore / "nic0.rec"
+        var bytes = readFile(recPath)
+        bytes[20] = char(ord(bytes[20]) xor 0xFF)
+        writeFile(recPath, bytes)
+        let scan = scanStateRecords(openStateStore(leaseStore))
+        check scan.quarantined.len == 1
+        let qfile = scan.quarantined[0].quarantinePath
+        check fileExists(qfile)
+
+        # The store now holds NO record, which on its own reads `ok`
+        # ("nothing is accumulating"). With an address quarantined it must
+        # not: at least `warn`, naming the address, the file and the remedy.
+        # Twice, because the finding stands, it is not a one-shot event.
+        for _ in 0 ..< 2:
+          let row = leaseRow()
+          check row["status"].getStr() == "warn"
+          check row["detail"].getStr().contains("holds no resource records")
+          check row["detail"].getStr().contains("Quarantined: 1 address")
+          check row["detail"].getStr().contains("nic0 (" & qfile & ")")
+          check row["remedy"].getStr().contains("remove the quarantined file")
+
+        # A failing verdict stays `fail` and still names it.
+        writeFile(verdict,
+          "lastTickUnix=1791900000\n" &
+          "lastSuccessUnix=0\n" &
+          "totalTicks=20\n" &
+          "consecutiveUnsuccessful=20\n" &
+          "elidedStuck=0\n")
+        block:
+          let row = leaseRow()
+          check row["status"].getStr() == "fail"
+          check row["detail"].getStr().contains("nic0 (" & qfile & ")")
+          check row["remedy"].getStr().contains("reap --once")
+          check row["remedy"].getStr().contains("remove the quarantined file")
+
+        # NEGATIVE CONTROL: the operator removes the file; the row no longer
+        # mentions a quarantine and the empty store reads `ok` again.
+        removeFile(verdict)
+        removeFile(qfile)
+        block:
+          let row = leaseRow()
+          check row["status"].getStr() == "ok"
+          check not row["detail"].getStr().contains("Quarantined")
+
+        # A file whose name holds no address still leaves the directory
+        # unresolved, and an unlistable directory is never read as empty.
+        let qdir = parentDir(qfile)
+        writeFile(qdir / "notes.txt", "x")
+        block:
+          let row = leaseRow()
+          check row["status"].getStr() == "warn"
+          check row["detail"].getStr().contains("Unidentified quarantined entries")
+          check row["detail"].getStr().contains(qdir / "notes.txt")
+        removeFile(qdir / "notes.txt")
+        when not defined(windows):
+          setFilePermissions(qdir, {})
+          try:
+            let row = leaseRow()
+            check row["status"].getStr() == "warn"
+            check row["detail"].getStr().contains("Quarantine unlistable")
+            check row["remedy"].getStr().contains("a directory this user can read")
+          finally:
+            setFilePermissions(qdir, {fpUserRead, fpUserWrite, fpUserExec})
+        block:
+          let row = leaseRow()
+          check row["status"].getStr() == "ok"

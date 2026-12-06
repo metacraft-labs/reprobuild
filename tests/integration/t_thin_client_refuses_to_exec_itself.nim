@@ -152,8 +152,18 @@ suite "the thin client never hands over to itself":
     let root = createTempDir("repro-thin-self", "")
     defer: removeDir(root)
     let copy = isolatedCopy(root)
+    # `REPRO_PUBLIC_CLI_PATH` is honoured only when it names an image of the
+    # client's OWN install (an exported value from another install is
+    # discarded), so it names a copy of the engine in the copy's `bin/`,
+    # under a name the client's sibling probe never looks for: a `0` exit
+    # then proves the variable was read. `REPRO_FULL_CLI` is an explicit
+    # override and names the checkout's engine directly.
+    let ownEngine = root / "bin" / addFileExt("reprobuild-alternate", ExeExt)
+    copyFileWithPermissions(engine(), ownEngine)
     for variable in Overrides:
-      let r = runBounded(copy, ["--version"], [(variable, engine())])
+      let named = if variable == "REPRO_PUBLIC_CLI_PATH": ownEngine
+                  else: engine()
+      let r = runBounded(copy, ["--version"], [(variable, named)])
       checkpoint(variable & ": exited=" & $r.exited & " code=" & $r.code &
         "\noutput=" & r.output & "\n" & r.evidence)
       check r.exited

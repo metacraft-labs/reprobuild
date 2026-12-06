@@ -20,8 +20,14 @@
 #
 # <names-engine> is `yes` when the tree has an engine (`bin/reprobuild`), in
 # which case the launcher also exports `REPRO_PUBLIC_CLI_PATH` naming the
-# ENGINE's launcher, unless the caller (e.g. the trampoline, for a pinned
-# prefix) already set it. This is load-bearing: launching through the loader
+# ENGINE's launcher. An inherited value is kept only when it already names a
+# file in this launcher's own directory (the trampoline and a pin hand-over
+# name `<prefix>/bin/reprobuild` for the prefix whose `bin/repro` they run);
+# any other value was exported by a DIFFERENT install -- e.g. another
+# archive's engine that started this one through a dev-shell hook -- and is
+# replaced. Keeping it would leave this archive's images with no usable name
+# for their own engine: they discard a foreign value (see below), and under
+# the loader `getAppFilename()` is no fallback. This is load-bearing: launching through the loader
 # changes what a binary sees as its own image -- `/proc/self/exe`, hence
 # Nim's `getAppFilename()`, is the LOADER in lib/, not bin/.<app>.real. The
 # thin client `bin/repro` finds the engine next to its own image, so it would
@@ -32,6 +38,14 @@
 # variable both read (`publicCliImagePath` in
 # libs/repro_core/src/repro_core/source_root.nim for the engine), and it
 # names bin/, so sibling providers still resolve.
+#
+# The variable stays exported, so it reaches everything the engine starts,
+# including a DIFFERENT reprobuild install that a project's dev-shell hook
+# runs. Each reprobuild image therefore honours it only when it names an image
+# of its own install (`namesImageOfSameInstall` in
+# libs/repro_core/src/repro_core/cli_images.nim) and removes it from its
+# environment otherwise, so another install never adopts this archive's
+# engine as its own.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -49,7 +63,9 @@ case "${names_engine}" in
     # Literal on purpose: it is expanded by the LAUNCHER at run time, and the
     # heredoc below inserts a variable's value without expanding it again.
     # shellcheck disable=SC2016
-    engine_wrapper_line=': "${REPRO_PUBLIC_CLI_PATH:=${here}/reprobuild}"; export REPRO_PUBLIC_CLI_PATH'
+    # A value in a SUBDIRECTORY of bin/ (or one spelled with `..`) is not in
+    # this directory, so `"${here}"/*/*` is replaced before `"${here}"/*` keeps.
+    engine_wrapper_line='case "${REPRO_PUBLIC_CLI_PATH-}" in "${here}"/*/*) REPRO_PUBLIC_CLI_PATH="${here}/reprobuild" ;; "${here}"/*) ;; *) REPRO_PUBLIC_CLI_PATH="${here}/reprobuild" ;; esac; export REPRO_PUBLIC_CLI_PATH'
     ;;
   no) ;;
   *)

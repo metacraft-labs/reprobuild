@@ -50,6 +50,11 @@
 ##       transport's own "about to call the handler" announcement, which puts
 ##       it exactly in that gap, through the real `reapRecord`. POSIX only:
 ##       the instance is a real `sh` child, as in `t_l4_daemon_leases` (m).
+##   (e) a dev self-restart while the sweep hangs stops (abandons) that sweep
+##       BEFORE it launches its successor, so the successor's startup sweep
+##       never runs on the store alongside it. Measured by the order of the
+##       two lines the daemon logs. POSIX only: the successor is a real
+##       forked image (a script that exits at once).
 
 import std/[os, options, times, tables, locks, random, strutils, unittest]
 
@@ -492,3 +497,65 @@ suite "Ephemeral-State-Leases §4.5: a sweep that does not finish counts against
           probe(process.processIdentity) != silDead:
         sleep(50)
       check probe(process.processIdentity) == silDead
+
+  when defined(posix):
+    test "(e) a dev self-restart abandons a hung sweep before launching its successor":
+      let root = scratchRoot("dev-restart")
+      let stateRoot = root / "lease-state"
+      removeDir(root)
+      createDir(root)
+      let store = openStateStore(stateRoot)
+      materializeExpired(store, "hung-state")
+
+      # The "source image" the dev daemon watches. Its successor is this
+      # script, which exits at once: the case is about what THIS daemon does
+      # before launching it, not about the successor.
+      let sourceExe = root / "repro-daemon-source"
+      writeFile(sourceExe, "#!/bin/sh\nexit 0\n")
+      setFilePermissions(sourceExe, {fpUserRead, fpUserWrite, fpUserExec})
+
+      armGate()
+      putEnv("REPRO_DAEMON_LEASE_REAP_INTERVAL_MS", $ReapIntervalMs)
+      putEnv("REPRO_DAEMON_DEV_RESTART_POLL_MS", "50")
+      putEnv("REPRO_DAEMON_DEV_RESTART_STABLE_MS", "50")
+      var config = throwawayConfig(root, stateRoot)
+      config.devMode = true
+      config.sourceExe = sourceExe
+      var thread: Thread[DaemonArgs]
+      createThread(thread, runThrowawayDaemon, (config: config,))
+      var joined = false
+      defer:
+        releaseGate()
+        if not joined:
+          try: requestUserDaemonShutdown(config.endpoint) except CatchableError: discard
+          joinThread(thread)
+        delEnv("REPRO_DAEMON_DEV_RESTART_POLL_MS")
+        delEnv("REPRO_DAEMON_DEV_RESTART_STABLE_MS")
+        removeDir(root)
+
+      check waitUntil(VerdictTimeoutS, observeWasEntered)
+
+      # A new source image: the daemon restarts itself while `observe` hangs.
+      writeFile(sourceExe, "#!/bin/sh\n# rebuilt\nexit 0\n")
+      let restarted = waitUntil(ShutdownBoundS,
+        proc (): bool = not running(thread))
+      check restarted
+      if restarted:
+        joinThread(thread)
+        joined = true
+
+      let log = readFile(config.logPath)
+      let abandonedAt = log.find("lease reap sweep still running at shutdown")
+      let launchedAt = log.find("dev restart launching")
+      checkpoint("daemon log:\n" & log)
+      check launchedAt >= 0
+      check abandonedAt >= 0
+      check abandonedAt < launchedAt
+
+      # As in (c): the abandoned sweep finishes once released and records its
+      # own outcome before the cleanup removes the store.
+      releaseGate()
+      check waitUntil(VerdictTimeoutS,
+        proc (): bool = not hasStateRecord(store, "hung-state"))
+      discard waitForVerdict(stateRoot, VerdictTimeoutS,
+        proc (h: LeaseReapTickHealth): bool = h.lastSuccessUnix > 0)

@@ -3,6 +3,7 @@
 import repro_test_support/binary_cache_route
 import std/[os, osproc, sequtils, strutils, tempfiles, times, unittest]
 import repro_test_support/reasoned_skip
+from repro_test_support import requireBinary, monitorShimPath
 
 import repro_core/cli_images
 import repro_daemon_core/runtime
@@ -83,10 +84,10 @@ proc fieldValue(output, field: string): string =
       return line[prefix.len .. ^1]
   ""
 
-proc startDevDaemon(tempRoot, sourceExe: string): string =
+proc startDevDaemon(tempRoot, sourceExe: string; cwd = repoRoot()): string =
   requireSuccess(shellCommand(@[
     publicReproBin(), "daemon", "start", "--dev", "--daemon-exe", sourceExe
-  ] & daemonArgs(tempRoot)), repoRoot())
+  ] & daemonArgs(tempRoot)), cwd)
 
 proc waitForRestart(tempRoot, firstRunId: string; timeoutSeconds = 20.0):
     string =
@@ -118,30 +119,100 @@ proc appendMarker(path, marker: string) =
     defer: file.close()
     file.write("\nM10-RESTART-MARKER:" & marker & "\n")
 
+proc fixtureReproBin(tempRoot: string): string =
+  ## The thin client of the installed fixture (``copyDaemonFixture``).
+  tempRoot / "install" / "bin" / addFileExt("repro", ExeExt)
+
 proc copyDaemonFixture(tempRoot: string): string =
-  # Executable-Consolidation M2 (commit b62edf0): the daemon image IS
-  # the full CLI; the standalone ``repro-daemon`` was retired. Since
-  # c28e63efe that image is ``build/bin/reprobuild`` (``engineReproBin``),
-  # NOT ``build/bin/repro`` — copying the thin client here left a daemon
-  # that could never start, and every case below timed out waiting for it. ``daemon start --dev --daemon-exe=<exe>`` invokes
-  # ``<exe> daemon serve …`` (see ``daemonProcessArgs``) so the
-  # fixture path's BASENAME does not matter -- only the byte contents
-  # do. Keep the ``repro-daemon`` filename for the source-image hash
-  # diagnostics so the dev-restart marker append targets the same
-  # file the daemon will re-image from.
-  let sourceDir = tempRoot / "source-bin"
-  createDir(sourceDir)
-  result = sourceDir / "repro-daemon"
+  ## An INSTALLED engine for the daemon to stage from, laid out as a package
+  ## installs one: ``<tempRoot>/install/bin/`` holds the engine, its graph
+  ## helper image and the thin client, ``<tempRoot>/install/lib/`` the
+  ## monitor shim, and ``<tempRoot>/install/share/repro/source`` the recipe
+  ## SDK -- the Nix package's ``$out/bin`` beside ``$out/lib`` and
+  ## ``$out/share``. Returns the engine.
+  ##
+  ## WHY THIS LAYOUT. ``daemon start --dev`` copies only the engine image
+  ## into ``<state>/dev-bin/<generation>/``, and the daemon serves from that
+  ## copy. Everything the engine ships
+  ## beside its image has to be found beside the image the copy was staged
+  ## FROM: the graph helper in the same directory, the shim in ``../lib``.
+  ## A daemon that looked beside the copy failed its first routed build
+  ## within seconds, before compiling anything -- first on
+  ## ``<generation>/reprobuild-helper``, and from an installed package on
+  ## "cannot find librepro_monitor_shim.so". So the fixture carries both
+  ## companions where a package carries them, and nowhere else the daemon
+  ## could find them: not beside the staged copy, and not in a ``build/lib``
+  ## under the daemon's working directory (the case starts the daemon and
+  ## routes its builds from the scratch root, and clears the environment
+  ## arms; see ``withoutShimEnvironment``).
+  ##
+  ## THE ENGINE KEEPS ITS INSTALLED NAME. ``daemon start --dev
+  ## --daemon-exe=<exe>`` runs ``<exe> daemon serve ...``
+  ## (``daemonProcessArgs``), so the daemon itself does not care what the
+  ## file is called -- but the graph helper does: it names the engine that
+  ## scheduled it by finding it beside itself under one of the engine's
+  ## installed names (``graphHelperEngineImage``), so an engine copied in as
+  ## ``repro-daemon`` left every helper command refusing with "no reprobuild
+  ## engine beside ...". Executable-Consolidation M2 (b62edf0) made the
+  ## daemon image the full CLI, and since c28e63efe that image is
+  ## ``build/bin/reprobuild`` (``engineReproBin``), not the thin client
+  ## ``build/bin/repro``. The dev-restart marker is appended to the returned
+  ## path, the file the daemon re-stages from.
+  let binDir = tempRoot / "install" / "bin"
+  let libDir = tempRoot / "install" / "lib"
+  createDir(binDir)
+  createDir(libDir)
+  const ExecPerms = {fpUserRead, fpUserWrite, fpUserExec, fpGroupRead,
+    fpGroupExec, fpOthersRead, fpOthersExec}
+  result = binDir / reprobuildEngineExeName()
   copyFile(engineReproBin(), result)
-  setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec,
-    fpGroupRead, fpGroupExec, fpOthersRead, fpOthersExec})
+  setFilePermissions(result, ExecPerms)
   # The engine's graph helper image goes beside it: the daemon's builds run
-  # their provider-compile and interface-extraction edges with the
-  # `reprobuild-helper` next to the engine image, and refuse without it.
-  let helper = sourceDir / reprobuildHelperExeName()
+  # their provider-compile, interface-extraction and nix-realise edges with
+  # the `reprobuild-helper` next to the engine image, and refuse without it.
+  let helper = binDir / reprobuildHelperExeName()
   copyFile(parentDir(engineReproBin()) / reprobuildHelperExeName(), helper)
-  setFilePermissions(helper, {fpUserRead, fpUserWrite, fpUserExec,
-    fpGroupRead, fpGroupExec, fpOthersRead, fpOthersExec})
+  setFilePermissions(helper, ExecPerms)
+  # The package's thin client, which routes a build to the daemon and names
+  # the engine beside it as the engine of that build
+  # (``REPRO_PUBLIC_CLI_PATH``), as the package's `repro` does.
+  copyFile(publicReproBin(), fixtureReproBin(tempRoot))
+  setFilePermissions(fixtureReproBin(tempRoot), ExecPerms)
+  # The monitor shim in the package's `lib`, the graph-built one.
+  let shim = requireBinary(monitorShimPath(repoRoot()),
+    "reprobuild.test_fixtures.monitor_shim")
+  copyFile(shim, libDir / extractFilename(shim))
+  # The recipe SDK, where a package ships it (``share/repro/source/libs`` and
+  # its ``config.nims``; ``scripts/release/stage_release_sources.sh``), so the
+  # daemon's interface extraction finds reprobuild's libs through the
+  # installed layout rather than through the checkout it runs from. Linked,
+  # not copied, and only those two entries: the checkout's ``build/`` -- and
+  # the shim in its ``build/lib`` -- stays out of the fixture.
+  when defined(posix):
+    let sdkRoot = tempRoot / "install" / "share" / "repro" / "source"
+    createDir(sdkRoot)
+    for entry in ["libs", "config.nims"]:
+      createSymlink(repoRoot() / entry, sdkRoot / entry)
+
+template withoutShimEnvironment(body: untyped) =
+  ## Run ``body`` with none of the environment arms of the monitor-shim
+  ## resolvers set: ``REPRO_MONITOR_SHIM_LIB`` (the operator pin),
+  ## ``REPROBUILD_SOURCE_ROOT`` (the dev-env resolver's checkout arm,
+  ## ``<root>/build/lib``) and ``REPROBUILD_RUNTIME_LIBRARY_PATH`` (the
+  ## installed-package arm). The daemon inherits this process's environment,
+  ## so any of them could name a shim whatever the daemon's own lookup does,
+  ## and the case would pass without testing it. A package user's
+  ## ``repro build`` sets none of them. Restored afterwards.
+  var savedShimEnv: seq[(string, bool, string)] = @[]
+  for name in ["REPRO_MONITOR_SHIM_LIB", "REPROBUILD_SOURCE_ROOT",
+               "REPROBUILD_RUNTIME_LIBRARY_PATH"]:
+    savedShimEnv.add((name, existsEnv(name), getEnv(name)))
+    delEnv(name)
+  try:
+    body
+  finally:
+    for (name, wasSet, value) in savedShimEnv:
+      if wasSet: putEnv(name, value) else: delEnv(name)
 
 when defined(posix):
   proc processAlive(pidValue: int64): bool =
@@ -171,9 +242,10 @@ proc writeCopyProject(projectRoot, packageName: string) =
       nimString("dist/output.txt") & ")\n")
 
 proc buildCommand(projectRoot, tempRoot, workName: string;
-                  extra: openArray[string] = []): string =
+                  extra: openArray[string] = [];
+                  client = publicReproBin()): string =
   shellCommand(@[
-    publicReproBin(), "build", projectRoot,
+    client, "build", projectRoot,
     "--daemon=require",
     "--tool-provisioning=path",
     "--work-root=" & tempRoot / workName,
@@ -382,42 +454,51 @@ suite "Local daemons/control-plane M10 development self-restart":
 
   test "integration_daemon_dev_restart_does_not_corrupt_state":
     when defined(posix):
-      let tempRoot = createTempDir("repro-daemon-m10-state", "")
-      let sourceExe = copyDaemonFixture(tempRoot)
-      defer:
-        stopDaemon(tempRoot)
-        removeDir(tempRoot)
+      withoutShimEnvironment:
+        let tempRoot = createTempDir("repro-daemon-m10-state", "")
+        let sourceExe = copyDaemonFixture(tempRoot)
+        defer:
+          stopDaemon(tempRoot)
+          removeDir(tempRoot)
 
-      let started = startDevDaemon(tempRoot, sourceExe)
-      let firstRunId = fieldValue(started, "restart-run-id")
-      let projectRoot = tempRoot / "project"
-      writeCopyProject(projectRoot, "daemonM10State")
+        # The daemon and the routed builds run from the scratch root, never
+        # from this checkout: io-mon's last discovery arm is
+        # ``<cwd>/build/lib``, and the checkout's ``build/lib`` holds a shim,
+        # so a daemon started there -- or a build routed from there, whose
+        # cwd the daemon's worker takes on -- would find one whatever its
+        # staged-image lookup does.
+        let started = startDevDaemon(tempRoot, sourceExe, cwd = tempRoot)
+        let firstRunId = fieldValue(started, "restart-run-id")
+        let projectRoot = tempRoot / "project"
+        writeCopyProject(projectRoot, "daemonM10State")
 
-      discard requireSuccess(buildCommand(projectRoot, tempRoot, "work",
-        ["--stats-groups=timing,cache,runquota,deps,sessions"]), repoRoot())
-      let captureBefore = waitForDaemonCapture(tempRoot)
-      # NON-VACUITY: capture really produced something before the restart,
-      # so the survival assertion below is about a real artifact.
-      check captureBefore.contains("session=")
-      let sessionsBefore = requireSuccess(shellCommand(@[
-        publicReproBin(), "daemon", "sessions"
-      ] & daemonArgs(tempRoot)), repoRoot())
-      check sessionsBefore.contains("succeeded")
+        # Routed by the installed client, as a package user's build is.
+        discard requireSuccess(buildCommand(projectRoot, tempRoot, "work",
+          ["--stats-groups=timing,cache,runquota,deps,sessions"],
+          client = fixtureReproBin(tempRoot)), tempRoot)
+        let captureBefore = waitForDaemonCapture(tempRoot)
+        # NON-VACUITY: capture really produced something before the restart,
+        # so the survival assertion below is about a real artifact.
+        check captureBefore.contains("session=")
+        let sessionsBefore = requireSuccess(shellCommand(@[
+          publicReproBin(), "daemon", "sessions"
+        ] & daemonArgs(tempRoot)), repoRoot())
+        check sessionsBefore.contains("succeeded")
 
-      appendMarker(sourceExe, "state")
-      discard waitForRestart(tempRoot, firstRunId)
+        appendMarker(sourceExe, "state")
+        discard waitForRestart(tempRoot, firstRunId)
 
-      let sessionsAfter = requireSuccess(shellCommand(@[
-        publicReproBin(), "daemon", "sessions"
-      ] & daemonArgs(tempRoot)), repoRoot())
-      check sessionsAfter.contains("succeeded")
-      # THE PRE-RESTART CAPTURE RECORD SURVIVED THE RESTART, byte for
-      # byte. The retired ``summary.json`` used to stand here.
-      check daemonCaptureLine(tempRoot) == captureBefore
-      check dirExists(tempRoot / "action-cache")
+        let sessionsAfter = requireSuccess(shellCommand(@[
+          publicReproBin(), "daemon", "sessions"
+        ] & daemonArgs(tempRoot)), repoRoot())
+        check sessionsAfter.contains("succeeded")
+        # THE PRE-RESTART CAPTURE RECORD SURVIVED THE RESTART, byte for
+        # byte. The retired ``summary.json`` used to stand here.
+        check daemonCaptureLine(tempRoot) == captureBefore
+        check dirExists(tempRoot / "action-cache")
 
-      discard requireSuccess(buildCommand(projectRoot, tempRoot, "work-after"),
-        repoRoot())
+        discard requireSuccess(buildCommand(projectRoot, tempRoot, "work-after",
+          client = fixtureReproBin(tempRoot)), tempRoot)
     else:
       echo "[platform N/A] POSIX dev self-restart state gate"
 

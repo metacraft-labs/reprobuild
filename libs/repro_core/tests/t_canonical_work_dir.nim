@@ -318,10 +318,13 @@ when defined(posix):
       check identity.get().processGroup == pid
       check identity.get().rootPid == pid
       check canonicalWorkTreeVerdict(identity.get()) == ctvRunning
-      # The engine dies: the lock goes, the record stays.
-      discard first.lease.releaseCanonicalWork(removeTree = false)
-      check not fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
-      plantRecord(first.lease.keyDir, identity.get())
+      # The lock goes while the tree still runs, as when the engine dies:
+      # the record stays.
+      check "still has a running process" in
+        first.lease.releaseCanonicalWork(removeTree = false)
+      check not first.lease.isHeld
+      check readFile(first.lease.keyDir / CanonicalWorkTreeRecordName) ==
+        recorded
       let held = tryAcquireCanonicalWork("k-tree", r.system, r.user)
       check held.status == cwsBusy
       check "still running" in held.reason
@@ -359,6 +362,70 @@ when defined(posix):
       check waitGone(group)
       check canonicalWorkTreeVerdict(identity) == ctvGone
       var after = tryAcquireCanonicalWork("k-member", r.system, r.user)
+      check after.status == cwsAcquired
+      discard after.lease.releaseCanonicalWork(removeTree = false)
+
+    test "a release whose root exited while a member runs keeps the tree":
+      # The action's root exited and the engine saw it, but a process it
+      # started in its group (a backgrounded child) still writes the tree.
+      # Releasing then keeps the record and the work tree, frees the lock,
+      # and says why; the next holder waits until that process is gone.
+      let r = freshRoots("tree-straggler")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
+      require first.status == cwsAcquired
+      check emptyCanonicalWorkTree(first.lease) == ""
+      writeFile(first.lease.workDir / "written", "")
+      let marker = r.base / "straggler.pid"
+      let go = r.base / "straggler.go"
+      var root = ownGroupProcess("sleep 60 & echo $! > '" & marker &
+        "'; while [ ! -e '" & go & "' ]; do sleep 0.05; done; exit 0")
+      let group = processID(root)
+      check first.lease.recordCanonicalWorkTree(group) == ""
+      writeFile(go, "")
+      discard root.waitForExit()
+      root.close()
+      let member = parseInt(readFile(marker).strip())
+      defer: discard kill(Pid(member), SIGKILL)
+      let why = first.lease.releaseCanonicalWork(removeTree = true)
+      checkpoint(why)
+      check "still has a running process" in why
+      check ("process group " & $group) in why
+      check not first.lease.isHeld
+      check fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
+      check fileExists(first.lease.workDir / "written")
+      let held = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
+      check held.status == cwsBusy
+      check "still running" in held.reason
+      check kill(Pid(member), SIGKILL) == 0
+      check waitGone(group)
+      var after = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
+      require after.status == cwsAcquired
+      check not fileExists(after.lease.keyDir / CanonicalWorkTreeRecordName)
+      discard after.lease.releaseCanonicalWork(removeTree = false)
+
+    test "a release after the whole tree ended removes the record and tree":
+      # Control for the case above: no member outlives the root, so the
+      # release removes both, and the next holder acquires at once.
+      let r = freshRoots("tree-ended")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-ended", r.system, r.user)
+      require first.status == cwsAcquired
+      check emptyCanonicalWorkTree(first.lease) == ""
+      writeFile(first.lease.workDir / "written", "")
+      let go = r.base / "ended.go"
+      var root = ownGroupProcess("while [ ! -e '" & go &
+        "' ]; do sleep 0.05; done; exit 0")
+      let group = processID(root)
+      check first.lease.recordCanonicalWorkTree(group) == ""
+      writeFile(go, "")
+      discard root.waitForExit()
+      root.close()
+      check waitGone(group)
+      check first.lease.releaseCanonicalWork(removeTree = true) == ""
+      check not fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
+      check not dirExists(first.lease.workDir)
+      var after = tryAcquireCanonicalWork("k-ended", r.system, r.user)
       check after.status == cwsAcquired
       discard after.lease.releaseCanonicalWork(removeTree = false)
 

@@ -49,13 +49,24 @@
 ##    packed under one top-level directory.
 ##
 ## The tools are declared on the edges (`readelf`, `patchelf`, `grep`, ...),
-## so a host that lacks one is refused by name before anything runs.
+## so a host that lacks one is refused by name before anything runs. Given
+## the calling package's `ToolDependencySite`, each edge also declares each
+## of its tools on that package through `declareProducerTool`, as the format
+## producers do (Distribution-And-Packaging §6, rule 2), so the lowered
+## graph's tool uses name them. As for those producers, that registration
+## happens inside `build:` and does not provision the running build: a
+## recipe still writes the `nativeBuildDeps:` literals, and the lists below
+## (`InstalledPrefixTools`, `InstalledPrefixArchiveTools`) are what it
+## transcribes.
 
 import std/[os, sequtils, strutils]
 
 import repro_project_dsl
 
 import ../../glibc_loaders
+import ../runtime_contract
+
+export ToolDependencySite, noSite
 
 type
   PrefixEntry* = object
@@ -171,10 +182,33 @@ const
   LlvmObjcopyTool* = "llvm-objcopy"
     ## The tool `LlvmObjcopyDebugStrip` runs, declared on the assembly edge
     ## when the spec leaves `debugStripCommand` empty.
+  InstalledPrefixAssemblyTools* = ["sh", "cp", "ln", "mkdir", "rm",
+    "chmod", "find", "head", "printf", "sed", "readelf", "patchelf", "awk",
+    "sort", "grep", "ls", "mktemp", "basename", "mv"]
+    ## What `assemblyScript` runs, named on the assembly edge. The default
+    ## strip adds `LlvmObjcopyTool`, and a spec adds its `extraTools`.
+  InstalledPrefixGateTools* = ["sh", "find", "head", "printf", "grep", "sed",
+    "rm", "mktemp", "touch"]
+    ## What `gateScript` runs, named on the gate edge, before the spec's
+    ## `gateTools`.
+  InstalledPrefixArchiveTools* = ["sh", "grep", "mkdir", "tar", "gzip"]
+    ## What `installedPrefixArchive`'s edge runs.
   BuilderPathPatterns* = ["/nix/store/[0-9a-df-np-sv-z]{32}-",
                           "/home/[A-Za-z0-9._-]+/"]
     ## A concrete store path (its 32-character hash) and a concrete home
     ## directory (its user name): the words alone occur in code literals.
+
+proc unionOf(lists: openArray[seq[string]]): seq[string] =
+  for list in lists:
+    for tool in list:
+      if tool notin result: result.add(tool)
+
+const InstalledPrefixTools* = unionOf([@InstalledPrefixAssemblyTools,
+                                       @InstalledPrefixGateTools])
+  ## Every tool `installedPrefix`'s two edges run whatever the spec, each
+  ## once: what a recipe that calls it lists in `nativeBuildDeps:`, with
+  ## `LlvmObjcopyTool` when it keeps the default strip and the spec's
+  ## `extraTools` and `gateTools`.
 
 proc effectiveDebugStrip*(spec: InstalledPrefixSpec): string =
   ## The strip filter the assembly runs: the spec's, or
@@ -471,15 +505,20 @@ proc completionEntries*(spec: InstalledPrefixSpec): seq[PrefixEntry] =
           result.add(PrefixEntry(source: file.path, dest: dest,
             producer: set.edge.id))
 
-proc installedPrefix*(spec: InstalledPrefixSpec; projectRoot: string):
-    InstalledPrefix =
+proc declareTools(site: ToolDependencySite; edge: BuildActionDef) =
+  ## Every tool `edge` names, declared on the calling package (and, again,
+  ## on the registered edge, which already names it).
+  for tool in edge.toolIdentityRefs:
+    declareProducerTool(site, edge.id, tool)
+
+proc installedPrefix*(spec: InstalledPrefixSpec; projectRoot: string;
+                      site = noSite()): InstalledPrefix =
   ## The assembly and gate edges for `spec` (see the header), with the
   ## shell completion files of its `cli:` executables (`completionEntries`).
+  ## Each tool the two edges run is declared on the package `site` names
+  ## (`packagingSite`); `noSite()` declares them on the edges alone.
   var spec = spec
   spec.entries.add(completionEntries(spec))
-  let assemblyTools = @["sh", "cp", "ln", "mkdir", "rm", "chmod", "find",
-    "head", "printf", "sed", "readelf", "patchelf", "awk", "sort", "grep",
-    "ls", "mktemp", "basename", "mv"]
   var deps: seq[string]
   var inputs: seq[string]
   for e in spec.entries:
@@ -490,7 +529,7 @@ proc installedPrefix*(spec: InstalledPrefixSpec; projectRoot: string):
   inputs.add(spec.extraInputs)
   for dep in spec.extraDeps:
     if dep notin deps: deps.add(dep)
-  var tools = assemblyTools
+  var tools = @InstalledPrefixAssemblyTools
   if spec.debugStripCommand.len == 0:
     tools.add(LlvmObjcopyTool)
   for tool in spec.extraTools:
@@ -518,16 +557,19 @@ proc installedPrefix*(spec: InstalledPrefixSpec; projectRoot: string):
     cacheable = false,
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "installed-prefix.gate",
-    toolIdentityRefs = @["sh", "find", "head", "printf", "grep", "sed", "rm",
-      "mktemp", "touch"] & spec.gateTools)
+    toolIdentityRefs = @InstalledPrefixGateTools & spec.gateTools)
+  declareTools(site, result.assemble)
+  declareTools(site, result.gate)
 
 proc installedPrefixArchive*(prefix: InstalledPrefix; archive,
                              topLevel: string; projectRoot: string;
-                             refuseDirty = true): BuildActionDef =
+                             refuseDirty = true;
+                             site = noSite()): BuildActionDef =
   ## The prefix packed as `archive` (`.tar.gz`) under `topLevel/`, after the
   ## gate. With `refuseDirty`, a prefix whose record says it was built from
   ## a modified tree (`-dirty` in `source_revision=`) is refused: an archive
-  ## is what gets published (§5.3).
+  ## is what gets published (§5.3). Its tools (`InstalledPrefixArchiveTools`)
+  ## are declared on the package `site` names.
   var s = "set -e; "
   if refuseDirty:
     s.add("if grep -q -- '-dirty' " &
@@ -541,7 +583,7 @@ proc installedPrefixArchive*(prefix: InstalledPrefix; archive,
     "--mtime='@0' -C " & q(prefix.dir.parentDir) & " --transform " &
     q("s|^" & prefix.dir.extractFilename & "|" & topLevel & "|") &
     " -cf - " & q(prefix.dir.extractFilename) & " | gzip -n > " & q(archive))
-  buildAction(
+  result = buildAction(
     id = "installed-prefix-archive-" & idPart(topLevel),
     call = inlineExecCall(@["sh", "-c", s], projectRoot),
     deps = @[prefix.gate.id],
@@ -550,4 +592,5 @@ proc installedPrefixArchive*(prefix: InstalledPrefix; archive,
     cacheable = true,
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "installed-prefix.archive",
-    toolIdentityRefs = @["sh", "grep", "mkdir", "tar", "gzip"])
+    toolIdentityRefs = @InstalledPrefixArchiveTools)
+  declareTools(site, result)

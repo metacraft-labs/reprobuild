@@ -7340,6 +7340,12 @@ const
     ## Followed by `<i>`: the configuration root of the directory of the
     ## `i`-th file of Nix's user configuration list on this host
     ## (`nixUserConfigFiles`), counting from 0.
+  NixUserConfigCredentials* = ["access-tokens.conf"]
+    ## The credential files each Nix user root declares
+    ## (`LogicalRoot.credentials`): bound by presence, never by content
+    ## (Edge-Derived-Identities.md §3.2, the amendment "configuration
+    ## roots", item 11, operator decision of 2026-12-05). A user
+    ## configuration commonly `!include`s its access tokens from this file.
 
 proc nixConfigurationRoots*(confDir: string;
                             userFiles: openArray[string] = []):
@@ -7368,7 +7374,7 @@ proc nixConfigurationRoots*(confDir: string;
       continue
     seen.add(dir)
     result.add(LogicalRoot(label: NixUserConfigRootLabelPrefix & $i,
-      path: dir, kind: lrkTracked))
+      path: dir, kind: lrkTracked, credentials: @NixUserConfigCredentials))
 
 type
   NixEvalEdges* = object

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22740,
-      "suite": 5356
+      "case": 22812,
+      "suite": 5366
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27068,
+      "nim-unittest": 27150,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28096,
+    "itemsTotal": 28178,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -293,11 +293,11 @@
       "sites": [
         {
           "file": "tests/integration/t_auto_runquota_shared_per_user_daemon.nim",
-          "startLine": 251
+          "startLine": 277
         },
         {
           "file": "tests/integration/t_auto_runquota_shared_per_user_daemon.nim",
-          "startLine": 480
+          "startLine": 569
         }
       ]
     },
@@ -483,22 +483,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22740,
-    "casesAddressableThroughTheSurface": 21418,
+    "caseCoveragePercent": 98.1,
+    "caseItemsInCatalog": 22812,
+    "casesAddressableThroughTheSurface": 21490,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22711,
+    "distinctCaseIdentities": 22783,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3453,
-      "compared": 3462,
+      "agree": 3460,
+      "compared": 3469,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3462,
+    "sourcesAddressableThroughTheSurface": 3469,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3470,
-    "trackedStaticCaseCount": 21834
+    "trackedNimSuiteSources": 3477,
+    "trackedStaticCaseCount": 21906
   },
   "schemaVersion": 2,
   "surface": {
@@ -1334,6 +1334,7 @@
     "libs/repro_local_store/tests/t_c3_sandbox_manifest.nim",
     "libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim",
     "libs/repro_local_store/tests/t_content_table.nim",
+    "libs/repro_local_store/tests/t_credential_is_bound_by_presence.nim",
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     "libs/repro_local_store/tests/t_executed_tool_is_a_bound_input.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
@@ -1726,6 +1727,7 @@
     "libs/repro_project_dsl/tests/t_sub_tool_refs_codec.nim",
     "libs/repro_project_dsl/tests/t_sub_tools_per_platform.nim",
     "libs/repro_project_dsl/tests/t_tool_identity_ref_kind_codec.nim",
+    "libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim",
     "libs/repro_project_dsl/tests/test_depends_on_macro.nim",
     "libs/repro_project_dsl/tests/test_library_macro.nim",
     "libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim",
@@ -2500,6 +2502,7 @@
     "tests/integration/t_a_mixed_workspace_records_only_the_ahead_inputs.nim",
     "tests/integration/t_a_mixed_workspace_records_only_the_publishable_inputs.nim",
     "tests/integration/t_a_narrowed_required_name_is_not_trusted_by_the_ratchet_or_ci_skip.nim",
+    "tests/integration/t_a_path_provisioned_tool_use_adds_no_develop_set_entry.nim",
     "tests/integration/t_a_pinned_nim_is_provisioned_from_a_cold_store.nim",
     "tests/integration/t_a_pinned_sibling_is_locked_without_reading_its_recipe.nim",
     "tests/integration/t_a_producer_recipe_that_does_not_compile_names_its_error.nim",
@@ -2554,6 +2557,7 @@
     "tests/integration/t_an_unobservable_sibling_is_not_substituted.nim",
     "tests/integration/t_an_unpushed_sibling_revision_is_not_recorded.nim",
     "tests/integration/t_an_unresolvable_membership_is_not_read_as_no_overrides.nim",
+    "tests/integration/t_another_installs_public_cli_path_does_not_redirect_this_install.nim",
     "tests/integration/t_any_os_fixture_roots_follow_the_hosts_temp_dir.nim",
     "tests/integration/t_apply_if_binds_config_by_workspace_path.nim",
     "tests/integration/t_apps_writes_the_helper_lists.nim",
@@ -3344,6 +3348,7 @@
     "tests/integration/t_role_refresh_fetches_the_role_branch_not_the_configured_refspec.nim",
     "tests/integration/t_role_validation_refused_through_repro.nim",
     "tests/integration/t_roles_resolve_from_settings_committed_at_the_revision.nim",
+    "tests/integration/t_rolled_back_launch_reports_it_started.nim",
     "tests/integration/t_root_help_tiered_and_help_all_complete.nim",
     "tests/integration/t_rp1_provider_compile_edge_materializes.nim",
     "tests/integration/t_rp2_provider_session_invoke.nim",
@@ -3448,6 +3453,7 @@
     "tests/integration/t_spi_migrates_existing_pool_and_leaves.nim",
     "tests/integration/t_spi_pool_retains_registered_leaf_objects.nim",
     "tests/integration/t_spi_refresh_checks_only_the_commands_own_leaves.nim",
+    "tests/integration/t_spi_scratch_clone_recipe_borrows_from_partial_pool.nim",
     "tests/integration/t_spi_submodule_borrowing_from_partial_pool_keeps_its_files.nim",
     "tests/integration/t_spi_submodule_left_out_files_through_the_cli.nim",
     "tests/integration/t_ssl_edges_carry_openssl_link_path.nim",
@@ -3674,6 +3680,7 @@
     "tests/integration/t_workspace_vcs_hybrid_workspace_clone.nim",
     "tests/integration/t_workspace_vcs_switch_preserves_dirty_state.nim",
     "tests/integration/t_worktree_state_reads_stdout_not_git_diagnostics.nim",
+    "tests/integration/t_wrapped_monitor_leaves_the_action_environment_alone.nim",
     "tests/integration/test_cs_m12_editor_checks_repro_nim.nim",
     "tests/integration/test_cs_m12_engine_modes_unchanged.nim",
     "tests/integration/test_cs_m12_program_imports_repro_nim.nim",

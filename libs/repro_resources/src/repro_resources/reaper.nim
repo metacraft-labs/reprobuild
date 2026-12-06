@@ -295,6 +295,21 @@ type
       ## corrupt: moved into the store's `quarantine/` dir by this sweep
     unreadable*: seq[UnreadableStateRecord]
       ## could neither be decoded nor quarantined; still in place
+    quarantinedAddresses*: seq[QuarantinedAddress]
+      ## EVERY address the store's `quarantine/` holds after this sweep —
+      ## the ones it moved aside AND the ones earlier sweeps did. `quarantined`
+      ## is what changed in this sweep; this is what stands
+      ## (Ephemeral-State-Leases.md §4.4): each address here is refused to a
+      ## consume until an operator resolves it, so a by-hand sweep reports it
+      ## on every run, not only on the run that moved it.
+    unidentifiedQuarantine*: seq[string]
+      ## every other entry in `quarantine/` (not a quarantined record file): no
+      ## consume is refused over one, but the directory is not resolved while
+      ## it is there, so a by-hand sweep reports it and fails too
+    quarantineListError*: string
+      ## non-empty when `quarantine/` could not be listed: it may hold a
+      ## quarantined address, so a by-hand sweep fails rather than report
+      ## nothing
 
 proc inProcessTransport*(): ReapTransport =
   ReapTransport(kind: rtInProcess)
@@ -1141,6 +1156,15 @@ proc reapOnce*(store: StateStore; now: Time = getTime();
   result.foreign = scan.foreign
   result.quarantined = scan.quarantined
   result.unreadable = scan.unreadable
+  # After the scan, so it includes what this scan just moved aside. A listing
+  # failure must not cost the sweep (the records beside it still get reaped),
+  # but it is reported, never read as "nothing quarantined".
+  try:
+    let listing = listQuarantine(store.root)
+    result.quarantinedAddresses = listing.addresses
+    result.unidentifiedQuarantine = listing.unidentified
+  except CatchableError as err:
+    result.quarantineListError = err.msg
   let effectiveTransport =
     if transportFromRecords != nil:
       transportFromRecords(providerArtifactsOfRecords(scan.records))
@@ -1400,6 +1424,30 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
     emit("unreadable: " & $report.unreadable.len)
     for u in report.unreadable:
       emit("  - " & u.path & ": " & u.reason)
+  # Every address still held by a quarantined file, whichever sweep moved it
+  # (§4.4). A consume of each is refused until the operator resolves it, so
+  # this is reported — and fails the verb — on every run while one remains;
+  # otherwise only the sweep that did the moving would ever say so.
+  if report.quarantinedAddresses.len > 0:
+    emit("quarantined addresses: " & $report.quarantinedAddresses.len &
+         " (a consume of each is refused; to resolve: " &
+         quarantinedAddressRemedy(store.root) & ")")
+    for q in report.quarantinedAddresses:
+      emit("  - " & q.address & ": " & q.path)
+  # Any other file there keeps the directory unresolved (§4.4) even though
+  # its name ties it to no address: someone put it there, or renamed one.
+  if report.unidentifiedQuarantine.len > 0:
+    emit("unidentified quarantined files: " &
+         $report.unidentifiedQuarantine.len & " (not quarantined record files; " &
+         "find what state it described, then remove it from " &
+         store.root / QuarantineDirName & ")")
+    for path in report.unidentifiedQuarantine:
+      emit("  - " & path)
+  if report.quarantineListError.len > 0:
+    emit("quarantine unlistable: " & report.quarantineListError &
+         " (it may hold quarantined addresses, whose consumes are refused " &
+         "until it can be listed; make it a directory this user can read, or " &
+         "remove what stands in its place)")
   # A selected record the sweep could NOT reap is reported, never swallowed:
   # dropping it here would reproduce, at the CLI, the same invisibility that
   # let the daemon's tick fail for 60 days unnoticed. It is also why the exit
@@ -1410,6 +1458,8 @@ proc runReap*(force: bool; targets: seq[string]; storeRoot = "";
     for f in report.failed:
       emit("  - " & f.address & " (" & f.typeId & ") " & f.reason)
   if report.failed.len > 0 or report.quarantined.len > 0 or
-      report.unreadable.len > 0:
+      report.unreadable.len > 0 or report.quarantinedAddresses.len > 0 or
+      report.unidentifiedQuarantine.len > 0 or
+      report.quarantineListError.len > 0:
     return 1
   0

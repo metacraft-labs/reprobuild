@@ -3679,6 +3679,35 @@ proc keyedOnScratchEnv*(fingerprint: ContentDigest;
     framed.add($value.len & "\x1f" & value & "\x1e")
   blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
 
+proc declaredCredentialKeys*(roots: openArray[LogicalRoot]): seq[string] =
+  ## `<label>:<relative path>` for every credential file `roots` declare
+  ## (`LogicalRoot.credentials`), sorted: how a declaration is named in a
+  ## key.
+  for root in roots:
+    for credential in root.credentials:
+      result.add(root.label & ":" &
+        credential.replace('\\', '/').strip(chars = {'/'}))
+  result.sort()
+
+proc keyedOnDeclaredCredentials*(fingerprint: ContentDigest;
+                                 roots: openArray[LogicalRoot]): ContentDigest =
+  ## Mix the credential files an action's configuration roots declare into
+  ## its weak fingerprint (Edge-Derived-Identities.md §3.2, the amendment
+  ## "configuration roots", item 11): such a file is bound by presence for
+  ## THIS action, so a record made under the declaration must not be looked
+  ## up by the same action without it, where the file is bound by content.
+  ## The IDENTITY when the action declares none, so no other fingerprint
+  ## moves.
+  let keys = declaredCredentialKeys(roots)
+  if keys.len == 0:
+    return fingerprint
+  var framed = "action-declared-credentials\x1e"
+  let base = toHex(fingerprint.bytes)
+  framed.add($base.len & "\x1f" & base & "\x1e")
+  for key in keys:
+    framed.add($key.len & "\x1f" & key & "\x1e")
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
+
 proc keyedOnEnvironmentIsolation*(fingerprint: ContentDigest;
                                   isolate: bool): ContentDigest =
   ## The IDENTITY for an inheriting action, so no existing fingerprint moves.
@@ -4147,7 +4176,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     weakFingerprint: block:
       let keyed = argvKeyComponents(argv, cwd, relocatable,
         relocationAnchors)
-      keyedOnRelocation(keyedOnGoverningLock(
+      keyedOnDeclaredCredentials(keyedOnRelocation(keyedOnGoverningLock(
         keyedOnContentAddressedToolRoot(
           keyedOnEnvironmentIsolation(
             keyedOnScratchEnv(
@@ -4157,7 +4186,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
               scratchEnv),
             isolateHostEnvironment),
           argv),
-        governingLockIdentity), relocatable, cwd),
+        governingLockIdentity), relocatable, cwd), configurationRoots),
     actionCachePolicy: actionCachePolicy,
     relocatable: relocatable,
     relocationAnchors: @relocationAnchors,
@@ -14127,7 +14156,14 @@ proc configurationRootsOf*(actions: openArray[BuildAction];
   ##
   ## A location is compared normalized, with symbolic links as spelled: the
   ## monitor reports the spelling the process used.
+  ##
+  ## A root's declared credential files (`LogicalRoot.credentials`) are the
+  ## union of every declaration of that label, sorted. That union is never
+  ## an identity rule by itself: an action binds by presence only the files
+  ## it declares (`credentialScopedRoots`), and every other action binds
+  ## them by content (`withoutCredentials`).
   var byLabel = initOrderedTable[string, tuple[path, declaredBy: string]]()
+  var credentialsOf = initTable[string, seq[string]]()
   for action in actions:
     for root in action.configurationRoots:
       if root.label.len == 0 or root.path.len == 0:
@@ -14153,9 +14189,52 @@ proc configurationRootsOf*(actions: openArray[BuildAction];
             " by action '" & action.id & "'")
       else:
         byLabel[root.label] = (path: path, declaredBy: action.id)
+      for credential in root.credentials:
+        let rel = credential.replace('\\', '/').strip(chars = {'/'})
+        if rel.len == 0 or rel.split('/').anyIt(it in ["", ".", ".."]):
+          raise newException(ValueError, "action '" & action.id &
+            "' declares the credential '" & credential & "' of the " &
+            "configuration root '" & root.label & "', which is not a " &
+            "relative path beneath it")
+        let known = credentialsOf.mgetOrPut(root.label, @[])
+        if rel notin known:
+          credentialsOf[root.label].add(rel)
   for label, seen in byLabel:
-    result.add(LogicalRoot(label: label, path: seen.path, kind: lrkTracked))
+    var credentials = credentialsOf.getOrDefault(label)
+    credentials.sort()
+    result.add(LogicalRoot(label: label, path: seen.path, kind: lrkTracked,
+      credentials: credentials))
   result.sort(proc (a, b: LogicalRoot): int = cmp(a.label, b.label))
+
+proc withoutCredentials*(roots: openArray[LogicalRoot]): seq[LogicalRoot] =
+  ## `roots` with no credential declared: every file beneath them bound by
+  ## content. What the invocation names inputs by, for every action that
+  ## declares no credential itself (`credentialScopedRoots`).
+  for root in roots:
+    var plain = root
+    plain.credentials = @[]
+    result.add(plain)
+
+proc credentialScopedRoots*(action: BuildAction;
+                            roots: openArray[LogicalRoot]): seq[LogicalRoot] =
+  ## `roots` with exactly the credential files `action` ITSELF declares
+  ## (`BuildAction.configurationRoots`, `LogicalRoot.credentials`), and no
+  ## other: Edge-Derived-Identities.md §3.2, the amendment "configuration
+  ## roots", item 11. A declaration is the declaring edge's statement that
+  ## what it reads from the file cannot change its result (Nix's fetches are
+  ## pinned by hash), which says nothing about another action that reads
+  ## the same file, so another action binds it by content.
+  for root in roots:
+    var scoped = root
+    scoped.credentials = @[]
+    for own in action.configurationRoots:
+      if own.label == root.label:
+        for credential in own.credentials:
+          let rel = credential.replace('\\', '/').strip(chars = {'/'})
+          if rel notin scoped.credentials:
+            scoped.credentials.add(rel)
+    scoped.credentials.sort()
+    result.add(scoped)
 
 proc portableInputRoots*(declared: seq[LogicalRoot];
                          imagesDir: string;
@@ -19620,6 +19699,17 @@ func monitorHostingRequested*(mode: MonitorHostingMode;
   of mhmWhereSupported: launchPathHostsMonitorInProcess(path)
   of mhmRequired: true
 
+func canonicalWorkHostingRefusal*(key: string): string =
+  ## The diagnostic a canonical-key action fails with when io-mon hosting is
+  ## `required`. A hosted action's root stays in the engine's process group,
+  ## so the key could not record the process tree that writes its work tree,
+  ## and a later build could empty that tree under an action the dead engine
+  ## left running.
+  "refusing to host the io monitor in the engine for an action with " &
+    "canonical work key '" & key & "': its process tree must lead a " &
+    "process group of its own, which the in-process host does not give " &
+    "it; run with --monitor-hosting=where-supported or never"
+
 func monitorHostingRefusal*(path: MonitorLaunchPath): string =
   ## The diagnostic an action fails with when its monitor plan says the
   ## engine hosts io-mon and the launch site about to start it does not.
@@ -22693,6 +22783,12 @@ proc portableStaticFields*(action: BuildAction;
   ## `BuildEngineConfig.hermeticEnv`: an allowlisted environment is part of
   ## what the action is.
   result.add("kind=" & $action.kind)
+  # The credential files the action declares (`keyedOnDeclaredCredentials`
+  # for the local key): bound by presence under the declaration, by content
+  # without it, so the two are different keys. Nothing for an action that
+  # declares none.
+  for key in declaredCredentialKeys(action.configurationRoots):
+    result.add("credential=" & key)
   if action.unsafePreserveOutputs:
     # Domain-separates the portable key as `preserveOutputsWeakFingerprint`
     # does the local one; nothing in this mode is published anyway.
@@ -23893,10 +23989,33 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # And the configuration roots the graph's actions declare
   # (`configurationRootsOf`), checked whether or not the portable identity
   # is on: a label declared at two locations refuses the invocation.
+  let configurationRootsOfRun = configurationRootsOf(g.actions,
+    config.portableRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])
+  # Without credentials: an action binds a credential file by presence only
+  # where it declares it itself (`credentialScopedRoots`), at each place its
+  # identities are taken.
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
     installedImagesDirOf(config), portableNixStoreBoundDir(config),
-    configurationRootsOf(g.actions, config.portableRoots &
-      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)]))
+    withoutCredentials(configurationRootsOfRun))
+
+  proc credentialInputsOf(action: BuildAction;
+                          paths: openArray[string]): seq[string] =
+    ## The `paths` (absolute observed inputs) that are credential files
+    ## `action` itself declares beneath a configuration root of this
+    ## invocation (`credentialScopedRoots`): the local record keeps each by
+    ## presence alone (`recordActionResult`'s `credentialInputs`), as the
+    ## portable record does (`readIdentity` over the scoped roots), so
+    ## neither key holds a digest of a credential (Edge-Derived-Identities.md
+    ## §3.2, the amendment "configuration roots", item 11). Taken from the
+    ## invocation's configuration roots, not the portable ones: the local key
+    ## binds it whether or not the portable identity is on.
+    if action.configurationRoots.len == 0:
+      return
+    let scoped = credentialScopedRoots(action, configurationRootsOfRun)
+    for path in paths:
+      if isDeclaredCredential(scoped, path):
+        result.add(path)
 
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false
@@ -24312,6 +24431,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     var enumerated = initHashSet[string]()
     for dir in evidence.evidence.monitorDirectoryEnumerations:
       enumerated.incl(normalizeWriteRoot(materialPath(action.cwd, dir)))
+    let credentialRoots =
+      if action.configurationRoots.len == 0: newSeq[LogicalRoot]()
+      else: credentialScopedRoots(action, configurationRootsOfRun)
     for path in inputs:
       if isLaunchMachinery(path) or
           transient.transientOwnPath(path) or
@@ -24332,6 +24454,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         if view.applies:
           (if view.exists: "d" & membershipHexOfNames(view.names)
            else: "absent")
+        elif credentialRoots.len > 0 and
+            isDeclaredCredential(credentialRoots, path):
+          # A credential this action declares: its presence, never a digest
+          # of it, which this key is written to disk beside the probe in
+          # (Edge-Derived-Identities.md §3.2, "configuration roots", item 11).
+          "c" & credentialIdentity(path)
         elif fileExists(extendedPath(path)): "f" & fileContentHex(path)
         elif normalizeWriteRoot(materialPath(action.cwd, path)) in enumerated:
           # A directory, or a PATTERN-SCOPED name
@@ -24585,7 +24713,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     var recordIdentify = viewIdentify
     if capturedDigests.id == launched.id and capturedDigests.digests.len > 0:
       let known = capturedDigests.digests
-      let identityRoots = portableRecordRoots()
+      let identityRoots = credentialScopedRoots(action, portableRecordRoots())
       recordIdentify = proc (physical: string;
                              kind: PortableInputKind): Option[string] =
         if viewIdentify != nil:
@@ -24596,7 +24724,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           return some(readIdentity(identityRoots, physical, known))
         none(string)
     capturedDigests = ("", initTable[string, string]())
-    var fp = computePortableFingerprint(portableRecordRoots(), action.argv,
+    var fp = computePortableFingerprint(
+      credentialScopedRoots(action, portableRecordRoots()), action.argv,
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
       observedEnv, recordIdentify, changesKnown, changed,
@@ -26427,8 +26556,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # plumbing lands, this preserves the legacy fail-fast
             # behaviour for queue-then-denied transitions; the spec
             # explicitly calls this out as a known gap.
-            failRunningAction(j, "runquota denied queued lease: " &
-              grant.diagnostic)
+            failRunningAction(j, "runquota denied queued lease at " &
+              runQuotaEndpointText() & ": " & grant.diagnostic)
             if result < 0: result = j
             break
           frontier.noteQueuedGrant(engineNowMs() - running[j].queuedAtMs)
@@ -26448,7 +26577,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # start rolled back after its process was launched reports the
             # action launched; any other failure came before a process.
             running[j].queuedRunQuotaProcess.active = false
-            failRunningAction(j, "runquota inline process failed: " & err.msg,
+            failRunningAction(j, "runquota granted launch failed at " &
+              runQuotaEndpointText() & ": " & err.msg,
               launched = err of ReproRunQuotaRolledBackLaunchError)
             if result < 0: result = j
           break
@@ -26840,6 +26970,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## produces; nil for a lookup made while actions are running, when the
     ## disk is no longer what it was a moment ago.
     let launchEnv = action.actionEnvResolver(unsafeAddr config)
+    # The roots with the credentials this action declares, or none when it
+    # declares no configuration root (the common case, which then never
+    # asks).
+    let credentialRoots =
+      if action.configurationRoots.len == 0: newSeq[LogicalRoot]()
+      else: credentialScopedRoots(action, portableLookupRoots)
     result = proc (entry: PathSetEntry): Option[string] =
       if entry.kind == pikEnvironment:
         # What the action WOULD launch with here, the value the local
@@ -26941,7 +27077,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             return some(Unresolved)
           return some(graphViewIdentity(view, entry.kind))
       # On disk: what `currentIdentity` would compute without a resolver,
-      # memoized when the caller gave a memo (`diskIdentities`).
+      # memoized when the caller gave a memo (`diskIdentities`). A credential
+      # file THIS action declares is identified by presence
+      # (`credentialScopedRoots`), as its record identified it, and never
+      # through the memo, which every action shares and which holds the
+      # content identity another action binds the same file by.
+      if credentialRoots.len > 0 and physical.isSome and
+          isDeclaredCredential(credentialRoots, physical.get()):
+        return currentIdentity(credentialRoots, entry, nil)
       if diskIdentities == nil:
         return currentIdentity(portableLookupRoots, entry, nil)
       let memoKey = $entry.kind & "\x00" & entry.path
@@ -27803,6 +27946,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # `collectEvidence` has already folded by this point.
             enumeratedDirectories = plan.action.recordedInputNames(
               enumeratedDirectoriesForKey(plan.action, evidence.evidence)),
+            credentialInputs = plan.action.recordedInputNames(
+              credentialInputsOf(plan.action, keyed)),
             determinism = entryDeterminismFor(config, plan.action),
             computationStagingDir = plan.action.computationStagingDir)
           capturedDigests = (plan.action.id, takePublishedDigestCapture())
@@ -28924,6 +29069,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                   # missing.
                   enumeratedDirectories = action.recordedInputNames(
                     enumeratedDirectoriesForKey(action, evidence.evidence)),
+                  credentialInputs = action.recordedInputNames(
+                    credentialInputsOf(action, keyed)),
                   determinism = entryDeterminismFor(config, action),
                   computationStagingDir = action.computationStagingDir)
                 capturedDigests = (action.id, takePublishedDigestCapture())
@@ -28989,7 +29136,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         var bypassRunQuota = false
         var inlineRunQuota = false
         if action.kind == bakProcess:
-          if config.inlineRunQuota and not effectiveBypassRunQuota:
+          # An action with a canonical work key never takes the RunQuota
+          # helper route. There the helper starts the action in a process
+          # group of its own that the engine never learns, so the engine
+          # could not record the tree that writes the key's work tree, and a
+          # helper killed with the engine leaves that group running. The
+          # inline route starts the same leased action from the engine, as
+          # the leader of its own group. Its fallback is the inline route's:
+          # with `fallbackToRunQuotaBypass` an unreachable daemon means the
+          # bypass, as for the helper route; without it, opening the session
+          # fails the build instead of failing each action at its launch.
+          if (config.inlineRunQuota or action.canonicalWorkKey.len > 0) and
+              not effectiveBypassRunQuota:
             inlineRunQuota = tryEnsureInlineRunQuotaSession()
             bypassRunQuota = not inlineRunQuota
           else:
@@ -29028,7 +29186,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         let hostMonitorInProcess = InProcessMonitorHostSupported and
           action.kind == bakProcess and
           monitorHostingRequested(config.monitorHosting, launchPath) and
-          not config.hermeticEnv
+          not config.hermeticEnv and
+          # An io-mon host in the engine leaves the action's root in the
+          # engine's process group, which is not the action's tree. A
+          # canonical-key action keeps the wrapper, whose process leads a
+          # group of its own, unless hosting is `required`, which then fails
+          # it at the launch site instead of quietly not hosting.
+          (action.canonicalWorkKey.len == 0 or
+            config.monitorHosting == mhmRequired)
 
         action.ensureOutputParents()
         if action.scratchDirs.len > 0:
@@ -29167,8 +29332,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # walk past this check, it makes every inline action fail with the
         # sentence below until the staging site has actually learned to
         # start a host (In-Process-Monitor-Hosting P4).
-        if plan.hostInProcess and not bypassRunQuota:
-          let refusal = monitorHostingRefusal(launchPath)
+        if plan.hostInProcess and
+            (not bypassRunQuota or plan.action.canonicalWorkKey.len > 0):
+          let refusal =
+            if bypassRunQuota: canonicalWorkHostingRefusal(
+              plan.action.canonicalWorkKey)
+            else: monitorHostingRefusal(launchPath)
           statuses[id] = asFailed
           let refusedIdx = idToIndex.resultIndex(id)
           runResult.results[refusedIdx].status = asFailed
@@ -29899,6 +30068,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               envInputs = action.cacheEnvInputs(evidence.evidence, unsafeAddr config),
               enumeratedDirectories = action.recordedInputNames(
                 enumeratedDirectoriesForKey(action, evidence.evidence)),
+              credentialInputs = action.recordedInputNames(
+                credentialInputsOf(action, keyed)),
               determinism = entryDeterminismFor(config, action),
               computationStagingDir = action.computationStagingDir)
             capturedDigests = (action.id, takePublishedDigestCapture())

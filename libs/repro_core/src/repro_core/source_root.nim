@@ -52,6 +52,8 @@ const
     ## it: the portable Linux archive's wrapper script and the version
     ## trampoline (`apps/repro-trampoline`) export it; the thin client only
     ## reads it. Same spelling as `repro_selfhost/handover.PublicCliEnvVar`.
+    ## A reprobuild image honours it only when it names an image of its own
+    ## install (`cli_images.scopePublicCliPathToInstallOf`).
 
   CompiledSourceRoot* =
     when defined(reproInstalledPrefix): ""
