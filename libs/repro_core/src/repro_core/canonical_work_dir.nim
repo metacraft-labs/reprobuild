@@ -993,8 +993,9 @@ proc recordedTreeHoldsKey(keyDir: string): string =
       "once no process of that build is running"
   if canonicalWorkTreeVerdict(identity.get()) == ctvRunning:
     return "the process tree a previous build launched in " & keyDir /
-      "work" & " is still running (" & describeCanonicalWorkTree(
-      identity.get()) & ", recorded in " & path & ")"
+      "work" & " is still running, or cannot be proved gone from here (" &
+      describeCanonicalWorkTree(identity.get()) & ", recorded in " & path &
+      "); remove the record once no process of that build is running"
   let removed = removeRecordFile(keyDir)
   if removed.len > 0:
     return removed

@@ -37,9 +37,9 @@ when defined(linux):
     quit(0)
 
   proc ownProcessInNestedNamespace(): string =
-    ## A process of this user, other than this test's own namespaces, whose
-    ## pid-namespace link is hidden from us and whose `NSpid` puts it in a
-    ## nested namespace; "" when there is none.
+    ## A process of this user whose pid-namespace link is hidden from us and
+    ## whose `NSpid` does not put it in the initial namespace (or cannot be
+    ## read), as the production scan judges it; "" when there is none.
     for kind, path in walkDir("/proc"):
       let name = extractFilename(path)
       if name.len == 0 or not name.allCharsInSet(Digits):
@@ -51,10 +51,12 @@ when defined(linux):
       if link.len > 0:
         continue
       let status = try: readFile(path / "status") except IOError: ""
+      var depth = 0
       for line in status.splitLines():
-        if line.startsWith("NSpid:") and
-            line["NSpid:".len .. ^1].splitWhitespace().len > 1:
-          return "pid " & name
+        if line.startsWith("NSpid:"):
+          depth = line["NSpid:".len .. ^1].splitWhitespace().len
+      if depth != 1 and dirExists(path):
+        return "pid " & name
     ""
 
   proc childOf(parent: int): int =
@@ -651,6 +653,9 @@ when defined(posix):
         let go = r.base / "unknown.go"
         var root = ownGroupProcess("while [ ! -e '" & go &
           "' ]; do sleep 0.05; done; exit 0")
+        # Whatever happens below, the loop is told to end before the base
+        # directory (and the go file's place) is removed.
+        defer: (try: writeFile(go, "") except IOError: discard)
         var identity = canonicalWorkTreeIdentityOf(processID(root))
         identity.pidNamespace = UnknownPidNamespace
         plantRecord(first.lease.keyDir, identity)
