@@ -130,6 +130,14 @@ suite "Project-DSL cross-project binding guard":
     # bindings, so assert that: the accessor for the module-resolvable
     # binding is reachable through the receiver, and the two the guard
     # withheld are not.
-    check compiles(b.directEdge)
-    check not compiles(b.localTemplateEdge)
-    check not compiles(b.siblingRefEdge)
+    #
+    # A binding is read off ``UsesAuthorizedBuild``, the receiver a package
+    # declaring ``uses: "crossGuard"`` obtains; this suite is outside every
+    # package, so it names that receiver directly. The plain handle ``b`` is
+    # refused even for the exposed binding (build references are restricted
+    # to ``uses:``), so ``b`` itself asserts the refusal.
+    let authorized = UsesAuthorizedBuild["crossGuard"]()
+    check compiles(authorized.directEdge)
+    check not compiles(authorized.localTemplateEdge)
+    check not compiles(authorized.siblingRefEdge)
+    check not compiles(b.directEdge)

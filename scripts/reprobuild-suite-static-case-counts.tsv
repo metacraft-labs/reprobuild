@@ -1233,6 +1233,7 @@ libs/repro_project_dsl/tests/t_source_cache_identity_target.nim	nim	5
 libs/repro_project_dsl/tests/t_sub_tool_refs_codec.nim	nim	2
 libs/repro_project_dsl/tests/t_sub_tools_per_platform.nim	nim	2
 libs/repro_project_dsl/tests/t_tool_identity_ref_kind_codec.nim	nim	2
+libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim	nim	6
 libs/repro_project_dsl/tests/test_depends_on_macro.nim	nim	3
 libs/repro_project_dsl/tests/test_library_macro.nim	nim	12
 libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim	nim	12

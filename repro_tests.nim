@@ -14713,6 +14713,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_project_dsl_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim",
+    binary: "build/test-bin/t_treject_composition_cross_project_undeclared_uses",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_project_dsl_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_project_dsl/tests/test_depends_on_macro.nim",
     binary: "build/test-bin/test_depends_on_macro",
     defines: @[],

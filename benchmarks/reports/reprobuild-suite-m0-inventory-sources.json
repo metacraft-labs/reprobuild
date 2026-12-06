@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3476,
+    "nimTestBinaries": 3477,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3540
+    "testEntries": 3541
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1944,7 +1944,7 @@
       "integration": 1995,
       "platform/destructive": 213,
       "pure unit": 877,
-      "unclassified": 422
+      "unclassified": 423
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3476,
+    "nimTestBinaryCount": 3477,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3540
+    "testEntryCount": 3541
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -32703,6 +32703,23 @@
       "source": "libs/repro_project_dsl/tests/t_tool_identity_ref_kind_codec.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_treject_composition_cross_project_undeclared_uses",
+      "class": "unclassified",
+      "classificationReason": "spawns a subprocess (through `libs/repro_project_dsl/tests/dsl_port/service_block_compile_probe.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_project_dsl",
+      "requiresReproBinary": false,
+      "source": "libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -10501,7 +10501,6 @@ macro packageImpl*(name: untyped;
   # head is refused here, once, rather than dropped by whichever of the
   # several walkers below reached it first.
   refusePackageHeadArguments(name, body)
-  let (sectionStmts, preservedStmts) = partitionPackageBody(body)
   # Only this package's `cli:` blocks: nothing a failed earlier expansion
   # left behind.
   discard takeCliModelTypeChecks()
@@ -10510,6 +10509,16 @@ macro packageImpl*(name: untyped;
   let cliTypeChecks = takeCliModelTypeChecks()
   let packageName = pkg.packageName
   refusePackageIdentifierCollision(packageName, name)
+  # ── M3 item 5: build references are restricted to `uses:` ────────
+  # Authorize this body's `<project>.build.<binding>` chains for the
+  # projects it declares, BEFORE the partition below and every other walker
+  # copy the body, so each lowering carries the authorized form; any other
+  # reference reaches the refusing accessor overload (`cross_project.nim`).
+  # `parsePackageDef` above reads no build statement, so it is unaffected.
+  let declaredUses = crossProjectDeclaredUses(pkg,
+    name.lineInfoObj().filename)
+  authorizeDeclaredBuildReferences(body, declaredUses)
+  let (sectionStmts, preservedStmts) = partitionPackageBody(body)
   # ── DSL-port M2: emit ``config:`` scalar registrations + ``versions:``
   # entries. The two emitters operate on the M1 ``sectionStmts``
   # partition and are mutually exclusive with the legacy
@@ -10551,16 +10560,8 @@ macro packageImpl*(name: untyped;
   let certificatePolicyEmission =
     emitEnactedCertificatePolicy(packageName, body)
   # ── M5: cross-project uses + cycle detection ─────────────────────
-  # A selector an explicit ``usesImportPath`` takes imports a contract
-  # module, not the workspace project's recipe, so it is no build reference
-  # and cannot close a build-reference cycle (a recipe names the other side
-  # of a mutual dependency that way, Unified-Locking-And-Hooks.md §14.9).
-  let contracted = explicitlyContractedSelectors(pkg,
-    name.lineInfoObj().filename)
-  var declaredUses: seq[string] = @[]
-  for u in pkg.toolUses:
-    if u.packageSelector.len > 0 and u.packageSelector notin contracted:
-      declaredUses.add(u.packageSelector)
+  # Over `declaredUses`, the set the reference gate above authorized
+  # (``crossProjectDeclaredUses`` says which selectors it leaves out).
   let cycleError = detectCrossProjectCycle(packageName, declaredUses)
   if cycleError.len > 0:
     error(cycleError, name)
