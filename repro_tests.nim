@@ -29909,7 +29909,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     binary: "build/test-bin/t_local_daemons_control_plane_m10",
     defines: @[],
     requiresReproBinary: true,
-    requiresMonitorShim: false,
+    requiresMonitorShim: true,
     extraPassC: @[],
     extraPassL: @[],
     targetOs: soAny,
