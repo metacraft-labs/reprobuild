@@ -22,6 +22,59 @@ import repro_core/paths
 when defined(posix):
   import std/posix
 
+const PidnsReaderFlag = "--canonical-pidns-reader="
+  ## Re-runs this binary as a reader in another pid namespace (see the test
+  ## "a reader in another pid namespace holds a host record"): it judges the
+  ## record in the named file and writes the verdict beside it.
+
+when defined(linux):
+  if paramCount() >= 1 and paramStr(1).startsWith(PidnsReaderFlag):
+    let path = paramStr(1)[PidnsReaderFlag.len .. ^1]
+    let identity = decodeCanonicalWorkTree(readFile(path))
+    writeFile(path & ".verdict",
+      if identity.isSome: $canonicalWorkTreeVerdict(identity.get())
+      else: "undecodable")
+    quit(0)
+
+  proc ownProcessInNestedNamespace(): string =
+    ## A process of this user, other than this test's own namespaces, whose
+    ## pid-namespace link is hidden from us and whose `NSpid` puts it in a
+    ## nested namespace; "" when there is none.
+    for kind, path in walkDir("/proc"):
+      let name = extractFilename(path)
+      if name.len == 0 or not name.allCharsInSet(Digits):
+        continue
+      var st: Stat
+      if stat(cstring(path), st) != 0 or st.st_uid != getuid():
+        continue
+      let link = try: expandSymlink(path / "ns" / "pid") except OSError: ""
+      if link.len > 0:
+        continue
+      let status = try: readFile(path / "status") except IOError: ""
+      for line in status.splitLines():
+        if line.startsWith("NSpid:") and
+            line["NSpid:".len .. ^1].splitWhitespace().len > 1:
+          return "pid " & name
+    ""
+
+  proc childOf(parent: int): int =
+    ## The first process whose parent is `parent`, waiting for it to appear,
+    ## found from the `PPid:` lines of `/proc/*/status` (no reliance on
+    ## `/proc/<pid>/task/<pid>/children`, a kernel option); 0 if none does.
+    for _ in 0 ..< 200:
+      for kind, path in walkDir("/proc"):
+        let name = extractFilename(path)
+        if name.len == 0 or not name.allCharsInSet(Digits):
+          continue
+        let status = try: readFile(path / "status") except IOError: ""
+        for line in status.splitLines():
+          if line.startsWith("PPid:"):
+            if line["PPid:".len .. ^1].strip() == $parent:
+              return parseInt(name)
+            break
+      sleep(25)
+    0
+
 proc freshRoots(tag: string): tuple[base, system, user: string] =
   let base = createTempDir("canonical-work-" & tag & "-", "")
   (base, base / "system-root", base / "user-cache" / ExecRootDirName)
@@ -488,3 +541,181 @@ when defined(posix):
         check canonicalWorkTreeVerdict(identity) == ctvRunning
         identity.bootId = "1"
         check canonicalWorkTreeVerdict(identity) == ctvGone
+
+      test "a record written in the initial pid namespace is the old format":
+        # Nearly every engine runs in the initial namespace. Its record leaves
+        # the namespace out, so engines that predate the field (which refuse
+        # a field they do not know) still read it, and it is judged by its
+        # pids as before.
+        if currentPidNamespace() != "pid:[4026531836]":
+          skip("this test runs outside the initial pid namespace")
+        else:
+          let identity = canonicalWorkTreeIdentityOf(int(getpid()))
+          check identity.pidNamespace == ""
+          let text = encodeCanonicalWorkTree(identity)
+          check "pid-namespace" notin text
+          check text.splitLines().len == 7   # header, five fields, ""
+          let decoded = decodeCanonicalWorkTree(text)
+          require decoded.isSome
+          check decoded.get() == identity
+          check canonicalWorkTreeVerdict(decoded.get()) == ctvRunning
+          # Judged by its pids: a root that is gone is gone.
+          var ended = startProcess("/bin/sh", args = ["-c", "exit 0"],
+            options = {poDaemon})
+          let endedPid = processID(ended)
+          var gone = canonicalWorkTreeIdentityOf(endedPid)
+          discard ended.waitForExit()
+          ended.close()
+          gone.pidNamespace = ""
+          check canonicalWorkTreeVerdict(gone) == ctvGone
+          # The same pids from a writer that could not read its namespace are
+          # never proved gone by them.
+          gone.pidNamespace = UnknownPidNamespace
+          let unknown = decodeCanonicalWorkTree(encodeCanonicalWorkTree(gone))
+          require unknown.isSome
+          check unknown.get().pidNamespace == UnknownPidNamespace
+          check canonicalWorkTreeVerdict(unknown.get()) == ctvRunning
+
+      test "a record from another pid namespace holds until it is empty":
+        # An engine in a sandbox with its own pid namespace records pids that
+        # name other processes here. Its tree is gone only when its whole
+        # namespace is.
+        let unshareExe = findExe("unshare")
+        if unshareExe.len == 0 or
+            execCmdEx(quoteShell(unshareExe) & " -rpf true").exitCode != 0:
+          skip("no unprivileged `unshare -rpf` (user and pid namespaces) " &
+            "on this host")
+        elif currentPidNamespace() != "pid:[4026531836]":
+          skip("this test runs outside the initial pid namespace, from " &
+            "which an empty namespace cannot be told from a hidden one")
+        else:
+          # A group of its own, so the cleanup can stop the namespace's init
+          # (a member of this group) without naming its pid, which may have
+          # been reused by then.
+          var outer = startProcess(unshareExe, args = ["-rpf", "sleep", "60"],
+            options = {poDaemon})
+          let outerPid = processID(outer)
+          defer:
+            discard kill(Pid(-outerPid), SIGKILL)
+            discard outer.waitForExit()
+            outer.close()
+          let inner = childOf(outerPid)
+          require inner > 0
+          var ns = ""
+          for _ in 0 ..< 200:
+            ns = try: expandSymlink("/proc" / $inner / "ns" / "pid")
+                 except OSError: ""
+            if ns.len > 0 and ns != currentPidNamespace():
+              break
+            sleep(25)
+          require ns.len > 0
+          require ns != currentPidNamespace()
+          # The sandboxed tree as its engine recorded it: pid 1 of its own
+          # namespace, whose start stamp here is not pid 1's.
+          var foreign = CanonicalWorkTreeIdentity(processGroup: 1,
+            leaderStamp: "1", rootPid: 1, rootStamp: "1", pidNamespace: ns)
+          check canonicalWorkTreeVerdict(foreign) == ctvRunning
+          check ("of pid namespace " & ns) in
+            describeCanonicalWorkTree(foreign)
+          # Control: judged as pids of this namespace, the same record reads
+          # as gone (pid 1 here has another start stamp), so only the
+          # namespace keeps it.
+          var local = foreign
+          local.pidNamespace = ""
+          check canonicalWorkTreeVerdict(local) == ctvGone
+          check kill(Pid(-outerPid), SIGKILL) == 0
+          for _ in 0 ..< 400:
+            if not dirExists("/proc" / $inner):
+              break
+            sleep(25)
+          let nested = ownProcessInNestedNamespace()
+          if nested.len > 0:
+            # A process of this user in some other nested namespace whose
+            # link is hidden (a browser's sandboxed renderer) leaves every
+            # foreign record held, by design; the gone half cannot be seen.
+            skip("a process of this user (" & nested & ") is in a nested " &
+              "pid namespace this test cannot read, so no foreign " &
+              "namespace can be proved empty here")
+          else:
+            check canonicalWorkTreeVerdict(foreign) == ctvGone
+
+      test "a holder that recorded an unknown namespace frees its own key":
+        # A writer that cannot read its namespace records `unknown`, which no
+        # other reader can judge. Its own release still can: it launched the
+        # tree in its own namespace, so the pids are its own.
+        let r = freshRoots("tree-unknown-ns")
+        defer: cleanup(r.base)
+        var first = tryAcquireCanonicalWork("k-unknown-ns", r.system, r.user)
+        require first.status == cwsAcquired
+        check emptyCanonicalWorkTree(first.lease) == ""
+        let go = r.base / "unknown.go"
+        var root = ownGroupProcess("while [ ! -e '" & go &
+          "' ]; do sleep 0.05; done; exit 0")
+        var identity = canonicalWorkTreeIdentityOf(processID(root))
+        identity.pidNamespace = UnknownPidNamespace
+        plantRecord(first.lease.keyDir, identity)
+        check canonicalWorkTreeVerdict(identity) == ctvRunning
+        writeFile(go, "")
+        discard root.waitForExit()
+        root.close()
+        check waitGone(identity.processGroup)
+        # Another reader still cannot prove it gone...
+        check canonicalWorkTreeVerdict(identity) == ctvRunning
+        # ...but the holder's release removes the record and frees the key.
+        check first.lease.releaseCanonicalWork(removeTree = true) == ""
+        check not fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
+        var after = tryAcquireCanonicalWork("k-unknown-ns", r.system, r.user)
+        check after.status == cwsAcquired
+        discard after.lease.releaseCanonicalWork(removeTree = false)
+
+      test "a pid namespace value this version does not write is refused":
+        var identity = CanonicalWorkTreeIdentity(processGroup: 12,
+          leaderStamp: "7", rootPid: 12, rootStamp: "7")
+        for good in ["pid:[4026532483]", UnknownPidNamespace]:
+          identity.pidNamespace = good
+          let decoded = decodeCanonicalWorkTree(
+            encodeCanonicalWorkTree(identity))
+          check decoded.isSome
+          if decoded.isSome:
+            check decoded.get().pidNamespace == good
+        for bad in ["garbage", "pid:[]", "pid:[12x]", "net:[4026531840]",
+                    "pid:4026532483"]:
+          identity.pidNamespace = bad
+          checkpoint(bad)
+          check decodeCanonicalWorkTree(
+            encodeCanonicalWorkTree(identity)).isNone
+
+      test "a reader in another pid namespace holds a host record":
+        # A sandboxed engine cannot see the host's processes, so the pids of
+        # a record written in the initial namespace prove nothing to it. This
+        # binary re-runs itself inside a fresh pid namespace as that reader.
+        let unshareExe = findExe("unshare")
+        if unshareExe.len == 0 or
+            execCmdEx(quoteShell(unshareExe) & " -rpf true").exitCode != 0:
+          skip("no unprivileged `unshare -rpf` (user and pid namespaces) " &
+            "on this host")
+        elif currentPidNamespace() != "pid:[4026531836]":
+          skip("this test runs outside the initial pid namespace")
+        else:
+          let dir = createTempDir("canonical-pidns-reader-", "")
+          defer: removeDir(dir)
+          # A tree that is gone on the host: judged by its pids, from here,
+          # it is gone, which is what a reader that trusted them would say.
+          var ended = startProcess("/bin/sh", args = ["-c", "exit 0"],
+            options = {poDaemon})
+          var gone = canonicalWorkTreeIdentityOf(processID(ended))
+          discard ended.waitForExit()
+          ended.close()
+          check gone.pidNamespace == ""
+          check canonicalWorkTreeVerdict(gone) == ctvGone
+          let record = dir / "record"
+          writeFile(record, encodeCanonicalWorkTree(gone))
+          let run = execCmdEx(quoteShell(unshareExe) &
+            " -rpf --mount-proc " & quoteShell(getAppFilename()) & " " &
+            quoteShell(PidnsReaderFlag & record))
+          checkpoint(run.output)
+          check run.exitCode == 0
+          let verdictFile = record & ".verdict"
+          check fileExists(verdictFile)
+          if fileExists(verdictFile):
+            check readFile(verdictFile) == $ctvRunning
