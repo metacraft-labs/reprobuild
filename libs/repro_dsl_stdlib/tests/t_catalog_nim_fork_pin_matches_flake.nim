@@ -11,6 +11,19 @@
 ## until both moved (measured 2026-11-12 at reprobuild `7928e5a0f`, catalog
 ## `2c58192`). This check fails at the commit that moves one pin alone.
 ##
+## Decision N names the recipe's `dist/` trees too: they are the ones the
+## fork's derivation adds (`nix/pkgs/by-name/re/reprobuild/nim-fork.nix`, as
+## `flake.nix` calls it). The guard compares only the fork's revision, so a
+## catalog that moved `NimForkRevision` alone would ship a compiler built
+## against other vendored trees than the dev shell's and still pass it; the
+## second case catches that. Four of the trees are `flake.lock` inputs
+## (`nim-stew-src`, `nim-results-src`, `nim-checksums-src`,
+## `nim-nimony-src`). The fifth, codetracer-trace-format-nim, the flake
+## derives from the CodeTracer pin (`nix/codetracer-pin.nix`) instead of
+## locking it, so it is read from `.github/sibling-repos`, where
+## `scripts/check_sibling_lock_pins.py` holds `codetracer-trace-format-nim=`
+## to that same evaluation (`ctTraceFormatSrc`).
+##
 ## What it reads, and why those: `flake.lock`'s `nim-fork-src` is the fork
 ## the dev shell builds; the catalog revision is the one this repository's
 ## committed `repro.lock` pins (the revision CI clones the sibling at, and
@@ -49,6 +62,23 @@ proc hex40After(text, marker: string; start = 0): string =
   else:
     ""
 
+proc firstHex40From(text: string; start: int): string =
+  ## The first run of exactly 40 lowercase hex digits at or after `start`,
+  ## or "". A recipe archive's revision is its url's first such run: the
+  ## sha256 after it is 64 digits long, so it never matches.
+  var i = max(start, 0)
+  while i < text.len:
+    if text[i] in HexDigits - {'A' .. 'F'}:
+      var j = i
+      while j < text.len and text[j] in HexDigits - {'A' .. 'F'}:
+        inc j
+      if j - i == 40:
+        return text.substr(i, j - 1)
+      i = j
+    else:
+      inc i
+  ""
+
 proc lockedCatalogRevision(): string =
   ## The `reprobuild-packages` deps entry's revision, read the way
   ## `scripts/release/stage_release_catalog.sh` reads it: the one inline
@@ -78,23 +108,54 @@ proc catalogCheckout(): string =
       return candidate
   ""
 
+proc flakeInputRevision(input: string): string =
+  ## The locked revision of the root input `input`, followed through
+  ## `root.inputs` (lock node names move with each relock).
+  let nodes = parseFile(RepoRoot / "flake.lock")["nodes"]
+  let node = nodes["root"]["inputs"][input].getStr
+  nodes[node]["locked"]["rev"].getStr
+
+proc derivedTraceFormatRevision(): string =
+  ## `.github/sibling-repos`' one `codetracer-trace-format-nim=<rev>` entry:
+  ## the revision the flake derives from the CodeTracer pin, as
+  ## `scripts/check_sibling_lock_pins.py` enforces.
+  const head = "codetracer-trace-format-nim="
+  var found: seq[string]
+  for line in readFile(RepoRoot / ".github" / "sibling-repos").splitLines:
+    let entry = line.strip
+    if entry.startsWith(head):
+      found.add(entry.substr(head.len))
+  doAssert found.len == 1 and found[0].len == 40,
+    ".github/sibling-repos lists codetracer-trace-format-nim as " & $found
+  found[0]
+
+proc lockedRecipe(catalogRev: string): tuple[output: string, exitCode: int] =
+  ## The nim-fork recipe as `git show` reads it at `catalogRev`.
+  let root = catalogCheckout()
+  if root.len == 0:
+    (output: "no catalog checkout", exitCode: 1)
+  else:
+    execCmdEx("git -C " & quoteShell(root) & " show " & catalogRev &
+      ":packages/source/nim-fork/repro.nim")
+
+template unreadable(catalogRev, output: string) =
+  ## Skip with the reason, or fail it in a gate run.
+  let reason = "cannot read packages/source/nim-fork/repro.nim at " &
+    "reprobuild-packages " & catalogRev & " (set REPROBUILD_PACKAGES_ROOT " &
+    "or clone ../reprobuild-packages): " & output
+  if getEnv("REPROBUILD_GATE_RUN") == "1":
+    checkpoint(reason)
+    check false
+  else:
+    skip(reason)
+
 suite "the catalog's nim-fork is the fork the flake builds":
   test "the recipe at the locked catalog revision pins flake.lock's nim-fork-src":
     let flakeRev = flakeForkRevision()
     let catalogRev = lockedCatalogRevision()
-    let root = catalogCheckout()
-    let show = if root.len == 0: (output: "no catalog checkout", exitCode: 1)
-               else: execCmdEx("git -C " & quoteShell(root) & " show " &
-                 catalogRev & ":packages/source/nim-fork/repro.nim")
+    let show = lockedRecipe(catalogRev)
     if show.exitCode != 0:
-      let reason = "cannot read packages/source/nim-fork/repro.nim at " &
-        "reprobuild-packages " & catalogRev & " (set REPROBUILD_PACKAGES_ROOT " &
-        "or clone ../reprobuild-packages): " & show.output
-      if getEnv("REPROBUILD_GATE_RUN") == "1":
-        checkpoint(reason)
-        check false
-      else:
-        skip(reason)
+      unreadable(catalogRev, show.output)
     else:
       let recipeRev = show.output.hex40After("NimForkRevision* = \"")
       check recipeRev.len == 40
@@ -103,3 +164,30 @@ suite "the catalog's nim-fork is the fork the flake builds":
         ". Move the recipe's NimForkRevision and sha256 to the flake's " &
         "revision, then `repro lock update reprobuild-packages`.")
       check recipeRev == flakeRev
+
+  test "the recipe's dist/ trees are the ones the flake's fork derivation vendors":
+    let catalogRev = lockedCatalogRevision()
+    let show = lockedRecipe(catalogRev)
+    if show.exitCode != 0:
+      unreadable(catalogRev, show.output)
+    else:
+      # `(dist/<directory>, the revision reprobuild builds that tree at)`,
+      # the five `cp -r` lines of nim-fork.nix's vendoring step.
+      let expected = [
+        ("codetracer-trace-format-nim", derivedTraceFormatRevision()),
+        ("nim-stew", flakeInputRevision("nim-stew-src")),
+        ("nim-results", flakeInputRevision("nim-results-src")),
+        ("checksums", flakeInputRevision("nim-checksums-src")),
+        ("nimony", flakeInputRevision("nim-nimony-src"))]
+      for (dir, want) in expected:
+        let at = show.output.find("(\"" & dir & "\", PinnedArchive(")
+        let got = if at < 0: "" else: show.output.firstHex40From(at)
+        if got != want:
+          checkpoint("reprobuild-packages " & catalogRev & " vendors dist/" &
+            dir & " at " &
+            (if got.len == 0: "<no NimForkDist entry>" else: got) &
+            "; reprobuild builds it at " & want & ". Move that NimForkDist " &
+            "archive's url and sha256, then `repro lock update " &
+            "reprobuild-packages`.")
+        check want.len == 40
+        check got == want
