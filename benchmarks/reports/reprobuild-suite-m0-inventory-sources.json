@@ -6288,7 +6288,7 @@
             "workRoot",
             "wrapped"
           ],
-          "line": 1457,
+          "line": 1469,
           "path": "tests/integration/t_every_launch_path_is_monitored.nim",
           "patterns": [
             "cc"
