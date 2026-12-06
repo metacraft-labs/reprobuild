@@ -3171,7 +3171,7 @@
             "t3",
             "tree"
           ],
-          "line": 233,
+          "line": 242,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "gcc"
@@ -3204,7 +3204,7 @@
             "t3",
             "tree"
           ],
-          "line": 268,
+          "line": 277,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3237,7 +3237,7 @@
             "t3",
             "tree"
           ],
-          "line": 371,
+          "line": 396,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3270,7 +3270,7 @@
             "t3",
             "tree"
           ],
-          "line": 453,
+          "line": 478,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3303,7 +3303,7 @@
             "t3",
             "tree"
           ],
-          "line": 585,
+          "line": 610,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3336,7 +3336,7 @@
             "t3",
             "tree"
           ],
-          "line": 644,
+          "line": 669,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3369,7 +3369,7 @@
             "t3",
             "tree"
           ],
-          "line": 714,
+          "line": 739,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3402,7 +3402,7 @@
             "t3",
             "tree"
           ],
-          "line": 783,
+          "line": 808,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3435,7 +3435,7 @@
             "t3",
             "tree"
           ],
-          "line": 819,
+          "line": 844,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3468,7 +3468,7 @@
             "t3",
             "tree"
           ],
-          "line": 927,
+          "line": 952,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -35026,7 +35026,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 38,
+      "staticCaseCount": 40,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },

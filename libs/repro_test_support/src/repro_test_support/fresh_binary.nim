@@ -19,9 +19,15 @@
 ## C files compiled with ``{.compile.}``, the headers they include, and the
 ## other files the compiler read (``staticRead`` targets, what a
 ## ``staticExec`` command read; seen through ``strace``). A list written
-## for another binary is refused. The binary is fresh when every listed
-## file still exists and none is newer than the binary, checked when the
-## test runs. Anything else raises ``StaleHelperBinary``
+## for another binary is refused. Each listed file carries the sha256 of
+## its bytes when the list was written; the binary is fresh when every
+## listed file still exists with those bytes, checked when the test runs.
+## Content, not modification time: CI moves the shared sibling checkouts to
+## another consumer's revisions and back between the build and the tests,
+## which rewrites files with their old bytes and a new timestamp, and an
+## edit that keeps an old timestamp is still an edit. A list written before
+## the digests (no ``sha256:``) is checked by modification time, as it was.
+## Anything else raises ``StaleHelperBinary``
 ## naming the first offending file and the command that rebuilds it: the
 ## test fails, it never silently runs an old build.
 ##
@@ -36,7 +42,9 @@
 ## ``fresh-accepts-user-config`` (a list whose binary was built reading the
 ## user's Nim configuration is accepted; §13 decision 142),
 ## ``fresh-accepts-nimble-path`` (a list whose binary was built with the
-## host's nimble directories on its search path is accepted).
+## host's nimble directories on its search path is accepted),
+## ``fresh-trusts-mtime`` (a source's bytes are not compared: an edit that
+## keeps an old timestamp is accepted).
 ##
 ## Mocks: none -- this is test support; it reads the real build outputs.
 
@@ -140,13 +148,30 @@ proc decodeListPath(list, encoded, name: string): string =
     result.add(encoded[i])
     inc i
 
+proc splitDigest(value: string): tuple[path, digest: string] =
+  ## ``<path> sha256:<64 hex>`` -> (path, hex); a value without the suffix
+  ## (a list written before the digests) -> (value, ""). The writer escapes
+  ## every space inside a path (``decodeListPath``), so the last
+  ## `` sha256:`` is the separator.
+  const Tag = " sha256:"
+  let at = value.rfind(Tag)
+  if at > 0 and value.len - (at + Tag.len) == 64:
+    let hex = value[at + Tag.len .. ^1].toLowerAscii()
+    if hex.allCharsInSet(HexDigits):
+      return (value[0 ..< at], hex)
+  (value, "")
+
 proc readHelperList(repoRoot, name: string):
     tuple[binarySha: string; deps: seq[tuple[kind, path: string]];
+          digests: seq[string];
           searchPath: seq[string]; listingFilter: string;
           userConfig, nimblePath: string] =
   ## The list ``scripts/write_helper_deps.sh`` wrote for ``name``: the
   ## sha256 of the binary it describes, and every source with its kind
-  ## (``module``, ``csource``, ``header``, ``read``). Raises
+  ## (``module``, ``csource``, ``header``, ``read``). ``digests`` runs
+  ## beside ``deps``: a source's sha256 when the list was written, "" for
+  ## an entry that carries none (a listing, a configs line, or a list
+  ## written before the digests). Raises
   ## ``StaleHelperBinary`` when there is no list or it is not one.
   let list = helperBuildDir(repoRoot) / "nimcache" / name / (name & ".deps")
   if not fileExists(list):
@@ -165,7 +190,9 @@ proc readHelperList(repoRoot, name: string):
     let value = line[sp + 1 .. ^1]
     if kind == "binary-sha256": result.binarySha = value.toLowerAscii()
     elif kind in ["module", "csource", "header", "read"]:
-      result.deps.add((kind, decodeListPath(list, value, name)))
+      let (encoded, digest) = splitDigest(value)
+      result.deps.add((kind, decodeListPath(list, encoded, name)))
+      result.digests.add(digest)
     elif kind == "searchpath":
       result.searchPath.add(decodeListPath(list, value, name))
     elif kind == "listing-filter" and value in ListingFilters:
@@ -178,6 +205,7 @@ proc readHelperList(repoRoot, name: string):
         value.len > 65 and value[64] == ' ':
       result.deps.add((kind, value[0 ..< 65] &
         decodeListPath(list, value[65 .. ^1], name)))
+      result.digests.add("")
     else:
       raise newException(StaleHelperBinary, list & " has an unknown entry " &
         "kind '" & kind & "'; " & helperRebuildHint(name))
@@ -289,17 +317,15 @@ proc helperListings*(repoRoot, name: string):
     if kind in ["listing", "listing-full"] and value.len > 65:
       result.add((value[65 .. ^1], value[0 ..< 64], kind == "listing-full"))
 
-proc helperDependencies*(repoRoot, name: string): seq[string] =
-  ## Every source ``build/bin/<name>`` was compiled from that can change,
-  ## as its dependency list names them: Nim modules and included files, C
-  ## files compiled with ``{.compile.}``, the headers they include, and the
-  ## other files the compiler read (``staticRead`` targets, what a
-  ## ``staticExec`` command read). Raises ``StaleHelperBinary`` when there
-  ## is no list.
+proc helperDependencyEntries(repoRoot, name: string):
+    seq[tuple[path, digest: string]] =
+  ## ``helperDependencies`` with the sha256 each source had when the list
+  ## was written ("" for a list written before the digests).
   let root = absolutePath(repoRoot)
   when FreshMutation == "fresh-skips-included":
     let linked = linkedModules(repoRoot, name)
-  for (kind, dep) in readHelperList(repoRoot, name).deps:
+  let list = readHelperList(repoRoot, name)
+  for i, (kind, dep) in list.deps:
     if kind in ["listing", "listing-full", "configs", "configs-probed"]:
       continue                                    # checked by its digest
     when FreshMutation == "fresh-skips-outside-tree":
@@ -313,6 +339,16 @@ proc helperDependencies*(repoRoot, name: string): seq[string] =
       if kind == "header": continue
     when FreshMutation == "fresh-skips-static-reads":
       if kind == "read": continue
+    result.add((dep, list.digests[i]))
+
+proc helperDependencies*(repoRoot, name: string): seq[string] =
+  ## Every source ``build/bin/<name>`` was compiled from that can change,
+  ## as its dependency list names them: Nim modules and included files, C
+  ## files compiled with ``{.compile.}``, the headers they include, and the
+  ## other files the compiler read (``staticRead`` targets, what a
+  ## ``staticExec`` command read). Raises ``StaleHelperBinary`` when there
+  ## is no list.
+  for (dep, _) in helperDependencyEntries(repoRoot, name):
     result.add(dep)
 
 proc freshRepoBinary*(repoRoot, name: string): string =
@@ -388,12 +424,21 @@ proc freshRepoBinary*(repoRoot, name: string): string =
       raise newException(StaleHelperBinary, result & " was built when " &
         dir & " held other Nim configuration files (nim.cfg, " &
         "config.nims, *.nims); " & helperRebuildHint(name))
-  for dep in helperDependencies(repoRoot, name):
+  for (dep, digest) in helperDependencyEntries(repoRoot, name):
     if not fileExists(dep):
       raise newException(StaleHelperBinary, result & " was built from " &
         dep & ", which no longer exists; " & helperRebuildHint(name))
-    if FreshMutation != "stale-helper-accepted" and
-        getLastModificationTime(dep) > built:
-      raise newException(StaleHelperBinary, result & " is older than " &
-        dep & " (" & $getLastModificationTime(dep) & " > " & $built &
-        "); the test would run an old build; " & helperRebuildHint(name))
+    when FreshMutation != "stale-helper-accepted":
+      # The bytes decide when the list recorded them; only a list written
+      # before the digests falls back to the modification time.
+      if digest.len > 0 and FreshMutation != "fresh-trusts-mtime":
+        let now = fileSha256(dep)
+        if now != digest:
+          raise newException(StaleHelperBinary, result & " was built from " &
+            "a different " & dep & " (sha256 then " & digest & ", now " &
+            now & "); the test would run an old build; " &
+            helperRebuildHint(name))
+      elif getLastModificationTime(dep) > built:
+        raise newException(StaleHelperBinary, result & " is older than " &
+          dep & " (" & $getLastModificationTime(dep) & " > " & $built &
+          "); the test would run an old build; " & helperRebuildHint(name))

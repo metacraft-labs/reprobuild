@@ -16,8 +16,8 @@
       "source": "libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim"
     },
     {
-      "ctTestCaseCount": 34,
-      "inventoryStaticCaseCount": 38,
+      "ctTestCaseCount": 36,
+      "inventoryStaticCaseCount": 40,
       "source": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim"
     },
     {
@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22733,
-      "suite": 5355
+      "case": 22740,
+      "suite": 5356
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27060,
+      "nim-unittest": 27068,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28088,
+    "itemsTotal": 28096,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -90,15 +90,15 @@
       "sites": [
         {
           "file": "libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim",
-          "startLine": 110
+          "startLine": 111
         },
         {
           "file": "libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim",
-          "startLine": 169
+          "startLine": 171
         },
         {
           "file": "libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim",
-          "startLine": 218
+          "startLine": 220
         }
       ]
     },
@@ -484,10 +484,10 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.09,
-    "caseItemsInCatalog": 22733,
-    "casesAddressableThroughTheSurface": 21411,
+    "caseItemsInCatalog": 22740,
+    "casesAddressableThroughTheSurface": 21418,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22704,
+    "distinctCaseIdentities": 22711,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
       "agree": 3453,
@@ -498,7 +498,7 @@
     "sourcesAddressableThroughTheSurface": 3462,
     "sourcesNotAddressable": 8,
     "trackedNimSuiteSources": 3470,
-    "trackedStaticCaseCount": 21827
+    "trackedStaticCaseCount": 21834
   },
   "schemaVersion": 2,
   "surface": {

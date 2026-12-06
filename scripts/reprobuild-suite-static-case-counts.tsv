@@ -1347,7 +1347,7 @@ libs/repro_system_apply/tests/t_b1_dsl_parse.nim	nim	12
 libs/repro_system_apply/tests/t_b2_pipeline.nim	nim	15
 libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	14
 libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim	nim	6
-libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim	nim	38
+libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim	nim	40
 libs/repro_test_support/tests/t_home_apply_guard.nim	nim	9
 libs/repro_test_support/tests/t_output_drain_frees_the_capture_after_the_reader_exits.nim	nim	3
 libs/repro_test_support/tests/t_owned_processes_stop_only_what_the_test_started.nim	nim	4

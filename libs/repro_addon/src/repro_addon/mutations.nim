@@ -1199,6 +1199,10 @@
 ##                                            (decision 142)
 ## ``fresh-accepts-nimble-path``              fresh_binary accepts a helper
 ##                                            built without --noNimblePath
+## ``fresh-trusts-mtime``                     fresh_binary does not compare a
+##                                            source's bytes with its listed
+##                                            sha256 (an edit that keeps an
+##                                            old timestamp is accepted)
 ## ``override-sig-write-error-swallowed``     a failed signature write does
 ##                                            not stop the discard (round 6)
 ## ``override-rollback-removes-sig``         an intent record whose write
@@ -2707,6 +2711,7 @@ const
                           "uninstall-skips-pending-check",
                           "fresh-accepts-user-config",
                           "fresh-accepts-nimble-path",
+                          "fresh-trusts-mtime",
                           # An agent apply may weaken a unit's confinement
                           # (a new whole-floor waiver, a new exception, a
                           # waived unit moved onto root) unattended: the
