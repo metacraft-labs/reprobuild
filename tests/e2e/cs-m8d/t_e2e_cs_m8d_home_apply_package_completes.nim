@@ -39,7 +39,12 @@
 ##   is what `compinit` scans);
 ## * fish with `XDG_CONFIG_HOME` in the scratch home (`-i`, so `conf.d` is
 ##   read), which also checks that the tree comes after the user's own
-##   completion directory in `fish_complete_path`.
+##   completion directory in `fish_complete_path`. Fish loads a command's
+##   completion only for a command it finds on `PATH`; the shells inherit
+##   `__NIXOS_SET_ENVIRONMENT_DONE=1`, as every shell of a NixOS session
+##   does, so NixOS's fish preinit keeps the `PATH` they are given.
+##
+## The state directory's name has a space in it, as macOS's default has.
 ##
 ## Then it types `cmtool --fr<Tab>` and reads back the completed line.
 ##
@@ -52,7 +57,11 @@
 ## generation (its tree is current again). Negative controls: a host
 ## whose `applies:` leaves `environment` to Nix stages the tree but writes
 ## no block; two packages providing one tree path are refused before
-## `current` moves.
+## `current` moves. A shell that appears after an apply (a stand-in `pwsh`
+## linked into the shells' directory) makes the unchanged re-apply write
+## its block; the detector counts a shell found in the bin directory of the
+## generation being written (checked on the detector, not through an
+## apply: the catalog's own `pwsh` interface shadows a fixture of that name).
 ##
 ## `REPRO_E2E_REQUIRE_SHELLS` (comma-separated: bash, zsh, fish,
 ## bash-completion) turns a missing shell into a failure; otherwise the leg
@@ -179,7 +188,10 @@ when defined(posix):
     result.home = result.root / "home"
     result.zdot = result.home / "zdot"
     result.config = result.home / ".config"
-    result.state = result.root / "state"
+    # A space in the state directory, as macOS's default
+    # (`~/Library/Application Support/repro/home`) has: every block names
+    # it, so each shell must read it quoted.
+    result.state = result.root / "state dir"
     result.store = result.root / "store"
     result.binDir = result.root / "shells"
     for d in [result.root / "profile", result.home, result.zdot,
@@ -290,6 +302,9 @@ when defined(posix):
   proc fishFile(w: World): string =
     w.config / "fish" / "conf.d" / "repro-home-completion.fish"
 
+  proc pwshProfile(w: World): string =
+    w.config / "powershell" / "profile.ps1"
+
   proc hasBlock(path: string): bool =
     fileExists(path) and "repro:home:repro-home-completion" in readFile(path)
 
@@ -309,7 +324,11 @@ when defined(posix):
       ("TERM", "xterm-256color"),
       ("LANG", (if existsEnv("LANG"): getEnv("LANG") else: "C.UTF-8")),
       ("INPUTRC", w.root / "inputrc"), ("PS1", "CSM8D> "),
-      ("HISTFILE", w.root / "history"), ("fish_history", "")]
+      ("HISTFILE", w.root / "history"), ("fish_history", ""),
+      # A shell started inside a NixOS session inherits this from the
+      # session's login shell; without it NixOS's fish preinit re-sources
+      # the system environment and replaces PATH. Elsewhere it is inert.
+      ("__NIXOS_SET_ENVIRONMENT_DONE", "1")]
 
   proc completedLine(s: var ShellSession; typed: string): string =
     s.settle(300, 10_000)
@@ -331,12 +350,6 @@ when defined(posix):
     ## What a fresh `shell` completes `cmtool --fr` and `nxtool --qu` to.
     var s = startShell(w, shell)
     try:
-      if shell == "fish":
-        # NixOS's system fish configuration replaces PATH at start-up,
-        # dropping `current/bin`; fish loads a command's completions only
-        # for a command it can find, so set PATH back as the profile has it.
-        s.settle(300, 10_000)
-        s.send("set -gx PATH (string split : $CSM8D_PATH)\r")
       result.cm = s.completedLine("cmtool --fr")
       result.nx = s.completedLine("nxtool --qu")
       result.ok = result.cm == "cmtool --frobnicate" and
@@ -354,7 +367,8 @@ when defined(posix):
       s.settle(300, 10_000)
       s.send("echo CSM8D''_FCP:(contains -i -- $__fish_config_dir/completions " &
         "$fish_complete_path):(contains -i -- " &
-        w.state & "/current/share/fish/vendor_completions.d $fish_complete_path)\r")
+        quoteShell(w.state & "/current/share/fish/vendor_completions.d") &
+        " $fish_complete_path)\r")
       let line = s.lineAfter("CSM8D_FCP:", 15_000)
       checkpoint("fish order: " & line)
       let parts = line.replace("CSM8D_FCP:", "").strip().split(':')
@@ -564,3 +578,56 @@ when defined(posix):
           check "clashtool" in err.msg and "cmtool" in err.msg
       check refused
       check readCurrentGenerationId(w.state) == gen.generationIdHex
+
+    test "a shell that appears after an apply, or that the profile " &
+        "installs, gets its block":
+      registerFixtures()
+      # The applies of this case see no PowerShell: the `PATH` directories
+      # holding a `pwsh` (a dev shell may carry one) are dropped while it
+      # runs, and `/etc/shells` must not list one.
+      let savedPath = getEnv("PATH")
+      var kept: seq[string]
+      for dir in savedPath.split(PathSep):
+        if dir.len > 0 and not fileExists(dir / "pwsh"):
+          kept.add dir
+      putEnv("PATH", kept.join($PathSep))
+      defer: putEnv("PATH", savedPath)
+      let etcListsPwsh = fileExists("/etc/shells") and
+        "/pwsh" in readFile("/etc/shells")
+      if etcListsPwsh:
+        skipLoud("pwsh-absent", "/etc/shells lists pwsh on this host, so " &
+          "it cannot appear later")
+      else:
+        # A shell installed on the host after the apply: the re-apply of the
+        # unchanged profile is not a no-op, and writes the new block.
+        var w = newWorld("later")
+        linkShells(w)
+        writeProfile(w, ["cmtool"])
+        withApplyEnv(w):
+          discard runApply(applyOptions(w, 1000))
+        check not hasBlock(pwshProfile(w))
+        writeFile(w.binDir / "pwsh", "#!/bin/sh\nexit 0\n")
+        setFilePermissions(w.binDir / "pwsh",
+          {fpUserRead, fpUserWrite, fpUserExec})
+        withApplyEnv(w):
+          let again = runApply(applyOptions(w, 1100))
+          check again.kind != aokNoOpVerified
+        check hasBlock(pwshProfile(w))
+        # Now recorded: the next re-apply is a no-op again.
+        withApplyEnv(w):
+          check runApply(applyOptions(w, 1200)).kind == aokNoOpVerified
+
+        # A shell the profile itself installs counts at the apply that
+        # installs it: the apply adds the bin directory of the generation
+        # it writes to the detector's PATH, whose own entries reach only the
+        # previous generation's launchers. (A fixture package named `pwsh`
+        # cannot stand in here: the catalog's own `pwsh` interface is the
+        # one the resolver finds.)
+        let ownBin = createTempDir("repro-cs-m8d-ownbin-", "")
+        writeFile(ownBin / "pwsh", "#!/bin/sh\nexit 0\n")
+        setFilePermissions(ownBin / "pwsh",
+          {fpUserRead, fpUserWrite, fpUserExec})
+        check "home.completion.pwsh" notin
+          completionBlockAddresses(presentShells())
+        check "home.completion.pwsh" in
+          completionBlockAddresses(presentShells([ownBin]))

@@ -373,10 +373,31 @@ proc planCompletionBlocks*(entries: openArray[CompletionEntry];
         shellBlockId: CompletionBlockId,
         shellBlockContent: completionBlockText(shell, stableShareDir))
 
-proc presentShells*(): seq[DetectedShell] =
+proc presentShells*(extraBinDirs: openArray[string] = []):
+    seq[DetectedShell] =
   ## The shells found on this host now: `repro hooks`' detector over
-  ## `PATH` and `/etc/shells`.
+  ## `PATH` and `/etc/shells`, plus `extraBinDirs`. The apply passes the
+  ## bin directory of the generation it writes, so a shell the profile
+  ## itself installs counts at the apply that installs it: the `PATH` of
+  ## the apply still reaches the previous generation's launchers.
+  var path = getEnv("PATH")
+  for dir in extraBinDirs:
+    if dir.len > 0:
+      path = (if path.len > 0: path & $PathSep else: "") & dir
   when defined(windows):
-    detectShells(getEnv("PATH"))
+    detectShells(path)
   else:
-    detectShells(getEnv("PATH"), "/etc/shells")
+    detectShells(path, "/etc/shells")
+
+proc completionBlockAddresses*(present: openArray[DetectedShell]):
+    seq[string] =
+  ## The resource addresses of the blocks `planCompletionBlocks` writes for
+  ## `present` when the tree has an entry: the no-op check's part for the
+  ## blocks, so a shell that appeared since the last apply is not missed.
+  when CompletionTreeSupported:
+    for s in present:
+      let address = completionResourceAddress(completionShellOf(s.kind))
+      if address notin result:
+        result.add address
+  else:
+    discard present

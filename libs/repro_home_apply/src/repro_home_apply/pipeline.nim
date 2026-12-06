@@ -1715,6 +1715,21 @@ proc verifyManifestDigests(stateDir: string; store: var Store;
         rels):
       return false
     outVerified += rels.len
+    # The blocks follow the shells present now, which the generation id
+    # does not cover: a shell installed since the last apply (by the host,
+    # or by this profile's own generation) makes the re-apply write its
+    # block ("Shells": "a shell installed later gets its block at the next
+    # apply"). Only where the generation applied `environment`, and only
+    # for a non-empty tree, as `planCompletionBlocks` writes them.
+    if rels.len > 0 and (not manifest.concernsDeclared or
+        $hcEnvironment in manifest.ownedConcerns):
+      var bound = initHashSet[string]()
+      for rb in manifest.resourceBindings:
+        bound.incl rb.resourceAddress
+      for address in completionBlockAddresses(presentShells(
+          [generationBinDir(stateDir, activeGenIdHex)])):
+        if address notin bound:
+          return false
   # Generated files: postWriteDigest matches live content (for owned/
   # merged) or stow source still resolves (for stow-symlink / stow-
   # junction; phase A treats both as "live link exists").
@@ -3729,12 +3744,20 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
         # `<state-dir>/current/share`, when this host's environment is
         # Reprobuild's and the tree has any entry. Where Nix applies the
         # environment the Nix side activates the tree (`profileShare`).
-        if completionsStaged and hcEnvironment in owned:
-          for blockRes in planCompletionBlocks(completionEntries,
-              absolutePath(profileShareDir(opts.stateDir)), opts.homeDir,
-              presentShells()):
-            if blockRes.address notin desiredResources.resources:
-              desiredResources.resources[blockRes.address] = blockRes
+        # The shells of the generation being written count as present.
+        if completionsStaged:
+          let blocks = planCompletionBlocks(completionEntries,
+            absolutePath(profileShareDir(opts.stateDir)), opts.homeDir,
+            presentShells([generationBinDir(opts.stateDir,
+              generationIdHex(candidateId))]))
+          if hcEnvironment in owned:
+            for blockRes in blocks:
+              if blockRes.address notin desiredResources.resources:
+                desiredResources.resources[blockRes.address] = blockRes
+          else:
+            # Nix applies the environment: the blocks are among the
+            # operations not applied ("Concerns").
+            result.notAppliedCount += blocks.len
       # M69 Phase C follow-up: defence-in-depth layer 1. The four
       # POSIX/macOS home drivers (`gsettings`, `defaults`,
       # `systemd_user`, `launchd_user`) interpolate operator-controlled
