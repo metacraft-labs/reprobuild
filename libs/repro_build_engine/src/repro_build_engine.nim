@@ -2503,6 +2503,14 @@ type
       ## LOCAL pool gate, which cannot make concurrent cross-invocation runs
       ## safe. Surfaced in the build header + run report so the unsafe state is
       ## never entered silently. Stays false when RunQuota gated every launch.
+      ## A build inside a jobserver bridge is not bypassed: see
+      ## `runQuotaBridgeBound`.
+    runQuotaBridgeBound*: bool
+      ## This build joined a `runquota jobserver` bridge: its actions run with
+      ## no lease of their own because their width is the bridge's tokens,
+      ## which the bridge's lease holds. Not a bypass, and reported as
+      ## bridge-bound in the build header and run report. Its named pools are
+      ## still gated by the engine alone, as on the bypass path.
     memoryCap*: ReproMemoryCapPolicy
       ## The memory-cap policy this build's RunQuota launches applied
       ## (`currentReproMemoryCapPolicy`), resolved once, at the first leased
@@ -18158,10 +18166,19 @@ proc launchChildEnv(action: BuildAction;
   ##
   ## So we set ``REPROBUILD_NO_RUNQUOTA=1`` (the documented full-bypass
   ## switch, equivalent to ``--no-runquota``) in every action child env: an
-  ## inner ``repro`` runs its own actions unmanaged, as ordinary child
-  ## processes of the outer leased action, and its CPU/memory rolls up into
-  ## the outer lease's group measurement — exactly the "outer managed, inner
-  ## unmanaged, outer measures the whole tree" model.
+  ## inner ``repro`` in an action launched with no lease of its own runs its
+  ## own actions unmanaged, as ordinary child processes of the outer action
+  ## -- the "outer managed, inner unmanaged" model.
+  ##
+  ## AN ACTION LAUNCHED UNDER A LEASE GETS ``0`` INSTEAD. Its environment
+  ## names that lease in ``RUNQUOTA_PARENT_LEASE`` and its grant in
+  ## ``RUNQUOTA_PARENT_CPU_MILLI``, and the same layer sets this switch to
+  ## ``0`` (``repro_runquota.withParentLease``, appended after this list, so
+  ## it wins). An inner ``repro build`` there takes its actions' leases as
+  ## SUB-LEASES of the action's lease: granted from that lease's width, never
+  ## from the host ledger, so they cannot wait behind it, which is the cycle
+  ## above. That is what the nested RunQuota clients rule asks of every
+  ## supervising client, the engine included.
   ##
   ## The RunQuota process launcher layers these entries over the inherited
   ## environment, so a host value the action does not itself declare
@@ -26243,13 +26260,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   var runQuotaDaemonReachable: Option[bool]
 
   # ``REPROBUILD_NO_RUNQUOTA=1`` is the engine's own documented full-bypass
-  # switch, which it forces into every action child env (see ``childBypassEnv``)
-  # precisely so a NESTED ``repro`` invocation runs unmanaged and never requests
-  # its OWN lease from the same daemon — the parent⇄child lease cycle documented
-  # there, which otherwise surfaces only as "build graph made no progress" (or,
-  # on macOS, a hard hang in the inline grant poll waiting for a lease the outer
-  # action already holds). When we observe that switch in our OWN environment we
-  # ARE such an inner repro, so we must bypass runquota regardless of the
+  # switch, which it puts into every action child env (see ``launchChildEnv``)
+  # so a NESTED ``repro`` invocation in an action launched WITHOUT a lease runs
+  # unmanaged and never requests its OWN host lease from the same daemon -- the
+  # parent⇄child lease cycle documented there, which otherwise surfaces only as
+  # "build graph made no progress" (or, on macOS, a hard hang in the inline
+  # grant poll waiting for a lease the outer action already holds). An action
+  # launched under a lease gets the switch set to ``0`` instead, beside
+  # ``RUNQUOTA_PARENT_LEASE`` (``repro_runquota.withParentLease``): a build
+  # nested there takes sub-leases of that lease, which cannot wait behind it.
+  # When we observe that switch in our OWN environment we ARE an inner repro of
+  # an unleased action, so we must bypass runquota regardless of the
   # ``bypassRunQuota`` flag the CLI happened to build into the config. Honouring
   # it here — at the single runquota gate — covers every config path (provider
   # compile, dev-env materialisation, command run) without each CLI call site
@@ -26263,6 +26284,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # `noteRunQuotaBypassPolicy`, which is declared beside `runResult` for
   # exactly that reason.
   noteRunQuotaBypassPolicy()
+  # Joined by policy too, so a build inside a bridge that launches nothing
+  # (served from the cache) still says whose width it would have used.
+  if bridge.joined:
+    runResult.runQuotaBridgeBound = true
 
   # THE BYPASS FALLBACK SAYS WHY, ONCE, AND STRICT MODE REFUSES IT. Taking
   # the fallback because RunQuota could not be used (never an explicitly
@@ -26376,6 +26401,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     finally:
       finishStat("repro runquota session open", sessionStart)
 
+  var helperSubLeasingKnown = false
+  var helperSubLeasingAnswer = false
+  proc helperSubLeasing(): bool =
+    ## Whether the leases the out-of-process helpers take for this build will
+    ## be sub-leases of an inherited parent (`helperLeasesAreSubLeases`),
+    ## asked of the daemon once per build. It raises
+    ## `ReproRunQuotaUpgradeRequired` when there is a parent and the daemon
+    ## predates sub-leases, which stops the build, as the inline session's
+    ## open does (`tryEnsureInlineRunQuotaSession`).
+    if not helperSubLeasingKnown:
+      helperSubLeasingAnswer = helperLeasesAreSubLeases()
+      helperSubLeasingKnown = true
+    helperSubLeasingAnswer
+
   proc willBypassRunQuota(): bool =
     ## RA-13: build-stable predicate mirroring the per-launch bypass decision
     ## taken just before a process action is spawned (the ``inlineRunQuota`` /
@@ -26397,14 +26436,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## path that actually spawns the child. The probe / session-open it triggers
     ## is cached and idempotent (same round trip the first launch would pay).
     ##
-    ## A session whose leases are sub-leases of an inherited parent counts as
-    ## the bypass here: a sub-lease carries no named pool, so RunQuota gates
-    ## none and the local gate is the only one.
+    ## A build whose leases are sub-leases of an inherited parent counts as
+    ## the bypass here, on either launch path: a sub-lease carries no named
+    ## pool, so RunQuota gates none and the local gate is the only one. The
+    ## inline session knows (`subLeasing`); the helper path has no session,
+    ## so it asks the daemon once (`helperSubLeasing`).
     if config.inlineRunQuota and not effectiveBypassRunQuota:
       not tryEnsureInlineRunQuotaSession() or
         inlineRunQuotaSession.subLeasing()
     else:
-      launchBypassesRunQuota()
+      launchBypassesRunQuota() or helperSubLeasing()
 
   proc terminalCount(): int =
     for action in buildGraph.actions:
@@ -26607,8 +26648,48 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             continue
           claimed = true
           if not grant.active or grant.queued:
+            # A QUEUED SUB-LEASE WHOSE PARENT ENDED is refused with `invalid
+            # argument`: the parent is unusable, as when the daemon says so
+            # at once, so the action is offered to the host instead
+            # (`reofferWithoutParent`), started or queued there. Any other
+            # refusal is handled below as before.
+            var reoffered = none(ReproRunQuotaOffer)
+            var reofferFailure = ""
+            var reofferLaunched = false
+            try:
+              var queued = running[j].queuedRunQuotaProcess
+              reoffered = inlineRunQuotaSession.reofferWithoutParent(queued,
+                grant)
+              running[j].queuedRunQuotaProcess = queued
+            except CatchableError as err:
+              reofferFailure = err.msg
+              reofferLaunched = err of ReproRunQuotaRolledBackLaunchError
+            if reoffered.isSome:
+              let offer = reoffered.get()
+              case offer.kind
+              of rqokStarted:
+                running[j].runQuotaProcess = offer.running
+                running[j].processKind = rpkInlineRunQuota
+                frontier.noteQueuedGrant(engineNowMs() - running[j].queuedAtMs)
+                buildPressure.noteGranted(running[j].id, pressureNowMicros())
+                recordCanonicalTree(running[j].id,
+                  running[j].runQuotaProcess.processId())
+                runResult.trace(running[j].id, "launched",
+                  "runquota-host-after-parent-ended")
+              of rqokQueued:
+                running[j].queuedRunQuotaProcess = offer.queued
+                runResult.trace(running[j].id, "queued",
+                  "runquota-host-after-parent-ended")
+              break
             # The daemon removed a denied lease from its table already.
             running[j].queuedRunQuotaProcess.active = false
+            if reofferFailure.len > 0:
+              failRunningAction(j, "runquota could not offer the action to " &
+                "the host after its parent lease ended, at " &
+                runQuotaEndpointText() & ": " & reofferFailure,
+                launched = reofferLaunched)
+              if result < 0: result = j
+              break
             # FOLLOWUP per docs/runquota-policy.md: a late denial on an
             # already-queued lease MUST delay-and-retry, not surface as
             # an asFailed ActionResult.  The proper fix is to re-offer
@@ -29214,6 +29295,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             bypassRunQuota = not inlineRunQuota
           else:
             bypassRunQuota = launchBypassesRunQuota()
+            # The helper path opens no session of its own, so nothing
+            # refused a daemon too old for this build's parent: each helper
+            # failed its action instead. Asked once here, before the first
+            # leased launch, the refusal stops the build once.
+            if not bypassRunQuota:
+              discard helperSubLeasing()
           # An invalid `RUNQUOTA_MEMORY_CAP` refuses the build at its first
           # LEASED process launch, before any lease is asked for: a switch
           # that decides whether a tree may be killed is never guessed at,
@@ -29430,8 +29517,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # unsafe-for-concurrent state (it never makes concurrent cross-
         # invocation runs safe). On the bypass path the local pool gate above
         # was the sole capacity enforcement.
+        # A build inside a jobserver bridge launches every action this way,
+        # and its width is the bridge's tokens: bridge-bound, not bypassed.
         if bypassRunQuota:
-          runResult.runQuotaBypassed = true
+          if bridge.joined:
+            runResult.runQuotaBridgeBound = true
+          else:
+            runResult.runQuotaBypassed = true
         if inlineRunQuota:
           # Pipelined path: defer the actual offer round-trip and stage
           # this launch. After the launch wave we'll dispatch every

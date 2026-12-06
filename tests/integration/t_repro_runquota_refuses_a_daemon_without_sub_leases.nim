@@ -39,12 +39,51 @@
 ## daemon's minor, and the last daemon below that minor predates every
 ## fixture that starts a private daemon.
 ##
-## No other mocks: real `runquotad`, real client library, real sessions.
+## * a_build_under_a_parent_against_an_old_daemon_stops (inline session)
+##   and ..._on_the_helper_path (out-of-process helper): the BUILD, run
+##   through the engine's `runBuild` with the unleased fallback enabled (as
+##   `repro build` runs it), raises `ReproRunQuotaUpgradeRequired` once,
+##   before any action runs. The CLI turns that error into exit 1 with its
+##   message, as it does any error a build raises. Mutations: the engine
+##   catching the refusal as a connection failure (the inline session's
+##   `except ReproRunQuotaUpgradeRequired` re-raise deleted) runs both
+##   actions unleased and the build succeeds; on the helper path, which has
+##   no session of its own to refuse, each action used to fail in its helper
+##   ("process launch failed") instead of the build stopping once.
+##
+## No other mocks: real `runquotad`, real client library, real sessions,
+## and a real engine build whose actions are this binary (`fixture-action`),
+## which also serves the RunQuota helper role the engine starts on the
+## helper path, as `t_build_declares_its_pools_to_runquota` does.
 
-import std/[os, strutils, unittest]
+# The RunQuota helper role of the image this test stands in for.
+from repro_cli_support/runquota_helper_cli import runRunQuotaHelperArgs,
+  selectsRunQuotaHelper
+import std/[os, strutils, tempfiles, unittest]
 
+import repro_build_engine
+import repro_core
+import repro_depfile
 import repro_runquota
 import nested_engine_fixture
+
+proc fixtureMain(args: seq[string]) =
+  # "fixture-action" <output> <depfile>: writes both and exits 0.
+  if args.len != 3:
+    quit 64
+  createDir(args[1].parentDir)
+  writeFile(args[1], "ran\n")
+  createDir(args[2].parentDir)
+  # A relative target: a drive-letter colon would read as the separator.
+  writeFile(args[2], "out/" & args[1].extractFilename & ":\n")
+
+when isMainModule:
+  let params = commandLineParams()
+  if params.len > 0 and params[0] == "fixture-action":
+    fixtureMain(params)
+    quit 0
+  if selectsRunQuotaHelper(params):
+    quit runRunQuotaHelperArgs(params)
 
 when not defined(runquotaTestKnobs):
   {.error: "compile this test with -d:runquotaTestKnobs: its old daemon " &
@@ -128,3 +167,86 @@ suite "a build against a daemon without sub-leases":
     let reporter = openBridgeReporter()
     check not reporter.isNil
     reporter.close()
+
+
+proc twoActionGraph(app, workRoot: string): BuildGraph =
+  ## Two independent actions, each this binary writing one output and the
+  ## depfile that accounts for it (no monitor needed).
+  var actions: seq[BuildAction] = @[]
+  for i in 0 ..< 2:
+    let depfile = "deps/" & $i & ".d"
+    actions.add action("old-daemon-" & $i, [app, "fixture-action",
+      workRoot / "out" / ($i & ".txt"), workRoot / depfile],
+      cwd = workRoot, outputs = ["out/" & $i & ".txt"],
+      commandStatsId = "old-daemon-" & $i,
+      dependencyPolicy = DependencyGatheringPolicy(
+        kind: dgRecognizedFormat,
+        completeness: decComplete,
+        recognizedReports: @[RecognizedDependencyReportSpec(
+          formatName: DependencyFormatName(MakeDepfileFormatName),
+          outputs: @[ExpectedDependencyFile(logicalName: "deps",
+            path: depfile, required: true)],
+          completeness: decComplete)]),
+      governingLockIdentity = lockIdentityOutsideSolvedGraph())
+  graph(actions)
+
+type OldDaemonBuild = object
+  errorName, message: string
+  outputs: int
+  failedActions: seq[string]
+
+proc buildUnderParentAgainstOldDaemon(inline: bool): OldDaemonBuild =
+  ## Runs the two-action graph under an inherited parent against a daemon
+  ## that announces the minor before sub-leases. Returns what happened; the
+  ## checks are in the test bodies.
+  scrubInheritedSupervisor()
+  let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+  let daemon = startLoggedDaemon(repoRoot, 1000)
+  defer: daemon.stop()
+  defer: withKnob(false)
+  let root = createTempDir("repro-old-daemon-build-", "")
+  defer: removeDir(root)
+  let workRoot = root / "work"
+  createDir(workRoot)
+  putEnv("RUNQUOTA_PARENT_LEASE", UnknownParent)
+  defer: delEnv("RUNQUOTA_PARENT_LEASE")
+  withKnob(true)
+  try:
+    let run = runBuild(twoActionGraph(getAppFilename(), workRoot),
+      BuildEngineConfig(
+        cacheRoot: root / ".repro-cache",
+        runQuotaCliPath: getAppFilename(),
+        maxParallelism: 2'u32,
+        stdoutLimit: 256 * 1024,
+        stderrLimit: 256 * 1024,
+        inlineRunQuota: inline,
+        # As `repro build` runs: an endpoint that cannot be used is answered
+        # by running unleased. The refusal must not be taken for one.
+        fallbackToRunQuotaBypass: true))
+    for item in run.results:
+      if item.status == asFailed:
+        result.failedActions.add(item.id & ": " & item.stderr)
+  except CatchableError as err:
+    result.errorName = $err.name
+    result.message = err.msg
+  for i in 0 ..< 2:
+    if fileExists(workRoot / "out" / ($i & ".txt")):
+      inc result.outputs
+
+proc checkStopped(build: OldDaemonBuild): bool =
+  checkpoint "raised " & build.errorName & ": " & build.message
+  checkpoint "outputs: " & $build.outputs & ", failed actions: " &
+    $build.failedActions
+  build.errorName == "ReproRunQuotaUpgradeRequired" and
+    "predates sub-leases" in build.message and
+    "RUNQUOTA_PARENT_LEASE=" & UnknownParent in build.message and
+    "upgrade runquotad to protocol minor" in build.message and
+    build.outputs == 0 and build.failedActions.len == 0
+
+suite "a build against a daemon without sub-leases stops once":
+
+  test "a_build_under_a_parent_against_an_old_daemon_stops":
+    check checkStopped(buildUnderParentAgainstOldDaemon(inline = true))
+
+  test "a_build_under_a_parent_against_an_old_daemon_stops_on_the_helper_path":
+    check checkStopped(buildUnderParentAgainstOldDaemon(inline = false))

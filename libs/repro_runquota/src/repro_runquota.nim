@@ -235,6 +235,11 @@ type
     candidateId*: uint64
     lease: RunQuotaLease
     command: ReproCommandSpec
+    request: ReproResourceRequest
+      ## What was asked for, so the request can be offered again
+      ## (`reofferWithoutParent`).
+    subLease: bool
+      ## Whether the queued lease is a sub-lease of the session's parent.
     active*: bool
     reason*: string
       ## The daemon's stated reason for queueing the candidate (its queue
@@ -248,6 +253,10 @@ type
     queued*: bool
     active*: bool
     diagnostic*: string
+    invalidArgument: bool
+      ## The decision's code is `invalid argument`. For a sub-lease that
+      ## says its PARENT cannot be used (ended, unknown, another owner's),
+      ## not that the request can never fit (`reofferWithoutParent`).
     lease: RunQuotaLease
 
   ReproRunQuotaOfferKind* = enum
@@ -736,8 +745,12 @@ proc waitForQueuedGrant(session: var RunQuotaSession;
 # (`RUNQUOTA_PARENT_CPU_MILLI`), and a denial -- a request the parent can
 # never hold -- fails at once instead of being retried. A parent the daemon
 # refuses as unusable (`invalid argument`: ended, unknown or another user's)
-# falls back to host leases, since there is nothing to wait behind; a daemon
-# that predates sub-leases is asked for host leases as before.
+# falls back to host leases, since there is nothing to wait behind, whether
+# the daemon says so at once or later, of a sub-lease that was queued when the
+# parent ended. A daemon that predates sub-leases is never asked for host
+# leases instead: the build stops and names the upgrade (`parentForSession`),
+# because such a host lease would wait behind the reservation its own parent
+# holds.
 
 proc subLeaseRange(request: ReproResourceRequest): tuple[min, pref: uint32] =
   ## The CPU range a sub-lease asks for: the request's range, or its single
@@ -764,6 +777,20 @@ proc subLeaseDeniedText(request: ReproResourceRequest; parent: ParentLeaseRef;
 proc unusableParentText(parent: ParentLeaseRef; reason: string): string =
   "repro: " & ParentLeaseEnvVar & "=" & $parent & " cannot be used (" &
     reason & "); taking host leases"
+
+var unusableParentNoted = false
+  ## Whether this process has said that its inherited parent cannot be used.
+  ## Every session the process opens finds the same variable, and one build
+  ## opens several (its provider compile's, its own, an inline node's), so
+  ## the notice is given once per process rather than once per session.
+
+proc noteUnusableParent(parent: ParentLeaseRef; reason: string) =
+  ## Prints `unusableParentText` the first time this process drops its
+  ## parent, and nothing after that.
+  if unusableParentNoted:
+    return
+  unusableParentNoted = true
+  stderr.writeLine(unusableParentText(parent, reason))
 
 proc parentForSession(client: RunQuotaClient): Option[ParentLeaseRef] =
   ## The inherited parent this session's leases are sub-leases of, or none
@@ -795,7 +822,7 @@ proc leaseWaiting(session: var RunQuotaSession;
       if session.client[].lastDiagnostic.code != diagInvalidArgument:
         raise newException(ReproRunQuotaError,
           subLeaseDeniedText(request, parent.get(), refusal.msg))
-      stderr.writeLine(unusableParentText(parent.get(), refusal.msg))
+      noteUnusableParent(parent.get(), refusal.msg)
       parent = none(ParentLeaseRef)
   session.waitForQueuedGrant(request.toRunQuotaRequest())
 
@@ -1132,6 +1159,10 @@ proc applyGrantedWidth*(command: ReproCommandSpec;
     result.argv.add fillWidthPlaceholders(arg, slots)
   result.env.add(GrantedWidthEnvVar & "=" & $slots)
 
+const NoRunQuotaEnvVar* = "REPROBUILD_NO_RUNQUOTA"
+  ## Reprobuild's own switch for running a command's actions with no RunQuota
+  ## lease (`--no-runquota` on the commands that have the flag).
+
 proc withParentLease*(command: ReproCommandSpec;
                       parent: ParentLeaseRef;
                       cpuMilli: uint32): ReproCommandSpec =
@@ -1157,7 +1188,19 @@ proc withParentLease*(command: ReproCommandSpec;
   ## only to this engine and the daemon, and the daemon refuses a sub-lease
   ## whose minimum exceeds it as one that can never be granted, so a nested
   ## client clamps its minimum to this value instead.
+  ##
+  ## AND THE COMMAND IS NOT TOLD TO BYPASS RUNQUOTA. The engine names its
+  ## bypass (`REPROBUILD_NO_RUNQUOTA=1`) in every action's environment, so
+  ## that a `repro` nested in an action it launched WITHOUT a lease runs
+  ## unmanaged inside that action instead of asking the host for leases the
+  ## action would wait behind. Under a lease that is no longer needed: a
+  ## nested build takes sub-leases of this lease, which wait on nothing but
+  ## the lease itself. So the variable is set to `0` here, beside the
+  ## parent, and a `repro build` in this action's tree is a nested RunQuota
+  ## client like any other (both `repro`'s flag parser and the engine read
+  ## `0` as false; an empty value would read as true to the parser).
   result = command
+  result.env.add(NoRunQuotaEnvVar & "=0")
   result.env.add(ParentCpuMilliEnvVar & "=" & $cpuMilli)
   result.env.add(ParentLeaseEnvVar & "=" & $parent)
 
@@ -3691,6 +3734,32 @@ proc inheritedParentLeaseSet*(): bool =
   ## command's environment, so one seen here was exported below the bridge.
   parentLeaseFromEnvironment().isSome
 
+proc helperLeasesAreSubLeases*(): bool =
+  ## For a build whose leases are taken by out-of-process helpers, which
+  ## opens no session of its own: whether those leases will be sub-leases of
+  ## an inherited parent, asked of the daemon once (a `Hello`).
+  ##
+  ## Raises `ReproRunQuotaUpgradeRequired` when there is a parent and the
+  ## daemon predates sub-leases (`parentForSession`), so the build stops
+  ## once, before its first leased launch, as an inline session does when
+  ## it opens; each helper would otherwise fail its own action. False when
+  ## there is no parent, or the daemon cannot be reached (each helper then
+  ## meets that itself). A parent the daemon turns out not to know still
+  ## answers true: each helper falls back to a host lease then, and the
+  ## caller's local pool gate only stays on longer than it had to.
+  if parentLeaseFromEnvironment().isNone:
+    return false
+  var client: RunQuotaClient
+  try:
+    client = connect(defaultEndpoint())
+  except CatchableError:
+    return false
+  try:
+    discard parentForSession(client)
+  finally:
+    client.close()
+  true
+
 proc subLeasing*(session: ReproRunQuotaSession): bool =
   ## Whether this session's leases are sub-leases of an inherited parent.
   ## RunQuota then gates no named pool for them (a sub-lease carries none),
@@ -3716,7 +3785,7 @@ proc offerDecisions(session: ReproRunQuotaSession; candidateId: uint64;
       if session.client.lastDiagnostic.code != diagInvalidArgument:
         raise newException(ReproRunQuotaError,
           subLeaseDeniedText(request, parent, refusal.msg))
-      stderr.writeLine(unusableParentText(parent, refusal.msg))
+      noteUnusableParent(parent, refusal.msg)
       session.parent = none(ParentLeaseRef)
   (session.session.offerCandidates(
     [toCandidate(candidateId, request.toRunQuotaRequest())]), false)
@@ -3731,8 +3800,8 @@ proc parentRefused(session: ReproRunQuotaSession;
   ## reservation stands to wait behind.
   if session.parent.isNone or decision.diagnostic.code != diagInvalidArgument:
     return false
-  stderr.writeLine(unusableParentText(session.parent.get(),
-    decision.diagnostic.diagnosticText()))
+  noteUnusableParent(session.parent.get(),
+    decision.diagnostic.diagnosticText())
   session.parent = none(ParentLeaseRef)
   true
 
@@ -3785,6 +3854,8 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
             candidateId: candidateId,
             lease: decision.lease,
             command: command,
+            request: request,
+            subLease: viaSubLease,
             active: true,
             reason: decision.diagnostic.diagnosticText()))
       denied = true
@@ -3815,6 +3886,31 @@ proc offerWithRunQuota*(session: ReproRunQuotaSession;
   var firstDeniedMs = -1
   session.offerWithRunQuotaRetry(request, command, attempts, backoffMs,
     firstDeniedMs)
+
+proc reofferWithoutParent*(session: ReproRunQuotaSession;
+                           queued: var ReproRunQuotaQueuedProcess;
+                           grant: ReproRunQuotaGrant):
+    Option[ReproRunQuotaOffer] =
+  ## A QUEUED SUB-LEASE WHOSE PARENT ENDED GOES TO THE HOST. The daemon
+  ## refuses a queued sub-lease with `invalid argument` when its parent
+  ## stops holding its reservation while it waits. That says the parent is
+  ## unusable, exactly as the same code does when the refusal comes at once
+  ## (`offerDecisions`, `parentRefused`), and there is no reservation left
+  ## to wait behind: the session drops its parent (said once per process)
+  ## and the request is offered to the host, started or queued there
+  ## (`offerWithRunQuota`). `queued` is spent either way.
+  ##
+  ## None for any other decision, which the caller treats as before: a
+  ## sub-lease DENIED is final, and a host lease's denial is the daemon's.
+  ## Raises what `offerWithRunQuota` raises.
+  if not queued.subLease or grant.candidateId != queued.candidateId or
+      grant.active or not grant.invalidArgument:
+    return none(ReproRunQuotaOffer)
+  queued.active = false
+  if session.parent.isSome:
+    noteUnusableParent(session.parent.get(), grant.diagnostic)
+    session.parent = none(ParentLeaseRef)
+  some(session.offerWithRunQuota(queued.request, queued.command))
 
 proc maxOfferBatchSize*(session: ReproRunQuotaSession): int =
   ## Maximum number of candidates the daemon will accept in a single
@@ -4001,6 +4097,8 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
               candidateId: cid,
               lease: decision.lease,
               command: commands[inputIndex],
+              request: requests[inputIndex],
+              subLease: viaSubLease,
               active: true,
               reason: decision.diagnostic.diagnosticText()))
         elif viaSubLease and session.parentRefused(decision):
@@ -4127,6 +4225,7 @@ proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
           queued: decision.queued,
           active: decision.lease.active,
           diagnostic: decision.diagnostic.diagnosticText(),
+          invalidArgument: decision.diagnostic.code == diagInvalidArgument,
           lease: decision.lease))
   except CatchableError as err:
     raise newException(ReproRunQuotaError, err.msg)

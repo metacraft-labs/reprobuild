@@ -26,6 +26,10 @@
 ##   build took came back. Mutations: the engine ignores the
 ##   bridge (it asks the host, a second host lease appears and the bound
 ##   ends it); the engine keeps its tokens (the later run gets less than 8).
+##   The build's report says it was bound to the bridge, not that it
+##   bypassed RunQuota (`runQuota.bridgeBound`, `bypassed: false`).
+##   Mutation: the engine's state before that field, which recorded every
+##   launch inside a bridge as a bypass.
 ## * action_concurrency_is_the_width_it_got: a bridge of width 3 serves two
 ##   tokens; the engine takes both and runs six one-second actions at most
 ##   three at a time, and at least two at a time. Mutation: the engine's
@@ -136,7 +140,7 @@ suite "repro build inside a jobserver bridge":
     defer: removeDir(s.scratch)
     let script = s.bridgeScript("""
 echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
-eval "$REPRO_BUILD" || exit 1
+eval "$REPRO_BUILD --write-report=$DIR/build-report.json" || exit 1
 echo "build-done"
 "$RQ" run --width 1:8 -- "$NIM" c after
 """)
@@ -156,6 +160,18 @@ echo "build-done"
     check run.hostLeaseLabels.len == 1
     # Every token the build took is back.
     check "after width=8 parallelBuild=8" in run.output
+    # Reported as bound to the bridge, not as a build that bypassed
+    # RunQuota: its width came from the bridge's lease.
+    let reportPath = s.scratch / "build-report.json"
+    check fileExists(reportPath)
+    if fileExists(reportPath):
+      let runQuota = parseFile(reportPath){"runQuota"}
+      checkpoint "report runQuota: " & $runQuota
+      check not runQuota.isNil
+      if not runQuota.isNil:
+        check runQuota{"bridgeBound"}.getBool(false)
+        check not runQuota{"bypassed"}.getBool(true)
+        check runQuota{"authority"}.getStr() == "runquota-jobserver-bridge"
 
   test "action_concurrency_is_the_width_it_got":
     scrubInheritedSupervisor()

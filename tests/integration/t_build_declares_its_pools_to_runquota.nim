@@ -35,6 +35,17 @@
 ## the caller's socket/scope afterwards; NSS service accounts and groups do
 ## not own this test's endpoint. Windows keeps its named-pipe behavior.
 ##
+## UNDER A PARENT LEASE THE POOL IS THE ENGINE'S AGAIN. A build started
+## with `RUNQUOTA_PARENT_LEASE` takes its actions' leases as sub-leases of
+## that parent, and a sub-lease carries no named pool: RunQuota gates none of
+## them. So the engine keeps its local pool gate on whenever its leases are
+## sub-leases, on both launch paths. The two cases below hold a real parent
+## lease wide enough for all three actions (`runquota acquire --cpu 3000`)
+## and build the same graph under it: the pooled actions must still never
+## overlap. Mutation: on the helper path, where the engine has no session of
+## its own, the gate was off under a parent (the daemon is reachable, so the
+## launch is "not bypassed"), and the three actions ran at once.
+##
 ## NO MOCKS.
 
 # The RunQuota helper role of the image this test stands in for: its
@@ -147,10 +158,54 @@ type PooledOutcome = object
   outputs: int
   concurrency: int
 
-proc runPooledBuild(repoRoot, tag: string; inline: bool): PooledOutcome =
+const ParentKeys = ["RUNQUOTA_PARENT_LEASE", "RUNQUOTA_PARENT_CPU_MILLI",
+  "RUNQUOTA_BRIDGE_LEASE", "RUNQUOTA_JOBSERVER_FIFO", "MAKEFLAGS",
+  "CARGO_MAKEFLAGS", "REPROBUILD_NO_RUNQUOTA"]
+  ## What an enclosing supervisor (the suite's own runner) could have left
+  ## in this process's environment that decides whose leases these are.
+
+type ParentLease = object
+  process: Process
+  stopFile: string
+  reference, cpuMilli: string
+
+proc acquireParentLease(repoRoot, root: string; cpuMilli: int): ParentLease =
+  ## A real lease held by `runquota acquire` on the case's daemon for as long
+  ## as `stopFile` is absent, and the variables it exports to its command
+  ## (the parent reference and its granted CPU), read from that command.
+  let envFile = root / "parent.env"
+  result.stopFile = root / "parent.stop"
+  let script = "echo \"$RUNQUOTA_PARENT_LEASE\" > " & quoteShell(envFile) &
+    ".tmp; echo \"$RUNQUOTA_PARENT_CPU_MILLI\" >> " & quoteShell(envFile) &
+    ".tmp; mv " & quoteShell(envFile & ".tmp") & " " & quoteShell(envFile) &
+    "; while [ ! -e " & quoteShell(result.stopFile) & " ]; do sleep 0.1; done"
+  result.process = startProcess(requireRunQuotaCliBin(repoRoot), args = [
+    "acquire", "--cpu", $cpuMilli, "--mem", "67108864", "--stats-key",
+    "pool-parent", "--", "/bin/sh", "-c", script],
+    options = {poParentStreams})
+  for _ in 0 ..< 1200:
+    if fileExists(envFile):
+      let lines = readFile(envFile).splitLines()
+      if lines.len >= 2:
+        result.reference = lines[0]
+        result.cpuMilli = lines[1]
+        return
+    if not result.process.running:
+      break
+    sleep(25)
+  raise newException(OSError, "runquota acquire did not start its command")
+
+proc release(parent: var ParentLease) =
+  writeFile(parent.stopFile, "")
+  discard parent.process.waitForExit(10_000)
+  parent.process.close()
+
+proc runPooledBuild(repoRoot, tag: string; inline: bool;
+                    underParent = false): PooledOutcome =
   ## Returns what happened; the CHECKS are in the test bodies, where a failed
   ## one marks the case failed (a `check` in a helper proc is reported but
-  ## leaves the case `[OK]`).
+  ## leaves the case `[OK]`). With `underParent`, the build runs under a
+  ## parent lease of 3000 milli-CPU, enough for all three actions at once.
   let socketWasSet = existsEnv("RUNQUOTA_SOCKET")
   let priorSocket = getEnv("RUNQUOTA_SOCKET")
   when defined(posix):
@@ -172,11 +227,27 @@ proc runPooledBuild(repoRoot, tag: string; inline: bool): PooledOutcome =
   defer:
     if timeoutWasSet: putEnv("REPRO_RUNQUOTA_DENIAL_TIMEOUT", oldTimeout)
     else: delEnv("REPRO_RUNQUOTA_DENIAL_TIMEOUT")
+  var saved: seq[(string, bool, string)] = @[]
+  for key in ParentKeys:
+    saved.add((key, existsEnv(key), getEnv(key)))
+    delEnv(key)
+  defer:
+    for (key, wasSet, value) in saved:
+      if wasSet: putEnv(key, value)
+      else: delEnv(key)
   var daemon = startFlaglessDaemon(repoRoot, root)
   defer:
     daemon.terminate()
     discard daemon.waitForExit(5000)
     daemon.close()
+  var parent: ParentLease
+  if underParent:
+    parent = acquireParentLease(repoRoot, root, 3000)
+    putEnv("RUNQUOTA_PARENT_LEASE", parent.reference)
+    putEnv("RUNQUOTA_PARENT_CPU_MILLI", parent.cpuMilli)
+  defer:
+    if underParent:
+      parent.release()
   let app = getAppFilename()
   let workRoot = root / "work"
   createDir(workRoot)
@@ -218,4 +289,15 @@ suite "a build declares its named pools to a runquotad started without them":
   test "out-of-process helper":
     let outcome = runPooledBuild(repoRoot, "helper", inline = false)
     check "named-pool budget" notin outcome.failure
+    check checkOutcome(outcome)
+
+
+  test "inline session under a parent lease":
+    let outcome = runPooledBuild(repoRoot, "inline-parent", inline = true,
+      underParent = true)
+    check checkOutcome(outcome)
+
+  test "out-of-process helper under a parent lease":
+    let outcome = runPooledBuild(repoRoot, "helper-parent", inline = false,
+      underParent = true)
     check checkOutcome(outcome)

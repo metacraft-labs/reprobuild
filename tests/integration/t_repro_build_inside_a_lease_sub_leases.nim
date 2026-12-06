@@ -46,12 +46,26 @@
 ##   build says so once and takes host leases; its action runs on one.
 ##   Mutation: treating the daemon's `invalid argument` decision as a denial
 ##   fails the build.
+## * an_inner_build_in_a_leased_action_sub_leases: an outer `repro build`
+##   whose one action runs an inner `repro build`. The inner build finds the
+##   outer action's lease in `RUNQUOTA_PARENT_LEASE` and takes its own
+##   action's lease as a sub-lease of it. Mutation (the engine's state
+##   before this case): the outer engine told every action to bypass
+##   RunQuota (`REPROBUILD_NO_RUNQUOTA=1`), so the inner build ran its action
+##   with no lease at all and the action saw only the outer action's lease.
+## * a_queued_sub_lease_whose_parent_ends_takes_a_host_lease: two actions
+##   under a one-slot parent, so one sub-lease is granted and the other
+##   queues; the parent then ends. The daemon refuses the queued sub-lease
+##   with `invalid argument`, and the build offers that action to the host,
+##   as it does when the parent is refused at once, and finishes. Mutation:
+##   treating that decision as a denial failed the action ("runquota denied
+##   queued lease").
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon.
 ## Observation: `nested_engine_fixture` (a poller plus the action's own
 ## snapshot).
 
-import std/[json, os, strutils, tempfiles, unittest]
+import std/[json, os, osproc, sequtils, strutils, tempfiles, unittest]
 
 import repro_test_support
 import nested_engine_fixture
@@ -85,6 +99,10 @@ proc readEnv(project: string): tuple[lease, cpu: string] =
   for line in readFile(project / "out" / "env.txt").splitLines:
     if line.startsWith("lease="): result.lease = line[6 .. ^1].split('@')[0]
     elif line.startsWith("cpu="): result.cpu = line[4 .. ^1]
+
+proc readOr(path, missing: string): string =
+  ## `path`'s contents, or `missing` when it cannot be read.
+  try: readFile(path) except IOError: missing
 
 proc readSnapshot(project: string): JsonNode =
   let path = project / "out" / "leases.json"
@@ -277,3 +295,156 @@ suite "repro build inside a RunQuota lease":
     check not mine.isNil
     if mine.isNil: return
     check mine{"parent_lease_id"}.getBiggestInt() == 0
+
+
+  test "an_inner_build_in_a_leased_action_sub_leases":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let daemon = startLoggedDaemon(repoRoot, 1000)
+    defer: daemon.stop()
+    let s = setUp("m26-nested-", daemon)
+    defer: removeDir(s.scratch)
+    # The outer project's one action records the lease it was given and runs
+    # the inner build, `s.project`, on the case's daemon.
+    let outer = s.scratch / "outer"
+    let innerScratch = s.scratch / "inner"
+    createDir(innerScratch)
+    let innerBuild = reproBuildArgs(s.reproBin, s.project, innerScratch)
+    var innerCommand = ""
+    for arg in innerBuild:
+      innerCommand.add " " & quoteShell(arg)
+    writeOneActionProject(outer, "#!/bin/sh\n" &
+      "mkdir -p out\n" &
+      "echo \"${RUNQUOTA_PARENT_LEASE:-unset}\" > out/outer-lease.txt\n" &
+      "RUNQUOTA_SOCKET=" & quoteShell(daemon.socket) &
+        " RUNQUOTA_ENDPOINT_SCOPE=private" & innerCommand &
+        " > out/inner.log 2>&1 || { cat out/inner.log; exit 1; }\n" &
+      "touch out/$1.done\n")
+    let run = daemon.runBounded(s.runquotaCli,
+      reproBuildArgs(s.reproBin, outer, s.scratch / "outer-work"),
+      outer, 2 * BoundSeconds)
+    report(run)
+    checkpoint "inner build output:\n" &
+      readOr(outer / "out" / "inner.log", "none")
+    check not run.timedOut
+    check run.code == 0
+    check fileExists(s.project / "out" / "0.done")
+
+    let outerLeaseText = readOr(outer / "out" / "outer-lease.txt",
+      "missing").strip().split('@')[0]
+    checkpoint "outer action lease: " & outerLeaseText
+    check outerLeaseText.allCharsInSet(Digits) and outerLeaseText.len > 0
+    if not (outerLeaseText.allCharsInSet(Digits) and outerLeaseText.len > 0):
+      return
+    let snapshot = readSnapshot(s.project)
+    checkpoint "inner action snapshot: " &
+      (if snapshot.isNil: "none" else: $snapshot)
+    check not snapshot.isNil
+    if snapshot.isNil: return
+    let env = readEnv(s.project)
+    checkpoint "inner action env: " & $env
+    # The inner action has a lease of its own, not the outer action's.
+    check env.lease != outerLeaseText
+    check env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    if not (env.lease.allCharsInSet(Digits) and env.lease.len > 0): return
+    let mine = snapshot.leaseById(parseBiggestInt(env.lease))
+    check not mine.isNil
+    if mine.isNil: return
+    # A sub-lease of the outer action's lease, holding no memory.
+    check mine{"parent_lease_id"}.getBiggestInt() ==
+      parseBiggestInt(outerLeaseText)
+    check mine{"resources"}{"memory_bytes"}.getBiggestInt() == 0
+
+  test "a_queued_sub_lease_whose_parent_ends_takes_a_host_lease":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let daemon = startLoggedDaemon(repoRoot, 1000)
+    defer: daemon.stop()
+    let s = setUp("m26-parent-ends-", daemon)
+    defer: removeDir(s.scratch)
+    # Two actions: each records that it started, the lease it was given and
+    # the daemon's leases, then holds its lease long enough for the parent
+    # to end while the other one is queued.
+    writeOneActionProject(s.project, "#!/bin/sh\n" &
+      "mkdir -p out\n" &
+      "echo \"${RUNQUOTA_PARENT_LEASE:-unset}\" > out/$1.lease\n" &
+      "RUNQUOTA_SOCKET=" & quoteShell(daemon.socket) &
+        " RUNQUOTA_ENDPOINT_SCOPE=private " & quoteShell(s.runquotaCli) &
+        " leases --json > out/$1.leases.json\n" &
+      "touch out/$1.started\n" &
+      "sleep 4\n" &
+      "touch out/$1.done\n", actionCount = 2)
+    # The parent: a one-slot lease whose command ends two seconds after the
+    # first action started, while the second one's sub-lease is queued.
+    let parentEnv = s.scratch / "parent.env"
+    let parentLog = s.scratch / "parent.log"
+    let parentScript = "echo \"$RUNQUOTA_PARENT_LEASE\" > " &
+      quoteShell(parentEnv & ".tmp") & "; echo \"$RUNQUOTA_PARENT_CPU_MILLI\"" &
+      " >> " & quoteShell(parentEnv & ".tmp") & "; mv " &
+      quoteShell(parentEnv & ".tmp") & " " & quoteShell(parentEnv) &
+      "; i=0; until ls " & quoteShell(s.project / "out") &
+      " 2>/dev/null | grep -q started; do sleep 0.1; i=$((i+1));" &
+      " [ $i -gt 6000 ] && exit 3; done; sleep 2"
+    var parent = startProcess("/bin/sh", args = ["-c",
+      "exec \"$0\" \"$@\" >> " & quoteShell(parentLog) & " 2>&1",
+      s.runquotaCli, "acquire", "--cpu", "1000", "--mem", "67108864",
+      "--stats-key", "ending-parent", "--", "/bin/sh", "-c", parentScript],
+      options = {})
+    defer:
+      if parent.running:
+        parent.terminate()
+      discard parent.waitForExit()
+      parent.close()
+    var parentRef, parentCpu = ""
+    for _ in 0 ..< 1200:
+      if fileExists(parentEnv):
+        let lines = readFile(parentEnv).splitLines()
+        if lines.len >= 2:
+          parentRef = lines[0]
+          parentCpu = lines[1]
+          break
+      if not parent.running: break
+      sleep(25)
+    checkpoint "parent " & parentRef & " cpu " & parentCpu & "; acquire log: " &
+      readOr(parentLog, "")
+    check parentRef.len > 0
+    if parentRef.len == 0: return
+    let script = s.scratch / "under-parent.sh"
+    writeFile(script, "#!/bin/sh\nRUNQUOTA_PARENT_LEASE=" & parentRef &
+      "\nRUNQUOTA_PARENT_CPU_MILLI=" & parentCpu &
+      "\nexport RUNQUOTA_PARENT_LEASE RUNQUOTA_PARENT_CPU_MILLI\n" &
+      "exec \"$@\"\n")
+    setFilePermissions(script, {fpUserRead, fpUserWrite, fpUserExec})
+    let run = daemon.runBounded(s.runquotaCli,
+      @[script] & reproBuildArgs(s.reproBin, s.project, s.scratch),
+      s.project, BoundSeconds)
+    report(run)
+    let parentCode = parent.waitForExit()
+    checkpoint "acquire exit " & $parentCode & ": " &
+      readOr(parentLog, "")
+    # The parent ended while the build ran, as the case needs.
+    check parentCode == 0
+    check not run.timedOut
+    check run.code == 0
+    check "denied queued lease" notin run.output
+    check "cannot be used" in run.output
+    check fileExists(s.project / "out" / "0.done")
+    check fileExists(s.project / "out" / "1.done")
+    # One action ran on a sub-lease of the parent, the other on a host
+    # lease taken after the parent ended.
+    var parents: seq[int64] = @[]
+    for i in 0 ..< 2:
+      let lease = readOr(s.project / "out" / ($i & ".lease"),
+        "missing").strip().split('@')[0]
+      let text = readOr(s.project / "out" / ($i & ".leases.json"), "")
+      checkpoint "action " & $i & " lease " & lease & ": " & text
+      if not (lease.allCharsInSet(Digits) and lease.len > 0) or
+          text.find('{') < 0:
+        continue
+      let mine = parseJson(text[text.find('{') .. ^1]).leaseById(
+        parseBiggestInt(lease))
+      if not mine.isNil:
+        parents.add mine{"parent_lease_id"}.getBiggestInt()
+    checkpoint "parent ids: " & $parents
+    check parents.len == 2
+    check parents.count(0'i64) == 1

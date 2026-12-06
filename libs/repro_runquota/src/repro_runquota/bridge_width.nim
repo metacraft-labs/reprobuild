@@ -23,9 +23,15 @@
 ##   (RunQuota's `TokenWaitMillis`). It never blocks for more: a client that
 ##   holds tokens would otherwise starve a nested one whose tokens come back
 ##   only when its own ancestor ends. The width it got is its action
-##   concurrency. A FIFO that cannot be opened (the bridge is gone and left
-##   its variables behind) leaves width 1, as GNU make runs `-j1` without its
-##   jobserver; the host is never asked.
+##   concurrency.
+## * A marker whose path is gone names no bridge: `inheritedJobserver`
+##   reports none, so the engine is not joined and takes leases as any build
+##   does (variables a bridge left behind when it ended must not run a build
+##   at once, without admission). A marker whose path exists but cannot be
+##   used -- not a FIFO, or a FIFO this process may not open -- leaves width
+##   1 on the implicit token, as GNU make runs `-j1` without its jobserver,
+##   and says why once per process; the host is never asked, and nothing is
+##   written to the path.
 ## * One process holds one set of tokens. A nested engine pass in the same
 ##   process (an inline node's) shares the width the outer pass took instead
 ##   of taking more on an implicit token it does not have; the tokens go back
@@ -53,6 +59,8 @@ type
 when defined(posix):
   var heldTokens = BridgeTokens(fd: -1)
   var joinDepth = 0
+  var unusableFifoNoted = false
+    ## Whether this process has said its bridge's FIFO cannot be used.
   var joinedWidth = 0
   var joinedFifo = ""
 
@@ -69,11 +77,19 @@ when defined(posix):
       return BridgeWidth(joined: true, width: joinedWidth, fifo: joinedFifo,
         tokens: heldTokens.held.len)
     let wanted = bridgeWidthWanted(preferredWidth, jobserver.jobs)
-    heldTokens = BridgeTokens(fd: openBridgeFifo(jobserver.fifo))
+    var why = ""
+    heldTokens = BridgeTokens(fd: openBridgeFifo(jobserver.fifo, why))
     if heldTokens.fd >= 0:
       # A termination signal cannot end this early: the engine's own
       # termination guard owns those, and the wait is one resize poll.
       discard heldTokens.takeTokens(wanted - 1)
+    elif not unusableFifoNoted:
+      # Width 1 on the implicit token. Said once per process: a later pass
+      # of the same process meets the same FIFO.
+      unusableFifoNoted = true
+      stderr.writeLine("repro: the jobserver bridge's FIFO " &
+        jobserver.fifo & " (" & JobserverFifoEnvVar & ") cannot be used (" &
+        why & "); running at width 1 on this build's own token")
     joinDepth = 1
     joinedWidth = 1 + heldTokens.held.len
     joinedFifo = jobserver.fifo

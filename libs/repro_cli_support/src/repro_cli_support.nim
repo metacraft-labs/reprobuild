@@ -7795,7 +7795,7 @@ proc memoryCapWarningLines*(buildResult: BuildRunResult): seq[string] =
        else: "; no peak is recorded for the actions of this build"))
 
 proc runQuotaReportJson*(bypassed: bool;
-    memoryCap = newJNull()): JsonNode =
+    memoryCap = newJNull(); bridgeBound = false): JsonNode =
   ## RA-13: machine-readable resource-authority status for the run report.
   ## ``bypassed`` is true when this build launched at least one action with no
   ## RunQuota lease (explicit ``--no-runquota`` / ``REPROBUILD_NO_RUNQUOTA`` or
@@ -7805,10 +7805,18 @@ proc runQuotaReportJson*(bypassed: bool;
   ## RunQuota gated every launch, ``bypassed`` is false and ``authority`` is
   ## "runquota". Shared by ``writeBuildReport`` and the RA-13 regression test so
   ## the asserted shape is the production shape.
+  ##
+  ## ``bridgeBound``: the build joined a ``runquota jobserver`` bridge and
+  ## launched under no lease of its own because its width was the bridge's
+  ## tokens, which the bridge's lease holds. That is not a bypass:
+  ## ``authority`` is "runquota-jobserver-bridge".
   %*{
     "bypassed": bypassed,
+    "bridgeBound": bridgeBound and not bypassed,
     "authority":
-      if bypassed: "local-engine-pool-gate-only" else: "runquota",
+      if bypassed: "local-engine-pool-gate-only"
+      elif bridgeBound: "runquota-jobserver-bridge"
+      else: "runquota",
     "concurrentInvocationsSafe": not bypassed,
     # What is enforced below admission (RunQuota's capability record), and
     # that Reprobuild's own actions are not placed for CPU (a memory-capped
@@ -7819,11 +7827,16 @@ proc runQuotaReportJson*(bypassed: bool;
     "enforcement": parseJson(runQuotaEnforcementRecord().toJson())
   }
 
-proc runQuotaAuthorityHeaderLine*(bypassed: bool): string =
+proc runQuotaAuthorityHeaderLine*(bypassed: bool;
+                                  bridgeBound = false): string =
   ## RA-13: the human build-header line stating the resource-authority status.
   ## On bypass it states plainly that limits are locally-enforced-only and that
   ## concurrent cross-invocation runs are NOT made safe. Shared by
-  ## ``logRunQuotaAuthority`` and the RA-13 regression test.
+  ## ``logRunQuotaAuthority`` and the RA-13 regression test. A build inside a
+  ## jobserver bridge (``bridgeBound``) is said to be bound to it.
+  if bridgeBound and not bypassed:
+    return "runQuota: bridge-bound (width from the enclosing jobserver " &
+      "bridge's tokens; no lease of its own)"
   if bypassed:
     "runQuota: bypassed (no lease) — resource limits are " &
       "locally-enforced-only; concurrent cross-invocation runs are NOT " &
@@ -8353,7 +8366,9 @@ proc emitBuildReport(sink: var BuildReportSink;
   sink.member("runQuota", runQuotaReportJson(buildResult.runQuotaBypassed,
     memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
       buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
-      buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+      buildResult.memoryCapApplied, buildResult.runQuotaBypassed or
+        buildResult.runQuotaBridgeBound),
+    buildResult.runQuotaBridgeBound))
   sink.member("stats", statsJson(buildResult.stats))
 
 proc buildReportJson*(context: BuildReportProviderContext;
@@ -8554,7 +8569,9 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
     sink.member("runQuota", runQuotaReportJson(buildResult.runQuotaBypassed,
       memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
         buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
-        buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+        buildResult.memoryCapApplied, buildResult.runQuotaBypassed or
+          buildResult.runQuotaBridgeBound),
+      buildResult.runQuotaBridgeBound))
     commitStreamedReport(sink)
   finally:
     abandonStreamedReport(sink)
@@ -14905,10 +14922,14 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     if loggedRunQuotaAuthority:
       return
     loggedRunQuotaAuthority = true
-    logSummary(runQuotaAuthorityHeaderLine(runResult.runQuotaBypassed))
+    logSummary(runQuotaAuthorityHeaderLine(runResult.runQuotaBypassed,
+      runResult.runQuotaBridgeBound))
+    # The memory cap is stated as before for a bridge-bound build: its
+    # actions have no grant of their own to take a cap from.
     logSummary(runQuotaEnforcementHeaderLine(runQuotaEnforcementRecord(),
       buildMemoryCapPolicyOf(runResult), runResult.memoryCapNotEnforced,
-      runResult.memoryCapApplied, runResult.runQuotaBypassed))
+      runResult.memoryCapApplied, runResult.runQuotaBypassed or
+        runResult.runQuotaBridgeBound))
     # The memory cap's warnings: an action whose cap was reached or passed
     # without failing it, and once per build a cap that applies but is not
     # enforced.
