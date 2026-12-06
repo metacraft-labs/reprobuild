@@ -27,7 +27,7 @@ A third image, **`reprobuild-helper`** (`apps/reprobuild-helper`), sits
 beside the engine and is never typed by a user. The build graph runs its own
 helper commands with it: `internal compile-provider`, `extract-interface`,
 `compile-profile`, `probe-profile-platforms`, `dev-env-introspect`,
-`render-dev-env-shell` and `cmake-regenerate` (also spelt
+`render-dev-env-shell`, `cmake-regenerate` and `nix-realise` (also spelt
 `__repro-<role>`). It is built from the same sources and dispatches through
 the same parser as the engine, but **without `-d:ssl`**. Those helpers run
 inside monitored actions, so whatever their process does at start-up is
@@ -104,6 +104,16 @@ revision). Each refusal prints the exact commands, with the right roots. A
 sibling that you develop side by side should be tracked through the lock,
 and `repro check` and `repro health` list any exact pin of one, with the
 reason written beside it or `no reason stated`.
+
+## Scratch Clones Outside A Workspace
+
+To borrow objects from the host's clones cache in a clone of your own, add
+`--filter=blob:none` to `git clone --reference <cache entry>` (and to
+`git submodule update --init --reference`). Without it the clone fails with
+`fatal: pack has N unresolved deltas`, because the cache is a blobless partial
+clone. **[Scratch Clones From the Clones Cache](Scratch-Clones-From-The-Clones-Cache.md)**
+has the recipe, how to find the cache entry, and how to detach a clone you
+keep.
 
 ## Working In A Reprobuild Repo
 

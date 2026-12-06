@@ -106,7 +106,10 @@ from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
 from repro_core/path_identity import resolveExistingTraversal, prsResolved
-from repro_core/cli_images import holdsOnlyShippedImages
+from repro_core/cli_images import holdsOnlyShippedImages, graphHelperImagePath,
+  engineCompanionDir
+from repro_core/nix_realise import nixRealiseArgv, nixRealisePolicy,
+  hostNixRealiseSetting
 # Nix GC roots for the store paths working-tree outputs name; see the ledger
 # note in `runBuild`.
 import repro_core/nix_store_roots
@@ -148,6 +151,7 @@ import repro_cas_store
 # The former `io_mon/codec` + `io_mon/writer` internal imports (the hand-rolled
 # iomon decoder reached into them) are gone.
 import io_mon
+from io_mon/blessed_daemon import BlessedDaemonEnvVar
 import repro_build_engine/inline_site_tables
 import repro_platform
 import repro_runquota
@@ -528,6 +532,21 @@ type
       ## diagnostics so ``repro why`` can answer "why did this keep caching
       ## despite reading randomness?" without the reader having to go and
       ## find the package spec.
+    configurationRoots*: seq[LogicalRoot]
+      ## CONFIGURATION ROOTS this action declares (Edge-Derived-Identities.md
+      ## §3.2, the amendment "configuration roots", approved by the operator
+      ## on 2026-12-04): named, tracked roots whose location is the HOST's
+      ## configuration directory of a tool the action runs, such as Nix's
+      ## `nix-config` (`$NIX_CONF_DIR`, else `/etc/nix`). BuildXL's mounts
+      ## (`MountsTable.cs`): readable, tokenizable, not writable, not a
+      ## system mount. The engine merges every action's declarations into the
+      ## roots the invocation names inputs by (`configurationRootsOf`,
+      ## `portableInputRoots`), so a read beneath one is keyed
+      ## `<label>:<rel>` by its content, and a consumer checks it under its
+      ## own location for that name. Never roots for OUTPUTS: an output
+      ## beneath one is under no output root, so its record stays local.
+      ## A label declared at two locations, or taking another root's label,
+      ## refuses the invocation.
     isolateHostEnvironment*: bool
       ## Dev-Env-Warm-Entry.md §2 — launch the action from its DECLARED
       ## environment alone: nothing from the engine's own environment reaches
@@ -1341,9 +1360,11 @@ type
       ## Hermetic-Builds-And-Path-Independence: "environment variables are
       ## allowlisted and normalized". A process action is launched with
       ## EXACTLY the environment the engine composes for it -- its declared
-      ## entries, its passthrough names resolved from the host, and the
-      ## host's OS-essential set (`HostEssentialEnvNames`) -- instead of that
-      ## composition layered over whatever the invoking shell carries.
+      ## entries, its passthrough names resolved from the host, the pinned
+      ## OS-essential values (`PinnedEssentialEnv`), a scratch temporary
+      ## directory, and on Windows the host's system set
+      ## (`HostEssentialEnvNames`) -- instead of that composition layered
+      ## over whatever the invoking shell carries.
       ##
       ## Why it matters for a key: an action is keyed on the variables it
       ## was observed reading. `node` and `npm` read ALL of them (342 on the
@@ -3015,25 +3036,6 @@ proc actionCacheIdentityError*(action: BuildAction): string =
   else:
     ""
 
-proc deriveActionCacheKeyHex*(action: BuildAction): string =
-  ## DSL-port M9.R.7. Helper that mirrors the publisher hook's
-  ## fold-in: takes the action's ``cacheEntryIdentity`` + folds in
-  ## ``cachePlatformTag`` via ``CachePlatformTagOptionKey``, then
-  ## returns the canonical 64-char lowercase hex of the
-  ## ``CacheEntryKey``. Returns ``""`` when the action carries no
-  ## identity (no cache key to derive).
-  ##
-  ## Tests use this to assert that two ``cachePlatformTag`` values
-  ## produce two distinct hex keys for the same recipe; production
-  ## code goes through the publisher hook which folds the tag in
-  ## via ``applyCachePlatformTag`` before forwarding to the
-  ## ``BinaryCachePublisher`` closure.
-  if action.cacheEntryIdentity.isNone:
-    return ""
-  let folded = applyCachePlatformTag(
-    action.cacheEntryIdentity.get(), action.cachePlatformTag)
-  deriveCacheEntryKeyHex(folded)
-
 proc actionOutputPath(outputRoot, path: string): string =
   if path.isAbsolute or outputRoot.len == 0:
     path
@@ -3456,6 +3458,18 @@ const RunQuotaStaticCapacityDeadlockReason* =
   ## tells it from an action whose command failed; its stderr is the
   ## deadlock diagnostic, naming the budget and the remedies.
 
+const RunQuotaNotStartedReason* = "runquota: not started"
+  ## ``ActionResult.reason`` of an inline-RunQuota action that the RunQuota
+  ## coordination failed BEFORE its process started: its queued lease was
+  ## denied, the grant stream failed, the daemon stopped responding, the
+  ## queue bound ran out, only this build's suspended leases held the
+  ## budget, or starting the granted command failed before a process
+  ## existed. Such a result has ``launched == false`` and ``exitCode == 0``
+  ## -- no process ran, so there is no exit status to report, and 0 is the
+  ## field's default, as for every other failure before a launch. The reason
+  ## is what tells it from a command that failed; its stderr carries the
+  ## specific diagnostic (the daemon endpoint, the operation and the bound).
+
 const UnsafePreserveOutputsDomain* = "reprobuild/unsafe-preserve-outputs/v1"
   ## The domain `preserveOutputsWeakFingerprint` frames a step's weak
   ## fingerprint under. Versioned so a change to the mode's semantics can
@@ -3663,6 +3677,35 @@ proc keyedOnScratchEnv*(fingerprint: ContentDigest;
   for name in names:
     let value = name & "=" & scratchEnvValue(name)
     framed.add($value.len & "\x1f" & value & "\x1e")
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
+
+proc declaredCredentialKeys*(roots: openArray[LogicalRoot]): seq[string] =
+  ## `<label>:<relative path>` for every credential file `roots` declare
+  ## (`LogicalRoot.credentials`), sorted: how a declaration is named in a
+  ## key.
+  for root in roots:
+    for credential in root.credentials:
+      result.add(root.label & ":" &
+        credential.replace('\\', '/').strip(chars = {'/'}))
+  result.sort()
+
+proc keyedOnDeclaredCredentials*(fingerprint: ContentDigest;
+                                 roots: openArray[LogicalRoot]): ContentDigest =
+  ## Mix the credential files an action's configuration roots declare into
+  ## its weak fingerprint (Edge-Derived-Identities.md §3.2, the amendment
+  ## "configuration roots", item 11): such a file is bound by presence for
+  ## THIS action, so a record made under the declaration must not be looked
+  ## up by the same action without it, where the file is bound by content.
+  ## The IDENTITY when the action declares none, so no other fingerprint
+  ## moves.
+  let keys = declaredCredentialKeys(roots)
+  if keys.len == 0:
+    return fingerprint
+  var framed = "action-declared-credentials\x1e"
+  let base = toHex(fingerprint.bytes)
+  framed.add($base.len & "\x1f" & base & "\x1e")
+  for key in keys:
+    framed.add($key.len & "\x1f" & key & "\x1e")
   blake3DomainDigest(framed.textBytes(), hdActionFingerprint)
 
 proc keyedOnEnvironmentIsolation*(fingerprint: ContentDigest;
@@ -4034,6 +4077,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
              nonDeterminism = ndpUnblessed;
              nonDeterminismJustification = "";
              isolateHostEnvironment = false;
+             configurationRoots: openArray[LogicalRoot] = [];
              entropyBlessedImages: openArray[EntropyBlessedTool] = [];
              determinism = none(EdgeDeterminism);
              cacheRetention = forever();
@@ -4132,7 +4176,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     weakFingerprint: block:
       let keyed = argvKeyComponents(argv, cwd, relocatable,
         relocationAnchors)
-      keyedOnRelocation(keyedOnGoverningLock(
+      keyedOnDeclaredCredentials(keyedOnRelocation(keyedOnGoverningLock(
         keyedOnContentAddressedToolRoot(
           keyedOnEnvironmentIsolation(
             keyedOnScratchEnv(
@@ -4142,7 +4186,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
               scratchEnv),
             isolateHostEnvironment),
           argv),
-        governingLockIdentity), relocatable, cwd),
+        governingLockIdentity), relocatable, cwd), configurationRoots),
     actionCachePolicy: actionCachePolicy,
     relocatable: relocatable,
     relocationAnchors: @relocationAnchors,
@@ -4155,6 +4199,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     nonDeterminismJustification: nonDeterminismJustification,
     entropyBlessedImages: @entropyBlessedImages,
     isolateHostEnvironment: isolateHostEnvironment,
+    configurationRoots: @configurationRoots,
     # Edge-Determinism-And-Soft-Rebuild.md §2. `none` + `forever()` is the
     # unlabelled default: every existing call site keeps the exact behaviour
     # it had, writes no determinism sidecar, and takes the same cache path.
@@ -7364,6 +7409,19 @@ type
       ## whose identity is already in the action key by construction, so
       ## monitoring the transfer re-derives what the key structurally
       ## guarantees. The repro store daemon is this case.
+    tdcSandboxedDerivationBuild
+      ## The branch for a sandboxed derivation build, named by its derivation
+      ## path in the key (Edge-Derived-Identities.md §5.4, the amendment "5b",
+      ## approved by the operator on 2026-12-02). The Nix daemon BUILDS for
+      ## the client (`BuildPathsWithResults`, measured), unmonitored. What it
+      ## builds is a function of the derivation, whose path hashes every
+      ## input of the build. Under `sandbox = true` the builder reads nothing
+      ## else, and the edge's key binds that derivation path, the outputs,
+      ## and the store's Nix version and sandbox setting. Granted only to a
+      ## Nix tool's `nix-realise` edge, and only while the store's
+      ## realisation policy keeps a record (`nixRealiseEndpoints`). Under
+      ## `sandbox = false` that record is host-bound: the operator's option
+      ## (A), whose premise is the one `edHostBound` states.
 
   TrustedDaemonOrigin* = enum
     ## How this process came to believe the fact. §"Derived beats declared"
@@ -8124,6 +8182,9 @@ proc class3BranchText(contribution: TrustedDaemonContribution): string =
     "branch (a), contributes no content to the action"
   of tdcContentAlreadyKeyed:
     "branch (b), serves class-1 content already in the action key"
+  of tdcSandboxedDerivationBuild:
+    "the sandboxed-derivation-build branch, builds only what the " &
+      "derivation path in the action key names"
 
 proc daemonKindName*(kind: DeclarableDaemonKind): string =
   ## The name a `daemons.conf` section carries, and the name a diagnostic
@@ -10581,6 +10642,83 @@ proc nixPureFlakeEvalEndpoints(action: BuildAction; monitorCli = ""):
       # uid (measured: the daemon's acceptor read as peeruid=65534).
       peerUnmappedInUserNamespace: defined(linux)))
 
+proc isNixRealiseProcessEdge(action: BuildAction; monitorCli = ""): bool =
+  ## Whether `action` is EXACTLY a Nix tool's `nix-realise` edge (campaign
+  ## M19 deliverable 5b): a process whose argv, from its executed image on, is
+  ## `nixRealiseArgv` for this engine's graph helper image, the derivation
+  ## path and outputs files its text names, its one output (the receipt), and
+  ## the host's Nix, every one of them a declared input.
+  ##
+  ## A wrapper is accepted only when it is THIS engine's monitor driver, as
+  ## for the `nix-eval` edge (`isNixPureFlakeEvalEdge`): anything else would
+  ## run first, unseen by this rule.
+  if action.kind != bakProcess or action.outputs.len != 1 or
+      action.builtinText.len == 0:
+    return false
+  let image = executedImageArgvIndex(action.argv)
+  if image < 0 or image >= action.argv.len:
+    return false
+  if image > 0 and (monitorCli.len == 0 or action.argv[0] != monitorCli):
+    return false
+  let helper = graphHelperImagePath(publicCliImagePath())
+  if helper.len == 0 or helper notin action.inputs:
+    return false
+  let nix = hostNixExecutable()
+  if nix.len == 0 or nix notin action.inputs:
+    return false
+  let spec =
+    try: parseJson(action.builtinText)
+    except CatchableError: return false
+  if spec.kind != JObject:
+    return false
+  let drvPathFile = spec{"drvPathFile"}.getStr()
+  let outputsFile = spec{"outputsFile"}.getStr()
+  if drvPathFile.len == 0 or drvPathFile notin action.inputs or
+      (outputsFile.len > 0 and outputsFile notin action.inputs):
+    return false
+  action.argv[image .. ^1] == nixRealiseArgv(helper, drvPathFile,
+    outputsFile, spec{"executable"}.getStr(), action.outputs[0], nix)
+
+proc nixRealiseEndpoints(action: BuildAction; monitorCli = ""):
+    seq[TrustedEndpoint] =
+  ## The Nix daemon's socket, as a trusted endpoint for this one action, when
+  ## the action is a Nix tool's `nix-realise` edge, the store's realisation
+  ## policy keeps a record of it, and only root controls the socket
+  ## (`endpointRootOwned`); otherwise nothing.
+  ##
+  ## The contribution is `tdcSandboxedDerivationBuild`: the daemon builds
+  ## the derivation the edge's key names. The policy is asked of the store
+  ## as it is read when the capture is graded, not of the setting the edge
+  ## was built with. That reading is memoised per process and taken again
+  ## when the system configuration file or a variable that steers Nix's
+  ## configuration changes; a daemon itself reads its configuration only
+  ## when it starts. Under that reading:
+  ## `sandbox = true` keeps a record that is not host-bound and may be
+  ## published (operator decision, 2026-12-02); the configuration the client
+  ## reads is bound by content under the edge's configuration roots
+  ## (`nixConfigurationRoots`); `sandbox = false`
+  ## keeps one that is host-bound (the edge is `edHostBound`); `relaxed`,
+  ## impure derivations or an unreadable setting keep none, and then the
+  ## connection is not trusted and the capture grades as a loss.
+  if not action.isNixRealiseProcessEdge(monitorCli):
+    return
+  let live = nixRealisePolicy(hostNixRealiseSetting())
+  if not live.cacheable:
+    return
+  # The edge's class was fixed when it was built, under the setting read
+  # then. A setting that has since turned the sandbox off makes the record
+  # host-bound, and an edge not built host-bound would keep it without that
+  # mark, so it is not trusted. The other direction (built host-bound, the
+  # sandbox on now) keeps a host-bound record, which is safe.
+  if live.hostBound and action.determinismClass != edHostBound:
+    return
+  let owned = endpointRootOwned(NixDaemonSocket)
+  if owned.ok:
+    result.add(TrustedEndpoint(endpoint: NixDaemonSocket,
+      canonical: owned.canonical, name: daemonKindName(ddkNixDaemon),
+      contribution: tdcSandboxedDerivationBuild,
+      source: "the nix-realise edge of a Nix tool"))
+
 proc collectConvertedEvidence(action: BuildAction;
                               specs: openArray[PostBuildDependencyConverterSpec];
                               evidence: var PathSetEvidence;
@@ -12104,7 +12242,8 @@ proc collectEvidence(action: BuildAction; strict: bool;
   # talks to the same daemons as one the engine monitors, and a guard wired at
   # one of two sites is a guard half of production does not execute.
   var attribution = initMonitorPeerAttribution(trustedDaemonRegistry(),
-    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli))
+    trustedEndpointRegistry() & action.nixPureFlakeEvalEndpoints(evalMonitorCli) &
+      action.nixRealiseEndpoints(evalMonitorCli))
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -12998,15 +13137,40 @@ proc isProvisioningReceiptPath(path: string): bool =
   let normalized = path.replace('\\', '/')
   "/provisioning/receipts/" in normalized and normalized.endsWith(".receipt")
 
-proc unboundNixStoreRoots*(action: BuildAction;
+type
+  NixStoreRootBinding* = object
+    ## One `/nix/store` root a cross-host key binds by the NAR hash this
+    ## host's store holds for it (`nixStoreRootBindings`).
+    root*: string
+      ## `/nix/store/<hash>-<name>`.
+    narHash*: string
+      ## SRI form (`sha256-<base64>`), as the resolver answered it.
+
+  NixStoreRootBindings* = object
+    ## What `nixStoreRootBindings` found for one action.
+    bound*: seq[NixStoreRootBinding]
+      ## The roots the key names by path that this store binds by NAR hash,
+      ## sorted by root, without repeats. Both cross-host keys carry them
+      ## (`bindNixStoreRootsInPeerKey`, `applyNixStoreRootBindings`).
+    unbound*: seq[string]
+      ## The roots nothing binds by NAR hash, in a stable order without
+      ## repeats. Non-empty: the record may not cross hosts.
+
+proc nixStoreRootBindings*(action: BuildAction;
                            absentInputs: openArray[string] = [];
-                           ids: NixStoreIdentities = nil): seq[string] =
-  ## The `/nix/store` roots `action`'s key binds by their PATH alone, with
-  ## no NAR hash, in a stable order without repeats. A record keyed so may
-  ## not cross hosts: another host can hold other bytes under the same
-  ## path (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6).
+                           ids: NixStoreIdentities = nil;
+                           nixStore: NixStoreResolver = nil):
+                           NixStoreRootBindings =
+  ## The `/nix/store` roots `action`'s key names by their PATH, split into
+  ## those this host's store binds by NAR hash and those nothing binds. A key
+  ## that names a root by its path alone matches other bytes under that path
+  ## on another host, so a record keyed so may not cross hosts
+  ## (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6). A root
+  ## bound here is safe to share once its NAR hash is in the cross-host key:
+  ## a consumer computes the same binding from its own store, and another
+  ## NAR hash under the same path is another key.
   ##
-  ## What binds a root by path:
+  ## What names a root by path:
   ##   * the image the action executes and its `PATH` / `NODE_PATH` entries
   ##     (`toolInputRoots`): their roots are in the weak fingerprint by path,
   ##     and the reads under them are elided from the input set;
@@ -13023,10 +13187,25 @@ proc unboundNixStoreRoots*(action: BuildAction;
   ## store holds (`ids`, `nixReceiptContradictions`). The key carries the
   ## receipt's bytes. A hash this store does not hold, or one that cannot be
   ## checked (`ids` nil), binds nothing: a receipt-shaped file is not proof
-  ## by its location. So a tool provisioned through Nix, whose actions
-  ## declare its receipt, is bound; the same tool found on `PATH` is not.
+  ## by its location. Such a root is bound with that hash, as a tool root
+  ## is: the receipt's bytes reach the peer cache's strong fingerprint, but
+  ## not a binary-cache identity.
+  ##
+  ## What binds a tool root (the executed image's, a `PATH` / `NODE_PATH`
+  ## entry's) by NAR hash: `nixStore`, this host's store resolver
+  ## (`BuildEngineConfig.portableNixStore`, `nix_store_resolver`), answering
+  ## `nsbBound` for its basename. Anything else it answers (not registered,
+  ## not a store path, the store unqueryable, another store directory)
+  ## leaves the root unbound; so does a nil `nixStore`.
+  ##
+  ## An absence is bound through its root: only when that root is bound by
+  ## the key, by a receipt or as a tool root. Then a consumer with the same
+  ## key has the same bytes under the root, and so the same absence. An
+  ## absence under any other root is not in the key, and a consumer could
+  ## not compute a binding for it before it asks, so it stays unbound.
   var bound = initHashSet[string]()
   var unbound: seq[string] = @[]
+  var receiptHashes = initOrderedTable[string, string]()
   for input in action.inputs:
     let path = materialPath(action.cwd, input)
     if not isProvisioningReceiptPath(path):
@@ -13039,26 +13218,180 @@ proc unboundNixStoreRoots*(action: BuildAction;
       if ids.isNil: @[]
       else: nixReceiptContradictions(entries, ids)
     for entry in entries:
-      let root = nixStoreRoot(entry.storePath.replace('\\', '/'))
+      let storePath = entry.storePath.replace('\\', '/')
+      let root = nixStoreRoot(storePath)
       if root.len == 0:
         continue
+      # The hash is the store path's, so it binds the root only when the
+      # receipt names the root itself; one deeper inside binds nothing.
       if entry.narHash.len > 0 and not ids.isNil and
-          entry.storePath notin contradicted:
-        bound.incl(root)
+          entry.storePath notin contradicted and storePath == root and
+          isSha256Sri(entry.narHash):
+        if root in receiptHashes and receiptHashes[root] != entry.narHash:
+          unbound.add(root)
+        else:
+          receiptHashes[root] = entry.narHash
+          bound.incl(root)
       else:
         unbound.add(root)
+  # A receipt-bound root is in the cross-host keys by its hash too. The
+  # receipt's bytes are in the peer cache's strong fingerprint, but a
+  # binary-cache identity is a declaration with no input check, so without
+  # this two hosts whose stores confirm different hashes for the root would
+  # share one entry.
+  for root, narHash in receiptHashes:
+    result.bound.add(NixStoreRootBinding(root: root, narHash: narHash))
+  var toolRoots: seq[string] = @[]
   for root in toolInputRoots(action):
-    if nixStoreRoot(root).len > 0 and root notin bound:
+    if nixStoreRoot(root).len > 0 and root notin bound and
+        root notin toolRoots:
+      toolRoots.add(root)
+  var hashes = initTable[string, string]()
+  if nixStore != nil and toolRoots.len > 0:
+    for root in toolRoots:
+      let answer = nixStore(root.extractFilename)
+      # The answer must be about the name asked, in SRI form: the resolver
+      # promises both (`nixStoreBindingOf`), and a key built from anything
+      # else would compare two spellings of one hash.
+      if answer.kind == nsbBound and
+          answer.basename == root.extractFilename and
+          isSha256Sri(answer.narHash):
+        hashes[root] = answer.narHash
+  for root in toolRoots:
+    if root in hashes:
+      bound.incl(root)
+      result.bound.add(NixStoreRootBinding(root: root,
+        narHash: hashes[root]))
+    else:
       unbound.add(root)
   for input in absentInputs:
     let root = nixStoreRoot(materialPath(action.cwd, input).replace('\\', '/'))
     if root.len > 0 and root notin bound:
       unbound.add(root)
+  result.bound.sort(proc (a, b: NixStoreRootBinding): int = cmp(a.root, b.root))
   var seen = initHashSet[string]()
   for root in unbound:
     if root notin seen:
       seen.incl(root)
-      result.add(root)
+      result.unbound.add(root)
+
+proc unboundNixStoreRoots*(action: BuildAction;
+                           absentInputs: openArray[string] = [];
+                           ids: NixStoreIdentities = nil;
+                           nixStore: NixStoreResolver = nil): seq[string] =
+  ## The `/nix/store` roots nothing binds by NAR hash in `action`'s key
+  ## (`nixStoreRootBindings`); without `nixStore`, every tool root.
+  nixStoreRootBindings(action, absentInputs, ids, nixStore).unbound
+
+const NixStoreRootBindingsDomain =
+  "reprobuild.crossHostKey.nixStoreRoots.v1"
+  ## Domain of the text both cross-host keys fold the bindings in by.
+
+proc nixStoreRootBindingsText(bound: openArray[NixStoreRootBinding]): string =
+  ## The canonical text of `bound`: the domain, then one `<root> <narHash>`
+  ## line per root in root order. Each line carries the hash: a key built
+  ## from the roots alone would be the path binding this replaces.
+  result = NixStoreRootBindingsDomain & "\n"
+  for binding in bound:
+    result.add(binding.root & " " & binding.narHash & "\n")
+
+proc bindNixStoreRootsInPeerKey*(peerKey: array[32, byte];
+                                 bound: openArray[NixStoreRootBinding]):
+                                 array[32, byte] =
+  ## The key peers agree on, with the store roots it names by path bound by
+  ## their NAR hashes. Unchanged when `bound` is empty, so an action that
+  ## names no store root keys peers exactly as before.
+  if bound.len == 0:
+    return peerKey
+  var framed = toHex(peerKey) & "\x1e" & nixStoreRootBindingsText(bound)
+  blake3DomainDigest(framed.textBytes(), hdActionFingerprint).bytes
+
+const NixStoreRootsOptionKey* = "reprobuild.nix-store-roots"
+  ## The synthetic `selectedOptions` entry a binary-cache identity carries
+  ## the store-root bindings in (`applyNixStoreRootBindings`).
+
+proc applyNixStoreRootBindings*(idy: CacheEntryIdentity;
+                                bound: openArray[NixStoreRootBinding]):
+                                CacheEntryIdentity =
+  ## A copy of `idy` that binds `bound` (the digest of their canonical
+  ## text, under `NixStoreRootsOptionKey`). Unchanged when `bound` is empty.
+  result = idy
+  if bound.len == 0:
+    return
+  # A copy of the table: `selectedOptions` is a `TableRef`, and keying an
+  # action must not rewrite its identity (as in `applyCachePlatformTag`).
+  result.selectedOptions = newTable[string, string]()
+  if not idy.selectedOptions.isNil:
+    for name, value in idy.selectedOptions:
+      result.selectedOptions[name] = value
+  let digest = blake3DomainDigest(
+    nixStoreRootBindingsText(bound).textBytes(), hdActionFingerprint)
+  result.addOption(NixStoreRootsOptionKey, toHex(digest.bytes))
+
+proc receiptStoreIdentities*(action: BuildAction): NixStoreIdentities =
+  ## A store to check `action`'s declared Nix receipts against, or nil when
+  ## it declares none. A receipt binds its roots only with hashes this store
+  ## holds (`nixStoreRootBindings`), so whoever derives a key from one needs
+  ## the store, as the publisher has.
+  for input in action.inputs:
+    if isProvisioningReceiptPath(materialPath(action.cwd, input)):
+      return newNixStoreIdentities()
+  nil
+
+type
+  ActionCacheEntry* = object
+    ## The binary-cache entry an action publishes or substitutes under.
+    identity*: CacheEntryIdentity
+      ## The action's identity with its platform tag and store-root
+      ## bindings folded in.
+    keyHex*: string
+      ## `deriveCacheEntryKeyHex(identity)`, or "" when there is none.
+    unboundRoot*: string
+      ## The first `/nix/store` root nothing binds by NAR hash, which leaves
+      ## the action without a key; "" otherwise.
+
+proc actionCacheEntryOf*(action: BuildAction;
+                         nixStore: NixStoreResolver = nil): ActionCacheEntry =
+  ## The entry for `action`: its `cacheEntryIdentity` with the platform tag
+  ## (`applyCachePlatformTag`) and then the store-root bindings
+  ## (`applyNixStoreRootBindings`) folded in, the order every publisher and
+  ## consumer of the binary cache uses. No key when the action has no
+  ## identity, or names a store root `nixStore` does not bind.
+  if action.cacheEntryIdentity.isNone:
+    return
+  let bindings = nixStoreRootBindings(action,
+    ids = receiptStoreIdentities(action), nixStore = nixStore)
+  if bindings.unbound.len > 0:
+    result.unboundRoot = bindings.unbound[0]
+    return
+  result.identity = applyNixStoreRootBindings(applyCachePlatformTag(
+    action.cacheEntryIdentity.get(), action.cachePlatformTag),
+    bindings.bound)
+  result.keyHex = deriveCacheEntryKeyHex(result.identity)
+
+proc deriveActionCacheKeyHex*(action: BuildAction;
+                              nixStore: NixStoreResolver = nil): string =
+  ## DSL-port M9.R.7. Helper that mirrors the publisher hook's
+  ## fold-in: takes the action's ``cacheEntryIdentity`` + folds in
+  ## ``cachePlatformTag`` via ``CachePlatformTagOptionKey``, then
+  ## returns the canonical 64-char lowercase hex of the
+  ## ``CacheEntryKey``. Returns ``""`` when the action carries no
+  ## identity (no cache key to derive).
+  ##
+  ## The `/nix/store` roots the action names by path are bound by the NAR
+  ## hashes `nixStore` (this host's store) answers for them
+  ## (`applyNixStoreRootBindings`), as the publisher binds them. When a root
+  ## stays unbound there is no key either, and ``""`` is returned: a key
+  ## that named the root by path would match other bytes under it
+  ## (Edge-Derived-Identities.md §10 decision 13 C6). An action that names
+  ## no store root keys exactly as before, with or without `nixStore`.
+  ##
+  ## Tests use this to assert that two ``cachePlatformTag`` values
+  ## produce two distinct hex keys for the same recipe; production
+  ## code goes through the publisher hook which folds the tag in
+  ## via ``applyCachePlatformTag`` before forwarding to the
+  ## ``BinaryCachePublisher`` closure.
+  actionCacheEntryOf(action, nixStore).keyHex
 
 proc expandPolicyPath(action: BuildAction; path: string): string =
   result = path
@@ -13805,9 +14138,109 @@ proc portableNixStoreBoundDir*(config: BuildEngineConfig): string =
   else:
     DefaultNixStoreDir
 
+proc configurationRootsOf*(actions: openArray[BuildAction];
+                           taken: openArray[LogicalRoot] = []):
+    seq[LogicalRoot] =
+  ## Every configuration root the `actions` declare
+  ## (`BuildAction.configurationRoots`), once per label, sorted by label:
+  ## the invocation's configuration roots (Edge-Derived-Identities.md §3.2,
+  ## the amendment "configuration roots", item 3).
+  ##
+  ## Raises `ValueError`, refusing the invocation, when:
+  ## * one label is declared at two locations: which one a record's
+  ##   `<label>:<rel>` would mean is then not a fact of this host. The
+  ##   message names both locations and the actions that declared them;
+  ## * a label is also the label of a root in `taken` (the invocation's
+  ##   other roots), or the Nix store's label (`NixStoreLabel`), or empty:
+  ##   one name would stand for two directories.
+  ##
+  ## A location is compared normalized, with symbolic links as spelled: the
+  ## monitor reports the spelling the process used.
+  ##
+  ## A root's declared credential files (`LogicalRoot.credentials`) are the
+  ## union of every declaration of that label, sorted. That union is never
+  ## an identity rule by itself: an action binds by presence only the files
+  ## it declares (`credentialScopedRoots`), and every other action binds
+  ## them by content (`withoutCredentials`).
+  var byLabel = initOrderedTable[string, tuple[path, declaredBy: string]]()
+  var credentialsOf = initTable[string, seq[string]]()
+  for action in actions:
+    for root in action.configurationRoots:
+      if root.label.len == 0 or root.path.len == 0:
+        raise newException(ValueError, "action '" & action.id &
+          "' declares a configuration root with an empty label or location")
+      if root.label == NixStoreLabel:
+        raise newException(ValueError, "action '" & action.id &
+          "' declares the configuration root '" & root.label &
+          "', the Nix store's label")
+      for other in taken:
+        if other.label == root.label:
+          raise newException(ValueError, "action '" & action.id &
+            "' declares the configuration root '" & root.label & "' at " &
+            root.path & ", but '" & root.label & "' already names " &
+            other.path & ", a root of this invocation")
+      let path = os.normalizedPath(absolutePath(root.path))
+      if root.label in byLabel:
+        let seen = byLabel[root.label]
+        if seen.path != path:
+          raise newException(ValueError, "the configuration root '" &
+            root.label & "' is declared at two locations: " & seen.path &
+            " by action '" & seen.declaredBy & "', and " & path &
+            " by action '" & action.id & "'")
+      else:
+        byLabel[root.label] = (path: path, declaredBy: action.id)
+      for credential in root.credentials:
+        let rel = credential.replace('\\', '/').strip(chars = {'/'})
+        if rel.len == 0 or rel.split('/').anyIt(it in ["", ".", ".."]):
+          raise newException(ValueError, "action '" & action.id &
+            "' declares the credential '" & credential & "' of the " &
+            "configuration root '" & root.label & "', which is not a " &
+            "relative path beneath it")
+        let known = credentialsOf.mgetOrPut(root.label, @[])
+        if rel notin known:
+          credentialsOf[root.label].add(rel)
+  for label, seen in byLabel:
+    var credentials = credentialsOf.getOrDefault(label)
+    credentials.sort()
+    result.add(LogicalRoot(label: label, path: seen.path, kind: lrkTracked,
+      credentials: credentials))
+  result.sort(proc (a, b: LogicalRoot): int = cmp(a.label, b.label))
+
+proc withoutCredentials*(roots: openArray[LogicalRoot]): seq[LogicalRoot] =
+  ## `roots` with no credential declared: every file beneath them bound by
+  ## content. What the invocation names inputs by, for every action that
+  ## declares no credential itself (`credentialScopedRoots`).
+  for root in roots:
+    var plain = root
+    plain.credentials = @[]
+    result.add(plain)
+
+proc credentialScopedRoots*(action: BuildAction;
+                            roots: openArray[LogicalRoot]): seq[LogicalRoot] =
+  ## `roots` with exactly the credential files `action` ITSELF declares
+  ## (`BuildAction.configurationRoots`, `LogicalRoot.credentials`), and no
+  ## other: Edge-Derived-Identities.md §3.2, the amendment "configuration
+  ## roots", item 11. A declaration is the declaring edge's statement that
+  ## what it reads from the file cannot change its result (Nix's fetches are
+  ## pinned by hash), which says nothing about another action that reads
+  ## the same file, so another action binds it by content.
+  for root in roots:
+    var scoped = root
+    scoped.credentials = @[]
+    for own in action.configurationRoots:
+      if own.label == root.label:
+        for credential in own.credentials:
+          let rel = credential.replace('\\', '/').strip(chars = {'/'})
+          if rel notin scoped.credentials:
+            scoped.credentials.add(rel)
+    scoped.credentials.sort()
+    result.add(scoped)
+
 proc portableInputRoots*(declared: seq[LogicalRoot];
                          imagesDir: string;
-                         boundStoreDir = ""): seq[LogicalRoot] =
+                         boundStoreDir = "";
+                         configuration: openArray[LogicalRoot] = []):
+    seq[LogicalRoot] =
   ## The roots a portable record names its INPUTS and its static
   ## description by: `declared` plus `reprobuild-images`, the directory of
   ## reprobuild's installed images (Edge-Derived-Identities.md § 3.2,
@@ -13847,8 +14280,18 @@ proc portableInputRoots*(declared: seq[LogicalRoot];
   ##   bound by the store path's NAR hash (Edge-Derived-Identities.md §3.2,
   ##   the amendment "the Nix store root": the store is classified before
   ##   this root's overlap check). A Nix-installed reprobuild is that case.
+  ##
+  ## `configuration` are the invocation's configuration roots
+  ## (`configurationRootsOf`), added after the images when `declared` is not
+  ## empty: tracked input roots, like the images' (Edge-Derived-Identities.md
+  ## §3.2, the amendment "configuration roots").
   result = declared
-  if declared.len == 0 or imagesDir.len == 0:
+  if declared.len == 0:
+    return
+  defer:
+    for root in configuration:
+      result.add(root)
+  if imagesDir.len == 0:
     return
   if boundStoreDir.len > 0:
     let store = boundStoreDir.strip(leading = false, chars = {'/'})
@@ -14432,35 +14875,115 @@ proc lookupEnv(env: openArray[string]; name: string):
         return (true, item.substr(prefix.len))
   (false, "")
 
-# What a process needs from the host merely to run on it, handed to every
-# action launched with an allowlisted environment
-# (`BuildEngineConfig.hermeticEnv`). Keyed by NAME, never by value, like a
-# passthrough: `TEMP` differs between any two hosts, and a key that bound it
-# would never be shared.
-const HostEssentialEnvNames* =
+# A CLOSED launch -- an allowlisted environment (`BuildEngineConfig.
+# hermeticEnv`) or an isolated action (`isolateHostEnvironment`) -- hands the
+# action three kinds of OS-essential variable, and none of them is a value
+# that names the user running the build. Edge-Derived-Identities.md §3.4,
+# the owner's decision 24 (2026-12-02, "variables need to be pinned by the
+# builds") and its implementing rider:
+#
+#   * `HostEssentialEnvNames`: what a process needs from the HOST merely to
+#     start, and which names no user. Only Windows has such a set (a process
+#     with no `SystemRoot` cannot even create a socket). Its values are the
+#     host's, and a published record binds them by value
+#     (`launchedHostEnvValues`).
+#   * `PinnedEssentialEnv`: the account, its home, the locale, the time zone
+#     and the terminal, set to the same values on every host and for every
+#     user, as Nix sets `HOME=/homeless-shelter` for its builders. The home
+#     does not exist: a tool that needs one declares it (`scratchEnv` or
+#     `envPassthrough`).
+#   * `ScratchEssentialEnvNames`: the temporary directory, which is a scratch
+#     directory of the action's own (`withImplicitScratchEnv`), bound as
+#     `scratch:<NAME>`.
+#
+# A name the action declares in `env` replaces any of them, as before.
+const HostEssentialEnvNames*: seq[string] =
   when defined(windows):
-    ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT",
-     "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
-     "PROCESSOR_IDENTIFIER", "OS", "ProgramData", "ProgramFiles",
-     "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
-     "CommonProgramFiles(x86)", "CommonProgramW6432", "USERPROFILE",
-     "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "USERNAME"]
+    @["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT",
+      "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+      "PROCESSOR_IDENTIFIER", "OS", "ProgramData", "ProgramFiles",
+      "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+      "CommonProgramFiles(x86)", "CommonProgramW6432"]
   else:
-    ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TZ", "TERM",
-     "SSL_CERT_FILE", "NIX_SSL_CERT_FILE"]
+    @[]
+
+# The home directory a closed launch names. It does not exist, so a tool that
+# writes under `$HOME` fails loudly instead of reaching the user's.
+const PinnedHome* =
+  when defined(windows): r"C:\homeless-shelter"
+  else: "/homeless-shelter"
+
+const PinnedEssentialEnv*: seq[tuple[name, value: string]] =
+  when defined(windows):
+    @[("USERPROFILE", PinnedHome), ("HOMEDRIVE", "C:"),
+      ("HOMEPATH", r"\homeless-shelter"),
+      ("APPDATA", PinnedHome & r"\AppData\Roaming"),
+      ("LOCALAPPDATA", PinnedHome & r"\AppData\Local"),
+      ("USERNAME", "reprobuild")]
+  else:
+    @[("HOME", PinnedHome), ("USER", "reprobuild"), ("LOGNAME", "reprobuild"),
+      ("LANG", "C.UTF-8"), ("TZ", "UTC"), ("TERM", "dumb")]
+
+const ScratchEssentialEnvNames*: seq[string] =
+  when defined(windows): @["TEMP", "TMP"]
+  else: @["TMPDIR"]
 
 proc isHostEssentialEnvName*(name: string): bool =
+  ## Whether a closed launch takes `name`'s value from the host
+  ## (`HostEssentialEnvNames`), as the platform compares names.
+  let key = envNameKey(name)
   for essential in HostEssentialEnvNames:
-    when defined(windows):
-      if cmpIgnoreCase(essential, name) == 0: return true
-    else:
-      if essential == name: return true
+    if envNameKey(essential) == key: return true
   false
 
 proc hostEssentialEnv(): seq[string] =
   for name in HostEssentialEnvNames:
     if existsEnv(name):
       result.add(name & "=" & getEnv(name))
+
+proc pinnedEssentialEnv*(): seq[string] =
+  ## `NAME=VALUE` for every `PinnedEssentialEnv` entry: what a closed launch
+  ## hands the action in place of the host's values.
+  for (name, value) in PinnedEssentialEnv:
+    result.add(name & "=" & value)
+
+proc pinnedEssentialEnvFor*(action: BuildAction): seq[string] =
+  ## `pinnedEssentialEnv` without the names `action` declares itself, in
+  ## `env` or as a passthrough: a declared value replaces the pinned one.
+  ## Left out rather than overridden, so that no launched environment holds
+  ## a name twice (glibc's `getenv` returns the FIRST entry of a name).
+  var declared = initHashSet[string]()
+  for entry in action.env:
+    let eq = entry.find('=')
+    if eq > 0:
+      declared.incl(envNameKey(entry[0 ..< eq]))
+  for name in action.envPassthrough:
+    declared.incl(envNameKey(name))
+  for (name, value) in PinnedEssentialEnv:
+    if envNameKey(name) notin declared:
+      result.add(name & "=" & value)
+
+proc withImplicitScratchEnv*(action: BuildAction;
+                             hermeticEnv: bool): BuildAction =
+  ## `action` with each `ScratchEssentialEnvNames` entry added to its
+  ## scratch-environment variables when its launch is closed (`hermeticEnv`
+  ## or `isolateHostEnvironment`) and the edge does not declare that name in
+  ## `env`, `envPassthrough` or `scratchEnv`. A builtin has no environment,
+  ## and an elevated edge is launched by the elevation broker before any
+  ## scratch directory exists (`scratchEnvProblem`), so neither changes.
+  result = action
+  if action.kind != bakProcess or action.requiresElevation or
+      not (hermeticEnv or action.isolateHostEnvironment):
+    return
+  var declared = initHashSet[string]()
+  for entry in action.env:
+    let eq = entry.find('=')
+    declared.incl(envNameKey(if eq > 0: entry[0 ..< eq] else: entry))
+  for name in action.envPassthrough & action.scratchEnv:
+    declared.incl(envNameKey(name))
+  for name in ScratchEssentialEnvNames:
+    if envNameKey(name) notin declared:
+      result.scratchEnv.add(name)
 
 proc actionEnvLookup*(action: BuildAction; name: string):
     tuple[present: bool, value: string] =
@@ -14540,6 +15063,13 @@ proc cacheEnvInputs*(action: BuildAction; evidence: PathSetEvidence;
     if envNameKey(name) in passthrough:
       continue
     if hermetic and isHostEssentialEnvName(name):
+      continue
+    # Never keyed, not even by name, and whatever the environment mode: a key
+    # that bound the harness's blessing would keep an action built under the
+    # harness from sharing a record with the same action built without it.
+    # Its effect on the evidence (which connect and which participant work
+    # are not losses) is graded by the monitor, not by the key.
+    if envNameKey(name) == envNameKey(BlessedDaemonEnvVar):
       continue
     let resolved = resolve(name)
     result.add(EnvFingerprint(name: name, present: resolved.present,
@@ -15115,6 +15645,21 @@ proc monitorProbeCount*(item: ActionResult): int =
 proc evidenceDiagnosticCount*(item: ActionResult): int =
   if item.evidencePathCounts.elided: item.evidencePathCounts.diagnostics
   else: item.evidence.diagnostics.len
+
+proc failedActionHeadline*(item: ActionResult): string =
+  ## The console's one-line headline for a failed action, before its output.
+  ## An action whose process ran says how it exited. One that never started
+  ## (``launched == false``: RunQuota stopped it, or it failed before a
+  ## launch) has no exit status, so none is printed -- "exit code 1" sent
+  ## readers looking for a compile error in a command that never ran -- and
+  ## the engine's reason is named instead.
+  if item.launched:
+    "repro build: action failed: " & item.id & " (exit code " &
+      $item.exitCode & ")"
+  elif item.reason.len > 0:
+    "repro build: action not started: " & item.id & " (" & item.reason & ")"
+  else:
+    "repro build: action not started: " & item.id
 
 proc describeFailedAction*(item: ActionResult): string =
   ## A failed or blocked action as a caller reports it to the user: the
@@ -17319,9 +17864,49 @@ proc monitorShimLibInLibraryPath*(runtimeLibraryPath, dllExt: string;
       return candidate
   ""
 
+proc monitorShimLibBesideImage*(imagePath, dllExt: string;
+                                probe: proc(path: string): bool): string =
+  ## THE STAGED-IMAGE ARM: the shim beside the image this process stands in
+  ## for -- ``<image dir>/../lib/librepro_monitor_shim.<ext>``, and on
+  ## Windows also ``<image dir>/`` -- or "" when ``imagePath`` is empty or
+  ## neither exists.
+  ##
+  ## The user daemon runs a COPY of its image staged under
+  ## ``<daemon state>/dev-bin/<generation>/`` and declares the original
+  ## (``repro_core/source_root.declareRunningImageSource``). io-mon's
+  ## ``<appDir>`` arms look beside the copy, where there is no ``lib``, so
+  ## for an installed package (``$out/bin`` beside ``$out/lib``) none of
+  ## the other arms names the shim: the daemon seeded no
+  ## ``REPRO_MONITOR_SHIM_LIB``, and every monitor it spawned from the copy
+  ## failed with "cannot find librepro_monitor_shim". This arm puts the
+  ## original's directory where the copy's would have been.
+  ##
+  ## Pure in the same way as ``monitorShimLibInLibraryPath``: the image,
+  ## the extension and the probe are parameters.
+  if imagePath.len == 0:
+    return ""
+  let leaf = MonitorShimLibStem & "." & dllExt
+  let imageDir = imagePath.parentDir
+  var candidates = @[imageDir.parentDir / "lib" / leaf]
+  if dllExt == "dll":
+    candidates.add(imageDir / leaf)
+  for candidate in candidates:
+    if probe(candidate):
+      return candidate
+  ""
+
 const RuntimeLibraryPathEnv = "REPROBUILD_RUNTIME_LIBRARY_PATH"
 
 proc resolveMonitorShimLibForInstallUncached(): string =
+  # The declared image's shim takes the place of io-mon's ``<appDir>``
+  # arms, so it comes before the rest of discovery -- but never before an
+  # operator pin, which ``findShimLibrary`` honours or refuses.
+  if getEnv(ShimLibOverrideEnv).len == 0:
+    result = monitorShimLibBesideImage(declaredRunningImageSource(),
+      HostDynamicLibraryExt,
+      proc(path: string): bool = fileExists(extendedPath(path)))
+    if result.len > 0:
+      return result
   result = findShimLibrary()
   if result.len > 0:
     return result
@@ -17334,6 +17919,7 @@ var shimLibMemoKey {.threadvar.}: string
 var shimLibMemoValue {.threadvar.}: string
 
 proc resolveMonitorShimLibForInstall*(): string =
+  ## The declared staged image's shim (``monitorShimLibBesideImage``),
   ## io-mon's four discovery arms, then the package's private libdir.
   ##
   ## THIS IS THE RESOLVER THAT DECIDES WHETHER AN INSTALLED PACKAGE CAN
@@ -17367,12 +17953,16 @@ proc resolveMonitorShimLibForInstall*(): string =
   ## ``_NSGetExecutablePath`` followed by a ``realpath`` of every path
   ## component.
   ##
-  ## The three things the answer varies with are all in the key:
+  ## The four things the answer varies with are all in the key:
   ##
   ##   * ``$REPRO_MONITOR_SHIM_LIB`` -- the operator pin;
   ##   * ``$REPROBUILD_RUNTIME_LIBRARY_PATH`` -- the installed-package arm;
   ##   * the CURRENT DIRECTORY -- io-mon's last discovery arm is
-  ##     ``<cwd>/build/lib``.
+  ##     ``<cwd>/build/lib``;
+  ##   * the DECLARED IMAGE SOURCE -- the staged-image arm
+  ##     (``monitorShimLibBesideImage``). It is fixed once the daemon has
+  ##     started, but it is declared after start-up code may already have
+  ##     resolved, and keying it costs one string read.
   ##
   ## ``getAppDir`` is the one input left out, and it is the only one that
   ## genuinely cannot change inside a process.
@@ -17477,7 +18067,7 @@ proc resolveMonitorShimLibForInstall*(): string =
   var key = ""
   try:
     key = getEnv(ShimLibOverrideEnv) & "\0" & getEnv(RuntimeLibraryPathEnv) &
-      "\0" & getCurrentDir()
+      "\0" & getCurrentDir() & "\0" & declaredRunningImageSource()
   except OSError:
     # An unnameable cwd (``getCurrentDir`` is the only thing above that
     # can raise this). The memo cannot build a key, so it STEPS ASIDE and
@@ -17727,9 +18317,12 @@ proc launchChildEnv(action: BuildAction;
   # selection. (io-mon keeps DEBUG-only per-mechanism diagnostic toggles, but
   # those are for local A/B diagnosis, not something the engine seeds.)
   #
-  # Under an allowlisted environment nothing is inherited, so the host's
-  # OS-essential set is handed over here -- before `action.env`, so a value
-  # the action declares (a hermetic `USERPROFILE`, say) still wins.
+  # Under an allowlisted environment nothing is inherited, so the OS-essential
+  # set is handed over here -- the host's system set and the pinned values
+  # (`PinnedEssentialEnv`, never the host's account, home or locale) --
+  # before `action.env`, so a value the action declares (a hermetic
+  # `USERPROFILE`, say) still wins. The temporary directory is the action's
+  # scratch directory, layered below (`withImplicitScratchEnv`).
   #
   # An ISOLATED action inherits nothing either, so it needs the same set, for
   # the same reason. Without it the provider-compile edge (the first isolated
@@ -17740,6 +18333,15 @@ proc launchChildEnv(action: BuildAction;
   # caller's shell happens to hold; these names are what the OS needs.
   if config.hermeticEnv or action.isolateHostEnvironment:
     result.add(hostEssentialEnv())
+    result.add(action.pinnedEssentialEnvFor())
+    # An agent harness that wraps the build (Agent Harbor) names its one
+    # daemon connection in this variable, in its sandbox; the action's monitor
+    # reads it in the action and blesses that connect and the harness's own
+    # work there (io-mon `blessed_daemon`). Withheld, every action the harness
+    # wraps is a monitor loss again and nothing it builds is published. It is
+    # handed over by value and is never part of the key (`cacheEnvInputs`).
+    if existsEnv(BlessedDaemonEnvVar):
+      result.add(BlessedDaemonEnvVar & "=" & getEnv(BlessedDaemonEnvVar))
   # Each scratch-environment variable (`BuildAction.scratchEnv`) is the
   # directory the engine gave it for this run (`prepareScratchEnvDirs`),
   # layered AFTER the OS-essential set so it replaces the host's value for
@@ -18133,8 +18735,10 @@ proc cargoRustcWrapperEntries(action: BuildAction;
     return
   # Beside the image that re-enters reprobuild (`publicCliImagePath`), not
   # `getAppFilename()`: under the portable Linux archive's bundled loader
-  # that is the loader in `<prefix>/lib`, where no wrapper is.
-  let wrapper = wrapperBinaryPath(publicCliImagePath().parentDir,
+  # that is the loader in `<prefix>/lib`, where no wrapper is. A staged copy
+  # (the dev-mode daemon's) looks beside the image it stands in for
+  # (`engineCompanionDir`), as `rust_plan_mode.planWorkspace` does.
+  let wrapper = wrapperBinaryPath(engineCompanionDir(publicCliImagePath()),
     getEnv(WrapperPathEnv))
   rustcWrapperEntries(env, wrapper)
 
@@ -19094,6 +19698,17 @@ func monitorHostingRequested*(mode: MonitorHostingMode;
   of mhmNever: false
   of mhmWhereSupported: launchPathHostsMonitorInProcess(path)
   of mhmRequired: true
+
+func canonicalWorkHostingRefusal*(key: string): string =
+  ## The diagnostic a canonical-key action fails with when io-mon hosting is
+  ## `required`. A hosted action's root stays in the engine's process group,
+  ## so the key could not record the process tree that writes its work tree,
+  ## and a later build could empty that tree under an action the dead engine
+  ## left running.
+  "refusing to host the io monitor in the engine for an action with " &
+    "canonical work key '" & key & "': its process tree must lead a " &
+    "process group of its own, which the in-process host does not give " &
+    "it; run with --monitor-hosting=where-supported or never"
 
 func monitorHostingRefusal*(path: MonitorLaunchPath): string =
   ## The diagnostic an action fails with when its monitor plan says the
@@ -20143,12 +20758,19 @@ proc finishInlineRunQuotaProcess(id, commandStatsId: string;
     result.runQuotaBackend = "runquota-inline"
     result.runQuotaSocket = getEnv("RUNQUOTA_SOCKET", "")
 
-proc inlineRunQuotaFailureResult(id, message: string): ActionResult =
+proc inlineRunQuotaFailureResult(id, message: string;
+                                 launched = false): ActionResult =
+  ## The result of an inline-RunQuota action the coordination failed.
+  ## ``launched`` is true only when a process of the action was started (and
+  ## then cancelled, ``ReproRunQuotaRolledBackLaunchError``); every other
+  ## caller fails the action before it has a process, and the result says so
+  ## (``RunQuotaNotStartedReason``) instead of inventing an exit status.
   ActionResult(
     id: id,
     status: asFailed,
-    exitCode: 1,
-    launched: true,
+    exitCode: (if launched: 1 else: 0),
+    launched: launched,
+    reason: (if launched: "" else: RunQuotaNotStartedReason),
     stderr: message,
     runQuotaBackend: "runquota-inline",
     runQuotaSocket: getEnv("RUNQUOTA_SOCKET", ""))
@@ -21367,9 +21989,13 @@ when not defined(windows):
     ## interrupt of one build does not take down the helper every other build
     ## is using, and it is told its socket path explicitly, so the address a
     ## client waits on and the address the helper binds cannot disagree.
+    # The exe-anchored arms use the image a staged copy (the dev-mode
+    # daemon's) stands in for, not the copy under `<state>/dev-bin`.
     let daemonExe = resolveNixDaemonExecutable(
       cwd = cwd,
-      exePath = getAppFilename(),
+      exePath = (if declaredRunningImageSource().len > 0:
+                   declaredRunningImageSource()
+                 else: getAppFilename()),
       envSourceRoot = getEnv("REPROBUILD_SOURCE_ROOT"),
       envBin = getEnv("REPROBUILD_NIX_DAEMON_BIN"))
     let socketPath = nixDaemonSocketPath(nixDaemonHelperKey(daemonExe))
@@ -21729,13 +22355,17 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         #     superseded realization's GC root, while a ``.#…`` selector
         #     still names the project's flake;
         #   * ``drvPathFile``: the output of the ``nix-eval`` edge of a
-        #     ``nixPackage`` declared with ``expressionFile``. The helper then
+        #     ``nixPackage``, whether declared with ``expressionFile`` or by
+        #     a selector (campaign M19 deliverable 5a). The helper then
         #     realises every output of that derivation (``<drvPath>^*``) and
-        #     never sees the expression: evaluation is that edge's alone
-        #     (Edge-Derived-Identities.md §5.3, the amendment "the
-        #     ``nix-eval`` edge as built", item 5).
-        # An edge with no text -- the dev-env and extractor edges -- sends
-        # the request it always sent.
+        #     never sees the expression or the selector: evaluation is that
+        #     edge's alone (Edge-Derived-Identities.md §5.3, the amendment
+        #     "the ``nix-eval`` edge as built", item 5). Every Nix tool edge
+        #     the tool profiles, the dev-env and the extractors build names
+        #     one.
+        # An edge with no text sends the selector request it always sent. No
+        # edge reprobuild builds now lacks one; the arm serves an edge a
+        # caller constructs by hand.
         #
         # The helper itself is resolved against the same directory the
         # selector is (``requestNixDaemon``'s ``cwd`` anchors the candidates
@@ -21770,7 +22400,22 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
                 drvPath.endsWith(".drv")) or '\n' in drvPath:
               raiseEngine("bakForeignProvision: " & drvPathFile & " does " &
                 "not hold a derivation path: " & action.id)
-            req["selector"] = %(drvPath & "^*")
+            # The outputs to realise: a selector's evaluation writes them
+            # (its own `^…`, else the ones `nix build` would realise); an
+            # expression file's realisation takes every output.
+            var outputs = "*"
+            let outputsFile = spec{"outputsFile"}.getStr()
+            if outputsFile.len > 0:
+              outputs =
+                try: readFile(outputsFile).strip()
+                except CatchableError as err:
+                  raiseEngine("bakForeignProvision: the nix edge cannot " &
+                    "read the outputs its nix-eval edge wrote (" & err.msg &
+                    "): " & action.id)
+              if not isNixOutputsSpec(outputs):
+                raiseEngine("bakForeignProvision: " & outputsFile &
+                  " does not hold an output specification: " & action.id)
+            req["selector"] = %(drvPath & "^" & outputs)
             preferredExecutable = spec{"executable"}.getStr()
         let exchange = requestNixDaemon($req, helperRoot)
         if not exchange.connected:
@@ -21917,11 +22562,18 @@ proc warmActionCacheFor(root: string; attachShm = true): WarmActionCache =
   processWarmActionCaches[key] = result
 
 proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
-    publisher: BinaryCachePublisher): BuildRunResult =
+    publisher: BinaryCachePublisher;
+    nixStore: NixStoreResolver = nil): BuildRunResult =
   ## Publish tagged public-interface roots that are already materialized,
   ## without scheduling or launching build actions. This is an explicit
   ## operator backfill path: graph identities still select the cache keys,
   ## while the existing filesystem trees provide the payloads.
+  ##
+  ## `nixStore` is this host's store resolver. The `/nix/store` roots an
+  ## action names by path are bound into its identity by the NAR hashes it
+  ## answers, as `deriveActionCacheKeyHex` binds them on the consumer; an
+  ## action with a root it cannot bind is not published
+  ## (Edge-Derived-Identities.md §10 decision 13 C6).
   for action in g.actions:
     if not action.publishToBinaryCache or action.cacheEntryIdentity.isNone:
       continue
@@ -21936,8 +22588,15 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
       item.stderr = identityError
       result.results.add(item)
       continue
-    item.reason = "materialized-binary-cache-publish key=" &
-      deriveActionCacheKeyHex(action)
+    # One derivation of the entry, for the key reported and the identity
+    # published alike.
+    let entry = actionCacheEntryOf(action, nixStore)
+    if entry.unboundRoot.len > 0:
+      item.reason = "materialized-binary-cache-publish-refused"
+      item.stderr = unboundNixStoreRootRefusal(entry.unboundRoot)
+      result.results.add(item)
+      continue
+    item.reason = "materialized-binary-cache-publish key=" & entry.keyHex
     let prefix =
       if action.declaredOutputs.len == 1:
         action.declaredOutputs[0]
@@ -21965,9 +22624,8 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
     # ``applyCachePlatformTag``, so the identity actually handed to the
     # publisher was built by different code from the one
     # ``deriveActionCacheKeyHex`` keys and reports — and nothing
-    # compared the two.
-    let identity = applyCachePlatformTag(
-      action.cacheEntryIdentity.get(), action.cachePlatformTag)
+    # compared the two. `actionCacheEntryOf` is that one fold.
+    let identity = entry.identity
     let request = BinaryCachePublishRequest(
       actionId: action.id,
       weakFingerprint: action.weakFingerprint,
@@ -21986,7 +22644,7 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
     if publishResult.ok:
       item.status = asUpToDate
       item.reason = "materialized-binary-cache-published key=" &
-        deriveActionCacheKeyHex(action)
+        deriveCacheEntryKeyHex(identity)
     else:
       item.exitCode = publishResult.statusCode
       item.stderr = publishResult.error
@@ -22140,6 +22798,12 @@ proc portableStaticFields*(action: BuildAction;
   ## `BuildEngineConfig.hermeticEnv`: an allowlisted environment is part of
   ## what the action is.
   result.add("kind=" & $action.kind)
+  # The credential files the action declares (`keyedOnDeclaredCredentials`
+  # for the local key): bound by presence under the declaration, by content
+  # without it, so the two are different keys. Nothing for an action that
+  # declares none.
+  for key in declaredCredentialKeys(action.configurationRoots):
+    result.add("credential=" & key)
   if action.unsafePreserveOutputs:
     # Domain-separates the portable key as `preserveOutputsWeakFingerprint`
     # does the local one; nothing in this mode is published anyway.
@@ -22175,6 +22839,14 @@ proc portableStaticFields*(action: BuildAction;
       passthrough.add("passthrough=" & name)
   passthrough.sort()
   result.add(passthrough)
+  # The values a closed launch pins (`PinnedEssentialEnv`), so a change to
+  # the table re-keys every record that crosses hosts. Constants: they are
+  # the same on every host and for every user (Edge-Derived-Identities.md
+  # §3.4, decision 24).
+  if action.kind == bakProcess and
+      (hermeticEnv or action.isolateHostEnvironment):
+    for (name, value) in PinnedEssentialEnv:
+      result.add("pinned=" & name & "=" & value)
   # Each scratch-environment variable by its logical value
   # (`scratchEnvValue`), never the engine's per-run directory. Added only
   # when declared, so every other action's description is unchanged.
@@ -22197,10 +22869,13 @@ proc launchedHostEnvValues*(action: BuildAction;
   ## The variables a process action's launch passes from the host, with the
   ## host's values now, sorted by name: each passthrough name the action
   ## does not declare a value for, and -- under an allowlisted environment
-  ## (`hermeticEnv`) or for an isolated action -- each OS-essential name
-  ## (`HostEssentialEnvNames`) it does not declare. The same composition as
-  ## `launchChildEnv`, which hands exactly these over. Empty for a builtin,
-  ## which has no environment.
+  ## (`hermeticEnv`) or for an isolated action -- each name of the host's
+  ## system set (`HostEssentialEnvNames`, Windows only) it does not declare.
+  ## The same composition as `launchChildEnv`, which hands exactly these
+  ## over. The pinned values (`PinnedEssentialEnv`) and the scratch
+  ## temporary directory are not taken from the host, so they are not here:
+  ## the host's `HOME` or `USER` is in no key (Edge-Derived-Identities.md
+  ## §3.4, decision 24). Empty for a builtin, which has no environment.
   if action.kind != bakProcess:
     return
   # EXACTLY the launch's own rules (`launchChildEnv`), so the key binds every
@@ -22262,7 +22937,9 @@ proc portablePassthroughEnvPairs*(action: BuildAction;
   ## launch takes from the host (`launchedHostEnvValues`):
   ## Edge-Derived-Identities.md §3.4 item 5, its coordinator rider of
   ## 2026-10-27 (decision 13, C5) and the owner's decision 20 as ruled on
-  ## 2026-11-29 (A'). `portableKeyDescription` logicalizes each value by the
+  ## 2026-11-29 (A'), which decision 24 (2026-12-02) leaves governing only
+  ## declared passthroughs and, on Windows, the host's system set: a closed
+  ## launch pins the rest. `portableKeyDescription` logicalizes each value by the
   ## roots, so a value inside a checkout reads the same on every checkout;
   ## any other value is bound literally, and an unset variable as `unset`.
   ## A consumer whose value differs misses, never substitutes a wrong result.
@@ -22449,6 +23126,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # so that its release, the last deferred step, runs after the teardown.
   acquireTerminationGuard()
   defer: releaseTerminationGuard()
+  # A closed launch's temporary directory is the action's own scratch
+  # directory (`withImplicitScratchEnv`, Edge-Derived-Identities.md §3.4
+  # decision 24). Applied before any key, lookup or launch reads an action,
+  # so that the producer and every consumer agree on it.
+  var g = g
+  for action in g.actions.mitems:
+    action = action.withImplicitScratchEnv(config.hermeticEnv)
   # Process-global accumulators; zero them so this build reports its own cost
   # rather than its own plus every earlier build in this process.
   resetOutputStateCheckStats()
@@ -22965,10 +23649,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## run, perhaps another host's, and serving it would let a consumer's
     ## key match bytes this store does not have. Empty for any other action,
     ## and for a receipt that is absent or states no hash.
-    if action.kind != bakForeignProvision or action.argv.len == 0 or
-        action.argv[0] != "nix" or action.outputs.len != 1:
+    ##
+    ## A Nix tool's realisation is the `"nix"` built-in or, since campaign
+    ## M19 deliverable 5b, the monitored `nix-realise` process; its receipt
+    ## is checked either way.
+    let builtinRealisation = action.kind == bakForeignProvision and
+      action.argv.len > 0 and action.argv[0] == "nix"
+    let processRealisation = action.kind == bakProcess and
+      "nix-realise" in action.argv and action.builtinText.len > 0
+    if not (builtinRealisation or processRealisation) or
+        action.outputs.len != 1:
       return
-    let receipt = action.builtinPath(action.outputs[0])
+    let receipt =
+      if builtinRealisation: action.builtinPath(action.outputs[0])
+      else: materialPath(action.cwd, action.outputs[0])
     let text =
       try: readFile(receipt)
       except CatchableError: return
@@ -22976,12 +23670,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       nixReceiptIds = newNixStoreIdentities()
     nixReceiptContradictions(parseNixReceipt(text), nixReceiptIds)
 
-  proc unboundStoreRootsOf(action: BuildAction;
-                           record = none(ActionResultRecord)): seq[string] =
-    ## `unboundNixStoreRoots` with this run's store identities, which check
-    ## a receipt's stated hashes against this store, and with the absences
-    ## `record` notes. Only an action that names a store root at all asks
-    ## the store anything.
+  proc storeRootBindingsOf(action: BuildAction;
+                           record = none(ActionResultRecord)):
+                           NixStoreRootBindings =
+    ## `nixStoreRootBindings` with this run's store identities, which check
+    ## a receipt's stated hashes against this store, this build's store
+    ## resolver (`portableNixStore`), which binds a tool root by its NAR
+    ## hash, and the absences `record` notes. Only an action that names a
+    ## store root at all asks the store anything.
     var absent: seq[string] = @[]
     if record.isSome:
       for input in record.get().inputs:
@@ -22993,8 +23689,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         needsStore = true
     if needsStore and nixReceiptIds.isNil:
       nixReceiptIds = newNixStoreIdentities()
-    unboundNixStoreRoots(action, absent,
-      if needsStore: nixReceiptIds else: nil)
+    nixStoreRootBindings(action, absent,
+      if needsStore: nixReceiptIds else: nil, config.portableNixStore)
 
   proc nixOutputsLostPaths(action: BuildAction): seq[string] =
     ## The DETECTION rule in full, for every arm that could otherwise serve
@@ -23241,7 +23937,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # absences it notes under a store root.
     var storeRefusal = unboundNixStoreRootRefusal(query.unboundNixStoreRoot)
     if storeRefusal.len == 0:
-      let fromRecord = unboundStoreRootsOf(action, some(record))
+      let fromRecord = storeRootBindingsOf(action, some(record)).unbound
       if fromRecord.len > 0:
         storeRefusal = unboundNixStoreRootRefusal(fromRecord[0])
     if storeRefusal.len > 0:
@@ -23304,8 +24000,37 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # by: the declared ones plus reprobuild's installed images
   # (`portableInputRoots`). Outputs are named by `config.portableRoots`
   # alone, so nothing is restored into the images.
+  #
+  # And the configuration roots the graph's actions declare
+  # (`configurationRootsOf`), checked whether or not the portable identity
+  # is on: a label declared at two locations refuses the invocation.
+  let configurationRootsOfRun = configurationRootsOf(g.actions,
+    config.portableRoots &
+      @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])
+  # Without credentials: an action binds a credential file by presence only
+  # where it declares it itself (`credentialScopedRoots`), at each place its
+  # identities are taken.
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    withoutCredentials(configurationRootsOfRun))
+
+  proc credentialInputsOf(action: BuildAction;
+                          paths: openArray[string]): seq[string] =
+    ## The `paths` (absolute observed inputs) that are credential files
+    ## `action` itself declares beneath a configuration root of this
+    ## invocation (`credentialScopedRoots`): the local record keeps each by
+    ## presence alone (`recordActionResult`'s `credentialInputs`), as the
+    ## portable record does (`readIdentity` over the scoped roots), so
+    ## neither key holds a digest of a credential (Edge-Derived-Identities.md
+    ## §3.2, the amendment "configuration roots", item 11). Taken from the
+    ## invocation's configuration roots, not the portable ones: the local key
+    ## binds it whether or not the portable identity is on.
+    if action.configurationRoots.len == 0:
+      return
+    let scoped = credentialScopedRoots(action, configurationRootsOfRun)
+    for path in paths:
+      if isDeclaredCredential(scoped, path):
+        result.add(path)
 
   var machineryRoots: seq[LogicalRoot] = @[]
   var machineryRootsResolved = false
@@ -23721,6 +24446,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     var enumerated = initHashSet[string]()
     for dir in evidence.evidence.monitorDirectoryEnumerations:
       enumerated.incl(normalizeWriteRoot(materialPath(action.cwd, dir)))
+    let credentialRoots =
+      if action.configurationRoots.len == 0: newSeq[LogicalRoot]()
+      else: credentialScopedRoots(action, configurationRootsOfRun)
     for path in inputs:
       if isLaunchMachinery(path) or
           transient.transientOwnPath(path) or
@@ -23741,6 +24469,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         if view.applies:
           (if view.exists: "d" & membershipHexOfNames(view.names)
            else: "absent")
+        elif credentialRoots.len > 0 and
+            isDeclaredCredential(credentialRoots, path):
+          # A credential this action declares: its presence, never a digest
+          # of it, which this key is written to disk beside the probe in
+          # (Edge-Derived-Identities.md §3.2, "configuration roots", item 11).
+          "c" & credentialIdentity(path)
         elif fileExists(extendedPath(path)): "f" & fileContentHex(path)
         elif normalizeWriteRoot(materialPath(action.cwd, path)) in enumerated:
           # A directory, or a PATTERN-SCOPED name
@@ -23846,9 +24580,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       workspaceRoot: config.peerCacheWorkspaceRoot,
       evidenceSource: evidenceSourceOf(action),
       declaredInputs: portableDeclaredInputsOf(action))
-    let unbound = unboundStoreRootsOf(action)
-    if unbound.len > 0:
-      result.unboundNixStoreRoot = unbound[0]
+    let storeRoots = storeRootBindingsOf(action)
+    if storeRoots.unbound.len > 0:
+      result.unboundNixStoreRoot = storeRoots.unbound[0]
     if result.portable:
       let hex = portableWeakOf(action)
       if hex.len == 64:
@@ -23863,6 +24597,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # agree on (the portable fingerprint above binds them already).
       result.peerKey = passthroughValuesPeerKey(action,
         config.hermeticEnv).bytes
+    # Every store root the key names by path and this store binds is bound
+    # by its NAR hash, whichever key peers agree on above: a peer whose store
+    # holds other bytes under the path asks under another key
+    # (Edge-Derived-Identities.md §3.2, §10 decision 13 C6).
+    result.peerKey = bindNixStoreRootsInPeerKey(result.peerKey,
+      storeRoots.bound)
 
   proc peerCacheQueryOf(action: BuildAction): PeerCacheActionQuery =
     ## The query for `action`: the one recorded when it was scheduled (see
@@ -23988,7 +24728,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     var recordIdentify = viewIdentify
     if capturedDigests.id == launched.id and capturedDigests.digests.len > 0:
       let known = capturedDigests.digests
-      let identityRoots = portableRecordRoots()
+      let identityRoots = credentialScopedRoots(action, portableRecordRoots())
       recordIdentify = proc (physical: string;
                              kind: PortableInputKind): Option[string] =
         if viewIdentify != nil:
@@ -23999,7 +24739,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           return some(readIdentity(identityRoots, physical, known))
         none(string)
     capturedDigests = ("", initTable[string, string]())
-    var fp = computePortableFingerprint(portableRecordRoots(), action.argv,
+    var fp = computePortableFingerprint(
+      credentialScopedRoots(action, portableRecordRoots()), action.argv,
       action.cwd, portableEnvOf(action), portableDeclaredInputsOf(action),
       reads, probes, enumerations, portableStaticFieldsOf(action),
       observedEnv, recordIdentify, changesKnown, changed,
@@ -24522,10 +25263,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       return
     # Edge-Derived-Identities.md §10 decision 13 C6, as for the peer cache:
     # a key binding a `/nix/store` root by its path alone stays on this host.
-    let unboundStore = unboundStoreRootsOf(action, some(record))
-    if unboundStore.len > 0:
+    # A root it binds by NAR hash is folded into the entry's identity below.
+    let storeRoots = storeRootBindingsOf(action, some(record))
+    if storeRoots.unbound.len > 0:
       runResult.trace(action.id, "binary-cache-publish-refused",
-        unboundNixStoreRootRefusal(unboundStore[0]))
+        unboundNixStoreRootRefusal(storeRoots.unbound[0]))
       return
     let publishStart = statStart()
     var recordOutputs: seq[string] = @[]
@@ -24554,6 +25296,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           toolchainName = "intermediate",
           providerRevision = toHex(action.weakFingerprint.bytes))
     folded = applyCachePlatformTag(folded, action.cachePlatformTag)
+    # The store roots the action names by path, by the NAR hashes this store
+    # holds for them: a consumer derives the same identity from its own
+    # store (`deriveActionCacheKeyHex`), and another NAR hash under the same
+    # path is another entry.
+    folded = applyNixStoreRootBindings(folded, storeRoots.bound)
     let req = BinaryCachePublishRequest(
       actionId: action.id,
       weakFingerprint: action.weakFingerprint,
@@ -25429,15 +26176,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   var canonicalWaitTraced = initHashSet[string]()
   var canonicalFallbacksPrinted = initHashSet[string]()
 
-  proc releaseCanonicalLease(id: string; succeeded: bool) =
+  proc releaseCanonicalLease(id: string; succeeded: bool;
+                             treeStopped = true) =
     ## Releases `id`'s canonical work tree: the tree is removed after a
     ## successful run (`releaseCanonicalWork`), kept after any other outcome
     ## for inspection -- the next holder empties it -- and the lock freed.
+    ## `treeStopped = false` (a teardown that could not stop the action)
+    ## keeps the process-tree record, so the next holder waits for the tree.
     if not canonicalLeases.hasKey(id):
       return
     var lease = canonicalLeases[id]
     canonicalLeases.del(id)
-    let problem = lease.releaseCanonicalWork(removeTree = succeeded)
+    let problem = lease.releaseCanonicalWork(removeTree = succeeded,
+      treeStopped = treeStopped)
     if problem.len > 0:
       runResult.trace(id, "canonical-work", problem)
 
@@ -25452,6 +26203,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         done.add(id)
     for id in done:
       releaseCanonicalLease(id, statuses.getOrDefault(id) == asSucceeded)
+
+  proc recordCanonicalTree(id: string; rootPid: int) =
+    ## Records in `id`'s key directory the process tree just launched for
+    ## it, whose root is `rootPid`. The lock alone does not keep
+    ## another build out of the tree: no process of the action holds it, so
+    ## if this engine dies without tearing down, the record is what makes the
+    ## next holder wait until the tree is proved gone. Called on every launch
+    ## route as soon as the root's pid is known. A record that cannot be
+    ## written is traced: the action already runs, and nothing else can be
+    ## done about it without stopping it.
+    if not canonicalLeases.hasKey(id):
+      return
+    let problem = canonicalLeases[id].recordCanonicalWorkTree(rootPid)
+    if problem.len > 0:
+      runResult.trace(id, "canonical-work", problem)
   # In-Process-Monitor-Hosting HM-4 — the in-flight io-mon consumers this
   # build hosts itself. A build-scoped local rather than a module global: the
   # pool owns live consumers and live monitored trees, and its teardown is the
@@ -25575,25 +26341,32 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # \\.\pipe\runquota-<user>: Windows error 2`` (or POSIX
         # equivalent) into a remediation hint. The auto-spawn pass
         # (``startAutoRunQuotaIfNeeded``) already tried PATH +
-        # $RUNQUOTAD_BIN + the sibling-repo fall-through; reaching this
-        # branch means none of those worked AND the build mode demands
-        # a real lease coordinator (typically ``--tool-provisioning=
-        # from-source`` for which ``fallbackToRunQuotaBypass`` is
-        # false). Surfacing the canonical remediation here costs zero
-        # behaviour change for the bypass-OK path (returns false above
-        # before reaching this branch).
+        # $RUNQUOTAD_BIN + the sibling-repo fall-through, and a session
+        # on the shared per-user socket has already been through the
+        # launcher's adopt-or-start once more (``openRunQuotaSession``);
+        # reaching this branch means the build mode demands a real lease
+        # coordinator (typically ``--tool-provisioning=from-source``, for
+        # which ``fallbackToRunQuotaBypass`` is false) and none served.
+        # ``runQuotaSessionUnreachableMessage`` offers to build or
+        # install a ``runquotad`` only when none was found: with one
+        # present, it names it and the endpoint instead.
+        let endpoint =
+          if err of ReproRunQuotaConnectError:
+            (ref ReproRunQuotaConnectError)(err).failure.endpoint
+          else:
+            ""
+        # A REFUSED endpoint is not one to build, install or start: the
+        # daemon is there and this process's credentials may not use it.
+        # The underlying error is then the classified reason and its hint
+        # (the group this process lacks, a new login or `sg`), never the
+        # OS error's bare "Permission denied".
+        if err of ReproRunQuotaConnectError and
+            (ref ReproRunQuotaConnectError)(err).failure.kind == refRefused:
+          let failure = (ref ReproRunQuotaConnectError)(err).failure
+          raise newException(ReproRunQuotaError,
+            runQuotaSessionRefusedMessage(failure))
         raise newException(ReproRunQuotaError,
-          "runquota daemon unreachable and bypass is disabled. " &
-          "Underlying error: " & err.msg & ". " &
-          "Searched for runquotad binary on PATH, " &
-          "$RUNQUOTAD_BIN, and ../runquota/build/bin/ relative to " &
-          "repro.exe. Remediation: " &
-          "(a) build the sibling runquota daemon (e.g. " &
-          "`cd ../runquota && just build`); " &
-          "(b) set $RUNQUOTAD_BIN to an absolute path; " &
-          "(c) install runquotad system-wide and re-run; " &
-          "(d) bypass runquota explicitly with `--no-runquota` or " &
-          "`REPROBUILD_NO_RUNQUOTA=1`.")
+          runQuotaSessionUnreachableMessage(err.msg, endpoint))
     finally:
       finishStat("repro runquota session open", sessionStart)
 
@@ -25729,7 +26502,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     discard sendPressureReport(inlineRunQuotaSession,
       buildPressure.takeReport(now))
 
-  proc failRunningAction(index: int; message: string) =
+  proc failRunningAction(index: int; message: string; launched = false) =
+    # ``launched``: whether a process of the action was started before it
+    # failed (``inlineRunQuotaFailureResult``). Only a granted start that was
+    # rolled back after its launch passes true.
     # A QUEUED ACTION THAT FAILS GIVES ITS LEASE BACK. Nothing else would:
     # the teardown skips a failed entry, and the daemon would later grant the
     # still-queued lease to nobody, leaving it GRANTED with no child until the
@@ -25748,13 +26524,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         withdrawal = "; withdrawing its queued lease also failed: " & err.msg
     buildPressure.noteWithdrawn(running[index].id, pressureNowMicros())
     running[index].inlineFailure = inlineRunQuotaFailureResult(
-      running[index].id, message & withdrawal)
+      running[index].id, message & withdrawal, launched)
     running[index].processKind = rpkInlineRunQuotaFailed
 
   # RunQuota queue-wait observability and bounds. See ``tickRunQuotaQueue``.
   var runQuotaQueueWait = initRunQuotaQueueWait()
   var runQuotaLastAliveMs = -1
   var runQuotaLastLivenessProbeMs = -1
+  # Whether the last grant poll could not even send its GrantNext (the
+  # daemon was not draining its socket). Traced once per such stretch.
+  var runQuotaGrantRequestDeferred = false
   # ``REPRO_RUNQUOTA_QUEUE_TIMEOUT`` overrides the caller's bound in either
   # direction (it can also bound a ``repro build``, whose default is none).
   let effectiveRunQuotaQueueTimeoutMs =
@@ -25786,9 +26565,27 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # and with it ``repro exec`` -- with nothing on screen. A short window
       # keeps the loop turning; ``tickRunQuotaQueue`` owns the clock that
       # tells a quiet daemon from a wedged one.
-      var polled = pollRunQuotaGrantsBounded(inlineRunQuotaSession, 20)
+      #
+      # A GrantNext the daemon cannot take within the window is the same
+      # silence (``requestDeferred``): nothing was sent, the connection is
+      # intact, and the next poll sends it. It used to raise "RQSP frame write
+      # timed out" and fail the waiting action, which had not started, on
+      # the first slow moment of a loaded host: a ~4 h build lost its last
+      # action that way. The silence clock below bounds it.
+      const InlineGrantPollMs = 20
+      var polled = pollRunQuotaGrantsBounded(inlineRunQuotaSession,
+        InlineGrantPollMs)
       if polled.frameReceived:
         runQuotaLastAliveMs = engineNowMs()
+      if polled.requestDeferred != runQuotaGrantRequestDeferred:
+        runQuotaGrantRequestDeferred = polled.requestDeferred
+        if polled.requestDeferred:
+          for item in running:
+            if item.processKind == rpkInlineRunQuotaPending:
+              runResult.trace(item.id, "runquota-grant-request-deferred",
+                "the daemon at " & runQuotaEndpointText() &
+                " did not take a GrantNext within " & $InlineGrantPollMs &
+                "ms; asking again")
       # EVERY DECISION OF THE BATCH IS CONSUMED. The daemon delivers each
       # grant once and puts a reload's denials ahead of it in the same batch,
       # so returning at the first failed entry dropped the grant behind it:
@@ -25815,8 +26612,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # plumbing lands, this preserves the legacy fail-fast
             # behaviour for queue-then-denied transitions; the spec
             # explicitly calls this out as a known gap.
-            failRunningAction(j, "runquota denied queued lease: " &
-              grant.diagnostic)
+            failRunningAction(j, "runquota denied queued lease at " &
+              runQuotaEndpointText() & ": " & grant.diagnostic)
             if result < 0: result = j
             break
           frontier.noteQueuedGrant(engineNowMs() - running[j].queuedAtMs)
@@ -25827,12 +26624,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               inlineRunQuotaSession, queued, grant)
             running[j].queuedRunQuotaProcess = queued
             running[j].processKind = rpkInlineRunQuota
+            recordCanonicalTree(running[j].id,
+              running[j].runQuotaProcess.processId())
             runResult.trace(running[j].id, "launched", "runquota-grant")
           except CatchableError as err:
             # `startGrantedWithRunQuota` resolved the lease before raising
-            # (finished and released); nothing is left to withdraw.
+            # (finished and released); nothing is left to withdraw. Only a
+            # start rolled back after its process was launched reports the
+            # action launched; any other failure came before a process.
             running[j].queuedRunQuotaProcess.active = false
-            failRunningAction(j, "runquota inline process failed: " & err.msg)
+            failRunningAction(j, "runquota granted launch failed at " &
+              runQuotaEndpointText() & ": " & err.msg,
+              launched = err of ReproRunQuotaRolledBackLaunchError)
             if result < 0: result = j
           break
         if not claimed:
@@ -25845,8 +26648,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     except CatchableError as err:
       for j in 0 ..< running.len:
         if running[j].processKind == rpkInlineRunQuotaPending:
-          failRunningAction(j, "runquota inline grant polling failed: " &
-            err.msg)
+          failRunningAction(j, "runquota inline grant polling failed at " &
+            runQuotaEndpointText() & ": " & err.msg)
           return j
 
   proc pendingRunQuotaSummary(): tuple[actions: seq[string]; reason: string] =
@@ -26223,6 +27026,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## produces; nil for a lookup made while actions are running, when the
     ## disk is no longer what it was a moment ago.
     let launchEnv = action.actionEnvResolver(unsafeAddr config)
+    # The roots with the credentials this action declares, or none when it
+    # declares no configuration root (the common case, which then never
+    # asks).
+    let credentialRoots =
+      if action.configurationRoots.len == 0: newSeq[LogicalRoot]()
+      else: credentialScopedRoots(action, portableLookupRoots)
     result = proc (entry: PathSetEntry): Option[string] =
       if entry.kind == pikEnvironment:
         # What the action WOULD launch with here, the value the local
@@ -26252,7 +27061,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           return some(readIdentityOf(o))
         of pikProbe:
           return some(probeIdentityOf(
-            if o.directory: iekDirectory else: iekFile))
+            if o.directory: iekDirectory else: iekFile,
+            executable = not o.directory and o.executable))
         of pikEnumeration:
           if o.directory:
             return some(membershipHexOfNames(
@@ -26286,10 +27096,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             of pikProbe:
               if at < 0:
                 return some(ProbeAbsent)
+              let dirLike = o.entries[at].kind in {tekDirectory, tekLinkToDir}
               return some(probeIdentityOf(
-                if o.entries[at].kind in {tekDirectory, tekLinkToDir}:
-                  iekDirectory
-                else: iekFile))
+                if dirLike: iekDirectory else: iekFile,
+                executable = not dirLike and o.entries[at].executable))
             of pikEnumeration:
               if at >= 0 and o.entries[at].kind == tekDirectory:
                 return some(membershipHexOfNames(
@@ -26323,7 +27133,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             return some(Unresolved)
           return some(graphViewIdentity(view, entry.kind))
       # On disk: what `currentIdentity` would compute without a resolver,
-      # memoized when the caller gave a memo (`diskIdentities`).
+      # memoized when the caller gave a memo (`diskIdentities`). A credential
+      # file THIS action declares is identified by presence
+      # (`credentialScopedRoots`), as its record identified it, and never
+      # through the memo, which every action shares and which holds the
+      # content identity another action binds the same file by.
+      if credentialRoots.len > 0 and physical.isSome and
+          isDeclaredCredential(credentialRoots, physical.get()):
+        return currentIdentity(credentialRoots, entry, nil)
       if diskIdentities == nil:
         return currentIdentity(portableLookupRoots, entry, nil)
       let memoKey = $entry.kind & "\x00" & entry.path
@@ -27185,6 +28002,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # `collectEvidence` has already folded by this point.
             enumeratedDirectories = plan.action.recordedInputNames(
               enumeratedDirectoriesForKey(plan.action, evidence.evidence)),
+            credentialInputs = plan.action.recordedInputNames(
+              credentialInputsOf(plan.action, keyed)),
             determinism = entryDeterminismFor(config, plan.action),
             computationStagingDir = plan.action.computationStagingDir)
           capturedDigests = (plan.action.id, takePublishedDigestCapture())
@@ -27236,6 +28055,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # guarded. The same leftover makes ``getCurrentException()`` unreliable for
   # telling "unwinding" from "ended normally".
   var unwinding: ref Exception = nil
+  # The actions whose teardown below failed: their process trees may still
+  # run, so their canonical work keys keep the process-tree record.
+  var teardownNotStopped = initHashSet[string]()
   defer:
     # On an exceptional exit the leases still held are released and their
     # trees kept; the normal exit has already swept them.
@@ -27243,7 +28065,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     for id in canonicalLeases.keys:
       held.add(id)
     for id in held:
-      releaseCanonicalLease(id, false)
+      releaseCanonicalLease(id, false,
+        treeStopped = id notin teardownNotStopped)
   try:
     while completed < buildGraph.actions.len:
       raiseIfCancelled()
@@ -28302,6 +29125,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                   # missing.
                   enumeratedDirectories = action.recordedInputNames(
                     enumeratedDirectoriesForKey(action, evidence.evidence)),
+                  credentialInputs = action.recordedInputNames(
+                    credentialInputsOf(action, keyed)),
                   determinism = entryDeterminismFor(config, action),
                   computationStagingDir = action.computationStagingDir)
                 capturedDigests = (action.id, takePublishedDigestCapture())
@@ -28367,7 +29192,18 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         var bypassRunQuota = false
         var inlineRunQuota = false
         if action.kind == bakProcess:
-          if config.inlineRunQuota and not effectiveBypassRunQuota:
+          # An action with a canonical work key never takes the RunQuota
+          # helper route. There the helper starts the action in a process
+          # group of its own that the engine never learns, so the engine
+          # could not record the tree that writes the key's work tree, and a
+          # helper killed with the engine leaves that group running. The
+          # inline route starts the same leased action from the engine, as
+          # the leader of its own group. Its fallback is the inline route's:
+          # with `fallbackToRunQuotaBypass` an unreachable daemon means the
+          # bypass, as for the helper route; without it, opening the session
+          # fails the build instead of failing each action at its launch.
+          if (config.inlineRunQuota or action.canonicalWorkKey.len > 0) and
+              not effectiveBypassRunQuota:
             inlineRunQuota = tryEnsureInlineRunQuotaSession()
             bypassRunQuota = not inlineRunQuota
           else:
@@ -28406,7 +29242,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         let hostMonitorInProcess = InProcessMonitorHostSupported and
           action.kind == bakProcess and
           monitorHostingRequested(config.monitorHosting, launchPath) and
-          not config.hermeticEnv
+          not config.hermeticEnv and
+          # An io-mon host in the engine leaves the action's root in the
+          # engine's process group, which is not the action's tree. A
+          # canonical-key action keeps the wrapper, whose process leads a
+          # group of its own, unless hosting is `required`, which then fails
+          # it at the launch site instead of quietly not hosting.
+          (action.canonicalWorkKey.len == 0 or
+            config.monitorHosting == mhmRequired)
 
         action.ensureOutputParents()
         if action.scratchDirs.len > 0:
@@ -28545,8 +29388,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # walk past this check, it makes every inline action fail with the
         # sentence below until the staging site has actually learned to
         # start a host (In-Process-Monitor-Hosting P4).
-        if plan.hostInProcess and not bypassRunQuota:
-          let refusal = monitorHostingRefusal(launchPath)
+        if plan.hostInProcess and
+            (not bypassRunQuota or plan.action.canonicalWorkKey.len > 0):
+          let refusal =
+            if bypassRunQuota: canonicalWorkHostingRefusal(
+              plan.action.canonicalWorkKey)
+            else: monitorHostingRefusal(launchPath)
           statuses[id] = asFailed
           let refusedIdx = idToIndex.resultIndex(id)
           runResult.results[refusedIdx].status = asFailed
@@ -28707,6 +29554,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           if not bypassRunQuota and not plan.hostInProcess:
             runningAction.processGroupPid = assignProcessGroup(process)
         running.add(runningAction)
+        recordCanonicalTree(id,
+          case processKind
+          of rpkMonitorHost: monitorHosts.records[monitorSlot].rootPid
+          of rpkBypassProcess: directProcess.processId()
+          else: processID(process))
         runResult.trace(id, startEvent, startDetail)
         emitProgress(bpkActionStarted, id)
         launchedAny = true
@@ -28728,6 +29580,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         var offers: seq[ReproRunQuotaOffer]
         var batchFailure = ""
         var batchDeadlocked = false
+        # The staged launches whose command had started when the batch
+        # failed (``ReproRunQuotaError.launchedInputs``); the rest never had
+        # a process.
+        var batchLaunched: seq[int]
         try:
           offers = offerWithRunQuotaBatch(inlineRunQuotaSession, requests, commands)
         except ReproRunQuotaDeadlockError as err:
@@ -28742,6 +29598,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # The batch has already rolled back what it owned.
           batchFailure = err.msg
           batchDeadlocked = true
+          batchLaunched = err.launchedInputs
+        except ReproRunQuotaError as err:
+          batchFailure = err.msg
+          batchLaunched = err.launchedInputs
         except CatchableError as err:
           batchFailure = err.msg
         finishStat("repro runquota launch", batchStart)
@@ -28749,23 +29609,30 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # The whole batch failed (e.g. session died mid-way). Mark
           # each staged launch failed and undo its pool reservation so
           # we don't lose capacity for the rest of the build.
-          for staged in stagedInlineLaunches:
+          # Only a staged launch whose command had started (and was rolled
+          # back) is reported launched, with an exit status; every other one
+          # never had a process, and says so (``RunQuotaNotStartedReason``,
+          # or the deadlock's own reason).
+          for k, staged in stagedInlineLaunches:
             let previousCacheDecision =
               runResult.results[staged.runningIdx].cacheDecision
+            let stagedLaunched = k in batchLaunched
             runResult.results[staged.runningIdx] = ActionResult(
               id: staged.id,
               status: asFailed,
-              exitCode: 1,
-              launched: true,
+              exitCode: (if stagedLaunched: 1 else: 0),
+              launched: stagedLaunched,
               cacheDecision: previousCacheDecision,
               dependencyPolicyKind: staged.action.dependencyPolicy.kind,
               monitorDepfilePath: staged.action.monitorDepfile,
               reason:
                 if batchDeadlocked: RunQuotaStaticCapacityDeadlockReason
+                elif not stagedLaunched: RunQuotaNotStartedReason
                 else: "",
               stderr:
                 if batchDeadlocked: batchFailure
-                else: "process launch failed: " & batchFailure,
+                else: "runquota inline launch failed at " &
+                  runQuotaEndpointText() & ": " & batchFailure,
               runQuotaBackend: "runquota-inline",
               runQuotaSocket: getEnv("RUNQUOTA_SOCKET", ""))
             statuses[staged.id] = asFailed
@@ -28794,6 +29661,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             of rqokStarted:
               runQuotaProcess = offer.running
               processKind = rpkInlineRunQuota
+              recordCanonicalTree(staged.id, runQuotaProcess.processId())
               buildPressure.noteGranted(staged.id, pressureNowMicros())
               inc grantedAtOnce
             of rqokQueued:
@@ -29041,7 +29909,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         of rpkInlineRunQuotaPending:
           inlineRunQuotaFailureResult(
             runningItem.id,
-            "runquota inline process failed: queued action selected before grant")
+            "runquota inline process failed: queued action selected before grant",
+            launched = false)
         of rpkInlineRunQuota:
           if declareSizingAfter and actionsById.hasKey(runningItem.id):
             runningItem.runQuotaProcess.declareAfter(afterLeases(
@@ -29257,6 +30126,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               envInputs = action.cacheEnvInputs(evidence.evidence, unsafeAddr config),
               enumeratedDirectories = action.recordedInputNames(
                 enumeratedDirectoriesForKey(action, evidence.evidence)),
+              credentialInputs = action.recordedInputNames(
+                credentialInputsOf(action, keyed)),
               determinism = entryDeterminismFor(config, action),
               computationStagingDir = action.computationStagingDir)
             capturedDigests = (action.id, takePublishedDigestCapture())
@@ -29356,6 +30227,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           closeProcessOnce(item.process)
       except CatchableError as err:
         if firstTeardownError.isNil: firstTeardownError = err
+        teardownNotStopped.incl(item.id)
         # Name what this step left unresolved -- the lease and the process
         # it could not establish as completed or released -- not only why.
         teardownFailures.add("stopping action " & item.id & identities &

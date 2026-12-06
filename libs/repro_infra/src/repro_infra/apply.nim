@@ -922,6 +922,39 @@ proc releaseStarts*(p: SystemProfile; units, passed, refused, wasActive,
         "fired while the carried-state check held it, §13 decision 79): " &
         s.output.strip())
 
+when defined(posix):
+  # Carried state is a Linux feature (``carried_state`` is imported only
+  # on POSIX), and so is this explanation of a failed restore.
+  proc restoreDependencyExplanation*(problems: openArray[string];
+                                     host: LiveHost;
+                                     dir = CarriedStateDir): string =
+    ## What a full apply adds to its problems when a start failed on a
+    ## dependency ("A dependency job for <unit> failed", systemd's words)
+    ## while the carried-state restore unit has failed: the restore unit, its
+    ## result and the reason the restore left beside the manifest
+    ## (``RestoreFailureName``, written by the ``restore`` verb), so the
+    ## operator is told which dependency failed and why, not only that one
+    ## did (§13 decision 198). Empty when no problem is a dependency failure,
+    ## when systemd cannot be asked, or when the restore unit has not failed.
+    var dependency = false
+    for p in problems:
+      if "dependency job" in p.toLowerAscii(): dependency = true
+    if not dependency or host.show == nil: return ""
+    var props: Table[string, string]
+    try: props = host.show(CarriedRestoreUnit)
+    except CatchableError: return ""
+    let active = props.getOrDefault("ActiveState")
+    let res = props.getOrDefault("Result")
+    if active != "failed" and (res.len == 0 or res == "success"): return ""
+    var why = ""
+    try: why = readFile(dir / RestoreFailureName).strip()
+    except CatchableError: why = ""
+    result = CarriedRestoreUnit & " has failed (ActiveState=" & active &
+      ", Result=" & res & ") and the starts above that failed on a " &
+      "dependency require it: " &
+      (if why.len > 0: why
+       else: "its reason is in `journalctl -u " & CarriedRestoreUnit & "`")
+
 const TriggerSuffixes = [".socket", ".path", ".timer"]
 
 proc isTriggerUnit*(u: string): bool =
@@ -2639,6 +2672,13 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
       inc result.errorCount
       result.diagnostics.add(pr)
     liveCheckFinished = true
+    # A start that failed on the restore: say so, with the restore's own
+    # reason (§13 decision 198). An explanation of the errors above, not
+    # an error of its own.
+    if liveRoot == "/" and opts.elevationMode != emNoElevate:
+      let why = restoreDependencyExplanation(result.diagnostics, liveHost(),
+                                             liveDir)
+      if why.len > 0: result.diagnostics.add(why)
 
   # The fixing path of a full apply (the owner decision "yes, same as 175",
   # A13 review round 12, M2): what its generation resolves of the record of

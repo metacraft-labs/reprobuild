@@ -32,12 +32,19 @@
 ## ``spec/RunQuota-Host-Configuration.md``, "The shared per-user daemon
 ## (POSIX)").
 ##
+## A BUSY DAEMON IS JOINED, NOT RETIRED (since 2026-12-03). Before, a busy
+## daemon of another build was marked retiring and
+## exited after its last client, so two current images retired each other's
+## daemon in turn. Now it declines, is adopted and held, and stays; only an
+## idle one makes way. The two-image war itself is pinned end to end by
+## ``t_two_runquota_images_do_not_retire_each_other``.
+##
 ## FALSIFIABILITY. Make the daemon retire regardless of digest and the first
 ## case fails (the daemon exits); make it exit while a client is connected
 ## and the third fails (the held lease's daemon is gone); drop the hold the
-## adopter keeps and the third fails too (the daemon exits after the other
-## client, before the adopting build opened its session), and so does the
-## first (another install's retire request ends the adopted daemon).
+## adopter keeps and the third fails too (the daemon idles away before the
+## adopting build opened its session); let a busy daemon be marked retiring
+## again and the first and third fail (it exits once released).
 ##
 ## NO MOCKS. A real daemon, real images, the real client library.
 
@@ -198,21 +205,26 @@ suite "a runquotad from another build makes way":
     check isRunQuotaDaemonReachable()
     # ANOTHER INSTALL ASKS IT TO GO while this invocation has adopted it but
     # has not opened its session yet. The hold is the other client it is
-    # told about, and it stays until the hold is released.
+    # told about, so the daemon is BUSY: it declines and is not marked
+    # retiring. Until 2026-12-03 it answered
+    # `retiring` and exited the moment the hold was released, which is the
+    # war two current images fought over a user's daemon.
     var other = runquota_client.connectDefault()
     let asked = other.retireDaemon(
       expectedImageDigest = imageDigestOf(anotherBuild(image, fixture.root)),
       reason = "another install")
     other.close()
-    check asked.decision == retirementRetiring
+    check asked.decision == retirementDeclined
     check asked.otherConnections == 1'u32
     sleep(500)
     check fixture.daemon.running
     check isRunQuotaDaemonReachable()
     releaseAdoptedDaemonHold()
     check not holdsAdoptedDaemon()
-    check fixture.exitCode() == 0
-    check not isRunQuotaDaemonReachable()
+    # NOT RETIRED, so released it stays (`fixture.stop` ends it).
+    sleep(500)
+    check fixture.daemon.running
+    check isRunQuotaDaemonReachable()
 
   test "an idle daemon from another build exits and frees the endpoint":
     var fixture = start(repoRoot, "idle")
@@ -236,7 +248,7 @@ suite "a runquotad from another build makes way":
     session.closeSession()
     client.close()
 
-  test "a busy daemon from another build serves on, held by the build that adopted it, then exits after its last client":
+  test "a busy daemon from another build is joined and held, and stays after its last client":
     var fixture = start(repoRoot, "busy")
     defer: fixture.stop()
     defer: releaseAdoptedDaemonHold()
@@ -246,11 +258,12 @@ suite "a runquotad from another build makes way":
       bytes(1'u64 * MiB)))
     require lease.active
     let report = decideRunQuotaHandover(anotherBuild(image, fixture.root))
-    # ADOPTED, and told why: cutting off the build in flight is not an option.
+    # JOINED, and told why: cutting off the build in flight is not an option,
+    # and a busy daemon is not marked retiring (rule 1 of "one user, two
+    # images, no war"; it used to be, and exited after its last client).
     check report.handover == rhAdopt
     check "is from another build than" in report.note
-    check "exits once its 1 other client(s) and this build disconnect" in
-      report.note
+    check "is serving other clients, so this build joins it" in report.note
     check holdsAdoptedDaemon()
     sleep(300)
     check fixture.daemon.running
@@ -276,11 +289,13 @@ suite "a runquotad from another build makes way":
     adoptedLease.release()
     adoptedSession.closeSession()
     adopted.close()
-    # Released, the daemon goes after its last client.
+    # Released, the daemon STAYS: nothing marked it retiring. The next build
+    # of this install that finds it idle makes it go (the idle case above).
     releaseAdoptedDaemonHold()
     check not holdsAdoptedDaemon()
-    check fixture.exitCode() == 0
-    check not isRunQuotaDaemonReachable()
+    sleep(500)
+    check fixture.daemon.running
+    check isRunQuotaDaemonReachable()
 
   test "a candidate that proves nothing asks nothing":
     var fixture = start(repoRoot, "nothing")
@@ -312,7 +327,11 @@ suite "a runquotad from another build makes way":
       # The OTHER build's daemon, already serving the per-user endpoint, idle.
       let other = anotherBuild(image, root)
       setFilePermissions(other, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      # The per-user socket an earlier `repro` published, WITH its private
+      # scope: `isolateUserRunQuota` clears the scope `setup` set, and a
+      # daemon started without it takes the host policy wherever NSS knows
+      # a `runquota` user, and refuses this scratch directory.
+      isolated.enterPerUserPath()
       var old = startProcess(other,
         args = @["--socket", isolated.socket,
           "--host-config", root / "runquotad.toml",
@@ -329,6 +348,11 @@ suite "a runquotad from another build makes way":
         sleep(25)
       require up
       let oldPid = processID(old)
+      # The scope was for the daemon started by hand above. The inherited
+      # per-user socket alone takes the auto-start to the per-user path, so
+      # dropping the scope here leaves the auto-start to publish it, and the
+      # scope check below grades that publication.
+      delEnv("RUNQUOTA_ENDPOINT_SCOPE")
       putEnv("RUNQUOTAD_BIN", image)
       putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
       # The invocation inherits the per-user socket an earlier `repro`
@@ -381,7 +405,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("idle")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       const Cap = 16'u64 * 1024'u64 * MiB
       var old = startOtherBuildDaemon(world.other, isolated.socket,
         world.root, @["--memory-bytes", $Cap, "--cpu-milli", "4000",
@@ -427,7 +451,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("stale")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       # A request once left flags for a daemon an operator then replaced by
       # hand with this install's, unpinned.
       writeCarriedSettings(isolated.socket, @["--memory-bytes", "1048576"])
@@ -458,7 +482,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("busy")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       const Cap = 12'u64 * 1024'u64 * MiB
       var old = startOtherBuildDaemon(world.other, isolated.socket,
         world.root, @["--memory-bytes", $Cap])
@@ -473,11 +497,15 @@ suite "a runquotad from another build makes way":
         releaseAutoRunQuotaProcess(adopted)
       releaseAdoptedDaemonHold()
       otherClient.close()
-      check old.waitForExit(15_000) == 0
-      old.close()
-      # The next build starts the replacement, with the old daemon's cap.
+      # A busy daemon was joined, not retired, so it is still there, idle.
+      sleep(500)
+      check old.running
+      # The next build finds it idle, makes it go, and starts the
+      # replacement, with the old daemon's cap.
       var daemon = startAutoRunQuotaIfNeeded(false)
       defer: releaseAutoRunQuotaProcess(daemon)
+      check old.waitForExit(15_000) == 0
+      old.close()
       require daemon != nil
       startedPid = processID(daemon)
       let after = servingTopology()
@@ -491,7 +519,7 @@ suite "a runquotad from another build makes way":
       let world = handoverWorld("uncarried")
       createDir(isolated.dir)
       setFilePermissions(isolated.dir, {fpUserRead, fpUserWrite, fpUserExec})
-      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      isolated.enterPerUserPath()
       # An admission wait pinned by flag: nothing reports its value, so a
       # replacement could not be started with it.
       var old = startOtherBuildDaemon(world.other, isolated.socket,

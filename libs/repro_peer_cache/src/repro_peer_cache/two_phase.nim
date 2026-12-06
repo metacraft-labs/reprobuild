@@ -374,6 +374,18 @@ proc publicationRefusalOf*(record: ActionResultRecord;
   ## record it is about to publish, before computing a single identity; the
   ## consumer asks it of the record a peer served, with the level and source
   ## the issuer signed, whatever that producer's version or conformance.
+  ##
+  ## A record that read a DECLARED CREDENTIAL (`ffkCredential`) is refused:
+  ## this cache identifies every input by its content (`observedIdentity`),
+  ## and a credential is bound by its presence alone, its content never
+  ## leaving the host (Edge-Derived-Identities.md §3.2, the amendment
+  ## "configuration roots", item 11). Such a record crosses hosts through
+  ## the portable memo, which identifies the credential by presence.
+  for input in record.inputs:
+    if input.metadata.kind == ffkCredential:
+      return "the record reads " & input.path & ", a declared credential, " &
+        "which is bound by its presence alone; the peer cache identifies " &
+        "inputs by content, so the record is not published through it"
   publicationRefusal(record, level, source)
 
 proc memoEntryRefusal*(entry: MemoEntry; record: ActionResultRecord): string =

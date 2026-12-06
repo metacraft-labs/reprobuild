@@ -217,6 +217,8 @@ suite "measurement axes: PERSIST (--write-report and the failure report)":
     let failed = node["failedActions"][0]
     check failed["id"].getStr == "compile-broken"
     check failed["exitCode"].getInt == 2
+    # Its process ran: the exit status is one it returned.
+    check failed["launched"].getBool(false)
     check failed["stderr"].getStr.contains("undeclared identifier")
     check failed["reason"].getStr == "input-changed"
     check failed["cacheDecision"].getStr == $cdMiss

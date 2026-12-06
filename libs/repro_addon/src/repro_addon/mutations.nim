@@ -644,6 +644,16 @@
 ##     a retire leaves the generations' requirement drop-ins behind (round 15, decision 195)
 ## ``retire-requirements-first``
 ##     a retire removes the requirements before the marker (round 15, decision 195)
+## ``self-named-link-read-as-alias``
+##     a unit file linked under its own name is read as an alias loop
+##     (round 15, ubuntu-26.04's dracut links)
+## ``unit-own-link-unfollowed``
+##     a unit that is itself a link is read under its own name only, so
+##     ``default.target -> multi-user.target`` loses multi-user.target's
+##     dependency directories (F1b, ``systemctl set-default``)
+## ``restore-requires-whole-set``
+##     a restore requires every unit of the set stopped, whatever it is
+##     about to write (round 15, decision 198)
 ## ``secret-put-user-profile-only``
 ##     a secret put judges its consumers in the user profile alone (round 15, decision 190)
 ## ``secret-put-unjudged``
@@ -2377,6 +2387,9 @@ const
                           "retire-without-confirmed-restore",
                           "retire-leaves-requirements",
                           "retire-requirements-first",
+                          "restore-requires-whole-set",
+                          "self-named-link-read-as-alias",
+                          "unit-own-link-unfollowed",
                           "restore-holds-sysinit",
                           "restore-removes-filled-placeholder",
                           "restore-unbounded",

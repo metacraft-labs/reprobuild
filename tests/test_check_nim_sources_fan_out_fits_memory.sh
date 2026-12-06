@@ -42,13 +42,18 @@
 #   3. A REPRO_LINT_JOBS that is not a positive integer, or a
 #      REPRO_LINT_CHECK_MEM that is not a size, is refused with status 2.
 #   4. A check that is killed by a signal is reported by its source path and
-#      the signal's name.
+#      the signal's name, with the last lines it printed beside it in the
+#      failure report: its log is deleted when the sweep ends, so what it said
+#      before it died (a launcher's refusal, a partial diagnostic) is
+#      otherwise lost among every other check's output.
 #   5. A check the kernel OOM killer kills (a real allocation past a 384 MiB
 #      cap, scope OOMPolicy=continue so only that process dies) is reported as
 #      an OOM kill, naming the knobs that bound the fan-out.
 #   6. A sweep that is itself terminated (as systemd does to a whole scope
 #      under OOMPolicy=stop) names the checks that were still running, and
-#      only those: not the next check, still waiting for admission.
+#      only those: not the next check, still waiting for admission. It also
+#      prints the last lines each running check had written, which it
+#      deletes on the way out.
 #   7. A check whose subshell is killed before it records a status does not
 #      leave the sweep waiting forever on a reservation nothing will free; the
 #      sweep finishes and reports that check's status as missing.
@@ -123,7 +128,10 @@ bump() {
 }
 bump 1
 case "${src}" in
-  "${FAKE_NIM_KILL:-//none}") kill -KILL $$ ;;
+  "${FAKE_NIM_KILL:-//none}")
+    # Its last words, which the failure report must keep (case 4).
+    echo "fake-nim last words: ${src} about to be killed" >&2
+    kill -KILL $$ ;;
   "${FAKE_NIM_HOG:-//none}")
     # Allocate (and touch) far past the scope's cap; the kernel OOM killer,
     # not this script, ends it.
@@ -132,6 +140,7 @@ while True: b.append(bytearray(b"x") * (64 << 20))' ;;
   "${FAKE_NIM_HANG:-//none}")
     # Becomes the sleep, so the PID it records is the process a terminated
     # sweep must stop.
+    echo "fake-nim last words: ${src} still running" >&2
     echo $$ >"${d}/hang-started.tmp"
     mv "${d}/hang-started.tmp" "${d}/hang-started"
     exec sleep 600 ;;
@@ -248,6 +257,11 @@ run_sweep killed 3G -- REPRO_LINT_JOBS=2 FAKE_NIM_KILL="${victim}"
 [[ "$(cat "${scratch}/killed.rc")" == 1 ]] || { show killed; fail "a killed check must fail the sweep with status 1"; }
 grep -F "${victim}" "${scratch}/killed.log" | grep -q 'SIGKILL' ||
   { show killed; fail "the failure report does not name ${victim} as killed by SIGKILL"; }
+# Its last words are in the failure report itself, after the line that opens
+# it, not only in the list-order log dump above it.
+sed -n '/^check_nim_sources: nim check failed for/,$p' "${scratch}/killed.log" |
+  grep -qF "fake-nim last words: ${victim} about to be killed" ||
+  { show killed; fail "the failure report does not keep what ${victim} printed before it was killed"; }
 
 # Case 5: a check the kernel OOM killer kills is reported as such.
 run_sweep oom 384M OOMPolicy=continue -- REPRO_LINT_JOBS=1 FAKE_NIM_HOG="${victim}"
@@ -295,6 +309,9 @@ if kill -0 "${hung}" 2>/dev/null; then
 fi
 grep -F "${victim}" "${scratch}/term.log" | grep -qi 'running' ||
   { show term; fail "a terminated sweep does not name the check that was running (${victim})"; }
+grep -F -A 2 "${victim} (running)" "${scratch}/term.log" |
+  grep -qF "fake-nim last words: ${victim} still running" ||
+  { show term; fail "a terminated sweep does not print what its running check (${victim}) had printed under its entry"; }
 listed="$(grep -c '(running)$' "${scratch}/term.log" || true)"
 [[ "${listed}" == 1 ]] ||
   { show term; fail "with REPRO_LINT_JOBS=1 a terminated sweep listed ${listed} checks as running, not 1"; }

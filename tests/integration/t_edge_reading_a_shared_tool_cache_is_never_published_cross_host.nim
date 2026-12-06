@@ -203,6 +203,11 @@ proc publishingConfig(project, cacheRoot: string;
   result.maxParallelism = 1
   result.bypassRunQuota = true
   result.fallbackToRunQuotaBypass = true
+  # Portable caching launches actions with the allowlisted environment. An
+  # edge that inherits the build's whole environment is refused by the peer
+  # publisher for that reason before its class is judged, so the refusal
+  # under test, the cache's, would never be the one traced.
+  result.hermeticEnv = true
   # The edge's script runs under a shell and Go from the host's tool store,
   # and a read outside every logical root makes the portable fingerprint
   # unavailable (`portable-fingerprint-unavailable`), which would leave the

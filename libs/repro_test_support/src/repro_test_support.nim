@@ -35,6 +35,14 @@ from repro_core/paths import extendedPath, runquotaEndpointPath
 from repro_core/git_separated import gitRunSeparated
 import repro_core/process_env
 
+# A test binary refuses to start under a foreign dynamic-loader preload: one
+# beside the monitor shim turns every monitored edge into a monitor loss, and
+# every cache assertion then fails without naming it
+# (`foreign_preload_guard`). Imported before the other test-support modules,
+# so the refusal comes before their initialisation.
+import repro_test_support/foreign_preload_guard
+export foreign_preload_guard
+
 # A test chooses its own binary-cache route: importing this module removes
 # the caller's cache variables from the process environment and sets
 # `REPRO_CACHE_DISABLE=1`, so every child a fixture starts inherits that
@@ -1362,6 +1370,24 @@ proc graphArtifactPath*(repoRelative: string;
   ## Pair it with ``requireBinary`` so a missing artifact names its producing
   ## edge instead of failing as a bare "file not found".
   repoRoot / repoRelative
+
+proc useGraphBuiltEngine*(repoRoot = ReprobuildRepoRoot): string =
+  ## Make the graph-built engine (``build/bin/reprobuild``) the image this
+  ## test process names as "the engine that is running"
+  ## (``REPRO_PUBLIC_CLI_PATH``, read by ``publicCliImagePath``), and return
+  ## it. For a test that runs, in process, a graph edge whose process is the
+  ## graph helper image beside the engine. A Nix tool's ``nix-realise`` edge
+  ## is one (campaign M19 deliverable 5b). The running image is otherwise
+  ## the test binary, and no helper sits beside it.
+  ##
+  ## The engine is resolved as every graph-built artifact is, through
+  ## ``graphArtifactPath`` and asserted by ``requireBinary``; the helper is
+  ## its sibling (``repro_core/cli_images.graphHelperImagePath``). The caller
+  ## restores the previous value when it must.
+  result = requireBinary(graphArtifactPath(
+    when defined(windows): "build/bin/reprobuild.exe"
+    else: "build/bin/reprobuild", repoRoot), "reprobuild.apps.reprobuild")
+  putEnv("REPRO_PUBLIC_CLI_PATH", result)
 
 const CtShimFixtureDir* = "build/test-fixtures/ct-test-unittest-parallel"
   ## Graph-Owned-Test-Artifacts M3: where the ``ct_test_unittest_parallel``

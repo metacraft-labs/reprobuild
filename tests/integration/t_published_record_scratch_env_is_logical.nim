@@ -37,17 +37,19 @@
 ##       and the edge still serves this checkout locally.
 ##   (5) the same name in `envPassthrough` and in `scratchEnv` fails graph
 ##       construction, naming both.
-##   (6) control: without the declaration the record IS portable, binds
-##       `HOME` by value (decision 20; EDI §3.4 rider of 2026-11-29), and a
-##       consumer with another `HOME` executes.
+##   (6) control: without the declaration the edge's `HOME` is the pinned
+##       home, which does not exist (decision 24, EDI §3.4 rider of
+##       2026-12-02; it replaced decision 20's "bound by value"), so this
+##       npm-like tool fails, naming it, and never writes the host's home.
 ##
 ## Falsifiers, each of which turns a case red: binding the scratch variable
 ## by its literal path (the consumer of (3) misses); dropping the emptiness
 ## check before launch ((4) publishes). The edge declares a second scratch
-## variable, `REPRO_T_TOOL_CACHE`, that is not an OS-essential name: an
-## allowlisted launch never keys an observed read of an OS-essential name
-## such as `HOME`, so without it the first falsifier had nothing to bind
-## (measured: it survived with `HOME` alone).
+## variable, `REPRO_T_TOOL_CACHE`, that is not an OS-essential name. When
+## it was added, an allowlisted launch keyed no observed read of an
+## OS-essential name such as `HOME`, so without it the first falsifier had
+## nothing to bind (measured: it survived with `HOME` alone). It is kept as
+## a second, non-essential scratch name.
 ##
 ## MOCK POLICY: NO MOCKS. The real `runBuild` scheduler, the real portable
 ## memo plane and output store, the graph-built io-monitor
@@ -78,10 +80,9 @@ proc runAsTool(output: string) =
   createDir(home / ".cache" / "t")
   writeFile(home / ".cache" / "t" / "x", "cached by the tool\n")
   let back = readFile(home / ".cache" / "t" / "x")
-  # A second scratch variable that is NOT an OS-essential name: an allowlisted
-  # launch never keys an observed read of an OS-essential name (`HOME`), so
-  # only a variable like this one shows whether the keys bind the logical
-  # `scratch:<NAME>` or the directory's physical path.
+  # A second scratch variable that is NOT an OS-essential name, so the keys'
+  # binding of the logical `scratch:<NAME>` (rather than the directory's
+  # physical path) is shown on a name of no special standing.
   var cached = ""
   let cacheDir = getEnv(ToolCacheVar)
   if cacheDir.len > 0:
@@ -156,7 +157,8 @@ proc hostHome(name: string): string =
   writeFile(result / "host-file", "the host's\n")
 
 proc build(repoRoot, project, shared: string; scratch: bool; lookup: bool;
-           seam: proc (actionId, name, dir: string) {.closure.} = nil):
+           seam: proc (actionId, name, dir: string) {.closure.} = nil;
+           requireSuccess = true):
     BuildRunResult =
   let tools = monitorTools(repoRoot)
   var config = defaultBuildEngineConfig(project.parentDir / "cache")
@@ -184,8 +186,9 @@ proc build(repoRoot, project, shared: string; scratch: bool; lookup: bool;
   for item in result.trace:
     if item.actionId == EdgeId:
       checkpoint(item.actionId & " " & item.event & ": " & item.detail)
-  for r in result.results:
-    require r.status in {asSucceeded, asCacheHit, asUpToDate}
+  if requireSuccess:
+    for r in result.results:
+      require r.status in {asSucceeded, asCacheHit, asUpToDate}
 
 proc edgeResult(run: BuildRunResult): ActionResult =
   for r in run.results:
@@ -288,18 +291,21 @@ suite "t_published_record_scratch_env_is_logical":
     elevated.requiresElevation = true
     check "elevated" in elevated.scratchEnvProblem()
 
-  test "(6) control: without the declaration HOME is bound by value":
+  test "(6) control: without the declaration HOME is the pinned home":
+    # Decision 24 (2026-12-02): a closed launch pins `HOME` to a directory
+    # that does not exist (`PinnedHome`). So this npm-like tool, which
+    # resolves and writes under `$HOME`, fails without the declaration, and
+    # the failure names the pinned home; it never reaches the host's.
+    # Falsifier: passing the host's `HOME` makes the edge succeed and write
+    # into the host home, and the case fails.
     let repoRoot = findRepoRoot()
     let shared = TmpDir / "shared"
     let savedHome = getEnv("HOME")
     defer: putEnv("HOME", savedHome)
     putEnv("HOME", hostHome("a"))
     let a = newCheckout("a")
-    let first = build(repoRoot, a, shared, scratch = false, lookup = false)
-    require first.edgeResult.launched
-    check first.edgeResult.portable
-    check "host-file" in readFile(a / "out" / "result.txt")
-    putEnv("HOME", hostHome("b"))
-    let b = newCheckout("b")
-    check build(repoRoot, b, shared, scratch = false,
-      lookup = true).edgeResult.launched
+    let run = build(repoRoot, a, shared, scratch = false, lookup = false,
+      requireSuccess = false)
+    check run.edgeResult.status == asFailed
+    check PinnedHome in run.edgeResult.stderr
+    check not fileExists(hostHome("a") / ".cache" / "t" / "x")

@@ -16,24 +16,37 @@
 ##      it does not re-run the edge.
 ##   4. Isolation is keyed. The inheriting fingerprint is unchanged (so no
 ##      existing record moves), and the isolated one differs from it.
-##   5. An isolated action still receives the host's OS-essential variables
-##      (`HostEssentialEnvNames`), exactly as an action under an allowlisted
-##      environment does. Isolation first shipped without them, and on
-##      Windows a process with no `SystemRoot` cannot create a socket: the
-##      provider-compile edge's `repro` helper died initialising with "An
-##      operation was attempted on something that is not a socket", so no
-##      recipe could be compiled. The case reads the child's own view of
-##      `SystemRoot` (Windows) / `HOME` (POSIX) by value.
+##   5. An isolated action still receives the OS-essential variables, exactly
+##      as an action under an allowlisted environment does. Isolation first
+##      shipped without them, and on Windows a process with no `SystemRoot`
+##      cannot create a socket: the provider-compile edge's `repro` helper
+##      died initialising with "An operation was attempted on something that
+##      is not a socket", so no recipe could be compiled. The case reads the
+##      child's own view of `SystemRoot` (Windows: the host's system set,
+##      `HostEssentialEnvNames`) / `HOME` (POSIX: the pinned home,
+##      `PinnedHome`, never the host's -- Edge-Derived-Identities.md §3.4,
+##      decision 24) by value.
+##
+##   6. An agent harness's blessed-daemon variable (`REPRO_MONITOR_BLESSED_DAEMON`,
+##      io-mon's `BlessedDaemonEnvVar`) reaches an isolated action, and an action
+##      under an allowlisted environment, by value. The harness sets it in its
+##      sandbox and the action's monitor reads it there; withheld, every action
+##      the harness wraps is a monitor loss again and nothing is published.
+##   7. It is never part of the action's key, not even by name and not even
+##      when the action's monitor saw it read: a key that bound it would keep
+##      an action built under the harness from ever sharing a record with the
+##      same action built without it.
 ##
 ## MOCKS: none. Real processes and a real action cache in a temp directory.
 
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[os, strutils, tempfiles, unittest]
+import std/[os, sequtils, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 
 import repro_build_engine
+from io_mon/blessed_daemon import BlessedDaemonEnvVar
 import repro_hash
 import repro_local_store
 
@@ -91,9 +104,11 @@ proc edge(sh, workRoot: string; isolate: bool): BuildAction =
 const EssentialVar =
   when defined(windows): "SYSTEMROOT"
   else: "HOME"
-    ## One name from `HostEssentialEnvNames` that every host has. Spelled in
-    ## capitals on Windows because that is how the MSYS `sh` the probe runs
-    ## exposes `SystemRoot`; Windows environment names are case-insensitive.
+    ## One OS-essential name every launch receives: on Windows from the
+    ## host's system set (`HostEssentialEnvNames`), on POSIX pinned
+    ## (`PinnedEssentialEnv`). Spelled in capitals on Windows because that is
+    ## how the MSYS `sh` the probe runs exposes `SystemRoot`; Windows
+    ## environment names are case-insensitive.
 
 proc essentialEdge(sh, workRoot: string): BuildAction =
   ## An isolated action that records what it received for `EssentialVar`.
@@ -174,11 +189,13 @@ suite "isolated action environment":
     let isolated = edge("/bin/sh", f.workRoot, isolate = true)
     check inheriting.weakFingerprint != isolated.weakFingerprint
 
-  test "5. an isolated action still receives the host's OS-essential variables":
+  test "5. an isolated action still receives the OS-essential variables":
     if sh.len == 0:
       skip("no sh on PATH to run the probe action")
     else:
-      let expected = getEnv(EssentialVar)
+      let expected =
+        when defined(windows): getEnv(EssentialVar)
+        else: PinnedHome
       require expected.len > 0
       let f = makeFixture()
       defer: removeDir(f.root)
@@ -186,3 +203,60 @@ suite "isolated action environment":
         directConfig(f.cacheRoot))
       check run.byId("env/isolated-essential").status == asSucceeded
       check f.runLines() == @[expected]
+
+  test "6. the blessed-daemon variable reaches an isolated or allowlisted action":
+    if sh.len == 0:
+      skip("no sh on PATH to run the probe action")
+    else:
+      const Blessed = "endpoint=unix:/tmp/x/cmdtrace.sock;client=/nix/store/x/lib/libah.dylib"
+      putEnv(BlessedDaemonEnvVar, Blessed)
+      defer: delEnv(BlessedDaemonEnvVar)
+      proc blessedEdge(workRoot: string; isolate: bool): BuildAction =
+        action("env/blessed",
+          [sh, "-c",
+           "printf '%s\\n' \"${" & BlessedDaemonEnvVar & "-unset}\" >> out/runs.log; " &
+           "printf 'run.stamp: src/fixture.txt\\n' > out/run.d"],
+          cwd = workRoot,
+          inputs = ["src/fixture.txt"],
+          outputs = [],
+          depfile = "out/run.d",
+          cacheable = true,
+          weakFingerprint = weak("env/blessed"),
+          actionCachePolicy = ffpHybrid,
+          isolateHostEnvironment = isolate,
+          governingLockIdentity = lockIdentityOutsideSolvedGraph())
+      block isolated:
+        let f = makeFixture()
+        defer: removeDir(f.root)
+        let run = runBuild(graph([blessedEdge(f.workRoot, isolate = true)]),
+          directConfig(f.cacheRoot))
+        check run.byId("env/blessed").status == asSucceeded
+        check f.runLines() == @[Blessed]
+      block allowlisted:
+        let f = makeFixture()
+        defer: removeDir(f.root)
+        var config = directConfig(f.cacheRoot)
+        config.hermeticEnv = true
+        let run = runBuild(graph([blessedEdge(f.workRoot, isolate = false)]),
+          config)
+        check run.byId("env/blessed").status == asSucceeded
+        check f.runLines() == @[Blessed]
+
+  test "7. the blessed-daemon variable is never keyed, even when read":
+    let f = makeFixture()
+    defer: removeDir(f.root)
+    putEnv(BlessedDaemonEnvVar, "endpoint=unix:/tmp/x.sock;client=/x/lib.dylib")
+    defer: delEnv(BlessedDaemonEnvVar)
+    putEnv(HostOnlyVar, "read-too")
+    defer: delEnv(HostOnlyVar)
+    var evidence: PathSetEvidence
+    evidence.monitorEnvReads = @[BlessedDaemonEnvVar, HostOnlyVar]
+    for hermetic in [false, true]:
+      checkpoint "hermeticEnv=" & $hermetic
+      var config = directConfig(f.cacheRoot)
+      config.hermeticEnv = hermetic
+      let keyed = cacheEnvInputs(edge("/bin/sh", f.workRoot, isolate = false),
+        evidence, addr config)
+      check not keyed.anyIt(it.name == BlessedDaemonEnvVar)
+      # The control: another variable the monitor saw read IS keyed.
+      check keyed.anyIt(it.name == HostOnlyVar)

@@ -352,6 +352,9 @@ suite "integration_build_engine_api_ready_queue":
     check fileExists(independentPath)
     check denied.status == asFailed
     check denied.reason == RunQuotaStaticCapacityDeadlockReason
+    # Stopped before it started: no process, so no exit status.
+    check not denied.launched
+    check denied.exitCode == 0
     let deadlock = denied.stderr
     checkpoint(deadlock)
     check deadlock.contains("static-capacity deadlock")

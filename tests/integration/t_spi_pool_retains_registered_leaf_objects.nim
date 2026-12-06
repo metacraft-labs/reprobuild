@@ -92,6 +92,24 @@
 ##     their own pool, so a pass per refresh made one ``repro ws enable`` of
 ##     20 repos take about two hours (reprobuild-pm
 ##     ``issues/2026-11-16-repro-ws-enable-runs-a-full-sibling-workspace-discovery-pass-once-per-repo.md``).
+##   - ``manifest_declared_deep_checkout_is_discovered_and_retained`` and
+##     ``manifest_under_repro_manifests_declares_deep_checkout`` — an
+##     unregistered checkout three directories below a marked sibling
+##     workspace (``reprobuild/references/wild``, one level beyond the
+##     fixed-depth walk) is found because that workspace's manifest declares
+##     its path, in ``repos/`` or in ``.repro/manifests/repos/``; gc keeps its
+##     commit and registers it. Before the manifest pass, such checkouts lost
+##     the commits only their refs named once the window passed.
+##     ``mutation_undeclared_deep_checkout_expires`` is the domain boundary:
+##     the same checkout, not declared, is not found and its commit expires;
+##     ``mutation_hook_without_manifest_pass_loses_declared_checkout`` shows
+##     the declared one expiring under a hook without the manifest pass, and
+##     ``unreadable_manifest_fragment_refuses_gc`` that a fragment the hook
+##     cannot read makes it refuse, so nothing is pruned, and
+##     ``unsearchable_parent_of_declared_checkout_refuses_gc`` that a declared
+##     path below a directory it cannot search is a refusal, not an absence.
+##     ``declared_path_spelling_is_normalized``: `./`, `//` and a trailing
+##     `/` in a declared path register the walk's spelling of the checkout.
 ##   - ``refused_discovery_names_the_path_it_stopped_at`` — a pass that fails
 ##     says which checkout it could not vouch for, on stderr and in
 ##     ``poolRetentionReadiness``'s reason, so a pool that stays at ``never``
@@ -462,6 +480,40 @@ proc reftableLeaf(f: Fixture): string =
   doAssert wired.ok, wired.diagnostic
   doAssert result in readBorrowers(f.pool)
 
+proc declaredDeepCheckout(f: Fixture; manifests: string;
+                          fragment = "[repo]\nname = \"wild\"\n" &
+                            "path = \"reprobuild/references/wild\"\n"):
+    tuple[workspace, deep: string] =
+  ## Two marked sibling workspaces under ``root/domain``: A's leaf is its own
+  ## workspace root and is registered; workspace B holds the unregistered
+  ## borrower B at ``reprobuild/references/wild``, three directories below
+  ## it, where reprobuild's own layout puts a reference checkout. That is one
+  ## level beyond the fixed-depth walk. When ``manifests`` is not empty, B's
+  ## workspace carries a fragment there (relative to the workspace) holding
+  ## ``fragment``. The pool is left with the window enabled and its objects
+  ## aged, so a gc prunes whatever the hook does not print.
+  let domain = f.root / "domain"
+  let workspaceA = domain / "ws-a"
+  createDir(domain)
+  moveDir(f.a, workspaceA)
+  writeFile(workspaceA / "repro-workspace.toml", "")
+  result.workspace = domain / "ws-b"
+  result.deep = result.workspace / "reprobuild" / "references" / "wild"
+  createDir(result.deep.parentDir)
+  moveDir(f.b, result.deep)
+  writeFile(result.workspace / "repro-workspace.toml", "")
+  if manifests.len > 0:
+    createDir(result.workspace / manifests)
+    writeFile(result.workspace / manifests / "wild.toml", fragment)
+  writeFile(borrowersPath(f.pool), workspaceA & "\n")
+  discard must(f.pool, "config", "gc.pruneExpire", PoolPruneExpire)
+  # Premises: B still borrows its commit from the pool alone, and B is not
+  # registered.
+  doAssert has(f.pool, f.bFeat)
+  doAssert must(result.deep, "rev-parse", "origin/feat3") == f.bFeat
+  doAssert result.deep notin readBorrowers(f.pool)
+  ageObjects(f.pool)
+
 suite "SPI-1: the pool retains what registered leaves name":
 
   test "discovery_keeps_never_until_registry_is_complete":
@@ -681,7 +733,8 @@ suite "SPI-1: the pool retains what registered leaves name":
     check f.b in found
     check edge in found
     check later in found
-    # Three directories below the workspace is outside the declared domain.
+    # Three directories below the workspace is beyond the fixed walk, and no
+    # manifest declares it here, so it stays outside the discovery domain.
     check beyond notin found
 
   test "mutation_scan_dir_shared_variables_miss_later_sibling":
@@ -757,6 +810,152 @@ suite "SPI-1: the pool retains what registered leaves name":
     check not poolRetentionReady(f.gitBin, f.pool)
     check sibling in readBorrowers(f.pool)
     check poolRetentionReady(f.gitBin, f.pool)
+
+  test "manifest_declared_deep_checkout_is_discovered_and_retained":
+    # An unregistered `reprobuild/references/<repo>` checkout of a sibling
+    # workspace lost the objects only its refs named. The workspace's own
+    # manifest declares it, so the hook reads that and finds it.
+    let root = createTempDir("repro-spi1-discovery-declared-", "")
+    defer:
+      tearDown()
+      removeDir(root)
+    let f = setUp(root)
+    # Spacing and quoting as a hand-edited fragment may carry them.
+    let (_, deep) = declaredDeepCheckout(f, "repos",
+      "[repo]\nname = \"wild\"\npath   =  'reprobuild/references/wild'\n")
+    let gc = gitIn(f.pool, "gc", "--quiet")
+    checkpoint(gc.output)
+    check gc.code == 0
+    check has(f.pool, f.bFeat)
+    check deep in readBorrowers(f.pool)
+    check gitIn(deep, "fsck", "--connectivity-only").code == 0
+
+  test "manifest_under_repro_manifests_declares_deep_checkout":
+    # The second location reprobuild reads a workspace's membership from
+    # (``manifestsRoot``): a materialized manifest checkout under
+    # ``.repro/manifests``, used when the root has no projects/ or repos/.
+    let root = createTempDir("repro-spi1-discovery-declared-repro-", "")
+    defer:
+      tearDown()
+      removeDir(root)
+    let f = setUp(root)
+    let (_, deep) = declaredDeepCheckout(f, ".repro" / "manifests" / "repos")
+    let gc = gitIn(f.pool, "gc", "--quiet")
+    checkpoint(gc.output)
+    check gc.code == 0
+    check has(f.pool, f.bFeat)
+    check deep in readBorrowers(f.pool)
+
+  test "mutation_undeclared_deep_checkout_expires":
+    # The domain boundary, and the positive control of the two cases above:
+    # the same checkout, three directories below a marked workspace whose
+    # manifest does not declare it (the fragment names another path), is not
+    # discovered, and the gc expires its commit. A hook without the manifest
+    # pass treats the declared checkout the same way.
+    let root = createTempDir("repro-spi1-discovery-undeclared-", "")
+    defer:
+      tearDown()
+      removeDir(root)
+    let f = setUp(root)
+    let (_, deep) = declaredDeepCheckout(f, "repos",
+      "[repo]\nname = \"wild\"\npath = \"reprobuild/references/other\"\n")
+    let gc = gitIn(f.pool, "gc", "--quiet")
+    checkpoint(gc.output)
+    check gc.code == 0
+    check deep notin readBorrowers(f.pool)
+    check not has(f.pool, f.bFeat)
+
+  test "mutation_hook_without_manifest_pass_loses_declared_checkout":
+    let root = createTempDir("repro-spi1-discovery-declared-mut-", "")
+    defer:
+      tearDown()
+      removeDir(root)
+    let f = setUp(root)
+    let (_, deep) = declaredDeepCheckout(f, "repos")
+    var script = readFile(retentionHookPath(f.pool))
+    const pass = "    scan_manifest_paths \"$workspace\" || exit 1\n"
+    doAssert script.count(pass) == 1, "mutation anchor not found"
+    writeFile(retentionHookPath(f.pool), script.replace(pass, ""))
+    let gc = gitIn(f.pool, "gc", "--quiet")
+    checkpoint(gc.output)
+    check gc.code == 0
+    check deep notin readBorrowers(f.pool)
+    check not has(f.pool, f.bFeat)
+
+  test "unreadable_manifest_fragment_refuses_gc":
+    # A fragment the hook cannot read may declare a borrower: the hook cannot
+    # vouch for the workspace, so it refuses and the gc prunes nothing.
+    when defined(windows):
+      skip("needs POSIX file permissions; chmod cannot deny reading on Windows")
+    else:
+      let root = createTempDir("repro-spi1-discovery-fragment-", "")
+      defer:
+        tearDown()
+        removeDir(root)
+      let f = setUp(root)
+      let (workspace, _) = declaredDeepCheckout(f, "repos")
+      let fragment = workspace / "repos" / "wild.toml"
+      let permissions = getFilePermissions(fragment)
+      defer: setFilePermissions(fragment, permissions)
+      setFilePermissions(fragment, {})
+      if execCmdEx("test -r " & q(fragment)).exitCode == 0:
+        # Root reads a mode-000 file: the refusal cannot be provoked here.
+        skip("needs a user that file permissions deny (not root)")
+      else:
+        let gc = gitIn(f.pool, "gc", "--quiet")
+        checkpoint(gc.output)
+        check gc.code != 0
+        check ("cannot vouch for " & fragment & ":") in gc.output
+        check has(f.pool, f.aFeat)
+        check has(f.pool, f.bFeat)
+
+  test "declared_path_spelling_is_normalized":
+    # A declared path written with `//`, `./` or a trailing `/` names the
+    # same checkout; the hook registers it under the spelling the walk uses,
+    # so the registry does not gain a second spelling of one leaf.
+    let root = createTempDir("repro-spi1-discovery-spelling-", "")
+    defer:
+      tearDown()
+      removeDir(root)
+    let f = setUp(root)
+    let (_, deep) = declaredDeepCheckout(f, "repos",
+      "[repo]\nname = \"wild\"\npath = \"./reprobuild//references/./wild/\"\n")
+    let gc = gitIn(f.pool, "gc", "--quiet")
+    checkpoint(gc.output)
+    check gc.code == 0
+    check has(f.pool, f.bFeat)
+    check deep in readFile(borrowersPath(f.pool)).splitLines()
+
+  test "unsearchable_parent_of_declared_checkout_refuses_gc":
+    # Below a directory the hook cannot search, `test -d` reports a declared
+    # checkout as absent. Four levels down the fixed walk has not checked
+    # that directory, so the hook must refuse rather than skip the path.
+    when defined(windows):
+      skip("needs POSIX directory traversal permissions; chmod cannot deny traversal on Windows")
+    else:
+      let root = createTempDir("repro-spi1-discovery-unsearchable-", "")
+      defer:
+        tearDown()
+        removeDir(root)
+      let f = setUp(root)
+      let (workspace, deep) = declaredDeepCheckout(f, "repos",
+        "[repo]\nname = \"wild\"\n" &
+        "path = \"reprobuild/references/locked/wild\"\n")
+      let locked = workspace / "reprobuild" / "references" / "locked"
+      createDir(locked)
+      moveDir(deep, locked / "wild")
+      let permissions = getFilePermissions(locked)
+      defer: setFilePermissions(locked, permissions)
+      setFilePermissions(locked, {})
+      if execCmdEx("test -x " & q(locked)).exitCode == 0:
+        # Root searches a mode-000 directory: the refusal cannot be provoked.
+        skip("needs a user that file permissions deny (not root)")
+      else:
+        let gc = gitIn(f.pool, "gc", "--quiet")
+        checkpoint(gc.output)
+        check gc.code != 0
+        check ("cannot vouch for " & locked & ":") in gc.output
+        check has(f.pool, f.bFeat)
 
   test "inaccessible_alternates_parent_refuses_expiry_and_gc":
     when defined(windows):

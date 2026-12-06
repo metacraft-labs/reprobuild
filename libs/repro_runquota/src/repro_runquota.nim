@@ -24,6 +24,7 @@ import repro_runquota/build_pressure
 import repro_runquota/action_memory_cap
 import repro_runquota/store_status
 import repro_runquota/bridge_width
+import repro_runquota/session_unavailable
 
 export action_memory_cap
 export bridge_width
@@ -48,7 +49,19 @@ const
 
 type
   ReproRunQuotaError* = object of CatchableError
+    launchedInputs*: seq[int]
+      ## Set by ``offerWithRunQuotaBatch`` only: the indices of the batch's
+      ## requests whose command had been launched when the batch failed. The
+      ## rollback cancelled and reaped them, but they started; every other
+      ## request of the batch failed before a process of it existed. Empty
+      ## everywhere else.
   ReproRunQuotaDeadlockError* = object of ReproRunQuotaError
+  ReproRunQuotaRolledBackLaunchError* = object of ReproRunQuotaError
+    ## Starting a granted command failed AFTER its process was launched
+    ## (the daemon refused ``markRunning``), and the child was cancelled and
+    ## reaped before the error was raised. Every other failure to start a
+    ## granted command happens before any process exists; this type is what
+    ## lets a caller report the two differently.
 
   ReproRunQuotaSession* = ref object
     client: RunQuotaClient
@@ -60,7 +73,7 @@ type
       ## resolved once by the build that opened it
       ## (`currentReproMemoryCapPolicy`). The zero value is inactive: a
       ## session nobody gave a policy applies no cap.
-    parent: Option[LeaseId]
+    parent: Option[ParentLeaseRef]
       ## The lease this build runs under (`RUNQUOTA_PARENT_LEASE` in the
       ## engine's own environment), when the daemon grants sub-leases: every
       ## lease this session asks for is then a SUB-LEASE of it, never a host
@@ -193,16 +206,16 @@ type
     ## engine has no statistics key of its own, so each action is recorded
     ## as a REPORTING-ONLY sub-lease of the bridge's lease
     ## (`RUNQUOTA_BRIDGE_LEASE`) under its own command stats id, the way the
-    ## rustc wrapper reports each unit: one thousandth of a slot and 4 KiB
-    ## taken out of the bridge's lease, so nothing reaches the host ledger,
-    ## and finished with the action's totals so its learned estimates keep
-    ## growing. Reporting never decides whether or how an action runs: with
-    ## no bridge lease, no daemon, a daemon that predates sub-leases, or any
-    ## failure, the actions run unreported. A ref, because each report's
-    ## lease points at the session held here.
+    ## rustc wrapper reports each unit: one thousandth of a slot and no
+    ## memory of its own, taken out of the bridge's lease, so nothing reaches
+    ## the host ledger, and finished with the action's totals so its learned
+    ## estimates keep growing. Reporting never decides whether or how an
+    ## action runs: with no bridge lease, no daemon, a daemon that predates
+    ## sub-leases, or any failure, the actions run unreported. A ref, because
+    ## each report's lease points at the session held here.
     client: RunQuotaClient
     session: RunQuotaSession
-    bridge: LeaseId
+    bridge: ParentLeaseRef
     active: bool
 
   ReproActionReport* = object
@@ -732,29 +745,30 @@ proc subLeaseRange(request: ReproResourceRequest): tuple[min, pref: uint32] =
   minimum = clampMinToParent(minimum)
   (minimum, max(minimum, preferred))
 
-proc subLeaseDeniedText(request: ReproResourceRequest; parent: LeaseId;
+proc subLeaseDeniedText(request: ReproResourceRequest; parent: ParentLeaseRef;
                         reason: string): string =
   let range = request.subLeaseRange()
-  "runquota denied a sub-lease of parent lease " & $parent.value & " (" &
+  "runquota denied a sub-lease of parent lease " & $parent & " (" &
     ParentLeaseEnvVar & ") for " & request.label & " (cpu " & $range.min &
     ".." & $range.pref & " milli): " & reason & ". A sub-lease its parent " &
     "can never hold fails the build; the host is not asked instead, " &
     "because that request would wait behind the parent."
 
-proc unusableParentText(parent: LeaseId; reason: string): string =
-  "repro: " & ParentLeaseEnvVar & "=" & $parent.value & " cannot be used (" &
+proc unusableParentText(parent: ParentLeaseRef; reason: string): string =
+  "repro: " & ParentLeaseEnvVar & "=" & $parent & " cannot be used (" &
     reason & "); taking host leases"
 
-proc parentForSession(client: RunQuotaClient): Option[LeaseId] =
+proc parentForSession(client: RunQuotaClient): Option[ParentLeaseRef] =
   ## The inherited parent this session's leases are sub-leases of, or none:
   ## no variable, or a daemon that predates sub-leases (which is said).
   result = parentLeaseFromEnvironment()
   if result.isSome and not client.supportsSubLeases():
     stderr.writeLine("repro: the RunQuota daemon predates sub-leases; " &
       "taking host leases although " & ParentLeaseEnvVar & " is set")
-    result = none(LeaseId)
+    result = none(ParentLeaseRef)
 
-proc leaseWaiting(session: var RunQuotaSession; parent: var Option[LeaseId];
+proc leaseWaiting(session: var RunQuotaSession;
+                  parent: var Option[ParentLeaseRef];
                   request: ReproResourceRequest): RunQuotaLease =
   ## One lease for a caller that has nothing else to do while it waits: a
   ## sub-lease of `parent` when there is one (cleared if the daemon refuses
@@ -770,7 +784,7 @@ proc leaseWaiting(session: var RunQuotaSession; parent: var Option[LeaseId];
         raise newException(ReproRunQuotaError,
           subLeaseDeniedText(request, parent.get(), refusal.msg))
       stderr.writeLine(unusableParentText(parent.get(), refusal.msg))
-      parent = none(LeaseId)
+      parent = none(ParentLeaseRef)
   session.waitForQueuedGrant(request.toRunQuotaRequest())
 
 proc finishSignal(completion: ProcessCompletion;
@@ -1107,8 +1121,9 @@ proc applyGrantedWidth*(command: ReproCommandSpec;
   result.env.add(GrantedWidthEnvVar & "=" & $slots)
 
 proc withParentLease*(command: ReproCommandSpec;
-                      leaseId: uint64; cpuMilli: uint32): ReproCommandSpec =
-  ## The command as it is launched under lease `leaseId`: its environment
+                      parent: ParentLeaseRef;
+                      cpuMilli: uint32): ReproCommandSpec =
+  ## The command as it is launched under lease `parent`: its environment
   ## names that lease as the parent of anything RunQuota-aware it starts
   ## (`RUNQUOTA_PARENT_LEASE`). A nested `runquota jobserver` or other
   ## sub-lease client then takes its width from this action's grant instead
@@ -1120,6 +1135,11 @@ proc withParentLease*(command: ReproCommandSpec;
   ## tree's lease, and a sub-lease against it would be drawn from a grant
   ## that is not theirs.
   ##
+  ## The value names the daemon run the lease was granted under as well as
+  ## its id (`ParentLeaseRef`): lease ids restart with every daemon run, and
+  ## a daemon of another run refuses the reference rather than reading it as
+  ## one of its own leases.
+  ##
   ## Beside it goes the CPU that lease was granted
   ## (`RUNQUOTA_PARENT_CPU_MILLI`, `cpuMilli`): the lease's width is known
   ## only to this engine and the daemon, and the daemon refuses a sub-lease
@@ -1127,7 +1147,7 @@ proc withParentLease*(command: ReproCommandSpec;
   ## client clamps its minimum to this value instead.
   result = command
   result.env.add(ParentCpuMilliEnvVar & "=" & $cpuMilli)
-  result.env.add(ParentLeaseEnvVar & "=" & $leaseId)
+  result.env.add(ParentLeaseEnvVar & "=" & $parent)
 
 proc applyGrant*(command: ReproCommandSpec;
                  lease: RunQuotaLease): ReproCommandSpec =
@@ -1135,7 +1155,7 @@ proc applyGrant*(command: ReproCommandSpec;
   ## width flag (``applyGrantedWidth``) and the lease as the parent of its
   ## own RunQuota clients (``withParentLease``).
   command.applyGrantedWidth(lease.resources.cpu.value)
-    .withParentLease(lease.id.value, lease.resources.cpu.value)
+    .withParentLease(lease.parentLeaseReference(), lease.resources.cpu.value)
 
 # ---------------------------------------------------------------------------
 # The advertised frontier
@@ -1741,6 +1761,49 @@ proc isRunQuotaDaemonReachable*(): bool =
   ## must tell the two apart use `probeRunQuotaDaemon`.
   probeRunQuotaDaemon().answer == rdaAnswered
 
+# ---------------------------------------------------------------------------
+# A per-user daemon BESIDE the one at the per-user socket.
+#
+# A daemon at the per-user socket that refuses this client's
+# handshake can be neither asked to make way nor used, and stopping it would
+# end every other client of the user. So `repro` starts its own beside it, on
+# a socket named by its candidate's image: every invocation of that image
+# computes the same name and finds the same daemon. It is a per-user daemon
+# like the other (idle exit, hold, lifetime lock), in the same verified
+# directory, with a log of its own.
+# ---------------------------------------------------------------------------
+
+const besideSocketPrefix = "runquotad-"
+const besideDigestChars = 12
+
+proc besideUserSocketName*(digest: string): string =
+  ## `runquotad-<first 12 hex of digest>.sock` for an image digest
+  ## (`sha256:<hex>`); empty for a digest that is not one.
+  if not digest.startsWith(ImageDigestPrefix) or
+      digest.len < ImageDigestPrefix.len + besideDigestChars:
+    return ""
+  besideSocketPrefix &
+    digest[ImageDigestPrefix.len ..< ImageDigestPrefix.len + besideDigestChars] &
+    ".sock"
+
+proc isBesideUserSocket*(path, userSocket: string): bool =
+  ## Whether `path` is a daemon-beside socket in the per-user directory of
+  ## `userSocket`: what a nested `repro` inherits from one that started one.
+  let name = path.extractFilename
+  path.parentDir == userSocket.parentDir and
+    name.startsWith(besideSocketPrefix) and name.endsWith(".sock") and
+    name.len == besideSocketPrefix.len + besideDigestChars + ".sock".len
+
+when defined(posix):
+  proc userDaemonLogPath*(socket: string): string =
+    ## The log of the per-user daemon at `socket`: `runquotad.log` beside the
+    ## per-user socket, and `runquotad-<digest12>.log` beside a daemon-beside
+    ## socket, so two daemons of one user never write one file.
+    if socket.extractFilename.startsWith(besideSocketPrefix):
+      socket.changeFileExt("log")
+    else:
+      socket.parentDir / userEndpointLogName
+
 type
   RunQuotaHandover* = enum
     ## What became of a running ``runquotad`` this invocation would adopt.
@@ -2148,6 +2211,22 @@ proc decideRunQuotaHandover*(candidate: string;
       ") is from another build than " & candidate & " and did not make " &
       "way: " & answer.detail
     return
+  of retirementDeclined:
+    # A BUSY DAEMON IS JOINED, NOT RETIRED: two current builds of one user
+    # must not retire each other's daemon in turn, under work in flight.
+    # Another client is using it, so it stays, and nothing marks it
+    # retiring: when this build and the others leave, it idles out as any
+    # per-user daemon does, and the next build after that starts this
+    # install's. Held like `current`, so it cannot idle out under this build
+    # before its session opens.
+    holdAdoptedDaemon(client)
+    result.note = "the running runquotad (pid " & $answer.daemonProcessId &
+      ", image " & answer.daemonImageDigest & ") is from another build " &
+      "than " & candidate & " (" & digest & ") and is serving other " &
+      "clients, so this build joins it; once it is idle, the next build " &
+      "starts this install's. `runquota daemon pin` makes every session of " &
+      "this user name one runquotad"
+    return
   of retirementRetiring:
     if answer.otherConnections > 0'u32:
       # ADOPTED, AND HELD: this connection stays open until the invocation is
@@ -2190,10 +2269,14 @@ proc decideRunQuotaHandover*(candidate: string;
         else:
           probe.close()
         return
-      if asked and again.decision == retirementRetiring and
-          again.otherConnections > 0'u32:
+      if asked and ((again.decision == retirementRetiring and
+          again.otherConnections > 0'u32) or
+          again.decision == retirementDeclined):
         # Another client reached the retiring daemon before it went, so it
         # serves on; adopt it and hold it, as above, without waiting longer.
+        # A daemon at `DeclinedRetirementMinor` answers this second request
+        # `declined` (it is busy again); it was already marked retiring by
+        # the first, which stands, so it is the same case.
         holdAdoptedDaemon(probe)
         result.note = "the running runquotad (pid " &
           $again.daemonProcessId & ") is from another build than " &
@@ -2334,10 +2417,23 @@ proc runWithRunQuota*(request: ReproResourceRequest;
       spec.applyActionMemoryCap(cap)
       var child = launchProcess(spec)
       let capNote = cap.actionMemoryCapNote(child.info)
-      lease.markRunning(
-        childProcessId = child.info.processId,
-        processGroupId = child.info.processGroupId,
-        cleanupRegistered = true)
+      try:
+        lease.markRunning(
+          childProcessId = child.info.processId,
+          processGroupId = child.info.processGroupId,
+          cleanupRegistered = true)
+      except CatchableError:
+        # THE DAEMON DID NOT ANSWER THE REPORT. The daemon records a running
+        # lease before it acknowledges `LeaseRunning`, so an unanswered child
+        # may be charged by nothing after a daemon restart. This launcher has
+        # not reaped it and still owns it, so it ends it (as the inline path,
+        # `startGrantedWithRunQuota`, does) and the error goes on.
+        try:
+          discard child.cancelAndWait()
+          child.close()
+        except CatchableError:
+          discard
+        raise
       let completion = child.waitForCompletion()
       let outcome = finishOutcome(completion, child)
       let capBlock = cap.finishBlock(completion)
@@ -2744,9 +2840,233 @@ proc runQuotaStrictRequested*(): bool =
   let value = getEnv(RunQuotaStrictEnvVar).strip()
   value.len > 0 and value != "0"
 
-proc runQuotaFailureHint(failure: RunQuotaEndpointFailure): string =
+# ---------------------------------------------------------------------------
+# WHICH GROUP a refused endpoint admits, so the hint can name it.
+#
+# The host endpoint lives in a directory that only its group may search
+# (`/run/runquota`, 0750 `runquota:runquota`), and its socket is writable by
+# that group only (0660). A process whose credentials lack the group -- the
+# common case is a session started before its user was added to the group,
+# whose supplementary groups were fixed at login -- is refused by the mode
+# with `EACCES`, both when it `stat`s the socket and when it connects. The
+# hint names that group, the path that admits it and its mode, and the two
+# remedies that give a process the group: a new login session, or running
+# the one command under `sg <group>` (https://man7.org/linux/man-pages/man1/sg.1.html,
+# `newgrp(1)`'s one-command form). Both work only once the user is a member,
+# so the hint first reads the group database: a user who is not a member is
+# told an administrator must add it, and offered neither remedy.
+#
+# Read from the filesystem and this process's own credentials, never
+# guessed: a group is named only when the path's mode grants the group what
+# it denies to others, this process is not the path's owner, and the group
+# is not among this process's effective and supplementary groups. Otherwise
+# the hint stays the generic one.
+# ---------------------------------------------------------------------------
+
+type
+  RunQuotaMissingGroup* = object
+    ## The group a refused endpoint admits and this process does not carry.
+    found*: bool
+    gid*: int64
+    name*: string
+      ## The group's name, or its number when the group database has none.
+    path*: string
+      ## The directory or socket whose mode admits the group.
+    mode*: int
+      ## That path's permission bits.
+    user*: string
+      ## This process's user name (its number when the user database has
+      ## none).
+    userIsMember*: bool
+      ## Whether the group database lists that user in the group (as its
+      ## primary group or a member): then only this process's credentials
+      ## lack it, and a new session or `sg` gives it the group.
+
+when defined(posix):
+  proc processCarriesGid(gid: Gid): bool =
+    ## Whether `gid` is this process's effective group or one of its
+    ## supplementary groups (`getgroups(2)`).
+    if getegid() == gid:
+      return true
+    let count = getgroups(0, nil)
+    if count <= 0:
+      return false
+    var groups = newSeq[Gid](int(count))
+    let got = getgroups(count, cast[ptr array[0..255, Gid]](addr groups[0]))
+    for i in 0 ..< max(int(got), 0):
+      if groups[i] == gid:
+        return true
+    false
+
+  proc groupNameOf(gid: Gid): string =
+    let entry = getgrgid(gid)
+    if entry != nil and entry.gr_name != nil and entry.gr_name[0] != '\0':
+      $entry.gr_name
+    else:
+      $int64(gid)
+
+  proc userOfProcess(): tuple[name: string; primary: Gid; known: bool] =
+    let entry = getpwuid(getuid())
+    if entry == nil or entry.pw_name == nil or entry.pw_name[0] == '\0':
+      return ($int64(getuid()), Gid(0), false)
+    ($entry.pw_name, entry.pw_gid, true)
+
+  proc userListedInGroup(user: string; primary: Gid; gid: Gid): bool =
+    ## Whether the group database lists `user` in `gid`: as its primary
+    ## group, or among the group's members (`getgrgid(3)`'s `gr_mem`).
+    if primary == gid:
+      return true
+    let entry = getgrgid(gid)
+    if entry == nil or entry.gr_mem == nil:
+      return false
+    var i = 0
+    while entry.gr_mem[i] != nil:
+      if $entry.gr_mem[i] == user:
+        return true
+      inc i
+    false
+
+  proc groupOnlyAdmission(path: string; groupBit, otherBit: int):
+      RunQuotaMissingGroup =
+    ## `path`'s group, when its mode grants `groupBit` to the group and
+    ## withholds `otherBit` from everyone else, and this process is neither
+    ## its owner nor a member of its group.
+    var info: Stat
+    if lstat(path.cstring, info) != 0:
+      return
+    let mode = int(info.st_mode) and 0o7777
+    if (mode and groupBit) == 0 or (mode and otherBit) != 0:
+      return
+    if info.st_uid == geteuid() or processCarriesGid(info.st_gid):
+      return
+    let user = userOfProcess()
+    RunQuotaMissingGroup(found: true, gid: int64(info.st_gid),
+      name: groupNameOf(info.st_gid), path: path, mode: mode,
+      user: user.name,
+      userIsMember: user.known and
+        userListedInGroup(user.name, user.primary, info.st_gid))
+
+proc runQuotaMissingGroup*(endpoint: string): RunQuotaMissingGroup =
+  ## The group whose membership would admit this process to `endpoint`, or
+  ## `found: false` when the modes do not say (see the section above). The
+  ## directory is checked first: without search permission on it the
+  ## socket's own mode cannot even be read.
+  when defined(posix):
+    if endpoint.len == 0 or not endpoint.isAbsolute:
+      return
+    let directory = endpoint.parentDir
+    result = groupOnlyAdmission(directory, 0o010, 0o001)
+    if not result.found:
+      result = groupOnlyAdmission(endpoint, 0o020, 0o002)
+  else:
+    discard endpoint
+
+proc runQuotaMissingGroupHint*(missing: RunQuotaMissingGroup): string =
+  ## The refused hint that names the group, its path and the remedies. A
+  ## user the group database lists in the group gets the two remedies that
+  ## give a process the group; any other user is told it must be added
+  ## first, because neither remedy works before that.
+  let lead = "This process does not carry the group `" & missing.name &
+    "` (gid " & $missing.gid & ") that " & missing.path & " (mode " &
+    toOct(missing.mode, 4) & ") admits"
+  if missing.userIsMember:
+    lead & ": its user `" & missing.user & "` was added to the group after " &
+      "the session that started it began. Start a new login session, or " &
+      "run the command under `sg " & missing.name & " -c '<command>'`."
+  else:
+    lead & ", and its user `" & missing.user & "` is not a member of it. " &
+      "An administrator must add the user to `" & missing.name & "`; a " &
+      "login session started after that carries the group."
+
+proc serviceManagerRestartRemedy(): string =
+  ## How to restart the service manager a per-user daemon inherits its
+  ## groups from. On Linux the daemon is a transient unit of the user's
+  ## `systemd --user` manager (`systemd-run --user`), which `user@<uid>`
+  ## runs and which outlives every login session while the user lingers.
+  when defined(linux):
+    "as root, `systemctl restart user@" & $getuid() & ".service`, or " &
+      "reboot the host"
+  elif defined(posix):
+    "reboot the host"
+  else:
+    "sign out of every session of the user, or reboot the host"
+
+proc runQuotaDaemonMissingGroupHint*(missing: RunQuotaMissingGroup;
+                                     command = "build"): string =
+  ## The hint for a refusal met by the per-user repro-daemon itself while
+  ## it decides whether to host a ``command`` request (``build``,
+  ## ``watch``); ``missing`` is `runQuotaMissingGroup` read in the daemon's
+  ## process (``found: false`` when the modes do not say which group).
+  ##
+  ## NOT `runQuotaMissingGroupHint`: that one's remedies, a new login
+  ## session and `sg <group>`, act on the CALLER, and the daemon does not
+  ## take its groups from the caller. It inherits them from the service
+  ## manager that started it, which on Linux is the user's `systemd
+  ## --user`: that manager logged in before the user joined the group, and
+  ## it outlives every login session while the user lingers. Measured on a
+  ## fleet host on 2026-12-05: the caller carried `runquota`, the daemon
+  ## (child of a `systemd --user` running since before the grant) did not,
+  ## and only `--daemon off` built. So the hint names the group the daemon
+  ## lacks, says that a new login or `sg` does not reach the daemon, and
+  ## names the remedies that do: restarting that manager, and building
+  ## without the daemon.
+  ##
+  ## NOT EVERY DAEMON IS THE MANAGER'S. Where the manager cannot be reached
+  ## (no user bus), the launcher falls back to a detached fork, logged as
+  ## `backend=posix-fork`, and `repro daemon serve` runs one in the
+  ## starting process. Such a daemon took its groups from the session that
+  ## started it, so restarting the manager does nothing for it and
+  ## `repro daemon stop` does, provided the next daemon is started from a
+  ## session that carries the group. The worker that writes this hint cannot
+  ## tell the two apart (it has already taken the request's environment and,
+  ## on Linux, the caller's cgroup), so the hint names both and how to tell.
+  var reason = ""
+  if missing.found:
+    reason = "This repro-daemon does not carry the group `" &
+      missing.name & "` (gid " & $missing.gid & ") that " & missing.path &
+      " (mode " & toOct(missing.mode, 4) & ") admits"
+    if missing.userIsMember:
+      reason.add ", although its user `" & missing.user & "` is a " &
+        "member of it: it inherited its groups from what started it, " &
+        "normally the user's service manager, which logged in before the " &
+        "user was added."
+    else:
+      reason.add ", and its user `" & missing.user & "` is not a member " &
+        "of it. An administrator must add the user to `" & missing.name &
+        "` first."
+  else:
+    reason = "This repro-daemon may not connect to the socket: it " &
+      "inherited its groups from what started it, normally the user's " &
+      "service manager, which logged in before they last changed (for " &
+      "example, before its user was added to the endpoint's group)."
+  reason & " A new login session, or `sg` around the command, changes the " &
+    "caller's groups, not the daemon's. Restart the service manager that " &
+    "starts the daemon so it starts again with the user's current groups (" &
+    serviceManagerRestartRemedy() & "); a daemon started without one (its " &
+    "log says `backend=posix-fork`, or it was started by `repro daemon " &
+    "serve`) is replaced by `repro daemon stop` and a daemon started from " &
+    "a session that carries the group. Until then `--daemon=auto` runs " &
+    "the " & command & " in the caller's process, and `--daemon=off` does " &
+    "not use the daemon at all."
+
+proc runQuotaDaemonRefusedHint*(failure: RunQuotaEndpointFailure;
+                                command = "build"): string =
+  ## `runQuotaDaemonMissingGroupHint` for an endpoint failure met by the
+  ## daemon's own probe: the group is read from the endpoint's modes only
+  ## for a `refused` failure.
+  let missing =
+    if failure.kind == refRefused: runQuotaMissingGroup(failure.endpoint)
+    else: RunQuotaMissingGroup()
+  runQuotaDaemonMissingGroupHint(missing, command)
+
+proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
+  ## What the failure usually means, and what to do about it ("" when there
+  ## is nothing to add to the error's own words).
   case failure.kind
   of refRefused:
+    let missing = runQuotaMissingGroup(failure.endpoint)
+    if missing.found:
+      return runQuotaMissingGroupHint(missing)
     "This process does not carry the group that may connect to the " &
       "socket (for example, its user was added to the group after the " &
       "session started); start a new login session."
@@ -2771,6 +3091,26 @@ proc withRunQuotaHint(text: string; failure: RunQuotaEndpointFailure): string =
   let hint = runQuotaFailureHint(failure)
   if hint.len > 0: text & " " & hint else: text
 
+proc runQuotaEndpointErrorText*(endpoint: string; error: ref CatchableError;
+                                context = ""; lead = ""): string =
+  ## A failure to use the RunQuota endpoint, said the way the warning says
+  ## it: `cannot use the RunQuota daemon at <path>: EACCES (Permission
+  ## denied)<context>. <hint>`. Every error path that reaches the endpoint
+  ## outside the session open (`repro`'s auto-start, a daemon's own probe)
+  ## reports through this, so none of them surfaces the OS error's bare
+  ## `Permission denied` and the path alone.
+  ##
+  ## `lead`, when given, replaces the `cannot use the RunQuota daemon at
+  ## <path>: ` opening for a caller whose message already names the
+  ## endpoint; the classified reason, `context` and the hint follow it.
+  let failure = classifyRunQuotaFailure(endpoint, error)
+  var reason = runQuotaFailureReason(failure)
+  if lead.len > 0:
+    reason = lead & failure.errorName
+    if failure.detail.len > 0:
+      reason.add " (" & failure.detail & ")"
+  withRunQuotaHint(reason & context & ".", failure)
+
 proc runQuotaUnleasedFallback*(failure: RunQuotaEndpointFailure;
                                strict = runQuotaStrictRequested()):
     tuple[run: bool, message: string] =
@@ -2787,6 +3127,141 @@ proc runQuotaUnleasedFallback*(failure: RunQuotaEndpointFailure;
     runQuotaFailureReason(failure) & "; running the command without a lease.",
     failure) & " Set " & RunQuotaStrictEnvVar & "=1 to refuse instead.")
 
+# ---------------------------------------------------------------------------
+# A session whose connection to the SHARED PER-USER daemon fails before the
+# `Hello` completes goes through the launcher's adopt-or-start, then retries.
+#
+# The adopt-or-start is `adoptOrStartUserRunQuota` in `repro_cli_support`,
+# whose comment states its three cases. The per-user daemon exits by itself
+# once no client connection has been open for its idle period (`runquotad
+# --idle-exit-after`), so a session can
+# connect in the instant it is going: the connection is closed before its
+# `HelloOk`, or the socket is already gone, or nothing is listening yet. That
+# is the launcher's case 3 (a daemon holds the lifetime lock and does not
+# answer: wait for it to exit, then start this install's) or case 2 (nobody
+# holds it: start one), and it is not a reason to report the daemon
+# unreachable. Before this, the build's session made one `connectDefault` and
+# reported "runquota daemon unreachable" with a remedy to build or install a
+# `runquotad` that was present and working: observed on a pre-push gate whose
+# interface extraction connected while the shared daemon was idling out, with
+# a new daemon started by another invocation eight seconds later.
+#
+# WHY A HOOK. The adopt-or-start lives in `repro_cli_support`, which imports
+# this library; this library cannot import it back. So the CLI installs it
+# here once, at its module initialisation (`installRunQuotaLauncherHooks`),
+# before any build engine session can open; a program that links only this
+# library (a test, a tool) installs nothing and keeps the single connect.
+#
+# WHAT IS RECOVERED, AND WHAT IS NOT. Only a connection to the per-user
+# socket (`RUNQUOTA_SOCKET` equal to `runquota_ipc.userEndpoint`, the same
+# condition as `startAutoRunQuotaIfNeeded`'s first arm): a daemon at any
+# other endpoint is managed by whoever named it, and repro never starts a
+# replacement there. And only a failure before the daemon has answered: a
+# daemon that answers the `Hello` with an RQSP `Error` frame
+# (`RunQuotaRefusedError`, or a class socket's refusal) is alive and refuses
+# this client, and neither waiting nor restarting it changes its answer. The
+# retry is made once; whatever it raises is the session's error.
+# ---------------------------------------------------------------------------
+
+type
+  RunQuotaEndpointRecovery* = proc (): bool {.nimcall, gcsafe.}
+    ## Make a daemon answer at the per-user endpoint: adopt the one there,
+    ## wait for one that is exiting, or start this install's. Returns whether
+    ## a daemon now answers; `false` when the caller may not start one
+    ## (auto-start disabled, RunQuota bypassed, no `runquotad` to start).
+    ## Raises when the adopt-or-start fails, with an error that names the
+    ## socket and the lifetime lock. It may leave a hold on the daemon on
+    ## the calling thread (`holdRunQuotaDaemon`); `openRunQuotaSession`
+    ## releases one it did not find there.
+  RunQuotaDaemonLocator* = proc (): string {.nimcall, gcsafe.}
+    ## The `runquotad` this invocation would start, or "" when it finds
+    ## none. For the engine's diagnostic: a daemon that is present must not
+    ## be reported as one to build or install.
+
+var
+  runQuotaEndpointRecovery: RunQuotaEndpointRecovery = nil
+  runQuotaDaemonLocator: RunQuotaDaemonLocator = nil
+    ## Written once, by `installRunQuotaLauncherHooks` at the CLI's module
+    ## initialisation, before any thread that opens a session exists; read
+    ## only afterwards.
+
+proc installRunQuotaLauncherHooks*(recover: RunQuotaEndpointRecovery;
+                                   locate: RunQuotaDaemonLocator) =
+  ## Install the launcher's adopt-or-start and daemon search (see the
+  ## section above). Either may be `nil`: Windows has no per-user socket to
+  ## recover, and keeps its own start path.
+  runQuotaEndpointRecovery = recover
+  runQuotaDaemonLocator = locate
+
+proc locatedRunQuotaDaemonBinary*(): string =
+  ## The `runquotad` the installed locator finds, or "" when none is
+  ## installed or it finds none. Never raises: it only shapes a diagnostic.
+  var locate: RunQuotaDaemonLocator
+  {.cast(gcsafe).}:
+    locate = runQuotaDaemonLocator
+  if locate == nil:
+    return ""
+  try:
+    locate()
+  except CatchableError:
+    ""
+
+proc sessionUsesUserEndpoint*(): bool =
+  ## Whether the session connects to the shared per-user socket: an
+  ## inherited or published `RUNQUOTA_SOCKET` equal to `userEndpoint()`, or
+  ## a daemon-beside socket in its directory (`isBesideUserSocket`), which
+  ## the per-user adopt-or-start starts and recovers the same way.
+  when defined(windows):
+    false
+  else:
+    let socket = getEnv("RUNQUOTA_SOCKET")
+    if socket.len == 0:
+      return false
+    try:
+      let userSocket = userEndpoint().path
+      socket == userSocket or isBesideUserSocket(socket, userSocket)
+    except CatchableError:
+      # A malformed `RUNQUOTA_USER_ENDPOINT_DIR`: the adopt-or-start would
+      # refuse it too, and the connect error already stands.
+      false
+
+proc connectSessionClient(endpoint: string): RunQuotaClient =
+  ## `connectDefault`, recovering the per-user endpoint once (see above).
+  try:
+    return connectDefault()
+  except RunQuotaRefusedError, ClassSocketRefusedError:
+    # The daemon answered, and its answer was no.
+    raise
+  except CatchableError as first:
+    var recover: RunQuotaEndpointRecovery
+    {.cast(gcsafe).}:
+      recover = runQuotaEndpointRecovery
+    if recover == nil or not sessionUsesUserEndpoint():
+      raise
+    let firstError = first
+    # A hold this thread did not have before belongs to this recovery: the
+    # session's own connection keeps the daemon from then on, and nothing
+    # else on this thread would ever release it.
+    # Released on EVERY path out, not only after a successful retry: the
+    # adopt-or-start can take a hold and then raise (its deadline) or leave
+    # no daemon answering, and a hold left behind on a pooled build thread
+    # would keep that daemon from ever idling out.
+    let heldBefore = holdsAdoptedDaemon()
+    try:
+      var recovered = false
+      try:
+        recovered = recover()
+      except CatchableError as failed:
+        failed.msg = failed.msg & " (the build's session had failed to " &
+          "connect to " & endpoint & ": " & firstError.msg & ")"
+        raise
+      if not recovered:
+        raise firstError
+      result = connectDefault()
+    finally:
+      if not heldBefore:
+        releaseAdoptedDaemonHold()
+
 proc openRunQuotaSession*(name = "reprobuild action";
                           version = "0.1.0"; project = "";
                           entryPoint = ""): ReproRunQuotaSession =
@@ -2795,12 +3270,16 @@ proc openRunQuotaSession*(name = "reprobuild action";
   ## these are empty, so a caller that wants the variables to win reads
   ## them first (`buildSizingDeclaration`).
   ##
+  ## A connection to the shared per-user daemon that fails before its
+  ## `Hello` completes goes through the launcher's adopt-or-start and is
+  ## retried once (`connectSessionClient`).
+  ##
   ## Raises ``ReproRunQuotaConnectError`` carrying the classified failure,
   ## so a caller that falls back can say why (``runQuotaUnleasedFallback``).
   result = ReproRunQuotaSession()
   let endpoint = resolvedRunQuotaEndpoint()
   try:
-    result.client = connectDefault()
+    result.client = connectSessionClient(endpoint)
     result.session = result.client.registerSession(name, version, project,
       entryPoint)
     result.nextCandidateId = 1'u64
@@ -2811,6 +3290,106 @@ proc openRunQuotaSession*(name = "reprobuild action";
     var raised = newException(ReproRunQuotaConnectError, err.msg)
     raised.failure = classifyRunQuotaFailure(endpoint, err)
     raise raised
+
+proc runQuotaSessionUnreachableText(underlying, endpoint,
+                                    daemonBinary: string): string =
+  ## The human part of `runQuotaSessionUnreachableMessage`.
+  ##
+  ## IT TELLS THE OPERATOR TO BUILD OR INSTALL A DAEMON ONLY WHEN NONE WAS
+  ## FOUND. With one present the remedy said the same thing anyway -- build
+  ## the sibling, set `RUNQUOTAD_BIN`, install it -- and an operator whose
+  ## `runquotad` was there and working had nothing to act on but the bypass
+  ## when its connection reached a per-user daemon in the instant that daemon
+  ## was idling out.
+  ## The first sentence is unchanged, because release smoke checks look for
+  ## it.
+  result = "runquota daemon unreachable and bypass is disabled. " &
+    "Underlying error: " & underlying & ". "
+  const bypassRemedy = "bypass runquota explicitly with `--no-runquota` or " &
+    "`REPROBUILD_NO_RUNQUOTA=1`."
+  if daemonBinary.len == 0:
+    result.add "Searched for runquotad binary on PATH, " &
+      "$RUNQUOTAD_BIN, and ../runquota/build/bin/ relative to " &
+      "repro.exe. Remediation: " &
+      "(a) build the sibling runquota daemon (e.g. " &
+      "`cd ../runquota && just build`); " &
+      "(b) set $RUNQUOTAD_BIN to an absolute path; " &
+      "(c) install runquotad system-wide and re-run; " &
+      "(d) " & bypassRemedy
+    return
+  let where = if endpoint.len > 0: endpoint else: "its endpoint"
+  result.add "The runquotad this invocation found is " & daemonBinary &
+    ", so the binary is not what is missing: the daemon at " & where &
+    " did not serve this build's connection. "
+  var remedies: seq[string] = @[]
+  let autoStart = getEnv("REPROBUILD_AUTO_RUNQUOTA", "1").normalize
+  if autoStart in ["0", "false", "no", "off"]:
+    remedies.add "let repro start that runquotad itself: " &
+      "REPROBUILD_AUTO_RUNQUOTA=" & getEnv("REPROBUILD_AUTO_RUNQUOTA") &
+      " turns its auto-start off"
+  let perUserLog =
+    when defined(posix):
+      if sessionUsesUserEndpoint() and endpoint.len > 0:
+        userDaemonLogPath(endpoint)
+      else: ""
+    else: ""
+  if perUserLog.len > 0:
+    remedies.add "read what the shared per-user daemon reported in " &
+      perUserLog & ", and re-run"
+  else:
+    remedies.add "start the daemon at " & where &
+      " (`runquota daemon start`, or the host service) or unset the " &
+      "RUNQUOTA_SOCKET that names it, and re-run"
+  remedies.add bypassRemedy
+  result.add "Remediation: "
+  for i, remedy in remedies:
+    if i > 0: result.add "; "
+    result.add "(" & $char(ord('a') + i) & ") " & remedy
+  if not result.endsWith("."):
+    result.add "."
+
+proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
+                                        daemonBinary = locatedRunQuotaDaemonBinary()):
+    string =
+  ## The build engine's error when it must have a lease and cannot open a
+  ## session (`fallbackToRunQuotaBypass` is false). `underlying` is the
+  ## session's error, `endpoint` the endpoint it used ("" when unknown), and
+  ## `daemonBinary` the `runquotad` this invocation would start ("" when
+  ## none was found).
+  ##
+  ## The text (`runQuotaSessionUnreachableText`) ends with one record line
+  ## (`repro_runquota/session_unavailable`) carrying the same three facts.
+  ## The pre-push gate and `repro lock refresh` recognise the failure by it,
+  ## never by this wording, and say that RunQuota, not the recipe, could not
+  ## serve the solve (Unified-Locking-And-Hooks.md §13.5, "A solve RunQuota
+  ## could not serve", amended 2026-12-04).
+  runQuotaSessionUnreachableText(underlying, endpoint, daemonBinary) & "\n" &
+    runQuotaSessionUnavailableRecord(RunQuotaSessionUnavailable(
+      endpoint: endpoint, daemonBinary: daemonBinary,
+      underlying: underlying))
+
+proc runQuotaSessionRefusedMessage*(failure: RunQuotaEndpointFailure): string =
+  ## The build engine's error when it must have a lease and the endpoint
+  ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`). Unlike
+  ## `runQuotaSessionUnreachableMessage` it offers no daemon to build,
+  ## install or start -- one is there -- but the classified reason and the
+  ## hint that names the group this process lacks. The first sentence is
+  ## the same, because release smoke checks look for it.
+  ##
+  ## It ends with the same record line as
+  ## `runQuotaSessionUnreachableMessage`: a refused endpoint did not serve
+  ## the session either, and the pre-push gate and `repro lock refresh` must
+  ## not blame the recipe for it (Unified-Locking-And-Hooks.md §13.5, "A
+  ## solve RunQuota could not serve"). Its `underlying` is the classified
+  ## reason; the hint is in the text above it. No `runquotad` was looked
+  ## for, so `daemon-binary` is empty.
+  let reason = runQuotaFailureReason(failure)
+  "runquota daemon unreachable and bypass is disabled. Underlying error: " &
+    withRunQuotaHint(reason & ".", failure) &
+    " Otherwise bypass runquota explicitly with `" & RunQuotaBypassFlag &
+    "` or `REPROBUILD_NO_RUNQUOTA=1`.\n" &
+    runQuotaSessionUnavailableRecord(RunQuotaSessionUnavailable(
+      endpoint: failure.endpoint, underlying: reason))
 
 proc runQuotaEndpointText*(): string
   ## Defined below, with the queue diagnostics.
@@ -3060,11 +3639,15 @@ proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
         cleanupErr.msg)
       unresolved.add("lease " & $lease.id.value)
     if cleanupFailures.len == 0:
+      if launched:
+        raise newException(ReproRunQuotaRolledBackLaunchError, err.msg, err)
       raise err
     var message = err.msg & "; cleanup after the failed launch also failed: " &
       cleanupFailures.join("; ")
     if unresolved.len > 0:
       message.add("; unresolved: " & unresolved.join(", "))
+    if launched:
+      raise newException(ReproRunQuotaRolledBackLaunchError, message, err)
     raise newException(ReproRunQuotaError, message, err)
 
 proc startWithRunQuota*(session: ReproRunQuotaSession;
@@ -3077,6 +3660,9 @@ proc startWithRunQuota*(session: ReproRunQuotaSession;
     let lease = session.session.leaseWaiting(session.parent, request)
     return session.startGrantedWithRunQuota(lease, command)
   except ReproRunQuotaDeadlockError:
+    raise
+  except ReproRunQuotaRolledBackLaunchError:
+    # Keeps its kind: the command did start before it was rolled back.
     raise
   except CatchableError as err:
     raise newException(ReproRunQuotaError, err.msg)
@@ -3114,7 +3700,7 @@ proc offerDecisions(session: ReproRunQuotaSession; candidateId: uint64;
         raise newException(ReproRunQuotaError,
           subLeaseDeniedText(request, parent, refusal.msg))
       stderr.writeLine(unusableParentText(parent, refusal.msg))
-      session.parent = none(LeaseId)
+      session.parent = none(ParentLeaseRef)
   (session.session.offerCandidates(
     [toCandidate(candidateId, request.toRunQuotaRequest())]), false)
 
@@ -3130,7 +3716,7 @@ proc parentRefused(session: ReproRunQuotaSession;
     return false
   stderr.writeLine(unusableParentText(session.parent.get(),
     decision.diagnostic.diagnosticText()))
-  session.parent = none(LeaseId)
+  session.parent = none(ParentLeaseRef)
   true
 
 proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
@@ -3170,6 +3756,9 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
           return ReproRunQuotaOffer(
             kind: rqokStarted,
             running: session.startGrantedWithRunQuota(decision.lease, command))
+        except ReproRunQuotaRolledBackLaunchError as err:
+          # Keeps its kind: the command did start before it was rolled back.
+          raise newException(ReproRunQuotaRolledBackLaunchError, err.msg)
         except CatchableError as err:
           raise newException(ReproRunQuotaError, err.msg)
       if decision.lease.active and decision.queued:
@@ -3345,6 +3934,11 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
   # invariant is what lets the rollback below account for every decision
   # without releasing anything twice.
   var unstarted = initTable[uint64, OfferedLease]()
+  # The request whose command is being started right now, or -1. A start
+  # that fails after its process was launched rolls that process back itself
+  # (``ReproRunQuotaRolledBackLaunchError``); the index is what lets the
+  # error below say which request it was.
+  var startingIndex = -1
   try:
     while processed < requests.len:
       # Sub-leases are asked for one at a time: `RequestSubLease` carries
@@ -3377,10 +3971,12 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           raise newException(ReproRunQuotaError,
             "runquota did not return a decision for offered candidate " & $cid)
         if decision.lease.active and not decision.queued:
+          startingIndex = inputIndex
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokStarted,
             running: session.startGrantedWithRunQuota(
               decision.lease, commands[inputIndex]))
+          startingIndex = -1
         elif decision.lease.active and decision.queued:
           result[inputIndex] = ReproRunQuotaOffer(
             kind: rqokQueued,
@@ -3420,9 +4016,11 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           waitAfterDenial(requests[inputIndex].label,
             requests[inputIndex].commandStatsId, deniedMessage,
             deniedRetryAttempts, firstDeniedMs, deniedRetryBackoff)
+          startingIndex = inputIndex
           result[inputIndex] = session.offerWithRunQuotaRetry(
             requests[inputIndex], commands[inputIndex], deniedRetryAttempts,
             deniedRetryBackoff, firstDeniedMs)
+          startingIndex = -1
       processed += chunk
   except CatchableError as err:
     # The partial ``result`` never reaches the caller, so nothing else can
@@ -3430,11 +4028,24 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
     # the initiating error's text and kind (a static-capacity deadlock stays a
     # deadlock -- the scheduler reports it as a build-level outcome). The
     # initiating exception itself rides along as ``parent``.
+    # Which requests had a process before the rollback cancels them: the
+    # caller reports those as commands that started, and every other one as
+    # never started.
+    var launchedInputs: seq[int]
+    for index, offer in result:
+      if offer.kind == rqokStarted and offer.running.active:
+        launchedInputs.add(index)
+    if startingIndex >= 0 and err of ReproRunQuotaRolledBackLaunchError:
+      launchedInputs.add(startingIndex)
     let rollback = rollbackBatchOwnership(result, unstarted)
     let message = err.msg & rollback
-    if err of ReproRunQuotaDeadlockError:
-      raise newException(ReproRunQuotaDeadlockError, message, err)
-    raise newException(ReproRunQuotaError, message, err)
+    var raised =
+      if err of ReproRunQuotaDeadlockError:
+        (ref ReproRunQuotaError)(newException(ReproRunQuotaDeadlockError,
+          message, err))
+      else: newException(ReproRunQuotaError, message, err)
+    raised.launchedInputs = launchedInputs
+    raise raised
 
 proc pollRunQuotaGrants*(session: ReproRunQuotaSession):
     seq[ReproRunQuotaGrant] =
@@ -3459,6 +4070,12 @@ type
     ## complete frame arrived inside the window, which on its own does not tell
     ## a quiet daemon from a wedged one -- ``probeRunQuotaLiveness`` does.
     frameReceived*: bool
+    requestDeferred*: bool
+      ## No frame, because the GrantNext this read needed could not be
+      ## written within the bound: the daemon was not draining its socket.
+      ## Nothing was sent and the connection is intact; the next read sends
+      ## it. Silence, like any other read that saw no frame -- reported so a
+      ## caller can say so, not so it can fail.
     grants*: seq[ReproRunQuotaGrant]
 
 proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
@@ -3470,6 +4087,13 @@ proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
   ## mid-restart) froze the build engine's scheduler loop with nothing on
   ## screen. This form returns after ``timeoutMs`` either way and keeps the
   ## GrantNext parked, so the caller can keep its own clock and say so.
+  ##
+  ## The bound covers sending the GrantNext as well. A daemon too busy to
+  ## take it within the bound is silence too (``requestDeferred``), judged by
+  ## the caller's clock like any other read that saw no frame; it is not an
+  ## error, since nothing was sent and the connection is intact. Only a
+  ## transport that is broken -- a closed peer, or a frame cut off part-way --
+  ## raises.
   if not session.active:
     raise newException(ReproRunQuotaError, "runquota session is not active")
   try:
@@ -3477,6 +4101,7 @@ proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
     case polled.kind
     of grantPollTimeout:
       result.frameReceived = false
+      result.requestDeferred = polled.writeDeferred
     of grantPollFrame:
       result.frameReceived = true
       for decision in polled.decisions:
@@ -3494,6 +4119,16 @@ proc probeRunQuotaLiveness*(session: ReproRunQuotaSession;
   ## A bounded status round trip on the session's own connection. ``true``
   ## proves the daemon is alive and answering; ``false`` is silence (or a
   ## dead connection). Never blocks longer than ``timeoutMs``.
+  ##
+  ## A silent probe leaves the session usable for the next grant poll: a
+  ## status request that could not be written within the bound was never
+  ## sent and takes no in-flight slot, and one whose answer did not arrive
+  ## in time gives its slot back, its late answer dropped (``runquota_client``
+  ## ``writeRequestFrame`` / ``abandonRequest``). Only a status request cut
+  ## off part-way breaks the connection (it is shut down); a later poll that
+  ## has to send a GrantNext then raises, and one still waiting on a GrantNext
+  ## already sent reads end of input, which is silence the caller's clock
+  ## ends like any other.
   if session.isNil or not session.active:
     return false
   try:

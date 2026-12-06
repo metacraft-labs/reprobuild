@@ -277,7 +277,8 @@ proc restoreWorkspace*(request: WorkspaceRestoreRequest;
     let present = queryGit(identity, @["-C", target, "cat-file", "-e",
         pin.revision & "^{commit}"])
     if present.code != 0:
-      discard git(identity, @["-C", target, "fetch", remoteName, pin.revision])
+      discard git(identity, @["-C", target, "fetch", "--end-of-options",
+        remoteName, pin.revision])
     discard git(identity, @["-C", target, "checkout", "--detach", pin.revision, "--"])
     let actual = git(identity, @["-C", target, "rev-parse", "HEAD"])
     if actual.toLowerAscii != pin.revision.toLowerAscii:

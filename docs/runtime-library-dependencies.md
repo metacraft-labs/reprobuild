@@ -219,6 +219,16 @@ declares a `runtimeLibrary` matching this host. `runtimeDeps:` carries
 "tools/libraries" together, so classifying by name would have been unreliable
 and invisible when wrong. A tool declares none and contributes none.
 
+**The join closes over the dependency graph.** A launcher's
+`runtimeLibraryDirs` lists the directory of every runtime library its
+program can load, not only those of its own `runtimeDeps:`. The join
+follows each dependency's own `runtimeDeps:` in turn, visits each package
+once (so a cycle ends), and keeps the first-seen order. When `someTool`
+needs `clingo` and `clingo` needs a library from a third prefix, the
+launcher lists both directories. The strategy-3 scripts and the Windows
+launcher hand their search path to the whole launched process, so the
+library `clingo` loads is found too.
+
 **An unresolved dependency raises.** A package that declares a runtime library
 for this host but has no realized prefix is a planner bug, and omitting its
 directory would produce a launcher that looks complete and dies at load time

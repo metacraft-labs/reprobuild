@@ -14,13 +14,17 @@
 ##
 ## The older git is a real binary, never a stub: the defect is in how a real
 ## git parses its arguments, and a stub would only restate this test's own
-## assumption. It is taken from ``REPRO_TEST_OLDER_GIT`` (for example
-## `nix build nixpkgs/nixos-23.05#git`, which provides git 2.40.1). The case
-## first checks that this binary really refuses
-## `checkout --detach --end-of-options <rev>`, so it cannot pass vacuously on
-## a git that is not old enough. When the variable is unset or does not name
-## an executable, the older-git case is reported as SKIPPED by name; the
-## current-git case and the injection case always run.
+## assumption. It is taken from ``REPRO_TEST_OLDER_GIT``, which the Linux dev
+## shell sets to git 2.39.5, the CI runners' git, built from its release
+## tarball (``nix/pkgs/older-git-for-tests.nix``). The case first checks that
+## this binary really refuses `checkout --detach --end-of-options <rev>`, so
+## it cannot pass vacuously on a git that is not old enough.
+##
+## Outside a Nix shell (the Windows suite has no Nix) the variable is unset
+## and the older-git case is reported as SKIPPED by name; the current-git and
+## injection cases always run. Inside a Linux Nix shell an unset or dangling
+## variable FAILS the case: that shell is meant to provide the older git, so
+## losing it would otherwise drop the coverage without anyone noticing.
 ##
 ## Falsifying mutations: dropping `--end-of-options` from the fetch lets the
 ## `--upload-pack` revision run its command, which creates the marker file;
@@ -142,13 +146,21 @@ suite "a lock-pinned producer fetch reads no lock value as an option":
   test "the pinned revision is checked out with an older git (REPRO_TEST_OLDER_GIT)":
     let older = getEnv("REPRO_TEST_OLDER_GIT")
     if older.len == 0 or not fileExists(older):
-      let reason = "the pinned revision is checked out with an older git: " &
-        "REPRO_TEST_OLDER_GIT " &
-        (if older.len == 0: "is unset" else: "names no file: " & older) &
-        "; set it to a git older than the fix needs, e.g. " &
-        "$(nix build --no-link --print-out-paths nixpkgs/nixos-23.05#git)/bin/git"
-      echo "SKIPPED: " & reason
-      skip(reason)
+      let missing = "REPRO_TEST_OLDER_GIT " &
+        (if older.len == 0: "is unset" else: "names no file: " & older)
+      if defined(linux) and existsEnv("IN_NIX_SHELL"):
+        # The Linux dev shell provides it (flake.nix), so its absence is a
+        # broken shell, not an environment without an older git.
+        checkpoint missing & ", but this Linux Nix shell must provide it " &
+          "(flake.nix devShells.default)"
+        fail()
+      else:
+        let reason = "the pinned revision is checked out with an older git: " &
+          missing & "; the Linux dev shell sets it, or set it to a git " &
+          "that refuses `checkout --detach --end-of-options <rev>` (git " &
+          "2.39.5 and 2.40.1 do)"
+        echo "SKIPPED: " & reason
+        skip(reason)
     else:
       let olderGit = absolutePath(older)
       checkpoint git(["--version"], olderGit)

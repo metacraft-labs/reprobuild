@@ -13,7 +13,7 @@
 ## link, an ACE granting Everyone write) and must change the outcome; the
 ## matching safe case beside it is the control.
 
-import std/[os, osproc, strutils, tempfiles, unittest]
+import std/[options, os, osproc, strutils, tempfiles, unittest]
 import repro_test_support/reasoned_skip
 
 import repro_core/canonical_work_dir
@@ -277,3 +277,214 @@ suite "canonical work trees: a key directory that is not ours falls back":
       skip("the per-user root on Windows is checked only for being a real " &
         "directory (the profile ACL admits only its user), so the double " &
         "refusal is constructed on POSIX")
+
+when defined(posix):
+  # The process-tree record (spec §"Canonical work trees", Concurrency): the
+  # lock is freed when the engine dies, but the tree it launched may still
+  # write. A dead engine is simulated by writing the record a live engine
+  # writes and releasing the lock without the release's cleanup; the trees
+  # are real processes in process groups of their own.
+
+  proc plantRecord(keyDir: string; identity: CanonicalWorkTreeIdentity) =
+    writeFile(keyDir / CanonicalWorkTreeRecordName,
+      encodeCanonicalWorkTree(identity))
+
+  proc ownGroupProcess(script: string): Process =
+    ## `poDaemon` puts the child in a process group of its own on POSIX
+    ## (`posix_spawnattr_setpgroup(0)`), as the engine's launches do.
+    startProcess("/bin/sh", args = ["-c", script], options = {poDaemon})
+
+  proc groupAlive(group: int): bool =
+    kill(Pid(-group), 0) == 0
+
+  proc waitGone(group: int): bool =
+    for _ in 0 ..< 200:
+      if not groupAlive(group): return true
+      sleep(25)
+    not groupAlive(group)
+
+  suite "canonical work trees: a recorded process tree holds the key":
+    test "a live recorded tree defers the next holder; once gone, it acquires":
+      let r = freshRoots("tree-live")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-tree", r.system, r.user)
+      require first.status == cwsAcquired
+      var tree = ownGroupProcess("exec sleep 60")
+      let pid = processID(tree)
+      check first.lease.recordCanonicalWorkTree(pid) == ""
+      let recorded = readFile(first.lease.keyDir / CanonicalWorkTreeRecordName)
+      let identity = decodeCanonicalWorkTree(recorded)
+      require identity.isSome
+      check identity.get().processGroup == pid
+      check identity.get().rootPid == pid
+      check canonicalWorkTreeVerdict(identity.get()) == ctvRunning
+      # The lock goes while the tree still runs, as when the engine dies:
+      # the record stays.
+      check "still has a running process" in
+        first.lease.releaseCanonicalWork(removeTree = false)
+      check not first.lease.isHeld
+      check readFile(first.lease.keyDir / CanonicalWorkTreeRecordName) ==
+        recorded
+      let held = tryAcquireCanonicalWork("k-tree", r.system, r.user)
+      check held.status == cwsBusy
+      check "still running" in held.reason
+      check ("process group " & $pid) in held.reason
+      tree.kill()
+      discard tree.waitForExit()
+      tree.close()
+      check waitGone(pid)
+      var after = tryAcquireCanonicalWork("k-tree", r.system, r.user)
+      require after.status == cwsAcquired
+      check not fileExists(after.lease.keyDir / CanonicalWorkTreeRecordName)
+      discard after.lease.releaseCanonicalWork(removeTree = false)
+
+    test "a group whose leader exited holds the key while a member runs":
+      let r = freshRoots("tree-member")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-member", r.system, r.user)
+      require first.status == cwsAcquired
+      let marker = r.base / "member.pid"
+      var leader = ownGroupProcess("sleep 60 & echo $! > '" & marker &
+        "'; exit 0")
+      let group = processID(leader)
+      let identity = canonicalWorkTreeIdentityOf(group)
+      discard leader.waitForExit()
+      leader.close()
+      let member = parseInt(readFile(marker).strip())
+      defer: discard kill(Pid(member), SIGKILL)
+      discard first.lease.releaseCanonicalWork(removeTree = false)
+      plantRecord(r.system / "k-member", identity)
+      # The leader is gone; its member is not, so the tree is running.
+      check canonicalWorkTreeVerdict(identity) == ctvRunning
+      check tryAcquireCanonicalWork("k-member", r.system, r.user).status ==
+        cwsBusy
+      check kill(Pid(member), SIGKILL) == 0
+      check waitGone(group)
+      check canonicalWorkTreeVerdict(identity) == ctvGone
+      var after = tryAcquireCanonicalWork("k-member", r.system, r.user)
+      check after.status == cwsAcquired
+      discard after.lease.releaseCanonicalWork(removeTree = false)
+
+    test "a release whose root exited while a member runs keeps the tree":
+      # The action's root exited and the engine saw it, but a process it
+      # started in its group (a backgrounded child) still writes the tree.
+      # Releasing then keeps the record and the work tree, frees the lock,
+      # and says why; the next holder waits until that process is gone.
+      let r = freshRoots("tree-straggler")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
+      require first.status == cwsAcquired
+      check emptyCanonicalWorkTree(first.lease) == ""
+      writeFile(first.lease.workDir / "written", "")
+      let marker = r.base / "straggler.pid"
+      let go = r.base / "straggler.go"
+      var root = ownGroupProcess("sleep 60 & echo $! > '" & marker &
+        "'; while [ ! -e '" & go & "' ]; do sleep 0.05; done; exit 0")
+      let group = processID(root)
+      check first.lease.recordCanonicalWorkTree(group) == ""
+      writeFile(go, "")
+      discard root.waitForExit()
+      root.close()
+      let member = parseInt(readFile(marker).strip())
+      defer: discard kill(Pid(member), SIGKILL)
+      let why = first.lease.releaseCanonicalWork(removeTree = true)
+      checkpoint(why)
+      check "still has a running process" in why
+      check ("process group " & $group) in why
+      check not first.lease.isHeld
+      check fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
+      check fileExists(first.lease.workDir / "written")
+      let held = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
+      check held.status == cwsBusy
+      check "still running" in held.reason
+      check kill(Pid(member), SIGKILL) == 0
+      check waitGone(group)
+      var after = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
+      require after.status == cwsAcquired
+      check not fileExists(after.lease.keyDir / CanonicalWorkTreeRecordName)
+      discard after.lease.releaseCanonicalWork(removeTree = false)
+
+    test "a release after the whole tree ended removes the record and tree":
+      # Control for the case above: no member outlives the root, so the
+      # release removes both, and the next holder acquires at once.
+      let r = freshRoots("tree-ended")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-ended", r.system, r.user)
+      require first.status == cwsAcquired
+      check emptyCanonicalWorkTree(first.lease) == ""
+      writeFile(first.lease.workDir / "written", "")
+      let go = r.base / "ended.go"
+      var root = ownGroupProcess("while [ ! -e '" & go &
+        "' ]; do sleep 0.05; done; exit 0")
+      let group = processID(root)
+      check first.lease.recordCanonicalWorkTree(group) == ""
+      writeFile(go, "")
+      discard root.waitForExit()
+      root.close()
+      check waitGone(group)
+      check first.lease.releaseCanonicalWork(removeTree = true) == ""
+      check not fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
+      check not dirExists(first.lease.workDir)
+      var after = tryAcquireCanonicalWork("k-ended", r.system, r.user)
+      check after.status == cwsAcquired
+      discard after.lease.releaseCanonicalWork(removeTree = false)
+
+    test "an incomplete record is not proved gone":
+      let r = freshRoots("tree-bad")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-bad", r.system, r.user)
+      require first.status == cwsAcquired
+      discard first.lease.releaseCanonicalWork(removeTree = false)
+      writeFile(r.system / "k-bad" / CanonicalWorkTreeRecordName,
+        "repro-canonical-work-tree v1\nprocess-group=12\n")
+      let held = tryAcquireCanonicalWork("k-bad", r.system, r.user)
+      check held.status == cwsBusy
+      check "not a complete record" in held.reason
+      check decodeCanonicalWorkTree("").isNone
+      check decodeCanonicalWorkTree("something else\n").isNone
+      # A field given twice does not stand in for a missing one.
+      let whole = encodeCanonicalWorkTree(CanonicalWorkTreeIdentity(
+        processGroup: 12, leaderStamp: "7", rootPid: 12, rootStamp: "7"))
+      check decodeCanonicalWorkTree(whole).isSome
+      check decodeCanonicalWorkTree(whole.replace("root-stamp=7\n",
+        "boot=\n")).isNone
+
+    test "a release that could not stop the tree keeps its record":
+      # The engine's teardown failed to stop the action: the lock is freed,
+      # but the record stays, so the next holder waits for the tree.
+      let r = freshRoots("tree-unstopped")
+      defer: cleanup(r.base)
+      var first = tryAcquireCanonicalWork("k-unstopped", r.system, r.user)
+      require first.status == cwsAcquired
+      var tree = ownGroupProcess("exec sleep 60")
+      let pid = processID(tree)
+      defer:
+        tree.kill()
+        discard tree.waitForExit()
+        tree.close()
+      check first.lease.recordCanonicalWorkTree(pid) == ""
+      check first.lease.releaseCanonicalWork(removeTree = false,
+        treeStopped = false) == ""
+      check not first.lease.isHeld
+      check fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
+      let held = tryAcquireCanonicalWork("k-unstopped", r.system, r.user)
+      check held.status == cwsBusy
+      check "still running" in held.reason
+
+    test "a tree whose root alone was recorded is gone when the root is":
+      var p = ownGroupProcess("exit 0")
+      let pid = processID(p)
+      let identity = CanonicalWorkTreeIdentity(rootPid: pid,
+        rootStamp: canonicalWorkTreeIdentityOf(pid).rootStamp)
+      discard p.waitForExit()
+      p.close()
+      check canonicalWorkTreeVerdict(identity) == ctvGone
+
+    when defined(linux):
+      test "a tree recorded under another boot is gone":
+        # This process is running, so only the boot can prove it gone.
+        var identity = canonicalWorkTreeIdentityOf(int(getpid()))
+        require identity.bootId.len > 0
+        check canonicalWorkTreeVerdict(identity) == ctvRunning
+        identity.bootId = "1"
+        check canonicalWorkTreeVerdict(identity) == ctvGone

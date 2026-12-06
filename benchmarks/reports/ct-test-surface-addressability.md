@@ -49,19 +49,19 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Measure | Value |
 |---|---|
-| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `b1350c46577c…` |
+| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `98880e5d312a…` |
 | Surface provenance | not declared ($CT_TEST_PROVENANCE was empty when this was measured) |
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 27,749 — 22,464 cases, 5,285 suites |
+| Items returned | 28,187 — 22,819 cases, 5,368 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,416 |
-| …addressable through the surface | **3,408 (99.77%)** |
-| Tracked static case count | 21,561 |
-| …addressable through the surface | **21,145 (98.07%)** |
-| Per-source case-count agreement | 3,399 of 3,408 agree with the independent scanner |
-| Distinct case identities vs case items | 22,444 distinct for 22,464 items — **18** colliding identities |
+| Tracked Nim suite sources | 3,479 |
+| …addressable through the surface | **3,471 (99.77%)** |
+| Tracked static case count | 21,913 |
+| …addressable through the surface | **21,497 (98.1%)** |
+| Per-source case-count agreement | 3,462 of 3,471 agree with the independent scanner |
+| Distinct case identities vs case items | 22,790 distinct for 22,819 items — **27** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -85,7 +85,7 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Source | Inventory | Surface |
 |---|---|---|
-| `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 3 | 2 |
+| `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 4 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim` | 5 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim` | 2 | 0 |
 | `libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim` | 38 | 34 |
@@ -93,7 +93,7 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | `tests/e2e/m68/t_e2e_repro_home_depends_on_topological.nim` | 5 | 4 |
 | `tests/integration/t_stdlib_python_tarball_arms_realize.nim` | 1 | 0 |
 | `tests/integration/t_windows_sh_leaves_path_unchanged.nim` | 4 | 1 |
-| `tests/unit/t_host_system_tools.nim` | 7 | 6 |
+| `tests/unit/t_host_system_tools.nim` | 9 | 8 |
 
 The reason and detail on every row, and the sites of every colliding identity, are in the JSON.
 

@@ -51,6 +51,7 @@ import repro_core
 import repro_core/host_nix_calls
 import repro_depfile
 import repro_interface_artifacts
+import repro_test_support
 import repro_test_support/owned_processes
 import repro_test_support/process_fixtures
 import repro_test_support/reasoned_skip
@@ -332,6 +333,13 @@ proc runConsumer(f: Fixture; g: BuildGraph;
   config.toolIdentityResolver = mkToolIdentityResolver(identity)
   runBuild(g, config)
 
+
+# A Nix tool's realisation is the graph helper image's `internal
+# nix-realise` process, run under the monitor the engine names; both sit
+# beside the graph-built engine, which this process therefore names as the
+# running one.
+discard useGraphBuiltEngine()
+
 suite "a Nix-realized tool is a provisioning edge with a receipt":
 
   test "the profile carries the receipt of a nix bakForeignProvision edge":
@@ -366,26 +374,32 @@ suite "a Nix-realized tool is a provisioning edge with a receipt":
       # `getCurrentDir()`, not `flake`: the resolver resolves against the working
       # directory as the OS reports it (`/private/tmp/…` on macOS).
       let edges = nixToolProvisioningEdges(use, f.storeRoot, getCurrentDir())
-      require edges.actions.len == 1
-      let edge = edges.actions[0]
-      check edge.kind == bakForeignProvision
-      check edge.argv.len == 2
-      check edge.argv[0] == "nix"
-      check edge.argv[1] == nixAcquisitionPlan(use).nixSelector
+      # The selector's `nix-eval` edge, then the `nix-realise` edge of the
+      # `drvPath` it writes (campaign M19 deliverable 5a).
+      require edges.actions.len == 2
+      let evaluation = edges.actions[0]
+      let edge = edges.actions[^1]
+      # The realisation is the graph helper's `internal nix-realise` process,
+      # run under the monitor (campaign M19 deliverable 5b).
+      check edge.kind == bakProcess
+      check "nix-realise" in edge.argv
+      check "--drv-path-file=" & evaluation.outputs[0] in edge.argv
       check edge.outputs == @[profile.provisioningReceipt]
       check edges.rootReceipt == profile.provisioningReceipt
-      # Resolved against the project directory, run from the tool store (the
-      # engine's GC-root ledger keys an action by id and `cwd`, so a per-store
-      # `cwd` is what lets a re-pin release the superseded realization).
-      check parseJson(edge.builtinText){"workspaceRoot"}.getStr() ==
-        getCurrentDir()
       check edge.cwd == f.storeRoot
-      check edge.networkMode == netFetch
-      # The flake a `.#…` selector is evaluated from is a declared input, so
-      # an edit to it misses the action cache rather than serving the old
-      # receipt (the helper's own report of these reads is attribution only).
-      check getCurrentDir() / "flake.nix" in edge.inputs
-      check getCurrentDir() / "flake.lock" in edge.inputs
+      check parseJson(edge.builtinText){"drvPathFile"}.getStr() ==
+        evaluation.outputs[0]
+      # The selector is resolved against the project directory, run from the
+      # tool store (the engine's GC-root ledger keys an action by id and
+      # `cwd`, so a per-store `cwd` is what lets a re-pin release the
+      # superseded realization).
+      check evaluation.argv[0] == NixEvalProvisionerName
+      check parseJson(evaluation.builtinText){"workspaceRoot"}.getStr() ==
+        getCurrentDir()
+      check evaluation.cwd == f.storeRoot
+      # A `.#…` selector is evaluated on every build, so an edit to the flake
+      # it names moves its `drvPath`; nothing keys on the flake's files.
+      check not evaluation.cacheable
 
   test "a consumer declares the receipt and is re-run by a new realization":
     if not HostRunsGate:
@@ -453,11 +467,17 @@ suite "a Nix-realized tool is a provisioning edge with a receipt":
 
       # Local source has no complete evaluator-owned identity, so running
       # its acquisition again must evaluate rather than reuse a cache entry.
+      # Since campaign M19 deliverable 5a the evaluation is its own edge; the
+      # realisation of an unchanged `drvPath` may be served.
       let repeat = runProvisioningEdges(edges, f.storeRoot)
+      let evaluated = repeat.resultFor(edges.actions[0].id)
       let edgeResult = repeat.resultFor(edges.rootId)
-      checkpoint("repeat edge status: " & $edgeResult.status)
+      checkpoint("repeat edge status: " & $evaluated.status & " / " &
+        $edgeResult.status)
       check not edges.actions[0].cacheable
-      check edgeResult.status == asSucceeded
+      check evaluated.status == asSucceeded
+      check evaluated.launched
+      check edgeResult.status in {asSucceeded, asCacheHit, asUpToDate}
       check realized in receiptPaths(profile.provisioningReceipt)
 
       # The realization is collected (its tool-store roots dropped, then the
@@ -558,7 +578,7 @@ suite "a Nix-realized tool is a provisioning edge with a receipt":
       f.checkReResolvesAfterEdit(flake, "tool/run.sh",
         toolScript(f.tag & "-after"))
 
-  test "an immutable remote pin retains cached acquisition and helper-free warm resolution":
+  test "an immutable remote pin retains a cached realisation and helper-free warm resolution":
     if not HostRunsGate:
       skip(PlatformSkipReason)
     else:
@@ -571,8 +591,17 @@ suite "a Nix-realized tool is a provisioning edge with a receipt":
           nixpkgsRev: CanonicalNixpkgsRev, nixpkgsNarHash: CanonicalNixpkgsNarHash)])
       let cold = resolveNixTool(use, f.storeRoot)
       let edges = nixToolProvisioningEdges(use, f.storeRoot, f.root)
-      require edges.actions[0].cacheable
+      # Since campaign M19 deliverable 5a a selector's evaluation runs on
+      # every build, with the host's Nix and not the helper; the realisation
+      # of its unchanged derivation is what is served.
+      require edges.actions.len == 2
+      check not edges.actions[0].cacheable
+      require edges.actions[^1].cacheable
       let repeat = runProvisioningEdges(edges, f.storeRoot)
+      check repeat.resultFor(edges.actions[0].id).launched
+      # A realisation that ran again says why it kept no record.
+      checkpoint "realisation's publish skip: " &
+        repeat.resultFor(edges.rootId).cachePublishSkipReason
       check repeat.resultFor(edges.rootId).status in {asUpToDate, asCacheHit}
       check not repeat.resultFor(edges.rootId).launched
       # A real non-executable file makes helper access fail. Warm resolution

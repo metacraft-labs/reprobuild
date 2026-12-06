@@ -6,7 +6,7 @@ Reprobuild is a single end-to-end build, dependency, environment, and workspace 
 
 ## Index of Replacement Guides
 
-- **[Build Systems (Bazel, Buck2, BuildXL, Tup)](./How-Repro-Replaces-Build-Systems-Like-Bazel-Buck2-BuildXL-and-Tup.md)**: Models the workspace as a type-checked DAG, executes sandboxed actions using a user-space filesystem interceptor shim, and answers cache checks from a host-wide shared-memory index over a per-edge disk store, with no daemon.
+- **[Build Systems (Bazel, Buck2, BuildXL, Tup)](./How-Repro-Replaces-Build-Systems-Like-Bazel-Buck2-BuildXL-and-Tup.md)**: Models the workspace as a type-checked DAG, observes every action's file accesses with a user-space interceptor shim (dependency tracking, not isolation), and answers cache checks from a host-wide shared-memory index over a per-edge disk store, with no daemon.
 - **[Environment & Service Managers (Nix, direnv, devenv, Process Compose, Spack, Conan)](./How-Repro-Replaces-Environment-and-Service-Managers-Like-Nix-Direnv-Devenv-and-Process-Compose.md)**: Configures and overlays locked environments on directory entry, resolves package constraints using a concretizer solver, and orchestrates background services.
 - **[Task Runners (Just, Make)](./How-Repro-Replaces-Task-Runners-Like-Just-and-Make.md)**: Exposes named automation tasks inside the activated dev-env.
 - **[Workspace Managers (repo, Git submodules)](./How-Repro-Replaces-Workspace-Managers-Like-Repo-and-Git-Submodules.md)**: Manages multi-repo checkouts through a workspace manifest.

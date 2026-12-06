@@ -109,17 +109,16 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # Same source-path resolver the app build and the `nim check` sweep use;
-# without it `io_mon`'s extracted `shm_queue` import does not resolve when
-# the sibling checkout is absent and the dev shell supplies it from the
-# Nix store. See scripts/check_nim_sources.sh.
+# without it a sibling package does not resolve when its checkout is absent
+# and the dev shell supplies it from the Nix store. See
+# scripts/check_nim_sources.sh.
 # shellcheck source=scripts/source_paths.sh
 source scripts/source_paths.sh
-SHM_QUEUE_SRC="$(resolve_shm_queue_src)"
 CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 ENTRYPOINTS_SRC="$(resolve_entrypoints_src)"
 CONFUTILS_SRC="$(resolve_confutils_src)"
 BEARSSL_SRC="$(resolve_bearssl_src)"
-export SHM_QUEUE_SRC CLI_SPEC_SRC ENTRYPOINTS_SRC CONFUTILS_SRC BEARSSL_SRC
+export CLI_SPEC_SRC ENTRYPOINTS_SRC CONFUTILS_SRC BEARSSL_SRC
 
 mkdir -p build/nimcache
 

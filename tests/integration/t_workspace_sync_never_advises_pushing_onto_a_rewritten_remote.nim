@@ -175,13 +175,17 @@ proc advisesPush(reason: string): bool =
   ## forbid it — so ``"push" in reason`` would condemn the fixed wording and
   ## the test would pass for the wrong reason in both directions. So: find
   ## each "push", walk back to the start of the quoted command it sits in,
-  ## and ask whether that command is a ``git`` invocation. "run 'git -C x
-  ## push'" is one; "do NOT push" is not.
+  ## and ask whether that command is a ``git`` invocation. "run `git -C x
+  ## push`" is one; "do NOT push" is not. A command that names a path is set
+  ## in backticks, the quotes inside being the path's own
+  ## (Unified-Locking-And-Hooks.md §"The named command must RUN where the
+  ## message is printed", rule 3); the path-free ones are still in '…', so
+  ## either character opens a command.
   let lowered = reason.toLowerAscii()
   var idx = lowered.find("push")
   while idx >= 0:
     let before = lowered[max(0, idx - 60) ..< idx]
-    let quoteAt = before.rfind('\'')
+    let quoteAt = max(before.rfind('\''), before.rfind('`'))
     let command = if quoteAt >= 0: before[quoteAt + 1 .. ^1] else: before
     if command.strip().startsWith("git "):
       return true

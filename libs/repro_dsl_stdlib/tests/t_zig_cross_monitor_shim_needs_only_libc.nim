@@ -157,7 +157,7 @@ proc emitShimEdge(dir: string): BuildActionDef =
   ## The monitor-shim compile `repro.nim` emits under `--target=<Glibc>`,
   ## in a fresh registry, with the version-script edge it orders after.
   ## Mirrors `repro.nim` (`linuxShimDefines(triple)` & `release` less
-  ## `ioMonGlibcPrivateHeap`, the `--strip-debug` / soname `passL`, the
+  ## `ioMonGlibcPrivateHeap`, the soname `passL`, the
   ## merged version script).
   let saved = getEnv("REPRO_VARIANTS")
   putEnv("REPRO_VARIANTS", "targetTriple=" & Glibc)
@@ -188,7 +188,7 @@ proc emitShimEdge(dir: string): BuildActionDef =
           siblingSrc("STACKABLE_HOOKS_SRC", "nim-stackable-hooks"),
           siblingSrc("SHM_GSET_SRC", "nim-shm-gset")],
         passL = @["-Wl,--version-script=" & versionScript.outputs[0],
-          "-Wl,--strip-debug", "-Wl,-soname," & ShimFileName],
+          "-Wl,-soname," & ShimFileName],
         extraInputs = @[versionScript.outputs[0]],
         after = @[versionScript],
         nimcache = "build/nimcache/repro_monitor_shim")

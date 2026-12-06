@@ -203,6 +203,8 @@ const
   installMirrorFixtureRoot = "build/test-fixtures/install-mirror-runtime"
   preloadHostAllocatorFixtureRoot =
     "build/test-fixtures/preload-host-allocator"
+  foreignPreloadGuardFixtureRoot =
+    "build/test-fixtures/foreign-preload-guard"
   windowsKillBeforeFlushFixtureRoot =
     "build/test-fixtures/windows-kill-before-flush"
 
@@ -697,7 +699,12 @@ const
         TestGraphArtifact(
           path: preloadHostAllocatorFixtureRoot &
             "/liballocating_clock_hook.so",
-          actionId: "reprobuild.test_fixtures.allocating_clock_hook")])]
+          actionId: "reprobuild.test_fixtures.allocating_clock_hook")]),
+    TestGraphArtifacts(
+      source: "tests/integration/t_run_tests_strips_foreign_preload.nim",
+      artifacts: @[TestGraphArtifact(
+        path: foreignPreloadGuardFixtureRoot & "/libself_hiding_preload.so",
+        actionId: "reprobuild.test_fixtures.self_hiding_preload")])]
     else: @[]) & (when defined(linux) or defined(macosx): @[
     # Linux and macOS, where the producing edge is declared (there is no Nix
     # package on Windows; both gates skip there).
@@ -960,11 +967,11 @@ proc linuxShimDefines(zigTriple: string): seq[string] =
   ##   runs the shim this edge produces inside a program that reads the clock
   ##   under its allocator lock.
   ##
-  ## io-mon passes ``ioMonGlibcPrivateHeap`` when the build host's C runtime
-  ## is glibc (``getconf GNU_LIBC_VERSION``). This edge builds for the build
-  ## host or for a zig ``*-linux-gnu*`` target, which are glibc on every
-  ## platform the repository ships, so the define is withheld only from a
-  ## musl target.
+  ## io-mon's ``build_shim.sh`` passes ``ioMonGlibcPrivateHeap`` on every
+  ## Linux build, because its Linux shim is glibc-only. This edge builds for
+  ## the build host or for a zig ``*-linux-gnu*`` target, which are glibc on
+  ## every platform the repository ships, so the define is withheld only from
+  ## a musl target.
   result = @["useMalloc"]
   if "musl" notin zigTriple:
     result.add("ioMonGlibcPrivateHeap")

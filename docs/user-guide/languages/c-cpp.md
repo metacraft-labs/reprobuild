@@ -115,9 +115,16 @@ package my_pkg:
     discard
 ```
 
-The `c-cpp-make` convention recognizes the Makefile layout and emits
-per-source compile + final link actions matching what `make` would
-produce, without invoking `make` itself (Option B heuristic).
+The `c-cpp-make` convention reads the rule database `make` itself
+evaluates (`make --print-data-base --dry-run`, run as a monitored
+action in a scratch copy of the package) and lifts the rules it
+recognizes (per-source compile, link, archive and `install`) into
+per-source Reprobuild actions. Variable values and conditional source
+lists are therefore the ones `make` computes. A Makefile with any rule
+the convention does not recognize, such as a code-generation recipe, a
+recursive `$(MAKE)` call or a target-specific flag the lift cannot
+apply, is built by running `make` for the whole package. The
+convention never approximates a Makefile it cannot translate.
 
 Reference fixture:
 [`reprobuild-examples/c-cpp-make/binary/`](https://github.com/metacraft-labs/reprobuild-examples/tree/main/c-cpp-make/binary).

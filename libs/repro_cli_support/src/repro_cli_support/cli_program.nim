@@ -302,6 +302,26 @@ proc reproBuildFlagNames*(): seq[string] =
     if g.params[id].kind == cpkFlag:
       result.add(g.params[id].name)
 
+const reproBuildReportParam* = "writeReport"
+  ## The declared name of `repro build`'s `--write-report[=PATH]`
+  ## (`buildReportFlags` in `cli_description`): a parameter name for
+  ## ``reproBuildFlagNames(excluding = ...)``, not an argv word.
+
+proc reproBuildFlagNames*(excluding: openArray[string]): seq[string] =
+  ## ``reproBuildFlagNames()`` without the parameters ``excluding`` names:
+  ## for a command that hands its build every build flag but one it
+  ## answers itself (a sharded `repro test` names its own report with
+  ## `--write-report`, so its build must not write one there). A name that
+  ## is not one of `build`'s flags raises ``ValueError``, so a renamed flag
+  ## cannot silently stop being excluded.
+  let all = reproBuildFlagNames()
+  for name in excluding:
+    if name notin all:
+      raise newException(ValueError, "not a `repro build` flag: " & name)
+  for name in all:
+    if name notin excluding:
+      result.add(name)
+
 proc loadReproCommandLine*(argv: openArray[string];
                            conf: var ReproCommandLine;
                            origins: var ReproCommandLineOrigins): int =

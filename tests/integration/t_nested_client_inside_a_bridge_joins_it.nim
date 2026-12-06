@@ -39,7 +39,7 @@
 ##   statistics key of its own, so inside a bridge it reports each action as
 ##   a reporting-only sub-lease of the bridge's lease
 ##   (`RUNQUOTA_BRIDGE_LEASE`) under that action's command stats id: one
-##   thousandth of a slot and 4 KiB, which the host ledger never sees. The
+##   thousandth of a slot and no memory, which the host ledger never sees. The
 ##   action finds its own sub-lease while it runs, and the host ledger's held
 ##   CPU and memory are the same before the build and while the action runs.
 ##   Mutations: the engine not reporting, or reporting under the action's
@@ -276,7 +276,8 @@ echo "build-done"
     check mine{"parent_lease_id"}.getBiggestInt() ==
       bridge{"id"}.getBiggestInt()
     check mine{"resources"}{"cpu_milli"}.getBiggestInt() == 1
-    check mine{"resources"}{"memory_bytes"}.getBiggestInt() == 4096
+    # No memory of its own: it runs inside the bridge's reservation.
+    check mine{"resources"}{"memory_bytes"}.getBiggestInt() == 0
 
     # Nothing reached the host ledger: what it holds is the bridge's alone,
     # before the build and while the action runs.

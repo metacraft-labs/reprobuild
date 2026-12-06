@@ -1,4 +1,4 @@
-from repro_core/process_streams import drainStream
+from repro_core/process_streams import drainStream, drainStdoutAndStderr
 import std/[algorithm, json, options, os, osproc, sequtils, sets, streams, strtabs, strutils, tables, tempfiles, times, net, jsonutils]
 from std/sysrand import urandom
 
@@ -33,6 +33,9 @@ import repro_core/nix_store_identity
 from repro_core/process_exec import execCmdExCloseOnce
 import repro_core/paths as corepaths
 import repro_core/source_root
+from repro_core/cli_images import graphHelperImagePath
+from repro_cli_support/self_spawn_image import selfSpawnIoMonitorPath,
+  internalIoMonitorArgs
 import repro_core/installed_prefix_nim
 export installed_prefix_nim
 from repro_core/c_compiler import BuiltCCompilerPath,
@@ -1228,6 +1231,11 @@ proc enforcePathToolVersionRange(profile: PathOnlyToolProfile;
                                  useDef: InterfaceToolUse)
   ## Defined beside `enforceUsesVersionRange`.
 
+proc enforceUsablePathCCompiler(profile: PathOnlyToolProfile;
+                                useDef: InterfaceToolUse;
+                                probeCacheDir = "")
+  ## Defined beside `enforcePathToolVersionRange`.
+
 proc addPathToolNixDarwinSdkLibraryChannels*(
     profile: var PathOnlyToolProfile)
   ## Defined beside `addNixDarwinSdkLibraryChannels`.
@@ -1406,14 +1414,23 @@ proc pathModeExecutableName*(useDef: InterfaceToolUse): string =
 
 proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
                          lookup: SidecarPathLookup;
-                         holdToDeclaredRange = true): PathOnlyToolProfile =
-  ## ``holdToDeclaredRange``: refuse, with ``UsesVersionOutOfRange``, an
-  ## executable whose version probe reports a version outside the recipe's
-  ## declared ``uses:`` range (``enforcePathToolVersionRange``). Every host
-  ## ``$PATH`` lookup holds to it; only ``toolProfileFor``'s cross-repo
+                         hostPath = true;
+                         probeCacheDir = ""): PathOnlyToolProfile =
+  ## ``hostPath``: ``pathValue`` is the host's ``$PATH``, so what it yields
+  ## is checked before it is taken. An executable whose version probe
+  ## reports a version outside the recipe's declared ``uses:`` range is
+  ## refused with ``UsesVersionOutOfRange`` (``enforcePathToolVersionRange``),
+  ## and a C or C++ compiler driver that cannot compile a trivial C file the
+  ## way the C conventions invoke it is refused with
+  ## ``UnusableCCompilerOnPath`` (``enforceUsablePathCCompiler``). Every host
+  ## ``$PATH`` lookup does both; only ``toolProfileFor``'s cross-repo
   ## producer arm passes ``false``, because that search list is a sibling
   ## recipe's realized bin dirs, not the host's ``$PATH``, and a sibling's
-  ## realization is not range-checked on any other route either.
+  ## realization is not checked on any other route either.
+  ##
+  ## ``probeCacheDir``: where a compiler driver's passing probe is recorded,
+  ## so a later process does not compile the probe again
+  ## (``probeCCompiler``). Empty: the verdict is remembered in-process only.
   let searchList = splitPathList(pathValue)
   # The program a realization names, not the `uses:` selector
   # (`pathModeExecutableName`).
@@ -1445,8 +1462,9 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
       result.applySidecarProfile(sidecar)
       result.probes = collectConfiguredProbes(result.resolvedExecutablePath,
         useDef.packageSelector, useDef.executableName)
-      if holdToDeclaredRange:
+      if hostPath:
         enforcePathToolVersionRange(result, useDef)
+        enforceUsablePathCCompiler(result, useDef, probeCacheDir)
       addPathToolNixDarwinSdkLibraryChannels(result)
       refreshProfileIdentity(result)
       return
@@ -1475,8 +1493,9 @@ proc resolvePathOnlyTool(useDef: InterfaceToolUse; pathValue: string;
 
   result.probes = collectConfiguredProbes(resolved,
     useDef.packageSelector, useDef.executableName)
-  if holdToDeclaredRange:
+  if hostPath:
     enforcePathToolVersionRange(result, useDef)
+    enforceUsablePathCCompiler(result, useDef, probeCacheDir)
   addPathToolNixDarwinSdkLibraryChannels(result)
 
   refreshProfileIdentity(result)
@@ -2076,14 +2095,21 @@ proc uncacheableNixExpressionKey*(): string =
   ## Edge-Derived-Identities.md §7 rider): the Nix expression-closure
   ## scanner, which PREDICTED what the evaluator reads, was dropped before
   ## its replacement (the ``nix-eval`` / ``nix-realise`` edges, campaign
-  ## M19) exists. Binding the expression by anything less than what the
+  ## M19) existed. Binding the expression by anything less than what the
   ## evaluator read would reopen the false accept the scanner closed (an
-  ## edited imported ``.nix`` file, a bumped pin it reads, served stale), so
-  ## until M19 lands a Nix tool use with an ``expressionFile`` is
-  ## UNCACHEABLE: the tool-identity key and the Nix materialization key
-  ## carry this nonce, nothing is written under such a key, and no cache
-  ## entry is ever served for it. A selector-only use (no
-  ## ``expressionFile``) is keyed exactly as before the scanner existed.
+  ## edited imported ``.nix`` file, a bumped pin it reads, served stale).
+  ##
+  ## With those edges, a use that needs a fresh evaluation (an
+  ## ``expressionFile``, or a selector that is not content-locked:
+  ## ``requiresFreshNixEvaluation``) gets this nonce as its Nix
+  ## materialization key BEFORE anything is realised; its tool-identity key
+  ## is then a deterministic pre-key that is never looked up by itself.
+  ## Afterwards the record is keyed by what the realisation wrote
+  ## (``nixRealisedMaterializationKey``; the tool-identity key v8 completes
+  ## its pre-key with the receipts). Both fall back to this nonce when the
+  ## receipts cannot bind the realisation, so nothing is served then
+  ## either. ``t_nix_expression_closure_keys`` pins that no predicted key
+  ## serves such a use.
   var bytes: array[16, byte]
   if not urandom(bytes):
     raise newException(OSError,
@@ -2102,13 +2128,14 @@ proc nixMaterializationCacheKey*(useDef: InterfaceToolUse;
                                  plan: NixAcquisitionPlan;
                                  workspaceRoot: string):
     NixMaterializationKey =
-  ## An explicit local flake is mutable too: like an expressionFile, its
-  ## imports are absent from this predicted key, so it uses a fresh nonce.
-  ## ``workspaceRoot`` is the directory the selector is resolved against
-  ## (the helper request's ``workspaceRoot``): a selector whose text looks
-  ## remote is still local when Nix can read it as a path there
-  ## (``isMutableLocalNixSelector``).
-  ## Immutable remote selectors keep their keys and reuse.
+  ## A selector that is not content-locked is like an expressionFile: what it
+  ## evaluates (its registry, its flake and that flake's inputs) is absent
+  ## from this predicted key, so it uses a fresh nonce, and the record is
+  ## keyed by what it realised (``requiresFreshNixEvaluation``, campaign M19
+  ## deliverable 5a). Only a pinned nixpkgs selector keeps its predicted key
+  ## and reuse (``isContentLockedNixSelector``). ``workspaceRoot`` is the
+  ## directory the selector is resolved against (the helper request's
+  ## ``workspaceRoot``).
   ## v3 (2026-10-14). A plan with an ``expressionFile`` is uncacheable
   ## (``uncacheableNixExpressionKey``). A selector-only plan binds exactly
   ## the fields v1 bound before the expression-closure scanner existed --
@@ -2953,6 +2980,120 @@ proc enforcePathToolVersionRange(profile: PathOnlyToolProfile;
   let refusal = pathToolVersionRangeRefusal(profile, useDef)
   if refusal.len > 0:
     raise newException(UsesVersionOutOfRange, refusal)
+
+type
+  UnusableCCompilerOnPath* = object of OSError
+    ## A C or C++ compiler driver path mode found on the host's ``$PATH``
+    ## that fails ``probeCCompiler`` (``pathCCompilerUnusableRefusal``).
+    ## Like ``UsesVersionOutOfRange`` and ``UnwrappedNixCompilerOnPath``, a
+    ## subtype of ``OSError`` so every existing handler still catches it, and
+    ## distinct so callers can tell "this compiler is on PATH and refused"
+    ## from "this tool is absent".
+
+const PathCCompilerProbeArgs* = ["-MD", "-MF", "probe.d"]
+  ## The flags ``pathCCompilerUnusableRefusal`` adds to the probe compile:
+  ## the depfile flags every C convention's compile passes
+  ## (``conventions/c_cpp_direct.nim``: ``-MD -MF <obj>.d``). gcc 2.95 reads
+  ## ``-MD`` as its old no-argument form and the ``-MF`` operand as a second
+  ## input, so with ``-o`` it fails ("cannot specify -o with -c or -S and
+  ## multiple compilations"), as the recipe's own compile would. The depfile
+  ## is relative: the probe runs in its own scratch directory, and a fixed
+  ## operand keeps the probe's memo key stable.
+
+proc pathCCompilerUnusableRefusal*(profile: PathOnlyToolProfile;
+                                   useDef: InterfaceToolUse;
+                                   probeCacheDir = ""): string =
+  ## The refusal, or "", for a C or C++ compiler driver
+  ## (``NixCCompilerDriverNames``) path mode found on the host's ``$PATH``.
+  ##
+  ## Path mode takes the first match. On a host whose ``$PATH`` lists Free
+  ## Pascal's bundled gcc 2.95 ahead of every usable gcc, a recipe that
+  ## declared a bare ``uses: "gcc"`` -- no range for
+  ## ``pathToolVersionRangeRefusal`` to hold it to -- got gcc 2.95, and the
+  ## build failed inside the first compile action with gcc's own
+  ## "cannot specify -o with -c or -S and multiple compilations" (or, on the
+  ## Windows CI runner, ``nimbase.h: Invalid argument``), naming neither the
+  ## compiler nor its version.
+  ##
+  ## The resolved driver is now probed the way Reprobuild's own recipe
+  ## compile probes its compiler (``probeCCompiler``: the standard headers,
+  ## the host pointer width), plus the conventions' depfile flags
+  ## (``PathCCompilerProbeArgs``). A driver that fails is refused, naming the
+  ## path, the version it reports and its own failure. Like the other
+  ## path-mode refusals it is final: the next ``gcc`` on ``$PATH`` is not
+  ## tried, so which compiler a build uses still depends only on the
+  ## ``$PATH`` order, never on probe results. The verdict is memoised per
+  ## process on the compiler's path, size and mtime, so the probe runs once
+  ## per compiler binary, not once per action; a passing verdict is also
+  ## recorded in ``probeCacheDir`` when one is given. A failing one never is.
+  if profile.executableName notin NixCCompilerDriverNames:
+    return ""
+  let probe = probeCCompiler(profile.resolvedExecutablePath, probeCacheDir,
+    extraArgs = @PathCCompilerProbeArgs)
+  if probe.usable:
+    return ""
+  let version = realizedVersionOf(profile)
+  var detail = probe.detail
+  const maxDetail = 2000
+  if detail.len > maxDetail:
+    detail = detail[0 ..< maxDetail] & " [...]"
+  "tool-resolution failed: " & profile.executableName &
+    " requested by uses \"" & useDef.rawConstraint & "\" resolved on PATH to " &
+    profile.resolvedExecutablePath & ", which reports " &
+    (if version.len > 0: "version " & version
+     else: "no version") &
+    " and cannot compile a trivial C file that includes <stddef.h> with " &
+    "the depfile flags the C conventions pass (" &
+    PathCCompilerProbeArgs.join(" ") & "), so it is not used as the C " &
+    "compiler.\n  failure: " & detail.replace("\n", "\n    ") &
+    "\n  remedy: Put a usable `" & profile.executableName & "` ahead of it " &
+    "on PATH. " & pathModeRemedy(useDef)
+
+proc enforceUsablePathCCompiler(profile: PathOnlyToolProfile;
+                                useDef: InterfaceToolUse;
+                                probeCacheDir = "") =
+  ## Raise ``UnusableCCompilerOnPath`` for ``pathCCompilerUnusableRefusal``.
+  let refusal = pathCCompilerUnusableRefusal(profile, useDef, probeCacheDir)
+  if refusal.len > 0:
+    raise newException(UnusableCCompilerOnPath, refusal)
+
+proc refuseUnusablePathCompilerDrivers*(useDefs: openArray[InterfaceToolUse];
+                                        pathValue = getEnv("PATH");
+                                        probeCacheDir = "") =
+  ## Hold every C or C++ compiler driver among ``useDefs``
+  ## (``NixCCompilerDriverNames``) to path mode's host-``$PATH`` checks
+  ## without resolving a tool identity: a driver that resolves to an
+  ## unwrapped Nix compiler (``UnwrappedNixCompilerOnPath``), reports a
+  ## version outside its declared range (``UsesVersionOutOfRange``) or
+  ## cannot compile the conventions' command line
+  ## (``UnusableCCompilerOnPath``) is refused with the same message
+  ## ``toolProfileFor`` would give.
+  ##
+  ## For the routes that run a convention's actions against the caller's
+  ## ``$PATH`` with no resolved tools: path mode's standard-provider build
+  ## dispatches before tool identities are resolved, so its compile actions
+  ## ran ``gcc`` by bare name and a gcc 2.95 first on ``$PATH`` failed
+  ## inside the first compile, naming no compiler. A driver absent from
+  ## ``$PATH`` is not refused here: those routes have always left the
+  ## action to report a missing program, and a recipe may declare a driver
+  ## its conventions never run. Uses realized through an environment
+  ## prefix, or selected for their libraries, are not looked up on
+  ## ``$PATH`` by path mode at all, so they are skipped too.
+  for useDef in useDefs:
+    if useDef.environmentPrefixProvisioning.len > 0 or
+        selectsLibraryOutputs(useDef):
+      continue
+    if pathModeExecutableName(useDef) notin NixCCompilerDriverNames:
+      continue
+    try:
+      discard resolvePathOnlyTool(useDef, pathValue, nil,
+        probeCacheDir = probeCacheDir)
+    except UsesVersionOutOfRange, UnwrappedNixCompilerOnPath,
+        UnusableCCompilerOnPath:
+      raise
+    except OSError:
+      # Absent from $PATH: the action reports it, as before.
+      discard
 
 proc nixReceiptTextNamesProfile(receiptText: string;
                                 profile: PathOnlyToolProfile): bool =
@@ -6299,10 +6440,22 @@ type ProvisionEdgeRef = object
   kind: string            # "tarball" | "nix"
   executablePath: string  # nix: relative to the store path in the receipt
 
+proc nixToolEdgesFor(useDef: InterfaceToolUse;
+                     storeRoot, workspaceRoot: string): ProvisioningEdges
+  ## `nixToolProvisioningEdges` with its defaults, declared ahead of it.
+
 proc addNixProvisionEdge(edges: var ProvisioningEdges; useDef: InterfaceToolUse;
                          storeRoot: string): ProvisionEdgeRef =
-  ## A POSIX extractor package, provisioned through the Nix provisioner's
-  ## `bakForeignProvision` edge (the engine's own executor).
+  ## A POSIX extractor package (or a post-extraction step's tool), realised
+  ## through the same `nix-eval` / `nix-realise` pair as any Nix tool
+  ## (`nixToolProvisioningEdges`), resolved against this process's working
+  ## directory. Its realisation keeps this edge's own id and receipt, so an
+  ## extractor and the same package used as a tool do not share a receipt.
+  ##
+  ## It used to be one edge keyed on the selector's text and the lock
+  ## identity (`reprobuild.nix-provision.v1`), which served an unlocked
+  ## selector's previous realisation after its registry or flake moved
+  ## (campaign M19 deliverable 5a).
   let plan = nixAcquisitionPlan(useDef)
   let identity = provisionEdgeIdentity(NixProvisionerName,
     useDef.packageSelector, plan.declaredExecutablePath)
@@ -6310,28 +6463,30 @@ proc addNixProvisionEdge(edges: var ProvisioningEdges; useDef: InterfaceToolUse;
     identity[0 .. 11]
   let receipt = provisioningStateRoot(storeRoot) / "receipts" /
     (id & ".receipt")
-  let workspaceRoot = getCurrentDir()
   result = ProvisionEdgeRef(id: id, receipt: receipt, kind: NixProvisionerName,
     executablePath: plan.declaredExecutablePath)
   for existing in edges.actions:
     if existing.id == id:
       return
-  var action = builtinAction(bakForeignProvision, id,
-    governingLockIdentity = lockIdentityOutsideSolvedGraph(),
-    cwd = storeRoot,
-    outputs = [receipt],
-    commandStatsId = "repro nix provision edge",
-    # Resolved against this process's working directory, the same
-    # ``workspaceRoot`` the edge's text hands the helper.
-    cacheable = not requiresFreshNixEvaluation(plan.nixSelector,
-      plan.nixExpressionFile, workspaceRoot),
-    text = $(%*{"workspaceRoot": workspaceRoot,
-                "expressionFile": plan.nixExpressionFile}),
-    weakFingerprint = weakFingerprintFromText(
-      "reprobuild.nix-provision.v1\0" & plan.nixSelector & "\0" &
-      plan.lockIdentity))
-  action.argv = @[NixProvisionerName, plan.nixSelector]
-  edges.actions.add(action)
+  let pair = nixToolEdgesFor(useDef, storeRoot, getCurrentDir())
+  # The evaluation edges once each: two packages can share a selector's.
+  for i in 0 ..< pair.actions.len - 1:
+    let evaluation = pair.actions[i]
+    var present = false
+    for existing in edges.actions:
+      if existing.id == evaluation.id:
+        present = true
+    if not present:
+      edges.actions.add(evaluation)
+  var realisation = pair.actions[^1]
+  realisation.id = id
+  realisation.outputs = @[receipt]
+  realisation.commandStatsId = "repro nix provision edge"
+  # Its own record: the same realisation under the tool edge's id writes
+  # another receipt, so the two must not answer for each other.
+  realisation.weakFingerprint = weakFingerprintFromText(
+    digestHex(pair.actions[^1].weakFingerprint) & "\0" & id)
+  edges.actions.add(realisation)
 
 proc addTarballProvisionEdge(edges: var ProvisioningEdges;
                              alternatives: openArray[InterfaceToolUse];
@@ -6638,6 +6793,13 @@ var lastProvisionError {.threadvar.}: ref CatchableError
   ## and message -- rather than a flattened copy. The executor runs inline
   ## on the scheduler's thread.
 
+proc resetProvisionError*() =
+  ## Forget a provisioning executor's kept exception. A command's bootstrap
+  ## tool graph calls it after its run, so a failure there is never
+  ## re-raised as a later resolution's own (that resolution realises its
+  ## tool again and reports what it finds).
+  lastProvisionError = nil
+
 proc executeTarballProvisionEdge*(action: BuildAction): ActionResult {.gcsafe.} =
   ## The `"tarball"` provisioner's executor: realize the pinned archive into
   ## the tool store with the extractors the dependency edges realized, and
@@ -6783,16 +6945,110 @@ proc provisioningEngineConfig*(storeRoot: string;
   ## consulted. Every edge in it is a built-in except a pure flake's
   ## `nix-eval`, which runs `nix eval` (0.6 s of wall time measured, as
   ## light as the helper request it replaces; Edge-Derived-Identities.md
-  ## §5.3, the amendment "the `nix-eval` edge as built", item 6). No monitor
-  ## is wired, so that edge runs unmonitored here.
+  ## §5.3, the amendment "the `nix-eval` edge as built", item 6), and a Nix
+  ## tool's `nix-realise` edge, which runs the graph helper's
+  ## `internal nix-realise` (campaign M19 deliverable 5b).
+  ##
+  ## THE MONITOR a build runs process edges under: this engine's own
+  ## `internal io monitor` (`selfSpawnIoMonitorPath`), so a realisation is a
+  ## monitored process here too, and its daemon connection is graded as the
+  ## approved branch says. An image that cannot spawn the monitor (a library
+  ## consumer that is not the engine) wires none, and a monitored edge then
+  ## fails naming the missing driver rather than running unseen.
   let state = provisioningStateRoot(storeRoot)
   result = defaultBuildEngineConfig(state / "scratch", state / "cache")
   result.bypassRunQuota = true
   result.maxParallelism = 1
   result.forceRebuild = forceRebuild
   result.suppressTrace = true
+  let monitor = selfSpawnIoMonitorPath()
+  if monitor.len > 0:
+    result.monitorCliPath = monitor
+    result.monitorCliArgs = internalIoMonitorArgs
 
 proc registerNixEvaluationProvisioners*()
+
+# ---------------------------------------------------------------------------
+# The command's bootstrap tool graph (campaign M19 deliverable 5, part 5c-i).
+#
+# A command that resolves tool identities runs every tool's provisioning
+# edges as ONE graph, under its own engine configuration (its RunQuota
+# lease, its monitor, its trace), before it resolves the identities. The
+# resolution then reads the receipts that graph wrote instead of running a
+# private nested graph per tool, and the tool-identity key binds those
+# receipts instead of realising the tools again to compute itself.
+#
+# This registry is how the two halves meet: the command notes each receipt
+# its graph realised, and the resolver and the key binding read a noted
+# receipt as this command's realisation. A receipt that is not noted (a
+# command with no bootstrap graph, a resolution the graph did not cover) is
+# realised as before, by the private run.
+
+type CommandGraphReceipt = object
+  text: string
+    ## The receipt's bytes as the graph left them, read once when it ended.
+  cacheHit: bool
+    ## Whether the edge that wrote it was served from the action cache.
+
+var commandGraphReceipts {.threadvar.}: Table[string, CommandGraphReceipt]
+  ## Each receipt the command's bootstrap tool graph realised.
+  ##
+  ## A receipt's path names its tool, not the realisation: another pin of
+  ## the tool, another checkout sharing the store, or a nested build can
+  ## rewrite the file between the graph and the resolution that reads it.
+  ## So the TEXT the graph left is what is noted, and a receipt counts as
+  ## this command's only while the file still holds exactly that text
+  ## (`isCommandGraphReceipt`). Readers use the noted text; when the file has
+  ## moved on, they fall back to the private run, which realises this
+  ## command's own.
+
+proc receiptKey(receipt: string): string =
+  os.normalizedPath(absolutePath(receipt))
+
+proc readReceiptText(receipt: string): tuple[ok: bool; text: string] =
+  try: (ok: true, text: readFile(extendedPath(receipt)))
+  except IOError, OSError: (ok: false, text: "")
+
+proc noteCommandGraphReceipt*(receipt: string; cacheHit = false) =
+  ## Record that this command's bootstrap tool graph realised `receipt`,
+  ## with the text it left there and whether the edge that wrote it was a
+  ## cache hit. A receipt that cannot be read is not noted.
+  let read = readReceiptText(receipt)
+  if read.ok and read.text.len > 0:
+    commandGraphReceipts[receiptKey(receipt)] =
+      CommandGraphReceipt(text: read.text, cacheHit: cacheHit)
+
+proc forgetCommandGraphReceipt*(receipt: string) =
+  ## Stop treating `receipt` as this command's: its tool's resolution needs
+  ## a realisation the graph did not make (every output, for an executable
+  ## outside the default ones).
+  commandGraphReceipts.del(receiptKey(receipt))
+
+proc forgetCommandGraphReceipts*() =
+  ## Forget every noted receipt: the command is over, or a new bootstrap
+  ## graph is about to run.
+  commandGraphReceipts.clear()
+
+proc isCommandGraphReceipt*(receipt: string): bool =
+  ## Whether this command's bootstrap tool graph realised `receipt`, and the
+  ## file still holds the text it left there.
+  if receipt.len == 0:
+    return false
+  let key = receiptKey(receipt)
+  if not commandGraphReceipts.hasKey(key):
+    return false
+  let read = readReceiptText(receipt)
+  read.ok and read.text == commandGraphReceipts[key].text
+
+proc commandGraphReceiptText*(receipt: string): string =
+  ## The text the bootstrap graph left in `receipt` ("" when it is not
+  ## noted). Read it only after `isCommandGraphReceipt`.
+  commandGraphReceipts.getOrDefault(receiptKey(receipt)).text
+
+proc commandGraphReceiptCacheHit*(receipt: string): bool =
+  ## Whether the bootstrap graph's edge that wrote `receipt` was served
+  ## from the action cache (false for a receipt it did not write).
+  commandGraphReceipts.getOrDefault(receiptKey(receipt)).cacheHit
 
 proc runProvisioningEdges*(edges: ProvisioningEdges; storeRoot: string;
                            forceRebuild = false): BuildRunResult =
@@ -6867,11 +7123,18 @@ proc resolveTarballTool*(useDef: InterfaceToolUse; storeRoot: string;
     # it names -- the store is garbage-collectable and the cache does not
     # own it. The second attempt forces the subgraph to execute, which
     # re-realizes whatever is missing.
-    let run = runProvisioningEdges(edges, root, forceRebuild = attempt > 0)
-    raiseProvisioningFailure(run)
-    for item in run.results:
-      if item.id == edges.rootId:
-        actionCacheHit = item.status in {asCacheHit, asUpToDate}
+    #
+    # The command's bootstrap tool graph ran these very edges already: the
+    # first attempt reads what it wrote. A problem found below forces the
+    # second attempt, which runs them privately, as before.
+    if attempt == 0 and isCommandGraphReceipt(edges.rootReceipt):
+      actionCacheHit = commandGraphReceiptCacheHit(edges.rootReceipt)
+    else:
+      let run = runProvisioningEdges(edges, root, forceRebuild = attempt > 0)
+      raiseProvisioningFailure(run)
+      for item in run.results:
+        if item.id == edges.rootId:
+          actionCacheHit = item.status in {asCacheHit, asUpToDate}
     receipt = readTarballProvisionReceipt(edges.rootReceipt)
     # The receipt must name a prefix that carries what the package declares
     # NOW, its alias included. An edge record from before a package gained an
@@ -7045,6 +7308,12 @@ const
     "derivation path, is a hash of the derivation it computes from the " &
     "flake tree and its locked inputs, so that randomness cannot reach it " &
     "(operator decision, 2026-11-29)"
+  NixRealiseEntropyJustification = "Nix draws randomness for its own " &
+    "bookkeeping (temporary roots, connection state); the outputs are built " &
+    "by the Nix daemon from the derivation, in its sandbox, so the client's " &
+    "randomness cannot reach them, and the receipt holds only the realised " &
+    "store paths and the NAR hashes the store registered for them " &
+    "(operator decision, 2026-12-02)"
 proc nixConfDir(): string =
   ## The directory Nix reads its system configuration from: `NIX_CONF_DIR`,
   ## else `/etc/nix`. The edges set it explicitly, so the configuration they
@@ -7052,6 +7321,60 @@ proc nixConfDir(): string =
   let fromEnv = getEnv("NIX_CONF_DIR")
   os.normalizedPath(
     if fromEnv.len > 0: absolutePath(fromEnv) else: "/etc/nix")
+
+const
+  NixRealisePassthroughEnv* = ["NIX_CONFIG", "NIX_REMOTE",
+    "NIX_DAEMON_SOCKET_PATH", "NIX_STATE_DIR", "NIX_SSL_CERT_FILE",
+    "SSL_CERT_FILE", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+    ## The host variables a `nix-realise` edge's closed launch passes
+    ## (Edge-Derived-Identities.md §3.2, the amendment "configuration roots",
+    ## item 10, as built): the inline configuration, the store Nix talks to
+    ## and where its daemon listens, and the TLS roots and proxies a fetch
+    ## the client makes uses. Each is bound by value in a published record.
+  NixConfigRootLabel* = "nix-config"
+    ## The configuration root of Nix's system configuration directory
+    ## (`nixConfDir`): Edge-Derived-Identities.md §3.2, the amendment
+    ## "configuration roots", item 4.
+  NixUserConfigRootLabelPrefix* = "nix-user-config."
+    ## Followed by `<i>`: the configuration root of the directory of the
+    ## `i`-th file of Nix's user configuration list on this host
+    ## (`nixUserConfigFiles`), counting from 0.
+  NixUserConfigCredentials* = ["access-tokens.conf"]
+    ## The credential files each Nix user root declares
+    ## (`LogicalRoot.credentials`): bound by presence, never by content
+    ## (Edge-Derived-Identities.md §3.2, the amendment "configuration
+    ## roots", item 11, operator decision of 2026-12-05). A user
+    ## configuration commonly `!include`s its access tokens from this file.
+
+proc nixConfigurationRoots*(confDir: string;
+                            userFiles: openArray[string] = []):
+    seq[LogicalRoot] =
+  ## The configuration roots of a Nix edge that reads the system
+  ## configuration in `confDir` and the user files `userFiles`
+  ## (`nixUserConfigFiles`): `nix-config` at `confDir`, then
+  ## `nix-user-config.<i>` at the directory of the `i`-th user file. A
+  ## directory already declared, by an earlier user file or as `confDir`,
+  ## gets no second name: one root names it, and the key spells the file
+  ## by that root.
+  result = @[LogicalRoot(label: NixConfigRootLabel,
+    path: os.normalizedPath(absolutePath(confDir)), kind: lrkTracked)]
+  var seen = @[result[0].path]
+  for i, file in userFiles:
+    let dir = os.normalizedPath(absolutePath(parentDir(file)))
+    if dir in seen:
+      continue
+    # A root names a configuration directory, nothing broader: a user file
+    # kept directly in a home or a system directory (`NIX_USER_CONF_FILES=
+    # ~/nix.conf`) would make that whole directory a root of the
+    # invocation, rewriting every path text beneath it. Such a file gets no
+    # root, so a read of it is outside every root and its record stays on
+    # this host.
+    if lastPathPart(dir) != "nix":
+      continue
+    seen.add(dir)
+    result.add(LogicalRoot(label: NixUserConfigRootLabelPrefix & $i,
+      path: dir, kind: lrkTracked, credentials: @NixUserConfigCredentials))
 
 type
   NixEvalEdges* = object
@@ -7061,7 +7384,12 @@ type
     mode*: NixEvalMode
     actions*: seq[BuildAction]
     drvPathFile*: string
-      ## The last action's one output: the `drvPath`, with no newline.
+      ## The last action's first output: the `drvPath`, with no newline.
+    outputsFile*: string
+      ## A selector's only (`nixSelectorEvalEdges`): the last action's second
+      ## output, the outputs the realisation takes (`*`, or names joined by
+      ## commas). "" for an expression file, whose realisation takes every
+      ## output.
 
 proc nixEdgeEnvironment(confDir, dataHome: string): seq[string] =
   ## The environment entries every Nix edge runs with: the user's
@@ -7071,11 +7399,15 @@ proc nixEdgeEnvironment(confDir, dataHome: string): seq[string] =
   @NixEvalEnvironment & @["NIX_CONF_DIR=" & confDir,
     "NIX_DATA_HOME=" & dataHome]
 
-proc runHostNix(nix: string; args, environment: openArray[string]):
-    tuple[output: string; exitCode: int] =
+proc runHostNix(nix: string; args, environment: openArray[string];
+                workingDir = ""; mergeStderr = true):
+    tuple[output, errorOutput: string; exitCode: int] =
   ## Run the host's Nix with `hostNixEnvironment` (the caller's environment
   ## minus loader controls) overlaid with `environment` (`KEY=value`
-  ## entries), and return merged stdout/stderr and the exit code.
+  ## entries), in `workingDir` ("" is this process's), and return its output
+  ## and the exit code. With `mergeStderr` the output is stdout and stderr
+  ## merged and `errorOutput` is ""; without it, `output` is stdout alone and
+  ## `errorOutput` is stderr, both drained at once.
   ## Uncontrolled deliberately: a built-in edge runs the developer's own Nix
   ## against the developer's own store, as the `"nix"` provisioner's helper
   ## does.
@@ -7083,11 +7415,16 @@ proc runHostNix(nix: string; args, environment: openArray[string]):
   for entry in environment:
     let eq = entry.find('=')
     env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+  let options: set[ProcessOption] =
+    if mergeStderr: {poStdErrToStdOut} else: {}
   var p = uncontrolledStartProcess(nix, args = args, env = env,
-    options = {poStdErrToStdOut})
+    workingDir = workingDir, options = options)
   try:
-    let output = drainStream(p.outputStream)
-    result = (output: output, exitCode: p.waitForExit())
+    if mergeStderr:
+      result.output = drainStream(p.outputStream)
+    else:
+      (result.output, result.errorOutput) = drainStdoutAndStderr(p)
+    result.exitCode = p.waitForExit()
   finally:
     p.close()
 
@@ -7171,15 +7508,67 @@ proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
     result.exitCode = 1
     result.stderr = err.msg
 
+proc evaluateNixSelector(action: BuildAction; spec: JsonNode) =
+  ## The selector half of `executeNixEvalEdge`: write the selector's
+  ## derivation path, and the outputs its realisation takes, evaluated from
+  ## the workspace it is resolved against (`nixSelectorEvalArgs`). The
+  ## outputs are the selector's own specification when it carries one
+  ## (`^out,bin`, `^*`), and otherwise the ones `nix build` would realise
+  ## for it.
+  ##
+  ## THE CLIENT'S NIX CONFIGURATION, AS THE HELPER USES IT. A selector is
+  ## fetched as well as evaluated, and the configuration carries the
+  ## credentials a private flake's fetch presents (`access-tokens`) and the
+  ## registry an indirect reference resolves through. The `"nix"` helper ran
+  ## selectors with the requesting client's configuration for that reason, so
+  ## this edge does too; its data directory is still its own and empty, and
+  ## the settings that could undo a pure evaluation are pinned on the command
+  ## line (`NixSelectorEvalPinnedOptions`).
+  let selector = spec{"selector"}.getStr()
+  let workspaceRoot = spec{"workspaceRoot"}.getStr()
+  let outputsSpec = spec{"outputs"}.getStr()
+  if action.outputs.len != 2 or selector.len == 0 or workspaceRoot.len == 0 or
+      (outputsSpec.len > 0 and not isNixOutputsSpec(outputsSpec)):
+    raise newException(ValueError, "a " & NixEvalProvisionerName &
+      " edge for a selector names one selector, its workspace, at most one " &
+      "well-formed output specification, and two outputs: " & action.id)
+  for output in action.outputs:
+    createDir(parentDir(output))
+  let dataHome = spec{"dataHome"}.getStr()
+  resetEmptyDir(dataHome)
+  let run = runHostNix(spec{"nix"}.getStr(), nixSelectorEvalArgs(selector),
+    ["NIX_DATA_HOME=" & dataHome], workspaceRoot)
+  let evaluated =
+    try:
+      if run.exitCode != 0:
+        raise newException(NixEvalError, "exit " & $run.exitCode)
+      nixSelectorEvalResult(run.output)
+    except NixEvalError as err:
+      raise newException(OSError, "tool-resolution failed: nix evaluation " &
+        "of the selector " & selector & " (from " & workspaceRoot &
+        ") failed (" & err.msg & "): " & run.output.strip())
+  publishBuiltinFileOutput(action.outputs[0], evaluated.drvPath)
+  publishBuiltinFileOutput(action.outputs[1],
+    if outputsSpec.len > 0: outputsSpec else: evaluated.outputs.join(","))
+
 proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
-  ## The `"nix-eval"` provisioner's executor, for a mode-2 expression: write
-  ## its `drvPath`. The edge is never cacheable, so this runs on every build.
+  ## The `"nix-eval"` provisioner's executor: write the `drvPath` of a mode-2
+  ## expression, or of a selector (`evaluateNixSelector`). An expression's
+  ## edge is never cacheable, so it runs on every build; a selector's is
+  ## cacheable only when the selector is content-locked.
   result = ActionResult(id: action.id, launched: true,
     runQuotaBackend: "provision-" & NixEvalProvisionerName,
     dependencyPolicyKind: action.dependencyPolicy.kind)
   try:
     {.cast(gcsafe).}:
       let spec = nixEdgeSpec(action)
+      if spec{"selector"}.getStr().len > 0:
+        evaluateNixSelector(action, spec)
+        result.status = asSucceeded
+        result.exitCode = 0
+        result.evidence = PathSetEvidence(declaredInputs: action.inputs,
+          declaredOutputs: action.outputs)
+        return
       let expressionFile = spec{"expressionFile"}.getStr()
       if action.outputs.len != 1 or expressionFile.len == 0:
         raise newException(ValueError, "a " & NixEvalProvisionerName &
@@ -7214,6 +7603,154 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
     result.status = asFailed
     result.exitCode = 1
     result.stderr = err.msg
+
+proc nixBuildOutputPaths*(json, drv, outputs: string): seq[string] =
+  ## The store paths `nix build --json` reported on stdout for `drv^outputs`,
+  ## in the order Nix reported them, and nothing else. `outputs` is `*` or
+  ## output names joined by commas.
+  ##
+  ## Raises `ValueError` for anything that is not exactly that derivation's
+  ## requested outputs: not one result, another derivation, an output not
+  ## requested or one missing, or a path that is not the output's store path.
+  ## Nix names an output `<drv name>` for `out` and `<drv name>-<output>`
+  ## otherwise, so a path whose name does not follow from the derivation's is
+  ## refused too: a closure path (a dependency Nix fetched) can never pass.
+  let node =
+    try: parseJson(json)
+    except JsonParsingError, ValueError:
+      raise newException(ValueError, "not the JSON `nix build --json` " &
+        "writes: " & getCurrentExceptionMsg() & ": " & json.strip())
+  if node.kind != JArray or node.len != 1 or node[0].kind != JObject:
+    raise newException(ValueError, "expected one build result, got: " &
+      json.strip())
+  let entry = node[0]
+  let reported = entry{"drvPath"}.getStr()
+  if reported != drv:
+    raise newException(ValueError, "the result is for " &
+      (if reported.len > 0: reported else: "no derivation") & ", not " & drv)
+  let outs = entry{"outputs"}
+  if outs.isNil or outs.kind != JObject or outs.len == 0:
+    raise newException(ValueError, "the result for " & drv &
+      " names no outputs")
+  let wanted =
+    if outputs == "*": newSeq[string]()
+    else: outputs.split(',')
+  let storePrefix = PortableNixStoreDir & "/"
+  let drvBase = drv.extractFilename
+  # `<hash>-<name>.drv`: the name follows the 32-character hash and its dash.
+  let drvName =
+    if drvBase.len > 33 and drvBase[32] == '-':
+      drvBase[33 ..< drvBase.len - ".drv".len]
+    else:
+      raise newException(ValueError, "not a derivation path: " & drv)
+  for name, value in outs:
+    if wanted.len > 0 and name notin wanted:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " was not requested (" & outputs & ")")
+    if value.kind != JString:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " has no store path")
+    let path = value.getStr()
+    let base = path.extractFilename
+    let expectedName =
+      if name == "out": drvName else: drvName & "-" & name
+    if not path.startsWith(storePrefix) or
+        path.len <= storePrefix.len or
+        '/' in path[storePrefix.len .. ^1] or
+        base.len <= 33 or base[32] != '-' or
+        base[33 .. ^1] != expectedName:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " is not that output's store path: " & path)
+    if path in result:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " repeats " & path)
+    result.add(path)
+  for name in wanted:
+    if outs{name}.isNil:
+      raise newException(ValueError, "output " & name & " of " & drv &
+        " is missing from the result")
+
+proc runNixRealise*(drvPathFile, outputsFile, executable, receipt,
+                    nix: string): int =
+  ## The process of a Nix tool's `nix-realise` edge (``repro internal
+  ## nix-realise``, run by the graph helper image under the monitor): realise
+  ## the derivation its evaluation wrote, then write the receipt, each output
+  ## by store path and the NAR hash this store holds (`repro_core/
+  ## nix_receipt`), the output holding `executable` first.
+  ##
+  ## Edge-Derived-Identities.md §5.4, the amendment "5b", approved by the
+  ## operator on 2026-12-02. `nix build` asks the Nix daemon to build the
+  ## derivation (`BuildPathsWithResults`, measured). Under `sandbox = true`
+  ## the builder reads only the closure the derivation names, and the edge's
+  ## key binds that derivation, so the engine trusts this process's
+  ## connection to the daemon socket exactly when the store's realisation
+  ## policy keeps a record (`nixRealiseEndpoints`).
+  ##
+  ## The outputs are `outputsFile`'s (`*`, or names joined by commas), or
+  ## every output when it is "". Returns 0, or raises with what failed.
+  let drv =
+    try: readFile(drvPathFile).strip()
+    except IOError, OSError:
+      raise newException(OSError, "cannot read the derivation path the " &
+        "evaluation wrote, " & drvPathFile & ": " & getCurrentExceptionMsg())
+  if not (drv.startsWith(PortableNixStoreDir & "/") and
+      drv.endsWith(".drv")) or '\n' in drv:
+    raise newException(ValueError, drvPathFile &
+      " does not hold a derivation path: " & drv)
+  var outputs = "*"
+  if outputsFile.len > 0:
+    outputs =
+      try: readFile(outputsFile).strip()
+      except IOError, OSError:
+        raise newException(OSError, "cannot read the outputs the " &
+          "evaluation wrote, " & outputsFile & ": " & getCurrentExceptionMsg())
+    if not isNixOutputsSpec(outputs):
+      raise newException(ValueError, outputsFile &
+        " does not hold an output specification: " & outputs)
+  # The outputs are read from `--json` on stdout alone. Nix's progress goes
+  # to stderr, and on a store that has to fetch the closure it lists every
+  # path it will fetch, one store path per line. When that was merged into
+  # the output and read as the realisation, a cold store's receipt named the
+  # whole closure, and the unwrapped `gcc-*` (which sorts before
+  # `gcc-wrapper-*` and also holds `bin/gcc`) went first, and the recipe
+  # compile linked with the unwrapped compiler (`cannot find Scrt1.o`).
+  let run = runHostNix(nix, ["--extra-experimental-features", "nix-command",
+    "build", "--no-link", "--json", "--", drv & "^" & outputs], [],
+    mergeStderr = false)
+  if run.exitCode != 0:
+    raise newException(OSError, "nix build of " & drv & "^" & outputs &
+      " failed (exit " & $run.exitCode & "): " &
+      (run.errorOutput.strip() & "\n" & run.output.strip()).strip())
+  var outPaths =
+    try: nixBuildOutputPaths(run.output, drv, outputs)
+    except ValueError:
+      raise newException(OSError, "nix build of " & drv & "^" & outputs &
+        " did not report that derivation's outputs: " &
+        getCurrentExceptionMsg())
+  # The output holding the executable goes first. When the first output
+  # already holds it, nothing moves: an executable path present in two
+  # outputs (`bin/` in both `out` and `bin`) keeps the order Nix printed.
+  if executable.len > 0 and not fileExists(outPaths[0] / executable):
+    for i in 1 ..< outPaths.len:
+      if fileExists(outPaths[i] / executable):
+        let holder = outPaths[i]
+        outPaths.delete(i)
+        outPaths.insert(holder, 0)
+        break
+  # The NAR hashes are asked of the same Nix that realised the outputs, the
+  # edge's declared input, not whichever `nix` is first on `PATH`.
+  let text = formatNixReceipt(nixReceiptEntries(outPaths,
+    newNixStoreIdentities(nix = nix)))
+  createDir(parentDir(receipt))
+  # Written whole, then renamed: a reader never sees half a receipt.
+  let staging = receipt & ".tmp-" & $getCurrentProcessId()
+  try:
+    writeFile(staging, text)
+    moveFile(staging, receipt)
+  except CatchableError:
+    discard tryRemoveFile(staging)
+    raise
+  0
 
 proc registerNixEvaluationProvisioners*() =
   ## Install the `"nix-eval"` and `"nix-flake-archive"` executors on this
@@ -7377,10 +7914,84 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       netDestinations = ["nix://" & plan.expressionFile])
     eval.argv = @[NixEvalProvisionerName, plan.expressionFile]
     result.actions = @[eval]
+  # Every edge here reads Nix's system configuration, and declares it as
+  # the `nix-config` root (Edge-Derived-Identities.md §3.2, the amendment
+  # "configuration roots", item 3): its files are keyed by content under
+  # that name, wherever this host keeps them.
+  for edge in result.actions.mitems:
+    edge.configurationRoots = nixConfigurationRoots(confDir)
 
-const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v2"
+proc nixSelectorEvalEdges*(selector, workspaceRoot, storeRoot: string;
+                           nix = hostNixExecutable()): NixEvalEdges =
+  ## The `nix-eval` edge of a flake selector (Edge-Derived-Identities.md
+  ## §5.1): it writes the selector's derivation path, which the
+  ## `nix-realise` edge is keyed by, and the outputs that realisation takes.
+  ## One built-in, `executeNixEvalEdge`'s selector half, run from
+  ## `workspaceRoot`, the directory the selector is resolved against.
+  ## Raises `OSError` when the host has no Nix.
+  ##
+  ## NEVER CACHED (§5.3 mode 2). What a selector evaluates is not in any key
+  ## this edge could have: the registry an indirect reference resolves
+  ## through, a branch tip, the flake's own unlocked inputs, the user's Nix
+  ## configuration. A `narHash` on the reference fixes only the flake's own
+  ## tree. So the evaluation runs on every build, and the realisation is
+  ## served whenever the derivation is unchanged. It is cheap: Nix's
+  ## evaluation cache, keyed by the locked flake, answers an unchanged flake
+  ## (`NixSelectorEvalPinnedOptions`).
+  if nix.len == 0:
+    raise newException(OSError,
+      "tool-resolution failed: a nixPackage selector is evaluated by the " &
+      "host's Nix, and there is no nix on PATH (or REPRO_FOREIGN_ENV_NIX): " &
+      selector)
+  let installable = nixSelectorInstallable(selector)
+  # The selector's own output specification (`^bin`, `^*`), or "" for the
+  # outputs `nix build` would choose, which the evaluation reports.
+  let outputsSpec = nixSelectorOutputsSpec(selector)
+  if outputsSpec.len > 0 and not isNixOutputsSpec(outputsSpec):
+    raise newException(ValueError, "tool-resolution failed: the selector " &
+      selector & " names its outputs as " & outputsSpec & ", which is not " &
+      "`*` or output names separated by commas")
+  let system = nixHostSystem()
+  # Identified with the workspace the selector is resolved against (`.#…`
+  # names that workspace's flake), and with the outputs it asks for, which
+  # are part of what this edge writes.
+  let identity = digestHex(weakFingerprintFromText(NixEvalEdgeSchema &
+    ".selector.identity\0" & installable & "\0" & outputsSpec & "\0" &
+    workspaceRoot & "\0" & system))
+  let stem = "selector." & identity[0 .. 11]
+  let store = os.normalizedPath(absolutePath(storeRoot))
+  let state = provisioningStateRoot(store)
+  let evalId = "nix-eval." & stem
+  result.mode = nemReEvaluated
+  result.drvPathFile = state / "nix-eval" / (evalId & ".drvpath")
+  result.outputsFile = state / "nix-eval" / (evalId & ".outputs")
+  let dataHome = state / "nix-eval" / (evalId & ".data-home")
+  var eval = builtinAction(bakForeignProvision, evalId,
+    governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+    cwd = store,
+    inputs = @[nix],
+    outputs = [result.drvPathFile, result.outputsFile],
+    commandStatsId = "repro nix eval edge",
+    cacheable = false,
+    weakFingerprint = weakFingerprintFromText(NixEvalEdgeSchema &
+      "\0selector\0" & installable & "\0" & outputsSpec & "\0" &
+      workspaceRoot & "\0" & system & "\0" & nixStoreDir()),
+    actionCachePolicy = ffpChecksum,
+    text = $(%*{"schema": NixEvalEdgeSchema, "nix": nix,
+      "selector": installable, "outputs": outputsSpec,
+      "workspaceRoot": workspaceRoot, "dataHome": dataHome}),
+    networkMode = netFetch,
+    netDestinations = ["nix://" & installable])
+  eval.argv = @[NixEvalProvisionerName, installable]
+  result.actions = @[eval]
+
+const NixToolProvisionEdgeSchema = "reprobuild.nix-tool-provision.v3"
   ## v2: the receipt carries each output's NAR hash (`repro_core/nix_receipt`).
   ## A v1 record's receipt names paths only, so it is not served.
+  ## v3: the receipt names only the derivation's outputs (`runNixRealise`
+  ## reads `nix build --json`). A v2 record realised on a store that had to
+  ## fetch the closure names every fetched path, and its first path can be
+  ## the unwrapped compiler, so it is not served.
 
 proc nixToolProvisionEdgeId(useDef: InterfaceToolUse;
                             plan: NixAcquisitionPlan): string =
@@ -7405,25 +8016,40 @@ proc nixToolProvisionReceipt(useDef: InterfaceToolUse;
 proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
                                workspaceRoot = getCurrentDir();
                                allOutputs = false;
-                               realiseSetting = none(NixRealiseSetting)):
+                               realiseSetting = none(NixRealiseSetting);
+                               receiptPath = ""):
     ProvisioningEdges =
   ## The provisioning subgraph that realizes ``useDef`` from its
-  ## ``nixPackage`` pin: one ``"nix"`` edge (the helper provisions whatever
-  ## Nix needs; there is no extractor edge). ``workspaceRoot`` is the
-  ## directory the selector is resolved against. ``allOutputs`` asks for every
-  ## output of the selector (``<selector>^*``), for a package whose
-  ## executable is not in its default outputs. Raises the plan's own errors
-  ## (no ``nixPackage`` metadata, an incomplete one) before any edge exists.
+  ## ``nixPackage`` pin (Edge-Derived-Identities.md §5.1): its ``nix-eval``
+  ## edges, which write the derivation path (``nixEvalEdges`` for an
+  ## ``expressionFile``, ``nixSelectorEvalEdges`` for a selector), then the
+  ## ``"nix"`` edge, the ``nix-realise`` of that ``drvPath``, last.
+  ## ``workspaceRoot`` is the directory the selector is resolved against.
+  ## A selector's realisation takes the outputs its evaluation reports: the
+  ## selector's own ``^…``, else the ones ``nix build`` would realise.
+  ## ``allOutputs`` asks for every output (``^*``), for a package whose
+  ## executable is not in its default outputs. An expression file's
+  ## realisation takes every output (``<drvPath>^*``). Raises the plan's own
+  ## errors (no ``nixPackage`` metadata, an incomplete one) before any edge
+  ## exists.
   ##
-  ## For a ``nixPackage`` declared with ``expressionFile``, the ``"nix"``
-  ## edge is the ``nix-realise`` edge of the ``drvPath`` its ``nix-eval``
-  ## edges write (Edge-Derived-Identities.md §5.2), and
-  ## ``realiseSetting`` is the store's sandbox setting it is keyed by:
-  ## ``hostNixRealiseSetting()`` when none is given (tests pass one).
+  ## ``realiseSetting`` is the store's sandbox setting the realisation is
+  ## keyed by: ``hostNixRealiseSetting()`` when none is given (tests pass
+  ## one).
+  ##
+  ## ``receiptPath`` is where the realisation writes its receipt, the edge's
+  ## one output; by default the tool's receipt under ``storeRoot``. A caller
+  ## that keeps its receipts elsewhere (the dev-env activation) passes it
+  ## here: the realisation is a process that writes the receipt its argv
+  ## names, so declaring another output afterwards would leave that output
+  ## unwritten and the edge's argv unlike the one the engine trusts. The
+  ## edge's id does not depend on it: a caller that passes one gives the
+  ## edge an id of its own, as the dev-env does.
   let plan = nixAcquisitionPlan(useDef)
   let id = nixToolProvisionEdgeId(useDef, plan)
-  let receipt = provisioningStateRoot(storeRoot) / "receipts" /
-    (id & ".receipt")
+  let receipt =
+    if receiptPath.len > 0: receiptPath
+    else: provisioningStateRoot(storeRoot) / "receipts" / (id & ".receipt")
   let selector =
     if allOutputs and '^' notin plan.nixSelector: plan.nixSelector & "^*"
     else: plan.nixSelector
@@ -7437,14 +8063,24 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   # An expression file is evaluated by its own `nix-eval` edges, never by the
   # helper (Edge-Derived-Identities.md §5.3, the amendment "the `nix-eval`
   # edge as built", item 5). This edge realises the `drvPath` they write.
+  #
+  # A SELECTOR TOO (campaign M19 deliverable 5a, §5.4; M7 open item (vii)).
+  # Its text does not say what it names: an unlocked one resolves through the
+  # flake registry and the flake it reaches. It used to be realised by this
+  # edge alone, keyed on that text, so a registry pointed elsewhere or an
+  # edited flake was served the previous realisation. Its own `nix-eval`
+  # edge (`nixSelectorEvalEdges`) now writes its `drvPath`, and this edge
+  # realises that.
   var evaluation: NixEvalEdges
   var inputs: seq[string]
-  let realises = plan.nixExpressionFile.len > 0
-  if realises:
+  if plan.nixExpressionFile.len > 0:
     let expression =
       if isAbsolute(plan.nixExpressionFile): plan.nixExpressionFile
       else: workspaceRoot / plan.nixExpressionFile
     evaluation = nixEvalEdges(expression, storeRoot)
+  else:
+    evaluation = nixSelectorEvalEdges(selector, workspaceRoot, storeRoot)
+  block:
     # THE `nix-realise` EDGE (Edge-Derived-Identities.md §5.2). A derivation
     # is addressed by the content of all its build inputs, so what it
     # realises is a function of its `drvPath`, which the evaluation writes
@@ -7456,47 +8092,95 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     # The building store's version and sandbox setting are in the weak
     # fingerprint below.
     inputs.add(evaluation.drvPathFile)
+    # A selector's realisation takes the outputs its evaluation reported:
+    # its own `^…`, else the ones `nix build` would realise. Never every
+    # output of a multi-output package: a `-dev` or `-doc` output would join
+    # the tool's realisation and feed its consumers' search paths.
+    if evaluation.outputsFile.len > 0:
+      inputs.add(evaluation.outputsFile)
     let nix = hostNixExecutable()
     if nix.len > 0:
       inputs.add(nix)
-  let realise =
-    if not realises: NixRealisePolicy(cacheable: true)
-    elif realiseSetting.isSome: nixRealisePolicy(realiseSetting.get())
-    else: nixRealisePolicy(hostNixRealiseSetting())
-  let realiseKey =
-    if not realises: ""
-    elif realiseSetting.isSome: nixRealiseKeyText(realiseSetting.get())
-    else: nixRealiseKeyText(hostNixRealiseSetting())
+  let setting =
+    if realiseSetting.isSome: realiseSetting.get()
+    else: hostNixRealiseSetting()
+  let realise = nixRealisePolicy(setting)
+  let realiseKey = nixRealiseKeyText(setting)
   let text = $(%*{
     "schema": NixToolProvisionEdgeSchema,
     "workspaceRoot": workspaceRoot,
     "drvPathFile": evaluation.drvPathFile,
+    "outputsFile": evaluation.outputsFile,
     # The output that holds it goes first in the receipt. The helper knows a
     # package's executable only by its selector, and a `<drvPath>^*` request
     # names none.
     "executable": plan.declaredExecutablePath})
-  # The helper reads these for every request, and a `.#…` selector is
-  # evaluated from them; declaring them is what makes editing the flake miss
-  # the action cache instead of serving the previous receipt. Absent files
-  # are not declared (a `nixpkgs#…` selector from a directory with no flake).
-  # A `nix-realise` edge asks for `<drvPath>^*` and reads neither.
-  if not realises:
-    for name in ["flake.nix", "flake.lock"]:
-      let flakeFile = workspaceRoot / name
-      if fileExists(extendedPath(flakeFile)):
-        inputs.add(flakeFile)
-  let weakText =
-    if realises:
-      # Not the materialization key: before the realisation an
-      # `expressionFile`'s is a nonce, and after it the key binds what this
-      # edge wrote. The realisation is keyed by its `drvPath`.
-      NixToolProvisionEdgeSchema & "\0nix-realise\0" & realiseKey & "\0" &
-        plan.declaredExecutablePath
-    else:
-      NixToolProvisionEdgeSchema & "\0" &
-        nixMaterializationCacheKey(useDef, plan, workspaceRoot).key & "\0" &
-        selector & "\0" & workspaceRoot
-  var action = builtinAction(bakForeignProvision, id,
+  # The realisation asks for `<drvPath>^*` and reads no flake file: what
+  # the selector or the expression read is the evaluation's, and it moves
+  # the `drvPath`. Not the materialization key either: an unlocked tool's is
+  # a nonce before the realisation, and after it the key binds what this
+  # edge wrote.
+  #
+  # WHICH evaluation's files it reads is in the key too. A record is found by
+  # this fingerprint and then judged on the input paths IT lists, so a key
+  # without them answered a second evaluation (the same `.#…` resolved from
+  # another workspace, which writes another `drvPath` file) with the first
+  # one's realisation, judged on the first file, unchanged.
+  let weakText = NixToolProvisionEdgeSchema & "\0nix-realise\0" & realiseKey &
+    "\0" & plan.declaredExecutablePath & "\0" & evaluation.drvPathFile &
+    "\0" & evaluation.outputsFile
+  # A MONITORED PROCESS (campaign M19 deliverable 5b; Edge-Derived-
+  # Identities.md §5.4, the amendment "5b", approved by the operator on
+  # 2026-12-02). The graph helper image's `internal nix-realise` runs
+  # `nix build` for the derivation and writes the receipt
+  # (`runNixRealise`), under the monitor like any process edge. Its
+  # connection to the Nix daemon is trusted, under its own §Class 3 branch,
+  # exactly when this edge keeps a record (`nixRealiseEndpoints` in the
+  # engine). Before 5b it was a built-in that asked the `"nix"` helper over a
+  # socket, and nothing it did was observed.
+  # The helper beside the engine that is running. Mapped here, not required:
+  # a caller that only builds the graph (a key, a plan, a test of the shape)
+  # needs no helper, and one that runs the edge without it fails at launch,
+  # naming this path. The helper is never run in the engine instead.
+  let helper = graphHelperImagePath(publicCliImagePath())
+  let nixExe = hostNixExecutable()
+  if nixExe.len == 0:
+    raise newException(OSError, "tool-resolution failed: a Nix tool is " &
+      "realised by the host's Nix, and there is no nix on PATH (or " &
+      "REPRO_FOREIGN_ENV_NIX): " & selector)
+  # The one spelling the engine also checks before it trusts the edge's
+  # daemon connection (`nixRealiseArgv`).
+  let argv = nixRealiseArgv(helper, evaluation.drvPathFile,
+    evaluation.outputsFile, plan.declaredExecutablePath, receipt, nixExe)
+  if helper.len > 0 and fileExists(extendedPath(helper)):
+    inputs.add(helper)
+  # Nix's configuration, bound by content (Edge-Derived-Identities.md §3.2,
+  # the amendment "configuration roots", approved by the operator on
+  # 2026-12-04): the system files (`nix.conf` in `confDir` and what it
+  # includes) and the user files that exist on this host, in Nix's order
+  # (`nixUserConfigFiles`), with what they include. Each is a declared
+  # input, and each directory Nix reads them from is a configuration root
+  # of this edge (`nixConfigurationRoots`), so a record names them
+  # `nix-config:nix.conf`, `nix-user-config.0:nix.conf`, ..., by content,
+  # and another host with the same bytes is served it. The monitor below
+  # ignores what Nix reads for itself on every run (`nixOwnReadRoots`,
+  # which names the default system file too), so the declaration is what
+  # binds those files. It captures the other reads beneath the roots, such
+  # as a file `NIX_CONFIG` includes, and an absent included file as a probe.
+  let confDir = nixConfDir()
+  let userFiles = nixUserConfigFiles()
+  let closedLaunch = not nixClientBuildsItself(setting)
+  let conf =
+    try: nixConfigFileClosure(@[confDir / "nix.conf"] & userFiles)
+    except IOError, OSError:
+      raise newException(OSError, "tool-resolution failed: cannot read " &
+        "the Nix configuration under " & confDir & " or the user's (" &
+        getCurrentExceptionMsg() & "), which every realisation of " &
+        selector & " reads")
+  for file in conf.present:
+    if file notin inputs:
+      inputs.add(file)
+  var realisation = action(id, argv,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = storeRoot,
     inputs = inputs,
@@ -7507,33 +8191,71 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
     # function of its `drvPath`; under `false` the builder sees the host, so
     # the record stays on this host (below); under `relaxed`, or with impure
     # derivations enabled, an output need not be a function of its `drvPath`
-    # at all and no record is kept.
-    #
-    # Otherwise, by owner decision of 2026-10-14 (Edge-Derived-Identities.md
-    # §7 rider), an explicit mutable local selector is never served from a
-    # cache: the helper evaluates it, outside the monitor, and imported
-    # source is not covered by the top-level flake files this edge declares.
-    # ``selector`` (with any ``^*`` this edge appends) is what the helper
-    # receives, resolved against ``workspaceRoot``.
-    cacheable =
-      if realises: realise.cacheable
-      else: not requiresFreshNixEvaluation(selector, plan.nixExpressionFile,
-        workspaceRoot),
+    # at all and no record is kept. The owner decision of 2026-10-14
+    # (Edge-Derived-Identities.md §7 rider), that a mutable local selector is
+    # never served from a cache, is kept by its evaluation: that edge runs on
+    # every build, and this one is served only for the same `drvPath`.
+    cacheable = realise.cacheable,
     weakFingerprint = weakFingerprintFromText(weakText),
+    # Operator decision, 2026-12-02, scoped to this edge and to the `nix`
+    # image: the Nix client's randomness cannot reach what this edge
+    # records. The daemon builds the outputs, and the receipt names only
+    # store facts. (A capture names `nix` for the pid that draws: `nix
+    # build`, and `nix path-info` for the NAR hashes.)
+    entropyBlessedImages = [EntropyBlessedTool(image: "nix",
+      spec: "Edge-Derived-Identities.md §5.4, the 5b amendment",
+      justification: NixRealiseEntropyJustification)],
+    # What Nix reads for itself on every run, whatever the derivation: its
+    # store and database, its caches, its system configuration (declared
+    # above, by content), TLS roots and kernel interfaces. The same set the
+    # evaluation edge ignores. A capture that kept them would name host
+    # files outside every root, and no record of a realisation could be
+    # portable.
+    dependencyPolicy = DependencyGatheringPolicy(kind: dgAutomaticMonitor,
+      ignoredInputPrefixes: nixOwnReadRoots()),
     actionCachePolicy = ffpChecksum,
-    text = text,
-    networkMode = netFetch,
-    netDestinations = ["nix://" & selector])
-  action.argv = @[NixProvisionerName, selector]
+    # A closed launch (the configuration-roots amendment, item 10): a record
+    # crosses hosts only from an edge with a closed environment
+    # (`environmentPublicationRefusal`). The engine pins the account, home,
+    # locale and temporary directory (decision 24), so Nix reads no file
+    # under the user's home that the key does not name. Nix's configuration
+    # is handed over explicitly: the system directory and the user files
+    # this host has, each logicalized in the key by its root. `NIX_CONFIG`
+    # is a passthrough, bound by value in a published record, with the
+    # variables that choose the store and the TLS roots a client that
+    # substitutes for itself uses. Nix refuses to start without a cache
+    # directory it can create, and nothing it keeps there is an input: a
+    # scratch directory of the edge's own.
+    #
+    # Only where a daemon builds. A client that builds itself (root, a
+    # single-user install: `nixClientBuildsItself`) runs the builder's
+    # `post-build-hook`, its remote builders over `ssh` and its substitutions
+    # in this process's environment, which a closed launch would take away
+    # (`PATH`, `~/.ssh`). There the launch inherits the build's environment,
+    # as before, and the record stays on this host
+    # (`environmentPublicationRefusal`).
+    isolateHostEnvironment = closedLaunch,
+    env = (if closedLaunch: @["NIX_CONF_DIR=" & confDir,
+      "NIX_USER_CONF_FILES=" & userFiles.join(":")] else: @[]),
+    envPassthrough = (if closedLaunch: @NixRealisePassthroughEnv else: @[]),
+    scratchEnv = (if closedLaunch: @["XDG_CACHE_HOME"] else: @[]),
+    configurationRoots = nixConfigurationRoots(confDir, userFiles))
+  # What the receipt's consumers and the engine's receipt checks read: which
+  # derivation this edge realises, and the executable it puts first.
+  realisation.builtinText = text
   if realise.hostBound:
     # Kept and served on this host, and never published to or substituted
     # from another (Edge-Determinism-And-Soft-Rebuild.md §1.4): what an
     # unsandboxed builder read of this host is in no key.
-    action.determinism = some(edHostBound)
+    realisation.determinism = some(edHostBound)
   result.actions = evaluation.actions
-  result.actions.add(action)
+  result.actions.add(realisation)
   result.rootId = id
   result.rootReceipt = receipt
+
+proc nixToolEdgesFor(useDef: InterfaceToolUse;
+                     storeRoot, workspaceRoot: string): ProvisioningEdges =
+  nixToolProvisioningEdges(useDef, storeRoot, workspaceRoot)
 
 proc raiseNixProvisioningFailure(run: BuildRunResult) =
   ## The engine's ``"nix"`` executor reports a failure as the message it
@@ -7574,6 +8296,24 @@ proc realizeNixToolPaths(useDef: InterfaceToolUse;
     let edges = nixToolProvisioningEdges(useDef, stateStore, workspaceRoot,
       allOutputs)
     result.receipt = edges.rootReceipt
+    # The command's bootstrap tool graph ran these very edges already: read
+    # what it wrote. Only when a store path it names is gone does the
+    # private run below execute the edge again.
+    #
+    # Never for every output: the graph realised the default ones, and the
+    # receipt it left names those. That realisation is not this command's
+    # once it needs every output, so it stops counting for the key binding
+    # too, which then realises again as before.
+    if allOutputs:
+      forgetCommandGraphReceipt(edges.rootReceipt)
+    elif isCommandGraphReceipt(edges.rootReceipt):
+      result.receiptText = commandGraphReceiptText(edges.rootReceipt)
+      for entry in parseNixReceipt(result.receiptText):
+        result.paths.add(entry.storePath)
+      if result.paths.len > 0 and
+          result.paths.allIt(dirExists(extendedPath(it))):
+        return
+      result.paths = @[]
     for attempt in 0 .. 1:
       # The action cache can keep a receipt whose store paths were collected
       # since (``nix-store --gc``, a dropped root); the second attempt forces
@@ -12386,7 +13126,7 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
       producerExecutableSelectors[useDef.packageSelector].binDirs.
         join($PathSep)
     return resolvePathOnlyTool(useDef, producerPath, pathLookup,
-      holdToDeclaredRange = false)
+      hostPath = false)
   # SC-3: a selector materialized as a library-channel producer is consumed
   # through the aux channels, not PATH — skip path-mode executable resolution
   # for it and hand back a profile carrying the producer's realized library
@@ -12479,6 +13219,11 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
     except UnwrappedNixCompilerOnPath:
       # Refused as an unwrapped Nix compiler: the refusal already names the
       # executable, its store entry and the remedy. Final, likewise.
+      raise
+    except UnusableCCompilerOnPath:
+      # Refused as a compiler that cannot compile the conventions' command
+      # line: the refusal names the executable, the version it reports, the
+      # compiler's own failure and the remedy. Final, likewise.
       raise
     except OSError as absent:
       raise newException(OSError, pathModeAbsentRefusal(useDef, absent.msg))
@@ -12859,6 +13604,188 @@ proc toolBuildIdentity*(artifact: ProjectInterfaceArtifact;
     result.profiles.add(profile)
     result.actionIdentities.add(actionIdentityFor(useDef, profile))
 
+type
+  BootstrapToolGraph* = object
+    ## The provisioning edges a command's tool resolution would run, as one
+    ## graph (`bootstrapToolGraphEdges`).
+    actions*: seq[BuildAction]
+      ## Every tool's edges, each edge once.
+    receipts*: seq[string]
+      ## The receipt each covered tool's realisation writes.
+
+proc bootstrapToolGraphEdges*(artifact: ProjectInterfaceArtifact;
+                              mode: ToolProvisioningMode;
+                              storeRoot = "";
+                              pins: openArray[ProvisioningPin] = [];
+                              selections: ToolModeSelections =
+                                initTable[string, ToolModeSelection]();
+                              storeRootFor: proc (mode: ToolProvisioningMode):
+                                string {.closure.} = nil;
+                              producerSelectors: openArray[string] = [];
+                              workspaceRoot = getCurrentDir()):
+    BootstrapToolGraph =
+  ## The provisioning edges that resolving `artifact`'s tool uses under
+  ## `mode` would run, for a command to run as ONE graph of its own before
+  ## it resolves them (campaign M19 deliverable 5, part 5c-i). The arguments
+  ## are `toolBuildIdentity`'s, and each use is given the mode and the store
+  ## that function gives it, so the receipts are the ones its resolution
+  ## then reads (`isCommandGraphReceipt`).
+  ##
+  ## Covered: a use resolved in Nix mode by its `nixPackage` arm, into a
+  ## tool store, with its default outputs; and a use realised by an archive
+  ## (tarball mode, unless it falls through to a source build, and Nix mode
+  ## when the tool's only arm is an archive). Anything else (Scoop, from
+  ## source, path mode, a producer binding, a Nix use with no store or whose
+  ## range its arm refuses, a use whose edges cannot be built) is left to
+  ## its resolution, which realises it as before and reports any failure
+  ## there, with its own diagnostic.
+  let uses =
+    try: applyProvisioningPins(artifact.projectInterface, pins)
+    except CatchableError: return
+  var seen = initHashSet[string]()
+  for useDef in uses:
+    if useDef.packageSelector.len > 0 and
+        useDef.packageSelector in producerSelectors:
+      continue
+    let overridden = useDef.packageSelector.len > 0 and
+      selections.hasKey(useDef.packageSelector)
+    let useMode =
+      if overridden: selections[useDef.packageSelector].mode
+      else: mode
+    if useMode notin {tpmNix, tpmTarball}:
+      continue
+    var toolStoreRoot = storeRoot
+    if overridden and not storeRootFor.isNil:
+      let chosen = storeRootFor(useMode)
+      if chosen.len > 0:
+        toolStoreRoot = chosen
+    # A use overridden to a mode its package has no arm for is refused by
+    # its resolution (`requireOverriddenArms`, `toolProfileFor`'s `exact`):
+    # nothing is realised for it here either.
+    if overridden and
+        ((useMode == tpmNix and not useDeclaresProvisioningArm(useDef,
+          tpmNix)) or
+         (useMode == tpmTarball and not hasHostTarballProvisioning(useDef))):
+      continue
+    try:
+      refuseUnavailableForUse(useDef, hostRealizationTarget())
+      # Which realisation `toolProfileFor` runs for this use: an archive
+      # (tarball mode, unless it falls through to a source build; Nix mode
+      # when the tool's only arm is an archive), or the Nix arm.
+      let archive =
+        if useMode == tpmTarball:
+          not tarballModeFallsThroughToFromSource(useDef)
+        else:
+          nixModeTakesTarballArm(useDef)
+      var edges: ProvisioningEdges
+      if archive:
+        # `resolveTarballTool`'s store, and its default writer.
+        let root =
+          if toolStoreRoot.len > 0: absolutePath(toolStoreRoot)
+          else: getCurrentDir() / ".repro" / "tool-store"
+        edges = tarballProvisioningEdges(useDef, root, "direct", [])
+      elif useMode == tpmNix:
+        if toolStoreRoot.len == 0 or useDef.nixProvisioning.len == 0 or
+            nixSelectionRangeRefusal(useDef).len > 0:
+          continue
+        edges = nixToolProvisioningEdges(useDef, absolutePath(toolStoreRoot),
+          workspaceRoot, allOutputs = false)
+      else:
+        continue
+      for action in edges.actions:
+        if action.id notin seen:
+          seen.incl(action.id)
+          result.actions.add(action)
+      if edges.rootReceipt notin result.receipts:
+        result.receipts.add(edges.rootReceipt)
+    except CatchableError:
+      continue
+
+proc nixMaterializationWouldServe(useDef: InterfaceToolUse;
+                                  storeRoot, workspaceRoot: string): bool =
+  ## Whether `resolveNixTool` would serve `useDef` from its materialization
+  ## record, running no process: a plan keyed without a realisation (a
+  ## content-locked selector), whose record is there and whose receipt still
+  ## names it, binding every output by its NAR hash. The same checks as that
+  ## resolver's, read-only: nothing is rooted, and nothing is realised.
+  try:
+    let plan = nixAcquisitionPlan(useDef)
+    let key = nixMaterializationCacheKey(useDef, plan, workspaceRoot)
+    if not key.cacheable:
+      return false
+    let cached = readCachedNixMaterialization(storeRoot, useDef, plan, key)
+    if not cached.hit:
+      return false
+    let receiptText =
+      try: readFile(extendedPath(nixToolProvisionReceipt(useDef, storeRoot)))
+      except IOError, OSError: ""
+    nixReceiptTextNamesProfile(receiptText, cached.profile) and
+      nixReceiptBindsEveryOutput(parseNixReceipt(receiptText)) and
+      cached.profile.cachePortability == cpPortable
+  except CatchableError:
+    false
+
+proc bootstrapCompilerGraphEdges*(storeRoot: string;
+                                  workspaceRoot = getCurrentDir()):
+    BootstrapToolGraph =
+  ## The provisioning edges `ensureBootstrapToolchainEnv` would run to
+  ## realise the compilers that compile the recipe, for a command to run as
+  ## a bootstrap graph of their own before it calls that proc (campaign M19
+  ## deliverable 5, part 5c-ii). Each compiler is given the route, the use
+  ## and the store `provisionBootstrapCCompiler` and `provisionBootstrapNim`
+  ## give it, so the receipts are the ones their resolution then reads
+  ## (`isCommandGraphReceipt`).
+  ##
+  ## Covered: the C compiler and Nim on their Nix and archive routes.
+  ## Nothing is realised for a compiler the caller named
+  ## (`$REPRO_BOOTSTRAP_CC`, `$REPRO_NIM_COMPILER`), for the Nim the running
+  ## image's prefix ships, for a system or Xcode compiler, or for Nim built
+  ## from source; and a compiler whose edges cannot be built is left to its
+  ## resolution, which reports the failure with its own diagnostic.
+  let root = absolutePath(
+    if storeRoot.len > 0: storeRoot
+    else: getCurrentDir() / ".repro" / "tool-store")
+  var uses: seq[tuple[useDef: InterfaceToolUse; archive: bool]]
+  if getEnv(bootstrapCCompilerEnv).len == 0:
+    case bootstrapCRoute()
+    of bcrNix: uses.add((useDef: bootstrapGccToolUse(), archive: false))
+    of bcrArchive: uses.add((useDef: bootstrapGccToolUse(), archive: true))
+    else: discard
+  if getEnv(bootstrapNimCompilerEnv).len == 0:
+    let shipped =
+      try:
+        findInstalledPrefixNim(runningImagePrefixCandidates(),
+          bootstrapNimToolUse().rawConstraint).exe
+      except CatchableError:
+        # `ensureBootstrapToolchainEnv` raises it, naming what it found.
+        "refused"
+    if shipped.len == 0:
+      case bootstrapNimRoute()
+      of bnrNix: uses.add((useDef: bootstrapNimToolUse(), archive: false))
+      of bnrArchive: uses.add((useDef: bootstrapNimToolUse(), archive: true))
+      of bnrSource: discard
+  var seen = initHashSet[string]()
+  for (useDef, archive) in uses:
+    # A pinned Nix compiler whose record its resolver would serve runs no
+    # process there; its edges would run an evaluation that is never cached
+    # (`nixSelectorEvalEdges`) on every command, for a receipt nobody reads.
+    if not archive and nixMaterializationWouldServe(useDef, root,
+        workspaceRoot):
+      continue
+    try:
+      let edges =
+        if archive: tarballProvisioningEdges(useDef, root, "direct", [])
+        else: nixToolProvisioningEdges(useDef, root, workspaceRoot,
+          allOutputs = false)
+      for action in edges.actions:
+        if action.id notin seen:
+          seen.incl(action.id)
+          result.actions.add(action)
+      if edges.rootReceipt notin result.receipts:
+        result.receipts.add(edges.rootReceipt)
+    except CatchableError:
+      continue
+
 proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
                             identity: PathOnlyBuildIdentity;
                             realiseAgain: bool;
@@ -12950,17 +13877,30 @@ proc nixRealisationBinding*(artifact: ProjectInterfaceArtifact;
     # ONCE and the check and the binding are over the same text: the file is
     # shared by every resolution of this tool in the store (other pins,
     # other worktrees) and can be rewritten between two reads.
+    #
+    # A receipt this command's bootstrap tool graph wrote already names what
+    # this build realised, so nothing is resolved again to learn it: the
+    # receipt is bound as it stands. The previous identity is not compared
+    # with it. A realisation that moved gives another key, and the lookup
+    # under it misses, which is the answer.
+    let fromCommandGraph = realiseAgain and isCommandGraphReceipt(receipt)
     var expected = profile
-    if realiseAgain:
+    if realiseAgain and not fromCommandGraph:
       try:
         expected = resolveNixTool(useDef, storeRoot)
       except CatchableError as err:
         return (ok: false, text: "", reason: useDef.packageSelector &
           " did not resolve again: " & err.msg)
+    # The graph's own text, never the file read again: the file is shared
+    # and may have moved on since (`isCommandGraphReceipt` checked that it
+    # had not, and a receipt that has is not taken from the graph).
     let receiptText =
-      try: readFile(extendedPath(receipt))
-      except IOError, OSError: ""
-    if not nixReceiptTextNamesProfile(receiptText, expected):
+      if fromCommandGraph: commandGraphReceiptText(receipt)
+      else:
+        try: readFile(extendedPath(receipt))
+        except IOError, OSError: ""
+    if not fromCommandGraph and
+        not nixReceiptTextNamesProfile(receiptText, expected):
       return (ok: false, text: "", reason: "the receipt of " &
         useDef.packageSelector & " names another realisation than the " &
         (if realiseAgain: "one this build resolved"

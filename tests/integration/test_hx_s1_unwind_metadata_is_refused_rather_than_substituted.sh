@@ -80,9 +80,6 @@ if [[ -f "scripts/source_paths.sh" ]]; then
   if [[ -z "${BEARSSL_SRC:-}" ]]; then
     export BEARSSL_SRC="$(resolve_bearssl_src)"
   fi
-  if [[ -z "${SHM_QUEUE_SRC:-}" ]]; then
-    export SHM_QUEUE_SRC="$(resolve_shm_queue_src)"
-  fi
   if [[ -z "${CLI_SPEC_SRC:-}" ]]; then
     export CLI_SPEC_SRC="$(resolve_cli_spec_src)"
   fi

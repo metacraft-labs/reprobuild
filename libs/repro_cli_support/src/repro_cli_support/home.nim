@@ -2578,6 +2578,12 @@ proc runHomeSet(c: ReproCommandLineHomeSet): int =
   let value = c.value
   let noApply = c.noApply
   let whenPredicate = c.whenPredicate.get("")
+  if c.ifPredicate.isSome:
+    # `config:` guards are `when` chains only: the profile macro rejects an
+    # `if` there, so the editor must not write one.
+    stderr.writeLine("repro home set: `--if` is not accepted; a " &
+      "`config:` entry is guarded with `--when <predicate>`")
+    return 2
   if c.whenPredicate.isSome and whenPredicate.strip().len == 0:
     stderr.writeLine("repro home set: --when needs a predicate " &
       "expression (e.g. `--when windows`)")

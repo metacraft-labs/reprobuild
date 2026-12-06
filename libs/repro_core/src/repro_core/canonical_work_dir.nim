@@ -14,8 +14,17 @@
 ## <root>/            shared and sticky (POSIX 1777; Windows: create-subdir only)
 ## <root>/<key>/      owner-only, verified before every use
 ## <root>/<key>/lock  the per-key lock, inside the verified directory
+## <root>/<key>/tree  the identity of the running action's process tree
 ## <root>/<key>/work  what the action sees; emptied before every run
 ## ```
+##
+## The lock alone does not prove that nobody writes the tree: no process of
+## the action holds it (`file_lock` opens it close-on-exec), so an engine that
+## dies without tearing down -- SIGKILL, a crash -- frees it while the action's
+## processes keep writing. The holder therefore records the identity of the
+## tree it launched in `<key>/tree` (`recordCanonicalWorkTree`), and the next
+## holder treats a recorded tree it cannot prove gone as holding the key
+## (spec §"Canonical work trees", Concurrency).
 ##
 ## A directory that fails its check is REFUSED and left exactly as it is
 ## (Tool-Owned-Caches.md §"Trust Boundary": a repaired directory would still
@@ -25,9 +34,12 @@
 
 import std/[os, strutils]
 
+import std/options
+
 import ./file_lock
 import ./tree_removal
 import ./paths
+import ./process_start
 
 when defined(posix):
   import std/posix
@@ -40,6 +52,10 @@ const
   KeepCanonicalWorkEnv* = "REPRO_KEEP_CANONICAL_WORK"
     ## `1` keeps a successful run's work tree for inspection.
   ExecRootDirName* = "repro-exec"
+  CanonicalWorkTreeRecordName* = "tree"
+    ## The file in the key directory that names the running action's
+    ## process tree.
+  CanonicalWorkTreeRecordHeader = "repro-canonical-work-tree v1"
   MaxCanonicalWorkKeyLen* = 80
 
 type
@@ -565,9 +581,261 @@ proc ensureUserFallbackRoot*(root: string): string =
   else:
     "canonical work roots are not supported on this OS"
 
-proc tryLockKeyDir(keyDir: string; lease: var CanonicalWorkLease): bool =
+# ---------------------------------------------------------------------------
+# The process-tree record
+# ---------------------------------------------------------------------------
+
+type
+  CanonicalWorkTreeIdentity* = object
+    ## What `<key>/tree` records about the action's process tree. POSIX
+    ## only: on Windows nothing is recorded (see `recordCanonicalWorkTree`).
+    bootId*: string
+      ## `exactBootId` at record time on Linux, the only OS whose boot id
+      ## proves a reboot; "" elsewhere or when unreadable.
+    processGroup*: int
+      ## The process group the action's root process is in; 0 when it could
+      ## not be read.
+    leaderStamp*: string
+      ## The start stamp of the process whose pid is `processGroup` (the
+      ## group's leader) at record time; "" when it was not running or its
+      ## stamp could not be read.
+    rootPid*: int
+    rootStamp*: string
+      ## The action's root process and its start stamp.
+
+  CanonicalWorkTreeVerdict* = enum
+    ctvGone    ## proved gone: the key may be emptied and reused
+    ctvRunning ## still running, or not proved gone: the key stays held
+
+proc canonicalWorkTreeRecordPath*(keyDir: string): string =
+  keyDir / CanonicalWorkTreeRecordName
+
+proc encodeCanonicalWorkTree*(identity: CanonicalWorkTreeIdentity): string =
+  CanonicalWorkTreeRecordHeader & "\n" &
+    "boot=" & identity.bootId & "\n" &
+    "process-group=" & $identity.processGroup & "\n" &
+    "leader-stamp=" & identity.leaderStamp & "\n" &
+    "root-pid=" & $identity.rootPid & "\n" &
+    "root-stamp=" & identity.rootStamp & "\n"
+
+proc decodeCanonicalWorkTree*(text: string): Option[CanonicalWorkTreeIdentity] =
+  ## The identity `text` records, or none when it is not a complete record
+  ## of this version. A partial record is not repaired: the caller treats
+  ## it as a tree it cannot prove gone.
+  let lines = text.splitLines()
+  if lines.len < 6 or lines[0] != CanonicalWorkTreeRecordHeader:
+    return none(CanonicalWorkTreeIdentity)
+  var fields: seq[(string, string)]
+  for line in lines[1 .. ^1]:
+    if line.len == 0:
+      continue
+    let eq = line.find('=')
+    if eq <= 0:
+      return none(CanonicalWorkTreeIdentity)
+    fields.add((line[0 ..< eq], line[eq + 1 .. ^1]))
+  var identity: CanonicalWorkTreeIdentity
+  var seen: seq[string]
+  try:
+    for (name, value) in fields:
+      # A field given twice is not a record this version writes; counting
+      # it would let a duplicate stand in for a missing field.
+      if name in seen:
+        return none(CanonicalWorkTreeIdentity)
+      case name
+      of "boot": identity.bootId = value
+      of "process-group": identity.processGroup = parseInt(value)
+      of "leader-stamp": identity.leaderStamp = value
+      of "root-pid": identity.rootPid = parseInt(value)
+      of "root-stamp": identity.rootStamp = value
+      else: return none(CanonicalWorkTreeIdentity)
+      seen.add(name)
+  except ValueError:
+    return none(CanonicalWorkTreeIdentity)
+  if seen.len != 5 or identity.processGroup < 0 or identity.rootPid < 0 or
+      (identity.processGroup == 0 and identity.rootPid == 0):
+    return none(CanonicalWorkTreeIdentity)
+  some(identity)
+
+proc currentBootText(): string =
+  when defined(linux):
+    let boot = exactBootId()
+    if boot.isSome: $boot.get() else: ""
+  else:
+    ""
+
+proc describeCanonicalWorkTree*(identity: CanonicalWorkTreeIdentity): string =
+  if identity.processGroup > 0:
+    "process group " & $identity.processGroup & " (root pid " &
+      $identity.rootPid & ")"
+  else:
+    "root pid " & $identity.rootPid
+
+proc canonicalWorkTreeVerdict*(identity: CanonicalWorkTreeIdentity):
+    CanonicalWorkTreeVerdict =
+  ## Whether the recorded tree is proved gone, by the evidence the
+  ## supervisor-lost orphan policy accepts (RunQuota-Protocol-And-Client-
+  ## Libraries.md §"Supervisor-Lost Orphan Policy"): a different Linux boot,
+  ## or a kernel's authoritative answer that no process of it remains. Every
+  ## unsettled answer is `ctvRunning`. Never signals anything.
+  ##
+  ## A process group is gone when `kill(-group, 0)` fails with ESRCH: no
+  ## process is in it. It is also gone when the process now wearing the
+  ## leader's pid has another start stamp, because neither Linux nor XNU
+  ## gives a new process a pid that is still in use as a process group id
+  ## (Linux keeps the `struct pid` allocated while any task's group links to
+  ## it; XNU's pid allocation skips a pid with a live process group), so a
+  ## new process at that pid means the recorded group emptied first. A group
+  ## whose leader has exited but whose members run is running.
+  when defined(posix):
+    if identity.bootId.len > 0:
+      let now = currentBootText()
+      if now.len > 0 and now != identity.bootId:
+        return ctvGone
+    if identity.processGroup > 0:
+      if kill(Pid(-identity.processGroup), 0) != 0 and errno == ESRCH:
+        return ctvGone
+      if identity.leaderStamp.len > 0:
+        let leader = probeProcessStart(identity.processGroup)
+        if leader.status == pssPresent and leader.stamp != identity.leaderStamp:
+          return ctvGone
+      return ctvRunning
+    # No group was readable: only the root process can be judged.
+    let root = probeProcessStart(identity.rootPid)
+    case root.status
+    of pssAbsent: ctvGone
+    of pssPresent:
+      if identity.rootStamp.len > 0 and root.stamp != identity.rootStamp:
+        ctvGone
+      else:
+        ctvRunning
+    of pssUnknown: ctvRunning
+  else:
+    discard identity
+    ctvRunning
+
+proc canonicalWorkTreeIdentityOf*(rootPid: int): CanonicalWorkTreeIdentity =
+  ## The identity of the tree whose root is `rootPid`, read now. The caller
+  ## has not reaped `rootPid`, so its pid, group and start stamp are its own
+  ## even if it has already exited.
+  result.rootPid = rootPid
+  result.rootStamp = processStartStamp(rootPid)
+  result.bootId = currentBootText()
+  when defined(posix):
+    if rootPid > 0:
+      let group = getpgid(Pid(rootPid))
+      if int(group) > 0:
+        result.processGroup = int(group)
+        result.leaderStamp = processStartStamp(int(group))
+
+when defined(posix):
+  proc syncPath(path: string): string =
+    ## fsync(2) of `path`, "" on success. A record that was renamed into
+    ## place but whose bytes never reached the disk reads back empty after a
+    ## power loss (renaming onto a name that did not exist is not covered by
+    ## ext4's `auto_da_alloc`), and an empty record is "not a complete
+    ## record": the key would stay held after the reboot that ended the tree.
+    # A directory is synced the same way, opened read-only, so the rename
+    # that published the record is durable too.
+    let fd = posix.open(path.cstring, O_RDONLY or O_CLOEXEC)
+    if fd < 0:
+      return "cannot open " & path & " to sync it: " & $strerror(errno)
+    defer: discard posix.close(fd)
+    if fsync(fd) != 0:
+      return "cannot sync " & path & ": " & $strerror(errno)
+    ""
+
+proc writeRecordFile(keyDir, text: string): string =
+  ## Writes `<keyDir>/tree` durably and by rename, so a reader sees a whole
+  ## record or none, also after a power loss. "" on success.
+  let path = canonicalWorkTreeRecordPath(keyDir)
+  let temp = path & ".tmp"
+  try:
+    writeFile(extendedPath(temp), text)
+    when defined(posix):
+      let synced = syncPath(temp)
+      if synced.len > 0:
+        return "cannot record the process tree in " & path & ": " & synced
+    moveFile(extendedPath(temp), extendedPath(path))
+    when defined(posix):
+      let dirSynced = syncPath(keyDir)
+      if dirSynced.len > 0:
+        return "cannot record the process tree in " & path & ": " & dirSynced
+  except CatchableError as err:
+    return "cannot record the process tree in " & path & ": " & err.msg
+  ""
+
+proc recordedTreeStillRuns(keyDir: string): string =
+  ## Why the tree recorded in `keyDir` may still be running, or "" when it is
+  ## proved gone or there is no record to judge. Called by the holder that
+  ## wrote the record, after it saw the tree's root exit: a member of the
+  ## root's process group that outlived the root (a backgrounded child)
+  ## still writes the work tree.
+  let path = canonicalWorkTreeRecordPath(keyDir)
+  var text = ""
+  try:
+    if not fileExists(extendedPath(path)):
+      return ""
+    text = readFile(extendedPath(path))
+  except CatchableError:
+    return ""
+  let identity = decodeCanonicalWorkTree(text)
+  if identity.isNone or canonicalWorkTreeVerdict(identity.get()) == ctvGone:
+    return ""
+  "the action's root process exited, but its " &
+    describeCanonicalWorkTree(identity.get()) & " still has a running " &
+    "process; the work tree " & keyDir / "work" & " and the record " & path &
+    " are kept, and the key stays held until that process is gone"
+
+proc removeRecordFile(keyDir: string): string =
+  let path = canonicalWorkTreeRecordPath(keyDir)
+  try:
+    if fileExists(extendedPath(path)) or symlinkExists(extendedPath(path)):
+      removeFile(extendedPath(path))
+  except CatchableError as err:
+    return "cannot remove the process-tree record " & path & ": " & err.msg
+  ""
+
+proc recordedTreeHoldsKey(keyDir: string): string =
+  ## "" when no process tree recorded in `keyDir` may still write its work
+  ## tree (no record, or a recorded tree proved gone, whose record is then
+  ## removed). Otherwise why the key is still held. Called with the key's
+  ## lock held.
+  let path = canonicalWorkTreeRecordPath(keyDir)
+  if not (fileExists(extendedPath(path)) or symlinkExists(extendedPath(path))):
+    return ""
+  var text = ""
+  try:
+    text = readFile(extendedPath(path))
+  except CatchableError as err:
+    return "the process-tree record " & path & " cannot be read (" & err.msg &
+      "), so the tree a previous build launched is not proved gone"
+  let identity = decodeCanonicalWorkTree(text)
+  if identity.isNone:
+    return "the process-tree record " & path & " is not a complete record, " &
+      "so the tree a previous build launched is not proved gone; remove it " &
+      "once no process of that build is running"
+  if canonicalWorkTreeVerdict(identity.get()) == ctvRunning:
+    return "the process tree a previous build launched in " & keyDir /
+      "work" & " is still running (" & describeCanonicalWorkTree(
+      identity.get()) & ", recorded in " & path & ")"
+  let removed = removeRecordFile(keyDir)
+  if removed.len > 0:
+    return removed
+  ""
+
+proc tryLockKeyDir(keyDir: string; lease: var CanonicalWorkLease;
+                   heldBy: var string): bool =
+  ## Takes the key's lock, then refuses the key while a tree a previous
+  ## holder recorded may still be running: the lock is released again and
+  ## `heldBy` says why.
   var lock: ReproFileLock
   if not tryAcquireExclusiveFileLock(keyDir / "lock", lock):
+    heldBy = "another build holds " & keyDir / "lock"
+    return false
+  let recorded = recordedTreeHoldsKey(keyDir)
+  if recorded.len > 0:
+    releaseExclusiveFileLock(lock)
+    heldBy = recorded
     return false
   lease.lock = lock
   true
@@ -582,7 +850,9 @@ proc tryAcquireCanonicalWork*(key: string;
   ## back to `userRoot`, and `lease.fallbackReason` says why. A held lock is
   ## `cwsBusy` (the caller defers and retries), never a fallback: a second
   ## build of the same key waits for the first rather than producing other
-  ## bytes. The work tree is not emptied here (`emptyCanonicalWorkTree`).
+  ## bytes. So is a key whose recorded process tree is not proved gone
+  ## (`recordCanonicalWorkTree`): a build that died left it running. The
+  ## work tree is not emptied here (`emptyCanonicalWorkTree`).
   if not isValidCanonicalWorkKey(key):
     return CanonicalWorkOutcome(status: cwsRefused,
       reason: "invalid canonical work key '" & key & "'")
@@ -594,9 +864,10 @@ proc tryAcquireCanonicalWork*(key: string;
       var lease = CanonicalWorkLease(key: key, keyDir: keyDir,
         workDir: keyDir / "work", placement: cwpSystemRoot)
       try:
-        if not tryLockKeyDir(keyDir, lease):
+        var heldBy = ""
+        if not tryLockKeyDir(keyDir, lease, heldBy):
           return CanonicalWorkOutcome(status: cwsBusy, busyPath: keyDir,
-            reason: "another build holds " & keyDir / "lock")
+            reason: heldBy)
         return CanonicalWorkOutcome(status: cwsAcquired, lease: lease)
       except CatchableError as err:
         systemReason = "cannot lock " & keyDir / "lock" & ": " & err.msg
@@ -609,9 +880,10 @@ proc tryAcquireCanonicalWork*(key: string;
         workDir: keyDir / "work", placement: cwpUserFallback,
         fallbackReason: systemReason)
       try:
-        if not tryLockKeyDir(keyDir, lease):
+        var heldBy = ""
+        if not tryLockKeyDir(keyDir, lease, heldBy):
           return CanonicalWorkOutcome(status: cwsBusy, busyPath: keyDir,
-            reason: "another build holds " & keyDir / "lock")
+            reason: heldBy)
         return CanonicalWorkOutcome(status: cwsAcquired, lease: lease)
       except CatchableError as err:
         userReason = "cannot lock " & keyDir / "lock" & ": " & err.msg
@@ -637,23 +909,67 @@ proc emptyCanonicalWorkTree*(lease: CanonicalWorkLease): string =
 
 proc isHeld*(lease: CanonicalWorkLease): bool = lease.lock.isHeld
 
+proc recordCanonicalWorkTree*(lease: CanonicalWorkLease; rootPid: int): string =
+  ## Records in the key directory the process tree the holder launched for
+  ## this lease, whose root is `rootPid` (not yet reaped). From then on a
+  ## later holder treats the key as held until that tree is proved gone,
+  ## even if this process dies without releasing it. "" on success.
+  ##
+  ## POSIX only. On Windows nothing is recorded: the engine's launches put
+  ## the tree in a Job Object with KILL_ON_JOB_CLOSE whose handle the
+  ## launching process holds, so the tree ends with that process.
+  if not lease.lock.isHeld:
+    return "the canonical work tree of '" & lease.key & "' is not held"
+  when defined(posix):
+    if rootPid <= 0:
+      return "no process to record for the canonical work tree of '" &
+        lease.key & "'"
+    writeRecordFile(lease.keyDir,
+      encodeCanonicalWorkTree(canonicalWorkTreeIdentityOf(rootPid)))
+  else:
+    discard rootPid
+    ""
+
 proc releaseCanonicalWork*(lease: var CanonicalWorkLease;
-                           removeTree: bool): string =
+                           removeTree: bool;
+                           treeStopped = true): string =
   ## Removes the work tree when `removeTree` (a successful run, unless
-  ## `REPRO_KEEP_CANONICAL_WORK=1`) and releases the lock. The key directory
-  ## and its lock file stay: removing them while another build waits on the
-  ## lock would let two builds each lock a different file. Returns why the
-  ## tree could not be removed, or "".
+  ## `REPRO_KEEP_CANONICAL_WORK=1`), removes the process-tree record, and
+  ## releases the lock. The caller has seen the action's process exit (or
+  ## stopped it). The key directory and its lock file stay: removing them
+  ## while another build waits on the lock would let two builds each lock a
+  ## different file. Returns why the tree or the record could not be
+  ## removed, or "".
+  ##
+  ## `treeStopped = false` says the caller could NOT establish that the
+  ## action's process tree ended (its teardown failed): the record and the
+  ## work tree are then kept, so the next holder waits until the tree is
+  ## proved gone, as after a dead engine. The same holds when the record
+  ## shows the tree still running although its root exited: a process of the
+  ## root's group outlived it. The reason is then returned.
   if not lease.lock.isHeld:
     return ""
+  if not treeStopped:
+    releaseExclusiveFileLock(lease.lock)
+    return ""
+  let straggler = recordedTreeStillRuns(lease.keyDir)
+  if straggler.len > 0:
+    releaseExclusiveFileLock(lease.lock)
+    return straggler
+  let record = removeRecordFile(lease.keyDir)
+  if record.len > 0:
+    # A record left behind only defers the next holder until the tree it
+    # names is proved gone, which it already is.
+    result = record
   if removeTree and getEnv(KeepCanonicalWorkEnv) != "1":
     try:
       let tree = extendedPath(lease.workDir)
       if dirExists(tree) or symlinkExists(tree):
         removePathNoFollow(tree)
     except CatchableError as err:
-      result = "cannot remove the canonical work tree " & lease.workDir &
-        ": " & err.msg
+      if result.len > 0: result.add("; ")
+      result.add("cannot remove the canonical work tree " & lease.workDir &
+        ": " & err.msg)
   releaseExclusiveFileLock(lease.lock)
 
 proc actionVisiblePath*(path: string): string =

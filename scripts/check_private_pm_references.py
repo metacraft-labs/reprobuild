@@ -36,12 +36,22 @@ whether a particular reference is harmless. Every occurrence counts the same.
 WHAT COUNTS AS A REFERENCE
 ==========================
 
-Every occurrence of the private repository's name (``PATTERN`` below),
-matched CASE-INSENSITIVELY, in the content of every TRACKED file, binary files
+Every occurrence of the private repository's name -- its current name or the
+name it had before it was renamed (``PATTERNS`` below) -- matched
+CASE-INSENSITIVELY, in the content of every TRACKED file, binary files
 included (``git grep -a``). Case-insensitive because a sentence that starts
 with the name capitalises it, and a lint that a capital letter defeats is not
 a lint. Binary files included because "it is not text" is not a reason a
 reference may be published; none carries one today, so this costs nothing.
+
+THE FORMER NAME COUNTS THE SAME. The repository was renamed, and a citation
+by the old name publishes the same private repository and is, in addition, a
+link to a name that no longer exists. Renaming such a citation to the current
+name would leave it just as unreadable, so both names are debt and both are
+counted in one per-file row: a file that cites the repository once by each
+name carries two references. The consequence is the same as a reference
+moving within a file: swapping a reference by one name for one by the other
+nets to zero and is not reported.
 
 TRACKED FILES ONLY, for the reason ``check_superseded_doc_pointers.sh`` gives
 in its own header: a working checkout's ignored files -- build/, .nimcache/,
@@ -53,7 +63,7 @@ OCCURRENCES, NOT LINES. Two references on one line are two references; a lint
 that counted lines would let the second one in for free.
 
 EXCLUDED: this script and its baseline, and nothing else. This script has to
-name the pattern to search for it. Any other file that needs to talk about the
+name the patterns to search for them. Any other file that needs to talk about the
 pattern -- this lint's own test, for one -- assembles it from parts, so that it
 is held to the same rule as everything else.
 
@@ -115,7 +125,9 @@ Recorded when the baseline was first written, against commit 26a9fb2d3:
 plain ``git grep -i``, 1253 matching lines in the same 773 files -- one line
 carries two references -- and, case-SENSITIVELY, 1241 occurrences on 1240 lines
 in 766 files. Re-recorded before landing against c2b87d245, which had gained
-one reference meanwhile: 1255 occurrences in 773 files. Recompute with
+one reference meanwhile: 1255 occurrences in 773 files. Widened to the former
+name against ca5ab0461: 1245 occurrences of the current name in 770 files, and
+850 of the former name, 2095 in all. Recompute with
 ``--cross-check`` rather than trusting this paragraph.
 
 USAGE
@@ -129,7 +141,7 @@ USAGE
                                 # lint's own test only
 
 Locate every reference with
-  git grep -n -i <the pattern in PATTERN below>
+  git grep -n -i -F -e <each name in PATTERNS below>
 
 Exit codes, as the sibling ratchets use them:
   0 -- no new reference. If the tree has fewer references than the baseline,
@@ -150,9 +162,21 @@ SCRIPT = pathlib.Path(__file__).resolve()
 SCRIPT_DIR = SCRIPT.parent
 ROOT = SCRIPT_DIR.parent
 
-# The search pattern. This is the ONE place the repository's name may appear
-# in this file; see "EXCLUDED" in the module docstring.
-PATTERN = "reprobuild-pm"
+# The search patterns: the private repository's name, and the name it had
+# before it was renamed (see "THE FORMER NAME COUNTS THE SAME" in the module
+# docstring). This is the ONE place either name may appear in this file; see
+# "EXCLUDED" there too. Fixed strings that cannot overlap, so no occurrence is
+# counted twice.
+PATTERNS = ("reprobuild-pm", "reprobuild-specs")
+
+
+def pattern_arguments() -> list[str]:
+    """``-e <name>`` for every name in ``PATTERNS``, for ``git grep``."""
+    arguments: list[str] = []
+    for name in PATTERNS:
+        arguments += ["-e", name]
+    return arguments
+
 
 BASELINE = SCRIPT_DIR / "private-pm-references-baseline.tsv"
 
@@ -238,7 +262,7 @@ def scan(root: pathlib.Path) -> tuple[dict[str, int], int]:
         "-c", "grep.lineNumber=false",
         "-c", "grep.column=false",
         "grep", "--no-color", "-a", "-o", "-i", "-F", "-n", "-z",
-        "-e", PATTERN,
+        *pattern_arguments(),
         "--", ".", *excluded_pathspecs(root),
     )
     if occurrences.returncode not in (0, 1):
@@ -267,7 +291,7 @@ def matching_lines(root: pathlib.Path, path: str) -> list[str]:
     """
     result = git(
         root, "grep", "--no-color", "-a", "-i", "-F", "-n", "-h",
-        "-e", PATTERN, "--", f":(literal){path}",
+        *pattern_arguments(), "--", f":(literal){path}",
     )
     text = result.stdout.decode("utf-8", errors="replace")
     return [line for line in text.splitlines() if line]
@@ -458,7 +482,7 @@ def cross_check(root: pathlib.Path, measured: dict[str, int]) -> None:
     def figure(*flags: str) -> tuple[int, int]:
         result = git(
             root, "grep", "--no-color", "-a", "-F", "-c", *flags,
-            "-e", PATTERN, "--", ".", *excluded_pathspecs(root),
+            *pattern_arguments(), "--", ".", *excluded_pathspecs(root),
         )
         rows = [line for line in result.stdout.decode(errors="replace").splitlines() if line]
         return sum(int(row.rsplit(":", 1)[1]) for row in rows), len(rows)

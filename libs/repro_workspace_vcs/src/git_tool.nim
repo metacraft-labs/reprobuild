@@ -458,3 +458,50 @@ proc queryGit*(identity: GitToolIdentity; args: openArray[string]):
       "a Git query requires an absolute resolved executable path")
   gitRunSeparated(identity.binaryPath, args, scrubbedGitRepositoryEnv(),
     exactStdout = true)
+
+proc quoteGitShellWord*(value: string): string =
+  ## ``value`` as one word of the POSIX shell git runs (``gitPosixShell``).
+  ## Git's bundled Windows shell takes POSIX paths and quoting, rather than
+  ## cmd.exe's command syntax or the native process argument quoting.
+  when defined(windows): quoteShellPosix(value.replace('\\', '/'))
+  else: quoteShellPosix(value)
+
+proc gitPosixShell*(gitBin: string): string =
+  ## The POSIX shell ``gitBin`` runs hooks and ``!`` commands with. Used
+  ## for file redirection: poEvalCommand does not invoke a shell on
+  ## Windows, and cmd.exe cannot safely quote arbitrary paths containing
+  ## percent signs. Git itself already requires this shell. Raises
+  ## ``IOError`` on Windows when it cannot be found.
+  when defined(windows):
+    let declared = gitRunSeparated(gitBin, ["var", "GIT_SHELL_PATH"],
+      scrubbedGitRepositoryEnv(), exactStdout = true)
+    if declared.code == 0 and fileExists(declared.output.strip()):
+      return declared.output.strip()
+    # Older Git versions do not expose GIT_SHELL_PATH. Cover the cmd/, bin/
+    # and mingw64/libexec/git-core/ executable locations in Git for Windows.
+    var directory = absolutePath(gitBin).parentDir
+    for depth in 0 .. 3:
+      for candidate in [directory / "sh.exe", directory / "bin/sh.exe",
+          directory / "usr/bin/sh.exe"]:
+        if fileExists(candidate): return candidate
+      directory = directory.parentDir
+    raise newException(IOError, "could not locate Git's POSIX shell")
+  else:
+    "/bin/sh"
+
+proc gitInputFileCommand*(gitBin: string; args: openArray[string];
+                          inputFile: string):
+    tuple[program: string; argv: seq[string]] =
+  ## The program and argv that run ``gitBin args`` with its stdin read from
+  ## ``inputFile``, by git's own POSIX shell, so this process never holds a
+  ## pipe to the child's stdin. Nim creates a child's pipes without
+  ## close-on-exec, so a child another thread starts while such a pipe is
+  ## open keeps its write end, and git then never sees end of input (the
+  ## ``repro branch`` hang on ``cat-file --batch-check`` in another
+  ## workspace: that ``cat-file`` waited for end of input forever because a
+  ## sibling child held the pipe's write end).
+  ## Raises ``IOError`` when the shell cannot be found (``gitPosixShell``).
+  var script = quoteGitShellWord(gitBin)
+  for arg in args: script.add(" " & quoteGitShellWord(arg))
+  script.add(" < " & quoteGitShellWord(inputFile))
+  (program: gitPosixShell(gitBin), argv: @["-c", script])

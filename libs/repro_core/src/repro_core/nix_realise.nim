@@ -49,6 +49,7 @@ import std/[json, os, osproc, strtabs, strutils, tables, times]
 import ./ambient_execution
 import ./nix_configuration_env
 import ./nix_store_roots
+import ./process_env
 import ./process_streams
 
 type
@@ -71,6 +72,11 @@ type
       ## Whether either configuration enables `impure-derivations`.
     daemonVersion*: string
       ## The building store's Nix version (`nix store info`), or "".
+    storeUrl*: string
+      ## The store this process's Nix reaches (`nix store info`'s `url`):
+      ## `daemon` (or a `unix://` socket) when a daemon builds, another URL
+      ## when the client builds itself, "" when not measured. A diagnostic
+      ## and a launch choice (`nixClientBuildsItself`), not part of the key.
     detail*: string
       ## Why a fact could not be read, or "". A diagnostic only: it is not
       ## part of the key.
@@ -117,6 +123,16 @@ proc effectiveSandbox*(setting: NixRealiseSetting): NixSandboxMode =
     setting.clientSandbox
   else:
     setting.systemSandbox
+
+proc nixClientBuildsItself*(setting: NixRealiseSetting): bool =
+  ## Whether the store this host's Nix reaches is built by the client
+  ## process itself rather than by a daemon: a measured `storeUrl` that is
+  ## not `daemon` and not a `unix://` socket (root, or a single-user
+  ## install). Such a client runs the builder, its `post-build-hook`, its
+  ## remote builders over `ssh` and its substitutions in its own
+  ## environment. An unmeasured URL is not that case.
+  setting.storeUrl.len > 0 and setting.storeUrl != "daemon" and
+    not setting.storeUrl.startsWith("unix://")
 
 proc nixRealisePolicy*(setting: NixRealiseSetting): NixRealisePolicy =
   ## The record policy for a realisation built under `setting`.
@@ -182,9 +198,14 @@ proc nixOutput(nix: string; args: openArray[string];
     ("", false, "nix " & args.join(" ") & " could not run: " & err.msg)
 
 proc processEnvironment(): StringTableRef =
+  ## This process's environment minus loader controls. A build may run with
+  ## a provisioned profile's `LD_LIBRARY_PATH` / `DYLD_*` exported, and Nix
+  ## is a host tool that must not load those libraries; every other call of
+  ## the host's Nix drops them the same way (`process_env.dropLoaderControls`).
   result = newStringTable(modeCaseSensitive)
   for key, value in envPairs():
     result[key] = value
+  dropLoaderControls(result)
 
 proc systemOnlyEnvironment(systemConfDir: string): StringTableRef =
   ## This process's environment with every user configuration removed, so
@@ -240,7 +261,9 @@ proc probeNixRealiseSetting*(nix = ""; systemConfDir = ""):
     "--store", NixStoreAuto], clientEnv)
   if info.ok:
     try:
-      result.daemonVersion = parseJson(info.output){"version"}.getStr()
+      let parsed = parseJson(info.output)
+      result.daemonVersion = parsed{"version"}.getStr()
+      result.storeUrl = parsed{"url"}.getStr()
     except CatchableError as err:
       problems.add("nix store info printed no JSON: " & err.msg)
   else:
@@ -271,3 +294,20 @@ proc hostNixRealiseSetting*(nix = ""): NixRealiseSetting =
   if key notin hostSettings:
     hostSettings[key] = probeNixRealiseSetting(exe)
   hostSettings[key]
+
+proc nixRealiseArgv*(helper, drvPathFile, outputsFile, executable, receipt,
+                     nix: string): seq[string] =
+  ## The argv of a Nix tool's `nix-realise` edge (campaign M19 deliverable
+  ## 5b): the graph helper image's `internal nix-realise`, with its flags as
+  ## that command declares them. One spelling, shared by the edge's
+  ## constructor and by the engine, which trusts the edge's connection to the
+  ## Nix daemon only for exactly this argv. `outputsFile` and `executable`
+  ## are left out when "".
+  result = @[helper, "internal", "nix-realise",
+    "--drv-path-file=" & drvPathFile,
+    "--receipt=" & receipt,
+    "--nix=" & nix]
+  if outputsFile.len > 0:
+    result.add("--outputs-file=" & outputsFile)
+  if executable.len > 0:
+    result.add("--executable=" & executable)

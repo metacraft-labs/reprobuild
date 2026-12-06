@@ -265,6 +265,16 @@ path and tells you to put the wrapper first on your `PATH`. A development
 shell usually puts the unwrapped compiler there by listing `libclang` or
 `clang-unwrapped` as a whole package, when only its libraries are wanted.
 
+Before a C or C++ compiler from your `PATH` is used, path mode checks that it
+can compile a small C file that includes the standard headers, with the
+dependency-file flags (`-MD -MF`) the C build rules pass. A compiler that
+cannot, such as the 1999-era gcc 2.95 that Free Pascal installs on Windows,
+is refused even when the project names no version: the message gives its
+path, the version it reports and the compiler's own error, and tells you to
+put a usable compiler ahead of it on your `PATH`. The next compiler on your
+`PATH` is never tried in its place, so which compiler a build uses still
+depends only on your `PATH` order.
+
 ## Related
 
 - [Move a project from a Nix flake to reprobuild](../../tutorials/move-a-project-from-a-nix-flake.md)

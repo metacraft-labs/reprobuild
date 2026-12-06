@@ -61,9 +61,14 @@ switch("define", "reproEvalMode")
 # * `reproBuiltCCompiler=` (empty): the C compiler this image was built with
 #   is a build-host path that means nothing on the target
 #   (`repro_core/c_compiler`).
-# * `--strip-debug` at link: debug info names every source directory, and
-#   zig compiles its own start-up objects with none of the cross wrapper's
-#   path maps, so a shipped image carries no DWARF at all.
+# * No debug-information switch here. Debug info names every source
+#   directory, but whether an image has any is the build's `debugInfo`
+#   choice, which `nim.c` applies by flags for every target alike: by
+#   default none (`-g0` on the compiles and `-Wl,-S` at the link, which also
+#   keeps out the DWARF zig compiles into its own start-up objects), and full
+#   when the build asks for it (`--variant debugInfo=full`). A link strip
+#   here would override that request, and the prefix's assembly strips any
+#   debug section an image does carry before the builder-path gate reads it.
 # * the vendored blake3 / xxhash (`useSystemHashLibs` below): the dev shell
 #   exports REPROBUILD_USE_SYSTEM_HASH_LIBS=1, and what a prefix image links
 #   must not depend on the shell it was built from. Under it the providers
@@ -80,7 +85,6 @@ when defined(reproZigTarget):
   switch("typeHashPathMap", reproRepoRoot & "/=/reprobuild/")
   switch("typeHashPathMap", reproRepoRoot.parentDir & "/=/workspace/")
   switch("filenames", "canonical")
-  switch("passL", "-Wl,--strip-debug")
   switch("define", "reproInstalledPrefix")
   switch("define", "reproBuiltCCompiler=")
 
@@ -1140,20 +1144,17 @@ addPackagePath("STACKABLE_HOOKS_SRC", [
   ".." / "nim-stackable-hooks" / "src",
 ], "stackable_hooks.nim")
 
-# SHM-QUEUE-MIGRATE / io-mon LOSSLESS M1: the io-mon sibling's dependency
-# capture sits on nim-shm-gset (``shm_gset/transport``) and still pulls
-# nim-shm-queue's Layer-1 MPSC ring through its own tree. Reprobuild's action
-# cache used to sit on that ring too; it now sits on the same grow-only set
+# io-mon LOSSLESS M1: the io-mon sibling's dependency capture sits on
+# nim-shm-gset (``shm_gset/transport``), and so does reprobuild's action cache
 # (``libs/repro_local_store/src/repro_local_store/action_index.nim``), for a
 # different purpose and under a different key discipline. Because config.nims
 # compiles whichever io-mon the block above selected — $IO_MON_SRC when it is set (the usual case
 # in CI and the sandboxed package build, where the flake exports it), and the
 # ``../io-mon`` sibling only as the fallback when it is not —
-# these shm packages MUST resolve to their co-developed siblings too — otherwise
-# a newer io-mon is compiled against an older $SHM_QUEUE_SRC pin or a
-# missing nim-shm-gset, which is exactly the version skew that breaks the build.
-# These libraries retain their own sibling-first policy, then the env pin
-# ($SHM_QUEUE_SRC / $SHM_GSET_SRC), then the devshell fallback.
+# nim-shm-gset MUST resolve to its co-developed sibling too — otherwise a newer
+# io-mon is compiled against an older or missing nim-shm-gset, which is exactly
+# the version skew that breaks the build. It keeps its own sibling-first
+# policy, then the env pin ($SHM_GSET_SRC), then the devshell fallback.
 proc addSiblingFirstPackagePath(sibling, envName, marker: string) =
   ## Sibling-first, but never silently against an explicit pin.
   ##
@@ -1218,14 +1219,12 @@ proc addSiblingFirstPackagePath(sibling, envName, marker: string) =
     return
   addPackagePath(envName, [], marker, useDevShellFallback = true)
 
-addSiblingFirstPackagePath(".." / "nim-shm-queue" / "src", "SHM_QUEUE_SRC",
-  "shm_queue.nim")
 addSiblingFirstPackagePath(".." / "nim-shm-gset" / "src", "SHM_GSET_SRC",
   "shm_gset.nim")
 # clispec: the ``cli:`` description language and its typed CLI model, which
 # ``repro_project_dsl`` builds every ``executable … cli:`` block on (and so
 # every recipe and provider compile imports). Developed side by side with this
-# repository, so the same sibling-first policy as the shm libraries applies:
+# repository, so the same sibling-first policy as nim-shm-gset applies:
 # the ``../nim-cli-spec`` checkout, else the ``$CLI_SPEC_SRC`` pin.
 addSiblingFirstPackagePath(".." / "nim-cli-spec" / "src", "CLI_SPEC_SRC",
   "clispec.nim")

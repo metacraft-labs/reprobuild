@@ -137,6 +137,22 @@ type
       ## records exist only for actions that observed a dangling link, which
       ## the older binary could not record at all under a content-keyed
       ## policy (it raised `cannot open`).
+    ffkCredential
+      ## A declared CREDENTIAL file (Edge-Derived-Identities.md §3.2, the
+      ## amendment "configuration roots", item 11; the engine names which
+      ## inputs are credentials, `recordActionResult`'s `credentialInputs`).
+      ## Bound by presence alone (`credentialMetadata`): `sizeBytes` holds
+      ## what the path resolves to (`CredentialPresence`), and there is no
+      ## time, no executable bit and a local hash of that presence alone
+      ## (`credentialLocalHash`), so no local key holds a digest of a
+      ## credential's content. Every state of a credential, absent included,
+      ## is this kind, so revalidation always takes it by presence: a
+      ## credential appearing, going away or becoming a directory changes
+      ## `sizeBytes` and the hash under every policy.
+      ##
+      ## Appended after `ffkUnresolvedSymlink` so every existing ordinal keeps
+      ## its value; an older reader rejects a frame carrying it as malformed
+      ## and treats the record as absent, a miss, never a wrong hit.
 
   FileMetadata* = object
     kind*: FingerprintedFileKind
@@ -2342,8 +2358,35 @@ proc storeOutputPathIsValid(outputPath: string;
   result = nixStoreRegistersValid(outputPath)
   cache[].storeEntryValidity[outputPath] = result
 
+type CredentialPresence* = enum
+  ## What a declared credential's path resolves to: the whole of its local
+  ## identity (`FileMetadata.sizeBytes` of an `ffkCredential` entry), the
+  ## local counterpart of the published `credentialIdentity`.
+  cpFile = 0       ## a regular file, through links or not
+  cpDirectory = 1
+  cpSpecial = 2    ## a device, FIFO or socket
+  cpAbsent = 3     ## nothing, or a link that does not resolve
+
+proc credentialMetadata*(path: string): FileMetadata =
+  ## The metadata a declared credential file is recorded and revalidated
+  ## with: always `ffkCredential`, with what `path` resolves to in
+  ## `sizeBytes` (`CredentialPresence`) and nothing else. Never the file's
+  ## size, times, mode or a link's target: presence is the whole identity.
+  let presence =
+    case fingerprintMetadata(path).kind
+    of ffkRegular, ffkCredential: cpFile
+    of ffkDirectory: cpDirectory
+    of ffkOther: cpSpecial
+    of ffkMissing, ffkUnresolvedSymlink: cpAbsent
+  FileMetadata(kind: ffkCredential, sizeBytes: uint64(ord(presence)))
+
 proc fingerprintRecordedMetadataImpl(path: string; recorded: FileMetadata;
                                      cache: ptr FileMetadataCache): FileMetadata =
+  # A credential, in whatever state it was recorded (absent included), is
+  # re-checked for presence alone (`credentialMetadata`).
+  if recorded.kind == ffkCredential:
+    metadataProbeClass = mpcNone
+    return credentialMetadata(path)
   # A membership-tracked directory has to be re-listed, not just stat'd, and
   # it must not be served from (or stored into) the plain metadata cache:
   # that cache is keyed on path alone and is shared with call sites that
@@ -2627,11 +2670,28 @@ proc localInputIdentity(path: string; metadata: FileMetadata):
     payload[i] = byte(ord(ch))
   (true, localHash(payload))
 
+proc credentialLocalHash(presence: uint64): LocalInvalidationHash =
+  ## The local hash of a credential (`ffkCredential`) in the state
+  ## `presence` (`CredentialPresence`): a hash of a fixed text under
+  ## `LocalIdentityDomain`, apart from every file's content digest, the same
+  ## for every credential in that state whatever it holds.
+  let framed = LocalIdentityDomain & "\0credential-presence-" & $presence
+  var payload = newSeq[byte](framed.len)
+  for i, ch in framed:
+    payload[i] = byte(ord(ch))
+  localHash(payload)
+
 proc observeFileWithMetadata(path: string; policy: FileFingerprintPolicy;
                              metadata: FileMetadata): FileFingerprint =
   result.path = path
   result.policy = policy
   result.metadata = metadata
+  if metadata.kind == ffkCredential:
+    # Nothing of the file is read: its identity is its presence.
+    if policy in {ffpChecksum, ffpHybrid}:
+      result.hasLocalHash = true
+      result.localHash = credentialLocalHash(metadata.sizeBytes)
+    return
   if policy in {ffpChecksum, ffpHybrid}:
     # An unreadable file leaves `hasLocalHash` false: there is no honest
     # value to put there. Revalidation reads that as "changed"; recording
@@ -2654,6 +2714,13 @@ proc observeEnumeratedDirectory*(path: string;
   ## Bypasses the metadata cache deliberately: that cache holds the
   ## existence-only answer for the same path.
   observeFileWithMetadata(path, policy, fingerprintDirectoryMembership(path))
+
+proc observeCredential*(path: string;
+                        policy: FileFingerprintPolicy): FileFingerprint =
+  ## Record a declared credential file by presence alone
+  ## (`credentialMetadata`). Bypasses the metadata cache: that cache holds
+  ## the file's ordinary metadata for the same path.
+  observeFileWithMetadata(path, policy, credentialMetadata(path))
 
 proc isRecordableInput(input: FileFingerprint): bool =
   ## Every observed input is recorded, a device, FIFO or socket included: it
@@ -2719,11 +2786,14 @@ proc unboundNixStoreRootRefusal*(root: string): string =
   ## (Edge-Derived-Identities.md §3.2 item 1, §10 decision 13 C6). So a
   ## record keyed on the path alone is refused by every cross-host publisher
   ## and by the consumer it is offered to, and its local key is left as it
-  ## is (decision 13 C5's pattern).
+  ## is (decision 13 C5's pattern). A root this host's store holds a NAR
+  ## hash for is bound by it in both cross-host keys and is not refused;
+  ## `root` is one it holds none for (not registered, or no store to ask).
   if root.len == 0:
     return ""
   "its key binds the Nix store path " & root & " by its path alone, " &
-    "with no NAR hash: another host can hold other bytes under that path"
+    "with no NAR hash this host's store holds for it: another host can " &
+    "hold other bytes under that path"
 
 proc publicationRefusal*(record: ActionResultRecord;
                          level: EvidenceLevel;
@@ -6559,7 +6629,8 @@ proc recordActionResult*(cache: var ActionCache; cas: LocalCas;
                          envInputs: openArray[EnvFingerprint] = [];
                          enumeratedDirectories: openArray[string] = [];
                          determinism = EntryDeterminism();
-                         computationStagingDir = ""):
+                         computationStagingDir = "";
+                         credentialInputs: openArray[string] = []):
                          ActionResultRecord =
   result.weakFingerprint = weak
   result.policy = policy
@@ -6572,13 +6643,21 @@ proc recordActionResult*(cache: var ActionCache; cas: LocalCas;
   var enumerated = initHashSet[string]()
   for path in enumeratedDirectories:
     enumerated.incl(path.replace('\\', '/'))
+  # Declared credential files (`ffkCredential`), each recorded by presence
+  # alone: Edge-Derived-Identities.md §3.2, the amendment "configuration
+  # roots", item 11.
+  var credentials = initHashSet[string]()
+  for path in credentialInputs:
+    credentials.incl(path.replace('\\', '/'))
   for path in inputPaths:
     # A relative input path is a relocatable record's cwd-relative name
     # (`recordedInputLocation`): observed where it lives for THIS action,
     # recorded under the name the record is shared by.
     let location = recordedInputLocation(outputRoot, path)
     var input =
-      if enumerated.contains(path.replace('\\', '/')):
+      if credentials.contains(path.replace('\\', '/')):
+        observeCredential(location, policy)
+      elif enumerated.contains(path.replace('\\', '/')):
         observeEnumeratedDirectory(location, policy)
       else:
         observeFile(location, policy, metadataCache)
@@ -6650,7 +6729,8 @@ proc recordActionResult*(cache: var ActionCache; cas: var Store;
                          envInputs: openArray[EnvFingerprint] = [];
                          enumeratedDirectories: openArray[string] = [];
                          determinism = EntryDeterminism();
-                         computationStagingDir = ""):
+                         computationStagingDir = "";
+                         credentialInputs: openArray[string] = []):
                          ActionResultRecord =
   result.weakFingerprint = weak
   result.policy = policy
@@ -6663,13 +6743,21 @@ proc recordActionResult*(cache: var ActionCache; cas: var Store;
   var enumerated = initHashSet[string]()
   for path in enumeratedDirectories:
     enumerated.incl(path.replace('\\', '/'))
+  # Declared credential files (`ffkCredential`), each recorded by presence
+  # alone: Edge-Derived-Identities.md §3.2, the amendment "configuration
+  # roots", item 11.
+  var credentials = initHashSet[string]()
+  for path in credentialInputs:
+    credentials.incl(path.replace('\\', '/'))
   for path in inputPaths:
     # A relative input path is a relocatable record's cwd-relative name
     # (`recordedInputLocation`): observed where it lives for THIS action,
     # recorded under the name the record is shared by.
     let location = recordedInputLocation(outputRoot, path)
     var input =
-      if enumerated.contains(path.replace('\\', '/')):
+      if credentials.contains(path.replace('\\', '/')):
+        observeCredential(location, policy)
+      elif enumerated.contains(path.replace('\\', '/')):
         observeEnumeratedDirectory(location, policy)
       else:
         observeFile(location, policy, metadataCache)
@@ -6789,6 +6877,12 @@ proc inputContentStillRecorded*(record: ActionResultRecord;
   ## cannot be compared, and does not pass.
   for input in record.inputs:
     let location = recordedInputLocation(inputRoot, input.path)
+    if input.metadata.kind == ffkCredential:
+      # A declared credential's identity is its presence, under any policy;
+      # its bytes are never read (`credentialMetadata`).
+      if credentialMetadata(location) != input.metadata:
+        return (false, input.path)
+      continue
     let current =
       if membershipTrackedDirectory(input.metadata):
         observeEnumeratedDirectory(location, ffpChecksum)
@@ -6982,6 +7076,12 @@ proc hashedInputContentChanged*(record: ActionResultRecord;
   ## where that trade-off is not taken. An input edited with its size and
   ## mtime put back is then a miss, not a restore of the previous result.
   for input in record.inputs:
+    if input.metadata.kind == ffkCredential:
+      # By presence, never by its bytes (`credentialMetadata`).
+      if credentialMetadata(recordedInputLocation(inputRoot, input.path)) !=
+          input.metadata:
+        return input.path
+      continue
     let tracked = membershipTrackedDirectory(input.metadata)
     if not input.hasLocalHash and not tracked:
       continue

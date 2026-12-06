@@ -252,7 +252,8 @@ typedef struct repro_hcr_elf_query {
   int section_index;
   /*
    * NULL or "" matches any translation unit. Otherwise the `STT_FILE` symbol
-   * governing the candidate must end with this string. This is the component
+   * governing the candidate must end with this string on a path-component
+   * boundary (`repro_hcr_elf_path_ends_with`). This is the component
    * that actually resolves design §7.4's `static`-collision case in a linked
    * image; see `repro_hcr_elf_candidate::source_file`.
    */
@@ -325,6 +326,25 @@ static int repro_hcr_elf_ends_with(const char *text, const char *suffix) {
     return 0;
   }
   return memcmp(text + (text_len - suffix_len), suffix, suffix_len) == 0;
+}
+
+/*
+ * `repro_hcr_elf_ends_with`, but only on a path-component boundary: the match
+ * is the whole of `text` or follows a '/'. A translation unit is matched this
+ * way so that `a.c` cannot select a definition governed by `data.c` — with a
+ * plain suffix test a patch to a `static` in `a.c` whose definition had gone
+ * would land on `data.c`'s same-named function instead of being refused.
+ */
+static int repro_hcr_elf_path_ends_with(const char *text, const char *suffix) {
+  size_t text_len;
+  size_t suffix_len;
+  if (!repro_hcr_elf_ends_with(text, suffix)) {
+    return 0;
+  }
+  text_len = strlen(text);
+  suffix_len = strlen(suffix);
+  return suffix_len == 0 || suffix_len == text_len || suffix[0] == '/' ||
+         text[text_len - suffix_len - 1u] == '/';
 }
 
 /*
@@ -1024,8 +1044,8 @@ static void repro_hcr_elf_scan_symbol_table(
     if (state->query->source_file != NULL &&
         state->query->source_file[0] != '\0' &&
         (ELF64_ST_BIND(sym->st_info) != STB_LOCAL ||
-         !repro_hcr_elf_ends_with(current_source_file,
-                                  state->query->source_file))) {
+         !repro_hcr_elf_path_ends_with(current_source_file,
+                                       state->query->source_file))) {
       continue;
     }
 
@@ -2068,21 +2088,28 @@ REPRO_HCR_ELF_MAYBE_UNUSED static const char *repro_hcr_elf_last_symbol_refusal_
 }
 
 /*
- * Convenience wrapper used by the agent: resolve a bare name in any object,
- * with build-id verification on, and return the runtime address or 0.
- * `refusal_out` always receives the named refusal so the caller can put it on
- * the wire rather than reporting a generic failure.
+ * The agent's qualified entry point (HCR-Overview §4.3): resolve a `SymbolRef`
+ * from the wire. `source_file` is the target's translation unit (its governing
+ * `STT_FILE`, required for a local), `object_suffix` its image and
+ * `link_value` its `st_value`; NULL, "" and 0 leave a component unspecified.
+ * Build-id verification is always on, and the runtime address or 0 comes
+ * back. `refusal_out` always receives the named refusal so the caller can put
+ * it on the wire rather than reporting a generic failure. A qualified miss is
+ * final: the caller must not retry it by bare name.
  */
-REPRO_HCR_ELF_MAYBE_UNUSED static uint64_t repro_hcr_elf_resolve_function_address(const char *symbol_name,
-                                                       int *refusal_out) {
+REPRO_HCR_ELF_MAYBE_UNUSED static uint64_t repro_hcr_elf_resolve_function_address_qualified(
+    const char *symbol_name, const char *source_file, const char *object_suffix,
+    uint64_t link_value, int *refusal_out) {
   repro_hcr_elf_query query;
   repro_hcr_elf_resolution resolution;
   int rc;
 
   memset(&query, 0, sizeof(query));
   query.symbol_name = symbol_name;
-  query.object_suffix = NULL;
+  query.object_suffix = object_suffix;
   query.section_index = -1;
+  query.source_file = source_file;
+  query.link_value = link_value;
   query.require_build_id = 1;
 
   rc = repro_hcr_elf_resolve(&query, &resolution);
@@ -2108,6 +2135,14 @@ REPRO_HCR_ELF_MAYBE_UNUSED static uint64_t repro_hcr_elf_resolve_function_addres
         rc == REPRO_HCR_ELF_OK ? resolution.runtime_size : 0;
   }
   return rc == REPRO_HCR_ELF_OK ? resolution.runtime_address : 0;
+}
+
+/* The v1 (bare-name) entry point: any object, any translation unit. Ambiguity
+ * is refused, never guessed. */
+REPRO_HCR_ELF_MAYBE_UNUSED static uint64_t repro_hcr_elf_resolve_function_address(const char *symbol_name,
+                                                       int *refusal_out) {
+  return repro_hcr_elf_resolve_function_address_qualified(symbol_name, NULL,
+                                                          NULL, 0, refusal_out);
 }
 
 #endif /* REPRO_HCR_LINUX_ELF_SYMBOLS_H */

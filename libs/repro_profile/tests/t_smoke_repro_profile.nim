@@ -1490,7 +1490,7 @@ suite "Predicate combinators":
     # The grammar evaluates every combinator's output without a
     # user-predicate evaluator (no `nil` callback raise), on every
     # platform/arch a host can report.
-    let combinators = [windows(), macos(), linux(), bsd(), wsl(),
+    let combinators = [windows(), macos(), linux(), bsd(), wsl(), nixos(),
       x86_64(), arm64(), arm32()]
     var names: seq[string]
     for c in combinators:
@@ -1502,8 +1502,11 @@ suite "Predicate combinators":
       var holdsSomewhere = false
       for platform in intentPredicate.StandardPlatformIdents:
         for arch in intentPredicate.StandardArchIdents:
+          # `nixos` is a stated fact, never defaulted: state it here, or
+          # evaluating `nixos()` raises EFactNotStated.
           let ctx = intentPredicate.HostContext(platform: platform,
-            arch: arch, host: "h", isWsl: platform == "wsl")
+            arch: arch, host: "h", isWsl: platform == "wsl",
+            isNixos: platform == "nixos", nixosStated: true)
           if intentPredicate.predicateHolds(ast, ctx):
             holdsSomewhere = true
       check holdsSomewhere

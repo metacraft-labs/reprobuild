@@ -40,6 +40,8 @@ else:
   import std/posix as posix
 
 import git_tool
+import clone_integrity
+import vcs_argv_values
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
 # of the merged stdout/stderr descriptor. These helpers run inside the build
 # engine's workspace-VCS executor, on the scheduler thread, while the engine's
@@ -129,14 +131,15 @@ type
       ## without parsing prose. ``mceUnknown`` on every other proc's result.
     leafReports*: seq[LeafCheckReport]
       ## Set by ``refreshSharedBare``: the detector's report for every leaf
-      ## registered with the refreshed pool (Shared-Clone-Pool-Integrity
-      ## §4.2). The caller prints their messages.
+      ## of the caller's ``leafScope`` that is registered with the refreshed
+      ## pool and borrows from it (Shared-Clone-Pool-Integrity §4.2, "The
+      ## leaves a refresh checks"). The caller prints their messages.
 
   SharedBareProgressKind* = enum
     ## The potentially slow step ``refreshSharedBare`` is about to start.
     sbpFetch      ## fetching into the existing shared bare
     sbpClone      ## creating the shared bare (``git clone --bare``)
-    sbpLeafCheck  ## running the leaf detector in one registered borrower
+    sbpLeafCheck  ## running the leaf detector in one borrower of the scope
 
   SharedBareProgress* = object
     ## One event for a ``SharedBareProgressHook``.
@@ -1289,7 +1292,9 @@ proc ensureSharedBareRefspec*(gitBin, barePath: string): bool =
 
 proc poolIntegrityConfig*(gitBin, pool: string; readinessPass: bool;
                           notReadyReason: var string): seq[(string, string)] {.gcsafe.}
-proc checkRegisteredLeaves*(gitBin, pool: string; mode = lcmRepair;
+proc checkRegisteredLeaves*(gitBin, pool: string;
+                            leafScope: openArray[string];
+                            mode = lcmRepair;
                             progress: SharedBareProgressHook = nil):
     seq[LeafCheckReport] {.gcsafe.}
 proc registerLeafWithPool*(gitBin, leaf, pool: string): string {.gcsafe.}
@@ -1625,7 +1630,8 @@ proc onlyPoolBookkeeping(dir: string): bool =
   sawAny
 
 proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
-                        progress: SharedBareProgressHook = nil):
+                        progress: SharedBareProgressHook = nil;
+                        leafScope: openArray[string] = []):
     SharedCloneResult =
   ## Clone-if-missing / fetch-if-present the shared bare for ``fetchUrl``.
   ## Returns ``ok = true`` with the bare path populated, or ``ok = false``
@@ -1638,7 +1644,23 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
   ##
   ## ``progress``, when set, is told before the fetch or clone starts and
   ## before each borrower's leaf check (``SharedBareProgressHook``).
+  ##
+  ## ``leafScope`` names the checkouts the calling command reads or writes
+  ## (Shared-Clone-Pool-Integrity §4.2, "The leaves a refresh checks"): after
+  ## a fetch the detector runs in those of them that are registered with the
+  ## pool and borrow from it, and in no other. The default, none, is right
+  ## for every refresh that is not part of a workspace command (a gateway's,
+  ## the reset of a gateway's refs, the §4.5 repair, the catalog fetch). The
+  ## caller passes every checkout of its workspace, whatever URL it borrows:
+  ## the intersection with this pool's registry does the per-URL filtering.
   let bare = sharedBarePath(cacheRoot, fetchUrl)
+  # The url is a manifest's or a lock's, which a commit can carry: one git
+  # would read as an option is refused here, before any git runs, and the
+  # clone below also ends its options before it.
+  if gitOptionShaped(fetchUrl):
+    return SharedCloneResult(ok: false, sharedBarePath: bare,
+      diagnostic: "REFUSED: the url " & argvValueShown(fetchUrl) &
+        " begins with '-', so git would read it as an option; nothing was run")
   var checkLeaves = false
   template announce(step: SharedBareProgressKind) =
     if progress != nil:
@@ -1696,8 +1718,9 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
           return SharedCloneResult(ok: false, sharedBarePath: bare,
             diagnostic: "could not create cache parent " & parent & ": " & e.msg)
       announce(sbpClone)
-      let res = runGit(gitBin,
-        ["clone", "--bare", "--no-local", "--quiet", fetchUrl, bare])
+      let res = runGit(gitBin, @GitNoExtTransport &
+        @["clone", "--bare", "--no-local", "--quiet", "--end-of-options",
+          fetchUrl, bare])
       if res.code != 0:
         if looksLikeGitDir(bare):
           let prepared = prepareSharedBare(gitBin, bare)
@@ -1731,11 +1754,12 @@ proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
             diagnostic: "cloned the shared bare but " & prepared)
   if checkLeaves:
     # A refresh is what makes a rewritten upstream's old commits unreachable
-    # here, so it is also the moment to look at every leaf that borrows them
-    # (Shared-Clone-Pool-Integrity §4.2). Run outside the bare lock so lock
-    # acquisition stays strictly checkout -> pool.
+    # here, so it is also the moment to look at the leaves of the calling
+    # command that borrow them (Shared-Clone-Pool-Integrity §4.2). Run outside
+    # the bare lock so lock acquisition stays strictly checkout -> pool.
     return SharedCloneResult(ok: true, sharedBarePath: bare,
-      leafReports: checkRegisteredLeaves(gitBin, bare, progress = progress))
+      leafReports: checkRegisteredLeaves(gitBin, bare, leafScope,
+        progress = progress))
   SharedCloneResult(ok: true, sharedBarePath: bare)
 
 # ---- bootstrap manifest cache population (RA-11) ---------------------------
@@ -1862,10 +1886,16 @@ proc cloneManifestCacheEntry(gitBin, target, manifestUrl, branch: string):
           ": " & e.msg)
   # Cache entries must own their objects even when a local manifest source
   # borrows from a pool outside the selected cache root.
-  var cloneArgs = @["clone", "--no-local", "--quiet"]
+  if gitOptionShaped(manifestUrl) or gitOptionShaped(branch):
+    return SharedCloneResult(ok: false, sharedBarePath: target,
+      manifestEntry: mceAbsent,
+      diagnostic: "REFUSED: the manifest url " & argvValueShown(manifestUrl) &
+        " or branch " & argvValueShown(branch) & " begins with '-', so git " &
+        "would read it as an option; nothing was run")
+  var cloneArgs = @GitNoExtTransport & @["clone", "--no-local", "--quiet"]
   if branch.len > 0:
     cloneArgs.add(["--single-branch", "--branch", branch])
-  cloneArgs.add([manifestUrl, target])
+  cloneArgs.add(["--end-of-options", manifestUrl, target])
   let res = runGit(gitBin, cloneArgs)
   if res.code != 0:
     if looksLikeGitDir(target):
@@ -2266,10 +2296,8 @@ const
     ## ``fetch.hideRefs`` in every leaf (§3.5).
 
 proc quotePoolShell(value: string): string =
-  ## Git's bundled Windows shell takes POSIX paths and quoting, rather than
-  ## cmd.exe's command syntax or the native process argument quoting.
-  when defined(windows): quoteShellPosix(value.replace('\\', '/'))
-  else: quoteShellPosix(value)
+  ## One word of git's POSIX shell (``git_tool.quoteGitShellWord``).
+  quoteGitShellWord(value)
 
 proc selectedPoolEngine*(): string =
   ## The repro executable this process would serve the transport with, as an
@@ -2309,26 +2337,11 @@ proc leafPoolUploadPackCommand*(pool: string): string =
   quotePoolShell(poolUploadPackLauncherPath(pool))
 
 proc poolTransportShell*(gitBin: string): string =
-  ## The POSIX shell ``gitBin`` runs hooks and ``!`` commands with. Used
-  ## for file redirection: poEvalCommand does not invoke a shell on
-  ## Windows, and cmd.exe cannot safely quote arbitrary paths containing
-  ## percent signs. Git itself already requires this shell. Raises
-  ## ``IOError`` on Windows when it cannot be found.
-  when defined(windows):
-    let declared = runGit(gitBin, ["var", "GIT_SHELL_PATH"])
-    if declared.code == 0 and fileExists(declared.output.strip()):
-      return declared.output.strip()
-    # Older Git versions do not expose GIT_SHELL_PATH. Cover the cmd/, bin/
-    # and mingw64/libexec/git-core/ executable locations in Git for Windows.
-    var directory = absolutePath(gitBin).parentDir
-    for depth in 0 .. 3:
-      for candidate in [directory / "sh.exe", directory / "bin/sh.exe",
-          directory / "usr/bin/sh.exe"]:
-        if fileExists(candidate): return candidate
-      directory = directory.parentDir
-    raise newException(IOError, "could not locate Git's POSIX shell")
-  else:
-    "/bin/sh"
+  ## The POSIX shell ``gitBin`` runs hooks and ``!`` commands with
+  ## (``git_tool.gitPosixShell``, where the lookup lives so modules this one
+  ## imports can redirect git's stdin the same way). Raises ``IOError`` on
+  ## Windows when it cannot be found.
+  gitPosixShell(gitBin)
 
 proc runGitEnv(gitBin: string; args: openArray[string];
                lazyFetch: bool; input = "";
@@ -2367,11 +2380,7 @@ proc runGitEnv(gitBin: string; args: openArray[string];
   var program = gitBin
   var argv = @args
   if inputFile.len > 0:
-    var script = quotePoolShell(gitBin)
-    for arg in args: script.add(" " & quotePoolShell(arg))
-    script.add(" < " & quotePoolShell(inputFile))
-    program = poolTransportShell(gitBin)
-    argv = @["-c", script]
+    (program, argv) = gitInputFileCommand(gitBin, args, inputFile)
   let env = scrubbedGitRepositoryEnv()
   if objectDirectory.len > 0:
     # These are our explicit ingestion store and read-only pool, never the
@@ -3184,6 +3193,89 @@ scan_dir() {
     scan_dir "$child" "$(($2 - 1))" || return 1
   done
 }
+# scan_manifest_paths WORKSPACE examines the checkouts a marked workspace's own
+# manifest declares deeper than the fixed-depth walk reaches. Reprobuild's own
+# layout puts reference checkouts three directories below the workspace
+# (`path = "reprobuild/references/wild"`), and such a checkout that was never
+# registered lost the objects only its refs named. Extending the fixed depth
+# instead would cost about 5.6 times the directories on every gc (measured on
+# one host under ~/m: 23,520 directories to depth 3, 131,491 to depth 4); the
+# manifest names exactly the checkouts that matter. The manifest directory is
+# chosen as reprobuild's manifestsRoot chooses it: `repos` beside a `projects`
+# or `repos` directory in the workspace root, else under `.repro/manifests`.
+# Every `path = "..."` (or '...') value in a fragment is read; one that is
+# not a checkout path is ignored by discover_leaf, so reading too many is
+# harmless. Values the workspace CLI refuses (empty, absolute, with a `..`
+# segment or a backslash) are dropped, and so are those with fewer than two
+# separators, which the fixed-depth walk has already examined. A declared path
+# that does not exist is skipped; a manifest directory or fragment that cannot
+# be read is a refusal, since it may declare a borrower. One awk reads all the
+# fragments, so the pass costs no process per fragment.
+scan_manifest_paths() {
+  manifest_ws=$1
+  [ -f "$manifest_ws/repro-workspace.toml" ] ||
+    [ -f "$manifest_ws/.repro/workspace-state.toml" ] ||
+    [ -f "$manifest_ws/.repro-workspace.toml" ] ||
+    [ -f "$manifest_ws/.repro/workspace.toml" ] || return 0
+  if [ -d "$manifest_ws/projects" ] || [ -d "$manifest_ws/repos" ]; then
+    manifests="$manifest_ws/repos"
+  elif [ -d "$manifest_ws/.repro/manifests/projects" ] ||
+       [ -d "$manifest_ws/.repro/manifests/repos" ]; then
+    manifests="$manifest_ws/.repro/manifests/repos"
+  else
+    return 0
+  fi
+  [ -d "$manifests" ] || return 0
+  candidate=$manifests
+  [ -r "$manifests" ] && [ -x "$manifests" ] || return 1
+  set --
+  for fragment in "$manifests"/*.toml; do
+    [ -f "$fragment" ] || continue
+    candidate=$fragment
+    [ -r "$fragment" ] || return 1
+    set -- "$@" "$fragment"
+  done
+  [ "$#" -gt 0 ] || return 0
+  candidate=$manifests
+  awk -v q="'" '
+{
+  line = $0
+  while (match(line, "(^|[^A-Za-z0-9_-])path[ \t]*=[ \t]*(\"[^\"]*\"|" q "[^" q "]*" q ")")) {
+    value = substr(line, RSTART, RLENGTH)
+    line = substr(line, RSTART + RLENGTH)
+    sub(/^[^=]*=[ \t]*/, "", value)
+    value = substr(value, 2, length(value) - 2)
+    if (value == "" || value ~ /^\// || value ~ /^[A-Za-z]:/ || value ~ /\\/) continue
+    # Spell the path as the walk does, without `//`, `./` or a trailing `/`,
+    # so the depth test below is exact and a checkout is printed once.
+    value = "/" value "/"
+    while (gsub(/\/\.?\//, "/", value)) {}
+    if (value ~ /\/\.\.\//) continue
+    value = substr(value, 2, length(value) - 2)
+    if (value == "") continue
+    copy = value
+    if (gsub(/\//, "/", copy) < 2) continue
+    if (!(value in seen)) { seen[value] = 1; print value }
+  }
+}' "$@" > "$work/declared" || return 1
+  while IFS= read -r declared || [ -n "$declared" ]; do
+    if [ -d "$manifest_ws/$declared" ]; then
+      scan_dir "$manifest_ws/$declared" 0 || return 1
+      continue
+    fi
+    # test -d also reports absence below a directory this hook cannot search.
+    # The path is absent only when its nearest existing ancestor is
+    # searchable; the fixed walk has checked those two levels deep, not below.
+    ancestor=$declared
+    while [ "${ancestor%/*}" != "$ancestor" ]; do
+      ancestor=${ancestor%/*}
+      [ -e "$manifest_ws/$ancestor" ] || continue
+      candidate=$manifest_ws/$ancestor
+      [ ! -d "$candidate" ] || [ -x "$candidate" ] || return 1
+      break
+    done
+  done < "$work/declared"
+}
 # ref_storage_files COMMON-DIR succeeds only when the checkout keeps its refs
 # in the `files` backend, the only one whose HEADs and reflogs are read below
 # as files. A reftable checkout keeps them in reftable stacks; reading it as
@@ -3303,6 +3395,7 @@ while IFS= read -r parent || [ -n "$parent" ]; do
   for workspace in "$parent"/* "$parent"/.[!.]* "$parent"/..?*; do
     [ -d "$workspace" ] || continue
     scan_dir "$workspace" 2 || exit 1
+    scan_manifest_paths "$workspace" || exit 1
   done
 done < "$work/parents"
 candidate=
@@ -4870,20 +4963,73 @@ proc checkLeaf*(gitBin, leaf: string; mode: LeafCheckMode;
         message: messageStaleRemoteRef(leaf, thePool, t.refName, t.id,
           logPath, removed)))
 
-proc checkRegisteredLeaves*(gitBin, pool: string; mode = lcmRepair;
+proc leafScopeKey(path: string): string =
+  ## One spelling of a checkout path as a lookup key: the lexical canonical
+  ## path ``registerBorrower`` writes, folded the way ``samePathOnDisk``
+  ## folds, so the lookup agrees with it.
+  result = canonicalLeafPath(path)
+  when defined(windows) or defined(macosx):
+    result = result.toLowerAscii()
+
+proc resolvedLeafScopeKey(path: string): string =
+  ## ``leafScopeKey`` of ``path`` with its symlinks resolved, or "" when it
+  ## cannot be resolved (a path that no longer exists). Resolving reads no
+  ## file of the checkout and takes no lock.
+  try:
+    leafScopeKey(expandFilename(path))
+  except OSError:
+    ""
+
+proc leafScopeKeys(leafScope: openArray[string]): HashSet[string] =
+  ## The spellings a checkout of ``leafScope`` may have been registered under
+  ## (§3.2): its lexical canonical path and, for a checkout reached through a
+  ## symlink, its resolved path too.
+  for leaf in leafScope:
+    if leaf.len == 0:
+      continue
+    result.incl(leafScopeKey(leaf))
+    let resolved = resolvedLeafScopeKey(leaf)
+    if resolved.len > 0:
+      result.incl(resolved)
+
+proc inLeafScope(leaf: string; keys: HashSet[string]): bool =
+  ## Whether the registry entry ``leaf`` names a checkout of the scope. The
+  ## entry keeps the spelling the registering command used, which may run
+  ## through a symlink the scope's spelling does not (macOS's ``/var`` is
+  ## ``/private/var``; a workspace cut through a linked directory), so the
+  ## entry's resolved path is compared too. Otherwise the command's own
+  ## checkout would be silently skipped.
+  if leafScopeKey(leaf) in keys:
+    return true
+  let resolved = resolvedLeafScopeKey(leaf)
+  resolved.len > 0 and resolved in keys
+
+proc checkRegisteredLeaves*(gitBin, pool: string;
+                            leafScope: openArray[string];
+                            mode = lcmRepair;
                             progress: SharedBareProgressHook = nil):
     seq[LeafCheckReport] {.gcsafe.} =
-  ## §4.2: after a refresh of ``pool``, run the detector in every leaf
-  ## registered with it that still borrows from it.
+  ## §4.2, "The leaves a refresh checks": after a refresh of ``pool``, run
+  ## the detector in each leaf of ``leafScope`` that is registered with the
+  ## pool and still borrows from it. An empty scope checks nothing.
+  ##
+  ## The registry lists checkouts in every workspace on the host, and the
+  ## detector configures a leaf, takes its checkout lock and may refill it
+  ## through lazy fetches. Run over the whole registry it wrote the git
+  ## configuration of workspaces in use by other sessions and took one lock
+  ## per borrower per pool, so a registered leaf outside the scope is not
+  ## read here (its path may be resolved, but no ``dirExists``, no alternates
+  ## read, no lock): it is repaired on
+  ## its own next touch, by ``shared-clones migrate`` or by ``health --fix``.
   ##
   ## The leaves are selected before any is checked so ``progress`` can
-  ## number them ``[i/N]``: this pass visits a checkout in every workspace on
-  ## the host that borrows the pool, and a caller reporting it as a count is
-  ## what tells a user the command is moving.
+  ## number them ``[i/N]``.
+  let keys = leafScopeKeys(leafScope)
   var leaves: seq[string]
-  for leaf in readBorrowers(pool):
-    if dirExists(leaf) and isWiredTo(leaf, pool):
-      leaves.add(leaf)
+  if keys.len > 0:
+    for leaf in readBorrowers(pool):
+      if inLeafScope(leaf, keys) and dirExists(leaf) and isWiredTo(leaf, pool):
+        leaves.add(leaf)
   for i, leaf in leaves:
     if progress != nil:
       progress(SharedBareProgress(kind: sbpLeafCheck, bare: pool, leaf: leaf,
@@ -5955,6 +6101,17 @@ proc maintainSharedBare*(gitBin, barePath: string;
       result.looseAfter = result.looseBefore
       return
 
+    # A stale multi-pack-index is rewritten, never trusted: an index naming a pack that is gone means packs were removed outside
+    # git, and a gc that reads it compounds that loss instead of reporting
+    # it. When the index cannot be rebuilt, nothing below runs.
+    let staleIndex = refuseOnStaleMultiPackIndex(gitBin, barePath)
+    if staleIndex.len > 0:
+      result.ok = false
+      result.ran = false
+      result.looseAfter = result.looseBefore
+      result.diagnostic = staleIndex
+      return
+
     # The expiry is the POOL's: ``gc.pruneExpire`` and ``gc.recentObjectsHook``
     # from its config (Shared-Clone-Pool-Integrity §3.1, §3.3), so no prune
     # flag is passed. ``--prune=now`` in particular must never appear here:
@@ -6550,13 +6707,20 @@ proc consolidateLeafPool*(gitBin, leaf, canonicalPool: string): SharedCloneResul
             ["-C", leaf, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
             "-c", "fetch.writeCommitGraph=false", "fetch", "--no-tags",
             "--no-write-fetch-head", "--no-auto-maintenance",
-            "--no-recurse-submodules", url, id], lazyFetch = false)
+            "--no-recurse-submodules", "--end-of-options", url, id],
+            lazyFetch = false)
           if objectPresent(gitBin, leaf, id):
             recovered = true
             break
         if not recovered:
           result.diagnostic = "consolidation cannot materialize promised object " & id
           return
+    # The repack must not trust a stale multi-pack-index: repacking over one
+    # compounds a loss of packs instead of reporting it.
+    let staleIndex = refuseOnStaleMultiPackIndex(gitBin, commonDir)
+    if staleIndex.len > 0:
+      result.diagnostic = "consolidation " & staleIndex
+      return
     # No --local: objects borrowed from every old pool must be copied. Normal
     # repack retains reflog and linked-worktree roots as well as all refs.
     let packed = runGitEnv(gitBin,

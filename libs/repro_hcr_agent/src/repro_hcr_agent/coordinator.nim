@@ -1,5 +1,7 @@
 import std/[options, streams]
 
+import repro_hcr_linkgraph
+
 import repro_hcr_agent/ipc
 import repro_hcr_agent/protocol
 import repro_hcr_agent/session
@@ -50,15 +52,21 @@ proc directPatchRequest*(patchId, supportProfile: string;
                            openArray[HcrSourceGenerationEntry];
                          changedFiles: openArray[string] = [];
                          changedTypes:
-                           openArray[HcrTypeLayoutChange] = []):
+                           openArray[HcrTypeLayoutChange] = [];
+                         targetSymbolRefs: openArray[HcrSymbolRef] = []):
                          HcrPatchRequest =
   ## HLX-M8 added the last two parameters, with defaults, because every
   ## existing caller describes a patch that changes no layouts and names no
   ## source file. They are what reaches the application: `changedFiles` is the
   ## set `rb_hcr_file_changed` answers over once the reload is APPLIED, and
   ## `changedTypes` is the set HCR-Overview §7.4's acceptance rule runs on.
-  HcrPatchRequest(
-    schemaId: HcrPatchRequestSchemaId,
+  ##
+  ## `targetSymbolRefs` names each target by HCR-Overview §4.3's `SymbolRef`
+  ## and makes the request v2; `elfTargetSymbolRef` reads one from the
+  ## recompiled object. Without them the request is the v1 bare-name shape.
+  result = HcrPatchRequest(
+    schemaId: (if targetSymbolRefs.len > 0: HcrPatchRequestSchemaId
+               else: HcrPatchRequestSchemaIdV1),
     patchId: patchId,
     supportProfile: supportProfile,
     mode: hpmDirect,
@@ -69,7 +77,63 @@ proc directPatchRequest*(patchId, supportProfile: string;
     unwindMetadataPayload: payload(unwindMetadataBytes),
     sourceGenerationMap: @sourceGenerationMap,
     changedFiles: @changedFiles,
-    changedTypes: @changedTypes)
+    changedTypes: @changedTypes,
+    targetSymbolRefs: @targetSymbolRefs)
+  result.validateTargetSymbolRefs()
+
+proc elfTargetSymbolRef*(objectPath, objectSymbol: string;
+                         targetSymbol = ""): HcrSymbolRef =
+  ## HCR-Overview §4.3 / Linux-ELF-Provider §7.4: the `SymbolRef` of the
+  ## function `objectSymbol` defines in the recompiled ELF relocatable object
+  ## at `objectPath`. Its binding is the one the object declares, and a local
+  ## carries the governing `STT_FILE` (Incremental-Linker-Algorithm §3, Phase
+  ## 1's `stt_file`), so the agent can tell two same-named `static` functions
+  ## apart. `targetSymbol` is the name sent on the wire; empty means
+  ## `objectSymbol`.
+  ##
+  ## A local whose object carries no `STT_FILE` raises: the request could only
+  ## name it by bare name, which HCR-Overview §4.3 refuses.
+  var facts: ElfObjectFacts
+  let graph = parseElfX86_64Object(objectPath, facts)
+  var found = -1
+  for symbol in graph.symbols:
+    if symbol.name == objectSymbol and symbol.isDefined and
+        symbol.kind == sykFunction:
+      if found >= 0:
+        raise newException(ValueError,
+          "object defines more than one function named " & objectSymbol &
+            ": " & objectPath)
+      found = symbol.id
+  if found < 0:
+    raise newException(ValueError,
+      "object defines no function named " & objectSymbol & ": " & objectPath)
+  var detail: ElfSymbolDetail
+  var haveDetail = false
+  for candidate in facts.symbolDetails:
+    if candidate.symbolIndex == found:
+      detail = candidate
+      haveDetail = true
+      break
+  if not haveDetail:
+    raise newException(ValueError,
+      "no ELF symbol detail for " & objectSymbol & ": " & objectPath)
+  result.symbolName = if targetSymbol.len > 0: targetSymbol else: objectSymbol
+  case detail.symbolBind
+  of 0'u8:
+    result.binding = HcrSymbolBindingLocal
+    result.translationUnit = detail.sourceFile
+    if result.translationUnit.len == 0:
+      raise newException(ValueError,
+        "local function " & objectSymbol & " has no governing STT_FILE in " &
+          objectPath & "; it cannot be named without its translation unit")
+  of 1'u8:
+    result.binding = HcrSymbolBindingGlobal
+  of 2'u8:
+    result.binding = HcrSymbolBindingWeak
+  else:
+    raise newException(ValueError,
+      "function " & objectSymbol & " has unsupported ELF binding " &
+        $detail.symbolBind & ": " & objectPath)
 
 proc coordinatorHelloAckMessage*(client: var HcrCoordinatorClient):
     HcrAgentMessage =
@@ -87,6 +151,17 @@ proc coordinatorHelloAckMessage*(client: var HcrCoordinatorClient):
 proc coordinatorPatchRequestMessage*(client: var HcrCoordinatorClient;
                                      request: HcrPatchRequest):
                                      HcrAgentMessage =
+  ## A v2 request goes only to an agent that advertised it. An older agent
+  ## ignores `targetSymbolRefs`, resolves the bare name and retries
+  ## `changedFunctions[0]`, which can patch a different definition than the
+  ## one the ref names; refusing here keeps "a qualified miss is final" true.
+  if request.targetSymbolRefs.len > 0 and
+      HcrPatchTargetSymbolRefsCapability notin client.session.agentCapabilities:
+    raise newException(ValueError,
+      "agent does not advertise " & HcrPatchTargetSymbolRefsCapability &
+        "; refusing to send a " & HcrPatchRequestSchemaId & " request it " &
+        "would resolve by bare name (rebuild the target against a current " &
+        "repro_hcr_agent)")
   HcrAgentMessage(
     schemaId: HcrAgentProtocolSchemaId,
     transportScope: HcrAgentTransportScope,

@@ -189,8 +189,17 @@ suite "M17 chunk 2: both publishers are told the evidence source":
     var config = defaultBuildEngineConfig(TmpDir / "dep-cache")
     config.maxParallelism = 1
     config.bypassRunQuota = true
+    # Launched with the allowlisted environment portable caching uses
+    # (`REPRO_PORTABLE_CACHE=1`): the peer publisher refuses a process edge
+    # that inherits the build's whole environment for that reason before
+    # its evidence is judged, and the refusal under test is the depfile's.
+    config.hermeticEnv = true
+    # The depfile edge's tool is this test binary. An executed tool outside
+    # every logical root makes the record non-portable before the
+    # publication rule is consulted, so it is under a tracked root of its own.
     config.portableRoots = @[
-      LogicalRoot(label: "project", path: project, kind: lrkTracked)]
+      LogicalRoot(label: "project", path: project, kind: lrkTracked),
+      LogicalRoot(label: "testbin", path: getAppDir(), kind: lrkTracked)]
     config.portableMemoPublisher = proc (roots: seq[LogicalRoot];
         record: PortableMemoRecord; withOutputs: bool): string {.gcsafe.} =
       {.cast(gcsafe).}:

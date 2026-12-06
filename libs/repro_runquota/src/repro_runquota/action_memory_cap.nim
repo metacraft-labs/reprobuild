@@ -42,6 +42,7 @@
 import std/[json, options, os, strutils]
 
 import runquota_client
+import runquota_cli_support/launcher_enforcement
 import runquota_core/memory_cap
 import runquota_daemon/host_config
 import runquota_exec/memory_cap_launch
@@ -131,24 +132,15 @@ proc memoryCapPolicy*(hostMode: MemoryCapMode; envValue: string;
 
 proc hostPlacementRoot*(hostConfig = ""; mayAsk = true): CgroupRoot =
   ## The cgroup root RunQuota's launchers would place under for this
-  ## process, read the way they read it: `RUNQUOTA_CGROUP_ROOT`, else the
-  ## host file's `[enforcement] cgroups`, on by default on Linux. A default
-  ## places only under `runquota.slice` itself and resolves to off, with the
-  ## reason, where the host cannot (`switchByDefault`); a host file that
-  ## cannot be read or parsed leaves placement off. `hostConfig` names
-  ## another host file than the system's (tests).
-  let path = if hostConfig.len > 0: hostConfig else: hostConfigPath
-  var problem = ""
-  var switchOn = false
-  var byDefault = false
-  if getEnv(CgroupRootEnvVar).strip().len == 0:
-    let setting = enforcementCgroupsSetting(problem, path)
-    if problem.len == 0:
-      switchOn = setting.get(DefaultCgroupsOn)
-      byDefault = setting.isNone
-  result = currentCgroupRoot(switchOn, mayAsk, switchByDefault = byDefault)
-  if problem.len > 0:
-    result.reason = "off: the host file could not be read (" & problem & ")"
+  ## process, resolved by the launchers' own `launcherCgroupRoot`:
+  ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`,
+  ## on by default on Linux. A default places only under `runquota.slice`
+  ## itself and resolves to off, with the reason, where the host cannot
+  ## (`switchByDefault`); a host file that cannot be read or parsed leaves
+  ## placement off. `hostConfig` names another host file than the system's
+  ## (tests).
+  launcherCgroupRoot(mayAsk,
+    if hostConfig.len > 0: hostConfig else: hostConfigPath)
 
 proc currentReproMemoryCapPolicy*(hostConfig = ""): ReproMemoryCapPolicy =
   ## The policy of a build run from this process's environment: the host

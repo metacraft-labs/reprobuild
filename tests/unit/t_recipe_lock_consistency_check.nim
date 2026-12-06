@@ -94,8 +94,8 @@ proc pkg(name, version: string; selection = "selected"): string =
 const ReprobuildFlakeNix = """
 {
   inputs = {
-    nim-shm-queue-src = {
-      url = "github:metacraft-labs/nim-shm-queue";
+    nim-cli-spec-src = {
+      url = "github:metacraft-labs/nim-cli-spec";
       flake = false;
     };
     nim-stackable-hooks-src = {
@@ -113,12 +113,12 @@ proc reprobuildInputs(stackableRev: string): ConsistencyInputs =
   result.lockPathBase = "/w/reprobuild"
   result.flakeNix = text("/w/reprobuild/flake.nix", ReprobuildFlakeNix)
   result.flakeLock = text("/w/reprobuild/flake.lock", flakeLock([
-    ("nim-shm-queue-src", githubNode("metacraft-labs", "nim-shm-queue", ShaC)),
+    ("nim-cli-spec-src", githubNode("metacraft-labs", "nim-cli-spec", ShaC)),
     ("nim-stackable-hooks-src", githubNode("metacraft-labs",
       "nim-stackable-hooks", ShaA, originalRev = ShaA))]))
   result.reproLock = text("/w/reprobuild/repro.lock", reproLock([
-    dep("nim-shm-queue", "../nim-shm-queue",
-      "https://github.com/metacraft-labs/nim-shm-queue", ShaC),
+    dep("nim-cli-spec", "../nim-cli-spec",
+      "https://github.com/metacraft-labs/nim-cli-spec", ShaC),
     dep("nim-stackable-hooks", "../nim-stackable-hooks",
       "https://github.com/metacraft-labs/nim-stackable-hooks", stackableRev),
     dep("reprobuild", ".", "https://github.com/metacraft-labs/reprobuild",
@@ -237,19 +237,19 @@ suite "H1: a flake.lock satisfies flake.nix":
     var inputs = reprobuildInputs(ShaA)
     inputs.reproLock = ConsistencyText()
     inputs.flakeLock = text("/w/reprobuild/flake.lock", flakeLock([
-      ("nim-shm-queue-src", githubNode("metacraft-labs", "nim-shm-queue", ShaC,
+      ("nim-cli-spec-src", githubNode("metacraft-labs", "nim-cli-spec", ShaC,
         originalRev = ShaB)),
       ("nim-stackable-hooks-src", githubNode("metacraft-labs",
         "nim-stackable-hooks", ShaA, originalRev = ShaA))]))
     let h1 = checkRecipeLockConsistency(inputs).violationsOf(crH1)
     check h1.len == 1
     if h1.len == 1:
-      check h1[0].dependency == "nim-shm-queue-src"
+      check h1[0].dependency == "nim-cli-spec-src"
       check h1[0].summary == "H1 (the lock satisfies the recipe): " &
-        "/w/reprobuild/flake.lock node 'nim-shm-queue-src' for input " &
-        "'nim-shm-queue-src' records original.rev " & ShaB &
+        "/w/reprobuild/flake.lock node 'nim-cli-spec-src' for input " &
+        "'nim-cli-spec-src' records original.rev " & ShaB &
         " but locked.rev " & ShaC & "; /w/reprobuild/flake.nix:4 states " &
-        "github:metacraft-labs/nim-shm-queue"
+        "github:metacraft-labs/nim-cli-spec"
 
   test "a consistent exact pin and a floating input pass":
     var inputs = reprobuildInputs(ShaA)

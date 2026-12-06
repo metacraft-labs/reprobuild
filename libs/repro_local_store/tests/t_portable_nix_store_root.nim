@@ -11,8 +11,10 @@
 ##     binds the store path and the checkout file by content; one that points
 ##     anywhere else makes the record non-portable, naming where it landed.
 ##   * REFUSALS: no resolver (the rule before the binding existed), a path the
-##     store has not registered, the store directory itself and `.links` make
-##     the record non-portable, and the reason names which.
+##     store has not registered, a read or listing of the store directory
+##     itself and `.links` make the record non-portable, and the reason names
+##     which. A probe of the store directory is implied by a bound store
+##     path, and refused without one.
 ##   * LOOKUP: a consumer whose store registers the same NAR hash computes the
 ##     same strong fingerprint from another checkout; another hash, an
 ##     unregistered path or no resolver is a miss, and the miss names the
@@ -280,6 +282,30 @@ suite "Nix store paths in portable records":
       resolver = nil)
     check not fp.portable
     check (f.glibc / "lib" / "libc.so.6") in fp.reason
+
+  test "a probe of the store directory is implied by a bound store path, and only then":
+    # Every compiler that canonicalizes a store path stats and reads the
+    # link of each component, the store directory among them. Item 5
+    # refuses a READ or a LISTING of the store directory; a probe of it is
+    # implied by any store path the record binds, since a consumer that
+    # verifies that path has the directory. Falsifiers: refusing every probe
+    # of the store directory makes `withPath` non-portable; implying it
+    # without a bound store path makes `alone` portable, though the probe
+    # may have been a tool asking whether the host has a Nix store at all.
+    let f = fixture("dirprobe")
+    defer: f.cleanup()
+    let withPath = f.fingerprint(reads = @[f.glibc / "lib" / "libc.so.6"],
+      probes = @[f.store], resolver = tableResolver(producerStore()))
+    check withPath.portable
+    check withPath.reason == ""
+    check withPath.storeInputs().len == 1
+    let without = f.fingerprint(reads = @[f.glibc / "lib" / "libc.so.6"],
+      resolver = tableResolver(producerStore()))
+    check withPath.strongHex == without.strongHex
+    let alone = f.fingerprint(reads = @[], probes = @[f.store],
+      resolver = tableResolver(producerStore()))
+    check not alone.portable
+    check "binds no store path" in alone.reason
 
   test "an unregistered path, the store itself and .links are refused, naming why":
     let f = fixture("refuse")

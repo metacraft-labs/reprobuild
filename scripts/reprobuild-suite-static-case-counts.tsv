@@ -40,7 +40,7 @@ libs/repro_addon/tests/t_addon_agent_split.nim	nim	25
 libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim	nim	4
 libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim	nim	21
 libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim	nim	23
-libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	206
+libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	214
 libs/repro_addon/tests/t_addon_collision.nim	nim	38
 libs/repro_addon/tests/t_addon_confinement_probe_never_ships.nim	nim	5
 libs/repro_addon/tests/t_addon_contain_quiesces_before_record.nim	nim	7
@@ -122,7 +122,7 @@ libs/repro_addon/tests/t_addon_secret_files_created_private_and_never_through_sy
 libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim	nim	14
 libs/repro_addon/tests/t_addon_service_floor.nim	nim	33
 libs/repro_addon/tests/t_addon_ship_migration_round26.nim	nim	8
-libs/repro_addon/tests/t_addon_state_sets.nim	nim	17
+libs/repro_addon/tests/t_addon_state_sets.nim	nim	19
 libs/repro_addon/tests/t_addon_store_custody.nim	nim	7
 libs/repro_addon/tests/t_addon_store_verify.nim	nim	9
 libs/repro_addon/tests/t_addon_switch_exclusive_retention.nim	nim	35
@@ -163,7 +163,7 @@ libs/repro_binary_cache_client/tests/t_cache_connect_is_bounded.nim	nim	4
 libs/repro_binary_cache_client/tests/t_cache_reads_are_bounded.nim	nim	12
 libs/repro_binary_cache_client/tests/t_client_cli_prefix_substitute.nim	nim	1
 libs/repro_binary_cache_client/tests/t_local_platform_is_named_and_unknown_refuses.nim	nim	2
-libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim	nim	16
+libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim	nim	20
 libs/repro_binary_cache_client/tests/t_portable_memo_refuses_timestamp_records.nim	nim	1
 libs/repro_binary_cache_client/tests/t_portable_record_untrusted_signature_refused.nim	nim	1
 libs/repro_binary_cache_client/tests/t_publish_compressed_payload_is_exclusive_and_verified.nim	nim	3
@@ -191,6 +191,7 @@ libs/repro_build_engine/tests/t_cache_hit_evidence_paths_are_built_on_demand.nim
 libs/repro_build_engine/tests/t_cache_record_for_other_outputs_is_not_served.nim	nim	6
 libs/repro_build_engine/tests/t_cache_refusal_always_names_its_reason.nim	nim	5
 libs/repro_build_engine/tests/t_canonical_work_tree_reproduces_split_bundle.nim	nim	2
+libs/repro_build_engine/tests/t_canonical_work_tree_waits_for_an_orphaned_action.nim	nim	6
 libs/repro_build_engine/tests/t_child_cpu_stats_row.nim	nim	7
 libs/repro_build_engine/tests/t_container_output_is_not_restored_from_a_snapshot.nim	nim	2
 libs/repro_build_engine/tests/t_create_action_record_carries_dependency_policy.nim	nim	19
@@ -229,14 +230,14 @@ libs/repro_build_engine/tests/t_ignored_root_survives_a_symlinked_prefix.nim	nim
 libs/repro_build_engine/tests/t_inherited_environment_cache.nim	nim	6
 libs/repro_build_engine/tests/t_inline_site_tables.nim	nim	5
 libs/repro_build_engine/tests/t_installed_images_are_named_by_their_content.nim	nim	10
-libs/repro_build_engine/tests/t_isolated_action_environment.nim	nim	5
+libs/repro_build_engine/tests/t_isolated_action_environment.nim	nim	7
 libs/repro_build_engine/tests/t_m4_publisher_path_stores_output_blobs.nim	nim	7
 libs/repro_build_engine/tests/t_m9r73_session_invalidation_reaches_every_consumer.nim	nim	4
 libs/repro_build_engine/tests/t_managed_file_writes_share_one_writer.nim	nim	17
 libs/repro_build_engine/tests/t_modified_output_restores_the_recorded_result.nim	nim	18
 libs/repro_build_engine/tests/t_monitor_capture_at_long_path.nim	nim	1
 libs/repro_build_engine/tests/t_monitor_scratch_is_not_a_cache_input.nim	nim	3
-libs/repro_build_engine/tests/t_monitor_shim_resolver_memo_keys_its_inputs.nim	nim	4
+libs/repro_build_engine/tests/t_monitor_shim_resolver_memo_keys_its_inputs.nim	nim	5
 libs/repro_build_engine/tests/t_msvc_activation_keeps_host_env_current.nim	nim	1
 libs/repro_build_engine/tests/t_named_pipe_evidence.nim	nim	3
 libs/repro_build_engine/tests/t_nim_producer_stdlib_collisions.nim	nim	5
@@ -313,7 +314,7 @@ libs/repro_build_engine/tests/test_umask_wrap_both_spawn_paths.nim	nim	8
 libs/repro_build_engine/tests/test_wrapped_monitor_evidence_ownership.nim	nim	3
 libs/repro_bundle/tests/t_repro_bundle_halves.nim	nim	43
 libs/repro_cargo_edge/tests/t_build_script_edges.nim	nim	2
-libs/repro_cargo_edge/tests/t_build_script_output.nim	nim	13
+libs/repro_cargo_edge/tests/t_build_script_output.nim	nim	14
 libs/repro_cargo_edge/tests/t_cargo_plan.nim	nim	24
 libs/repro_cargo_edge/tests/t_launcher.nim	nim	9
 libs/repro_cargo_edge/tests/t_plan_run_spawn_environment.nim	nim	4
@@ -337,10 +338,12 @@ libs/repro_cas_store/tests/t_link_capability_facts.nim	nim	40
 libs/repro_cas_store/tests/t_link_capability_probe.nim	nim	20
 libs/repro_cas_store/tests/t_repro_cas_store_basic.nim	nim	14
 libs/repro_cli_support/tests/t_a_bare_selector_is_a_name_beside_a_same_named_path.nim	nim	8
+libs/repro_cli_support/tests/t_a_composed_gitlink_source_is_its_producers_own_nim_package.nim	nim	1
 libs/repro_cli_support/tests/t_a_failing_producer_fetch_reports_why.nim	nim	1
 libs/repro_cli_support/tests/t_a_lock_rewrite_that_does_not_parse_is_refused.nim	nim	6
 libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim	nim	4
 libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim	nim	1
+libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim	nim	1
 libs/repro_cli_support/tests/t_absence_is_accepted_by_the_judge.nim	nim	2
 libs/repro_cli_support/tests/t_absence_observations.nim	nim	6
 libs/repro_cli_support/tests/t_action_cache_root_resolution.nim	nim	3
@@ -396,18 +399,18 @@ libs/repro_cli_support/tests/t_lock_list_without_a_build_block.nim	nim	5
 libs/repro_cli_support/tests/t_lock_publish_hook_refusal_classification.nim	nim	9
 libs/repro_cli_support/tests/t_lock_publish_push_race_classification.nim	nim	8
 libs/repro_cli_support/tests/t_lock_record_repo_component_is_one_path_segment.nim	nim	17
+libs/repro_cli_support/tests/t_lock_update_fetch_url.nim	nim	3
 libs/repro_cli_support/tests/t_loopback_node_admits_only_its_owner.nim	nim	2
 libs/repro_cli_support/tests/t_lowered_action_carries_edge_env_passthrough.nim	nim	6
 libs/repro_cli_support/tests/t_lowered_action_key_covers_its_argv.nim	nim	6
 libs/repro_cli_support/tests/t_lowering_marks_build_file_targets_and_monitors_content_checked_compiles.nim	nim	2
-libs/repro_cli_support/tests/t_m5_peer_cache_build_wiring.nim	nim	4
+libs/repro_cli_support/tests/t_m5_peer_cache_build_wiring.nim	nim	5
 libs/repro_cli_support/tests/t_m9r41_infra_install_root.nim	nim	22
 libs/repro_cli_support/tests/t_m9r74_resolve_canonical_execroot.nim	nim	11
 libs/repro_cli_support/tests/t_materialized_publication_respects_target_selection.nim	nim	4
 libs/repro_cli_support/tests/t_materialized_restore_stages_under_a_private_name.nim	nim	4
 libs/repro_cli_support/tests/t_nimble_index_catalog_import.nim	nim	5
 libs/repro_cli_support/tests/t_nimble_index_git_source_sizes_before_reading.nim	nim	3
-libs/repro_cli_support/tests/t_partition_history_key_ignores_windows_exe_suffix.nim	nim	2
 libs/repro_cli_support/tests/t_partition_plan_json_round_trip.nim	nim	4
 libs/repro_cli_support/tests/t_partition_planner_degrades_gracefully_on_cold_cache.nim	nim	1
 libs/repro_cli_support/tests/t_partition_planner_reads_runquota_estimates.nim	nim	1
@@ -416,7 +419,7 @@ libs/repro_cli_support/tests/t_peer_cache_tls_wiring_round_trip.nim	nim	2
 libs/repro_cli_support/tests/t_phase_g_cli_wiring.nim	nim	6
 libs/repro_cli_support/tests/t_portable_cache_roots.nim	nim	2
 libs/repro_cli_support/tests/t_profile_compile_refuses_a_state_dir_past_the_windows_path_budget.nim	nim	2
-libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim	nim	3
+libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim	nim	4
 libs/repro_cli_support/tests/t_provisioning_lock_reselect_and_diff.nim	nim	7
 libs/repro_cli_support/tests/t_publish_refuses_a_dirty_prefix.nim	nim	2
 libs/repro_cli_support/tests/t_refresh_flake_lock_text_writes_the_fields_nix_reports.nim	nim	11
@@ -425,8 +428,11 @@ libs/repro_cli_support/tests/t_reused_result_refused_when_key_does_not_cover_rea
 libs/repro_cli_support/tests/t_revocation_takes_effect_on_the_next_frame.nim	nim	1
 libs/repro_cli_support/tests/t_run_edge_dev_env_merge_and_key.nim	nim	21
 libs/repro_cli_support/tests/t_runquota_auto_spawn_defers_to_host_config.nim	nim	8
+libs/repro_cli_support/tests/t_runquotad_log_keeps_the_previous_generation.nim	nim	5
 libs/repro_cli_support/tests/t_s7_build_paths_reach_the_restore_config.nim	nim	6
+libs/repro_cli_support/tests/t_shared_runquotad_carries_no_owner_token.nim	nim	2
 libs/repro_cli_support/tests/t_shell_package_tool_refs_merge_into_edge_refs.nim	nim	4
+libs/repro_cli_support/tests/t_store_input_check_marks_the_store_root.nim	nim	4
 libs/repro_cli_support/tests/t_strategy_unknown_name_refused.nim	nim	8
 libs/repro_cli_support/tests/t_sub_tool_link_channels.nim	nim	5
 libs/repro_cli_support/tests/t_test_counts_line.nim	nim	5
@@ -488,7 +494,7 @@ libs/repro_cmake_trycompile/tests/test_envelope_v3.nim	nim	3
 libs/repro_core/tests/t_ambient_execution_external_import.nim	nim	1
 libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim	nim	3
 libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim	nim	4
-libs/repro_core/tests/t_canonical_work_dir.nim	nim	13
+libs/repro_core/tests/t_canonical_work_dir.nim	nim	21
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
 libs/repro_core/tests/t_engine_build_info.nim	nim	5
 libs/repro_core/tests/t_go_dep_scanner.nim	nim	13
@@ -529,6 +535,7 @@ libs/repro_daemon_core/tests/t_daemon_dev_bin_retention.nim	nim	7
 libs/repro_daemon_core/tests/t_daemon_image_digest_cache.nim	nim	10
 libs/repro_daemon_core/tests/t_daemon_image_path.nim	nim	8
 libs/repro_daemon_core/tests/t_daemon_launchd_label.nim	nim	12
+libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim	nim	5
 libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim	nim	7
 libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim	nim	10
 libs/repro_daemon_core/tests/t_daemon_missing_feature_refusal.nim	nim	2
@@ -576,18 +583,19 @@ libs/repro_dsl_stdlib/tests/t_cargo_edge_owns_its_target_dir.nim	nim	16
 libs/repro_dsl_stdlib/tests/t_cargo_package_bin_selectors.nim	nim	4
 libs/repro_dsl_stdlib/tests/t_cargo_package_cross_target.nim	nim	32
 libs/repro_dsl_stdlib/tests/t_cargo_test_no_default_features.nim	nim	2
-libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim	nim	1
+libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_catalog_nim_nix_arm_is_the_recipe_compiler_release.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_certificate_policy_builder.nim	nim	17
 libs/repro_dsl_stdlib/tests/t_cli_env_passthrough_directive.nim	nim	13
 libs/repro_dsl_stdlib/tests/t_cli_scratch_env_directive.nim	nim	7
-libs/repro_dsl_stdlib/tests/t_committed_lock_pins_versions.nim	nim	8
+libs/repro_dsl_stdlib/tests/t_committed_lock_pins_versions.nim	nim	14
 libs/repro_dsl_stdlib/tests/t_committed_lock_variants_are_hard.nim	nim	7
 libs/repro_dsl_stdlib/tests/t_create_dmg_removes_its_image_before_running.nim	nim	3
 libs/repro_dsl_stdlib/tests/t_cs_m6b_derivation_once_per_description.nim	nim	1
 libs/repro_dsl_stdlib/tests/t_cs_m6b_file_validated_at_run_time.nim	nim	12
 libs/repro_dsl_stdlib/tests/t_cs_m6b_snippet_checked_at_compile_time.nim	nim	7
 libs/repro_dsl_stdlib/tests/t_da6_capture_breadth_dsl_surface.nim	nim	14
+libs/repro_dsl_stdlib/tests/t_debug_info_choice_reaches_the_image.nim	nim	3
 libs/repro_dsl_stdlib/tests/t_declared_package_source_reaches_the_solver_inputs.nim	nim	7
 libs/repro_dsl_stdlib/tests/t_develop_dependency_source_is_read_not_solved.nim	nim	11
 libs/repro_dsl_stdlib/tests/t_develop_sibling_variants_reach_the_solve.nim	nim	19
@@ -637,7 +645,7 @@ libs/repro_dsl_stdlib/tests/t_packaging_dependency_floor.nim	nim	23
 libs/repro_dsl_stdlib/tests/t_packaging_engine_has_no_format_knowledge.nim	nim	3
 libs/repro_dsl_stdlib/tests/t_packaging_launchd_renderer.nim	nim	13
 libs/repro_dsl_stdlib/tests/t_packaging_msi_authoring.nim	nim	21
-libs/repro_dsl_stdlib/tests/t_packaging_producer_tool_dependencies.nim	nim	15
+libs/repro_dsl_stdlib/tests/t_packaging_producer_tool_dependencies.nim	nim	19
 libs/repro_dsl_stdlib/tests/t_packaging_reprobuild_dist.nim	nim	26
 libs/repro_dsl_stdlib/tests/t_packaging_rpm_authoring.nim	nim	26
 libs/repro_dsl_stdlib/tests/t_packaging_runtime_closure.nim	nim	27
@@ -671,7 +679,7 @@ libs/repro_dsl_stdlib/tests/t_smoke_phase_e_requires_elevation.nim	nim	7
 libs/repro_dsl_stdlib/tests/t_solver_inputs_canonical_under_random_permutations.nim	nim	4
 libs/repro_dsl_stdlib/tests/t_solver_inputs_render_order_independent.nim	nim	13
 libs/repro_dsl_stdlib/tests/t_tarball_archive_detail_fields.nim	nim	17
-libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim	nim	24
+libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim	nim	27
 libs/repro_dsl_stdlib/tests/t_tool_input_check_policies.nim	nim	6
 libs/repro_dsl_stdlib/tests/t_undeclared_lock_file_is_compile_error.nim	nim	8
 libs/repro_dsl_stdlib/tests/t_unsatisfiable_lock_reports_conflict.nim	nim	6
@@ -767,8 +775,9 @@ libs/repro_interface_artifacts/tests/t_a_slow_compile_that_progresses_is_not_kil
 libs/repro_interface_artifacts/tests/t_an_envelope_newer_than_the_engine_names_both_versions.nim	nim	4
 libs/repro_interface_artifacts/tests/t_compiler_crash_is_not_a_compile_error.nim	nim	12
 libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_clispec.nim	nim	2
-libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_the_shm_packages.nim	nim	2
+libs/repro_interface_artifacts/tests/t_consumer_compile_paths_carry_shm_gset.nim	nim	2
 libs/repro_interface_artifacts/tests/t_contribution_records.nim	nim	3
+libs/repro_interface_artifacts/tests/t_engine_sdk_mismatch.nim	nim	11
 libs/repro_interface_artifacts/tests/t_envelope_versions_do_not_collide.nim	nim	30
 libs/repro_interface_artifacts/tests/t_extraction_checks_the_prefix_nim.nim	nim	8
 libs/repro_interface_artifacts/tests/t_extraction_search_path_drops_a_displaced_sibling.nim	nim	1
@@ -788,11 +797,13 @@ libs/repro_interface_artifacts/tests/t_nix_lib_dir_selects_host_target_arch.nim	
 libs/repro_interface_artifacts/tests/t_one_root_per_package_in_a_recipe_compile.nim	nim	2
 libs/repro_interface_artifacts/tests/t_pinned_siblings_codec.nim	nim	4
 libs/repro_interface_artifacts/tests/t_provider_compile_environment_selects_the_resolved_root.nim	nim	1
+libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim	nim	6
 libs/repro_interface_artifacts/tests/t_provider_link_flags_bake_no_host_rpath.nim	nim	1
 libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_value_from_line_information.nim	nim	2
 libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim	nim	5
 libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim	nim	3
 libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim	nim	17
+libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim	nim	2
 libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim	nim	1
 libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim	nim	9
 libs/repro_interface_artifacts/tests/t_recipe_compile_sources_follow_the_sibling_policy.nim	nim	6
@@ -809,6 +820,7 @@ libs/repro_interface_artifacts/tests/t_sdk_package_roots_come_from_the_sdk.nim	n
 libs/repro_interface_artifacts/tests/t_seeded_source_root_ranks_below_sibling_checkout.nim	nim	3
 libs/repro_interface_artifacts/tests/t_sibling_observation_names_an_unfetched_pin.nim	nim	4
 libs/repro_interface_artifacts/tests/t_sqlite_lib_dir_prefers_the_toolchain_sqlite.nim	nim	8
+libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim	nim	2
 libs/repro_interface_artifacts/tests/t_windows_dynlib_staging.nim	nim	4
 libs/repro_interface_artifacts/tests/t_windows_long_command_script.nim	nim	15
 libs/repro_interface_artifacts/tests/test_catalog_composition_is_order_independent.nim	nim	25
@@ -828,6 +840,7 @@ libs/repro_local_store/tests/t_action_output_sidecar.nim	nim	5
 libs/repro_local_store/tests/t_c3_sandbox_manifest.nim	nim	8
 libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim	nim	7
 libs/repro_local_store/tests/t_content_table.nim	nim	5
+libs/repro_local_store/tests/t_credential_is_bound_by_presence.nim	nim	11
 libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim	nim	2
 libs/repro_local_store/tests/t_executed_tool_is_a_bound_input.nim	nim	7
 libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim	nim	12
@@ -838,6 +851,7 @@ libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim	nim	16
 libs/repro_local_store/tests/t_m8_multi_output_realize.nim	nim	6
 libs/repro_local_store/tests/t_macos_host_system_identity_reader.nim	nim	24
 libs/repro_local_store/tests/t_macos_system_reads_bound_by_os_build_identity.nim	nim	14
+libs/repro_local_store/tests/t_materialize_never_writes_through_a_destination_link.nim	nim	8
 libs/repro_local_store/tests/t_multi_output_realization_id_covers_modes_and_links.nim	nim	2
 libs/repro_local_store/tests/t_newest_alias_and_interned_records.nim	nim	22
 libs/repro_local_store/tests/t_nix_store_resolver.nim	nim	6
@@ -847,11 +861,11 @@ libs/repro_local_store/tests/t_pattern_scoped_enumeration_names.nim	nim	7
 libs/repro_local_store/tests/t_per_computation_output_dirs.nim	nim	8
 libs/repro_local_store/tests/t_portable_fingerprint.nim	nim	20
 libs/repro_local_store/tests/t_portable_memo.nim	nim	8
-libs/repro_local_store/tests/t_portable_nix_store_root.nim	nim	13
+libs/repro_local_store/tests/t_portable_nix_store_root.nim	nim	14
 libs/repro_local_store/tests/t_portable_output_store.nim	nim	6
 libs/repro_local_store/tests/t_prefix_owning_path.nim	nim	4
 libs/repro_local_store/tests/t_published_trace_record.nim	nim	9
-libs/repro_local_store/tests/t_published_trace_record_v3.nim	nim	8
+libs/repro_local_store/tests/t_published_trace_record_v3.nim	nim	9
 libs/repro_local_store/tests/t_refresh_restored_outputs.nim	nim	2
 libs/repro_local_store/tests/t_retention_gc.nim	nim	6
 libs/repro_local_store/tests/t_sqlite_smoke.nim	nim	4
@@ -862,6 +876,7 @@ libs/repro_local_store/tests/t_store_concurrent_first_open_waits.nim	nim	2
 libs/repro_local_store/tests/t_store_copy.nim	nim	22
 libs/repro_local_store/tests/t_store_index_gains_additive_schema_on_every_open.nim	nim	2
 libs/repro_local_store/tests/t_store_optimise_dedup.nim	nim	2
+libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim	nim	26
 libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim	nim	9
 libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim	nim	12
 libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim	nim	1
@@ -1038,10 +1053,11 @@ libs/repro_peer_cache/tests/t_peer_cache_tls_per_tenant_isolation.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_tls_signed_advertisement_round_trip.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_two_phase_lan_roundtrip.nim	nim	2
 libs/repro_peer_cache/tests/t_poisoned_cache_record.nim	nim	2
+libs/repro_peer_cache/tests/t_publishers_bind_path_nix_store_roots_by_nar_hash.nim	nim	7
 libs/repro_peer_cache/tests/t_publishers_refuse_unbound_nix_store_records.nim	nim	7
 libs/repro_peer_cache/tests/t_sim_tls_smoke_pass_stops_its_peers.nim	nim	1
 libs/repro_peer_cache/tests/t_snapshot_index_lock_fails_closed.nim	nim	3
-libs/repro_peer_cache/tests/t_verifier_walks_agree.nim	nim	4
+libs/repro_peer_cache/tests/t_verifier_walks_agree.nim	nim	5
 libs/repro_platform/tests/test_msvc_activation_multiline_env.nim	nim	5
 libs/repro_platform/tests/test_msvc_activation_spawns_no_telemetry.nim	nim	5
 libs/repro_platform/tests/test_msvc_activation_tracks_the_host_environment.nim	nim	7
@@ -1217,6 +1233,7 @@ libs/repro_project_dsl/tests/t_source_cache_identity_target.nim	nim	5
 libs/repro_project_dsl/tests/t_sub_tool_refs_codec.nim	nim	2
 libs/repro_project_dsl/tests/t_sub_tools_per_platform.nim	nim	2
 libs/repro_project_dsl/tests/t_tool_identity_ref_kind_codec.nim	nim	2
+libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses.nim	nim	6
 libs/repro_project_dsl/tests/test_depends_on_macro.nim	nim	3
 libs/repro_project_dsl/tests/test_library_macro.nim	nim	12
 libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim	nim	12
@@ -1246,9 +1263,9 @@ libs/repro_resources/tests/t_dss72_registrar_provenance_is_marked_and_refusable.
 libs/repro_resources/tests/t_dss72_reuse_is_keyed_on_the_registrar.nim	nim	7
 libs/repro_resources/tests/t_dss73_the_instance_attribute_is_durable_and_replaced.nim	nim	18
 libs/repro_resources/tests/t_f5_the_durable_row_carries_its_provenance.nim	nim	7
-libs/repro_resources/tests/t_l1_state_store.nim	nim	7
-libs/repro_resources/tests/t_l2_lease_edge.nim	nim	13
-libs/repro_resources/tests/t_l3_reaper.nim	nim	27
+libs/repro_resources/tests/t_l1_state_store.nim	nim	13
+libs/repro_resources/tests/t_l2_lease_edge.nim	nim	18
+libs/repro_resources/tests/t_l3_reaper.nim	nim	32
 libs/repro_resources/tests/t_l4_service_instance_identity_and_state.nim	nim	45
 libs/repro_resources/tests/t_l5_environment_is_in_the_instance_key.nim	nim	16
 libs/repro_resources/tests/t_l6_attach_decision_has_three_outcomes.nim	nim	42
@@ -1261,6 +1278,7 @@ libs/repro_resources/tests/t_rp5b_resource_protocol_marshalling.nim	nim	4
 libs/repro_resources/tests/t_rss_ssz_envelope_roundtrip.nim	nim	18
 libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim	nim	3
 libs/repro_runquota/tests/t_carried_daemon_settings.nim	nim	9
+libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim	nim	6
 libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim	nim	7
 libs/repro_selfhost/tests/t_self_store_root_matches_the_store.nim	nim	7
 libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim	nim	10
@@ -1352,6 +1370,7 @@ libs/repro_tool_profiles/tests/t_environment_prefix_provisioning.nim	nim	14
 libs/repro_tool_profiles/tests/t_installed_prefix_nim_route.nim	nim	12
 libs/repro_tool_profiles/tests/t_n48_tool_profiles_tar_operands.nim	nim	3
 libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim	nim	12
+libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim	nim	4
 libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim	nim	4
 libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim	nim	3
 libs/repro_tool_profiles/tests/t_path_mode_probes_the_binary_a_realization_names.nim	nim	6
@@ -1363,14 +1382,15 @@ libs/repro_tool_profiles/tests/t_sibling_resolves_for_its_side_of_the_split.nim	
 libs/repro_tool_profiles/tests/t_tar_listing_ignores_tar_warnings.nim	nim	3
 libs/repro_tool_profiles/tests/t_tool_archive_missing_decompressor_is_named.nim	nim	3
 libs/repro_tool_profiles/tests/t_tool_prefix_identity_and_leak_scan.nim	nim	10
-libs/repro_tool_profiles/tests/t_uses_realization_version_range.nim	nim	38
+libs/repro_tool_profiles/tests/t_uses_realization_version_range.nim	nim	44
 libs/repro_tool_profiles/tests/t_zip_extraction_cost_does_not_scale_with_progress_records.nim	nim	6
 libs/repro_workspace_snapshot/tests/t_manifest_validation_and_tree_id.nim	nim	4
 libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim	nim	10
+libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim	nim	6
 libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim	nim	8
 libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim	nim	1
 libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim	nim	3
-libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	6
+libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	7
 recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim	nim	5
 recipes/packages/source/alsa-lib/test_alsa_lib_source.nim	nim	9
 recipes/packages/source/at-spi2-core/test_at_spi2_core_source.nim	nim	3
@@ -1773,6 +1793,7 @@ tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_backtrace_through_patched_function.ni
 tests/e2e/hcr-linux-unwind/t_e2e_hcr_linux_registration_payloads_travel_over_the_production_wire.nim	nim	2
 tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_jit_symfile_accepted_by_gdb.nim	nim	2
 tests/e2e/hcr-linux-unwind/t_integration_hcr_linux_register_frame_abi_detection.nim	nim	2
+tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim	nim	2
 tests/e2e/hcr-portable-rbhcr/t_hcr_rb_application_abi_contract.nim	nim	7
 tests/e2e/hcr-watch/t_e2e_hcr_watch_inference.nim	nim	1
 tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim	nim	1
@@ -1987,12 +2008,14 @@ tests/integration/t_a_mixed_direction_refusal_clears_in_one_pass.nim	nim	1
 tests/integration/t_a_mixed_workspace_records_only_the_ahead_inputs.nim	nim	1
 tests/integration/t_a_mixed_workspace_records_only_the_publishable_inputs.nim	nim	1
 tests/integration/t_a_narrowed_required_name_is_not_trusted_by_the_ratchet_or_ci_skip.nim	nim	1
+tests/integration/t_a_path_provisioned_tool_use_adds_no_develop_set_entry.nim	nim	2
 tests/integration/t_a_pinned_nim_is_provisioned_from_a_cold_store.nim	nim	3
 tests/integration/t_a_pinned_sibling_is_locked_without_reading_its_recipe.nim	nim	6
 tests/integration/t_a_producer_recipe_that_does_not_compile_names_its_error.nim	nim	1
 tests/integration/t_a_project_under_a_volatile_prefix_keeps_its_reads.nim	nim	7
 tests/integration/t_a_pushed_sibling_is_still_recorded.nim	nim	1
 tests/integration/t_a_read_outside_the_logical_roots_stays_local.nim	nim	2
+tests/integration/t_a_recipe_sdk_older_than_the_gate_engine_says_so.nim	nim	1
 tests/integration/t_a_refreshed_flake_pin_carries_what_nix_would_write.nim	nim	2
 tests/integration/t_a_refused_volatile_root_is_never_certified.nim	nim	2
 tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim	nim	4
@@ -2003,6 +2026,7 @@ tests/integration/t_a_shared_checkout_at_another_repos_pin_is_not_refused.nim	ni
 tests/integration/t_a_sibling_override_excludes_gitignored_build_output.nim	nim	1
 tests/integration/t_a_sibling_whose_pin_is_not_fetched_is_not_recorded.nim	nim	1
 tests/integration/t_a_siblings_clone_transport_does_not_change_its_lock_entry.nim	nim	2
+tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim	nim	2
 tests/integration/t_a_test_that_reads_an_ignored_file_is_not_certified.nim	nim	1
 tests/integration/t_a_tool_reached_through_run_is_an_input.nim	nim	3
 tests/integration/t_a_worktree_sibling_is_not_invisible_to_the_refresh.nim	nim	1
@@ -2039,6 +2063,7 @@ tests/integration/t_an_unfetchable_flake_revision_is_withheld.nim	nim	1
 tests/integration/t_an_unobservable_sibling_is_not_substituted.nim	nim	1
 tests/integration/t_an_unpushed_sibling_revision_is_not_recorded.nim	nim	2
 tests/integration/t_an_unresolvable_membership_is_not_read_as_no_overrides.nim	nim	1
+tests/integration/t_another_installs_public_cli_path_does_not_redirect_this_install.nim	nim	3
 tests/integration/t_any_os_fixture_roots_follow_the_hosts_temp_dir.nim	nim	1
 tests/integration/t_apply_if_binds_config_by_workspace_path.nim	nim	1
 tests/integration/t_apps_writes_the_helper_lists.nim	nim	1
@@ -2049,7 +2074,7 @@ tests/integration/t_attestation_module_census.nim	nim	9
 tests/integration/t_attestation_report.nim	nim	3
 tests/integration/t_attested_image_manifest.nim	nim	4
 tests/integration/t_authenticated_inference_binding_mutations.nim	nim	26
-tests/integration/t_auto_runquota_shared_per_user_daemon.nim	nim	9
+tests/integration/t_auto_runquota_shared_per_user_daemon.nim	nim	10
 tests/integration/t_auto_runquota_uses_private_endpoint_policy.nim	nim	23
 tests/integration/t_auto_started_runquotad_does_not_hold_its_install_bin.nim	nim	3
 tests/integration/t_autotools_configure_cache.nim	nim	1
@@ -2082,9 +2107,10 @@ tests/integration/t_bootstrap_guard_names_the_host_artefact.nim	nim	13
 tests/integration/t_branch_except_repos.nim	nim	5
 tests/integration/t_branch_fork_clones_root_submodules.nim	nim	1
 tests/integration/t_branch_fork_inherits_project_set.nim	nim	3
-tests/integration/t_branch_forks_new_workspace_on_feature_branch.nim	nim	22
+tests/integration/t_branch_forks_new_workspace_on_feature_branch.nim	nim	25
 tests/integration/t_branch_from_mainlines.nim	nim	10
 tests/integration/t_branch_matching_first_rule_wins_upstream_and_detached.nim	nim	1
+tests/integration/t_branch_reports_a_corrupt_clone_as_clone_corrupt.nim	nim	2
 tests/integration/t_branch_unpublished_source_head.nim	nim	5
 tests/integration/t_build_action_output_all_passes_action_output_through.nim	nim	8
 tests/integration/t_build_declares_its_pools_to_runquota.nim	nim	2
@@ -2139,6 +2165,8 @@ tests/integration/t_clean_probe_reads_stdout_not_git_diagnostics.nim	nim	4
 tests/integration/t_cli_repro_lock_explain.nim	nim	5
 tests/integration/t_client_gates_search_both_store_roots.nim	nim	2
 tests/integration/t_clone_action_honors_partial_blobless_and_single_branch.nim	nim	2
+tests/integration/t_clone_refuses_option_shaped_lock_and_manifest_urls.nim	nim	3
+tests/integration/t_closed_launch_pins_its_environment.nim	nim	3
 tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim	nim	18
 tests/integration/t_cloud_attestation_launch_manifest_identity.nim	nim	28
 tests/integration/t_cmake_fresh_configure.nim	nim	1
@@ -2163,6 +2191,7 @@ tests/integration/t_concurrent_lock_publishes_retry_without_user_visible_failure
 tests/integration/t_concurrent_publish_disjoint_per_backend.nim	nim	1
 tests/integration/t_concurrent_repro_exec_in_one_project_share_the_dev_env_edge.nim	nim	1
 tests/integration/t_config_layer_determines_tier_not_per_repo_field.nim	nim	1
+tests/integration/t_configuration_roots_bind_by_content.nim	nim	11
 tests/integration/t_content_id_malformed_and_uncomputable_are_distinct.nim	nim	1
 tests/integration/t_content_id_refuses_states_with_no_honest_identifier.nim	nim	1
 tests/integration/t_content_id_uses_a_temporary_index_and_leaves_staging_untouched.nim	nim	5
@@ -2216,6 +2245,7 @@ tests/integration/t_der_nesting_is_bounded_by_the_parent.nim	nim	9
 tests/integration/t_derived_daemon_ipc_trust.nim	nim	10
 tests/integration/t_dev_env_allow.nim	nim	1
 tests/integration/t_dev_env_artifact.nim	nim	3
+tests/integration/t_dev_env_resolves_each_nix_tool_once.nim	nim	2
 tests/integration/t_dev_shell_one_glibc_reaches_subprocesses.nim	nim	7
 tests/integration/t_dev_shell_override_guards.nim	nim	25
 tests/integration/t_develop_all_clones_deps_at_locked_revisions.nim	nim	1
@@ -2244,6 +2274,7 @@ tests/integration/t_develop_refuses_unreadable_backend_before_membership_degrade
 tests/integration/t_develop_refuses_unreadable_backend_of_any_kind.nim	nim	1
 tests/integration/t_develop_repo_own_lock_outranks_the_root_lock.nim	nim	2
 tests/integration/t_develop_reports_committed_lock_read_failures.nim	nim	7
+tests/integration/t_develop_reset_and_prune_delete_only_what_they_own.nim	nim	8
 tests/integration/t_develop_selectors_compose_in_fixed_order.nim	nim	1
 tests/integration/t_develop_set_is_union_of_all_backends.nim	nim	1
 tests/integration/t_develop_warns_and_names_omitted_personal_repos.nim	nim	1
@@ -2348,6 +2379,7 @@ tests/integration/t_health_reports_a_manifest_that_loads_on_one_root_role_only.n
 tests/integration/t_health_reports_a_refusing_hook_as_not_ok.nim	nim	3
 tests/integration/t_health_reports_a_worktree_unsafe_hooks_path.nim	nim	5
 tests/integration/t_health_reports_certificate_propagation_config.nim	nim	3
+tests/integration/t_health_reports_clone_integrity.nim	nim	1
 tests/integration/t_health_reports_disjoint_local_branches.nim	nim	1
 tests/integration/t_health_reports_each_layer_status_with_remedy.nim	nim	7
 tests/integration/t_health_reports_forge_repository_renames.nim	nim	1
@@ -2378,6 +2410,7 @@ tests/integration/t_impure_nix_expression_reevaluates_every_build.nim	nim	1
 tests/integration/t_in_package_realization_keys.nim	nim	6
 tests/integration/t_inference_commitment_is_hiding_and_binding.nim	nim	15
 tests/integration/t_infra_apply_cache_hit_preserves_present_outputs.nim	nim	3
+tests/integration/t_inline_grant_wait_survives_a_stalled_daemon.nim	nim	2
 tests/integration/t_inline_launch_refuses_unhostable_monitor_hosting.nim	nim	5
 tests/integration/t_install_mirror_atomic_patching.nim	nim	9
 tests/integration/t_installed_engine_reaches_the_catalog_its_release_ships.nim	nim	6
@@ -2434,6 +2467,7 @@ tests/integration/t_interactive_and_task_shells_are_found_on_the_callers_path.ni
 tests/integration/t_interface_extraction_copy_names_its_own_nix_expression_files.nim	nim	1
 tests/integration/t_interface_extraction_follows_the_selected_catalog.nim	nim	1
 tests/integration/t_interface_extraction_is_served_to_a_copy_at_another_path.nim	nim	1
+tests/integration/t_interface_extraction_is_served_under_another_loader_path.nim	nim	1
 tests/integration/t_interface_extraction_reuses_library_objects.nim	nim	1
 tests/integration/t_interface_extraction_sibling_shim_c_names_do_not_grow_with_the_consumer_path.nim	nim	1
 tests/integration/t_interface_extraction_sibling_shim_name_does_not_grow_with_the_action_cache_root.nim	nim	1
@@ -2489,8 +2523,9 @@ tests/integration/t_lock_foreign_coords.nim	nim	2
 tests/integration/t_lock_from_a_v3_host_resolves_on_a_v2_host.nim	nim	6
 tests/integration/t_lock_generation_records_the_root_once.nim	nim	4
 tests/integration/t_lock_is_read_from_the_content_under_evaluation.nim	nim	1
-tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim	nim	8
+tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim	nim	9
 tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim	nim	3
+tests/integration/t_lock_pinned_fetch_stays_inside_its_cache.nim	nim	2
 tests/integration/t_lock_publish_hook_refusal_is_not_read_as_connectivity.nim	nim	1
 tests/integration/t_lock_publish_recovers_verified_ahead_chain.nim	nim	13
 tests/integration/t_lock_refresh_and_validate_without_building.nim	nim	6
@@ -2516,10 +2551,13 @@ tests/integration/t_lock_repin_after_testing_makes_the_commit_uncovered.nim	nim	
 tests/integration/t_lock_solve_refuses_retired_workspace_files_before_compiling_the_recipe.nim	nim	5
 tests/integration/t_lock_store_backend_roundtrip_each_backend.nim	nim	1
 tests/integration/t_lock_store_inside_another_repo_is_not_publishable.nim	nim	1
+tests/integration/t_lock_update_in_a_linked_worktree_judges_its_own_workspace.nim	nim	1
+tests/integration/t_lock_update_moves_a_pin_in_a_nested_projects_lock.nim	nim	1
 tests/integration/t_lock_update_node_does_not_wait_behind_its_own_leases.nim	nim	2
 tests/integration/t_lock_update_node_failure_withholds_only_the_certificate.nim	nim	1
 tests/integration/t_lock_update_node_refreshes_the_flake_lock_through_repro_test.nim	nim	1
 tests/integration/t_lock_update_node_refusal_withholds_only_the_certificate.nim	nim	1
+tests/integration/t_lock_update_refuses_lock_values_git_would_read_as_options.nim	nim	2
 tests/integration/t_lock_update_rewrites_exact_pin_in_both_recipes.nim	nim	13
 tests/integration/t_lock_url_spelling_does_not_depend_on_the_writing_clone.nim	nim	1
 tests/integration/t_lock_validate_root_provenance_survives_commit.nim	nim	13
@@ -2592,9 +2630,11 @@ tests/integration/t_nix_daemon_ipc.nim	nim	9
 tests/integration/t_nix_daemon_provisioner.nim	nim	12
 tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim	nim	1
 tests/integration/t_nix_expression_closure_keys.nim	nim	8
+tests/integration/t_nix_realise_is_a_monitored_process.nim	nim	5
 tests/integration/t_nix_realise_unsandboxed_not_publishable.nim	nim	3
 tests/integration/t_nix_receipt_and_profile_bind_nar_hash.nim	nim	4
 tests/integration/t_nix_rust_binary_finds_the_store_libraries_it_linked.nim	nim	4
+tests/integration/t_nix_selector_tool_is_keyed_by_its_derivation.nim	nim	6
 tests/integration/t_nix_tool_realizations_are_gc_rooted.nim	nim	1
 tests/integration/t_nix_tool_resolution_is_a_provisioning_edge.nim	nim	7
 tests/integration/t_no_project_set_errors_name_the_remedy.nim	nim	1
@@ -2606,6 +2646,7 @@ tests/integration/t_orphaned_lock_draft_is_swept_never_published.nim	nim	4
 tests/integration/t_output_cleanup_executor.nim	nim	25
 tests/integration/t_own_flake_ref_survives_an_uninitialised_submodule.nim	nim	2
 tests/integration/t_package_build_openssl_selection.nim	nim	9
+tests/integration/t_path_mode_standard_build_probes_the_c_compiler.nim	nim	3
 tests/integration/t_path_tool_rewrite_detected.nim	nim	11
 tests/integration/t_pcr_composite_matches_tpm.nim	nim	2
 tests/integration/t_personal_workspace_restores_on_fresh_machine_from_pushed_lock_and_dotfiles.nim	nim	1
@@ -2622,6 +2663,7 @@ tests/integration/t_policy_imported_from_a_shared_package_is_snapshotted_into_th
 tests/integration/t_policy_requiring_an_undeclared_name_fails_the_compile.nim	nim	1
 tests/integration/t_policy_snapshot_rejects_unknown_keys_and_mixed_platforms.nim	nim	1
 tests/integration/t_pool_gc_leaves_no_abandoned_pack_temporaries.nim	nim	3
+tests/integration/t_pool_gc_rewrites_a_stale_multi_pack_index_first.nim	nim	2
 tests/integration/t_portable_record_binds_nix_store_reads_by_nar_hash.nim	nim	4
 tests/integration/t_post_commit_cache_push_covers_every_active_project.nim	nim	4
 tests/integration/t_post_commit_cache_push_does_not_hold_callers_pipe.nim	nim	1
@@ -2658,6 +2700,7 @@ tests/integration/t_pre_push_identity_of_a_linked_worktree_beside_a_redirected_c
 tests/integration/t_pre_push_identity_of_a_nested_submodule_checkout.nim	nim	4
 tests/integration/t_pre_push_lock_records_unmaterialized_declared_repo.nim	nim	3
 tests/integration/t_pre_push_membership_repo_scopes_to_touched_fragments.nim	nim	2
+tests/integration/t_pre_push_names_the_checkouts_a_linked_worktree_is_judged_against.nim	nim	1
 tests/integration/t_pre_push_outside_a_workspace_asks_for_one_before_deriving.nim	nim	3
 tests/integration/t_pre_push_passes_on_heterogeneous_branches.nim	nim	2
 tests/integration/t_pre_push_protocol_reads_stdout_not_git_warnings.nim	nim	5
@@ -2666,6 +2709,7 @@ tests/integration/t_pre_push_protocol_v2_ref_validation.nim	nim	3
 tests/integration/t_pre_push_public_only_writes_no_manifest_lock.nim	nim	1
 tests/integration/t_pre_push_publishes_only_when_publish_locks_opted_in.nim	nim	1
 tests/integration/t_pre_push_publishes_verified_range_drafts.nim	nim	6
+tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim	nim	2
 tests/integration/t_pre_push_refuses_on_unreachable_team_backend.nim	nim	1
 tests/integration/t_pre_push_refuses_stale_committed_sibling_pin.nim	nim	1
 tests/integration/t_pre_push_refuses_when_lock_publish_fails.nim	nim	1
@@ -2692,6 +2736,7 @@ tests/integration/t_prompt_prints_no_workspace_notices.nim	nim	1
 tests/integration/t_protocol_document_survives_suite_body_echo.nim	nim	4
 tests/integration/t_provider_compile_follows_the_recipe.nim	nim	5
 tests/integration/t_provider_compile_key_ignores_the_callers_shell.nim	nim	1
+tests/integration/t_provider_compile_key_names_no_per_user_path.nim	nim	1
 tests/integration/t_provider_compile_reporting_distinguishes_compile_from_reuse.nim	nim	1
 tests/integration/t_provider_file_driven_fanout_cleanup.nim	nim	1
 tests/integration/t_provider_library_c_abi_memory_ownership.nim	nim	3
@@ -2730,7 +2775,8 @@ tests/integration/t_record_store_checkout_declares_the_route_without_migration_w
 tests/integration/t_record_store_preconditions_run_inside_the_lock_update_node.nim	nim	1
 tests/integration/t_record_store_push_guard_tolerates_disagreeing_destination_refs.nim	nim	4
 tests/integration/t_records_url_locates_the_lock_record_store.nim	nim	6
-tests/integration/t_refused_runquota_endpoint_warns_or_refuses.nim	nim	3
+tests/integration/t_refused_runquota_endpoint_names_the_group_and_remedy.nim	nim	10
+tests/integration/t_refused_runquota_endpoint_warns_or_refuses.nim	nim	4
 tests/integration/t_remedies_quote_paths_for_the_hook_shell.nim	nim	1
 tests/integration/t_remote_alignment_never_strips_a_checkouts_remotes.nim	nim	3
 tests/integration/t_remote_unseal_boot.nim	nim	7
@@ -2750,6 +2796,8 @@ tests/integration/t_rename_relocates_instead_of_cloning.nim	nim	6
 tests/integration/t_rename_relocation_failure_is_clean.nim	nim	1
 tests/integration/t_rename_relocation_repairs_linked_worktrees.nim	nim	9
 tests/integration/t_rename_renamed_and_rewritten_repo_relocates.nim	nim	1
+tests/integration/t_repo_set_as_the_primary_resolves_in_every_verb.nim	nim	5
+tests/integration/t_repo_set_primary_in_a_layered_workspace.nim	nim	6
 tests/integration/t_report_classifies_at_ahead_and_behind.nim	nim	1
 tests/integration/t_report_names_fallback_path.nim	nim	1
 tests/integration/t_repos_add_commit_passes_end_of_file_fixer.nim	nim	1
@@ -2776,6 +2824,7 @@ tests/integration/t_repro_push_real_hooks_publish_outgoing_head_and_closure.nim	
 tests/integration/t_repro_push_sync_integrates_upstream_then_publishes.nim	nim	4
 tests/integration/t_repro_reap_verb_is_dispatched.nim	nim	4
 tests/integration/t_repro_runtime_dlopen_without_library_path.nim	nim	4
+tests/integration/t_repro_state_never_dirties_a_committed_lock_repo.nim	nim	3
 tests/integration/t_repro_test_ends_with_test_counts.nim	nim	1
 tests/integration/t_repro_test_issues_certificate_by_default_in_clean_state.nim	nim	2
 tests/integration/t_repro_test_of_a_project_path_runs_that_projects_tests.nim	nim	1
@@ -2807,6 +2856,7 @@ tests/integration/t_retired_branch_role_spellings_are_unknown.nim	nim	2
 tests/integration/t_role_refresh_fetches_the_role_branch_not_the_configured_refspec.nim	nim	3
 tests/integration/t_role_validation_refused_through_repro.nim	nim	1
 tests/integration/t_roles_resolve_from_settings_committed_at_the_revision.nim	nim	1
+tests/integration/t_rolled_back_launch_reports_it_started.nim	nim	4
 tests/integration/t_root_help_tiered_and_help_all_complete.nim	nim	1
 tests/integration/t_rp1_provider_compile_edge_materializes.nim	nim	1
 tests/integration/t_rp2_provider_session_invoke.nim	nim	5
@@ -2840,7 +2890,7 @@ tests/integration/t_rqm_reprobuild_memory_cap.nim	nim	9
 tests/integration/t_run_consumes_opaque_out_of_tree.nim	nim	1
 tests/integration/t_run_consumes_session_store_out_of_tree.nim	nim	1
 tests/integration/t_run_edge_session_resolver_auto.nim	nim	2
-tests/integration/t_run_tests_strips_foreign_preload.nim	nim	15
+tests/integration/t_run_tests_strips_foreign_preload.nim	nim	20
 tests/integration/t_runner_cpu_progress_liveness.nim	nim	5
 tests/integration/t_runner_exclusive_phase_budget.nim	nim	2
 tests/integration/t_runner_progress_visibility.nim	nim	2
@@ -2849,8 +2899,11 @@ tests/integration/t_runquota_auto_start_keeps_the_daemon_it_found.nim	nim	2
 tests/integration/t_runquota_bypass_is_reported_in_build_header_and_report.nim	nim	7
 tests/integration/t_runquota_close_refusal_names_the_leaked_lease.nim	nim	1
 tests/integration/t_runquota_daemon_from_another_build_makes_way.nim	nim	9
+tests/integration/t_runquota_enforcement_record_reads_host_file_switches.nim	nim	4
 tests/integration/t_runquota_hold_covers_the_whole_invocation.nim	nim	1
 tests/integration/t_runquota_long_temp_rendezvous.nim	nim	4
+tests/integration/t_runquota_pin_and_daemon_beside.nim	nim	4
+tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim	nim	3
 tests/integration/t_runquota_start_lock_wait_is_loud_and_bounded.nim	nim	3
 tests/integration/t_runquota_test_threads_follow_grant.nim	nim	3
 tests/integration/t_rust_mode_a_depfile_is_read_not_cached.nim	nim	1
@@ -2906,7 +2959,9 @@ tests/integration/t_spi_leaf_detector_messages.nim	nim	8
 tests/integration/t_spi_leaf_fetches_thin_pack_over_partial_pool.nim	nim	10
 tests/integration/t_spi_leaf_refetches_through_pool.nim	nim	28
 tests/integration/t_spi_migrates_existing_pool_and_leaves.nim	nim	1
-tests/integration/t_spi_pool_retains_registered_leaf_objects.nim	nim	46
+tests/integration/t_spi_pool_retains_registered_leaf_objects.nim	nim	53
+tests/integration/t_spi_refresh_checks_only_the_commands_own_leaves.nim	nim	2
+tests/integration/t_spi_scratch_clone_recipe_borrows_from_partial_pool.nim	nim	4
 tests/integration/t_spi_submodule_borrowing_from_partial_pool_keeps_its_files.nim	nim	9
 tests/integration/t_spi_submodule_left_out_files_through_the_cli.nim	nim	4
 tests/integration/t_ssl_edges_carry_openssl_link_path.nim	nim	2
@@ -2916,6 +2971,7 @@ tests/integration/t_state_file_carries_no_layers.nim	nim	5
 tests/integration/t_state_file_skew_is_reported.nim	nim	2
 tests/integration/t_stats_and_pressure_report_store_state.nim	nim	1
 tests/integration/t_stats_reads_shared_store.nim	nim	5
+tests/integration/t_status_and_health_surface_a_checkout_without_managed_hooks.nim	nim	1
 tests/integration/t_status_health_add_remove_use_unified_resolver.nim	nim	1
 tests/integration/t_stdlib_catalog_tarball_arms_realize.nim	nim	1
 tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	9
@@ -2925,6 +2981,7 @@ tests/integration/t_store_bundle_cli.nim	nim	1
 tests/integration/t_store_copy_cli.nim	nim	1
 tests/integration/t_store_daemon_client_refuses_a_daemon_of_another_user.nim	nim	5
 tests/integration/t_store_daemon_m66_dev.nim	nim	6
+tests/integration/t_store_root_bash_edge_is_observed_and_cached.nim	nim	3
 tests/integration/t_store_root_rustc_links_through_the_store_root_c_driver.nim	nim	3
 tests/integration/t_store_roots_resolve_or_report_unresolved.nim	nim	1
 tests/integration/t_suite_artifact_generator_refuses_arguments_it_cannot_honour.nim	nim	6
@@ -2974,7 +3031,7 @@ tests/integration/t_test_edge_migration_covers_all_test_files.nim	nim	1
 tests/integration/t_test_execute_edge_declares_repro_binary_reached_via_helper.nim	nim	12
 tests/integration/t_the_bootstrap_hands_over_to_the_pinned_reprobuild.nim	nim	7
 tests/integration/t_the_refresh_finds_the_committed_repo_under_any_spelling.nim	nim	2
-tests/integration/t_the_release_launcher_does_not_make_the_engine_self_spawn_the_loader.nim	nim	2
+tests/integration/t_the_release_launcher_does_not_make_the_engine_self_spawn_the_loader.nim	nim	3
 tests/integration/t_the_resolving_launcher_execs_the_pinned_image.nim	nim	13
 tests/integration/t_the_status_report_does_not_call_an_unpublished_row_recordable.nim	nim	1
 tests/integration/t_the_unpushed_skip_names_the_push_that_would_make_it_lockable.nim	nim	1
@@ -2986,6 +3043,7 @@ tests/integration/t_ti2_thin_interface_consumer_reads_cached_artifact.nim	nim	1
 tests/integration/t_ti3_fingerprint_split.nim	nim	3
 tests/integration/t_tool_acquisition_does_not_inherit_the_loader_env.nim	nim	3
 tests/integration/t_tool_consumer_declares_provisioning_receipt.nim	nim	3
+tests/integration/t_tool_edges_run_in_the_command_graph.nim	nim	2
 tests/integration/t_tool_prefix_cache_round_trip_post_extract.nim	nim	5
 tests/integration/t_tool_probe_stdin.nim	nim	3
 tests/integration/t_tool_realize_cli.nim	nim	7
@@ -3007,6 +3065,7 @@ tests/integration/t_two_checkouts_share_a_static_library_edge.nim	nim	2
 tests/integration/t_two_checkouts_share_a_static_library_edge_macos.nim	nim	3
 tests/integration/t_two_projects_share_a_library_built_with_the_same_flags.nim	nim	2
 tests/integration/t_two_repos_on_different_policy_pins_resolve_different_rules.nim	nim	1
+tests/integration/t_two_runquota_images_do_not_retire_each_other.nim	nim	3
 tests/integration/t_unavailable_package_does_not_fall_through_to_path.nim	nim	1
 tests/integration/t_unavailable_package_fails_with_platform_reason.nim	nim	1
 tests/integration/t_undeclared_role_is_a_usage_error_before_any_fetch.nim	nim	1
@@ -3109,7 +3168,7 @@ tests/integration/t_workspace_root_discovered_from_settings_file.nim	nim	1
 tests/integration/t_workspace_routes_repo_sets_to_distinct_backends.nim	nim	2
 tests/integration/t_workspace_sets_list_reads_a_metadata_revision.nim	nim	1
 tests/integration/t_workspace_sets_resolve_reports_closure.nim	nim	7
-tests/integration/t_workspace_shared_clones_list_and_rewire.nim	nim	13
+tests/integration/t_workspace_shared_clones_list_and_rewire.nim	nim	14
 tests/integration/t_workspace_status_shows_active_branch_and_drift.nim	nim	12
 tests/integration/t_workspace_switch_switches_all_repos.nim	nim	6
 tests/integration/t_workspace_sync_does_not_rewrite_a_force_pushed_checkout_unasked.nim	nim	5
@@ -3117,7 +3176,7 @@ tests/integration/t_workspace_sync_fetches_repos_in_parallel.nim	nim	1
 tests/integration/t_workspace_sync_force_push.nim	nim	2
 tests/integration/t_workspace_sync_jobs_network_pool_bounds_concurrency.nim	nim	1
 tests/integration/t_workspace_sync_never_advises_pushing_onto_a_rewritten_remote.nim	nim	3
-tests/integration/t_workspace_sync_progress_modes.nim	nim	2
+tests/integration/t_workspace_sync_progress_modes.nim	nim	3
 tests/integration/t_workspace_sync_refuses_to_classify_on_a_failed_fetch.nim	nim	1
 tests/integration/t_workspace_sync_selectors_narrow_the_default_path.nim	nim	3
 tests/integration/t_workspace_sync_seven_corner_cases.nim	nim	11
@@ -3129,6 +3188,7 @@ tests/integration/t_workspace_vcs_fetch_no_op_when_up_to_date.nim	nim	2
 tests/integration/t_workspace_vcs_hybrid_workspace_clone.nim	nim	1
 tests/integration/t_workspace_vcs_switch_preserves_dirty_state.nim	nim	3
 tests/integration/t_worktree_state_reads_stdout_not_git_diagnostics.nim	nim	4
+tests/integration/t_wrapped_monitor_leaves_the_action_environment_alone.nim	nim	3
 tests/integration/test_cs_m12_editor_checks_repro_nim.nim	nim	4
 tests/integration/test_cs_m12_engine_modes_unchanged.nim	nim	4
 tests/integration/test_cs_m12_program_imports_repro_nim.nim	nim	6
@@ -3142,6 +3202,7 @@ tests/integration/test_cs_m8d_generated_packages_add_completion.nim	nim	10
 tests/integration/test_dev_env_local_flake_root.py	python	3
 tests/integration/test_nix_daemon_cache.py	python	4
 tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim	nim	2
+tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim	nim	1
 tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim	nim	1
 tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim	nim	1
 tests/test_dev_env_m9_policy.py	python	11
@@ -3209,6 +3270,7 @@ tests/unit/t_engine_built_actions_key_their_argv.nim	nim	10
 tests/unit/t_env_tables_keep_one_path_on_windows.nim	nim	13
 tests/unit/t_every_tool_profile_is_sealed.nim	nim	6
 tests/unit/t_export_plan_carries_tool_ops.nim	nim	4
+tests/unit/t_failed_action_headline.nim	nim	3
 tests/unit/t_false_declares_absence.nim	nim	1
 tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim	nim	2
 tests/unit/t_flake_lock_names_no_private_input.nim	nim	10
@@ -3228,13 +3290,13 @@ tests/unit/t_hcr_agent_coordinator.nim	nim	1
 tests/unit/t_hcr_agent_endpoint.nim	nim	6
 tests/unit/t_hcr_agent_ipc.nim	nim	5
 tests/unit/t_hcr_agent_process_target.nim	nim	2
-tests/unit/t_hcr_agent_protocol.nim	nim	28
-tests/unit/t_hcr_agent_runtime.nim	nim	4
+tests/unit/t_hcr_agent_protocol.nim	nim	30
+tests/unit/t_hcr_agent_runtime.nim	nim	5
 tests/unit/t_hcr_dispatch_c_smoke.nim	nim	1
 tests/unit/t_hcr_gnu_dwarf_attributes.nim	nim	6
 tests/unit/t_hcr_watch_inference.nim	nim	1
 tests/unit/t_health_progress_renders_lines_and_a_live_status.nim	nim	4
-tests/unit/t_host_system_tools.nim	nim	7
+tests/unit/t_host_system_tools.nim	nim	9
 tests/unit/t_infra_apply_lock_hung_owner.nim	nim	5
 tests/unit/t_install_mirror_optional_version.nim	nim	3
 tests/unit/t_install_mirror_prefix_reproduces_its_source_tree.nim	nim	1
@@ -3376,7 +3438,7 @@ tests/unit/t_repo_v1_and_v2_resolve_identically.nim	nim	1
 tests/unit/t_role_falls_back_toward_mainline.nim	nim	3
 tests/unit/t_role_validation_refused_at_manifest_load.nim	nim	7
 tests/unit/t_root_repo_resolves_from_workspace_settings.nim	nim	1
-tests/unit/t_run_consumes.nim	nim	10
+tests/unit/t_run_consumes.nim	nim	11
 tests/unit/t_runner_closes_merged_pipes_once.nim	nim	4
 tests/unit/t_runquota_endpoint_paths.nim	nim	6
 tests/unit/t_runquota_grant_wait_unresponsive.nim	nim	11
@@ -3415,6 +3477,7 @@ tests/unit/t_tool_provisioning_override_precedence.nim	nim	15
 tests/unit/t_tree_sitter_generate.nim	nim	4
 tests/unit/t_unit_hcr_linux_x86_64_trampoline_encoding_and_atomicity_preconditions.nim	nim	10
 tests/unit/t_unmonitorable_action_depfile_guards.nim	nim	16
+tests/unit/t_uv_locked_group_env.nim	nim	4
 tests/unit/t_vcs_lock_failure_excludes_protected_body.nim	nim	7
 tests/unit/t_vendor_manifest_evaluation_inputs.nim	nim	4
 tests/unit/t_version.nim	nim	2
@@ -3433,7 +3496,7 @@ tests/unit/test_bump_version.py	python	6
 tests/unit/test_check_doc_anchors.py	python	14
 tests/unit/test_check_markdown_link_targets.py	python	12
 tests/unit/test_check_markdown_links_stay_in_repo.py	python	18
-tests/unit/test_check_private_pm_references.py	python	14
+tests/unit/test_check_private_pm_references.py	python	17
 tests/unit/test_check_superseded_doc_pointers.py	python	3
 tests/unit/test_ci_bootstrap_logs.py	python	5
 tests/unit/test_ci_nix_builder_logs.py	python	9

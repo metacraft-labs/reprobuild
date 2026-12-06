@@ -534,6 +534,10 @@ proc reconcileResourcesViaSession*(desired: seq[ResourceInstance];
   let leaseHolders =
     if store.isSome: collectLeaseHolders(desired)
     else: initTable[string, seq[LeasedDep]]()
+  # §4.4: a consumed state whose record is quarantined is refused before any
+  # provider call, as in `reconcileResources`.
+  if store.isSome:
+    refuseQuarantinedConsumes(store.get, leaseHolders)
 
   # The in-use holds the reuse decisions below take (Ephemeral-State-Leases.md
   # §4.6, as in `reconcileResources`), released when this reconcile returns.
@@ -561,10 +565,11 @@ proc reconcileResourcesViaSession*(desired: seq[ResourceInstance];
     var reuseRec = none(ResourceStateRecord)
     if isLeasedState and store.isSome:
       inUseHolds.add(holdStateInUse(store.get, inst.address))
-      if hasStateRecord(store.get, inst.address):
-        let rec = readStateRecord(store.get, inst.address)
-        if rec.present and rec.digest == desiredDigest:
-          reuseRec = some(rec)
+      # Quarantine re-checked under the hold, as in `reconcileResources`.
+      let found = probeConsumedRecord(store.get, inst.address)
+      if found.isSome and found.get.present and
+          found.get.digest == desiredDigest:
+        reuseRec = found
 
     var effective = none(ResourceBinding)
     var action: ResourceActionKind

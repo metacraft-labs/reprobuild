@@ -34,6 +34,7 @@ import repro_dev_env_engine
 import repro_interface_artifacts
 from repro_local_store import ffpChecksum
 import repro_tool_profiles
+import repro_test_support
 import repro_test_support/owned_processes
 
 # Re-entry used by the helper-key test: print the key this process computes
@@ -234,16 +235,39 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
     var other = useDef
     other.nixProvisioning = @[InterfaceNixProvisioning(
       selector: ".#different-sh", executablePath: FixtureExecutable)]
+    # Each acquisition is its selector's `nix-eval` edge and the `nix-realise`
+    # edge of the `drvPath` it writes (campaign M19 deliverable 5a): two
+    # acquisitions, four edges; the repeated use adds none.
+    proc realisations(actions: seq[BuildAction]): seq[BuildAction] =
+      for action in actions:
+        # The realisation is the graph helper's `internal nix-realise`
+        # process since campaign M19 deliverable 5b.
+        if action.kind == bakProcess and "nix-realise" in action.argv:
+          result.add(action)
     let actions = devEnvNixProvisioningActions([useDef, useDef, other],
       tpmNix, fixtureRoot, fixtureRoot)
-    check actions.len == 2
-    check actions[0].id != actions[1].id
-    check actions[0].outputs != actions[1].outputs
-    check actions[0].argv == @["nix", FixtureSelector]
+    check actions.len == 4
+    let realised = realisations(actions)
+    check realised.len == 2
+    check realised[0].id != realised[1].id
+    check realised[0].outputs != realised[1].outputs
+    # One package acquired twice (two selectors): neither takes the standard
+    # receipt, so neither's resolution can read the other's
+    # (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4").
+    for edge in realised:
+      check edge.id.startsWith("nix-provision.")
+      check "/nix-provision/" in edge.outputs[0]
+    check parseJson(realised[0].builtinText)["drvPathFile"].getStr() in
+      realised[0].inputs
     let repeated = devEnvNixProvisioningActions([useDef, useDef],
       tpmNix, fixtureRoot, fixtureRoot)
-    check repeated.len == 1
-    check repeated[0].id == actions[0].id
+    check repeated.len == 2
+    check realisations(repeated).len == 1
+    # Alone, the package's one acquisition takes the standard receipt and
+    # id in the activation's store; beside a second selector of the same
+    # package (above) it is namespaced.
+    check realisations(repeated)[0].id.startsWith("nix-tool-provision.")
+    check realisations(repeated)[0].id != realised[0].id
     check devEnvNixProvisioningActions([useDef], tpmPathOnly,
       fixtureRoot, fixtureRoot).len == 0
 
@@ -257,17 +281,38 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
           selector: FixtureSelector, executablePath: FixtureExecutable)])
       let actions = devEnvNixProvisioningActions([useDef], tpmNix,
         callerRoot / "state", compilerRoot, callerRoot)
-      check actions.len == 1
-      check actions[0].cwd == callerRoot / "state" / "tool-store"
-      check actions[0].cwd != compilerRoot
-      check actions[0].actionCachePolicy == ffpChecksum
-      check callerRoot / "flake.nix" in actions[0].inputs
-      check callerRoot / "flake.lock" in actions[0].inputs
-      check parseJson(actions[0].builtinText)["workspaceRoot"].getStr() == callerRoot
+      # The selector's evaluation, then its realisation (campaign M19
+      # deliverable 5a).
+      check actions.len == 2
+      let evaluation = actions[0]
+      let realisation = actions[^1]
+      check evaluation.argv[0] == NixEvalProvisionerName
+      check realisation.kind == bakProcess
+      check "nix-realise" in realisation.argv
+      for action in actions:
+        check action.cwd == callerRoot / "state" / "tool-store"
+        check action.cwd != compilerRoot
+        check action.actionCachePolicy == ffpChecksum
+      # The selector is evaluated from the caller's project, not from the
+      # compiler's directory: `.#…` names the caller's flake. It is not
+      # keyed by that flake's files: an unlocked selector is evaluated on
+      # every build, and its realisation is keyed by the `drvPath`.
+      check parseJson(evaluation.builtinText)["workspaceRoot"].getStr() ==
+        callerRoot
+      check not evaluation.cacheable
+      check parseJson(realisation.builtinText)["drvPathFile"].getStr() ==
+        evaluation.outputs[0]
       let other = devEnvNixProvisioningActions([useDef], tpmNix,
         callerRoot / "other-state", compilerRoot, compilerRoot)
-      check actions[0].id != other[0].id
-      check actions[0].weakFingerprint != other[0].weakFingerprint
+      check evaluation.id != other[0].id
+      check evaluation.weakFingerprint != other[0].weakFingerprint
+      # The realisation has the standard id in each activation's own store
+      # (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4"),
+      # so the two share an id; their receipts and command lines are each
+      # activation's own, and neither record answers for the other.
+      check realisation.outputs != other[^1].outputs
+      check realisation.argv != other[^1].argv
+      check realisation.weakFingerprint != other[^1].weakFingerprint
       writeFile(callerRoot / "tool.nix", "{}")
       var expressionUse = useDef
       expressionUse.nixProvisioning[0].expressionFile = callerRoot / "tool.nix"
@@ -282,7 +327,8 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       check expressionActions[0].argv[0] == NixEvalProvisionerName
       check not expressionActions[0].cacheable
       let realise = expressionActions[^1]
-      check realise.argv[0] == "nix"
+      check realise.kind == bakProcess
+      check "nix-realise" in realise.argv
       let drvPathFile = parseJson(realise.builtinText)["drvPathFile"].getStr()
       check drvPathFile == expressionActions[0].outputs[0]
       check drvPathFile in realise.inputs
@@ -303,7 +349,7 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
       # now the `nix-realise` edge of the `drvPath` its evaluation writes
       # (§5.2): cacheable as this host's store sandbox setting allows, while
       # the evaluation in front of it runs every time. A selector-only use
-      # stays cacheable.
+      # takes the same pair since campaign M19 deliverable 5a.
       let fixtureRoot = prepareFixtureRoot(findRepoRoot())
       defer: removeDir(fixtureRoot)
       let selectorOnly = InterfaceToolUse(packageSelector: "sh",
@@ -317,19 +363,19 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         expressionFile: fixtureRoot / "default.nix")]
       let actions = devEnvNixProvisioningActions(
         [selectorOnly, withExpression, withExpression], tpmNix, fixtureRoot, fixtureRoot)
-      # One provision edge per acquisition, the repeated one coalesced; the
-      # expression's evaluation edge comes with it, once. Its tool store is
-      # inside the fixture's flake, so it is re-evaluated (one edge), not a
-      # pure flake.
+      # One provision edge per acquisition, the repeated one coalesced, each
+      # with its evaluation edge, once: the selector's, and the expression's.
+      # The expression's tool store is inside the fixture's flake, so it is
+      # re-evaluated (one edge), not a pure flake.
       var provisions: seq[BuildAction]
       for action in actions:
-        if action.argv.len > 0 and action.argv[0] == "nix":
+        if action.kind == bakProcess and "nix-realise" in action.argv:
           provisions.add(action)
-      check actions.len == 3
+      check actions.len == 4
       check provisions.len == 2
-      check provisions[0].cacheable
-      check provisions[1].cacheable ==
-        nixRealisePolicy(hostNixRealiseSetting()).cacheable
+      for provision in provisions:
+        check provision.cacheable ==
+          nixRealisePolicy(hostNixRealiseSetting()).cacheable
       for action in actions:
         if action.argv.len > 0 and action.argv[0] == NixEvalProvisionerName:
           check not action.cacheable
@@ -416,19 +462,41 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
         let record = tempRoot / "nix-env.txt"
         createDir(fakeBin)
         let fakeNix = fakeBin / "nix"
+        # The derivation is named after the store path, as Nix names a
+        # derivation's `out`: the realisation accepts only the requested
+        # outputs of the derivation it asked for.
+        let fakeDrv = "/nix/store/" & repeat('0', 32) & "-" &
+          shellStore.extractFilename[33 .. ^1] & ".drv"
         writeFile(fakeNix, @[
           "#!/bin/sh",
-          "printf 'LD_LIBRARY_PATH=[%s]\\n' \"${LD_LIBRARY_PATH:-}\" >> " &
-            quoteShell(record),
-          "if printf '%s\\n' \"$*\" | grep -Fq '^*'; then",
-          "  printf '%s\\n' " & quoteShell(shellStore),
-          "else",
-          "  printf '%s\\n' " & quoteShell(tempRoot),
-          "fi",
+          # Each call's loader path, then its arguments, so a failure names
+          # the call that leaked.
+          "printf 'LD_LIBRARY_PATH=[%s] %s\\n' \"${LD_LIBRARY_PATH:-}\" " &
+            "\"$*\" >> " & quoteShell(record),
+          # The selector's evaluation (`nix eval --json --apply`) answers
+          # its derivation and default outputs; the realisation's `nix
+          # build --json` answers that derivation's `out`, the store path.
+          # Anything else (the receipt's `nix path-info`) answers nothing,
+          # so the receipt names the path without a NAR hash.
+          "case \" $* \" in",
+          "  *' eval '*) printf '%s\\n' " & quoteShell($(%*{
+            "drvPath": fakeDrv, "outputs": ["out"]})),
+          "    ;;",
+          "  *' build '*) printf '%s\\n' " & quoteShell($(%*[{
+            "drvPath": fakeDrv, "outputs": {"out": shellStore}}])),
+          "    ;;",
+          "esac",
           ""
         ].join("\n"))
         setFilePermissions(fakeNix, {fpUserRead, fpUserWrite, fpUserExec})
 
+        # The realisation is the graph helper's process beside this engine,
+        # run under the monitor that engine names.
+        let previousCli = getEnv("REPRO_PUBLIC_CLI_PATH")
+        discard useGraphBuiltEngine()
+        defer:
+          if previousCli.len > 0: putEnv("REPRO_PUBLIC_CLI_PATH", previousCli)
+          else: delEnv("REPRO_PUBLIC_CLI_PATH")
         let uniqueUser = "repro-nix-direct-loader-" & $getCurrentProcessId()
         # The client names the socket (``--socket-path``, keyed by the
         # helper's identity), so the wrapper passes its arguments through.
@@ -476,9 +544,21 @@ suite "Nix Evaluation Daemon and Foreign Provisioner Integration Tests":
 
         let profile = resolveNixTool(useDef)
         check profile.resolvedExecutablePath == shellPath
-        let recorded = readFile(record)
-        check recorded.count("LD_LIBRARY_PATH=[]") == 2
-        check "target-libraries" notin recorded
+        # Every Nix the resolution started -- the evaluation, the
+        # realisation's build, and the receipt's store query -- ran with no
+        # provisioned loader path.
+        let recorded = readFile(record).strip().splitLines()
+        check recorded.len >= 2
+        # The realisation's build is among them, so a lost realisation call
+        # cannot pass for a stripped one.
+        var built = false
+        for line in recorded:
+          if " build " in line & " ":
+            built = true
+        check built
+        for line in recorded:
+          checkpoint line
+          check line.startsWith("LD_LIBRARY_PATH=[] ")
 
   test "Scenario 3.1 & 3.2: Cold start, resolution, and dependency tracking":
     let repoRoot = findRepoRoot()

@@ -231,7 +231,10 @@ package reprobuild:
     # the assembly and closure (`packaging/producers/installed_prefix`), the
     # Nim guard (`reprobuild_dist.nimForkGuardScript`) and the archive. A
     # tool an edge names but the recipe does not declare is not on the
-    # edge's PATH in path mode.
+    # edge's PATH in path mode. The prefix's own are `InstalledPrefixTools`
+    # and `InstalledPrefixArchiveTools`, which
+    # t_packaging_producer_tool_dependencies pins this file against; those
+    # the block above already names are not repeated here.
     when defined(linux):
       "curl"
       "sha256sum"
@@ -252,6 +255,7 @@ package reprobuild:
       "ls"
       "touch"
       "readlink"
+      "printf"
 
   uses:
     # TARGET dependencies: what the shipped images link or compile in --
@@ -285,12 +289,11 @@ package reprobuild:
 
     # THE SIBLING NIM LIBRARIES THIS REPOSITORY IMPORTS, DECLARED.
     #
-    # Each of the six names a workspace PROJECT whose ``repro.nim``
+    # Each of the five names a workspace PROJECT whose ``repro.nim``
     # declares a ``library`` and NO ``executable``:
     #
     #   reprobuild-test-adapters -> ``library repro_test_adapters`` (src/)
     #   nim-stackable-hooks      -> ``library stackable_hooks``     (src/)
-    #   nim-shm-queue            -> ``library shm_queue``           (src/)
     #   nim-cli-spec             -> ``library clispec``             (src/)
     #   nim-entrypoints          -> ``library entrypoints``         (src/)
     #   test-certificates-tools  -> ``library test_certificates``   (src/)
@@ -307,8 +310,7 @@ package reprobuild:
     # before this, these three trees were inputs of every compile in this
     # repository and appeared in no dependency graph, so no lock recorded them
     # and nothing invalidated on their change. Same shape as ``io-mon/repro.nim``'s
-    # ``"nim-stackable-hooks"`` / ``"nim-shm-queue"``,
-    # ``nim-agents/repro.nim``'s ``"nim-acp"`` / ``"nim-agent-harbor"``, and
+    # ``"nim-stackable-hooks"``, ``nim-agents/repro.nim``'s ``"nim-acp"`` / ``"nim-agent-harbor"``, and
     # ``isonim-tui/repro.nim``'s four.
     #
     # PURE-SOURCE LIBRARIES ONLY, AND THAT IS NOT A STYLE CHOICE. The
@@ -345,7 +347,6 @@ package reprobuild:
     # no develop override for it.
     "reprobuild-test-adapters"
     "nim-stackable-hooks"
-    "nim-shm-queue"
     # clispec: the ``cli:`` description language and typed CLI model
     # ``repro_project_dsl`` builds every ``executable … cli:`` block on. Same
     # SC-11 channel and the same one-change rule: this line and its
@@ -1126,11 +1127,11 @@ package reprobuild:
     # them inputs of every compile in this repository that appeared in no
     # dependency graph: nothing recorded them in a lock, nothing invalidated
     # a compile when they changed, and ``repro develop`` / ``repro flake
-    # override-args`` could not see them. Three of the five are now declared
-    # as what they are — ``uses: "reprobuild-test-adapters"`` /
-    # ``"nim-stackable-hooks"`` / ``"nim-shm-queue"`` in the ``uses:`` block
-    # above (Cross-Repo-Source-Consumption §4.2a, SC-11) — and their entries
-    # here are gone. The engine threads each producer's ``exportedPath`` onto
+    # override-args`` could not see them. Three of the five are gone from it:
+    # one is no longer imported by anything here, and two are declared as
+    # what they are — ``uses: "reprobuild-test-adapters"`` /
+    # ``"nim-stackable-hooks"`` in the ``uses:`` block above
+    # (Cross-Repo-Source-Consumption §4.2a, SC-11). The engine threads each producer's ``exportedPath`` onto
     # every ``nim c`` in this repository through
     # ``ProducerAuxPaths.nimPathDirs``, which is strictly more than the
     # ``--path:`` these entries used to supply, because it also folds the
@@ -3122,6 +3123,20 @@ package reprobuild:
         shared = true, pic = true, after = @[preloadAllocatorDir],
         actionId = "reprobuild.test_fixtures.allocating_clock_hook"))
 
+    # A preload that unsets LD_PRELOAD in its constructor:
+    # ``t_run_tests_strips_foreign_preload`` requires repro_test_support's
+    # foreign-preload guard to find it in the loader's list of loaded objects
+    # although the variable no longer names it.
+    when defined(linux):
+      let foreignPreloadDir = dslfs.ensureDir(foreignPreloadGuardFixtureRoot,
+        actionId = "reprobuild.test_fixtures.foreign_preload_guard_dir")
+      reprobuildTestFixturesActions.add(foreignPreloadDir)
+      reprobuildTestFixturesActions.add(gcc(
+        source = "tests/fixtures/foreign-preload-guard/self_hiding_preload.c",
+        output = foreignPreloadGuardFixtureRoot & "/libself_hiding_preload.so",
+        shared = true, pic = true, after = @[foreignPreloadDir],
+        actionId = "reprobuild.test_fixtures.self_hiding_preload"))
+
     # ``t_windows_level1_kill_before_flush_canary``'s two helper programs:
     # the monitored fixture whose read is lost to a kill before its batch
     # flushes, and the separate, unmonitored killer that ends it from
@@ -3609,12 +3624,16 @@ package reprobuild:
         appLib = true,
         threadsOn = true,
         paths = @[ioMonSrc, stackableHooksSrc, shmGsetSrc],
-        # Under a zig target the shim ships in an installed prefix: no debug
-        # info, whose directory names are build-host paths (this edge reads
-        # no `config.nims`, which says the same for every other image).
-        # A soname, too: a shared library with a version script and none
-        # names its base version definition after the `-o` path, which is
-        # a path of this build host (lld; measured, one `.dynstr` entry).
+        # No debug-information flag here: whether the shim carries any is
+        # the build's `debugInfo` choice, which `nim.c` applies to this edge
+        # as to every other, natively and under a target alike (by default
+        # none: `-g0` and `-Wl,-S`). A strip flag of this edge's own would
+        # override a build that asks for it.
+        #
+        # Under a zig target, a soname: a shared library with a version
+        # script and none names its base version definition after the `-o`
+        # path, which is a path of this build host (lld; measured, one
+        # `.dynstr` entry).
         #
         # No `-Wl,--as-needed` / `-static-libgcc` here, though io-mon's
         # builder links with both: they come from io-mon's
@@ -3629,7 +3648,7 @@ package reprobuild:
         # replays this edge and checks its DT_NEEDED and that case.
         passL = @["-Wl,--version-script=" & linuxShimVersionScript] &
           (if shimZigTarget != nil:
-             @["-Wl,--strip-debug", "-Wl,-soname,librepro_monitor_shim.so"]
+             @["-Wl,-soname,librepro_monitor_shim.so"]
            else: @[]),
         extraInputs = (if shimVersionScriptEdge.len > 0:
           @[linuxShimVersionScript] else: @[]),
@@ -3969,10 +3988,13 @@ package reprobuild:
             # back to when the fork was not on PATH).
             nimForkGuardScript(catalogMirror("nim-fork") / "nim",
               projectRoot / "flake.lock")])
-        let prefix = installedPrefix(spec, projectRoot)
+        # Each tool the prefix's edges run is declared on this package too
+        # (§6 rule 2), as the format producers declare theirs.
+        let prefixSite = ToolDependencySite(packageName: "reprobuild")
+        let prefix = installedPrefix(spec, projectRoot, prefixSite)
         discard collect("prefix", @[prefix.assemble, prefix.gate])
         let archive = installedPrefixArchive(prefix,
           projectRoot / keyed / ("reprobuild-" & triple & ".tar.gz"),
-          "reprobuild-" & triple, projectRoot)
+          "reprobuild-" & triple, projectRoot, site = prefixSite)
         discard collect("prefix-archive",
           @[prefix.assemble, prefix.gate, archive])

@@ -1,11 +1,12 @@
 """The Nix helper never serves a cached resolution for an ``expressionFile``.
 
 Owner decision 2026-10-14 (reprobuild-specs Edge-Derived-Identities.md §7
-rider): until campaign M19's monitored ``nix-eval`` / ``nix-realise`` edges
-exist, a Nix tool use with an ``expressionFile`` is UNCACHEABLE everywhere.
-The tool-identity key, the materialization key and the tool provision edge
-already treat it so; this file pins the last cache on the route, the shared
-helper's in-memory response cache.
+rider): a Nix tool use with an ``expressionFile`` is never served from a
+cache keyed by a prediction of what it reads. Since campaign M19 the engine
+evaluates such an expression on every build and keys only its realisation;
+the helper now realises only the ``drvPath`` that evaluation wrote and never
+sees the expression. This file pins the helper's own in-memory response
+cache for an ``expressionFile`` request, should one still reach it.
 
 That cache keys a request on the selector, the workspace root, the top-level
 expression file's content and the workspace's ``flake.nix`` / ``flake.lock``.

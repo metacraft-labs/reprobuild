@@ -72,6 +72,9 @@ suite "runquota auto-start keeps the daemon it found":
       else:
         resetInvocationRunQuotaDaemonBin()
         let isolated = isolateUserRunQuota()
+        # The per-user path even where the host's service answers: without
+        # it a provisioned host adopts that service and starts nothing here.
+        isolated.enterPerUserPath()
         let savedBin = getEnv("RUNQUOTAD_BIN")
         let hadBin = existsEnv("RUNQUOTAD_BIN")
         let savedPath = getEnv("PATH")
@@ -100,7 +103,10 @@ suite "runquota auto-start keeps the daemon it found":
         check devEnvDaemon != nil
         if devEnvDaemon != nil:
           startedPids.add(processID(devEnvDaemon))
+        # `enterPerUserPath` already named this socket, so the publication
+        # alone proves little: the daemon must hold its lifetime lock.
         check getEnv("RUNQUOTA_SOCKET") == isolated.socket
+        check lifetimeLockHeld(isolated.socket)
         releaseAutoRunQuotaProcess(devEnvDaemon)
         # The daemon goes away, as the retiring one did once this invocation
         # let go of it.

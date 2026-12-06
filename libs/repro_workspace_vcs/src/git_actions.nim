@@ -47,10 +47,13 @@ import repro_core/path_identity
 # engine's workspace-VCS executor, on the scheduler thread, while the engine's
 # worker pool may be live; see ``repro_core/process_close``.
 from repro_core/process_exec import execCmdExCloseOnce
+from repro_core/paths import extendedPath
 import repro_hash
 
 import git_tool
 import git_fast_forward
+import clone_integrity
+import vcs_argv_values
 from shared_clones import prepareSharedBare, sharedBareFetchArgs,
   sharedBareSafetyArgs, canonicalRemoteIdentity,
   checkRegisteredLeaves, messages, registerLeafWithPool,
@@ -146,6 +149,13 @@ type
       ## fingerprint: the resolved tree at the pin is unchanged; only the
       ## set of remote-tracking refs differs.
     baseSha*: string
+    leafScope*: seq[string]
+      ## Refresh-bare only: the checkouts of the command's workspace, the
+      ## leaves whose detector run follows the refresh
+      ## (Shared-Clone-Pool-Integrity §4.2, "The leaves a refresh checks").
+      ## Empty checks none. Encoded as one ``leaf-scope=`` line per path. NOT
+      ## fingerprinted: the action is never cached, and which leaves are
+      ## checked afterwards does not change what the bare holds.
 
   GitQueryKind* = enum
     gqkHeadSha
@@ -281,6 +291,8 @@ proc encodePayload(payload: GitVcsPayload): string =
   result.add("depth=" & $payload.depth & "\n")
   result.add("single-branch=" & (if payload.singleBranch: "1" else: "0") & "\n")
   result.add("base-sha=" & esc(payload.baseSha) & "\n")
+  for leaf in payload.leafScope:
+    result.add("leaf-scope=" & esc(leaf) & "\n")
 
 proc decodePayload(text: string): GitVcsPayload =
   proc unesc(value: string): string =
@@ -332,6 +344,7 @@ proc decodePayload(text: string): GitVcsPayload =
       except ValueError: result.depth = 0
     of "single-branch": result.singleBranch = value.strip() == "1"
     of "base-sha": result.baseSha = value
+    of "leaf-scope": result.leafScope.add(value)
     else:
       # Forward-compatible: ignore unknown keys so a payload written
       # by a newer M2.x build still decodes.
@@ -517,8 +530,64 @@ proc containmentInWorkspaceRoot(target, cwd, what: string):
   # placement to the documented one-level-above scope).
   (cmDisjoint, root, victim, "")
 
+proc checkoutLinkBase(target, cwd: string): string =
+  ## The directory below which nothing on the way to the checkout at
+  ## `target` may be a link, for an executor that deletes or overwrites it:
+  ## the workspace root (`cwd`) for a target spelled beneath it (the manifest
+  ## plane, whose paths never leave it), its parent for a sibling (the
+  ## develop plane's default placement), and otherwise the target's own
+  ## directory, a placement this executor cannot see (`--into`). Links in the
+  ## base's own spelling, and above it, are the operator's.
+  if strictlyInside(target, cwd): cwd
+  elif strictlyInside(target, parentDir(cwd)): parentDir(cwd)
+  else: parentDir(target)
+
+const CheckoutThroughLinkReason* = "checkout-through-link"
+  ## The `reason` of an action refused by `checkoutLinkRefusal`. Its message
+  ## (`checkoutLinkRefusalMessage`) carries its own remedy.
+
+proc checkoutLinkRefusal*(target, cwd: string; linkAtTarget = true): string =
+  ## Why a command may not write to the checkout at `target`, or "" when it
+  ## may. `cwd` is the workspace root.
+  ##
+  ## A checkout path comes from committed content: a manifest `path` beneath
+  ## the workspace, a lock `path` naming a sibling. So can a link on the way
+  ## to it. The repository above a checkout can commit `vendor ->
+  ## ../elsewhere` above `vendor/<repo>`, or a link at the checkout path
+  ## itself, and a command that follows it fast-forwards, switches, resets,
+  ## cleans, rebases, branches or clones in a checkout outside the workspace,
+  ## one the workspace does not own. So no directory from `checkoutLinkBase`
+  ## down to the target may be a symbolic link or junction
+  ## (`containedPathRejection`), and neither may the target itself unless
+  ## `linkAtTarget` is false: a clone, whose cleanup removes a link there
+  ## and never follows it.
+  ##
+  ## A target that resolves to the workspace root is exempt. It is the root
+  ## repo (W8-R1's `../sib` junction onto the workspace), not a checkout
+  ## outside it, and the workspace root as spelled is the operator's, link or
+  ## not. The executors that could harm it bound themselves there
+  ## (`executeForceReset` skips the clean).
+  if cwd.len > 0 and
+      containmentInWorkspaceRoot(target, cwd, "checkout").verdict ==
+        cmIsWorkspaceRoot:
+    return ""
+  if linkAtTarget and symlinkExists(extendedPath(target)):
+    return target & " is a symbolic link (or junction)"
+  containedPathRejection(target, checkoutLinkBase(target, cwd), act = "")
+
+proc checkoutLinkRefusalMessage*(doing, target, why, rerun: string): string =
+  ## The refusal for `checkoutLinkRefusal`'s `why`, as RA-28 asks: the fact,
+  ## then the remedy. `doing` names the refused act ("fast-forwarding"),
+  ## `rerun` the command to run again once the link is gone.
+  "REFUSED: not " & doing & " " & target & ": " & why & "; a checkout is " &
+    "never written through a symbolic link or junction, since that writes " &
+    "to a checkout outside the workspace. Nothing was changed. Remedy: " &
+    "remove or replace the link yourself (it may be committed content of " &
+    "the repository above it), so that the checkout path is a real " &
+    "directory, then re-run " & rerun & "."
+
 proc removeCloneTargetSafely(target, cwd: string): tuple[ok: bool;
-    diagnostic: string] =
+    diagnostic: string; refused: bool] =
   ## Delete a clone target, but only after proving it is one.
   ##
   ## Every `removeDir` in this file computes its argument from a
@@ -544,6 +613,11 @@ proc removeCloneTargetSafely(target, cwd: string): tuple[ok: bool;
   ## Refusing to delete is always survivable here: the worst outcome is a
   ## directory left behind and a diagnostic, against an unbounded recursive
   ## delete.
+  ##
+  ## `refused` is true when the target was refused (it resolves to the
+  ## workspace or an ancestor, or is reached through a link); `diagnostic`
+  ## then carries the fact and its own remedy, which the caller passes on
+  ## unchanged.
   let contained = containmentInWorkspaceRoot(target, cwd, "clone")
   if contained.verdict in {cmIsWorkspaceRoot, cmContainsWorkspaceRoot,
                            cmUnresolvable}:
@@ -571,21 +645,40 @@ proc removeCloneTargetSafely(target, cwd: string): tuple[ok: bool;
       "workspace root, and a lock `path` (key `deps[].path` in " &
       (cwd / "repro.lock") & ", regenerated by `repro lock refresh`) may " &
       "name a sibling but never the workspace or an ancestor of it — then " &
-      "re-run `repro sync`.")
-  # The RESOLVED path, not the spelling. The containment was proven about
-  # this directory, so this is the directory the delete may touch — and if the
-  # computed target was a junction pointing at a legitimate sibling, this is
-  # also what `removeDir` would have destroyed anyway (Nim's `removeDir`
-  # walks INTO a directory reparse point). Deleting the thing the proof is
-  # about is the only version of this that is honest.
-  let victim = contained.victim
-  if not dirExists(victim):
-    return (true, "")
+      "re-run `repro sync`.", true)
+  # The delete goes through the SPELLING, and never through a link. The check
+  # above is about where the target resolves: it refuses the workspace root
+  # and its ancestors however they are reached (W8-R1, a `../sib` junction
+  # onto the workspace). It does not make a resolved directory elsewhere
+  # ours to delete. This cleanup used to `removeDir` the resolved target, so
+  # a checkout path that ran through a link (a committed `vendor ->
+  # ../../elsewhere` above `vendor/<repo>`, or a link at the checkout path
+  # itself) emptied a directory outside the workspace whenever it held no
+  # `.git`, as the other deletes steered by committed content did before
+  # `removeContainedPath` (see `vcs_argv_values`).
+  #
+  # `removeContainedPath` asks `containedPathRejection` of the exact path it
+  # deletes: no directory from the base down to the target's parent is a
+  # link or junction, and the target's directory still resolves inside the
+  # base (`checkoutLinkBase`). A link AT the target is unlinked, not followed
+  # (on Windows a directory link or junction there is refused, since
+  # `removeDir` would empty its target first), so a placement this executor
+  # cannot see (`--into`) is still never deleted through a link at it.
+  if not dirExists(target):
+    return (true, "", false)
   try:
-    removeDir(victim)
-    (true, "")
+    removeContainedPath(target, checkoutLinkBase(target, cwd))
+    (true, "", false)
   except OSError as err:
-    (false, err.msg)
+    if err.msg.startsWith("REFUSED:"):
+      # RA-28: the fact (the refusal names the link), then the remedy.
+      (false, err.msg & ". The half-finished clone is left in place. " &
+        "Remedy: a checkout is never cleaned up through a symbolic link " &
+        "or junction; remove or replace the link yourself (it may be " &
+        "committed content of the repository above it), then re-run " &
+        "`repro sync`.", true)
+    else:
+      (false, err.msg, false)
 
 proc gitVersionStringMatches(identityVersion: string;
                              observedVersion: string): bool =
@@ -908,7 +1001,8 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   if head.exitCode == 0:
     let headSha = head.output.strip()
     let tips = runGitQuery(payload,
-      ["-C", repoPath, "ls-remote", "--heads", queryRemote])
+      ["-C", repoPath, "ls-remote", "--heads", "--end-of-options",
+       queryRemote])
     if tips.exitCode != 0:
       return (ok: false, published: false, scopedRemote: answeredScope,
         diagnostic: "cannot reach remote '" & queryRemote &
@@ -927,7 +1021,7 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
       if runGitQuery(payload, ["-C", repoPath, "cat-file", "-e",
           tipSha & "^{commit}"]).exitCode != 0:
         discard runGitQuery(payload, ["-C", repoPath, "fetch", "--no-tags",
-          "--quiet", queryRemote, tipSha])
+          "--quiet", "--end-of-options", queryRemote, tipSha])
       if runGitQuery(payload, ["-C", repoPath, "merge-base",
           "--is-ancestor", headSha, tipSha]).exitCode == 0:
         return (ok: true, published: true, scopedRemote: answeredScope,
@@ -1189,6 +1283,12 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     # by the partial state. We only remove a non-git directory — a real tree
     # above — and only one proven to sit beneath the workspace root.
     let cleaned = removeCloneTargetSafely(target, cwd)
+    if not cleaned.ok and cleaned.refused:
+      # Not a failure to reach the remote: the diagnostic carries its own
+      # remedy, and the reason says so, so that a caller does not add the
+      # generic one for an unreadable remote.
+      return failed("clone-cleanup-refused",
+        "refusing to clone into " & target & ": " & cleaned.diagnostic)
     if not cleaned.ok:
       return failed("clone-partial-cleanup-failed",
         "could not remove half-cloned target " & target & ": " &
@@ -1215,9 +1315,20 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
       result.add("--depth")
       result.add($payload.depth)
 
+  # The url and the revision are a lock's or a manifest's, which a commit can
+  # carry. ``executeWorkspaceVcsAction`` refuses one that begins with `-`; the
+  # argv also ends its options before the url (git >= 2.24), so `--branch`
+  # is placed before that marker, and never clones over `ext::`.
+  proc cloneTail(args: var seq[string]) =
+    if payload.revision.len > 0 and not pinnedCommit:
+      args.add("--branch")
+      args.add(cloneBranchRef(payload.revision))
+    args.add("--end-of-options")
+    args.add(payload.remoteUrl)
+    args.add(target)
   # A local source may itself borrow objects. Disable Git's local copying
   # shortcut so only the explicitly selected reference can become an alternate.
-  var args = @["clone", "--no-local"]
+  var args = @GitNoExtTransport & @["clone", "--no-local"]
   # RA-5: accelerate via the shared bare clone. ``--reference <bare>``
   # leaves ``objects/info/alternates`` pointing at the shared pool (no
   # ``--dissociate``), so the clone reads objects already present in the
@@ -1239,11 +1350,7 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     args.add("--no-checkout")
   for f in accelFlags():
     args.add(f)
-  args.add(payload.remoteUrl)
-  args.add(target)
-  if payload.revision.len > 0 and not pinnedCommit:
-    args.add("--branch")
-    args.add(cloneBranchRef(payload.revision))
+  cloneTail(args)
   var cloneRes = runGit(payload, args)
   # Whether the clone that landed borrows from the shared bare (the fallback
   # below does not).
@@ -1257,14 +1364,10 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     # broken/locked shared bare never breaks init. The RA-14 accelerators
     # are kept — they are independent of the shared bare.
     discard removeCloneTargetSafely(target, cwd)
-    var plain = @["clone", "--no-local"]
+    var plain = @GitNoExtTransport & @["clone", "--no-local"]
     for f in accelFlags():
       plain.add(f)
-    plain.add(payload.remoteUrl)
-    plain.add(target)
-    if payload.revision.len > 0 and not pinnedCommit:
-      plain.add("--branch")
-      plain.add(cloneBranchRef(payload.revision))
+    cloneTail(plain)
     borrowsFromPool = false
     let cloned = runGit(payload, plain)
     cloned
@@ -1283,7 +1386,18 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     let registered = registerLeafWithPool(payload.binaryPath, target,
       payload.referencePath)
     if registered.len > 0 and not registered.startsWith("could not write"):
-      let copied = runGit(payload, ["-C", target, "repack", "-a", "-d", "-q"])
+      # The copy is a repack, so a stale multi-pack-index is rewritten first,
+      # and the repack does not run when it cannot be (a stale index is
+      # rewritten, never trusted). The checkout then keeps borrowing, and
+      # the reset below decides whether it can.
+      let staleIndex = refuseOnStaleMultiPackIndex(payload.binaryPath,
+        target / ".git")
+      let copied =
+        if staleIndex.len > 0: (exitCode: 1, output: staleIndex)
+        else: runGit(payload, ["-C", target, "repack", "-a", "-d", "-q"])
+      if staleIndex.len > 0:
+        notice = target & " could not copy the objects it uses: " &
+          staleIndex
       if copied.exitCode == 0:
         try: removeFile(target / ".git" / "objects" / "info" / "alternates")
         except OSError: discard
@@ -1421,7 +1535,7 @@ proc remoteLacksBranch(payload: GitVcsPayload;
   ## unreachable, unknown remote), so a caller never reads a network failure
   ## as an absent branch.
   let probe = runGit(payload, ["-C", target, "ls-remote", "--exit-code",
-    "--heads", remoteName, "refs/heads/" & branchName])
+    "--heads", "--end-of-options", remoteName, "refs/heads/" & branchName])
   probe.exitCode == 2
 
 proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
@@ -1445,6 +1559,9 @@ proc executeFetch(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
   if payload.depth > 0:
     fetchArgs.add("--depth")
     fetchArgs.add($payload.depth)
+  # The remote name is a manifest's: ``payloadArgvRefusal`` refused one that
+  # begins with `-`, and it is passed after `--end-of-options` regardless.
+  fetchArgs.add("--end-of-options")
   fetchArgs.add(payload.remoteName)
   # A branch-scoped fetch names the branch it refreshes as an explicit
   # refspec. Without one, ``git fetch <remote>`` fetches whatever the
@@ -1663,8 +1780,11 @@ proc executeForkBranch(payload: GitVcsPayload;
       return failed("fork-branch-source-missing",
         "commit " & wanted & " is absent from " & target &
           " and no source checkout was supplied to fetch it from")
-    let fetched = runGit(payload,
-      ["-C", target, "fetch", "--no-tags", payload.remoteUrl, wanted])
+    # After `--end-of-options`, and never over `ext::`: neither value is
+    # read as an option, whatever a caller handed in.
+    let fetched = runGit(payload, @GitNoExtTransport &
+      @["-C", target, "fetch", "--no-tags", "--end-of-options",
+        payload.remoteUrl, wanted])
     if fetched.exitCode != 0:
       return failed("fork-branch-fetch-failed",
         "could not fetch " & wanted & " from " & payload.remoteUrl &
@@ -1856,8 +1976,11 @@ proc executeRefreshBare(payload: GitVcsPayload;
         except OSError as e:
           return failed("refresh-bare-parent-failed",
             "could not create cache parent " & parent & ": " & e.msg)
-      let res = runGit(payload,
-        ["clone", "--bare", "--no-local", "--quiet", payload.remoteUrl, bare])
+      # The url is a manifest's or an import's: after `--end-of-options`
+      # and never over `ext::` (``payloadArgvRefusal`` refused an option).
+      let res = runGit(payload, @GitNoExtTransport &
+        @["clone", "--bare", "--no-local", "--quiet", "--end-of-options",
+          payload.remoteUrl, bare])
       if res.exitCode != 0:
         if dirExists(bare / "objects") or dirExists(bare / ".git"):
           let prepared = prepareSharedBare(payload.binaryPath, bare)
@@ -1903,14 +2026,16 @@ proc executeRefreshBare(payload: GitVcsPayload;
                "): " & byId.output.trimmed
              else: ", which succeeded without bringing it") & ")")
   # Shared-Clone-Pool-Integrity §4.2: a refresh is what strands a rewritten
-  # upstream's old commits, so every leaf registered with this pool is
-  # checked right after it (outside the bare lock so lock ordering remains
-  # strictly checkout -> pool). The fetches that depend on this action
-  # therefore run in leaves that have already been repaired. The messages
-  # travel on stdout; ``repro sync`` prints them.
+  # upstream's old commits, so the leaves of the payload's scope (the
+  # caller's workspace) registered with this pool are checked right after it
+  # (outside the bare lock so lock ordering remains strictly checkout ->
+  # pool), and no leaf of another workspace is. The fetches that depend on
+  # this action therefore run in leaves that have already been repaired. The
+  # messages travel on stdout; ``repro sync`` prints them.
   var leafMessages: seq[string]
   if checkLeaves:
-    leafMessages = messages(checkRegisteredLeaves(payload.binaryPath, bare))
+    leafMessages = messages(checkRegisteredLeaves(payload.binaryPath, bare,
+      payload.leafScope))
   var receipt = RefreshBareReceiptHeader & "\n"
   receipt.add("kind\t" & WorkspaceVcsKind & "\n")
   receipt.add("operation\trefresh-bare\n")
@@ -1946,10 +2071,12 @@ proc executeRemoteBranchProbe(payload: GitVcsPayload;
     let remote =
       if payload.remoteName.len > 0: payload.remoteName
       else: "origin"
-    args = @["-C", source, "ls-remote", "--heads", remote, branch]
+    args = @["-C", source, "ls-remote", "--heads", "--end-of-options", remote,
+      branch]
   elif payload.remoteUrl.len > 0:
     source = payload.remoteUrl
-    args = @["ls-remote", "--heads", "--", payload.remoteUrl, branch]
+    args = @GitNoExtTransport &
+      @["ls-remote", "--heads", "--", payload.remoteUrl, branch]
   else:
     return failed("remote-branch-probe-no-source",
       "remote branch probe requires a checkout or remote URL")
@@ -2126,6 +2253,12 @@ proc executeForceReset(payload: GitVcsPayload;
       "directory beneath the workspace root or a sibling of it, never an " &
       "ancestor — then re-run `repro sync --force-sync`.")
   let targetIsWorkspaceRoot = contained.verdict == cmIsWorkspaceRoot
+  # The verdict above is about where the target RESOLVES. A target that is a
+  # link, or is reached through one, was refused before this executor ran
+  # (`checkoutLinkRefusal`, asked by `executeWorkspaceVcsAction`): through a
+  # committed `vendor -> ../elsewhere`, `reset --hard` and `clean -ffdx`
+  # overwrote and deleted a checkout outside the workspace, untracked files
+  # included.
   if not hasGitEntry(target):
     return failed("force-reset-target-missing",
       "force-reset target is not a git working tree: " & target)
@@ -2323,9 +2456,9 @@ proc executeForcePushRebase(payload: GitVcsPayload;
             preRewriteHead.sha & " and is UNCHANGED"
         else:
           "; the checkout could NOT be restored automatically (" &
-            restoreRes.output.trimmed & ") — recover it with 'git -C " &
+            restoreRes.output.trimmed & ") — recover it with `git -C " &
             remedyPathWord(target) & " reset --hard " &
-            quoteShellPosix(backupRef) & "'"
+            quoteShellPosix(backupRef) & "`"
       return failed("cherry-pick-failed",
         "git cherry-pick " & commit & " failed: " & cpRes.output.trimmed &
           " (replaying " & $commitsToCherryPick.len &
@@ -2349,8 +2482,8 @@ proc executeForcePushRebase(payload: GitVcsPayload;
     ", replaying " & $commitsToCherryPick.len & " local commit(s) (" &
     $alreadyUpstream & " already upstream); the pre-rewrite tip " &
     preRewriteHead.sha & " is kept at " & backupRef &
-    " (recover with 'git -C " & remedyPathWord(payload.repoPath) &
-    " reset --hard " & quoteShellPosix(backupRef) & "')"
+    " (recover with `git -C " & remedyPathWord(payload.repoPath) &
+    " reset --hard " & quoteShellPosix(backupRef) & "`)"
   done
 
 type
@@ -2411,6 +2544,32 @@ proc payloadMagicLine(text: string): string =
   let nl = text.find('\n')
   if nl < 0: text else: text[0 ..< nl]
 
+proc payloadArgvRefusal(payload: GitVcsPayload): string =
+  ## Why ``payload`` carries a value git would read as an option, or "".
+  ##
+  ## Every field below reaches git argv in some arm, and every one of them can
+  ## come from committed content: `repro develop --all` clones a `repro.lock`
+  ## url at its revision, `repro ws sync` / `ws pull` / `workspace init` clone
+  ## and fetch the manifests' urls, remotes and branches. A url that begins
+  ## with `-` is an option to `git clone` (`--upload-pack=<cmd>` runs a
+  ## command once a second positional is present), and a revision, branch or
+  ## remote name that does is one to `fetch`, `switch`, `checkout`, `reset`
+  ## and `ls-remote`. None of them has a valid value that begins with `-`, so
+  ## such a payload is refused before any git runs, whichever caller built it.
+  for (field, value) in [("url", payload.remoteUrl),
+                         ("remote name", payload.remoteName),
+                         ("branch", payload.branchName),
+                         ("revision", payload.revision),
+                         ("base revision", payload.baseSha)]:
+    if gitOptionShaped(value):
+      return "REFUSED: the " & field & " " & argvValueShown(value) &
+        " begins with '-', so git would read it as an option rather than " &
+        "as a " & field & "; it comes from a lock or a workspace manifest, " &
+        "which a commit can carry. Correct the lock or manifest that " &
+        "records it (or revert the commit that introduced it); nothing was " &
+        "run"
+  ""
+
 proc executeWorkspaceVcsAction(action: BuildAction): ActionResult {.gcsafe.} =
   ## Single dispatcher that the engine sees as the registered
   ## ``WorkspaceVcsExecutor``. The dispatcher reads the magic at the
@@ -2442,6 +2601,44 @@ proc executeWorkspaceVcsAction(action: BuildAction): ActionResult {.gcsafe.} =
   let receiptPath =
     if receiptRel.isAbsolute or action.cwd.len == 0: receiptRel
     else: action.cwd / receiptRel
+  let unsafe = payloadArgvRefusal(payload)
+  if unsafe.len > 0:
+    result = failed("argv-value-refused", unsafe)
+    result.id = action.id
+    return
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`), asked once, here, for every
+  # op that writes to the checkout at the payload's path, so that no executor
+  # can be added without it. A plain `repro sync` fast-forwarded, and
+  # `--force-sync` reset and cleaned, a checkout outside the workspace through
+  # a committed `vendor -> ../elsewhere`. A clone does not refuse a link AT
+  # its target, which its cleanup removes rather than follows; it refuses one
+  # on the way, through which it would create the checkout outside.
+  #
+  # Not asked of a fetch: it writes objects and remote-tracking refs into the
+  # repository's git directory and never touches its work tree, index,
+  # branches or untracked files, so nothing in that checkout can be lost, and
+  # the update that would follow it is refused here. A refused fetch would
+  # also read as an unreachable remote (`fetch_failed`), whose remedy is the
+  # wrong one. A bare-cache refresh and a remote probe write to no checkout.
+  let writes: tuple[doing, rerun: string; linkAtTarget: bool] =
+    case payload.op
+    of gvoClone: ("cloning into", "the command", false)
+    of gvoSwitch: ("switching the branch of", "the command", true)
+    of gvoBranchCreate: ("creating a branch in", "the command", true)
+    of gvoMergeFf: ("fast-forwarding", "the command", true)
+    of gvoForceReset:
+      ("force-resetting", "`repro sync --force-sync`", true)
+    of gvoForcePushRebase: ("rebasing", "the command", true)
+    of gvoForkBranch: ("checking out a branch in", "the command", true)
+    of gvoFetch, gvoRefreshBare, gvoRemoteBranchProbe: ("", "", false)
+  if writes.doing.len > 0:
+    let target = absoluteRepoPath(payload, action.cwd)
+    let why = checkoutLinkRefusal(target, action.cwd, writes.linkAtTarget)
+    if why.len > 0:
+      result = failed(CheckoutThroughLinkReason, checkoutLinkRefusalMessage(
+        writes.doing, target, why, writes.rerun))
+      result.id = action.id
+      return
   case payload.op
   of gvoClone: result = executeClone(payload, action.cwd, receiptPath)
   of gvoFetch: result = executeFetch(payload, action.cwd, receiptPath)
@@ -2686,7 +2883,8 @@ proc gitRefreshBareAction*(id: string; identity: GitToolIdentity;
                            remoteUrl, barePath, receiptPath: string;
                            cwd = ""; deps: openArray[string] = [];
                            cacheable = false;
-                           pinnedRevision = ""): BuildAction =
+                           pinnedRevision = "";
+                           leafScope: openArray[string] = []): BuildAction =
   ## RA-27 — engine action for the RA-5 shared-bare warm-up, so the per-URL
   ## network work runs on the ``vcs/fetch`` pool instead of a serial loop.
   ## ``cacheable = false``: the bare's freshness is live remote state, not a
@@ -2695,8 +2893,12 @@ proc gitRefreshBareAction*(id: string; identity: GitToolIdentity;
   ## ``pinnedRevision`` (a full commit id) makes it the home-profile catalog
   ## fetch: the action succeeds only with that commit in the bare (see
   ## ``executeRefreshBare``). It is part of the payload, so it is fingerprinted.
-  let payload = buildPayload(identity, gvoRefreshBare, remoteUrl, "", "",
+  ##
+  ## ``leafScope`` names the checkouts whose detector runs after the refresh
+  ## (``GitVcsPayload.leafScope``); the default checks none.
+  var payload = buildPayload(identity, gvoRefreshBare, remoteUrl, "", "",
     pinnedRevision, barePath, receiptPath)
+  payload.leafScope = @leafScope
   result = builtinAction(bakWorkspaceVcs, id, cwd = cwd,
     deps = deps, outputs = @[receiptPath], cacheable = cacheable,
     weakFingerprint = actionFingerprint(payload),

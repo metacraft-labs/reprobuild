@@ -137,6 +137,13 @@ suite "an action's RunQuota clients are its lease's children":
       let b = recorded("b.txt")
       check a != InheritedParent
       check b != InheritedParent
-      check a != "unset" and a.allCharsInSet(Digits)
-      check b != "unset" and b.allCharsInSet(Digits)
+      # `<lease id>@<run id>`: the lease and the daemon run that granted it
+      # (a daemon of another run refuses the reference).
+      proc isLeaseReference(value: string): bool =
+        let parts = value.split('@')
+        parts.len == 2 and parts[0].len > 0 and
+          parts[0].allCharsInSet(Digits) and parts[1].len == 16 and
+          parts[1].allCharsInSet(HexDigits)
+      check a != "unset" and a.isLeaseReference
+      check b != "unset" and b.isLeaseReference
       check a != b

@@ -651,6 +651,28 @@ suite "the build family's command lines":
         "--variant=a=1", "--runquota", "--write-report", "--write-stats=s.db",
         "--no-unicode", "--lock=L", "--only=x", "--hard-rebuild",
         "--dry-run"]
+      # The sharded run's build gets the same words without
+      # `--write-report`, in either spelling: there the flag names the
+      # shard's own report, which the run writes itself. `--no-write-report`
+      # means the same to both and is kept.
+      let shardWords = reproTestBuildWords(argv).shardBuildFlags
+      check shardWords == @["--daemon=require", "--verbose", "--release",
+        "--variant=a=1", "--runquota", "--write-stats=s.db",
+        "--no-unicode", "--lock=L", "--only=x", "--hard-rebuild",
+        "--dry-run"]
+      let withPath = reproTestBuildWords(@["--shard=1/2",
+        "--write-report=r.json", "--no-write-report", "--release"])
+      check withPath.buildFlags == @["--write-report=r.json",
+        "--no-write-report", "--release"]
+      check withPath.shardBuildFlags == @["--no-write-report", "--release"]
+      let (sb, _) = loadBuildCommandLine(withPath.shardBuildFlags)
+      check sb.writeReport.isNone
+      check sb.noWriteReport
+      # The excluded name is checked against `build`'s declaration, so a
+      # renamed flag cannot silently stop being excluded.
+      check reproBuildReportParam in reproBuildFlagNames()
+      expect ValueError:
+        discard reproBuildFlagNames(excluding = ["noSuchBuildFlag"])
       # The build reads them back to the same values; the variables the
       # flags declare it reads itself.
       let (b, bo) = loadBuildCommandLine(words & @["sel", "--", "-x", "a b"])

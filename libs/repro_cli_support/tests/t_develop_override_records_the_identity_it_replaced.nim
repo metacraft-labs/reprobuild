@@ -175,29 +175,55 @@ proc developInto(consumerRoot, checkout: string;
   ## CURRENT DIRECTORY, which is how a user invokes it, so the cwd is moved
   ## rather than a root threaded in by a back door that production has no
   ## equivalent of.
+  ##
+  ## The verb's STDERR is kept too, in ``develop-stderr.txt`` next to the
+  ## consumer (see ``developStderr``), and echoed to this process's stderr
+  ## afterwards. The variant probe reports why it could not ask the sibling
+  ## only there ("could not read the variant declarations of …"), and the
+  ## runner keeps a failing case's checkpoints, not its stderr: without the
+  ## copy, a missing ``variants`` field is all a failing run leaves behind.
   let captured = consumerRoot / "develop-stdout.txt"
+  let capturedErr = consumerRoot / "develop-stderr.txt"
   let previousDir = getCurrentDir()
   var rc = 0
   block:
     let original = dup(stdout.getFileHandle())
+    let originalErr = dup(stderr.getFileHandle())
     defer:
       discard dup2(original, stdout.getFileHandle())
       discard close(original)
+      discard dup2(originalErr, stderr.getFileHandle())
+      discard close(originalErr)
       setCurrentDir(previousDir)
     let sink = open(captured, fmWrite)
+    let errSink = open(capturedErr, fmAppend)
     discard dup2(sink.getFileHandle(), stdout.getFileHandle())
+    discard dup2(errSink.getFileHandle(), stderr.getFileHandle())
     setCurrentDir(consumerRoot)
-    rc = runReproCommandLineInProcess(@["develop", dependency,
-      "--into=" & checkout])
-    flushFile(stdout)
-    sink.close()
-  doAssert rc == 0, "repro develop exited " & $rc
+    try:
+      rc = runReproCommandLineInProcess(@["develop", dependency,
+        "--into=" & checkout])
+    finally:
+      flushFile(stdout)
+      flushFile(stderr)
+      sink.close()
+      errSink.close()
+  if fileExists(capturedErr):
+    stderr.write(readFile(capturedErr))
+  doAssert rc == 0, "repro develop exited " & $rc & "; its stderr:\n" &
+    (if fileExists(capturedErr): readFile(capturedErr) else: "")
   for line in readFile(captured).splitLines():
     if line.startsWith("metadata\t"):
       return line["metadata\t".len .. ^1]
   raise newException(ValueError,
     "repro develop reported no metadata path; it printed: " &
       readFile(captured))
+
+proc developStderr(consumerRoot: string): string =
+  ## Everything the ``repro develop`` runs against ``consumerRoot`` wrote to
+  ## stderr (see ``developInto``), for a case's checkpoint.
+  let path = consumerRoot / "develop-stderr.txt"
+  if fileExists(path): readFile(path) else: "(no stderr captured)"
 
 proc entryFor(metadataPath, node: string): JsonNode =
   ## The override entry for ``node`` in the document the verb wrote.
@@ -552,7 +578,16 @@ suite "the engine records the sibling's variant declarations":
 
   test "the written document carries them, unqualified":
     let entry = overrideEntry(variantSibling().metadataPath)
+    # Failed only inside full suite runs (runs 52 and 56), with nothing but
+    # the missing key: the probe that reads the declarations is best-effort
+    # and reports why it could not ask the sibling only on stderr. Keep it.
+    checkpoint("repro develop stderr:\n" &
+      developStderr(variantSibling().root / "app"))
     check entry.hasKey("variants")
+    if not entry.hasKey("variants"):
+      # Nothing below can be read; ending here keeps the checkpoint above as
+      # this case's failure instead of a `KeyError` that buries it.
+      return
     var byName = initTable[string, JsonNode]()
     for item in entry["variants"]:
       byName[item["name"].getStr()] = item

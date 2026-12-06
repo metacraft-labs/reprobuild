@@ -43,12 +43,7 @@
       # builds on that API too: a newer sibling must not mask an older
       # packaged daemon that ignores RUNQUOTA_ENDPOINT_SCOPE or refuses
       # ``--idle-exit-after``.
-      #
-      # TEMPORARY, on this feature branch only: the nested-client API this
-      # branch builds against (sub-lease offers, bridge joining, reporting
-      # sub-leases) is on runquota's `rq-heavy-work-m26-engine-client` and not
-      # yet on `agents`. Return to `agents` once it lands there.
-      url = "github:metacraft-labs/runquota/2fdfbefb73d99a303ea0bbe1c1937e2b1965e7dd";
+      url = "github:metacraft-labs/runquota/agents";
       # A FLAKE INPUT, NOT A BARE SOURCE TREE. Both uses are served by the one
       # pin: ``${runquota-src}`` still coerces to the fetched source root (so
       # ``RUNQUOTA_SRC`` and every ``--path:`` into ``libs/*/src`` are
@@ -90,8 +85,7 @@
       #
       # Bumped to the Lossless-Event-Capture dev tip: io-mon's Linux dependency
       # channel is now the grow-only shared-memory set ``nim-shm-gset`` (Candidate
-      # C — dedup-at-source, no orphan spill), NOT the ``shm_queue`` ring, which
-      # io-mon no longer imports at all. fs_snoop.nim / writer.nim now
+      # C — dedup-at-source, no orphan spill). fs_snoop.nim / writer.nim now
       # ``import shm_gset`` + ``shm_gset/transport``, so this pin requires the
       # nim-shm-gset-src input below and its SHM_GSET_SRC wiring.
       #
@@ -453,7 +447,47 @@
       # monitor loss and the harness's own work in the action is elided and
       # counted. The .iomon format is version 3 (a new record kind), so the
       # engine must read with this io-mon to read what this shim writes.
-      url = "github:metacraft-labs/io-mon/ece52fcc3a47f5406ad8fdb3a120cafe4579324a";
+      # Bumped ece52fc -> 24ac1b8 (2026-12-02, io-mon `agents`): two soundness
+      # fixes. While the harness's library was busy, ece52fc also elided its
+      # connects and library loads, so a library it loaded first hid the
+      # program's own later load of it (narrowed in 7d120f3). And the shim
+      # obeyed REPRO_MONITOR_BLESSED_DAEMON as found in the environment, where
+      # any build step can set it for its own children: until a pin written by
+      # the monitor's host proves the value is the action's, a variable that
+      # parses now blesses nothing on macOS or Linux (blessed=refused-unpinned).
+      # Bumped 24ac1b8 -> 3171885 (2026-12-02, io-mon `agents`): 24ac1b8's
+      # Linux shim does not compile with GCC (the busy-object client list was
+      # passed as a const pointer); 3171885 fixes it. Between them the
+      # blessing pin moved into the shared-memory set, which needs
+      # nim-shm-gset-src fbb5cf9.
+      # Bumped 3171885 -> a193a6c (2026-12-03, io-mon `agents`): on Linux the
+      # shim keeps SIGTRAP, which its patched raw-syscall sites depend on, and
+      # gives the monitored program a virtual view of SIGTRAP's disposition
+      # and mask. A program that installs its own SIGTRAP handler or blocks
+      # the signal (a debugger, the Go runtime under cgo) now runs as it does
+      # unmonitored instead of dying at the next patched site.
+      # Bumped a193a6c -> 7d3b979 (2026-12-03, io-mon `agents`): on Linux a
+      # trapped vfork, clone with CLONE_VM and no child stack, and sigaltstack
+      # now run on the program's own stack through per-site resume stubs
+      # instead of inside the SIGTRAP handler. A cgo Go program that started a
+      # subprocess under the shim exited 0 with the rest of its output lost,
+      # and a Go thread could die with "non-Go code disabled sigaltstack".
+      # Bumped 7d3b979 -> 6fb77e2 (2026-12-04, io-mon `agents`): on Linux a
+      # trapped call whose effect lives in the interrupted context (a signal
+      # the program sends itself, a blocking call a signal can interrupt,
+      # rt_sigprocmask, the mask-taking waits, an inline rt_sigreturn) runs
+      # in the program's own context through a per-site resume stub, so a
+      # signal handler gets the program's frame instead of the shim's. Also
+      # brings io-mon's SIGTRAP saved-mask and shell-window fixes and drops
+      # io-mon's nim-shm-queue dependency.
+      # Bumped 6fb77e2 -> 0e76510 (2026-12-05, io-mon `agents`): the Linux
+      # shim build no longer fails with `rmdir ... Directory not empty` when
+      # the Nim compiler writes a by-product beside `--out` (e5e2e3b), and
+      # links its symbol-version script and private heap without probing
+      # `getconf` (0e76510). On Linux the shim also carries the virtual
+      # SIGTRAP block to CLONE_SETTLS tasks. io-mon's nim-cli-spec,
+      # nim-shm-gset and nim-stackable-hooks pins equal this flake's.
+      url = "github:metacraft-labs/io-mon/0e76510a74c4e802f53ff11de98468a7ea50dc18";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -465,7 +499,7 @@
       # ``cmake`` probe storms collapse to the *distinct* dependency set. io-mon's
       # config.nims reads SHM_GSET_SRC (then falls back to a ``../nim-shm-gset``
       # sibling); the sandboxed package build + override-free CI jobs have no
-      # sibling, so seed it from here — exactly like nim-shm-queue-src.
+      # sibling, so seed it from here.
       # Pin c9048e9: it retains AttachFailure and uses a boot-stable Darwin
       # identity instead of a wall-clock second. Writer liveness requires this
       # stability; its authoritative probe additionally rejects OS errors
@@ -492,29 +526,10 @@
       # remembers a shard index it found retired and no longer stats it on
       # every walk, so a lookup by an engine that attached after a flatten
       # performs no syscall once warm.
-      url = "github:metacraft-labs/nim-shm-gset/803a4faa23f985ad9697437603436f2f784072be";
-      flake = false;
-    };
-    nim-shm-queue-src = {
-      # nim-shm-queue ships the ``shm_queue`` package: the extracted, single
-      # lock-free MPSC ring (Layer 1 ``shm_queue/ring`` + ``segment``, over
-      # byte blobs; Layer 2 ``typed_queue``). repro_shm_index's action-cache
-      # submission ring and io-mon's dependency queue BOTH sit on it, so exactly
-      # one MPSC implementation exists. config.nims reads SHM_QUEUE_SRC (then
-      # falls back to a ``../nim-shm-queue`` sibling); the sandboxed package
-      # build + override-free CI jobs have no sibling, so seed it from here.
-      # repro_shm_index consumes ONLY Layer 1 (pure std/posix, no serialization).
-      #
-      # Includes the Layer-1 EmbeddedRing (repro_shm_index's action-cache ring
-      # embeds it in the control region). 91451f22 aligns the workspace agent
-      # landing branch and its complete compiler source closure.
-      # Bumped 91451f22 -> 84fd76b (2026-10-30, `agents`): the same preallocation
-      # for a new ring segment file as nim-shm-gset's shards.
-      # Bumped 8dff4ad -> 4ef19fe (2026-11-29, `agents`): no source change
-      # (CI, benchmarks and locks only). runquota pins the same revision in
-      # its repro.lock: move the two pins together, as for nim-cli-spec and
-      # nim-confutils, so one workspace checkout serves both gates.
-      url = "github:metacraft-labs/nim-shm-queue/4ef19fef4ed433a1286b5b7f555dd70293d69191";
+      # Bumped 803a4fa -> fbb5cf9 (2026-12-02, `agents`) with io-mon-src
+      # 3171885: a producer can read a policy control word, which io-mon uses
+      # to carry the blessing pin.
+      url = "github:metacraft-labs/nim-shm-gset/fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7";
       flake = false;
     };
     nim-cli-spec-src = {
@@ -524,7 +539,7 @@
       # compile imports it. config.nims reads CLI_SPEC_SRC (after a
       # ``../nim-cli-spec`` sibling); the sandboxed package build + override-free
       # CI jobs have no sibling, so seed it from here — exactly like
-      # nim-shm-queue-src. Keep this URL, flake.lock, repro.lock and
+      # nim-shm-gset-src. Keep this URL, flake.lock, repro.lock and
       # .github/sibling-repos aligned.
       #
       # Bumped 2026-11-26 from dc7c08a to 4b25b3f, nim-cli-spec's `agents`
@@ -715,7 +730,10 @@
       # Bumped ec6b02d -> cbcc139 (2026-11-30) with io-mon-src: the SIP
       # check canonicalises into a buffer it allocated, which the macOS
       # shim's private heap requires.
-      url = "github:metacraft-labs/nim-stackable-hooks/cbcc1399a25a4b23486dd1bd5eef3079cdefbe1f";
+      # Bumped cbcc139 -> 88de09a (2026-12-05): documentation only, to match
+      # io-mon `agents` (8327b59), so one ../nim-stackable-hooks sibling
+      # satisfies both repositories' pins.
+      url = "github:metacraft-labs/nim-stackable-hooks/88de09a62b23204bac9ca3dd2660822213221863";
       flake = false;
     };
     reprobuild-ct-test-runner-src = {
@@ -1119,7 +1137,6 @@
       runquota-src,
       io-mon-src,
       nim-shm-gset-src,
-      nim-shm-queue-src,
       nim-cli-spec-src,
       nim-entrypoints-src,
       nim-confutils-src,
@@ -1374,7 +1391,6 @@
               (row "RUNQUOTA_SRC" "runquota-src" "")
               (row "STACKABLE_HOOKS_SRC" "nim-stackable-hooks-src" "/src")
               (row "SHM_GSET_SRC" "nim-shm-gset-src" "/src")
-              (row "SHM_QUEUE_SRC" "nim-shm-queue-src" "/src")
               (row "CLI_SPEC_SRC" "nim-cli-spec-src" "/src")
               (row "ENTRYPOINTS_SRC" "nim-entrypoints-src" "/src")
               (row "CONFUTILS_SRC" "nim-confutils-src" "")
@@ -1624,7 +1640,6 @@
                 export CODETRACER_TRACE_FORMAT_NIM_SRC=${codeTracerTraceFormatNimSrc}
                 export IO_MON_SRC=${io-mon-src}/src
                 export SHM_GSET_SRC=${nim-shm-gset-src}/src
-                export SHM_QUEUE_SRC=${nim-shm-queue-src}/src
                 export CLI_SPEC_SRC=${nim-cli-spec-src}/src
                 export ENTRYPOINTS_SRC=${nim-entrypoints-src}/src
                 export CONFUTILS_SRC=${nim-confutils-src}
@@ -1759,7 +1774,9 @@
               inherit ctTraceFormatSrc;
               ioMonSrc = io-mon-src;
               shmGsetSrc = nim-shm-gset-src;
-              shmQueueSrc = nim-shm-queue-src;
+              # The `src` snapshot of package.nix still carries it; this tree
+              # imports nothing from it (see the argument there).
+              shmQueueSrc = null;
               cliSpecSrc = nim-cli-spec-src;
               entrypointsSrc = nim-entrypoints-src;
               confutilsSrc = nim-confutils-src;
@@ -1931,7 +1948,6 @@
                 REPRO_ENGINE_CODETRACER_TRACE_FORMAT_NIM_SRC|${codeTracerTraceFormatNimSrc}
                 REPRO_ENGINE_IO_MON_SRC|${io-mon-src}/src
                 REPRO_ENGINE_SHM_GSET_SRC|${nim-shm-gset-src}/src
-                REPRO_ENGINE_SHM_QUEUE_SRC|${nim-shm-queue-src}/src
                 CLI_SPEC_SRC|${nim-cli-spec-src}/src
                 ENTRYPOINTS_SRC|${nim-entrypoints-src}/src
                 CONFUTILS_SRC|${nim-confutils-src}
@@ -2163,7 +2179,6 @@
                                       ${ctTraceFormatSrc} \
                                       ${io-mon-src} \
                                       ${nim-shm-gset-src} \
-                                      ${nim-shm-queue-src} \
                                       ${nim-cli-spec-src} \
                                       ${nim-entrypoints-src} \
                                       ${nim-confutils-src} \
@@ -2335,6 +2350,8 @@
                   pkgs.bundler
                   pkgs.swift
                   pkgs.swiftpm
+                  # tests/unit/t_uv_locked_group_env.nim locks and installs a real backend with it.
+                  pkgs.uv
                 ]
                 # GNAT's bootstrap binary exists only for x86_64 Linux at
                 # this pin. Its broad meta.platforms passes availableOn, but
@@ -2962,7 +2979,6 @@
             CODETRACER_TRACE_FORMAT_NIM_SRC = codeTracerTraceFormatNimSrc;
             IO_MON_SRC = "${io-mon-src}/src";
             SHM_GSET_SRC = "${nim-shm-gset-src}/src";
-            SHM_QUEUE_SRC = "${nim-shm-queue-src}/src";
             CLI_SPEC_SRC = "${nim-cli-spec-src}/src";
             ENTRYPOINTS_SRC = "${nim-entrypoints-src}/src";
             CONFUTILS_SRC = "${nim-confutils-src}";
@@ -2989,6 +3005,16 @@
             # here instead of on a guest's boot; the ambient sh is bash on
             # NixOS and accepts what dash would not.
             REPRO_DASH = pkgs.lib.optionalString pkgs.stdenv.isLinux "${pkgs.dash}/bin/dash";
+            # git 2.39.5, the CI runners' git, for the tests that must hold
+            # with an older git than this shell's (the lock-pinned producer
+            # checkout: tests/integration/t_lock_pinned_fetch_reads_no_lock_value_as_an_option.nim).
+            # A variable and not `packages`: on PATH it would replace the
+            # shell's git for everything else. Linux only: how git parses its
+            # arguments does not depend on the platform, and the CI test job
+            # that must run the case is Linux.
+            REPRO_TEST_OLDER_GIT = pkgs.lib.optionalString pkgs.stdenv.isLinux "${
+              pkgs.callPackage ./nix/pkgs/older-git-for-tests.nix { }
+            }/bin/git";
             # The MinGW-w64 gcc that scripts/check_portable_engine_closure.sh
             # compiles the engine's generated Windows C with, syntax only, so a
             # binding to a function Windows lacks (POSIX `realpath`, reprobuild-pm

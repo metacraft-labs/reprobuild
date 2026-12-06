@@ -203,3 +203,4 @@
 195 Carried state is retired by an operator command once a restore has succeeded | retire, marker, requirement, restore, carried
 196 Recovery never starts the boot-hold unit at run time | boot-hold, run time, only at boot, recovery, boot-confirm
 197 Recovery starts a run-once oneshot unit only if it has not succeeded since this boot | run-once, oneshot, this boot, recovery, succeeded
+198 The restore refuses only while a unit of a carried directory it is about to restore runs | keep, pending, restore, refuses, whole-set

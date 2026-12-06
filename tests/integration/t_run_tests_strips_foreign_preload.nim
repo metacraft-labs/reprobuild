@@ -23,7 +23,7 @@
 ## MOCK POLICY: none. The real script runs in a real bash; the preload paths
 ## are strings the loader never sees (nothing is executed under them).
 
-import std/[os, osproc, strutils, tempfiles, unittest]
+import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
 
 import repro_test_support
 import repro_test_support/reasoned_skip
@@ -33,6 +33,17 @@ const
   Foreign = "/nix/store/zzzz-agent-harness-0.1/lib/libharness_trace_shim.so"
   Foreign2 = "/opt/profiler/lib/libprofile.so"
   OwnShim = "/some/checkout/build/lib/librepro_monitor_shim.so"
+  SelfHidingPreloadPath = "build/test-fixtures/foreign-preload-guard/" &
+    "libself_hiding_preload.so"
+  SelfHidingPreloadEdge = "reprobuild.test_fixtures.self_hiding_preload"
+  GuardChildVar = "T_FP_GUARD_CHILD"
+    ## Set by the "a test binary started directly" cases on the copy of this
+    ## binary they start: the copy exits 0 right here, after every imported
+    ## module has initialised (so after repro_test_support's guard ran) and
+    ## before any case. Its exit code and stderr are the guard's verdict.
+
+if existsEnv(GuardChildVar):
+  quit(0)
 
 proc repoRoot(): string =
   ## The checkout, from the test binary's location (build/test-bin/<name>).
@@ -197,6 +208,119 @@ suite "run_tests.sh strips a foreign preload":
       env = [("T_FP_INPUT", Foreign)]), repoRoot())
     check res.code == 0
     check res.output == Foreign
+
+suite "a test binary started directly refuses a foreign preload":
+  # Milestone reviews compile one test with `nim c` and run the binary from
+  # their own shell; run_tests.sh's guard never runs. Under an agent harness
+  # whose command-trace shim is preloaded into every process, that binary's
+  # cache and publication cases failed as `unblessed-entropy` and named no
+  # preload (measured 2026-11-26, agent-harbor 0.6.17). repro_test_support's
+  # foreign_preload_guard now refuses at initialisation instead. Each case
+  # starts a copy of this binary under a controlled preload; the copy exits 0
+  # right after initialisation (`GuardChildVar`), so only the guard can make
+  # it fail.
+
+  proc runGuardChild(extra: openArray[(string, string)]): CmdResult =
+    var env = @[(GuardChildVar, "1")]
+    for pair in extra: env.add(pair)
+    runShell(shellCommand([getAppFilename()], env = env), repoRoot())
+
+  proc stubNamed(dir, name: string): string =
+    ## A loadable, inert shared object (the libdl stub) under `name`.
+    result = dir / name
+    createSymlink(findLoadableSharedObject(), result)
+
+  test "a foreign library in the preload variable fails the binary and is named":
+    when not defined(linux):
+      skip("the loadable stand-in library is read from /proc/self/maps")
+    else:
+      require findLoadableSharedObject().len > 0
+      let dir = createTempDir("t-fp-bin-", "")
+      defer: removeDir(dir)
+      let lib = stubNamed(dir, "libharness_trace_shim.so")
+      let res = runGuardChild([("LD_PRELOAD", lib)])
+      checkpoint(res.output)
+      check res.code == 1
+      check lib in res.output
+      check "REFUSED" in res.output
+      check "systemd-run --user" in res.output
+      check "monitor loss" in res.output
+
+  test "negative control: our own monitor shim alone starts the binary":
+    when not defined(linux):
+      skip("the loadable stand-in library is read from /proc/self/maps")
+    else:
+      require findLoadableSharedObject().len > 0
+      let dir = createTempDir("t-fp-bin-own-", "")
+      defer: removeDir(dir)
+      let lib = stubNamed(dir, "librepro_monitor_shim.so")
+      let res = runGuardChild([("LD_PRELOAD", lib)])
+      checkpoint(res.output)
+      check res.code == 0
+      check "REFUSED" notin res.output
+
+  test "a library the parent test chose on purpose is accepted, nothing else":
+    when not defined(linux):
+      skip("the loadable stand-in library is read from /proc/self/maps")
+    else:
+      require findLoadableSharedObject().len > 0
+      let dir = createTempDir("t-fp-bin-chosen-", "")
+      defer: removeDir(dir)
+      let lib = stubNamed(dir, "libinterposer.so")
+      var env = newStringTable()
+      chooseTestPreload(env, lib)
+      let chosen = runGuardChild([("LD_PRELOAD", env["LD_PRELOAD"]),
+        (TestChosenPreloadVar, env[TestChosenPreloadVar])])
+      checkpoint(chosen.output)
+      check chosen.code == 0
+      # The same choice does not cover a second, unchosen library.
+      let other = stubNamed(dir, "libother.so")
+      let mixed = runGuardChild([("LD_PRELOAD", lib & ":" & other),
+        (TestChosenPreloadVar, lib)])
+      checkpoint(mixed.output)
+      check mixed.code == 1
+      check other in mixed.output
+
+  test "a preload that removed itself from the variable is still found":
+    # A library can unset the variable in its constructor, so the variable
+    # proves nothing; the loader's own list of preloaded objects still names
+    # it (`mappedPreloads`).
+    when not defined(linux):
+      skip("the loader's preload list is read through dl_iterate_phdr on Linux")
+    else:
+      # Built by the graph (`reprobuild.test_fixtures.self_hiding_preload`),
+      # never compiled here.
+      let lib = requireBinary(graphArtifactPath(SelfHidingPreloadPath),
+        SelfHidingPreloadEdge)
+      let res = runGuardChild([("LD_PRELOAD", lib)])
+      checkpoint(res.output)
+      check res.code == 1
+      check lib in res.output
+      # Control: a program that reads its environment through getenv(3), as
+      # this binary does, sees no variable under the library, so only the
+      # loader's list can have named it. (Not bash: bash copies the
+      # environment main() was handed, before the constructor's unsetenv.)
+      let seen = runShell(shellCommand(["printenv", "LD_PRELOAD"],
+        env = [("LD_PRELOAD", lib)]))
+      checkpoint("printenv under the library: exit " & $seen.code & " " &
+        seen.output)
+      check seen.code == 1
+      check seen.output.strip().len == 0
+
+  test "the Nim classifier and the bash lib's agree on what is our shim":
+    let names = [OwnShim, Foreign, Foreign2, "librepro_monitor_shim.so",
+      "librepro_monitor_shim.dylib", "/x/librepro_monitor_shim-debug.so",
+      "/x/librepro_monitor.so", "/x/repro_monitor_shim.so",
+      "/librepro_monitor_shim/libother.so", "libah_command_trace_shim.so"]
+    for name in names:
+      let res = runShell(shellCommand(["bash", "-c",
+        "source " & Lib & "; foreign_preload_is_own_shim \"$T_FP_NAME\" " &
+        "&& printf own || printf foreign"], env = [("T_FP_NAME", name)]),
+        repoRoot())
+      checkpoint(name & ": bash=" & res.output)
+      check res.output == (if isOwnMonitorShim(name): "own" else: "foreign")
+    check isOwnMonitorShim(OwnShim)
+    check not isOwnMonitorShim(Foreign)
 
 suite "every add-on gate and harness entry point applies the guard":
   # A13 round 6 (2026-11-07): scripts/run_addon_gate.sh did not call the

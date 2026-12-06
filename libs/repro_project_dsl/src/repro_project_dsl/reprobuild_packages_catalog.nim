@@ -818,8 +818,14 @@ proc selectExternalCatalog*(consumerSourceFile: string):
       result.passOver(beside.root, because)
     return
 
+  # Only a package catalog is a candidate (`isReprobuildPackagesCatalog`).
+  # A directory that merely shares the name -- the Linux workstation's
+  # `~/.cache/reprobuild-packages` kernel-build scratch, above the suite's
+  # TMPDIR -- would otherwise END the lookup as the one external catalog, and
+  # every package of the catalog beside the reprobuild sources (an installed
+  # reprobuild's shipped catalog) would read as unknown.
   for candidate in candidates:
-    if not dirExists(candidate.root):
+    if not isReprobuildPackagesCatalog(candidate.root):
       continue
     if result.kind == eckNone:
       select(eckAmbientSibling, candidate.root, "beside " & candidate.besideDir)

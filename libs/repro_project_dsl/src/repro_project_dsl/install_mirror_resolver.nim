@@ -10,7 +10,7 @@ import repro_platform
 # Only the pure path-arithmetic half of the local store. This module is in
 # the import closure of every profile compile (via ``repro_project_dsl``),
 # and a profile compile's ``--path`` set deliberately excludes the store
-# runtime's SQLite binding and shm-index/shm-queue dependencies.
+# runtime's SQLite binding and shm-index dependencies.
 import repro_local_store/prefix_paths
 import repro_core/target_object_check
 import repro_core/variant_assignments

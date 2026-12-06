@@ -217,12 +217,26 @@ proc parseRecordRoots*(text: string): seq[RecordRoot] =
 const PathNameChars = {'a'..'z', 'A'..'Z', '0'..'9', '_', '-', '.', '+',
                        '@', '~'}
 
+const NixStoreRootPath* = "/nix/store"
+  ## The Nix store directory, which a recording names by the `nix` root.
+
 proc withResolvedSpellings*(roots: openArray[RecordRoot]): seq[RecordRoot] =
   ## `roots` plus, for each root that exists and resolves (through symbolic
   ## links) to another path, that path under the same label. Longest first.
+  ##
+  ## A root at the Nix store directory is left with its given spelling and
+  ## never looked at. Checking it and resolving its links probes the store
+  ## directory itself and the directories above it, which a portable record
+  ## cannot name (Edge-Derived-Identities.md §3.2, the amendment "the Nix
+  ## store root": a read or listing of the store directory itself is
+  ## refused), so every edge that recorded through it stayed local. A store
+  ## path is the same path on another host only in its store spelling, so a
+  ## resolved spelling would name nothing another host has: what a tool
+  ## spells there stays physical, on the one host where it is.
   result = @roots
   for root in roots:
-    if root.resolved or not dirExists(root.path): continue
+    if root.resolved or root.path == NixStoreRootPath or
+        not dirExists(root.path): continue
     var real = ""
     try:
       real = expandFilename(root.path)

@@ -14,7 +14,7 @@
 ##       behaves exactly as before (idempotent digest cache-hit), and no
 ##       state files are written.
 
-import std/[tables, options, times, os, unittest]
+import std/[tables, options, times, os, unittest, algorithm, strutils]
 
 import repro_resources
 import repro_project_dsl          # TypedExtensionBox for the round-trip check
@@ -239,6 +239,186 @@ suite "L1: persistent resource-state store":
     # idempotent removal
     removeStateRecord(store, "a")
     check listStateRecords(store).len == 1
+
+  test "a quarantined file's name gives back its address, however it was escaped":
+    # Ephemeral-State-Leases §4.4: the quarantined bytes do not decode, so the
+    # address a consume must refuse is recovered from the FILE NAME. The
+    # names below exercise every arm of `recordPath`'s encoding: a plain
+    # address, escaped bytes (`/`, a space, `%`, multi-byte UTF-8) and an
+    # address that itself contains `.rec.` followed by a stamp-like tail.
+    let addresses = @["plain", "grp/state one", "pct%41", "ünï",
+                      "x.rec.1-2-3", "x.rec.1-2-3.rec"]
+    for a in addresses:
+      discard stubThing(a, "v-" & a)
+    let store = scratchStore("quarantine-names")
+    for inst in collectedResources():
+      writeStateRecord(store, inst, ResourceBinding(
+        address: inst.address, typeId: inst.typeId,
+        resourceId: stubIdentity(inst),
+        postWriteDigest: stubDigest(inst), present: true))
+    # Damage every record, so a real scan quarantines all of them.
+    for kind, path in walkDir(store.root):
+      if kind == pcFile: writeFile(path, "\x00")
+    let scan = scanStateRecords(store)
+    check scan.quarantined.len == addresses.len
+    # A file of any other shape in `quarantine/` holds no address.
+    writeFile(store.root / QuarantineDirName / "operator-notes.txt", "x")
+    writeFile(store.root / QuarantineDirName / "plain.rec.not-a-stamp", "x")
+    var got: seq[string] = @[]
+    for q in listQuarantinedAddresses(store):
+      got.add(q.address)
+      check fileExists(q.path)
+    var want = addresses
+    want.sort()
+    check got == want
+    check quarantinedFilesFor(store, "grp/state one").len == 1
+    check quarantinedFilesFor(store, "x.rec.1-2-3").len == 1
+    check quarantinedFilesFor(store, "absent").len == 0
+    # ...but it is listed as unidentified: the directory is not resolved
+    # while it is there, so `repro reap` and `repro health` report it.
+    check listQuarantine(store.root).unidentified == @[
+      store.root / QuarantineDirName / "operator-notes.txt",
+      store.root / QuarantineDirName / "plain.rec.not-a-stamp"]
+    expect QuarantinedStateAddressError:
+      refuseQuarantinedAddress(store, "ünï")
+    refuseQuarantinedAddress(store, "absent")      # nothing quarantined: no raise
+    # A store root that does not exist lists nothing and is NOT created.
+    let missing = store.root & "-never-created"
+    check listQuarantinedAddresses(missing).len == 0
+    check not dirExists(missing)
+
+  test "a quarantine directory that cannot be listed fails closed":
+    # §4.4: an unlistable `quarantine/` may hold an address whose consume
+    # must be refused, so it is an error, never an empty listing; only an
+    # ABSENT directory reads as empty.
+    let store = scratchStore("quarantine-unlistable")
+    let qdir = store.root / QuarantineDirName
+    createDir(qdir)
+    writeFile(qdir / "cluster.rec.1700000000-1-1", "\x00")
+    check listQuarantinedAddresses(store).len == 1
+    when not defined(windows):
+      setFilePermissions(qdir, {})
+      try:
+        expect QuarantineListingError:
+          discard listQuarantine(store.root)
+        # A consume's check fails closed: it raises rather than allow.
+        expect QuarantineListingError:
+          refuseQuarantinedAddress(store, "anything")
+        expect QuarantineListingError:
+          discard probeConsumedRecord(store, "anything")
+      finally:
+        setFilePermissions(qdir, {fpUserRead, fpUserWrite, fpUserExec})
+    # Something other than a directory in its place is not "absent" either.
+    removeDir(qdir)
+    writeFile(qdir, "not a directory")
+    expect QuarantineListingError:
+      discard listQuarantine(store.root)
+    removeFile(qdir)
+    check listQuarantine(store.root).addresses.len == 0
+
+  test "a consume's probe reads absent only when neither recorded nor quarantined":
+    let store = scratchStore("probe-consumed")
+    discard stubThing("db", "v1")
+    let inst = collectedResources()[0]
+    check probeConsumedRecord(store, "db").isNone
+    writeStateRecord(store, inst, ResourceBinding(address: "db",
+      typeId: inst.typeId, resourceId: stubIdentity(inst),
+      postWriteDigest: stubDigest(inst), present: true))
+    check probeConsumedRecord(store, "db").get.address == "db"
+    # A record that does not decode and that no sweep has moved yet: the
+    # codec error is the answer, never "absent".
+    let path = store.root / "db.rec"
+    writeFile(path, "\x00")
+    try:
+      discard probeConsumedRecord(store, "db")
+      check false
+    except QuarantinedStateAddressError:
+      check false
+    except CatchableError as err:
+      # The decode failure itself, not the concurrent-sweep retry message.
+      check not err.msg.contains("kept moving")
+    check fileExists(path)
+    # Moved aside: the §4.4 refusal, naming the file.
+    let scan = scanStateRecords(store)
+    check scan.quarantined.len == 1
+    try:
+      discard probeConsumedRecord(store, "db")
+      check false
+    except QuarantinedStateAddressError as err:
+      check err.files == @[scan.quarantined[0].quarantinePath]
+
+  test "a consume's probe survives a sweep moving a valid record out and back":
+    # `quarantineRecord` can carry off a VALID record (a writer replaced the
+    # bad bytes before the move) and rename it back. A probe that saw the
+    # path empty, then listed `quarantine/` after the put-back, would read
+    # an address that IS recorded as never recorded, and the consume would
+    # materialize a second instance beside the first.
+    let store = scratchStore("probe-put-back")
+    discard stubThing("db", "v1")
+    let inst = collectedResources()[0]
+    writeStateRecord(store, inst, ResourceBinding(address: "db",
+      typeId: inst.typeId, resourceId: stubIdentity(inst),
+      postWriteDigest: stubDigest(inst), present: true))
+    let path = store.root / "db.rec"
+    let qdir = store.root / QuarantineDirName
+    let qpath = qdir / "db.rec.1700000000-1-1"
+    createDir(qdir)
+    # The sweep has moved it aside when the consume first looks...
+    moveFile(path, qpath)
+    var steps: seq[ConsumeProbeStep] = @[]
+    let found = probeConsumedRecord(store, "db",
+      onStep = proc (step: ConsumeProbeStep) =
+        steps.add(step)
+        # ...and puts it back before the consume lists `quarantine/`.
+        if step == cpsFoundNoRecord and fileExists(qpath):
+          moveFile(qpath, path))
+    check steps[0] == cpsFoundNoRecord
+    check found.isSome
+    check found.get.address == "db"
+
+  test "a record moved aside between a consume's probe and its read is refused":
+    let store = scratchStore("probe-moved-before-read")
+    discard stubThing("db", "v1")
+    let inst = collectedResources()[0]
+    writeStateRecord(store, inst, ResourceBinding(address: "db",
+      typeId: inst.typeId, resourceId: stubIdentity(inst),
+      postWriteDigest: stubDigest(inst), present: true))
+    let path = store.root / "db.rec"
+    let qdir = store.root / QuarantineDirName
+    let qpath = qdir / "db.rec.1700000000-1-1"
+    createDir(qdir)
+    var raised = false
+    try:
+      discard probeConsumedRecord(store, "db",
+        onStep = proc (step: ConsumeProbeStep) =
+          if step == cpsFoundRecord and fileExists(path):
+            moveFile(path, qpath))
+    except QuarantinedStateAddressError as err:
+      raised = true
+      check err.files == @[qpath]
+    check raised
+
+  test "every entry in quarantine is listed, and a dangling link is not absent":
+    let store = scratchStore("quarantine-entries")
+    let qdir = store.root / QuarantineDirName
+    createDir(qdir)
+    when not defined(windows):
+      # A link to a quarantined record still names its address.
+      writeFile(store.root / "elsewhere", "\x00")
+      createSymlink(store.root / "elsewhere", qdir / "lnk.rec.1700000000-1-1")
+    createDir(qdir / "a-directory")
+    let listing = listQuarantine(store.root)
+    when not defined(windows):
+      check listing.addresses == @[QuarantinedAddress(address: "lnk",
+        path: qdir / "lnk.rec.1700000000-1-1")]
+    check listing.unidentified == @[qdir / "a-directory"]
+    when not defined(windows):
+      removeDir(qdir)
+      createSymlink(store.root / "gone", qdir)
+      expect QuarantineListingError:
+        discard listQuarantine(store.root)
+      removeFile(qdir)
+      check listQuarantine(store.root).addresses.len == 0
 
   test "NON-REGRESSION: no-store reconcile is unchanged + writes nothing":
     let a = stubThing("A", "va")

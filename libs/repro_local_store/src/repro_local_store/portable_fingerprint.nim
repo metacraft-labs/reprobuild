@@ -43,7 +43,7 @@
 ## Pure over strings and the filesystem: the engine adapts its own action and
 ## evidence types to these procs, which keeps this module testable alone.
 
-import std/[algorithm, options, os, strutils, tables]
+import std/[algorithm, json, options, os, strutils, tables]
 
 from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
@@ -53,6 +53,9 @@ import ./host_system_identity
 export nix_store_binding, host_system_identity
 import ./input_identity
 export input_identity.TargetRenderFn
+import ./receipt_codec
+import ./prefix_location
+from ./prefix_paths import prefixIdHex
 when defined(posix):
   from std/posix import Stat, stat, S_ISREG
   from std/posix import nil
@@ -64,6 +67,26 @@ type
     lrkTracked    ## Accesses contribute to the portable fingerprint.
     lrkUntracked  ## Accesses are deliberately ignored (host system dirs).
 
+  StoreInputCheck* = enum
+    ## How a regular file under a STORE root is identified.
+    ## Realization writes the store root's physical path into what it
+    ## realizes (the store-root toolchain's `PT_INTERP`), so a file's bytes
+    ## differ between two store roots that hold the same realization.
+    sicNotStore = "not-store"
+      ## Not a store root: identified by its bytes, as every other root's
+      ## file is. The zero value, so a root built without
+      ## the field keeps that rule.
+    sicReceipt = "receipt"
+      ## A file under a receipted prefix
+      ## (`<root>/<…>/prefixes/<package>/<leaf>/<rest>`) is identified by
+      ## the receipt's realization hash and `<rest>`
+      ## (`storePrefixReceiptDigest`); any other file by its bytes. The
+      ## default of `REPRO_STORE_INPUT_CHECK`.
+    sicChecksum = "checksum"
+      ## The opt-in hardening: every file under the root by its live bytes,
+      ## with the root's physical path replaced by its label
+      ## (`storeRelocatedContentDigest`). Never trusts a receipt.
+
   LogicalRoot* = object
     label*: string
       ## Stable logical name, e.g. `project`, `workspace`, `toolstore`. Two
@@ -71,7 +94,39 @@ type
     path*: string
       ## Absolute physical location on THIS host.
     kind*: LogicalRootKind
+    storeInputCheck*: StoreInputCheck
+      ## How a file under this root is identified when it is the reprobuild
+      ## store root; `sicNotStore` for every other root. Only the read
+      ## identity consults it (`readIdentity` over the roots), so the
+      ## recorder, the lookup and the `cache` commands agree.
+    credentials*: seq[string]
+      ## Paths beneath this root, relative and `/`-separated, that hold a
+      ## CREDENTIAL (Edge-Derived-Identities.md §3.2, the amendment
+      ## "configuration roots", item 11: declared credential files, operator
+      ## decision of 2026-12-05). A read or probe of one is identified by
+      ## presence alone (`credentialIdentity`), never by its bytes, mode or a
+      ## link's target, so no key holds a digest of a credential. Declared
+      ## by path, never found by parsing a configuration. Empty for every
+      ## root that declares none.
 
+const StoreInputCheckEnvVar* = "REPRO_STORE_INPUT_CHECK"
+  ## The setting that chooses between `sicReceipt` (default) and
+  ## `sicChecksum` for the store root (`parseStoreInputCheck`).
+
+proc parseStoreInputCheck*(value: string): StoreInputCheck =
+  ## The value of `REPRO_STORE_INPUT_CHECK`: "" or `receipt` is the default
+  ## `sicReceipt`, `checksum` the hardening `sicChecksum`. Any other value
+  ## raises `ValueError` naming the accepted ones, never falls back: a
+  ## hardening the caller asked for and did not get must not go unnoticed.
+  case value.strip()
+  of "", $sicReceipt: sicReceipt
+  of $sicChecksum: sicChecksum
+  else:
+    raise newException(ValueError, StoreInputCheckEnvVar & "=" & value &
+      " is not a store input check; use " & $sicReceipt & " (the default) " &
+      "or " & $sicChecksum)
+
+type
   LogicalPathKind* = enum
     lpkTracked
     lpkUntracked
@@ -221,7 +276,8 @@ const
   ProbeAbsent* = "absent"
     ## The identity of a PROBE whose target does not exist. A probe whose
     ## target exists is identified by the KIND it found (`probeIdentity`):
-    ## `file`, `directory` or `special`. (Until `rbpm-v2` every present target
+    ## `file` or `exec` (a regular file, by its executable bit, since
+    ## `rbpm-v4`), `directory`, `special` or a link. (Until `rbpm-v2` every present target
     ## was `present`, so a file replaced by a directory at a probed path went
     ## unseen on the portable walk, while the local walk compared the kind.)
 
@@ -409,6 +465,21 @@ type
     pdpEnvironment = "environment"
     pdpNixStoreRoot = "nix-store-root"
       ## The NAR hash of a Nix store path, in SRI form, as the payload.
+    pdpStorePrefixReceipt = "store-prefix-receipt"
+      ## A file under a receipted prefix of the store root: the receipt's
+      ## realization hash and the file's path in the prefix, each framed
+      ## (`storePrefixReceiptDigest`).
+    pdpStoreRelocatedContent = "store-relocated-content"
+      ## A file under the store root under `sicChecksum`: its bytes with the
+      ## root's physical path replaced by its label
+      ## (`storeRelocatedContentDigest`).
+    pdpStoreProvisionReceipt = "store-provision-receipt"
+      ## A tarball provisioning receipt under the store root: its identity
+      ## fields, without how this host obtained the archive
+      ## (`storeProvisionReceiptDigest`).
+    pdpCredentialPresence = "credential-presence"
+      ## A declared credential file that is present, over an empty payload:
+      ## one constant for every credential (`CredentialPresentDigest`).
 
 proc publishedDigestHasher*(purpose: PublishedDigestPurpose): Blake3Hasher =
   ## A BLAKE3-256 hasher already fed the domain prefix of `purpose`; the
@@ -550,11 +621,12 @@ func fileIdentity*(digest: string; executable: bool): string =
   elif executable: "exec:" & digest
   else: "file:" & digest
 
-func probeIdentityOf*(kind: InputEntryKind): string =
-  ## The identity text of a PROBE that found `kind`.
+func probeIdentityOf*(kind: InputEntryKind; executable = false): string =
+  ## The identity text of a PROBE that found `kind`; for a regular file, by
+  ## its executable bit (`exec` or `file`).
   case kind
   of iekAbsent: ProbeAbsent
-  of iekFile: "file"
+  of iekFile: (if executable: "exec" else: "file")
   of iekDirectory: "directory"
   of iekSymlink: "symlink"
   of iekSpecial: "special"
@@ -615,6 +687,319 @@ proc publishedContentDigest(path: string): string {.gcsafe.} =
   {.cast(gcsafe).}:
     fileContentHex(path)
 
+# --- the store root's files -------------------------------------------------
+#
+# Realization writes the store root's physical path into what it realizes
+# (a relocated ELF's interpreter), so a file's bytes differ between two hosts
+# whose store roots are at different paths. A file under a receipted prefix of
+# the store root is therefore identified by the receipt, and under the
+# hardening `sicChecksum` every file under the store root by its bytes with
+# the root's physical path normalized. Both replace only the CONTENT
+# digest: what stands at the path and its executable bit are stated as for any
+# read, so the record codec is unchanged.
+
+proc relativeUnder(physical, rootPath: string): Option[string] =
+  ## `physical`'s `/`-separated path below `rootPath`, compared as
+  ## `normalizeForCompare` does; `none` when it is not strictly below, or
+  ## when any component of the relative part is empty, `.` or `..` (a path
+  ## that is not resolved may climb out of the root it is spelled under).
+  let p = normalizeForCompare(physical)
+  let r = normalizeForCompare(rootPath)
+  if r.len == 0 or p.len <= r.len or not p.startsWith(r):
+    return none(string)
+  var rel = ""
+  if r.endsWith("/"):
+    rel = physical.replace('\\', '/')[r.len .. ^1]
+  elif p[r.len] != '/':
+    return none(string)
+  else:
+    rel = physical.replace('\\', '/')[r.len + 1 .. ^1]
+  for part in rel.split('/'):
+    if part in ["", ".", ".."]:
+      return none(string)
+  some(rel)
+
+proc resolvedRootPath(path: string): string =
+  ## `path` with every symbolic link resolved (`realpath`), or "" when it
+  ## cannot be resolved here. POSIX only: on Windows `expandFilename` does
+  ## not resolve links, so a resolution there is never claimed (see
+  ## `landedUnder`).
+  when defined(posix):
+    try:
+      result = expandFilename(path)
+    except OSError:
+      result = ""
+  else:
+    result = ""
+
+proc landedUnder(path, realRoot: string): Option[string] =
+  ## Where a read of `path` lands, relative to the store root whose path with
+  ## its links resolved is `realRoot`: `none` when it lands outside it or the
+  ## landing cannot be established. The whole path is resolved, not only its
+  ## last component: a link to a DIRECTORY inside a prefix
+  ## (`<prefix>/etc/ssl/certs -> /etc/ssl/certs`) leads a read to a file the
+  ## receipt does not cover, and must be identified where it lands.
+  ##
+  ## Windows: no resolution is claimed (`resolvedRootPath`). A path is taken
+  ## as it is spelled only when no component from the root down is a link
+  ## or junction; otherwise `none`, and the file is identified by its bytes.
+  if realRoot.len == 0:
+    return none(string)
+  when defined(posix):
+    let landed = resolvedRootPath(path)
+    if landed.len == 0:
+      return none(string)
+    relativeUnder(landed, realRoot)
+  else:
+    let rel = relativeUnder(path, realRoot)
+    if rel.isNone:
+      return none(string)
+    var at = realRoot
+    for part in rel.get().split('/'):
+      at = at / part
+      if symlinkExists(extendedPath(at)):
+        return none(string)
+    rel
+
+proc rootSpellings(root: LogicalRoot; realRoot: string): seq[string] =
+  ## The spellings of the root a relocated file may carry: as declared and,
+  ## when it differs, with its links resolved. Longest first, so a
+  ## substitution never replaces a shorter spelling inside a longer one.
+  result = @[root.path]
+  if realRoot.len > 0 and
+      normalizeForCompare(realRoot) != normalizeForCompare(root.path):
+    result.add(realRoot)
+  result.sort(proc (a, b: string): int = cmp(b.len, a.len))
+
+proc storePrefixReceiptDigest*(rootPath, rel: string): Option[string] =
+  ## The content digest of the store-root file at `<rootPath>/<rel>` under
+  ## `sicReceipt`, or `none` when no receipt
+  ## binds it.
+  ##
+  ## The first `prefixes` component of `rel` starts the prefix:
+  ## `<…>/prefixes/<package>/<leaf>/<rest>`, `<rest>` not empty. The prefix
+  ## directory's `.repro-receipt` must decode and name that directory
+  ## (`prefixDirMatchesReceipt`: the leaf is its realization-hash name, or its
+  ## legacy name at the path it records). The digest is the receipt's
+  ## realization hash, in hex, and `<rest>`, each framed, under the purpose
+  ## `store-prefix-receipt`. A missing, unreadable or foreign receipt, or a
+  ## `rel` with an empty, `.` or `..` component, is `none`: the caller
+  ## identifies the file by its bytes, which fails toward a miss.
+  let parts = rel.split('/')
+  for part in parts:
+    if part in ["", ".", ".."]:
+      return none(string)
+  let first = parts.find("prefixes")
+  if first < 0 or first + 3 >= parts.len:
+    return none(string)
+  let prefixDir = rootPath / parts[0 .. first + 2].join($DirSep)
+  var receipt: RealizationReceipt
+  try:
+    receipt = readReceiptFile(prefixDir / ReceiptFileName)
+  except CatchableError:
+    return none(string)
+  if not prefixDirMatchesReceipt(parts[first .. first + 2].join("/"),
+                                 receipt):
+    return none(string)
+  some(publishedDigestHex(pdpStorePrefixReceipt,
+    frame(prefixIdHex(receipt.realizationHash)) &
+    frame(parts[first + 3 .. ^1].join("/"))))
+
+const RelocatedRootToken = "\0repro-store-root:"
+  ## What a root spelling is replaced with under `sicChecksum`, before the
+  ## label. It starts with a single NUL; the file's own NULs are doubled
+  ## before the substitution (`storeRelocatedContentDigest`), so a single
+  ## NUL in the substituted stream comes only from this token and no bytes
+  ## a file held can spell it.
+
+proc storeRelocatedContentDigest*(path: string; spellings: openArray[string];
+                                  label: string): string =
+  ## The content digest of the store-root file at `path` under
+  ## `sicChecksum`: BLAKE3-256, under the purpose
+  ## `store-relocated-content`, of its bytes with every occurrence of each
+  ## of the root's `spellings` that ends at a path boundary (followed by `/`
+  ## or a NUL) replaced by a NUL-led token naming `label`, longest spelling
+  ## first. A spelling that continues (`<root>2/…`) names another directory
+  ## and is left alone. "" when the file cannot be read, as `fileContentHex`
+  ## answers.
+  ##
+  ## One-to-one: every NUL of the file is doubled first, so the stream
+  ## parses back unambiguously (a doubled NUL is the file's, a single one
+  ## starts a token), and two files that differ in anything but where their
+  ## root is never digest the same. Without it a file holding the token's
+  ## bytes verbatim would equal one holding the root's path.
+  ##
+  ## The limit, measured: two copies agree only when
+  ## the roots' paths have the same length, because a relocated ELF also
+  ## records the length of the string it holds, and pads it.
+  var bytes: string
+  try:
+    bytes = readFile(extendedPath(path))
+  except IOError, OSError:
+    return ""
+  let token = RelocatedRootToken & label
+  bytes = bytes.replace("\0", "\0\0")
+  for spelling in spellings:
+    if spelling.len > 0:
+      bytes = bytes.replace(spelling & "/", token & "/").replace(
+        spelling & "\0\0", token & "\0\0")
+  publishedDigestHex(pdpStoreRelocatedContent, bytes)
+
+const
+  TarballProvisionReceiptSchema = "reprobuild.tarball-provision.v2"
+    ## The schema a tarball provisioning edge writes into its receipt
+    ## (`repro_tool_profiles`, `TarballProvisionEdgeSchema`, which owns the
+    ## format; this module does not link it). A receipt of any other schema
+    ## is identified by its bytes.
+  TarballProvisionReceiptIdentityFields = ["schema", "digestAlgorithm",
+    "digestValue", "packageSelector", "planIndex", "prefix", "executable"]
+    ## The fields of that receipt that say WHAT was realized: the verified
+    ## archive digest, the package and plan, and the store-relative prefix
+    ## (named by its realization hash) and executable. A receipt that lacks
+    ## one is not taken for this schema's.
+  TarballProvisionReceiptHostFields = ["selectedUrl", "cacheHit"]
+    ## The fields that say how THIS host obtained the archive: `selectedUrl`
+    ## (a mirror, `cache` when the verified archive was already downloaded,
+    ## `existing` for a reused prefix) and `cacheHit` (the prefix was
+    ## reused). The archive is verified by its digest either way, so neither
+    ## changes a byte of the prefix. These, and only these, are left out:
+    ## every other field is bound, so a field a later writer adds is in the
+    ## identity whether or not it bumps the schema (fail closed).
+
+proc storeProvisionReceiptDigest*(path: string): Option[string] =
+  ## The content digest of a tarball provisioning receipt at `path` under
+  ## the store root: the published digest, under the purpose
+  ## `store-provision-receipt`, of every field but the host's
+  ## (`TarballProvisionReceiptHostFields`), in key order, each name and value
+  ## framed.
+  ## `none` for a file that is not such a receipt (not JSON, another schema,
+  ## or missing a field): the caller identifies it by its bytes.
+  ##
+  ## A compile edge declares the receipt of the toolchain it runs, so its
+  ## bytes are an input of the compile; with `cacheHit` and `selectedUrl` in
+  ## them, a consumer that substituted the toolchain and a producer that
+  ## downloaded it disagreed on every compile (measured on a producer and a
+  ## consumer with separate stores, 2026-12-04).
+  if not path.extractFilename.endsWith(".receipt"):
+    return none(string)
+  var node: JsonNode
+  try:
+    node = parseJson(readFile(extendedPath(path)))
+  except CatchableError:
+    return none(string)
+  if node.kind != JObject or
+      node{"schema"}.getStr() != TarballProvisionReceiptSchema:
+    return none(string)
+  for field in TarballProvisionReceiptIdentityFields:
+    if not node.hasKey(field):
+      return none(string)
+  var keys: seq[string] = @[]
+  for key in node.keys:
+    if key notin TarballProvisionReceiptHostFields:
+      keys.add(key)
+  keys.sort()
+  var payload = ""
+  for key in keys:
+    payload.add(frame(key) & frame($node[key]))
+  some(publishedDigestHex(pdpStoreProvisionReceipt, payload))
+
+proc storeAwareDigest(roots: openArray[LogicalRoot];
+                      fallback: ContentDigestFn): ContentDigestFn =
+  ## `fallback` (the plain content digest), except for a file whose read
+  ## LANDS under a store root (`storeInputCheck` other than `sicNotStore`)
+  ## that is also the longest root over the landing (a root nested inside
+  ## the store root, such as an action cache there, keeps its own rule): the
+  ## receipt digest or the relocated-content digest, per the root's
+  ## setting. With no store root among `roots`, `fallback` itself.
+  type StoreRoot = object
+    root: LogicalRoot
+    realRoot: string
+    spellings: seq[string]
+  var stores: seq[StoreRoot] = @[]
+  for root in roots:
+    if root.kind == lrkTracked and root.storeInputCheck != sicNotStore and
+        root.path.len > 0:
+      let real =
+        when defined(posix): resolvedRootPath(root.path)
+        else: root.path
+      stores.add(StoreRoot(root: root, realRoot: real,
+        spellings: rootSpellings(root, real)))
+  if stores.len == 0:
+    return fallback
+  let allRoots = @roots
+  result = proc (path: string): string {.closure, gcsafe.} =
+    {.cast(gcsafe).}:
+      for store in stores:
+        let rel = landedUnder(path, store.realRoot)
+        if rel.isNone:
+          continue
+        # The longest root over the landing decides, as it names it. Asked
+        # of both spellings (the resolved landing and the root's declared
+        # spelling), because another root may be declared by either: any
+        # OTHER root that names the landing takes it back to bytes. A
+        # spelling under no root at all (a store root declared through a
+        # link, its real path under none) does not.
+        let landed = store.realRoot / rel.get()
+        for spelled in [landed, store.root.path / rel.get()]:
+          let named = toLogicalPath(allRoots, spelled)
+          if named.kind != lpkOutside and named.label != store.root.label:
+            return fallback(path)
+        # A provisioning receipt is identified by what it says was
+        # realized, under either setting: it holds no tool bytes.
+        let provision = storeProvisionReceiptDigest(landed)
+        if provision.isSome:
+          return provision.get()
+        case store.root.storeInputCheck
+        of sicReceipt:
+          let bound = storePrefixReceiptDigest(store.realRoot, rel.get())
+          return (if bound.isSome: bound.get() else: fallback(path))
+        of sicChecksum:
+          return storeRelocatedContentDigest(landed, store.spellings,
+            store.root.label)
+        of sicNotStore:
+          return fallback(path)
+      fallback(path)
+
+proc credentialPresentDigest*(): string =
+  ## The published digest every present credential file is identified by:
+  ## purpose `credential-presence` over an empty payload. A constant, so
+  ## nothing about the credential's content reaches a key.
+  publishedDigestHex(pdpCredentialPresence, "")
+
+proc isDeclaredCredential*(roots: openArray[LogicalRoot];
+                           path: string): bool =
+  ## Whether `path`, named by the longest of `roots` over it, is one of the
+  ## credential files that root declares (`LogicalRoot.credentials`). The
+  ## path is compared as spelled, as every root names paths: the monitor
+  ## reports the spelling the process used.
+  let named = toLogicalPath(roots, path)
+  if named.kind != lpkTracked:
+    return false
+  for root in roots:
+    if root.label == named.label and root.kind == lrkTracked:
+      for declared in root.credentials:
+        if declared.replace('\\', '/').strip(chars = {'/'}) == named.rel:
+          return true
+  false
+
+proc credentialIdentity*(path: string; probe = false): string =
+  ## The identity of a READ (or, with `probe`, a PROBE) of a declared
+  ## credential file: what kind of entry `path` resolves to, and nothing
+  ## else (Edge-Derived-Identities.md §3.2, the amendment "configuration
+  ## roots", item 11). A file, through a link or not, executable or not,
+  ## is `file:<credentialPresentDigest>` for a read and `file` for a probe;
+  ## a directory and a special file are what the shared identity function
+  ## calls them; anything that does not resolve, a dangling link included,
+  ## is absent. A link's target text is never part of it: a secrets
+  ## manager's link names a per-user runtime directory.
+  let facts = entryFactsAt(path)
+  case facts.resolved
+  of ekFile:
+    if probe: "file" else: fileIdentityText(credentialPresentDigest(), false)
+  of ekDirectory: IdDirectory
+  of ekSpecial: IdSpecial
+  of ekAbsent, ekSymlink: IdAbsent
+
 proc readIdentity*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed READ of `path`, the same on the recording
   ## side and the lookup side: what stands there, and for a regular file its
@@ -637,8 +1022,13 @@ proc readIdentity*(path: string; render: TargetRenderFn = nil): string =
 
 proc readIdentity*(roots: openArray[LogicalRoot]; path: string): string =
   ## `readIdentity` with a link target written by `portableTargetRender`:
-  ## what every portable record and its verifier use.
-  readIdentity(path, portableTargetRender(roots))
+  ## what every portable record and its verifier use. A file under a store
+  ## root among `roots` takes its content digest from `storeAwareDigest`
+  ## (the receipt, or the relocated bytes).
+  if isDeclaredCredential(roots, path):
+    return credentialIdentity(path)
+  readIdentityOf(path, storeAwareDigest(roots, publishedContentDigest),
+    portableTargetRender(roots))
 
 proc readIdentity*(roots: openArray[LogicalRoot]; path: string;
                    knownDigests: Table[string, string]): string =
@@ -648,13 +1038,19 @@ proc readIdentity*(roots: openArray[LogicalRoot]; path: string;
   ## (`repro_local_store.beginPublishedDigestCapture`, one read for both
   ## digests). The kind, link and mode rules are the shared identity
   ## function's either way; only where the content digest comes from
-  ## differs, and a path the capture does not hold is read as before.
+  ## differs, and a path the capture does not hold is read as before. A file
+  ## under a store root is identified by `storeAwareDigest` before any
+  ## capture is consulted: its captured digest is of this host's relocated
+  ## bytes.
+  if isDeclaredCredential(roots, path):
+    return credentialIdentity(path)
   let captured = knownDigests
   let digest = proc (p: string): string {.closure, gcsafe.} =
     {.cast(gcsafe).}:
       if captured.hasKey(p): captured.getOrDefault(p)
       else: fileContentHex(p)
-  readIdentityOf(path, digest, portableTargetRender(roots))
+  readIdentityOf(path, storeAwareDigest(roots, digest),
+    portableTargetRender(roots))
 
 proc probeIdentity*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed PROBE of `path`: the kind it finds, and for
@@ -662,6 +1058,10 @@ proc probeIdentity*(path: string; render: TargetRenderFn = nil): string =
   probeIdentityOf(path, render)
 
 proc probeIdentity*(roots: openArray[LogicalRoot]; path: string): string =
+  ## `probeIdentity` with link targets written by `portableTargetRender`; a
+  ## declared credential by presence alone (`credentialIdentity`).
+  if isDeclaredCredential(roots, path):
+    return credentialIdentity(path, probe = true)
   probeIdentity(path, portableTargetRender(roots))
 
 func namesMatchingScope*(names: openArray[string];
@@ -810,6 +1210,7 @@ func identityParts*(access: PortableInputKind; identity: string;
     case identity
     of ProbeAbsent: parts.entryKind = iekAbsent
     of "file": parts.entryKind = iekFile
+    of "exec": parts = IdentityParts(entryKind: iekFile, executable: true)
     of "directory": parts.entryKind = iekDirectory
     of "special": parts.entryKind = iekSpecial
     else: return false
@@ -866,7 +1267,8 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
       return false
     identity = NarPrefix & parts.digest
     return true
-  if parts.executable and (access != pikRead or parts.entryKind != iekFile):
+  if parts.executable and
+      (access notin {pikRead, pikProbe} or parts.entryKind != iekFile):
     return false
   case access
   of pikRead:
@@ -886,7 +1288,7 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
     if parts.digest.len != 0 or
         parts.entryKind notin {iekAbsent, iekFile, iekDirectory, iekSpecial}:
       return false
-    identity = probeIdentityOf(parts.entryKind)
+    identity = probeIdentityOf(parts.entryKind, parts.executable)
   of pikEnumeration:
     if parts.entryKind != iekDirectory or not isHexDigest(parts.digest):
       return false
@@ -1198,6 +1600,9 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
   for input in declaredInputs:
     declaredKeys.add(normalizeForCompare(input))
   var seen: seq[string] = @[]
+  var storeDirProbe = ""
+    ## The first probe of the store directory itself, implied only when the
+    ## record binds a store path (checked once every input is classified).
   var changedKeys: seq[string] = @[]
   for path in changed:
     var key = normalizeForCompare(path)
@@ -1261,8 +1666,17 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
     block:
       let base = storeBasenameOf(spelled).get()
       if base.len == 0:
-        markNonPortable("observed " & $inputKind &
-          " of the Nix store directory itself: " & spelled)
+        # A probe of the store directory itself (an existence `stat`, a
+        # `readlink`: every compiler that canonicalizes a store path walks
+        # its components) is implied by any store path the record binds,
+        # whose consumer has the directory too, so it names no input.
+        # Edge-Derived-Identities.md §3.2, the Nix store root amendment,
+        # item 5 refuses a READ or a LISTING of it, which is host state.
+        if inputKind != pikProbe:
+          markNonPortable("observed " & $inputKind &
+            " of the Nix store directory itself: " & spelled)
+        elif storeDirProbe.len == 0:
+          storeDirProbe = spelled
       elif base.startsWith("."):
         markNonPortable("observed " & $inputKind &
           " of the store-internal entry " & base & ": " & spelled)
@@ -1470,6 +1884,20 @@ proc computePortableFingerprint*(roots: openArray[LogicalRoot];
       of lpkOutside:
         markNonPortable("the executed tool " & executedTool &
           " is outside every logical root")
+  # A probe of the store directory itself is implied only by a store path
+  # the record binds: a consumer that verifies one has the directory. With
+  # none, the probe may have been a tool asking whether this host has a Nix
+  # store at all, which no input of the record answers.
+  if storeDirProbe.len > 0:
+    var bindsStorePath = false
+    for input in result.inputs:
+      if input.path.startsWith(NixStoreLabel & ":"):
+        bindsStorePath = true
+        break
+    if not bindsStorePath:
+      markNonPortable("observed pikProbe of the Nix store directory " &
+        "itself, and the record binds no store path that implies it: " &
+        storeDirProbe)
   if result.portable:
     result.strongHex = portableStrongFingerprint(result.weakHex,
       result.inputs)

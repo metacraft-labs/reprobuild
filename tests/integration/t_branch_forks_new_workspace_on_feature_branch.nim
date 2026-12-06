@@ -87,6 +87,20 @@
 ##      root clone creates ``missing``. The clone refuses it, and the run must
 ##      not remove it: only a root clone that succeeded makes the tree the
 ##      run's.
+##  23. ``t_branch_fork_materializes_member_only_the_source_root_head_declares``
+##      — the source root is on a pushed branch that is not ``origin/HEAD``,
+##      and only that branch declares lib-c, which the source never checked
+##      out. The fork materializes lib-c from the manifests at the source
+##      root's HEAD and branches it.
+##  24. ``t_branch_fork_skips_a_source_member_its_committed_manifests_omit``
+##      — lib-c is declared only by an uncommitted edit of the source root;
+##      the committed manifests the new workspace is cut from omit it. The
+##      fork succeeds, reports lib-c ``not_materialized`` with the reason and
+##      the ``repro ws enable`` remedy, and never probes the missing checkout.
+##  25. ``t_branch_fork_materializes_member_a_local_only_root_commit_declares``
+##      — as case 23, but the commit declaring lib-c exists only in the source
+##      root (never pushed). The new root fetches it from the source root,
+##      materializes lib-c from it, and cuts its branch there.
 ##
 ## Real components (NO mocks): the real ``git`` binary, real bare repos on the
 ## real filesystem, and the real engine-built ``build/bin/repro`` spawned as a
@@ -112,6 +126,12 @@
 ##   - If an absent source checkout were still treated as a failed probe, case
 ##     15 exits before creating the target. If it silently used a guessed
 ##     remote/default revision, the asserted target SHA/provenance fails.
+##   - If target init read the manifests at ``origin/HEAD`` rather than at
+##     the source root's HEAD, case 23 never clones lib-c and fails with
+##     ``probe_failed``; if a member nothing materialized were still probed,
+##     case 24 exits 1 with the ``cannot change to`` probe failure. If the
+##     new root could only reach commits its origin has, case 25 fails with
+##     ``root_checkout_failed``.
 ##   - If target materialization silently fell back from an invalid declared
 ##     branch to remote HEAD, case 16 would produce a lib-b checkout and pass
 ##     the branch stage instead of failing materialization.
@@ -283,6 +303,21 @@ proc setupFixture(gitBin, slug: string): M27Fixture =
       q(result.workspaceRoot / name))
     gitConfig(gitBin, result.workspaceRoot / name)
   writeWorkspaceBranch(result.workspaceRoot, project = "lib-a", branch = "main")
+
+proc declareLibC(gitBin: string; fx: M27Fixture): string =
+  ## Seed a third member's origin and declare it in the SOURCE root's working
+  ## tree (project include + remote + fragment), without committing. Returns
+  ## the origin's HEAD — the declared baseline. The source gets no lib-c
+  ## checkout: the shape of a workspace enabled before the repo joined.
+  let libCOrigin = fx.scratch / "origin-lib-c.git"
+  result = seedGitOrigin(gitBin, libCOrigin, fx.scratch / "seed-lib-c")
+  let projectPath = fx.workspaceRoot / "projects" / "lib-a.toml"
+  writeFile(projectPath, readFile(projectPath).replace(
+    "includes = [\n",
+    "[[remote]]\nname = \"lib-c-origin\"\nfetch = \"" &
+      fileUrl(libCOrigin) & "\"\n\nincludes = [\n  \"repos/lib-c.toml\",\n"))
+  writeFile(fx.workspaceRoot / "repos" / "lib-c.toml",
+    libBFragmentToml.replace("lib-b", "lib-c"))
 
 proc invokeFork(fx: M27Fixture; branch, path: string;
                 extra: seq[string] = @[]; cwd = ""): CmdResult =
@@ -1091,3 +1126,137 @@ suite "M27/WV-6 — repro branch <path> forks a new workspace":
       check report{"destinationState"}.getStr() == ""
       check not report.hasKey("destinationRemedy")
       check not res.output.contains("rm -rf")
+
+  test "t_branch_fork_materializes_member_only_the_source_root_head_declares":
+    # The source root is on a branch that is not its origin's default
+    # (agent-harbor's root is on `agents`, its `origin/HEAD` is `dev`), and a
+    # member joined the project on that branch after the source was enabled,
+    # so the source has no checkout of it. The
+    # fork must materialize the member from the manifests at the source
+    # root's HEAD, which is where it cuts the root's branch, not from those at
+    # `origin/HEAD`, which do not declare it.
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      let fx = setupFixture(gitBin, "member-on-root-branch")
+      defer: removeDirEventually(fx.scratch)
+
+      let declaredBaseline = declareLibC(gitBin, fx)
+      discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot) &
+        " checkout -q -b agents")
+      # Only the manifests: the member checkouts inside the root are not part
+      # of it.
+      discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot) &
+        " add projects repos")
+      discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot) &
+        " commit -q -m \"lib-c joins the project\"")
+      discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot) &
+        " push -q -u origin agents")
+      let sourceRootHead = headSha(gitBin, fx.workspaceRoot)
+      # The precondition the incident had: origin/HEAD does not declare lib-c.
+      let defaultProject = requireGit(q(gitBin) & " -C " & q(fx.rootBare) &
+        " show HEAD:projects/lib-a.toml")
+      check "lib-c" notin defaultProject
+      check not dirExists(fx.workspaceRoot / "lib-c")
+
+      let forkPath = fx.scratch / "member-on-root-branch-fork"
+      let res = invokeFork(fx, "feature-new-member", forkPath)
+      checkpoint("output: " & res.output)
+      check res.code == 0
+      check not res.output.contains("probe_failed")
+
+      check dirExists(forkPath / "lib-c" / ".git")
+      check currentBranch(gitBin, forkPath / "lib-c") == "feature-new-member"
+      check headSha(gitBin, forkPath / "lib-c") == declaredBaseline
+      check currentBranch(gitBin, forkPath) == "feature-new-member"
+      check headSha(gitBin, forkPath) == sourceRootHead
+      # The source is an input, never a repair target.
+      check not dirExists(fx.workspaceRoot / "lib-c")
+      check currentBranch(gitBin, fx.workspaceRoot) == "agents"
+
+      let report = readForkReport(forkPath)
+      let entry = entryByPath(report, "lib-c")
+      check entry{"outcome"}.getStr() == "branched_from_declared_baseline"
+      check entry{"baselineSource"}.getStr() == "declared_checkout"
+      check entry{"headSha"}.getStr() == declaredBaseline
+
+  test "t_branch_fork_skips_a_source_member_its_committed_manifests_omit":
+    # The membership names lib-c only through an UNCOMMITTED edit of the
+    # source root, and the source has no lib-c checkout. The new workspace is
+    # cut from the root's committed HEAD, whose manifests do not declare
+    # lib-c, so nothing can materialize it: the fork skips it and says why,
+    # naming `repro ws enable`. It never probes a checkout that does not
+    # exist (`git rev-parse` in a missing directory) and never asks for a
+    # re-run that would fail the same way.
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      let fx = setupFixture(gitBin, "member-uncommitted")
+      defer: removeDirEventually(fx.scratch)
+
+      discard declareLibC(gitBin, fx)
+      let sourceRootHead = headSha(gitBin, fx.workspaceRoot)
+
+      let forkPath = fx.scratch / "member-uncommitted-fork"
+      let res = invokeFork(fx, "feature-skip-member", forkPath)
+      checkpoint("output: " & res.output)
+      check res.code == 0
+      check not res.output.contains("probe_failed")
+      check not res.output.contains("cannot change to")
+      check not res.output.contains("re-run")
+
+      check not dirExists(forkPath / "lib-c")
+      check not dirExists(fx.workspaceRoot / "lib-c")
+      check currentBranch(gitBin, forkPath) == "feature-skip-member"
+      check headSha(gitBin, forkPath) == sourceRootHead
+      for name in ["lib-a", "lib-b"]:
+        check currentBranch(gitBin, forkPath / name) == "feature-skip-member"
+
+      let report = readForkReport(forkPath)
+      check report{"exitCode"}.getInt() == 0
+      let entry = entryByPath(report, "lib-c")
+      check entry{"outcome"}.getStr() == "not_materialized"
+      let diagnostic = entry{"diagnostic"}.getStr()
+      check diagnostic.contains("no checkout in the source workspace")
+      check diagnostic.contains(sourceRootHead[0 ..< 8])
+      check diagnostic.contains("repro ws enable lib-a")
+      check res.output.contains("1 not materialized")
+
+  test "t_branch_fork_materializes_member_a_local_only_root_commit_declares":
+    # Case 23 with the membership commit never pushed: the source root's HEAD
+    # is on no branch of its origin, so the new root, cloned from that origin,
+    # has to fetch the commit from the source root before it can read the
+    # manifests there.
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      let fx = setupFixture(gitBin, "member-local-root-commit")
+      defer: removeDirEventually(fx.scratch)
+
+      let declaredBaseline = declareLibC(gitBin, fx)
+      discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot) &
+        " add projects repos")
+      discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot) &
+        " commit -q -m \"lib-c joins the project\"")
+      let sourceRootHead = headSha(gitBin, fx.workspaceRoot)
+      # The precondition: origin has no such commit.
+      let onOrigin = execCmdEx(q(gitBin) & " -C " & q(fx.rootBare) &
+        " cat-file -e " & sourceRootHead & "^{commit}")
+      check onOrigin.exitCode != 0
+
+      let forkPath = fx.scratch / "member-local-root-commit-fork"
+      let res = invokeFork(fx, "feature-local-root", forkPath)
+      checkpoint("output: " & res.output)
+      check res.code == 0
+      check not res.output.contains("root_checkout_failed")
+      check not res.output.contains("probe_failed")
+
+      check currentBranch(gitBin, forkPath) == "feature-local-root"
+      check headSha(gitBin, forkPath) == sourceRootHead
+      check dirExists(forkPath / "lib-c" / ".git")
+      check currentBranch(gitBin, forkPath / "lib-c") == "feature-local-root"
+      check headSha(gitBin, forkPath / "lib-c") == declaredBaseline
+      check not dirExists(fx.workspaceRoot / "lib-c")

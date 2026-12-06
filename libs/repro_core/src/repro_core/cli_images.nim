@@ -54,6 +54,7 @@
 
 import std/[os, strutils]
 from ./paths import extendedPath
+from ./source_root import declaredRunningImageSource, PublicCliPathEnvVar
 
 const
   ReproThinClientName* = "repro"
@@ -126,6 +127,47 @@ type
     ## exists to remove, so a silent fallback would bring the defect back
     ## without anyone seeing it.
 
+proc engineCompanionDir*(engineImage: string): string =
+  ## The directory that holds the images shipped beside ``engineImage``: the
+  ## graph helper, the pre-built providers. That is ``parentDir(engineImage)``
+  ## except for THIS process's own image when it runs a staged copy of
+  ## another one, and "" when ``engineImage`` is "".
+  ##
+  ## The dev-mode user daemon is that case. It runs a copy of the engine
+  ## staged as ``<daemon state>/dev-bin/<generation>/repro-daemon`` and
+  ## declares the image it was staged from
+  ## (``source_root.declareRunningImageSource``). Only the engine is copied,
+  ## so the directory of the copy holds nothing else, and every lookup
+  ## "beside the engine" from the daemon found nothing: a daemon-hosted build
+  ## failed on ``<generation>/reprobuild-helper``
+  ## (``tests/integration/t_daemon_parent_prewarm_e2e.nim`` measured it). The
+  ## companions are resolved beside the DECLARED image instead, the same
+  ## anchor its source root
+  ## (``source_root.runningImagePrefixCandidates``) and its monitor shim
+  ## (``repro_build_engine.monitorShimLibBesideImage``) use, so a
+  ## daemon-hosted build runs the helper at the same path as a direct build
+  ## of that image.
+  ##
+  ## "This process's own image" is any ``engineImage`` in the running
+  ## image's directory, matched by spelling after normalisation (case-folded
+  ## where the file system is case-insensitive): the generation directory is
+  ## the daemon's private staging area, and every file in it stands for the
+  ## staged copy.
+  if engineImage.len == 0:
+    return ""
+  result = parentDir(engineImage)
+  let declared = declaredRunningImageSource()
+  if declared.len == 0:
+    return
+  let running =
+    try: os.normalizedPath(parentDir(getAppFilename()))
+    except CatchableError: ""
+  # `cmpPaths`: case-insensitive where the host's file system is (Windows,
+  # macOS), so a differently-cased spelling of the generation directory
+  # still counts.
+  if running.len > 0 and cmpPaths(os.normalizedPath(result), running) == 0:
+    result = parentDir(declared)
+
 proc graphHelperImagePath*(engineImage: string): string =
   ## Where the graph helper image of the engine at ``engineImage`` is: the
   ## file named ``reprobuildHelperExeName()`` in the same directory, or ""
@@ -139,9 +181,12 @@ proc graphHelperImagePath*(engineImage: string): string =
   ## the same ``bin``), a portable Linux archive's ``bin/reprobuild``
   ## launcher, ``bin\reprobuild.exe`` in a Windows archive, or a test
   ## harness's renamed copy of the engine.
+  ##
+  ## A staged copy's helper is the one beside the image it stands in for
+  ## (``engineCompanionDir``).
   if engineImage.len == 0:
     return ""
-  parentDir(engineImage) / reprobuildHelperExeName()
+  engineCompanionDir(engineImage) / reprobuildHelperExeName()
 
 proc requireGraphHelperImage*(engineImage: string; edge = ""): string =
   ## ``graphHelperImagePath(engineImage)``, or ``GraphHelperImageMissingError``
@@ -260,3 +305,148 @@ proc holdsOnlyShippedImages*(dir: string): bool =
     true
   except OSError:
     false
+
+# ---------------------------------------------------------------------------
+# Which install an image belongs to.
+# ---------------------------------------------------------------------------
+
+proc sameDirectory(a, b: string): bool =
+  ## Do ``a`` and ``b`` name the same directory? By identity when both exist
+  ## (a symlinked prefix, a ``subst`` drive or a junction is still the same
+  ## directory), else by normalized spelling.
+  if a.len == 0 or b.len == 0:
+    return false
+  try:
+    if dirExists(extendedPath(a)) and dirExists(extendedPath(b)):
+      return sameFile(extendedPath(a), extendedPath(b))
+  except OSError:
+    discard
+  normalizedPath(a) == normalizedPath(b)
+
+proc installImageDirs(image: string): array[3, string] =
+  ## The directories that hold the images of the install ``image`` is part
+  ## of: its own directory, and the two image directories of the prefix that
+  ## directory sits in, ``<prefix>/bin`` and ``<prefix>/libexec/reprobuild``
+  ## (where `apps/repro-trampoline` keeps a bootstrap engine off ``PATH``).
+  ##
+  ## The prefix is the directory ABOVE the image's own because that is where
+  ## every shipped layout puts it: ``build/bin``, a Nix package's ``bin``, a
+  ## release archive's or a Windows zip's ``bin``. It also covers the one
+  ## image that is not in ``bin``: under the portable Linux launcher the
+  ## running image is the bundled loader, ``<prefix>/lib/ld-linux-*.so.*``,
+  ## whose prefix is the same one.
+  let dir = parentDir(image)
+  let prefix = parentDir(dir)
+  [dir, prefix / "bin", prefix / "libexec" / ReprobuildEngineName]
+
+proc installSpellings(path: string): seq[string] =
+  ## ``path`` made absolute and normalized, then, when it exists, the same
+  ## file with every symlink resolved (``expandFilename``: ``realpath`` on
+  ## POSIX). A path that cannot be resolved keeps only its own spelling.
+  let own = if path.isAbsolute: normalizedPath(path)
+            else: normalizedPath(getCurrentDir() / path)
+  result = @[own]
+  try:
+    if fileExists(extendedPath(own)):
+      let resolved = normalizedPath(expandFilename(own))
+      if resolved.len > 0 and resolved != own:
+        result.add(resolved)
+  except OSError:
+    discard
+
+proc namesImageOfSameInstall*(candidate, image: string): bool =
+  ## Does ``candidate`` name an image of the SAME install as ``image``?
+  ## True when either one sits in an image directory of the other's install
+  ## (``installImageDirs``). Both are made absolute against the current
+  ## directory first.
+  ##
+  ## This is how a reprobuild CLI image decides whether an inherited
+  ## ``REPRO_PUBLIC_CLI_PATH`` is addressed to it. The variable is exported,
+  ## so it reaches every descendant of the process that set it, including a
+  ## DIFFERENT reprobuild install that a dev-shell hook or a user command
+  ## runs. That install must not adopt another install's engine as its own:
+  ## a Nix-installed ``repro hooks ensure`` run from a dev shell that a
+  ## release archive's ``repro exec`` had started baked the ARCHIVE's engine
+  ## into the hook bodies it wrote, and the checkout's real hooks (written
+  ## by the Nix build) were then refused as modified. Every legitimate setter names an image of the install it
+  ## starts: the portable launcher names ``<prefix>/bin/reprobuild`` for
+  ## images run from ``<prefix>/lib``, the trampoline and a pin hand-over
+  ## name the selected prefix's engine for that prefix's ``bin/repro``, and
+  ## the graph helper names the engine beside it.
+  ##
+  ## Deliberately NOT "at or below the prefix": ``/usr/local/bin/reprobuild``
+  ## is below ``/usr`` and is a different install than ``/usr/bin/repro``.
+  ##
+  ## A path that is a SYMLINK is compared under both spellings, its own and
+  ## its target's: ``~/.local/bin/reprobuild -> /opt/reprobuild/bin/reprobuild``
+  ## names an image of the ``/opt/reprobuild`` install, and on Linux
+  ## ``getAppFilename()`` (``/proc/self/exe``) already answers the target for
+  ## the running image, so without this a link to this install's own engine
+  ## would read as another install's.
+  if candidate.len == 0 or image.len == 0:
+    return false
+  for c in installSpellings(candidate):
+    for i in installSpellings(image):
+      let cDir = parentDir(c)
+      let iDir = parentDir(i)
+      for dir in installImageDirs(i):
+        if sameDirectory(cDir, dir):
+          return true
+      for dir in installImageDirs(c):
+        if sameDirectory(iDir, dir):
+          return true
+  false
+
+proc scopePublicCliPathToInstallOf*(anchors: openArray[string]): string =
+  ## Keep ``$REPRO_PUBLIC_CLI_PATH`` only when it names an image of the
+  ## install one of ``anchors`` belongs to (``namesImageOfSameInstall``);
+  ## otherwise REMOVE it from this process's environment and return the
+  ## removed value ("" when nothing was removed).
+  ##
+  ## Called once, at the entry of every reprobuild CLI image (the engine's
+  ## ``runThinApp`` and the graph helper's ``runGraphHelperApp``) before
+  ## anything reads the variable or starts a child; the thin client applies
+  ## the same predicate itself. Library callers that are not a reprobuild
+  ## install (a project provider, a test binary linking the engine) never
+  ## call it, and keep honouring the variable as the name of the engine
+  ## that started them.
+  ##
+  ## WHY REMOVE, NOT ONLY IGNORE. The variable is exported, so a value set
+  ## by one install (the portable Linux launcher's ``:=``, the graph helper)
+  ## reaches every descendant, including ANOTHER install that a dev-shell
+  ## hook or a user's command runs. Read as-is, that install took the other
+  ## install's engine as its own image: its thin client exec'd it, its
+  ## engine self-spawned it, and ``repro hooks ensure`` baked it into the
+  ## bodies as ``REPRO_INSTALLING_BUILD``.
+  ## Ignoring it in this process is not enough, because this process's own
+  ## children (a provider, which honours it) would inherit the foreign value
+  ## and be redirected in turn. Removed here, this install's children see
+  ## either nothing (and use what this install bakes into them) or what this
+  ## install sets.
+  ##
+  ## A value that names nothing at all is left alone when it is in an image
+  ## directory of this install: ``configuredPublicCliPath`` already ignores
+  ## it, as a stale value of this install's own launcher.
+  let configured = getEnv(PublicCliPathEnvVar)
+  if configured.len == 0:
+    return ""
+  for anchor in anchors:
+    if namesImageOfSameInstall(configured, anchor):
+      return ""
+  delEnv(PublicCliPathEnvVar)
+  configured
+
+proc scopePublicCliPathToRunningInstall*(
+    extraAnchors: openArray[string] = []): string =
+  ## ``scopePublicCliPathToInstallOf`` for THIS process: anchored on its own
+  ## image (``getAppFilename()``, and the declared image source of a staged
+  ## copy) plus ``extraAnchors`` (the source image a development-mode daemon
+  ## was staged from, which it declares only after start-up).
+  var anchors = @[declaredRunningImageSource()]
+  try:
+    anchors.add(getAppFilename())
+  except CatchableError:
+    discard
+  for anchor in extraAnchors:
+    anchors.add(anchor)
+  scopePublicCliPathToInstallOf(anchors)

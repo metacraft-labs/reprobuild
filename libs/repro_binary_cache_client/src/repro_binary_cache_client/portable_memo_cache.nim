@@ -71,7 +71,10 @@ import ../../../repro_build_engine/src/repro_build_engine/platform as enginePlat
 
 const
   MemoCacheToolchain* = "reprobuild-memo"
-  MemoCacheVersion* = "3"
+  MemoCacheVersion* = "4"
+    ## "4" with `rbpm-v4` (a probed file states its executable bit): no
+    ## lookup fetches a v3 path set, whose probes of executable files read
+    ## `file` and could match a consumer whose file is not executable.
     ## "3" with `rbpm-v3`: legacy path sets would otherwise keep occupying
     ## the per-weak-fingerprint slots that v3 path sets publish into, and
     ## every lookup would fetch them only to skip them.
@@ -288,28 +291,48 @@ proc removeQuietly(dir: string) =
   try: removeDir(extendedPath(dir))
   except CatchableError: discard
 
+type
+  FetchState = enum
+    fsFetched     ## extracted into the requested directory
+    fsAbsent      ## every endpoint answered that the key does not exist
+    fsUnreadable  ## anything else: transport, trust, verification, extraction
+
+  FetchResult = object
+    state: FetchState
+    reason: string
+      ## Why nothing was extracted; empty when fetched.
+
 proc fetchEntry(remote: MemoRemote; identity: CacheEntryIdentity;
-                extractDir: string): bool =
-  ## Fetch one entry and extract its prefix. ``false`` on any miss or
-  ## transport failure. Each fetch uses a fresh client store: a path-set slot
-  ## is the one kind of key whose content can change, and a warm local index
-  ## would keep answering with what it saw first.
+                extractDir: string): FetchResult =
+  ## Fetch one entry and extract its prefix. A miss is ``fsAbsent`` only
+  ## when every endpoint answered that the key does not exist; every other
+  ## failure is ``fsUnreadable``, so a caller that treats an absent key as
+  ## free (a path-set slot) never takes an entry it could not read for one.
+  ## Each fetch uses a fresh client store: a path-set slot is the one kind of
+  ## key whose content can change, and a warm local index would keep
+  ## answering with what it saw first.
   let store = freshDir(remote, "store")
   try:
     createDir(extendedPath(store))
     let res = substituteInProcess(deriveCacheEntryKeyHex(identity), store,
       remote.endpoints)
-    if not res.ok or res.outcomes.len == 0:
-      return false
+    if not res.ok:
+      return FetchResult(
+        state: (if res.rootAbsent: fsAbsent else: fsUnreadable),
+        reason: res.reason)
+    if res.outcomes.len == 0:
+      return FetchResult(state: fsUnreadable,
+        reason: "the substitution produced no entry")
     let root = res.outcomes[^1]
     if root.casPath.len == 0 or not fileExists(root.casPath):
-      return false
+      return FetchResult(state: fsUnreadable,
+        reason: "the substituted entry's archive is not in the client store")
     let archive = readFile(root.casPath)
     removeDir(extendedPath(extractDir))
     extractPrefix(archive.toOpenArrayByte(0, archive.high), extractDir)
-    true
-  except CatchableError:
-    false
+    FetchResult(state: fsFetched)
+  except CatchableError as err:
+    FetchResult(state: fsUnreadable, reason: err.msg)
   finally:
     removeQuietly(store)
 
@@ -329,6 +352,9 @@ proc publishEntry(remote: MemoRemote; identity: CacheEntryIdentity;
 type
   SlotState = enum
     ssMissing   ## nothing published there: the slot is free
+    ssUnreadable
+      ## no path set was read, and the cache did not say the slot is free
+      ## (transport, trust, verification): neither free nor anyone's
     ssCorrupt   ## occupied, but its path set does not decode
     ssLegacy    ## occupied by an `rbps-v1` path set: well formed, refused
     ssPresent
@@ -336,6 +362,8 @@ type
   SlotRead = object
     state: SlotState
     pathSet: PathSet
+    reason: string
+      ## Why an ``ssUnreadable`` slot could not be read.
 
 proc fetchPathSetSlot(remote: MemoRemote; weakHex: string; slot: int):
     SlotRead =
@@ -346,8 +374,13 @@ proc fetchPathSetSlot(remote: MemoRemote; weakHex: string; slot: int):
   ## publisher, and then never offered to a lookup.)
   let dir = freshDir(remote, "slot")
   defer: removeQuietly(dir)
-  if not fetchEntry(remote, pathSetSlotIdentity(remote, weakHex, slot), dir):
-    return SlotRead(state: ssMissing)
+  let fetched = fetchEntry(remote, pathSetSlotIdentity(remote, weakHex, slot),
+    dir)
+  case fetched.state
+  of fsAbsent: return SlotRead(state: ssMissing)
+  of fsUnreadable:
+    return SlotRead(state: ssUnreadable, reason: fetched.reason)
+  of fsFetched: discard
   try:
     let raw = readFile(extendedPath(dir / StagedPathSetName))
     SlotRead(state: ssPresent,
@@ -357,16 +390,25 @@ proc fetchPathSetSlot(remote: MemoRemote; weakHex: string; slot: int):
   except CatchableError:
     SlotRead(state: ssCorrupt)
 
+proc unreadableSlotReason(slot: int; read: SlotRead): string =
+  "path-set slot " & $slot & " cannot be read (" & read.reason & ")"
+
 proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string;
-                              legacy: var int): seq[PathSet] =
+                              legacy: var int; unreadable: var string):
+    seq[PathSet] =
   ## Every candidate path set published for ``weakHex``: slots are filled in
   ## order, so the first missing slot ends the walk. A corrupt slot is
   ## skipped, never trusted and never treated as free; so is a legacy
-  ## ``rbps-v1`` one, counted in ``legacy`` so a miss can name it.
+  ## ``rbps-v1`` one, counted in ``legacy`` so a miss can name it. A slot
+  ## that cannot be read also ends the walk (whether a later slot exists is
+  ## unknown), and ``unreadable`` names it so a miss can say why.
   for slot in 0 ..< MaxPathSetSlots:
     let read = fetchPathSetSlot(remote, weakHex, slot)
     case read.state
     of ssMissing: break
+    of ssUnreadable:
+      unreadable = unreadableSlotReason(slot, read)
+      break
     of ssCorrupt: continue
     of ssLegacy:
       inc legacy
@@ -376,7 +418,8 @@ proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string;
 proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string):
     seq[PathSet] =
   var legacy = 0
-  remoteCandidatePathSets(remote, weakHex, legacy)
+  var unreadable = ""
+  remoteCandidatePathSets(remote, weakHex, legacy, unreadable)
 
 # --- lookup ------------------------------------------------------------------
 
@@ -396,7 +439,9 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
   ## store-path basename they name, once, so the resolver can ask the store
   ## about them in one batch rather than once per input.
   var legacy = 0
-  let candidates = remoteCandidatePathSets(remote, weakHex, legacy)
+  var unreadable = ""
+  let candidates = remoteCandidatePathSets(remote, weakHex, legacy,
+    unreadable)
   if nixStore != nil and nixStorePrefetch != nil:
     var basenames: seq[string] = @[]
     for pathSet in candidates:
@@ -412,10 +457,13 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
       nixStorePrefetch(basenames)
   if candidates.len == 0:
     result.reason =
-      if legacy > 0:
+      if unreadable.len > 0:
+        "no candidate path set could be read: " & unreadable
+      elif legacy > 0:
         "refused: the only path sets published for this weak fingerprint " &
-          "are in a legacy format (" & LegacyPathSetTag & " or " &
-          LegacyV2PathSetTag & "), from before the published-trace record " &
+          "are in a legacy format (" & LegacyPathSetTag & ", " &
+          LegacyV2PathSetTag & " or " & LegacyV3PathSetTag &
+          "), from before the published-trace record " &
           MemoTag & "; they are not used across hosts"
       else:
         "no path set published for this weak fingerprint"
@@ -428,9 +476,15 @@ proc lookupRemoteMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
     let psHash = pathSetHash(pathSet)
     let dir = freshDir(remote, "record")
     defer: removeQuietly(dir)
-    if not fetchEntry(remote,
-        memoRecordIdentity(remote, weakHex, psHash, strong.get()), dir):
+    let fetched = fetchEntry(remote,
+      memoRecordIdentity(remote, weakHex, psHash, strong.get()), dir)
+    case fetched.state
+    of fsAbsent: continue
+    of fsUnreadable:
+      refusals.add("the record for a matching path set cannot be read (" &
+        fetched.reason & ")")
       continue
+    of fsFetched: discard
     let verdict = verifyStagedEntry(dir, weakHex, psHash, strong.get(),
       requireOutputs = false)
     if verdict.record.isNone:
@@ -462,9 +516,13 @@ proc restoreMemoOutputs*(remote: MemoRemote; record: PortableMemoRecord;
   let psHash = pathSetHash(record.pathSet)
   let dir = freshDir(remote, "outputs")
   defer: removeQuietly(dir)
-  if not fetchEntry(remote, memoOutputsIdentity(remote, record.weakHex,
-      psHash, record.strongHex), dir):
-    return "no outputs published for this record"
+  let fetched = fetchEntry(remote, memoOutputsIdentity(remote,
+    record.weakHex, psHash, record.strongHex), dir)
+  case fetched.state
+  of fsAbsent: return "no outputs published for this record"
+  of fsUnreadable:
+    return "the record's outputs cannot be read (" & fetched.reason & ")"
+  of fsFetched: discard
   let verdict = verifyStagedEntry(dir, record.weakHex, psHash,
     record.strongHex, requireOutputs = true)
   if verdict.record.isNone:
@@ -485,6 +543,22 @@ proc restoreMemoOutputs*(remote: MemoRemote; record: PortableMemoRecord;
 
 # --- publish -----------------------------------------------------------------
 
+proc publishTargetRemote(remote: MemoRemote): MemoRemote =
+  ## `remote` reading only the cache it publishes to. A record is
+  ## discoverable on a cache only when that cache holds a path-set slot
+  ## naming it, so the slot a publish looks for, writes and confirms is read
+  ## there and nowhere else: a matching slot on another trusted cache says
+  ## nothing about what this cache's consumers can find. Lookups keep every
+  ## trusted endpoint. The publish endpoint is matched against the trusted
+  ## endpoints by URL, ignoring a trailing `/`; when none is it, the result
+  ## has no endpoints and no slot can be confirmed.
+  result = remote
+  result.endpoints = @[]
+  let target = remote.publishEndpoint.strip(leading = false, chars = {'/'})
+  for endpoint in remote.endpoints:
+    if endpoint.baseUrl.strip(leading = false, chars = {'/'}) == target:
+      result.endpoints.add(endpoint)
+
 proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
                   record: PortableMemoRecord; withOutputs = true):
     MemoPublishAttempt =
@@ -496,6 +570,17 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
   result.slot = -1
   if not remote.canPublish:
     result.reason = "no publisher keypair"
+    return
+  # The path-set slot that makes a record discoverable is read back from
+  # the cache it is published to, so that cache must be one this host
+  # substitutes from. Checked before anything is uploaded: a record without
+  # a slot is never found.
+  let own = publishTargetRemote(remote)
+  if own.endpoints.len == 0:
+    result.reason = "refusing to publish: the cache it would go to (" &
+      remote.publishEndpoint & ") is not among the configured substitution " &
+      "endpoints, so the path-set slot that makes a record discoverable " &
+      "cannot be read back"
     return
   let psHash = pathSetHash(record.pathSet)
   let recordId = memoRecordIdentity(remote, record.weakHex, psHash,
@@ -524,12 +609,19 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
     if not published.ok:
       result.reason = published.reason
       return
-    # Discoverability.
+    # Discoverability, on the cache the record was published to (`own`).
     removeDir(extendedPath(stage))
     createDir(extendedPath(stage))
     writeBytes(stage / StagedPathSetName, encodePathSet(record.pathSet))
     for slot in 0 ..< MaxPathSetSlots:
-      let held = fetchPathSetSlot(remote, record.weakHex, slot)
+      let held = fetchPathSetSlot(own, record.weakHex, slot)
+      # A slot that cannot be read is neither free nor ours: writing into it
+      # could replace another path set, and skipping past it could leave
+      # this one after a free slot, where no lookup walks.
+      if held.state == ssUnreadable:
+        result.reason = "record published, path set not: " &
+          unreadableSlotReason(slot, held)
+        return
       if held.state != ssMissing:
         if held.state == ssPresent and pathSetHash(held.pathSet) == psHash:
           result.ok = true
@@ -543,11 +635,22 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
         return
       # Another publisher may have taken the same free slot a moment
       # earlier or later; only a slot that reads back as ours counts.
-      let confirm = fetchPathSetSlot(remote, record.weakHex, slot)
+      let confirm = fetchPathSetSlot(own, record.weakHex, slot)
       if confirm.state == ssPresent and
           pathSetHash(confirm.pathSet) == psHash:
         result.ok = true
         result.slot = slot
+        return
+      if confirm.state == ssUnreadable:
+        result.reason = "record published, path set written but not " &
+          "confirmed: " & unreadableSlotReason(slot, confirm)
+        return
+      # Free straight after our own accepted write (a cache whose reads lag
+      # its writes, or that cached the 404): going on would write the next
+      # slot too, a duplicate or a path set after a free slot.
+      if confirm.state == ssMissing:
+        result.reason = "record published, path set written but not " &
+          "confirmed: path-set slot " & $slot & " still reads as free"
         return
     result.reason = "record published, but all " & $MaxPathSetSlots &
       " path-set slots for its weak fingerprint hold other path sets"

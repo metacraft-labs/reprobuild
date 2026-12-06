@@ -17,6 +17,7 @@ import ./writer_identity
 import ./protocol
 import ./stats_store
 import ./lease_registry
+import ./lease_reap_worker
 import ./instance_registry
 import ./caller_cgroup
 import ./ipc
@@ -1907,6 +1908,7 @@ proc handleLeaseRenew(socket: IpcConn; config: UserDaemonConfig;
 
 proc handleServiceConverge(socket: IpcConn; config: UserDaemonConfig;
                            instances: var ServiceInstanceRegistry;
+                           instancesGuard: ServiceInstanceRegistryGuard;
                            request: DaemonServiceConvergeRequest) =
   ## Shared-Development-Services L7 (§4.5) converge handler: resolve
   ## `(identity, scope, environment)` against the instance registry,
@@ -1920,16 +1922,22 @@ proc handleServiceConverge(socket: IpcConn; config: UserDaemonConfig;
   ## satisfy that clause without ever exercising a rebuild.
   ##
   ## The accept loop is single-threaded and sequential (one
-  ## `handleClient` at a time), so a `var` registry needs no lock; the
-  ## comment is here because adding a worker thread to that loop would
-  ## break this assumption silently.
-  let response =
-    try:
-      applyServiceConverge(instances, request)
-    except CatchableError as err:
-      DaemonServiceConvergeResponse(ok: false,
-        outcome: outcomeWord(scoRefuseUnknownHolders),
-        diagnostic: "service converge raised: " & err.msg)
+  ## `handleClient` at a time), but the lease reaper's sweep is NOT on that
+  ## thread: it runs on the reap worker (Ephemeral-State-Leases §4.5, so a
+  ## hung provider request cannot stop this loop), and its instance-reap
+  ## handler stops instances and drops them from this registry. So the
+  ## converge runs under `instancesGuard`, which the handler holds across
+  ## its whole stop-and-forget: a converge can never attach to an instance
+  ## a sweep is in the middle of killing (Shared-Development-Services §4.5).
+  ## The socket write stays outside the lock.
+  var response: DaemonServiceConvergeResponse
+  try:
+    withServiceInstanceRegistry(instancesGuard):
+      response = applyServiceConverge(instances, request)
+  except CatchableError as err:
+    response = DaemonServiceConvergeResponse(ok: false,
+      outcome: outcomeWord(scoRefuseUnknownHolders),
+      diagnostic: "service converge raised: " & err.msg)
   socket.writeFrame(udkServiceConvergeAck,
     serviceConvergeResponseBody(response))
   logLine(config.logPath, "service converge holder=" & request.holderId &
@@ -1940,16 +1948,19 @@ proc handleServiceConverge(socket: IpcConn; config: UserDaemonConfig;
 
 proc handleServiceRelease(socket: IpcConn; config: UserDaemonConfig;
                           instances: var ServiceInstanceRegistry;
+                          instancesGuard: ServiceInstanceRegistryGuard;
                           request: DaemonServiceReleaseRequest) =
   ## L7 (§4.5) release handler: drop ONE holder, and stop the instance
-  ## only when that holder was the last.
-  let response =
-    try:
-      applyServiceRelease(instances, request)
-    except CatchableError as err:
-      DaemonServiceReleaseResponse(ok: false,
-        outcome: outcomeWord(srlRefuseUnknownHolders),
-        diagnostic: "service release raised: " & err.msg)
+  ## only when that holder was the last. Under `instancesGuard` for the
+  ## reason `handleServiceConverge` gives.
+  var response: DaemonServiceReleaseResponse
+  try:
+    withServiceInstanceRegistry(instancesGuard):
+      response = applyServiceRelease(instances, request)
+  except CatchableError as err:
+    response = DaemonServiceReleaseResponse(ok: false,
+      outcome: outcomeWord(srlRefuseUnknownHolders),
+      diagnostic: "service release raised: " & err.msg)
   socket.writeFrame(udkServiceReleaseAck,
     serviceReleaseResponseBody(response))
   logLine(config.logPath, "service release holder=" & request.holderId &
@@ -1970,11 +1981,13 @@ proc handleLeaseReapProviders(socket: IpcConn; config: UserDaemonConfig;
   ## (reprobuild-pm/issues/2026-10-14-no-production-path-enables-the-daemons-session-reap-transport.md):
   ## ``registerLeaseReapProvider`` had no caller in the shipped tree.
   ##
-  ## THE REGISTRY IS A MODULE GLOBAL AND IS NOT LOCKED, which is sound here and
-  ## only here: this handler runs on the event-loop thread, between accepts, and
-  ## so does the reap tick (``runScopedLeaseReapTick``) — the writer and the
-  ## reader are the same thread. Build and watch work runs in detached
-  ## PROCESSES, which share no globals with the loop.
+  ## THE REGISTRY IS A MODULE GLOBAL UNDER A LOCK (``lease_registry``'s
+  ## ``leaseReapProvidersLock``). This handler writes it on the event-loop
+  ## thread, and the sweep reads it on the reap worker
+  ## (``lease_reap_worker``), which runs the sweep off this thread so a hung
+  ## provider request cannot stop the loop (Ephemeral-State-Leases §4.5). The
+  ## lock is held for the table operation only, never across a provider
+  ## request, so a registration never waits on a sweep.
   ##
   ## VALIDATION IS A REFUSAL, NOT A FILTER, and it is exactly the test the
   ## TRANSPORT will later apply (``leaseReapProviderRefusal`` ->
@@ -2768,6 +2781,7 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
                   generation: string; shuttingDown: var bool;
                   sessions: var seq[UserDaemonSession];
                   instances: var ServiceInstanceRegistry;
+                  instancesGuard: ServiceInstanceRegistryGuard;
                   devRestart: DevRestartState) =
   # Both request-side reads are bounded: the accept loop is single-threaded,
   # so a client that connects and then goes quiet must not be able to starve
@@ -2900,7 +2914,7 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
         socket.writeFrame(udkError, errorBody(
           "malformed udkServiceConverge body: " & err.msg))
         return
-    handleServiceConverge(socket, config, instances, request)
+    handleServiceConverge(socket, config, instances, instancesGuard, request)
   of udkServiceRelease:
     let request =
       try:
@@ -2909,7 +2923,7 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
         socket.writeFrame(udkError, errorBody(
           "malformed udkServiceRelease body: " & err.msg))
         return
-    handleServiceRelease(socket, config, instances, request)
+    handleServiceRelease(socket, config, instances, instancesGuard, request)
   of udkLeaseReapProviders:
     let request =
       try:
@@ -3078,11 +3092,17 @@ proc launchWithFork(exe: string; config: UserDaemonConfig)
 proc performDevSelfRestart(config: UserDaemonConfig;
                            listener: var IpcListener;
                            daemonLock: var UserDaemonLock;
-                           state: var DevRestartState): bool =
+                           state: var DevRestartState;
+                           beforeLaunch: proc () {.closure.} = nil): bool =
+  ## `beforeLaunch` runs once the successor's image is staged and before it
+  ## is launched: whatever must be finished before a second daemon can start
+  ## on the same state (the lease reap sweep, §4.5) is finished there.
   state.restartPending = true
   discard flushStatsObservations()
   let runId = newRestartRunId()
   let staged = stageDevDaemonBinary(state.sourceImagePath, config, runId)
+  if beforeLaunch != nil:
+    beforeLaunch()
   var nextConfig = config
   nextConfig.daemonExe = staged.imagePath
   nextConfig.sourceExe = state.sourceImagePath
@@ -3151,14 +3171,27 @@ proc reportOnce(state: var LeaseReapTickState; config: UserDaemonConfig;
     return
   logLine(config.logPath, message)
 
-proc runScopedLeaseReapTick(config: UserDaemonConfig;
-                            state: var LeaseReapTickState;
-                            instances: ptr ServiceInstanceRegistry) =
-  ## Ephemeral-State-Leases L4 (§4.2): run ONE wall-clock reap sweep against
-  ## this daemon's scoped lease store. Best-effort — a reap must never wedge
-  ## the event loop or crash the daemon, so all errors are logged + swallowed.
-  ## The store is on disk, so this is correct on the FIRST tick after a
-  ## restart (an expired record left by a prior instance is reaped here).
+proc logLeaseReapTickOutcome(config: UserDaemonConfig;
+                             state: var LeaseReapTickState;
+                             outcome: LeaseReapTickOutcome) =
+  ## Ephemeral-State-Leases L4 (§4.2): LOG one reap tick — a sweep the reap
+  ## worker finished, or a tick that found the previous sweep still running
+  ## (§4.5). Best-effort: a log write must never stop the daemon, so every
+  ## error is swallowed.
+  ##
+  ## THE VERDICT IS ALREADY RECORDED, AND NOT BY THIS PROC. The worker's
+  ## ``runAndRecordLeaseReapTick`` and the loop's
+  ## ``recordLeaseReapSweepStillRunning`` decide and persist the tick's
+  ## standing verdict before handing back only what to log, which is what
+  ## makes a reaper that is not working visible to ``repro health``. The
+  ## de-duplication above is precisely why that record is not optional: after
+  ## the first report a permanently stuck reaper says NOTHING here at all, so
+  ## the log stops being evidence of its own state.
+  ##
+  ## WHY LOGGING STAYS ON THE LOOP'S THREAD while the sweep moved to the
+  ## worker: ``reportOnce``'s de-duplication set and the log file are the
+  ## loop's, and the worker hands its outcome back as plain values, so no
+  ## logging state is shared between threads.
   ##
   ## A record the sweep could not reap comes back as a FINDING rather than as
   ## a raise — see ``reapOnce``'s "one unhandleable record must not abort the
@@ -3166,74 +3199,40 @@ proc runScopedLeaseReapTick(config: UserDaemonConfig;
   ## (``scanStateRecords``) reports a newer repro's record as foreign and
   ## quarantines a corrupt one instead of raising, and those come back through
   ## ``leaseReapFindings`` too — reported even on a tick that reaped nothing,
-  ## since the findings loop below does not depend on ``reapedCount``.
-  ## ``outcome.raised`` is therefore set only by a WHOLE-SWEEP failure (an
-  ## unreadable store root), which is equally unfixable-by-retrying and so is
+  ## since the findings loop below does not depend on ``reapedCount``. So does
+  ## a hung sweep, once per record and request it hangs on.
+  ## ``outcome.raised`` is set only by a WHOLE-SWEEP failure (an unreadable
+  ## store root), which is equally unfixable-by-retrying and so is
   ## deduplicated on the same terms.
   ##
-  ## Shared-Development-Services L7 (§4.5): "an instance is reaped when its
-  ## last lease lapses". A shared service INSTANCE record lives in THIS store
-  ## — one root, deliberately, see ``serviceInstanceStoreRoot`` — so this
-  ## tick is where that clause is honoured. The real instance-reap handler is
-  ## installed for the duration of the sweep and the DECLINING one
-  ## (``repro_resources/service_registry``'s) restored afterwards, so nothing
-  ## outside this tick can remove an instance record while its process is
-  ## still running. The handler is scoped to the sweep rather than installed
-  ## once at startup because it has to reach THIS daemon's registry object:
-  ## stopping the process without dropping the in-memory entry would leave
-  ## the next ``repro up`` attaching a consumer to a process this tick had
-  ## just killed.
-  ##
-  ## THE VERDICT IS RECORDED BY THE SWEEP, NOT BY THIS LOGGING.
-  ## ``runAndRecordLeaseReapTick`` runs the sweep and persists its verdict in
-  ## one step and returns only what to log, which is what makes a reaper that
-  ## is not working visible to ``repro health``. The de-duplication above is
-  ## precisely why that record is not optional: after the first report a
-  ## permanently stuck reaper says NOTHING at all, so the log stops being
-  ## evidence of its own state.
-  ##
-  ## Everything in the inner ``try`` is therefore best-effort reporting around
-  ## an outcome already decided and already on disk. Each logging call is
-  ## individually guarded, including the ``reportOnce`` calls — ``reportOnce``
-  ## writes to the log too, so the arm that reports a failure can fail the
-  ## same way, and this proc is called from the startup sweep and from the
-  ## event loop, neither of which wraps it. An escape there would stop the
-  ## daemon over a log write.
-  ##
-  ## THE OUTER ``try`` CARRIES ONLY A ``finally``, which is the whole reason
-  ## the sweep can sit inside it: it uninstalls the instance handler whatever
-  ## happens, and it catches NOTHING, so a whole-sweep raise propagates
-  ## exactly as it does without the handler scoping. The sweep is not made
-  ## best-effort by being lexically inside a ``try``.
-  installServiceInstanceReapHandler(instances)
+  ## Each logging call is individually guarded, including the ``reportOnce``
+  ## calls — ``reportOnce`` writes to the log too, so the arm that reports a
+  ## failure can fail the same way, and this proc is called from the event
+  ## loop, which does not wrap it. An escape here would stop the daemon over
+  ## a log write.
   try:
-    let outcome = runAndRecordLeaseReapTick(daemonLeaseScope(config),
-      overrideRoot = config.leaseStoreRoot)
-    try:
-      if outcome.raised:
-        reportOnce(state, config, "sweep\x00" & outcome.failure,
-          "lease reap tick error (reported once per daemon run): " &
-            outcome.failure)
-      else:
-        if outcome.reapedCount > 0:
-          logLine(config.logPath, "lease reap tick reaped=" &
-            $outcome.reapedCount & " kept=" & $outcome.keptCount &
-            " unreapable=" & $outcome.failedCount & " scope=" &
-            (if config.systemScope: "system" else: "user"))
-        for finding in outcome.findings:
-          reportOnce(state, config, finding.signature,
-            "lease reap tick (reported once per daemon run) " & finding.line)
-      if outcome.healthWriteError.len > 0:
-        reportOnce(state, config, "health-write\x00" & outcome.healthWriteError,
-          "lease reap tick health not recorded (reported once per daemon run): " &
-            outcome.healthWriteError)
-    except CatchableError:
-      # Nowhere left to report a reporting failure, and nothing depends on it:
-      # the tick's verdict is already written, and it is the thing
-      # ``repro health`` actually reads.
-      discard
-  finally:
-    uninstallServiceInstanceReapHandler()
+    if outcome.raised:
+      reportOnce(state, config, "sweep\x00" & outcome.failure,
+        "lease reap tick error (reported once per daemon run): " &
+          outcome.failure)
+    else:
+      if outcome.reapedCount > 0:
+        logLine(config.logPath, "lease reap tick reaped=" &
+          $outcome.reapedCount & " kept=" & $outcome.keptCount &
+          " unreapable=" & $outcome.failedCount & " scope=" &
+          (if config.systemScope: "system" else: "user"))
+      for finding in outcome.findings:
+        reportOnce(state, config, finding.signature,
+          "lease reap tick (reported once per daemon run) " & finding.line)
+    if outcome.healthWriteError.len > 0:
+      reportOnce(state, config, "health-write\x00" & outcome.healthWriteError,
+        "lease reap tick health not recorded (reported once per daemon run): " &
+          outcome.healthWriteError)
+  except CatchableError:
+    # Nowhere left to report a reporting failure, and nothing depends on it:
+    # the tick's verdict is already written, and it is the thing
+    # ``repro health`` actually reads.
+    discard
 
 proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
   # A daemon started by hand may have been given relative flags; its dev
@@ -3266,15 +3265,6 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
   var daemonLock = acquireUserDaemonLock(config)
   defer:
     releaseUserDaemonLock(daemonLock)
-  # L4/L5 (§4.2): close the reap transport's pooled provider sessions on the
-  # way out, and forget the registered artifacts. The pool holds a live
-  # provider CHILD per artifact the tick reaped over, so a daemon that exited
-  # without this would orphan every one of them — and the registration is
-  # in-memory anyway, so a successor re-learns it from the records it sweeps
-  # or from the next consuming `repro run`.
-  defer:
-    try: clearLeaseReapProviders() except CatchableError: discard
-
   let restartChild =
     config.devMode and config.previousStagedGenerationDir.len > 0
   if not restartChild:
@@ -3346,18 +3336,92 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
   # L4 (§4.2): the wall-clock reaper tick. The event loop is otherwise
   # event-driven (it only wakes on a client or the dev-restart poll); the
   # tick is the one new capability. We cap the poll timeout at the reap
-  # cadence so a lapsed lease is swept promptly even with NO client traffic,
-  # and run the sweep BETWEEN accepts so socket handling is never stalled by
-  # a reap (a reap is a bounded store scan; it runs on the loop thread only
-  # when no client is waiting, so it cannot wedge an in-flight client).
+  # cadence so a lapsed lease is swept promptly even with NO client traffic.
+  #
+  # THE LOOP DECIDES WHEN A TICK IS DUE; THE REAP WORKER SWEEPS
+  # (`lease_reap_worker`, Ephemeral-State-Leases §4.5 "A sweep that does not
+  # finish counts against the reaper"). Provider requests carry no deadline,
+  # so a sweep can wait on one forever. Run here, between accepts, such a
+  # sweep stopped the loop itself: no further tick, no verdict, no answer to
+  # `status` or `stop`. On the worker it stops only itself, and each tick
+  # that finds it still running is recorded as unsuccessful — naming the
+  # record and the request it waits on — so `repro health` reports it.
+  #
+  # The instance registry is handed to the worker through a shared-memory
+  # guard rather than by address: the worker's instance-reap handler and this
+  # loop's converge/release handlers both mutate it, and a worker abandoned on
+  # shutdown may outlive this frame (`instance_registry`,
+  # `ServiceInstanceRegistryGuard`).
   let leaseReapMs = leaseReapIntervalMs()
   var lastLeaseReapMs = nowUnixMs()
   var leaseReapState = initLeaseReapTickState()
-  # Run an initial sweep at startup so a restart resumes reaping immediately
-  # (an expired record left by a crashed/stopped prior instance is reaped on
-  # the first pass rather than after a full interval).
-  if leaseReapMs > 0:
-    runScopedLeaseReapTick(config, leaseReapState, addr instances)
+  let instancesGuard = newServiceInstanceRegistryGuard(addr instances)
+  let leaseReapWorker =
+    if leaseReapMs > 0:
+      startLeaseReapWorker(daemonLeaseScope(config), config.leaseStoreRoot,
+        instancesGuard)
+    else:
+      nil
+  var leaseReapStopped = false
+  proc stopLeaseReap() =
+    # On the way out stop the worker WITHOUT waiting for a sweep that may
+    # never finish (§4.5): a short grace, then the worker is abandoned.
+    # A dev self-restart does this BEFORE it launches its successor, whose
+    # startup sweep would otherwise run on the same store alongside this one
+    # for up to that grace, and whose verdict writes would interleave with
+    # this one's (the verdict lock serialises only one process's threads).
+    # Idempotent: the restart path and the `defer` below both call it. Then:
+    #
+    #   * detach the instance registry, which is about to go out of scope,
+    #     so an abandoned worker's handler declines instead of reaching it;
+    #   * close the reap transport's pooled provider sessions and forget the
+    #     registered artifacts (L4/L5, §4.2). The pool holds a live provider
+    #     CHILD per artifact the tick reaped over, so a daemon that exited
+    #     without this would orphan every one of them — and the registration
+    #     is in-memory anyway, so a successor re-learns it from the records it
+    #     sweeps or from the next consuming `repro run`. An ABANDONED worker
+    #     may be inside a request on one of those sessions, and the pool is
+    #     the sweeping thread's, so then only the registration is dropped;
+    #     the children see end-of-file when this process exits.
+    if leaseReapStopped:
+      return
+    leaseReapStopped = true
+    let joined = stopLeaseReapWorker(leaseReapWorker)
+    if not joined:
+      try:
+        logLine(config.logPath, "lease reap sweep still running at " &
+          "shutdown; not waiting for it (the store keeps every record it " &
+          "has not reaped for the next daemon)")
+      except CatchableError:
+        discard
+    detachServiceInstanceRegistry(instancesGuard)
+    if joined:
+      freeServiceInstanceRegistryGuard(instancesGuard)
+    try: clearLeaseReapProviders(closePool = joined) except CatchableError: discard
+  defer:
+    stopLeaseReap()
+
+  proc collectLeaseReapOutcome() =
+    ## Log the sweep the worker finished since the last look, if any.
+    if leaseReapWorker == nil:
+      return
+    let finished = takeLeaseReapOutcome(leaseReapWorker)
+    if finished.isSome:
+      logLeaseReapTickOutcome(config, leaseReapState, finished.get)
+
+  proc leaseReapTick() =
+    ## A tick is due: hand the worker a sweep, or record that the previous
+    ## one is still running (and log that).
+    let stillRunning = requestLeaseReapSweep(leaseReapWorker)
+    if stillRunning.isSome:
+      logLeaseReapTickOutcome(config, leaseReapState, stillRunning.get)
+
+  # An initial sweep at startup, so a restart resumes reaping immediately (an
+  # expired record left by a crashed/stopped prior instance is reaped on the
+  # first pass rather than after a full interval). Like every sweep it runs on
+  # the worker; the loop starts serving at once.
+  if leaseReapWorker != nil:
+    leaseReapTick()
 
   # Distributed-Execution M0: the hosted background service (peer cache).
   # Started after the endpoint is bound, so a client that sees the daemon
@@ -3403,12 +3467,15 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
         activeSessionTallyFor(config), devRestart))
       # The successor binds the service's listen port; free it first.
       stopBackgroundService()
-      if performDevSelfRestart(config, listener, daemonLock, devRestart):
+      if performDevSelfRestart(config, listener, daemonLock, devRestart,
+                               stopLeaseReap):
         selfRestarting = true
         return 0
-    if leaseReapMs > 0 and nowUnixMs() - lastLeaseReapMs >= leaseReapMs:
-      runScopedLeaseReapTick(config, leaseReapState, addr instances)
+    collectLeaseReapOutcome()
+    if leaseReapWorker != nil and
+        nowUnixMs() - lastLeaseReapMs >= leaseReapMs:
       lastLeaseReapMs = nowUnixMs()
+      leaseReapTick()
     var pollMs = int(devRestartPollIntervalMs())
     if leaseReapMs > 0 and leaseReapMs < pollMs:
       pollMs = leaseReapMs           # wake in time for the next reap tick
@@ -3434,7 +3501,7 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
     var client = listener.acceptIpc()
     try:
       handleClient(client, config, startedAt, generation, shuttingDown,
-        sessions, instances, devRestart)
+        sessions, instances, instancesGuard, devRestart)
     except CatchableError as err:
       logLine(config.logPath, "client error: " & err.msg)
       try:

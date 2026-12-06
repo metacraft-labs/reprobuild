@@ -24,7 +24,7 @@
 ## finalize raises the structured ``EVariantNotResolved`` error rather
 ## than returning the default value silently.
 
-import std/[algorithm, options, os, strutils, tables]
+import std/[algorithm, options, os, sets, strutils, tables]
 
 import ./types
 import ./context
@@ -838,16 +838,32 @@ proc buildPackageDecls(parentPackages: openArray[string]): seq[PackageDecl] =
   ## Build the solver-side ``PackageDecl`` list from the pending
   ## dependency registry. We emit:
   ##
-  ##   * One ``PackageDecl`` per parent package that declared at least
-  ##     one dependency; the parent has a synthetic ``["0.1.0"]``
-  ##     version (the solver never reads the parent's own version, but
-  ##     ``package_chosen`` cardinality requires at least one candidate).
   ##   * One ``PackageDecl`` per unique depended-on package, with a
   ##     versions list that contains the smallest-satisfying version
-  ##     of every range the dependency was declared with. This keeps
-  ##     the encoding small while still allowing per-arm selection
-  ##     when ``case variant.value:`` selects between two distinct
-  ##     packages (e.g. ``gcc`` vs ``clang``).
+  ##     of every range the dependency was declared with (or the one
+  ##     pinned version, for a develop checkout or a committed lock).
+  ##     This keeps the encoding small while still allowing per-arm
+  ##     selection when ``case variant.value:`` selects between two
+  ##     distinct packages (e.g. ``gcc`` vs ``clang``).
+  ##   * The dependency edges of every parent package — one that declared
+  ##     at least one dependency.
+  ##
+  ## PARENTS AND DEPENDENCIES SHARE ONE NAMESPACE. A name is one solver
+  ## package, whichever side of an edge it appears on. A parent that is
+  ## also depended on (a recipe whose ``package`` identifier is spelled
+  ## exactly like the ``uses:`` selector that names it, e.g. ``isonim``)
+  ## gets its edges attached to its dependency declaration, and so keeps
+  ## that declaration's version — the pin, or the range-derived
+  ## candidates. Only a parent nothing depends on gets a declaration of
+  ## its own, with the synthetic ``["0.1.0"]`` version: no edge reads
+  ## that version, and ``package_chosen`` cardinality requires at least
+  ## one candidate.
+  ##
+  ## Emitting both used to give the one name two contradictory
+  ## declarations; the encoder's per-name candidate table kept the later
+  ## (the parent's ``0.1.0``) while the pin was asserted as a fact, so
+  ## every pin but ``0.1.0`` was UNSAT — with a diagnostic that named
+  ## neither the package nor the version.
   ##
   ## Conditional gates from ``case variant.value:`` arms land as
   ## ``ConditionalGate`` on the dependency record so the solver only
@@ -932,30 +948,17 @@ proc buildPackageDecls(parentPackages: openArray[string]): seq[PackageDecl] =
     depNames.add(depName)
   depNames.sort()
 
-  # Materialize the dep packages first so they're available before the
-  # parent packages reference them.
-  for depName in depNames:
-    var decl =
-      if depName in pinnedVersions:
-        newPinnedPackage(depName, pinnedVersions[depName])
-      else:
-        var versions = depVersions[depName]
-        versions.sort()
-        newPackage(depName, versions)
-    # M5 SELF-HOST — carry the declared provenance onto the decl so
-    # `renderSolverInputsFixture` renders a `source:` line and
-    # `lockedDepsFromPackages` lifts the solved package into a `LockedDep`
-    # with real coordinates. Set on the DEPENDENCY decls only: a parent
-    # package is the consumer, has a synthetic `0.1.0`, and is never lifted.
-    decl.source = declaredPackageSource(depName)
-    result.add(decl)
-
-  # Materialize parent packages with their dependency edges.
+  # Collect each parent's dependency edges first: a parent that is also a
+  # dependency carries them on its dependency declaration (see the doc
+  # comment's "one namespace" paragraph), so they must exist before the
+  # dependency declarations are built.
   var sortedParents: seq[string] = @[]
   for parent in parentPackages:
-    sortedParents.add(parent)
+    if parent notin sortedParents:
+      sortedParents.add(parent)
   sortedParents.sort()
 
+  var parentEdges: Table[string, seq[DependencyDecl]]
   for parent in sortedParents:
     var edges: seq[(string, string, string, string)] = @[]
     for entry in pendingSolverPackages:
@@ -976,7 +979,44 @@ proc buildPackageDecls(parentPackages: openArray[string]): seq[PackageDecl] =
           gateVariant, gateValue))
       else:
         deps.add(newDependency(depName, rngForSolver))
-    result.add(newPackage(parent, ["0.1.0"], depends = deps))
+    parentEdges[parent] = deps
+
+  # Materialize the dep packages first so they're available before the
+  # parent packages reference them.
+  for depName in depNames:
+    let edges = parentEdges.getOrDefault(depName, @[])
+    var decl =
+      if depName in pinnedVersions:
+        newPinnedPackage(depName, pinnedVersions[depName], depends = edges)
+      else:
+        var versions = depVersions[depName]
+        versions.sort()
+        newPackage(depName, versions, depends = edges)
+    # M5 SELF-HOST — carry the declared provenance onto the decl so
+    # `renderSolverInputsFixture` renders a `source:` line and
+    # `lockedDepsFromPackages` lifts the solved package into a `LockedDep`
+    # with real coordinates. Set on the DEPENDENCY decls only. A parent
+    # nothing depends on is the root consumer: it has a synthetic `0.1.0` and
+    # is never lifted. A parent that IS depended on is this declaration.
+    decl.source = declaredPackageSource(depName)
+    result.add(decl)
+
+  # Materialize the remaining parent packages — those nothing depends on —
+  # with their dependency edges and the synthetic cardinality filler.
+  for parent in sortedParents:
+    if parent in pinnedVersions or parent in depVersions: continue
+    result.add(newPackage(parent, ["0.1.0"], depends = parentEdges[parent]))
+
+  # One declaration per name. The encoder indexes declarations by name and
+  # silently keeps the last (`groundVersionInRange`), so a duplicate would not
+  # fail loudly downstream — it would make the solve wrong. Refuse it here.
+  var emitted = initHashSet[string]()
+  for decl in result:
+    if decl.name in emitted:
+      raise newException(Defect,
+        "buildPackageDecls emitted two solver declarations named '" &
+        decl.name & "'; a name must be one solver package")
+    emitted.incl(decl.name)
 
 proc applySolverAssignments(ctx: ConfigContext;
                              assignments: Table[string, string]) =

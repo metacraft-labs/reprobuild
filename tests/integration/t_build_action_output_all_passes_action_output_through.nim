@@ -140,6 +140,10 @@ writeFile(project / "repro.nim", Fixture)
 # provider compile.
 let storeRoot = createTempDir("repro-action-output-store-", "")
 putEnv("REPROBUILD_STORE_ROOT", storeRoot)
+# The suite exports a shared REPROBUILD_ACTION_CACHE_ROOT (scripts/run_tests.sh),
+# which outranks the store root; pin this file's cache under its own store so
+# the records and `.out` sidecars it inspects are its own.
+putEnv("REPROBUILD_ACTION_CACHE_ROOT", storeRoot / "action-cache")
 
 proc actionLine(run: BuildRun; id: string): string =
   for line in run.stdoutText.splitLines():

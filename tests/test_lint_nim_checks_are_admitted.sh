@@ -114,11 +114,11 @@ total_checks=17
 
 # The source roots check_nim_sources.sh resolves before it starts; each needs
 # only its marker file.
-for m in shm_queue.nim clispec.nim entrypoints.nim confutils.nim bearssl/abi/consttypes.nim; do
+for m in clispec.nim entrypoints.nim confutils.nim bearssl/abi/consttypes.nim; do
 	mkdir -p "$work/src/$(dirname "$m")"
 	: >"$work/src/$m"
 done
-export SHM_QUEUE_SRC="$work/src" CLI_SPEC_SRC="$work/src" ENTRYPOINTS_SRC="$work/src" \
+export CLI_SPEC_SRC="$work/src" ENTRYPOINTS_SRC="$work/src" \
 	CONFUTILS_SRC="$work/src" BEARSSL_SRC="$work/src"
 
 cat >"$work/bin/nproc" <<'EOF'

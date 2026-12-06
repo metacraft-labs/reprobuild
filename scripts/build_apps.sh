@@ -348,10 +348,6 @@ if [ ! -x "${io_mon_src}/scripts/build_shim.sh" ]; then
   echo "missing io-mon shim builder at ${io_mon_src}/scripts/build_shim.sh; set IO_MON_SRC" >&2
   exit 2
 fi
-# SHM-QUEUE-MIGRATE: io-mon's shim (its dep queue) + reprobuild's action-cache
-# ring BOTH sit on the extracted ``shm_queue/ring`` MPSC ring (nim-shm-queue).
-shm_queue_src="$(resolve_shm_queue_src)"
-export SHM_QUEUE_SRC="${shm_queue_src}"
 # clispec: repro_project_dsl's `cli:` language and typed CLI model.
 CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 export CLI_SPEC_SRC
@@ -445,7 +441,6 @@ io_mon_status=0
 IO_MON_SHIM_OUT_DIR="$(pwd)/build/lib/tmp" \
 IO_MON_SHIM_NIMCACHE_DIR="$(pwd)/build/nimcache/io-mon-shim" \
 IO_MON_BUILD_MODE="${REPROBUILD_BUILD_MODE:-debug}" \
-SHM_QUEUE_SRC="${shm_queue_src}" \
   preload_shim_link_without_rpath \
   bash "${io_mon_src}/scripts/build_shim.sh" || io_mon_status=$?
 if [ "${io_mon_status}" -ne 0 ]; then

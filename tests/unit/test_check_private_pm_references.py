@@ -29,6 +29,9 @@ GIT = shutil.which("git")
 # Assembled from two parts so that this file, which is tracked, does not
 # itself carry a reference to the real gate.
 NAME = "reprobuild" + "-pm"
+# The same private repository under its former name. Publishing it is the
+# same leak, and it is still a dead link, so it counts the same.
+OLD_NAME = "reprobuild" + "-specs"
 BASELINE_NAME = "private-pm-references-baseline.tsv"
 
 
@@ -113,6 +116,37 @@ class PrivatePmReferenceRatchet(unittest.TestCase):
         result = self.run_gate()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("src/new.nim", result.stderr)
+
+    def test_a_reference_by_the_former_name_is_refused(self):
+        self.write("src/new.nim", f"# see {OLD_NAME}/Some-Spec.md\n")
+        self.git("add", "src/new.nim")
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/new.nim", result.stderr)
+        self.assertIn(f"1:# see {OLD_NAME}/Some-Spec.md", result.stderr)
+
+    def test_the_former_name_is_matched_case_insensitively(self):
+        self.write("src/new.nim", "# " + OLD_NAME.title() + " says so\n")
+        self.git("add", "src/new.nim")
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/new.nim", result.stderr)
+
+    def test_both_names_count_toward_one_row(self):
+        # One file citing the repository once by each name carries two
+        # references, and the baseline pins both.
+        self.write("src/mixed.nim", f"# {NAME} issue A\n# {OLD_NAME} spec B\n")
+        self.git("add", "src/mixed.nim")
+        result = self.run_gate("--write-baseline")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.baseline_rows(), {"src/debt.nim": 2, "src/mixed.nim": 2})
+        # Swapping a reference for one by the other name nets to zero, the
+        # same documented blind spot as a reference moving within a file;
+        # adding one by the former name is a rise.
+        self.write("src/mixed.nim", f"# {NAME} issue A\n# {OLD_NAME} spec B, {OLD_NAME} C\n")
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/mixed.nim  [2 -> 3 references]", result.stderr)
 
     def test_a_removed_reference_passes_and_shrinks_the_baseline(self):
         self.write("src/debt.nim", f"# see {NAME} issue A\n# and the reason, in place\n")

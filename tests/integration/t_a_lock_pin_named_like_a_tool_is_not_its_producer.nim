@@ -93,10 +93,16 @@ const namesakeRecipe = """
 import repro_project_dsl
 
 package mkdir_fork:
+  library mkdir_fork
   defaultToolProvisioning "path"
   build:
     discard aggregate("mkdir-fork-aggregate", actions = @[])
 """
+  ## The namesake exports a library. A recipe that exports nothing a consumer
+  ## builds against is never a path-provisioned consumer's dependency, so
+  ## without one the writer would not pin it even where discovery reaches it
+  ## (``t_a_path_provisioned_tool_use_adds_no_develop_set_entry``), and this
+  ## case could not produce its pin with the real writer.
 
 proc q(value: string): string = quoteShell(value)
 
@@ -251,6 +257,7 @@ suite "a lock pin named like a tool is not that tool's producer":
       checkpoint(build.output)
       check build.code == 0
       check "cross-repo producer \"mkdir\"" notin build.output
+      check "cross-repo producer: consuming \"mkdir\"" notin build.output
       # The action ran the host `mkdir`, which is what `uses: "mkdir"` means.
       check fileExists(consumer / "build" / "made.txt")
 
@@ -266,4 +273,7 @@ suite "a lock pin named like a tool is not that tool's producer":
       let producerBuild = run(buildCmd, cwd = consumer)
       checkpoint("reachable again: build exit=" & $producerBuild.code)
       checkpoint(producerBuild.output)
-      check "cross-repo producer \"mkdir\"" in producerBuild.output
+      # The producer seam names it either way: it consumes the namesake's
+      # library, or refuses a namesake with nothing to splice.
+      check "cross-repo producer \"mkdir\"" in producerBuild.output or
+        "cross-repo producer: consuming \"mkdir\"" in producerBuild.output

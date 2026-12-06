@@ -46,7 +46,10 @@ proc forkTree(): string =
 proc installedPrefix(c: M74Case; revision = ForkRev): string =
   result = c.tempRoot / "prefix"
   createDir(result / "bin")
-  for name in ["repro", "reprobuild"]:
+  # Every shipped prefix carries the graph helper image beside the engine,
+  # and the engine named by `REPRO_PUBLIC_CLI_PATH` runs its helper commands
+  # with the one beside that path (`graphHelperImagePath`).
+  for name in ["repro", "reprobuild", "reprobuild-helper"]:
     let image = c.reproBin.parentDir / addFileExt(name, ExeExt)
     if fileExists(image):
       createSymlink(image, result / "bin" / addFileExt(name, ExeExt))

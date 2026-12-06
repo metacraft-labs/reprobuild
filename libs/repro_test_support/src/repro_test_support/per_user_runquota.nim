@@ -49,9 +49,36 @@ when defined(posix):
     (major: ((dev shr 8) and 0xfff'u64) or ((dev shr 32) and not 0xfff'u64),
      minor: (dev and 0xff'u64) or ((dev shr 12) and not 0xff'u64))
 
+  proc pidHasFileOpen(pid: int; info: Stat): bool =
+    ## Whether process ``pid`` has a descriptor open on the file ``info``
+    ## describes, compared by ``stat(2)`` through ``/proc/<pid>/fd``: the
+    ## same call that produced ``info``, so the device numbers agree on every
+    ## filesystem. The holders this module asks about run as the caller's
+    ## user, so their ``fd`` directories are readable.
+    try:
+      for kind, path in walkDir("/proc/" & $pid & "/fd"):
+        var opened: Stat
+        if stat(cstring(path), opened) == 0 and
+            opened.st_ino == info.st_ino and opened.st_dev == info.st_dev:
+          return true
+    except OSError:
+      discard
+    false
+
   proc lifetimeLockHolderPid*(socket: string): int =
     ## The pid holding ``socket``'s lifetime lock exclusively, or 0 when
     ## nobody does (or, off Linux, when it cannot be read).
+    ##
+    ## WHY THE DEVICE IS NOT ENOUGH. ``/proc/locks`` names the locked file
+    ## by the device of its superblock and its inode. ``stat(2)`` reports
+    ## the same device on most filesystems, but on btrfs it reports the
+    ## subvolume's anonymous device (``0:40`` where ``/proc/locks`` prints
+    ## ``00:20``), so a device match found no holder at all whenever the
+    ## scratch endpoint was on btrfs. A line whose device matches is
+    ## taken as before. A line whose inode matches on another device is
+    ## taken only when its pid has the lock file itself open, which an
+    ## unrelated file sharing the inode number on another device never
+    ## does.
     when defined(linux):
       var info: Stat
       if stat(cstring(lifetimeLockPath(socket)), info) != 0:
@@ -66,13 +93,13 @@ when defined(posix):
         if fields[1] == "FLOCK" and fields[3] == "WRITE":
           # The device is MAJOR:MINOR in hex, the inode in decimal.
           let parts = fields[5].split(':')
-          if parts.len == 3:
+          if parts.len == 3 and parts[2] == $uint64(info.st_ino):
             try:
-              let same = parseHexInt(parts[0]) == int(dev.major) and
-                parseHexInt(parts[1]) == int(dev.minor) and
-                parts[2] == $uint64(info.st_ino)
-              if same:
-                return parseInt(fields[4])
+              let pid = parseInt(fields[4])
+              let sameDevice = parseHexInt(parts[0]) == int(dev.major) and
+                parseHexInt(parts[1]) == int(dev.minor)
+              if sameDevice or pidHasFileOpen(pid, info):
+                return pid
             except ValueError:
               discard
       0
@@ -160,6 +187,32 @@ when defined(posix):
     # private scope would apply to whatever socket the test names next.
     delEnv("RUNQUOTA_SOCKET")
     delEnv("RUNQUOTA_ENDPOINT_SCOPE")
+
+  proc enterPerUserPath*(isolated: IsolatedUserRunQuota) =
+    ## Make the next ``startAutoRunQuotaIfNeeded`` of this process, and of
+    ## every child it starts with the inherited environment, run the per-user
+    ## adopt-or-start on ``isolated``'s scratch socket WHATEVER THE HOST'S
+    ## PROVISIONING, the way a ``repro`` nested in another one does: an
+    ## inherited ``RUNQUOTA_SOCKET`` naming the per-user socket, with
+    ## ``RUNQUOTA_ENDPOINT_SCOPE=private``, which the launcher's first step
+    ## takes straight to the per-user adopt-or-start.
+    ##
+    ## WHY A TEST OF THE PER-USER DAEMON NEEDS IT. ``isolateUserRunQuota``
+    ## alone isolates the per-user endpoint, not the host. On a host where
+    ## the RunQuota service is provisioned (``/run/runquota`` answers, a
+    ## ``runquota`` user in NSS) the auto-start's POSIX preference order
+    ## adopts the HOST endpoint before the per-user daemon is considered, so
+    ## the case never reaches the code it grades; and a ``runquotad`` the
+    ## case starts by hand without the private scope takes the host-wide
+    ## policy, whose configured owner is the ``runquota`` user, and refuses
+    ## the scratch directory the case's own uid owns. Both made these tests
+    ## fail on every provisioned host whatever the code did.
+    ##
+    ## Not part of ``isolateUserRunQuota`` itself: the cases that grade the
+    ## UNINHERITED entry (precedence, a stale or bogus inherited socket) must
+    ## see no socket. ``release`` restores both variables.
+    putEnv("RUNQUOTA_SOCKET", isolated.socket)
+    putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
 
   proc release*(isolated: IsolatedUserRunQuota; startedPid = 0) =
     ## Stop the daemon the case started there and restore the environment.

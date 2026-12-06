@@ -52,6 +52,8 @@ const
     ## it: the portable Linux archive's wrapper script and the version
     ## trampoline (`apps/repro-trampoline`) export it; the thin client only
     ## reads it. Same spelling as `repro_selfhost/handover.PublicCliEnvVar`.
+    ## A reprobuild image honours it only when it names an image of its own
+    ## install (`cli_images.scopePublicCliPathToInstallOf`).
 
   CompiledSourceRoot* =
     when defined(reproInstalledPrefix): ""
@@ -94,7 +96,6 @@ const
     ("CODETRACER_TRACE_FORMAT_NIM_SRC", "codetracer-trace-format-nim"),
     ("IO_MON_SRC", "io-mon/src"),
     ("SHM_GSET_SRC", "nim-shm-gset/src"),
-    ("SHM_QUEUE_SRC", "nim-shm-queue/src"),
     ("CLI_SPEC_SRC", "nim-cli-spec/src"),
     ("ENTRYPOINTS_SRC", "nim-entrypoints/src"),
     ("CONFUTILS_SRC", "nim-confutils"),
@@ -136,7 +137,6 @@ const
     "CODETRACER_TRACE_FORMAT_NIM_SRC",
     "IO_MON_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "TEST_CERTIFICATES_TOOLS_SRC",
   ]
 
@@ -273,6 +273,15 @@ proc declareRunningImageSource*(path: string) =
   ## Call it before any thread that resolves a source root is started.
   {.cast(gcsafe).}:
     declaredImageSource = path
+
+proc declaredRunningImageSource*(): string =
+  ## The image declared with `declareRunningImageSource`, or "" when this
+  ## process runs its own image. Anything found beside an installed image,
+  ## such as the monitor shim in `<prefix>/lib`, is beside this one and not
+  ## beside the staged copy.
+  {.cast(gcsafe).}:
+    # Read-only after start-up (see `declareRunningImageSource`).
+    result = declaredImageSource
 
 proc runningImagePath(): string =
   ## The declared image source when there is one, else ``getAppFilename()``,

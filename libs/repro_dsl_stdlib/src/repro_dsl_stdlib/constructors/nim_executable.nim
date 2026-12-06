@@ -8,6 +8,7 @@ import ../types/executable
 import ../packages/nim as nim_module
 import ../active_context
 import ../operations/zig_c
+import ../operations/buildtype
 
 proc nim_executable*(into: string;
                      source: string;
@@ -22,12 +23,20 @@ proc nim_executable*(into: string;
     cross = zigNimCross(zigTarget, "nim_executable")
   else:
     requireCrossTargetConsulted("nim_executable")
+  # The build's debug-information choice, as the ``nim.c`` shorthand
+  # applies it (``nimDebugInfoArgs``): the same for a native and a target
+  # build, spelled for the compiler (``clang`` = zig cc under a target).
+  let debugArgs = nimDebugInfoArgs(currentNimDebugInfo(),
+    if zigTarget != nil: "clang" else: "")
   let action = nim.c(
     source = source,
     output = targetKeyedPath(into),
     defines = defines,
     mm = mm,
     paths = paths,
+    debuggerNative = debugArgs.debuggerNative,
+    passC = debugArgs.passC,
+    passL = debugArgs.passL,
     cpu = cross.cpu,
     os = cross.os,
     cc = (if zigTarget != nil: "clang" else: ""),

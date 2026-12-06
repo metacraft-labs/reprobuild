@@ -148,6 +148,44 @@ proc wireFilesystemRoots*(config: var BuildEngineConfig;
   if buildSourceTreesOf != nil and projectRoot.len > 0:
     config.sourceTrees = buildSourceTreesOf(absolutePath(projectRoot))
 
+proc wireHostBindings*(config: var BuildEngineConfig) =
+  ## Bind what a portable record reads outside its roots to this host, as
+  ## every build's portable configuration does (`wirePortableCache`): the
+  ## Nix store paths and the OS build. A caller that declares its own
+  ## roots calls it to get the same bindings `repro build` has.
+  ##
+  ## A Nix store path a record reads is bound by the NAR hash this host's
+  ## store registered, through one resolver per build, on the recording side,
+  ## the lookup and `cache key` alike (Edge-Derived-Identities.md §3.2, the
+  ## amendment "the Nix store root"). Without it every store path keeps its
+  ## record on this host, which is also what a host whose store is not at
+  ## `/nix/store` gets: its resolver would refuse every name.
+  let nixStore = hostNixStoreResolution()
+  if nixStore.binds:
+    config.portableNixStore = nixStore.resolver
+    config.portableNixStorePrefetch = nixStore.prefetch
+  # The OS build a record's system reads are bound by, read once here so
+  # the recording side, the lookup and `cache key` see the same one.
+  (config.portableHostIdentity, config.portableHostClassifier) =
+    hostSystemBindingHere()
+
+proc markStoreRoot*(roots: var seq[LogicalRoot];
+                    setting = getEnv(StoreInputCheckEnvVar)) =
+  ## Mark the reprobuild store root among `roots` (the `store` root
+  ## `declaredFilesystemRoots` declares) with the store input check
+  ## `setting` asks for: by default its receipted prefixes' files are
+  ## identified by their receipts, and `REPRO_STORE_INPUT_CHECK=checksum`
+  ## identifies its files by their relocated bytes instead
+  ## (`StoreInputCheck`). Done once, here, where the portable roots are declared, so the recorder, the
+  ## lookups and the `cache` commands of one invocation agree.
+  ##
+  ## Raises `ValueError` for a value that is neither: a hardening asked for
+  ## and not applied must not go unnoticed.
+  let check = parseStoreInputCheck(setting)
+  for root in roots.mitems:
+    if root.label == "store" and root.kind == lrkTracked:
+      root.storeInputCheck = check
+
 proc wirePortableCache*(config: var BuildEngineConfig;
                         projectRoot, workRoot: string) =
   ## Attach portable caching to an engine configuration.
@@ -164,24 +202,16 @@ proc wirePortableCache*(config: var BuildEngineConfig;
   ## lookup, restore or publication. `REPRO_PORTABLE_CACHE=1` is the full
   ## configuration below; `=0` turns the identity off.
   wireFilesystemRoots(config, projectRoot, workRoot)
+  # The store input check is refused when it is malformed even with the
+  # portable identity off: a hardening asked for must not be ignored
+  # silently.
+  discard parseStoreInputCheck(getEnv(StoreInputCheckEnvVar))
   if portableCacheDisabled():
     return
   config.portableRoots = config.filesystemRoots
+  markStoreRoot(config.portableRoots)
   config.portableLookup = true
-  # A Nix store path a record reads is bound by the NAR hash this host's
-  # store registered, through one resolver per build, on the recording side,
-  # the lookup and `cache key` alike (Edge-Derived-Identities.md §3.2, the
-  # amendment "the Nix store root"). Without it every store path keeps its
-  # record on this host, which is also what a host whose store is not at
-  # `/nix/store` gets: its resolver would refuse every name.
-  let nixStore = hostNixStoreResolution()
-  if nixStore.binds:
-    config.portableNixStore = nixStore.resolver
-    config.portableNixStorePrefetch = nixStore.prefetch
-  # The OS build a record's system reads are bound by, read once here so
-  # the recording side, the lookup and `cache key` see the same one.
-  (config.portableHostIdentity, config.portableHostClassifier) =
-    hostSystemBindingHere()
+  wireHostBindings(config)
   if not portableCacheEnabled():
     config.portableContentCheckedOnly = true
     return

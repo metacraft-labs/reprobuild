@@ -16,7 +16,7 @@ dev-docs port='8000' host='127.0.0.1':
 
 # One-shot server-side render of the home page.
 serve-docs:
-    nim c -r --skipParentCfg --hints:off src/ssr.nim
+    nim c -r --skipParentCfg --hints:off -o:build/ssr_smoke src/ssr_smoke.nim
 
 # Fails on an internal link to no page, an anchor that names no heading, or
 # two pages on one route.
@@ -29,7 +29,15 @@ check-links:
 test-no-legacy-apis:
     nim c -r --skipParentCfg --hints:off -o:build/test_no_legacy_apis tests/test_no_legacy_apis.nim
 
+# Compiles the one-shot server-side render entry without running it. The
+# static build does not import it, so this is what notices when it stops
+# compiling against the framework checkouts.
+check-ssr:
+    nim check --skipParentCfg --hints:off src/ssr_smoke.nim
+
 # Every check that does not need a browser: the retired-API gate, references,
-# then the generated command-equivalents table.
-check: test-no-legacy-apis check-links
+# the server-side render entry, then the generated command-equivalents table.
+# `scripts/build_user_docs.sh build`, which the deploy workflow runs, runs this
+# recipe before the static build.
+check: test-no-legacy-apis check-links check-ssr
     python3 ../../scripts/render_command_equivalents.py --check

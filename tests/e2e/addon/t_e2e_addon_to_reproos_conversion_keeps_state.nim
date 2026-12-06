@@ -2610,17 +2610,43 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
            "\n.requires/ links after the disable: " & links &
            "\nsettle: " & settleA & "\n" & rresA & "\nstarted: " &
            badA.join("; ") & "\n" & journalA)
+      # §13 decision 198: after that boot the keep unit (vaultwarden, no
+      # requirement on the restore then) runs, and the restore the next
+      # apply starts has nothing to write. It must succeed and the apply
+      # must bring the units up: the whole-set rule refused here
+      # ("vaultwarden.service (populated) not confirmed stopped", at
+      # 1362c74560). The keep unit running is this step's premise.
+      let keepActive = nw.exec("systemctl is-active vaultwarden.service " &
+        "|| true").stdout.strip()
       let back2 = nw.exec(env & eng & " infra apply --profile " & RefDir &
         "/system_next.nim --host " & AgentTarget & " --no-preview",
         timeoutSec = 3600)
       let reqsAgain = nw.exec(reqsCmd).stdout.strip()
       # The carried state's restore requirement is back (§13 decision 195).
+      # The apply starts what it judged and what ran before its hold; the
+      # carried units were down after that boot, and an unchanged unit is
+      # not started by its driver, so they are started here as an operator
+      # would: each start needs the restore, which must now succeed.
+      let unitsUp = nw.exec("systemctl start " & carriedUnits.join(" ") &
+        " ; systemctl is-active " & carriedUnits.join(" ") & " " &
+        RestoreUnit & " || true", timeoutSec = 300).stdout
+      var allUp = true
+      for l in unitsUp.splitLines():
+        if l.strip().len > 0 and l.strip() != "active": allUp = false
+      record["decision198"] = %*{"keepActiveBeforeApply": keepActive,
+        "applyExit": back2.exitCode, "active": unitsUp}
       step("decision 195: the protection installed again for the boot-path " &
-           "steps (install-unit, then an apply)",
+           "steps (install-unit, then an apply); decision 198: with the " &
+           "keep unit running and nothing pending, the restore succeeds, " &
+           "the apply has no error and the carried units start",
            back1.exitCode == 0 and reinst.exitCode == 0 and
-             back2.exitCode == 0 and reqsAgain.len > 0,
+             keepActive == "active" and back2.exitCode == 0 and
+             reqsAgain.len > 0 and allUp,
            back1.stdout & back1.stderr & "\n" & reinst.stdout & reinst.stderr &
-           "\n" & back2.stdout & back2.stderr & "\nrequirements:\n" & reqsAgain)
+           "\nkeep unit before the apply: " & keepActive & "\n" &
+           back2.stdout & back2.stderr & "\nrequirements:\n" & reqsAgain &
+           "\nactive (" & carriedUnits.join(", ") & ", " & RestoreUnit &
+           "):\n" & unitsUp)
     # --- 6. The kept disk is required.
     discard nw.run("systemctl stop vaultwarden.service; umount " & KeepDir &
       "; sed -i 's#^LABEL=repro-keep .*#LABEL=repro-missing " & KeepDir &

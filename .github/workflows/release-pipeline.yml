@@ -565,7 +565,6 @@ jobs:
           flake-override-inputs: |
             runquota-src=../runquota
             io-mon-src=../io-mon
-            nim-shm-queue-src=../nim-shm-queue
             nim-cli-spec-src=../nim-cli-spec
             nim-entrypoints-src=../nim-entrypoints
             nim-confutils-src=../nim-confutils
@@ -1389,7 +1388,6 @@ jobs:
           flake-override-inputs: |
             runquota-src=../runquota
             io-mon-src=../io-mon
-            nim-shm-queue-src=../nim-shm-queue
             nim-cli-spec-src=../nim-cli-spec
             nim-entrypoints-src=../nim-entrypoints
             nim-confutils-src=../nim-confutils

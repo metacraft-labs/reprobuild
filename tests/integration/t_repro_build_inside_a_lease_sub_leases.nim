@@ -78,10 +78,12 @@ proc actionScript(runquotaCli, socket: string): string =
   "touch out/$1.done\n"
 
 proc readEnv(project: string): tuple[lease, cpu: string] =
+  ## `lease` is the lease id `RUNQUOTA_PARENT_LEASE` names: the variable
+  ## is spelled `<lease id>@<daemon run>`, and the run is not compared here.
   if not fileExists(project / "out" / "env.txt"):
     return ("missing", "missing")
   for line in readFile(project / "out" / "env.txt").splitLines:
-    if line.startsWith("lease="): result.lease = line[6 .. ^1]
+    if line.startsWith("lease="): result.lease = line[6 .. ^1].split('@')[0]
     elif line.startsWith("cpu="): result.cpu = line[4 .. ^1]
 
 proc readSnapshot(project: string): JsonNode =
@@ -249,9 +251,11 @@ suite "repro build inside a RunQuota lease":
       "export RUNQUOTA_PARENT_LEASE RUNQUOTA_PARENT_CPU_MILLI\n" &
       "exec \"$@\"\n")
     setFilePermissions(script, {fpUserRead, fpUserWrite, fpUserExec})
+    # Several host leases may be held at once here: with no parent, every
+    # edge of the build (its tool provisioning too) takes one of its own.
     let run = daemon.runBounded(s.runquotaCli,
       @[script] & reproBuildArgs(s.reproBin, s.project, s.scratch),
-      s.project, BoundSeconds, maxHostLeases = 1)
+      s.project, BoundSeconds)
     report(run)
     check not run.sawExtraHostLease
     check not run.timedOut

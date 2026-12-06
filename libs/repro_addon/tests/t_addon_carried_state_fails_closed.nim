@@ -3515,3 +3515,199 @@ suite "carried state is retired once a restore has succeeded (§13 decision 195)
       # A second run finishes from wherever the crash left it.
       discard retireCarriedState(h.d, h.root, h.state)
       check protection(h.root, h.d) == (false, false, 0)
+
+  test "decision 198: a failed restore leaves its reason, and the apply names it":
+    # The restore verb: carried state installed (the marker) but its
+    # manifest gone -- a boot's restore fails, and says why beside where
+    # the manifest belongs; a successful restore removes it.
+    let d = fresh("r15-d198-fail") / "carried"
+    createDir(d)
+    writeFile(installedMarkerPath(d), d & "\n")
+    check runStateCommand(StateCommand(verb: "restore", fromDir: d,
+                                       boot: true)) != 0
+    check fileExists(d / RestoreFailureName)
+    check "but its manifest is missing" in readFile(d / RestoreFailureName)
+    # The apply: a start failed on a dependency while the restore unit has
+    # failed -- the problem names the restore unit and that reason.
+    let failedRestore = LiveHost(
+      show: proc (u: string): Table[string, string] =
+        if u == CarriedRestoreUnit:
+          {"ActiveState": "failed", "Result": "exit-code"}.toTable
+        else: {"ActiveState": "inactive"}.toTable)
+    let problems = @["systemctl start eth-r10-sock.socket (a trigger " &
+      "stopped for the carried-state check's hold, §13 decision 151): A " &
+      "dependency job for eth-r10-sock.socket failed. See 'journalctl -xe' " &
+      "for details."]
+    let why = restoreDependencyExplanation(problems, failedRestore, d)
+    check CarriedRestoreUnit & " has failed" in why
+    check "Result=exit-code" in why
+    check "but its manifest is missing" in why
+    # Without the record, the journal is named instead.
+    removeFile(d / RestoreFailureName)
+    check ("journalctl -u " & CarriedRestoreUnit) in
+      restoreDependencyExplanation(problems, failedRestore, d)
+    # Nothing to explain: no dependency failure, or the restore did not fail.
+    check restoreDependencyExplanation(@["systemctl start x: Job failed"],
+                                       failedRestore, d) == ""
+    let okRestore = LiveHost(
+      show: proc (u: string): Table[string, string] =
+        {"ActiveState": "active", "Result": "success"}.toTable)
+    check restoreDependencyExplanation(problems, okRestore, d) == ""
+
+suite "a unit file linked under its own name is not an alias (round 15)":
+  # ubuntu-26.04 ships dracut, whose units are links of their own name into
+  # /usr/lib/dracut (``dracut-pre-udev.service -> ../../dracut/modules.d/
+  # 77dracut-systemd/dracut-pre-udev.service``). systemd loads such a link
+  # as the unit it points at; read as an alias it looked like a loop, and
+  # every service of the host became "an alias that cannot be read".
+  # Falsifier: self-named-link-read-as-alias. Each case has carried state of
+  # its own (the suite's shared backup may have been consumed by now).
+  proc dracutLinks(root: string) =
+    hostFile(root, "/usr/lib/dracut/modules.d/77dracut-systemd/dracut-pre-udev.service",
+             "[Unit]\nDescription=dracut pre-udev hook\n")
+    createDir(root / "usr/lib/systemd/system")
+    createSymlink("../../dracut/modules.d/77dracut-systemd/dracut-pre-udev.service",
+                  root / "usr/lib/systemd/system/dracut-pre-udev.service")
+  proc pendingOwn(name: string): (string, string) =
+    ## A carried validator directory backed up and not restored: pending.
+    let src = fresh(name & "-src")
+    createDir(src / "var/lib/ethereum/validator")
+    writeFile(src / "var/lib/ethereum/validator/validator.db", "history\n")
+    let d = src / "carried"
+    discard backupStateSet(parseSystemProfile(Validator), d, "h", stopped(),
+                           hold = false, root = src)
+    (fresh(name), d)
+  const Dyn = "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nExecStart=/bin/true\n"
+
+  test "a self-named link elsewhere leaves a confined unit confined":
+    let (root, d) = pendingOwn("r15-selflink")
+    dracutLinks(root)
+    let why = carriedStateRefusal(parseSystemProfile(unit("c4.service", Dyn)), d, root)
+    checkpoint why
+    check why == ""
+
+  test "control: the same unit is refused when it is not confined":
+    let (root, d) = pendingOwn("r15-selflink-ctl")
+    dracutLinks(root)
+    let why = carriedStateRefusal(parseSystemProfile(unit("c4.service",
+      "[Service]\nExecStart=/bin/true\n")), d, root)
+    check "c4.service" in why
+
+  test "a link to /dev/null under another name still adds nothing":
+    let (root, d) = pendingOwn("r15-selflink-null")
+    dracutLinks(root)
+    createDir(root / "etc/systemd/system")
+    createSymlink("/dev/null", root / "etc/systemd/system/c4m.service")
+    check carriedStateRefusal(parseSystemProfile(unit("c4.service", Dyn)), d,
+                              root) == ""
+
+  test "decision 192: on a host with self-named links the boot closure is read, and no essential unit is pulled in":
+    # Modelled on ubuntu-26.04 (measured over a copy of its unit files at
+    # 23fcab2e08): a profile service that wants network-online.target, which
+    # the boot already starts -- through a service -- together with
+    # systemd-networkd-wait-online.service. With the self-named links read as
+    # alias loops, no service of the host could be read, the boot closure
+    # stopped short of wait-online, and decision 192 refused the apply as
+    # giving an essential unit the requirement.
+    let (root, d) = installed15("r15-selflink-192")
+    dracutLinks(root)
+    # As both bases ship it: default.target is a link to graphical.target,
+    # which requires multi-user.target.
+    hostFile(root, "/usr/lib/systemd/system/graphical.target",
+             "[Unit]\nDescription=Graphical\nRequires=multi-user.target\n")
+    hostFile(root, "/usr/lib/systemd/system/multi-user.target",
+             "[Unit]\nDescription=Multi-User\n")
+    createSymlink("graphical.target", root / "usr/lib/systemd/system/default.target")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd.service",
+             "[Unit]\nWants=network-online.target\n\n[Service]\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/multi-user.target.wants")
+    createSymlink("../systemd-networkd.service",
+      root / "usr/lib/systemd/system/multi-user.target.wants/systemd-networkd.service")
+    hostFile(root, "/usr/lib/systemd/system/network-online.target",
+             "[Unit]\nDescription=Network is Online\n")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd-wait-online.service",
+             "[Service]\nType=oneshot\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/network-online.target.wants")
+    createSymlink("../systemd-networkd-wait-online.service",
+      root / "usr/lib/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service")
+    let text = unit("a13x.service", "[Unit]\nWants=network-online.target\n" &
+      "After=network-online.target\n\n" & Dyn)
+    let host = LiveHost(show: proc (u: string): Table[string, string] =
+      {"Id": u}.toTable)
+    let r = essentialRequirementRefusal(parseSystemProfile(text), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+suite "a unit that is itself a link is read as the unit it loads (F1b)":
+  # ``systemctl set-default multi-user.target`` makes default.target a link
+  # to multi-user.target. systemd loads multi-user.target under both names
+  # and reads the dependency directories and drop-ins of each
+  # (``unit_file_find_fragment()``, src/shared/unit-file.c); read only as
+  # default.target, the boot closure missed multi-user.target.wants/ and
+  # stopped short of what the boot starts. Falsifier: unit-own-link-unfollowed.
+  proc networkdHost(root, default: string) =
+    ## The units of the decision-192 case below, with default.target a link
+    ## to ``default``.
+    hostFile(root, "/usr/lib/systemd/system/graphical.target",
+             "[Unit]\nDescription=Graphical\nRequires=multi-user.target\n")
+    hostFile(root, "/usr/lib/systemd/system/multi-user.target",
+             "[Unit]\nDescription=Multi-User\n")
+    createDir(root / "etc/systemd/system")
+    # Relative, as the fixture root is not ``/`` (``systemctl set-default``
+    # writes the absolute /usr/lib/systemd/system/<target>).
+    createSymlink("../../../usr/lib/systemd/system/" & default,
+                  root / "etc/systemd/system/default.target")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd.service",
+             "[Unit]\nWants=network-online.target\n\n[Service]\nExecStart=/bin/true\n")
+    # Enabled as the distributions enable it: a link in /etc.
+    createDir(root / "etc/systemd/system/multi-user.target.wants")
+    createSymlink("../../../../usr/lib/systemd/system/systemd-networkd.service",
+      root / "etc/systemd/system/multi-user.target.wants/systemd-networkd.service")
+    hostFile(root, "/usr/lib/systemd/system/network-online.target",
+             "[Unit]\nDescription=Network is Online\n")
+    hostFile(root, "/usr/lib/systemd/system/systemd-networkd-wait-online.service",
+             "[Service]\nType=oneshot\nExecStart=/bin/true\n")
+    createDir(root / "usr/lib/systemd/system/network-online.target.wants")
+    createSymlink("../systemd-networkd-wait-online.service",
+      root / "usr/lib/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service")
+  const Dyn = "[Service]\nDynamicUser=yes\nNoNewPrivileges=yes\nExecStart=/bin/true\n"
+  let waiter = unit("a13y.service", "[Unit]\nWants=network-online.target\n" &
+    "After=network-online.target\n\n" & Dyn)
+  let host = LiveHost(show: proc (u: string): Table[string, string] =
+    {"Id": u}.toTable)
+  proc wanting(name, wanted: string): string =
+    ## ``confinedNnp`` with a ``Wants=`` (its ``extra`` lands in [Service]).
+    unit(name, "[Unit]\nWants=" & wanted & "\n\n[Service]\n" &
+      "ProtectSystem=strict\nNoNewPrivileges=yes\nUser=app\nExecStart=/bin/true\n")
+
+  test "control: default.target -> graphical.target reaches multi-user.target's links":
+    let (root, d) = installed15("f1b-graphical")
+    networkdHost(root, "graphical.target")
+    let r = essentialRequirementRefusal(parseSystemProfile(waiter), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+  test "decision 192: default.target -> multi-user.target is read as multi-user.target, and no essential unit is pulled in":
+    let (root, d) = installed15("f1b-multiuser")
+    networkdHost(root, "multi-user.target")
+    let r = essentialRequirementRefusal(parseSystemProfile(waiter), d, root, host)
+    checkpoint $r
+    check r.len == 0
+
+  test "a host link to a distribution unit brings that unit's dependency directories":
+    # The sibling route of decision 60: a profile unit starts a host link
+    # (lnk8.service -> real8.service); systemd reads real8.service.wants/,
+    # so the unit it names gets the requirement too.
+    let (root, d) = installed15("f1b-hostlink")
+    let starter = wanting("c8.service", "lnk8.service")
+    hostFile(root, "/usr/lib/systemd/system/real8.service",
+             "[Service]\nExecStart=/bin/true\n")
+    createDir(root / "etc/systemd/system")
+    createSymlink("../../../usr/lib/systemd/system/real8.service",
+                  root / "etc/systemd/system/lnk8.service")
+    createDir(root / "usr/lib/systemd/system/real8.service.wants")
+    createSymlink("../dist8.service",
+      root / "usr/lib/systemd/system/real8.service.wants/dist8.service")
+    check requiresRestore(starter, "lnk8.service", d, root)
+    check requiresRestore(starter, "dist8.service", d, root)
+

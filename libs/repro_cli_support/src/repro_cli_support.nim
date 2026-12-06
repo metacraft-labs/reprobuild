@@ -75,7 +75,12 @@ from ct_test_nim_unittest/tests_fragment import PerTestRequest,
   PerTestCompile, TestsFragmentProducerName, producerListArgv,
   producerCheckArgv
 from repro_project_dsl/engine_recipe_skew import parseEngineRecipeSkew,
-  engineRecipeSkewRemedy
+  engineRecipeSkewRemedy, compareVersions
+from repro_interface_artifacts/engine_sdk_mismatch import EngineSdkMismatch,
+  parseEngineSdkMismatch, engineSdkMismatchSentence
+from repro_runquota/session_unavailable import
+  parseRunQuotaSessionUnavailable, runQuotaSessionUnavailableSentence,
+  runQuotaSessionUnavailableFields
 from repro_project_dsl/completion_files import
   CompletionFilesProducerName, producerArgv
 import repro_core/tool_input_check_policies
@@ -176,6 +181,9 @@ import repro_runquota
 # nothing here opens the store's database file.
 import repro_runquota/stats_query
 import repro_runquota/store_status
+import runquota_cli_support/launcher_enforcement
+import runquota_ipc/daemon_pin
+from runquota_core/image_digest import imageDigestOf
 import runquota_daemon/host_config
 import runquota_process/enforcement
 import runquota_process/memory_cap_unit
@@ -203,9 +211,11 @@ import evidence as workspaceVcsEvidence
 import repro_workspace_manifests
 import git_tool
 import git_actions
+import vcs_argv_values
 import git_fast_forward
 import interrupted_fast_forward
 import shared_clones
+import clone_integrity
 import sibling_ignores
 # Declared-Repository-Renames.md — the git/filesystem half of relocating a
 # checkout a declared rename stranded. The POLICY (candidate choice, refusals,
@@ -366,8 +376,7 @@ export post_commit_trace
 from repro_cli_support/partition as repro_partition import
   ShardBuildAction, ShardTestEdge, ShardPlanRequest, ShardPlan,
   PartitionPlanReadError,
-  planTestShards, writePartitionPlanJson, readPartitionPlanJson,
-  testHistoryKeyForBinary
+  planTestShards, writePartitionPlanJson, readPartitionPlanJson
 from runquota_partition/types import
   NodeId, value, nodeId, SharedInputPolicy, sipIndependent, sipShared,
   PartitionAssignment, PartitionPlan, DefaultRefinementPasses, `==`, hash
@@ -1697,7 +1706,7 @@ proc cmakeRegenerationFingerprint(meta: CmakeRegenerationMetadata;
 proc depPrefixVarName*(selector: string): string =
   ## `DEP_<NAME>_PREFIX` for a library selector: upper-cased, every
   ## non-alphanumeric byte an underscore (`sqlite3` -> `DEP_SQLITE3_PREFIX`,
-  ## `nim-shm-queue` -> `DEP_NIM_SHM_QUEUE_PREFIX`). Package-Model.md
+  ## `nim-shm-gset` -> `DEP_NIM_SHM_GSET_PREFIX`). Package-Model.md
   ## §"Environment-provided library prefixes".
   result = "DEP_"
   for ch in selector:
@@ -2276,6 +2285,10 @@ proc resolveMonitorShimLibPath(): string =
   ##    threads the user's checkout through ``REPROBUILD_SOURCE_ROOT`` (and
   ##    the daemon forwards it), so this fallback recovers the shim in the
   ##    daemon-hosted CMake develop flow.
+  ## 2b. ``<declared image dir>/../lib/librepro_monitor_shim.<ext>`` for a
+  ##    process that runs a staged copy of another image (the user
+  ##    daemon; ``repro_build_engine.monitorShimLibBesideImage``). It is
+  ##    this process's own image in all but location, so it ranks with (2).
   ## 4. ``$REPROBUILD_RUNTIME_LIBRARY_PATH`` — the INSTALLED-PACKAGE arm.
   ##    Arms (2) and (3) both look for a reprobuild SOURCE CHECKOUT with a
   ##    ``build/`` directory in it, and an installed ``/usr/bin/repro.real``
@@ -2309,7 +2322,12 @@ proc resolveMonitorShimLibPath(): string =
   if override.len > 0:
     return override
   const dllExt = HostDynamicLibraryExt
-  let exePath = getAppFilename()
+  # A staged copy (the dev-mode daemon's) answers for the image it stands in
+  # for, so it finds that checkout's shim and seeds that checkout as its
+  # source root, as a direct run of the image does.
+  let exePath =
+    if declaredRunningImageSource().len > 0: declaredRunningImageSource()
+    else: getAppFilename()
   if exePath.len > 0:
     let localSourceRoot =
       reprobuildSourceRootFromBinaryLocation(exePath)
@@ -2336,6 +2354,11 @@ proc resolveMonitorShimLibPath(): string =
         seedSourcePackageEnvironment(
           [("REPROBUILD_SOURCE_ROOT", localSourceRoot)])
       return candidate
+  let besideDeclaredImage = monitorShimLibBesideImage(
+    declaredRunningImageSource(), dllExt,
+    proc(path: string): bool = fileExists(extendedPath(path)))
+  if besideDeclaredImage.len > 0:
+    return besideDeclaredImage
   let sourceRoot = getEnv("REPROBUILD_SOURCE_ROOT")
   if sourceRoot.len > 0:
     let candidate = sourceRoot / "build" / "lib" /
@@ -2784,15 +2807,27 @@ proc monitorEvidenceForContentCheckedDepfileEdge*(
   ## (validated-by-monitor) record stays local under the same decision.
   ##
   ## Nothing is waived to make the record publishable: the monitored kind
-  ## carries exactly the ignored prefixes, capture breadth and shim-seed
-  ## setting the recipe declared for the depfile kind. The compiler still
-  ## writes its ``.d`` file (it is in the argv); nothing reads it.
-  ## ``timestamp`` edges keep their depfile unchanged.
+  ## carries exactly the ignored prefixes and capture breadth the recipe
+  ## declared for the depfile kind. The compiler still writes its ``.d``
+  ## file (it is in the argv); nothing reads it. ``timestamp`` edges keep
+  ## their depfile unchanged.
+  ##
+  ## An edge whose depfile policy sets ``suppressMonitorShimSeed`` is never
+  ## switched. That flag is the recipe saying the action must not run under
+  ## the monitor at all (it interposes on its own, or asserts its children's
+  ## exact environment), and the engine honours it by declining both the
+  ## monitor wrap and the shim seed. Both refusals key on the policy KIND
+  ## the lowering hands over: switched to the automatic monitor, the edge
+  ## would keep the seed suppressed but be wrapped anyway, and every child it
+  ## starts would inherit the monitor's preload. Such an edge keeps its
+  ## depfile evidence, and with it the local-only publication rule a depfile
+  ## record has (Edge-Derived-Identities.md §10 decision 23).
   if action.kind != bakProcess or policy notin {ffpChecksum, ffpHybrid}:
     return false
   let current = action.dependencyPolicy
   if current.kind != dgRecognizedFormat or
-      current.recognizedReports.len == 0:
+      current.recognizedReports.len == 0 or
+      current.suppressMonitorShimSeed:
     return false
   for report in current.recognizedReports:
     if string(report.formatName) != MakeDepfileFormatName:
@@ -2801,7 +2836,6 @@ proc monitorEvidenceForContentCheckedDepfileEdge*(
     completeness: decComplete)
   monitored.ignoredInputPrefixes = current.ignoredInputPrefixes
   monitored.captureBreadth = current.captureBreadth
-  monitored.suppressMonitorShimSeed = current.suppressMonitorShimSeed
   action.dependencyPolicy = monitored
   action.depfile = ""
   true
@@ -3478,8 +3512,11 @@ proc relocatableInlineExecAnchors(argv: openArray[string]): seq[string] =
   if store.len > 0:
     roots.add(absolutePath(store))
   # The engine's own installation (`<prefix>/bin/repro`, `<prefix>/lib/` with
-  # the monitor shim the monitored process loads).
-  roots.add(parentDir(parentDir(getAppFilename())))
+  # the monitor shim the monitored process loads). For a staged copy (the
+  # dev-mode daemon's) that is the installation of the image it stands in
+  # for (`engineCompanionDir`), where the shim is, so a daemon-hosted edge
+  # names the same anchors as a direct build of that image.
+  roots.add(parentDir(engineCompanionDir(getAppFilename())))
   if argv.len > 0 and argv[0].isAbsolute:
     let bin = parentDir(argv[0])
     let prefix = parentDir(bin)
@@ -3967,7 +4004,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       raise newException(ValueError,
         "tool-resolution failed: action " & payload.id &
           " (completion files) needs the ``program`` and ``outDir`` slots")
-    let producer = parentDir(publicCliImagePath()) /
+    let producer = engineCompanionDir(publicCliImagePath()) /
       addFileExt(CompletionFilesProducerName, ExeExt)
     let argv = producerArgv(producer, program, argValue("entryList"),
       outDir)
@@ -4294,7 +4331,7 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       if producerPath.len > 0:
         materialProjectPath(projectRoot, producerPath)
       else:
-        parentDir(publicCliImagePath()) /
+        engineCompanionDir(publicCliImagePath()) /
           addFileExt(TestsFragmentProducerName, ExeExt)
     let cwd = resolveCanonicalExecRoot(payload.cwdKind,
       payload.cwdCustomPath, projectRoot)
@@ -4913,11 +4950,16 @@ proc restoreMaterializedPrefix(key, prefix: string):
       stderr.writeLine("materialized binary-cache restore: cannot remove " &
         "the staging directory " & stagingRoot & ": " & e.msg)
 
-proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph):
-    BuildRunResult =
+proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph;
+    nixStore: NixStoreResolver = nil): BuildRunResult =
   ## Restore tagged public-interface roots before source auto-recurse builds
   ## their tool dependencies. A miss is represented as a failed action so the
   ## caller can fall back to the unchanged source-build path.
+  ##
+  ## `nixStore` is this host's store resolver: an entry's key binds the
+  ## `/nix/store` roots the action names by the NAR hashes this store holds
+  ## (`deriveActionCacheKeyHex`). An action with a root it cannot bind has
+  ## no key, and is a miss.
   for action in g.actions:
     if not action.publishToBinaryCache or action.cacheEntryIdentity.isNone:
       continue
@@ -4932,7 +4974,17 @@ proc substituteMaterializedBinaryCacheEntries*(g: BuildGraph):
       item.stderr = identityError
       result.results.add(item)
       continue
-    let key = deriveActionCacheKeyHex(action)
+    let entry = actionCacheEntryOf(action, nixStore)
+    let key = entry.keyHex
+    if key.len == 0:
+      # The identity is complete (checked above), so a store root it names
+      # by path is what left it without a key.
+      item.stderr =
+        if entry.unboundRoot.len > 0:
+          unboundNixStoreRootRefusal(entry.unboundRoot)
+        else: "no binary-cache key could be derived for " & action.id
+      result.results.add(item)
+      continue
     let prefix = materializedCachePrefix(action)
     item.reason = "materialized-binary-cache-substitute key=" & key
     if prefix.len == 0:
@@ -6328,6 +6380,51 @@ proc lockPinnedProducerCacheRoot(workspaceRoot: string): string =
   ## per-producer + per-revision below so a refreshed pin fetches a fresh tree.
   absolutePath(workspaceRoot) / ".repro" / "cross-repo-producers"
 
+proc lockPinnedProducerCheckoutRoot(dep: LockedDep;
+    workspaceRoot: string): string =
+  ## ``<cache>/<dep.name>/<revision>``, the directory a lock-pinned producer
+  ## is materialized in, removed and recreated -- or a refusal.
+  ##
+  ## Both values are the lock's, which a teammate's commit or a pull request
+  ## chooses, and Nim's `/` folds `..`: a revision of `../../../../x` or a
+  ## name of `../../../x` named a directory outside the cache, and the
+  ## "start clean" ``removeDir`` below deleted it. So the name must be one
+  ## safe path component and the revision an exact object id, and the result
+  ## must lie strictly inside the cache root. Refused before anything is
+  ## created, locked or deleted.
+  let cacheRoot = lockPinnedProducerCacheRoot(workspaceRoot)
+  let nameProblem = pathComponentRejection(dep.name)
+  if nameProblem.len > 0:
+    raise newException(OSError, "REFUSED: cross-repo producer " &
+      argvValueShown(dep.name) & ": the lock's dependency name " &
+      nameProblem & ", so it cannot name a directory of the producer " &
+      "cache " & cacheRoot & "; correct the lock (or revert the commit " &
+      "that introduced it); nothing was fetched, created or removed")
+  let revision = dep.coordinates.revision
+  if not isExactObjectId(revision):
+    raise newException(OSError, "REFUSED: cross-repo producer \"" &
+      dep.name & "\": the lock's revision " & argvValueShown(revision) &
+      " is not a full commit id (40 or 64 hex digits); a lock records " &
+      "exact object ids only; nothing was fetched, created or removed")
+  result = cacheRoot / dep.name / revision
+  # A link anywhere below the workspace (`.repro`, the cache, the name's
+  # directory -- a consumer's commit can carry one) would put the checkout,
+  # its lock file and the "start clean" delete outside the cache.
+  let outside = containedPathRejection(result, cacheRoot,
+    anchor = absolutePath(workspaceRoot))
+  if outside.len > 0:
+    raise newException(OSError, "REFUSED: cross-repo producer \"" &
+      dep.name & "\": its checkout " & result & " is not inside the " &
+      "producer cache " & cacheRoot & ": " & outside &
+      "; nothing was fetched, created or removed")
+
+proc removeProducerCheckout(checkoutRoot, workspaceRoot: string) =
+  ## The one delete of a producer checkout: only ever strictly inside the
+  ## producer cache, whatever built the path, through no link below the
+  ## workspace, and a link at the checkout itself is unlinked, not followed.
+  removeContainedPath(checkoutRoot, lockPinnedProducerCacheRoot(workspaceRoot),
+    anchor = absolutePath(workspaceRoot))
+
 proc lockPinnedProducerGitEnv(): StringTableRef =
   ## The environment of the host ``git`` that fetches and verifies a
   ## lock-pinned producer: the caller's, minus Git's repository-local bindings
@@ -6438,8 +6535,7 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
       "cross-repo producer \"" & dep.name &
       "\" must be fetched from its VCS at the pinned revision " & revision &
       " but no ``git`` binary is on PATH.")
-  let checkoutRoot =
-    lockPinnedProducerCacheRoot(workspaceRoot) / dep.name / revision
+  let checkoutRoot = lockPinnedProducerCheckoutRoot(dep, workspaceRoot)
   # A .git directory appears before fetch and checkout have finished. Serialize
   # both creation and reuse so another activation cannot verify an unfinished
   # tree. Keep the lock beside the revision directory: partial-checkout cleanup
@@ -6490,14 +6586,14 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
   # A partially-materialized directory from a prior interrupted fetch is not
   # trustworthy — start clean so the integrity check governs.
   if dirExists(extendedPath(checkoutRoot)):
-    removeDir(extendedPath(checkoutRoot))
+    removeProducerCheckout(checkoutRoot, workspaceRoot)
   createDir(extendedPath(checkoutRoot))
 
   proc fail(detail: string) =
     # Leave no directory behind: a later run must start over, never find a
     # repository that looks materialized but does not hold the pin.
     try:
-      removeDir(extendedPath(checkoutRoot))
+      removeProducerCheckout(checkoutRoot, workspaceRoot)
     except OSError:
       discard
     raise newException(OSError,
@@ -6581,8 +6677,13 @@ proc materializeLockedRevision*(dep: LockedDep;
   ## change a locked build. Refuses, naming the revision, when no clone
   ## holds it.
   let revision = dep.coordinates.revision
+  # Validated (name a single path component, revision an exact object id,
+  # the result inside the cache) before anything is created or removed; the
+  # refusal names the lock's values, quoted.
   let checkoutRoot =
-    lockPinnedProducerCacheRoot(workspaceRoot) / dep.name / revision
+    try: lockPinnedProducerCheckoutRoot(dep, workspaceRoot)
+    except OSError as e:
+      raise newException(OSError, "--locked: " & e.msg)
   var fromClone = ""
   var cloneWhy = ""
   # The revision is the lock's, which a teammate's commit can carry: only an
@@ -6607,7 +6708,7 @@ proc materializeLockedRevision*(dep: LockedDep;
       var lock = acquireExclusiveFileLock(checkoutRoot & ".materialize.lock")
       try:
         if dirExists(extendedPath(checkoutRoot)):
-          removeDir(extendedPath(checkoutRoot))
+          removeProducerCheckout(checkoutRoot, workspaceRoot)
         createDir(extendedPath(checkoutRoot))
         var step = git(["-C", checkoutRoot, "init", "--quiet"])
         if step.code == 0:
@@ -6629,7 +6730,7 @@ proc materializeLockedRevision*(dep: LockedDep;
           fromClone = placedCheckout
         else:
           cloneWhy = step.output.strip()
-          try: removeDir(extendedPath(checkoutRoot))
+          try: removeProducerCheckout(checkoutRoot, workspaceRoot)
           except OSError: discard
       finally:
         releaseExclusiveFileLock(lock)
@@ -7572,25 +7673,32 @@ proc targetResolutionJson(record: TargetResolutionRecord): JsonNode =
   of trkUnknown:
     result["suggestions"] = jsonStringSeq(record.suggestions)
 
-proc runQuotaEnforcementRecord*(): EnforcementRecord =
+proc runQuotaEnforcementRecord*(hostConfig = ""; os = hostOsName()):
+    EnforcementRecord =
   ## RunQuota's capability record of enforcement below admission on this
-  ## host, as RunQuota's own launchers would apply it: the client's
-  ## `RUNQUOTA_CGROUP_ROOT`, else the host file's `[enforcement] cgroups`
-  ## (on by default on Linux, quietly off where the host cannot place; a
-  ## host file that cannot be read leaves it off: `hostPlacementRoot`),
-  ## and the host file's memory-cap mode; when the file
-  ## names none, RunQuota's platform default narrowed as a launch with a
-  ## command id of its own narrows it (`defaultMemoryCapModeAt`: off on
-  ## Linux without placement, advisory below an unsafe systemd unit).
-  ## Probing creates no cgroup; the unit check may record its verdict, as
-  ## any launch does.
-  let root = hostPlacementRoot()
+  ## host, as RunQuota's own launchers would apply it, built by the
+  ## launchers' own resolution (`runquota_cli_support/launcher_enforcement`)
+  ## so the build header cannot disagree with them or with `runquota
+  ## status`: the client's `RUNQUOTA_CGROUP_ROOT`, else the host file's
+  ## `[enforcement] cgroups` (on by default on Linux, quietly off where the
+  ## host cannot place; a host file that cannot be read leaves it off); the
+  ## `qos` switch on macOS and the `job-priority` switch on Windows, each
+  ## from `RUNQUOTA_QOS` / `RUNQUOTA_JOB_PRIORITY`, else the host file; and
+  ## the host file's memory-cap mode, or when the file names none,
+  ## RunQuota's platform default narrowed as a launch with a command id of
+  ## its own narrows it (`defaultMemoryCapModeAt`: off on Linux without
+  ## placement, advisory below an unsafe systemd unit). Probing creates no
+  ## cgroup; the unit check may record its verdict, as any launch does.
+  ## `hostConfig` names another host file than the system's and `os`
+  ## another OS's record (tests).
+  let path = if hostConfig.len > 0: hostConfig else: hostConfigPath
+  let root = hostPlacementRoot(path)
   var modeProblem = ""
-  let setting = enforcementMemoryCapSetting(modeProblem)
+  let setting = enforcementMemoryCapSetting(modeProblem, path)
   let mode =
     if setting.isSome: setting.get
     else: defaultMemoryCapModeAt(explicitStatsKey = true, root).mode
-  hostEnforcementRecord(root, memoryCapMode = mode)
+  launcherEnforcementRecord(root, mode, path, os)
 
 proc buildMemoryCapPolicyOf*(buildResult: BuildRunResult):
     ReproMemoryCapPolicy =
@@ -7807,6 +7915,12 @@ var interfaceExtractReportItems {.threadvar.}: seq[ActionResult]
   ## outcome is in none of the results the report is otherwise built from;
   ## without this the report could not say why the extraction re-ran.
   ## Cleared when `executeBuildTarget` starts, appended by the edge.
+var toolProvisioningReportItems {.threadvar.}: seq[ActionResult]
+  ## The bootstrap tool graph's edge results of the build being reported:
+  ## the provisioning edges of the tools its identity resolution needs, run
+  ## as one graph before it (`runBootstrapToolGraph`).
+var toolProvisioningReportTrace {.threadvar.}: seq[SchedulerTraceEvent]
+  ## That graph's trace.
 
 proc interfaceExtractActionJson(item: ActionResult): JsonNode =
   ## The outcome of one extraction edge: whether it ran and why its lookup
@@ -8197,6 +8311,16 @@ proc emitBuildReport(sink: var BuildReportSink;
     for event in interfaceExtractReportTrace:
       sink.element(%*{"actionId": event.actionId,
         "event": event.event, "detail": event.detail})
+  # The bootstrap tool graph: the provisioning edges of the tools the
+  # identity resolution needed, run as one graph of this command, and its
+  # trace (`runBootstrapToolGraph`).
+  sink.arrayMember("toolProvisioningActions"):
+    for item in toolProvisioningReportItems:
+      sink.element(actionResultJson(item))
+  sink.arrayMember("toolProvisioningTrace"):
+    for event in toolProvisioningReportTrace:
+      sink.element(%*{"actionId": event.actionId,
+        "event": event.event, "detail": event.detail})
   # The three members that scale with the build — one element per action or
   # trace event — are handed over an element at a time, so the streamed
   # writer holds a single action's evidence at once.
@@ -8396,6 +8520,11 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
           "id": item.id,
           "status": $item.status,
           "exitCode": item.exitCode,
+          # Whether a process of the action ran. A failed action that never
+          # started (RunQuota stopped it, or it failed before a launch) has
+          # no exit status: its `exitCode` is the 0 every action records
+          # before a launch, and this is what says so.
+          "launched": item.launched,
           "reason": item.reason,
           "blockedBy": item.blockedBy,
           "cacheDecision": $item.cacheDecision,
@@ -8507,6 +8636,7 @@ proc providerCompileBuildAction(plan: ProviderCompilePlan;
     inputs = inputs,
     outputs = providerCompileOutputs(artifactPath, plan.outputBinaryPath),
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = providerCompileCacheable(plan),
     # `actionFingerprint` covers the inner `nim c`; the helper's own command
     # line (where it writes, which libraries it compiles against) is keyed
@@ -9047,6 +9177,17 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
       pathResolved.projectInterface.toolUses.add(useDef)
   if mode == tpmPathOnly or pathResolved.projectInterface.toolUses.len > 0:
     payload.addCacheField(pathModeResolutionSignature(pathResolved, pathValue))
+  # A C or C++ compiler driver resolved from ``$PATH`` is probed before it is
+  # taken (``repro_tool_profiles.pathCCompilerUnusableRefusal``). An identity
+  # cached before that probe existed may hold a driver it refuses (Free
+  # Pascal's gcc 2.95), and serving it would skip the probe for as long as
+  # ``$PATH`` stays the same. The field makes those keys miss once. It is
+  # absent when no PATH-resolved use is a compiler driver, so other keys are
+  # unchanged.
+  for useDef in pathResolved.projectInterface.toolUses:
+    if pathModeExecutableName(useDef) in NixCCompilerDriverNames:
+      payload.addCacheField("path-c-compiler-probe.v1")
+      break
   # Cross-Repo-Source-Consumption SC-6 (§5.2 "a changed pin invalidates the
   # consumer") — fold each materialized cross-repo LIBRARY producer's realized
   # producer directories into the tool-identity cache key. Both channels are
@@ -9081,28 +9222,28 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
     payload.addCacheField(useDef.policyPath.join("/"))
     # Every realization the use carries, whole (see the v5 note above).
     payload.addCacheField(toolUseRealizationDigest(useDef))
-  # Explicit local flake selectors have the same missing imported-read
-  # closure as expression files; neither may reuse a predicted tool identity.
-  # v8: either makes this the pre-key (see above), completed by what the
-  # resolution realised.
+  # A selector that is not content-locked names what only its evaluation
+  # knows (the registry it resolves through, the flake it reaches, imports),
+  # as an expression file does; neither may reuse a predicted tool identity
+  # (`requiresFreshNixEvaluation`, campaign M19 deliverable 5a). v8: either
+  # makes this the pre-key (see above), completed by what the resolution
+  # realised.
   #
-  # The workspace root a selector is classified against is THIS PROCESS'S
-  # WORKING DIRECTORY: the resolution this key guards reaches
-  # ``resolveNixTool`` with no ``requesterDir`` in process (so it resolves
-  # against ``getCurrentDir()``), or through the store daemon, whose client
-  # names ``getCurrentDir()`` as ``nixRequesterDir``. Either way the helper
-  # request's ``workspaceRoot`` is this directory. Both the declared selector
-  # and the one the plan hands Nix (``effectiveNixSelector``, a pinned
-  # ``nixpkgs#`` rewritten to its locked URL) are classified.
+  # The selector classified is the one the plan hands Nix
+  # (``effectiveNixSelector``: a pinned ``nixpkgs#`` rewritten to its locked
+  # URL). Since 5a the classification no longer depends on the workspace;
+  # this process's working directory is still named, as the directory the
+  # resolution resolves the selector against (``resolveNixTool`` with no
+  # ``requesterDir``, or the store daemon's ``nixRequesterDir``).
   result.cacheable = true
   var bindsRealisations = false
   let nixWorkspaceRoot = getCurrentDir()
   for useDef in artifact.projectInterface.toolUses:
     for entry in useDef.nixProvisioning:
-      if requiresFreshNixEvaluation(entry.selector, entry.expressionFile,
-            nixWorkspaceRoot) or
-          isMutableLocalNixSelector(effectiveNixSelector(entry),
-            nixWorkspaceRoot):
+      # The selector the plan hands Nix: a pinned `nixpkgs#…` is its locked
+      # URL there, and only that spelling is content-locked.
+      if requiresFreshNixEvaluation(effectiveNixSelector(entry),
+            entry.expressionFile, nixWorkspaceRoot):
         bindsRealisations = true
   if bindsRealisations:
     # Framed apart from every key without such a use.
@@ -9944,12 +10085,182 @@ proc overriddenToolStoreRoot*(everyToolStore: string; ownStore = ""):
     let shared = buildToolStoreRoot(mode, overridden = true)
     if shared.len > 0: shared else: own
 
+proc activationToolStoreRoot*(everyToolStore, nixStoreRoot: string):
+    proc (mode: ToolProvisioningMode): string {.closure.} =
+  ## The ``storeRootFor`` of a dev-env activation's resolution
+  ## (Edge-Derived-Identities.md §5.4, the amendment "5c-ii, item 4, the
+  ## activation-private store", decided by the operator on 2026-12-04): a
+  ## tool an override moved to Nix resolves against ``nixStoreRoot``, the
+  ## activation's own store, where its graph wrote the receipt; any other
+  ## against ``everyToolStore``, the user store, as before.
+  ## With no ``everyToolStore`` (a ``tarball`` invocation names none) any
+  ## other tool is routed as ``overriddenToolStoreRoot`` routes it, with the
+  ## activation's store as its own.
+  let nixStore = nixStoreRoot
+  let others = overriddenToolStoreRoot(everyToolStore, ownStore = nixStoreRoot)
+  result = proc (mode: ToolProvisioningMode): string =
+    if mode == tpmNix: nixStore else: others(mode)
+
+const BootstrapToolGraphParallelism = 4'u32
+  ## How many tool realisations the bootstrap tool graph runs at once. Each
+  ## is a Nix build or an archive download and extraction; four keeps the
+  ## independent ones overlapping without starting every tool's at once.
+
+proc runQuotaBypassedByEnv(): bool
+  ## Forward declaration -- see the definition.
+
+proc runToolProvisioningGraph(edges: BootstrapToolGraph; toolStore: string;
+                              config: BuildEngineConfig): BuildRunResult
+  ## Forward declaration -- see the definition, after
+  ## ``runBootstrapToolGraph``.
+
+proc runBootstrapToolGraph*(artifact: ProjectInterfaceArtifact;
+                            outDir: string;
+                            mode: ToolProvisioningMode;
+                            storeRootOverride: string;
+                            pins: seq[ProvisioningPin];
+                            config: BuildEngineConfig): BuildRunResult =
+  ## The bootstrap tool graph (campaign M19 deliverable 5, part 5c-i): run
+  ## the provisioning edges of every tool the identity resolution of
+  ## `artifact` would realise, as ONE graph under `config`, the command's
+  ## own engine configuration (its RunQuota lease, its monitor, its trace),
+  ## and note each receipt it realised, so that the resolution and the
+  ## identity cache's key binding read those receipts instead of running a
+  ## private provisioning graph per tool.
+  ##
+  ## The store, the per-tool overrides and the producer bindings are given
+  ## exactly as `resolveAndWriteIdentityKeyed` gives them to
+  ## `toolBuildIdentity`, so the edges are the ones that resolution runs.
+  ## A failed edge is not raised here: its tool's resolution realises it
+  ## again, privately, and reports the failure with its own diagnostic. The
+  ## results and the trace are kept for the build report.
+  var producerSelectors: seq[string]
+  for selector in producerMaterializedAuxPaths.keys:
+    producerSelectors.add(selector)
+  for selector in producerMaterializedBinDirs.keys:
+    producerSelectors.add(selector)
+  let everyToolStore =
+    if storeRootOverride.len > 0 and
+        storeRootOverride != buildToolStoreRoot(mode):
+      storeRootOverride
+    else: ""
+  let edges = bootstrapToolGraphEdges(artifact, mode,
+    storeRoot =
+      (if storeRootOverride.len > 0: storeRootOverride
+       else: outDir / "tool-store"),
+    pins = pins,
+    selections = activeToolModeSelections(artifact, mode),
+    storeRootFor = overriddenToolStoreRoot(everyToolStore,
+      ownStore = outDir / "tool-store"),
+    producerSelectors = producerSelectors)
+  if edges.actions.len == 0:
+    return
+  let toolStore =
+    if storeRootOverride.len > 0: storeRootOverride
+    else: outDir / "tool-store"
+  runToolProvisioningGraph(edges, toolStore, config)
+
+proc runToolProvisioningGraph(edges: BootstrapToolGraph; toolStore: string;
+                              config: BuildEngineConfig): BuildRunResult =
+  ## Run `edges`, provisioning edges whose receipts are under `toolStore`,
+  ## as ONE graph under `config`, the command's engine configuration, keep
+  ## their results and trace for the build report, and note each receipt
+  ## they realised (`noteCommandGraphReceipt`). The runner of both bootstrap
+  ## graphs: the tools' (`runBootstrapToolGraph`) and the compilers'
+  ## (`ensureBootstrapToolchain`).
+  if edges.actions.len == 0:
+    return
+  # The executors are registered per thread (a daemon worker is a thread of
+  # its own), so both are registered here, as `runProvisioningEdges` does.
+  registerTarballProvisioner()
+  registerNixEvaluationProvisioners()
+  # Settings the private run this graph replaces had, kept so that moving
+  # the edges here changes where they run, not what they do:
+  #   * its scratch, where the Nix GC-root ledger lives, so the ledger that
+  #     roots earlier realisations keeps being pruned;
+  #   * no forced re-run: a `--force` build re-runs the build's actions, and
+  #     a tool realisation is re-run only when its outputs are found gone,
+  #     by the resolver;
+  #   * a bound on how many realisations run at once: each is a Nix build or
+  #     an archive download, and under a RunQuota bypass nothing else bounds
+  #     them.
+  var engineConfig = config
+  engineConfig.cacheRoot = provisioningStateRoot(absolutePath(toolStore)) /
+    "scratch"
+  engineConfig.forceRebuild = false
+  engineConfig.maxParallelism = BootstrapToolGraphParallelism
+  try:
+    result = runBuild(graph(edges.actions), engineConfig)
+  except CatchableError as err:
+    # The resolution that follows realises each tool on its own and raises
+    # its own diagnostic; nothing is noted, so nothing is read from here.
+    # The report says the graph failed, and why.
+    toolProvisioningReportTrace.add(SchedulerTraceEvent(
+      actionId: "", event: "bootstrap-tool-graph-failed", detail: err.msg))
+    resetProvisionError()
+    return
+  resetProvisionError()
+  toolProvisioningReportItems.add(result.results)
+  toolProvisioningReportTrace.add(result.trace)
+  # A receipt is noted only when every edge that wrote toward it succeeded:
+  # the root edge (the realisation) is the last of its tool's edges, so its
+  # success means its evaluation succeeded too.
+  # The resolver also learns whether that edge was a cache hit (a tarball
+  # profile reports it).
+  var succeeded = initTable[string, bool]()
+  for item in result.results:
+    if item.status in {asSucceeded, asCacheHit, asUpToDate}:
+      succeeded[item.id] = item.status in {asCacheHit, asUpToDate}
+  for action in edges.actions:
+    if succeeded.hasKey(action.id) and action.outputs.len == 1 and
+        action.outputs[0] in edges.receipts:
+      noteCommandGraphReceipt(action.outputs[0],
+        cacheHit = succeeded[action.id])
+
+proc ensureBootstrapToolchain*(mode: ToolProvisioningMode; storeRoot: string;
+                               publicCliPath = publicCliImagePath()) =
+  ## `ensureBootstrapToolchainEnv`, with the compilers it realises run first
+  ## as a bootstrap graph of their own (campaign M19 deliverable 5, part
+  ## 5c-ii; Edge-Derived-Identities.md §5.4, the amendment "5c, the plan",
+  ## item 5): their `nix-eval` / `nix-realise` or archive edges, through the
+  ## runner of the tools' bootstrap graph, under the RunQuota and monitor
+  ## settings a provider compile has, with the trace kept for a build
+  ## report. Their resolution in `ensureBootstrapToolchainEnv` then reads
+  ## the receipts the graph wrote instead of running a private provisioning
+  ## graph per compiler. A compiler the graph did not realise is realised
+  ## there as before, and a failure is reported there, with its own
+  ## diagnostic.
+  let toolStore =
+    if storeRoot.len > 0: storeRoot
+    else: getCurrentDir() / ".repro" / "tool-store"
+  let edges = bootstrapCompilerGraphEdges(toolStore)
+  if edges.actions.len > 0:
+    let config = BuildEngineConfig(
+      cacheRoot: provisioningStateRoot(absolutePath(toolStore)) / "scratch",
+      actionCacheRoot: currentActionCacheRoot(),
+      runQuotaCliPath: publicCliPath,
+      monitorCliPath: selfSpawnIoMonitorPath(publicCliPath),
+      monitorCliArgs: internalIoMonitorArgs,
+      stdoutLimit: 1024 * 1024,
+      stderrLimit: 1024 * 1024,
+      rebuildMissingOutputsOnCacheHit: true,
+      bypassRunQuota: runQuotaBypassedByEnv(),
+      fallbackToRunQuotaBypass: true,
+      inlineRunQuota: true,
+      dryRun: false,
+      # Kept: a build report lists these edges with their trace.
+      suppressTrace: false,
+      skipCacheHitEvidence: true)
+    discard runToolProvisioningGraph(edges, toolStore, config)
+  ensureBootstrapToolchainEnv(mode, storeRoot)
+
 proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
                                   mode: ToolProvisioningMode;
                                   storeRootOverride: string;
                                   pins: seq[ProvisioningPin];
-                                  keyInfo: var ToolIdentityKeyInfo):
+                                  keyInfo: var ToolIdentityKeyInfo;
+                                  nixStoreRoot = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``keyInfo``: bound (``boundToolIdentityKeyInfo``) before the call. An
@@ -9963,6 +10274,11 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
   ## the selection it was resolved under.
   ##
   ## ``storeRootOverride`` names the tool store the realizations land in.
+  ##
+  ## ``nixStoreRoot``, when not empty, is where every tool whose mode is
+  ## Nix resolves instead, the invocation mode's or an override's: a
+  ## dev-env activation's own store, whose receipts its graph wrote
+  ## (``activationToolStoreRoot``).
   ##
   ## Empty keeps the historical behaviour — a store under ``outDir`` — which
   ## is what ``repro develop`` wants: its ``outDir`` is the project's own
@@ -10013,16 +10329,22 @@ proc resolveAndWriteIdentityKeyed(artifact: ProjectInterfaceArtifact;
         storeRootOverride != buildToolStoreRoot(mode):
       storeRootOverride
     else: ""
+  let storeRoot =
+    if nixStoreRoot.len > 0 and mode == tpmNix: nixStoreRoot
+    elif storeRootOverride.len > 0: storeRootOverride
+    else: outDir / "tool-store"
   let identity = toolBuildIdentity(artifact, mode,
-    storeRoot =
-      (if storeRootOverride.len > 0: storeRootOverride
-       else: outDir / "tool-store"),
+    storeRoot = storeRoot,
     producerExecutableSelectors = producerExecutableSelectors,
     producerAuxSelectors = producerAuxSelectors,
     pins = pins,
     selections = activeToolModeSelections(artifact, mode),
-    storeRootFor = overriddenToolStoreRoot(everyToolStore,
-      ownStore = outDir / "tool-store"))
+    storeRootFor =
+      (if nixStoreRoot.len > 0:
+         activationToolStoreRoot(everyToolStore, nixStoreRoot)
+       else:
+         overriddenToolStoreRoot(everyToolStore,
+           ownStore = outDir / "tool-store")))
   writePathOnlyBuildIdentity(paths.identityPath, identity)
   writeInspectionJson(paths.inspectionPath, identity)
   if keyInfo.preKey.len > 0:
@@ -10051,14 +10373,15 @@ proc resolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                              outDir: string;
                              mode: ToolProvisioningMode;
                              storeRootOverride = "";
-                             pins: seq[ProvisioningPin] = @[]):
+                             pins: seq[ProvisioningPin] = @[];
+                             nixStoreRoot = ""):
     tuple[identity: PathOnlyBuildIdentity; identityPath: string;
       inspectionPath: string] =
   ## ``resolveAndWriteIdentityKeyed`` with the key computed here, once.
   var keyInfo = boundToolIdentityKeyInfo(artifact, mode, outDir, pins,
     toolIdentityCacheKeyInfo(artifact, mode, pins = pins))
   resolveAndWriteIdentityKeyed(artifact, outDir, mode, storeRootOverride,
-    pins, keyInfo)
+    pins, keyInfo, nixStoreRoot)
 
 proc warmResolveAndWriteIdentity(artifact: ProjectInterfaceArtifact;
                                   outDir: string;
@@ -10949,7 +11272,10 @@ proc siblingTryCompileProviderPath(publicCliPath: string): string =
   ## `apps/repro-client/repro_client.nim` resolves the engine's own
   ## ``getAppFilename()`` spelling rather than any other path to the same
   ## bytes.
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy (the dev-mode daemon's) looks beside the image it
+  ## stands in for (``engineCompanionDir``): nothing else is staged with it.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-cmake-trycompile-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -10963,7 +11289,10 @@ proc siblingStandardProviderPath(publicCliPath: string): string =
   ## must fall back to per-project provider compile and surface a
   ## warning. See ``Provider-Compile-Tiering.md`` §"2b — repro-standard-
   ## provider".
-  let candidate = parentDir(publicCliPath) /
+  ##
+  ## A staged engine copy looks beside the image it stands in for
+  ## (``engineCompanionDir``), as ``siblingTryCompileProviderPath`` does.
+  let candidate = engineCompanionDir(publicCliPath) /
     addFileExt("repro-standard-provider", ExeExt)
   if fileExists(extendedPath(candidate)):
     os.normalizedPath(candidate)
@@ -12253,7 +12582,9 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
                                eventSink: BuildCommandEventSink;
                                renderer: var BuildProgressRenderer;
                                outputAlreadyShown = false) =
-  ## Surface each failed action's id, exit code, and stderr to the terminal.
+  ## Surface each failed action's id, exit code (or, for an action that never
+  ## started, the reason: ``failedActionHeadline``), and stderr to the
+  ## terminal.
   ## Otherwise the only failure signal is a non-zero exit code (and, over the
   ## daemon protocol, the generic "daemon-hosted build failed" line), which
   ## forces the user to open build-report.json to learn what actually broke.
@@ -12264,8 +12595,7 @@ proc emitFailedActionSummaries(buildResult: BuildRunResult;
   for item in buildResult.results:
     if item.status != asFailed:
       continue
-    var summary = "repro build: action failed: " & item.id &
-      " (exit code " & $item.exitCode & ")"
+    var summary = failedActionHeadline(item)
     if item.stderr.len > 0:
       if not outputAlreadyShown:
         summary.add('\n')
@@ -12925,6 +13255,135 @@ proc recipeCompileOutputDir(kind, identity: string): string =
   ## caller's own paths.
   absolutePath(currentActionCacheRoot() / "recipe-compiles" / kind / identity)
 
+const ActionCacheRootLabel* = "action-cache"
+  ## The logical root that names reprobuild's own action-cache root in a
+  ## portable record (Edge-Derived-Identities.md §3.2, decision 24).
+
+proc recipeCompileCacheHome(): string =
+  ## The cache base of the recipe-relative provider compile: its nimcache
+  ## lives here (`providerCompileNimcacheRoot`), under the action-cache root
+  ## rather than the operator's user cache directory, so that the edge's
+  ## declared cache variable names no per-user directory
+  ## (Edge-Derived-Identities.md §3.2 and §3.4, decision 24). Shared by
+  ## every recipe compiled against this action cache, as the user-cache
+  ## nimcache was shared by every recipe of the user.
+  absolutePath(currentActionCacheRoot() / "recipe-compiles" / "cache-home")
+
+proc recipeCompileKeyName(): ProviderKeyNamer =
+  ## The host-independent spelling of reprobuild's own per-user roots in the
+  ## recipe-relative provider compile's identities
+  ## (`recipeRelativeProviderCompilePlan`'s `keyName`): the action-cache root
+  ## as `<action-cache>`, the reprobuild store root as `<store>`. The longer
+  ## root is replaced first, so one nested in the other is spelled by the
+  ## nearer root. Only whole path components are replaced.
+  var roots: seq[(string, string)] = @[]
+  roots.add((os.normalizedPath(absolutePath(currentActionCacheRoot())),
+    "<" & ActionCacheRootLabel & ">"))
+  let store = resolveStoreRoot()
+  if store.len > 0:
+    roots.add((os.normalizedPath(absolutePath(store)), "<store>"))
+  roots.sort(proc (a, b: (string, string)): int = cmp(b[0].len, a[0].len))
+  result = proc (text: string): string =
+    result = text
+    for (root, label) in roots:
+      if root.len <= 1:
+        continue
+      var i = result.find(root)
+      while i >= 0:
+        let after = i + root.len
+        if after == result.len or result[after] in {'/', ':', ' ', '"'}:
+          result = result[0 ..< i] & label & result[after .. ^1]
+          i = result.find(root, i + label.len)
+        else:
+          i = result.find(root, after)
+
+proc wireProviderCompilePortableRoots(config: var BuildEngineConfig) =
+  ## The named roots the provider compile's portable identity needs beyond
+  ## the project's (`wirePortableCache`): Edge-Derived-Identities.md §3.2,
+  ## the provider compile as the published-trace transport's first adopter
+  ## (§7.2 step 2, M17 deliverable 10).
+  ##
+  ##   * `action-cache`: reprobuild's own action-cache root, which holds the
+  ##     recipe-relative edge's outputs, scratch, home and nimcache
+  ##     (`recipeCompileOutputDir`, `recipeCompileCacheHome`). Logicalized
+  ##     like a checkout root, the owner's decision 24, so the edge's key
+  ##     names no per-user directory.
+  ##   * `reprobuild-src`, the reprobuild checkout the engine runs from (the
+  ##     library directories inside it and in sibling checkouts are named by
+  ##     `withLibraryAnchorRoots`, per edge): the library roots the compile builds
+  ##     against, the named source roots of §3.2 item 2. A read under one is
+  ##     identified by its content. An installed engine's are store paths,
+  ##     bound by their NAR hash instead, and add nothing here.
+  ##
+  ## Nothing when the portable identity is off (no roots).
+  if config.portableRoots.len == 0:
+    return
+  config.portableRoots.add(LogicalRoot(label: ActionCacheRootLabel,
+    path: absolutePath(currentActionCacheRoot()), kind: lrkTracked))
+  # A root inside the Nix store this configuration binds by NAR hash is
+  # already named there, by its store path.
+  let boundStore = portableNixStoreBoundDir(config)
+  proc inBoundStore(path: string): bool =
+    boundStore.len > 0 and path.startsWith(boundStore & "/")
+  let reprobuildSource =
+    if getEnv("REPROBUILD_SOURCE_ROOT").len > 0:
+      getEnv("REPROBUILD_SOURCE_ROOT")
+    else:
+      reprobuildSourceRootFromBinaryLocation()
+  if reprobuildSource.len > 0 and reprobuildSource.isAbsolute and
+      not inBoundStore(reprobuildSource):
+    config.portableRoots.add(LogicalRoot(label: "reprobuild-src",
+      path: reprobuildSource, kind: lrkTracked))
+
+proc withLibraryAnchorRoots(config: BuildEngineConfig;
+                            anchors: openArray[string]): BuildEngineConfig =
+  ## `config` with a named root for each library directory the
+  ## recipe-relative provider compile builds against: the absolute
+  ## `--path:` directories among its anchors (`recipeCompileRelocationAnchors`
+  ## takes them from the compile command), which are the directories the
+  ## compile resolved -- a sibling checkout in develop mode, a pinned tree
+  ## otherwise. Edge-Derived-Identities.md §3.2 item 2, named source roots;
+  ## a read under one is identified by its content, so the record crosses
+  ## hosts whose library trees hold the same bytes.
+  ##
+  ## Named by the directory's last two components (`lib-nim-cli-spec-src`):
+  ## the same name on every host for the same library. Two directories that
+  ## share a name and a relative path are identified by content, so the name
+  ## can never make two different files one input. Skipped: system and
+  ## store anchors (bound by NAR hash or untracked), a directory under a
+  ## root already declared, and one equal to it.
+  result = config
+  if result.portableRoots.len == 0:
+    return
+  let boundStore = portableNixStoreBoundDir(config)
+  for anchor in anchors:
+    let dir = os.normalizedPath(anchor)
+    if not dir.isAbsolute or dir.len <= 1:
+      continue
+    if boundStore.len > 0 and (dir == boundStore or
+        dir.startsWith(boundStore & "/")):
+      continue
+    var covered = false
+    for root in result.portableRoots:
+      let base = os.normalizedPath(root.path)
+      if dir == base or dir.startsWith(base & "/") or
+          base.startsWith(dir & "/"):
+        covered = true
+        break
+    if covered or dir.splitPath.head in ["", "/"] or
+        dir.startsWith("/etc/") or dir.startsWith("/usr/") or
+        dir.startsWith("/run/") or dir.startsWith("/opt/") or
+        dir.startsWith("/var/"):
+      continue
+    var label = "lib"
+    for part in [dir.parentDir.extractFilename, dir.extractFilename]:
+      label.add('-')
+      for ch in part:
+        label.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '_'}: ch
+                  else: '_')
+    result.portableRoots.add(LogicalRoot(label: label, path: dir,
+      kind: lrkTracked))
+
 proc recipeCompileStagingDir(identityDir: string): string =
   ## Where an executing recipe-compile edge writes: every declared output and
   ## its scratch. Emptied under the identity lock before each run.
@@ -12956,16 +13415,17 @@ proc recipeCompileOutputDirOf(run: BuildRunResult; actionId,
   stagingDir
 
 proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
-                                    compileCommand: openArray[string] = []):
+                                    compileCommand: openArray[string] = [];
+                                    operatorHomeAnchors = true):
     seq[string] =
   ## The roots a recipe compile reaches by ABSOLUTE path from wherever the
   ## recipe lies (`repro_core/relocation`): host system directories, the Nix
   ## store, the reprobuild libraries and the engine binary, the reprobuild
   ## store, the catalog checkouts found beside reprobuild or named by
-  ## `REPROBUILD_PACKAGES_ROOT`, and per-user tool configuration. Inputs and
-  ## source locations under them stay absolute; everything else is named
-  ## relative to the recipe. Sorted, so the list is a stable part of the
-  ## edge's argv.
+  ## `REPROBUILD_PACKAGES_ROOT`, and (`operatorHomeAnchors`) per-user tool
+  ## configuration. Inputs and source locations under them stay absolute;
+  ## everything else is named relative to the recipe. Sorted, so the list is
+  ## a stable part of the edge's argv.
   var roots = @["/nix", "/etc", "/usr", "/proc", "/sys", "/dev", "/run",
     "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]
   if workDir.len > 0:
@@ -12982,10 +13442,20 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
   let store = resolveStoreRoot()
   if store.len > 0:
     roots.add(absolutePath(store))
-  let home = getHomeDir()
-  if home.len > 0:
-    for dir in [".config", ".cache", ".nix-profile", ".local", ".nimble"]:
-      roots.add(os.normalizedPath(home / dir))
+  # The operator's per-user tool directories, for the interface extraction,
+  # whose nimcache is under the user cache directory. NOT for the provider
+  # compile (`operatorHomeAnchors = false`): that edge runs with a home of
+  # its own (`providerCompileLaunchEnv`), its nimcache is under the
+  # action-cache root (`recipeCompileCacheHome`), and an anchor naming the
+  # operator's home would put a per-user path in its key, so that no other
+  # user could be served (Edge-Derived-Identities.md §3.4, decision 24). A
+  # path the compile still reads there is named relative to the recipe: it
+  # costs that record its portability, never its soundness.
+  if operatorHomeAnchors:
+    let home = getHomeDir()
+    if home.len > 0:
+      for dir in [".config", ".cache", ".nix-profile", ".local", ".nimble"]:
+        roots.add(os.normalizedPath(home / dir))
   # Every library directory the compile is TOLD about by absolute path —
   # the reprobuild package path set includes sibling checkouts (io-mon,
   # runquota, ...) — is reached there from every location. Except the
@@ -13062,15 +13532,23 @@ proc planRecipeRelativeProviderCompile(callerPlan: ProviderCompilePlan;
   result.recipeDir = recipeDir
   result.anchors = effectiveAnchors(recipeDir,
     recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath,
-      callerPlan.compilerCommand))
+      callerPlan.compilerCommand, operatorHomeAnchors = false))
   # Derived from the caller's plan, whose sources and fingerprints are this
   # recipe's. The identities do not depend on the output path (`--out:` is
   # output-location noise), so the outputs are placed afterwards in the
   # directory the key names.
   let keyed = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
     callerPlan.outputBinaryPath, result.anchors)
+  # The directory is named by the identities with reprobuild's own
+  # per-user roots spelled by name (`recipeCompileKeyName`), so it is the
+  # same logical path under the `action-cache` root on every host and for
+  # every user: the edge's outputs, scratch and home are under it, and a
+  # published record names them by that path (Edge-Derived-Identities.md
+  # §3.2 and §7.2 step 2, decision 24).
+  let named = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
+    callerPlan.outputBinaryPath, result.anchors, recipeCompileKeyName())
   result.identityDir = recipeCompileOutputDir("provider",
-    toHex(keyed.providerCompileActionKey.bytes).toLowerAscii)
+    toHex(named.providerCompileActionKey.bytes).toLowerAscii)
   result.stagingDir = recipeCompileStagingDir(result.identityDir)
   result.edgePlan = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
     result.stagingDir / "provider" / "project-provider", result.anchors)
@@ -13118,7 +13596,7 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
   let anchors = edge.anchors
   let keyedCommand = commandWith(proc (value: string): string =
     relocatableName(value, recipeDir, anchors))
-  action(ProviderCompileActionId, command,
+  result = action(ProviderCompileActionId, command,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = edge.recipeDir,
     inputs = inputs,
@@ -13129,6 +13607,7 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
     outputs = @[edge.edgePlan.outputBinaryPath, edge.edgeArtifactPath,
       recipeRelativeProviderVerdictPath(edge.edgeArtifactPath)],
     commandStatsId = "repro provider compile edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = keyedOnArgv(edge.edgePlan.providerCompileActionKey,
       keyedCommand),
@@ -13137,18 +13616,28 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
     actionCachePolicy = ffpHybrid,
     envPassthrough = @ProviderCompileEnvironmentPassthrough &
       @ProviderCompileIsolatedPassthrough,
-    env = providerCompileLaunchEnv(scratchDir / "home", modulePath),
+    # The nimcache under the action-cache root (`recipeCompileCacheHome`),
+    # so the cache variable this edge declares names no per-user directory.
+    env = providerCompileLaunchEnv(scratchDir / "home", modulePath,
+      cacheHome = recipeCompileCacheHome()),
     isolateHostEnvironment = true,
     nonDeterminism = ndpEntropyBlessed,
     nonDeterminismJustification = ProviderCompilerEntropyJustification,
     dependencyPolicy = automaticMonitorGatheringPolicy(
-      providerCompileIgnoredInputPrefixes(scratchDir)),
+      providerCompileIgnoredInputPrefixes(scratchDir,
+        cacheHome = recipeCompileCacheHome())),
     relocatable = true,
     relocationAnchors = edge.anchors,
     # Each computation of this identity keeps its own outputs
     # (`recipeCompileOutputDir`): the engine moves `staging/` to the
     # record's computation directory when it publishes.
     computationStagingDir = edge.stagingDir)
+  # A published record carries the outputs' bytes, so a consumer with an
+  # empty action cache is served the binary rather than only told it exists
+  # (Edge-Derived-Identities.md §7.2, step 2). The verdict is one of those
+  # outputs, so a binary that names its location travels with the verdict
+  # that keeps the consumer from running it.
+  result.publishToBinaryCache = true
 
 proc recipeRelativeProviderLocationBound(outputDir: string): bool =
   ## Whether the recipe-relative edge's binary may NOT be served to another
@@ -13196,6 +13685,33 @@ proc providerCompileEdgeLines*(edge: string; run: BuildRunResult): seq[string] =
       " launched=" & $item.launched & " cache=" & $item.cacheDecision &
       (if item.reason.len > 0: " reason=" & item.reason else: ""))
     result.add(cacheAttributionLines(item))
+  # The edge's portable-identity events (`portable-*`: its record, a
+  # refusal and why, a remote hit and its restore), when the run kept a
+  # trace (`--measure=trace`). They are the only account of whether the
+  # published-trace transport served this compile, since a portable hit
+  # and a local one settle with the same cache decision.
+  for event in run.trace:
+    if event.actionId == ProviderCompileActionId and
+        event.event.startsWith("portable-"):
+      result.add("  " & event.event & ": " & event.detail)
+
+proc withoutPortableIdentity(config: BuildEngineConfig): BuildEngineConfig =
+  ## `config` with no portable identity: no record, no lookup, local or
+  ## remote (an empty `portableRoots` computes none).
+  ##
+  ## For the LOCATION-BOUND provider compile. Its binary names the directory
+  ## it was compiled in (`providerLocationEmbedding`), and a portable record
+  ## names that directory by its logical root, so another checkout's
+  ## byte-identical recipe would match it and be served a provider that
+  ## evaluates THIS checkout's paths: the false accept the location verdict
+  ## exists to prevent, moved to the portable plane. Its local key keeps
+  ## the absolute paths and is unaffected.
+  result = config
+  result.portableRoots = @[]
+  result.portableLookup = false
+  result.portableMemoLookup = nil
+  result.portableMemoPublisher = nil
+  result.portableMemoRestorer = nil
 
 proc runProviderCompileEdge(plan: ProviderCompilePlan;
     modulePath, interfacePath, artifactPath, helperCliPath, workDir,
@@ -13213,7 +13729,7 @@ proc runProviderCompileEdge(plan: ProviderCompilePlan;
   if not edge.active:
     result = runBuild(graph([providerCompileBuildAction(plan, modulePath,
       interfacePath, artifactPath, helperCliPath, workDir, scratchDir)]),
-      config)
+      withoutPortableIdentity(config))
     if observeEdge != nil:
       observeEdge(ProviderCompileLocationBoundEdge, result)
     return
@@ -13225,7 +13741,8 @@ proc runProviderCompileEdge(plan: ProviderCompilePlan;
     if not config.dryRun:
       resetRecipeCompileStaging(edge.identityDir)
     result = runBuild(graph([recipeRelativeProviderCompileAction(edge,
-      modulePath, helperCliPath, workDir)]), config)
+      modulePath, helperCliPath, workDir)]),
+      withLibraryAnchorRoots(config, edge.anchors))
     if observeEdge != nil:
       observeEdge(ProviderCompileRecipeRelativeEdge, result)
     # The outputs are in the hit or published record's computation
@@ -13250,7 +13767,7 @@ proc runProviderCompileEdge(plan: ProviderCompilePlan;
     # compile, keyed (and cached) at this location.
     result = runBuild(graph([providerCompileBuildAction(plan, modulePath,
       interfacePath, artifactPath, helperCliPath, workDir, scratchDir)]),
-      config)
+      withoutPortableIdentity(config))
     if observeEdge != nil:
       observeEdge(ProviderCompileLocationBoundEdge, result)
 
@@ -13612,6 +14129,17 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
   # this does not go through `actionPathDecision`; the entry is composed in
   # the one place both recipe compiles share.
   extractEnv.add(recipeCompilePathEnvForModule(modulePath))
+  # `LD_LIBRARY_PATH` declared empty. The extraction links its runner, and
+  # GNU ld reads the variable to find the libraries a linked shared library
+  # needs, so an inherited one was recorded by value: a test harness or a
+  # Nix dev shell that sets it re-extracted every interface of an
+  # up-to-date build (measured, `environment: LD_LIBRARY_PATH`). Nothing the
+  # extraction runs needs it: its programs carry their library paths in
+  # their RPATH, and the extraction succeeds with an unrelated value.
+  # Declaring the value keeps it out of the caller's hands, as `PATH` above.
+  # (macOS's loader and linker do not read it.)
+  when not defined(windows):
+    extractEnv.add("LD_LIBRARY_PATH=")
   # The temporary directory, declared inside the extraction's own scratch
   # (an ignored input prefix below), as the provider compile declares one in
   # its home: the C compiler writes its temporaries there and the compile
@@ -13649,6 +14177,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
     inputs = inputs,
     outputs = interfaceExtractionOutputs(edgeArtifact, edgeStub),
     commandStatsId = "repro interface extract edge",
+    memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = edgeIdentity,
     # A copy of the recipe carries new mtimes; HYBRID compares its content
@@ -13772,8 +14301,10 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
           # reason are what tell them apart when no stream was captured.
           var headline = "interface extraction edge " & $item.status &
             " for " & modulePath
-          if item.status == asFailed:
+          if item.status == asFailed and item.launched:
             headline.add(" (exit code " & $item.exitCode & ")")
+          elif item.status == asFailed:
+            headline.add(" (not started)")
           var parts = @[headline]
           if item.reason.len > 0:
             parts.add("reason: " & item.reason)
@@ -14018,9 +14549,16 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     fromSourceResolvedRecipes.clear()
     interfaceExtractReportItems.setLen(0)
     interfaceExtractReportTrace.setLen(0)
+    toolProvisioningReportItems.setLen(0)
+    toolProvisioningReportTrace.setLen(0)
+    forgetCommandGraphReceipts()
   inc fromSourceBuildInvocationDepth
   defer:
     dec fromSourceBuildInvocationDepth
+    # The top-level build is over: the receipts its bootstrap tool graph
+    # realised are no longer this thread's to read.
+    if fromSourceBuildInvocationDepth == 0:
+      forgetCommandGraphReceipts()
     if fromSourceBuildInvocationDepth == 0:
       fromSourceResolvedRecipes.clear()
   let configureStatsDir = getEnv("REPRO_STATS_DIR")
@@ -14750,10 +15288,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       refuseStepDeclarationsUnderGraphOutputs(pendingStepToolUses,
         graphOutputPaths(scheduledActions))
       if substituteMaterialized:
-        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph)
+        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph,
+          engineConfig.portableNixStore)
       elif publishMaterialized:
         buildResult = publishMaterializedBinaryCacheEntries(
-          scheduledGraph, engineConfig.binaryCachePublisher)
+          scheduledGraph, engineConfig.binaryCachePublisher,
+          engineConfig.portableNixStore)
       else:
         buildResult = runProjectGraph(scheduledGraph, engineConfig)
     except CatchableError:
@@ -15124,7 +15664,7 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   # $CC for the interface-extract step. See `ensureBootstrapToolchainEnv`
   # for the rationale. Bootstrap toolchain is cached in the per-user
   # tool-store (shared across projects), not the per-build outDir.
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   let artifact = persistingExtractionFailure:
     extractInterfaceEdge(modulePath, interfacePath, stubPath,
       compileWorkDir, compileScratchDir, result.projectRoot, publicCliPath,
@@ -15972,6 +16512,24 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
 
   if mode == tpmPathOnly and not prepareOnly and
       artifact.projectInterface.standardBuildEligible:
+    # The standard provider's actions run the caller's PATH with no resolved
+    # tools, so the host-PATH checks path mode applies to a C or C++
+    # compiler driver when it resolves one (an unwrapped Nix compiler, a
+    # reported version outside the declared range, a driver that cannot
+    # compile the conventions' command line) are applied here instead, before
+    # any action runs. Without this a bare `uses: "gcc"` with Free Pascal's
+    # gcc 2.95 first on PATH failed inside the first compile, naming no
+    # compiler. A use overridden to another mode is not taken from PATH, and
+    # a materialized publication compiles nothing.
+    if not materializedOnly:
+      let selections = activeToolModeSelections(artifact, mode)
+      var pathDrivers: seq[InterfaceToolUse] = @[]
+      for useDef in artifact.projectInterface.toolUses:
+        if not selections.hasKey(useDef.packageSelector) or
+            selections[useDef.packageSelector].mode == tpmPathOnly:
+          pathDrivers.add(useDef)
+      refuseUnusablePathCompilerDrivers(pathDrivers,
+        probeCacheDir = outDir / "compiler-probes")
     dispatchStandardProvider(PathOnlyBuildIdentity(
       projectName: artifact.projectInterface.projectName,
       interfaceFingerprint: artifact.interfaceFingerprint))
@@ -15999,6 +16557,38 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
           identityPath: "",
           inspectionPath: "")
       else:
+        # The bootstrap tool graph: every tool's provisioning edges, as one
+        # graph of THIS command (its RunQuota lease, its monitor, its
+        # trace), before the identities are resolved from what it wrote.
+        progressRenderer.renderPhase("provisioning tools")
+        var toolGraphConfig = BuildEngineConfig(
+          cacheRoot: outDir / "build-engine-cache",
+          actionCacheRoot: currentActionCacheRoot(),
+          runQuotaCliPath: publicCliPath,
+          monitorCliPath: selfSpawnIoMonitorPath(publicCliPath),
+          monitorCliArgs: internalIoMonitorArgs,
+          stdoutLimit: 1024 * 1024,
+          stderrLimit: 1024 * 1024,
+          rebuildMissingOutputsOnCacheHit: true,
+          bypassRunQuota: bypassRunQuota,
+          fallbackToRunQuotaBypass: fallbackToRunQuotaBypass,
+          inlineRunQuota: true,
+          dryRun: false,
+          forceRebuild: forceRebuild,
+          rebuildClass: activeRebuildClass(),
+          rebuildOnly: activeRebuildOnly(),
+          buildEpoch: currentBuildEpoch(),
+          suppressTrace: mcTrace notin measureSet and
+            not reportPersistence.requested,
+          elideCacheHitEvidencePaths: elideCacheHitEvidencePaths,
+          cancelCallback: cancelCheck)
+        toolGraphConfig.statsEnabled = statsEnabled
+        let toolGraphStart = statStart(statsEnabled)
+        discard runBootstrapToolGraph(buildArtifact, outDir, effectiveMode,
+          storeRootOverride = buildToolStoreRoot(effectiveMode),
+          pins = provisioningPins, config = toolGraphConfig)
+        finishStat(buildStats, statsEnabled, "repro bootstrap tool graph",
+          toolGraphStart)
         progressRenderer.renderPhase("resolving tool identities")
         warmResolveAndWriteIdentity(buildArtifact, outDir, effectiveMode,
           pins = provisioningPins,
@@ -16151,7 +16741,11 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       # edge runs `nim c`, whose module and config search enumerates every
       # ANCESTOR of its working directory, so without the classification its
       # key carries the immediate membership of `/` and of the user's home.
-      wireFilesystemRoots(providerCompileConfig, reportProjectRoot, outDir)
+      # The portable identity too (Edge-Derived-Identities.md §7.2, step 2:
+      # the provider compile is the transport's first adopter), which
+      # declares the same classification first.
+      wirePortableCache(providerCompileConfig, reportProjectRoot, outDir)
+      wireProviderCompilePortableRoots(providerCompileConfig)
       # Distinguish "running" from "checking" so a silent hang inside
       # the build engine (e.g. inline runquota session that wedges on a
       # stale daemon) is visibly attributed to the launch path rather
@@ -16603,10 +17197,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       refuseStepDeclarationsUnderGraphOutputs(pendingStepToolUses,
         graphOutputPaths(scheduledActions))
       if substituteMaterialized:
-        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph)
+        buildResult = substituteMaterializedBinaryCacheEntries(scheduledGraph,
+          engineConfig.portableNixStore)
       elif publishMaterialized:
         buildResult = publishMaterializedBinaryCacheEntries(
-          scheduledGraph, engineConfig.binaryCachePublisher)
+          scheduledGraph, engineConfig.binaryCachePublisher,
+          engineConfig.portableNixStore)
       else:
         buildResult = runProjectGraph(scheduledGraph, engineConfig)
     except CatchableError:
@@ -17389,6 +17985,36 @@ proc workspaceReportDir*(workspaceRoot: string): string =
   ## hashing is needed.
   workspaceRoot / ".repro" / "build" / "reports"
 
+proc ensureReproStateIgnoredBestEffort*(workspaceRoot: string) =
+  ## Make sure what reprobuild is about to file under
+  ## ``<workspaceRoot>/.repro/`` cannot leave the root's git checkout dirty.
+  ## Call it BEFORE the write, so the state is ignored from the moment it
+  ## exists.
+  ##
+  ## A repository that commits ``repro.lock`` and nothing else of a workspace
+  ## is its own workspace root (MO-2). Its ``.gitignore`` has no reason to
+  ## name ``.repro/``, and the managed ``info/exclude`` block that lists it is
+  ## written only by the workspace verbs, so the first thing to file state
+  ## there (the managed ``post-commit`` hook's report, on the first commit)
+  ## left ``?? .repro/`` behind. The pre-push gate then refused every push of
+  ## that repository as dirty, and every retry the same way, because each
+  ## commit filed the report again. Same rule,
+  ## and same narrow form, as the generated index
+  ## (``prepareGeneratedIndexDestination``): only the state entry is added
+  ## (``ensureReproStateIgnored``), never a full regeneration of the block.
+  ##
+  ## Best-effort: a root that is not a git checkout has no tree to dirty, and
+  ## failing to update the block must never fail the write or the verb.
+  if workspaceRoot.len == 0 or not dirExists(workspaceRoot):
+    return
+  try:
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      return
+    discard ensureReproStateIgnored(gitBin, absolutePath(workspaceRoot))
+  except CatchableError:
+    discard
+
 proc reportDestination*(spec: ReportSpec; workspaceRoot, verb: string): string =
   ## Absolute path the FULL report must be written to, or ``""`` when no
   ## report was requested (in which case the writer is a no-op).
@@ -17398,6 +18024,10 @@ proc reportDestination*(spec: ReportSpec; workspaceRoot, verb: string): string =
     return absolutePath(spec.path)
   if workspaceRoot.len == 0:
     return ""
+  # Every caller writes the report at the path returned here, so the default
+  # location is made safe to write into here, once, rather than at each of
+  # the verbs' writers.
+  ensureReproStateIgnoredBestEffort(workspaceRoot)
   workspaceReportDir(workspaceRoot) / (verb & "-report.json")
 
 proc failureReportDestination*(spec: ReportSpec; workspaceRoot, verb: string;
@@ -17409,6 +18039,9 @@ proc failureReportDestination*(spec: ReportSpec; workspaceRoot, verb: string;
   ## flag at the worst possible moment, and a re-run may not reproduce.
   if spec.suppressed or exitCode == 0 or workspaceRoot.len == 0:
     return ""
+  # A failed gate writes this unasked, so without the ignore its own
+  # post-mortem would be the dirt that refuses the next attempt.
+  ensureReproStateIgnoredBestEffort(workspaceRoot)
   workspaceReportDir(workspaceRoot) / (verb & "-failure-report.json")
 
 const WorkspaceFailureReportSchemaId* = "reprobuild.workspace.failure-report.v1"
@@ -17514,6 +18147,7 @@ proc writePromptCache*(workspaceRoot, verb: string;
       "driftRepos": drift,
     }
     let path = promptCachePath(workspaceRoot)
+    ensureReproStateIgnoredBestEffort(workspaceRoot)
     createDir(parentDir(path))
     writeFile(path, pretty(doc, indent = 2) & "\n")
   except CatchableError:
@@ -17814,7 +18448,6 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process)
   ## when a proc is declared before it is defined. See the definition for why
   ## it is public at all.
 proc releaseAutoRunQuotaProcess*(process: var owned(Process))
-proc runQuotaBypassedByEnv(): bool
 
 proc computePublicDevEnv(selection: DevEnvCliSelection;
                          publicCliPath: string;
@@ -17886,7 +18519,7 @@ proc computePublicDevEnv(selection: DevEnvCliSelection;
   # CLI compile helper can prepare the catalog. Fetch outside the isolated
   # compile so network access and credentials belong to preparation.
   discard ensureLockPinnedCatalog(selection.modulePath, selection.projectRoot)
-  ensureBootstrapToolchainEnv(toolProvisioning, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(toolProvisioning, resolveStoreRoot() / "tool-store")
   let monitor = publicDevEnvMonitor(publicCliPath)
   let config = DevEnvEdgeConfig(
     progressCallback: progressCallback,
@@ -18231,9 +18864,12 @@ proc devEnvProducerSourceRootNoFetch(binding: ProducerBinding;
       return parentDir(sibling)
     let revision = binding.lockedDep.coordinates.revision
     if binding.lockedDep.name.len > 0 and revision.len > 0:
-      let fetched = lockPinnedProducerCacheRoot(projectRoot) /
-        binding.lockedDep.name / revision
-      if dirExists(extendedPath(fetched)):
+      # The same validated path the fetch uses: a lock name or revision that
+      # would point outside the producer cache names no fetched tree.
+      let fetched =
+        try: lockPinnedProducerCheckoutRoot(binding.lockedDep, projectRoot)
+        except OSError: ""
+      if fetched.len > 0 and dirExists(extendedPath(fetched)):
         return fetched
   of pbkOnDiskSibling, pbkNotProducer:
     discard
@@ -18594,6 +19230,12 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
     stderr.writeLine(devEnvProvisioningRefusalText(refusal.msg))
     return
   let storeRoot = resolveStoreRoot() / "tool-store"
+  # A Nix tool resolves against the activation's own store instead, where
+  # the activation's graph realised it (Edge-Derived-Identities.md §5.4, the
+  # amendment "5c-ii, item 4", decided by the operator on 2026-12-04): the
+  # resolution reads the receipt that graph wrote and noted, and realises
+  # nothing again (`devEnvNixProvisioningActions`).
+  let activationStore = selection.outDir / "tool-store"
   var binDirs: seq[string] = @[]
   var prefixOps: seq[DevEnvShellOp] = @[]
   proc contributed(identity: PathOnlyBuildIdentity): PathOnlyBuildIdentity =
@@ -18605,7 +19247,7 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
   try:
     let identity = contributed(resolveAndWriteIdentity(interfaceArtifact,
       selection.outDir, mode, storeRootOverride = storeRoot,
-      pins = provisioningPins).identity)
+      pins = provisioningPins, nixStoreRoot = activationStore).identity)
     binDirs = binDirsForDevelop(identity, storeRoot = storeRoot)
     prefixOps = prefixEnvOpsForDevelop(identity)
   except CatchableError as batchErr:
@@ -18634,9 +19276,10 @@ proc devEnvToolShellOpsImpl(edge: DevEnvEdgeResult;
         # contribution record, so a pin for another package is accepted and
         # stamped nowhere, and this package stays pinned.
         let singleIdentity = toolBuildIdentity(single, mode,
-          storeRoot = storeRoot, pins = provisioningPins,
+          storeRoot = (if mode == tpmNix: activationStore else: storeRoot),
+          pins = provisioningPins,
           selections = activeToolModeSelections(single, mode),
-          storeRootFor = overriddenToolStoreRoot(storeRoot))
+          storeRootFor = activationToolStoreRoot(storeRoot, activationStore))
         # PATH-only filtering is an activation decision. Keep the unfiltered
         # profiles in inspection, including tools already supplied by PATH.
         partial.profiles.add(singleIdentity.profiles)
@@ -19517,9 +20160,21 @@ proc reconcileConsumedStateGroups*(consumes: seq[RunEdgeLease];
   # run-edge's command uses them. Taken AFTER the start sweep above, which
   # must stay able to reap this run's own lapsed group. If this reconcile
   # fails, nothing will use the states, so the holds are dropped here.
+  #
+  # A quarantined address in ANY consumed group refuses the whole consume
+  # before any group is held or reconciled (Ephemeral-State-Leases.md §4.4):
+  # checked per group, the groups before it would be materialized for a
+  # command that is then never run. Each group's reconcile re-checks its own
+  # addresses under their holds.
+  var desiredByLease: seq[seq[ResourceInstance]] = @[]
+  for lease in consumes:
+    let desired = buildStateGroupDesired(lease, runEdgeName, resources, groups)
+    desiredByLease.add(desired)
+    if desired.len > 0:
+      refuseQuarantinedConsumes(store, collectLeaseHolders(desired))
   try:
-    for lease in consumes:
-      let desired = buildStateGroupDesired(lease, runEdgeName, resources, groups)
+    for i, lease in consumes:
+      let desired = desiredByLease[i]
       if desired.len == 0:
         result.missingGroups.add(lease.address)
         continue
@@ -24899,7 +25554,8 @@ type
       ## workspace whose ``repro`` it has just established it cannot trust.
 
 proc vcsManagedHookBody(hookName, hookContract: string;
-                        site: ManagedHookSite): string =
+                        site: ManagedHookSite;
+                        windowsHost = defined(windows)): string =
   ## Canonical managed-hook body. M17 wires the dispatch path as
   ## ``repro hooks dispatch <name>`` (no-op until later milestones
   ## register a body). Drift detection compares the on-disk file to
@@ -24918,6 +25574,22 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   ## path and the directory a refusal may record itself in — for the same
   ## reason the token is threaded in and excluded from the digest for a
   ## different one. See ``ManagedHookSite``.
+  ##
+  ## ``windowsHost`` only decides how ``site.authorBin`` is spelled (see
+  ## ``author`` below); it defaults to the host and is a parameter so the
+  ## Windows spelling can be rendered, and held, on any host.
+  #
+  # The author path is printed as a remedy (`REPROBUILD_REPRO=<author> git
+  # push`), so it is spelled the way every remedy spells a path
+  # (Unified-Locking-And-Hooks.md §"The named command must RUN where the
+  # message is printed", rule 3): `/` separators on Windows, one POSIX word.
+  # Every line that bakes the author uses this ONE spelling, because
+  # `managedHookBodyIsCurrent` reads the path back from the echo line and
+  # re-renders the whole body from it byte for byte: a `-x` test or record
+  # line keeping the backslashes would make every body this build writes on
+  # Windows read as "old or partially upgraded". `sh` (Git's own on Windows)
+  # and the Windows process loader both accept `C:/...` for `C:\...`.
+  let author = remedyProsePath(site.authorBin, windowsHost)
   result = "#!/usr/bin/env sh\n"
   if hookName == "pre-push":
     result.add("# " & V2ManagedMarker & "\n")
@@ -25130,7 +25802,7 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   result.add("    printf '  \"hookContract\": \"%s\",\\n' " &
     "\"$(repro_json_string " & quoteShellPosix(hookContract) & ")\"\n")
   result.add("    printf '  \"hookAuthorBin\": \"%s\",\\n' " &
-    "\"$(repro_json_string " & quoteShellPosix(site.authorBin) & ")\"\n")
+    "\"$(repro_json_string " & quoteShellPosix(author) & ")\"\n")
   result.add("    printf '  \"probeExit\": %s,\\n' \"$REPRO_RECORD_EXIT\"\n")
   # Deliverable 3's other half: the probe's own output, kept rather than
   # discarded, so the diagnostic survives the terminal that was not there.
@@ -25282,11 +25954,11 @@ proc vcsManagedHookBody(hookName, hookContract: string;
     # only runnable remedy in the refusal -- was never printed on Windows.
     # The echoed command is quoted for the same reason: typed into Git Bash
     # as printed, an unquoted Windows path loses its separators.
-    result.add("    if [ -x " & quoteShellPosix(site.authorBin) & " ]; then\n")
+    result.add("    if [ -x " & quoteShellPosix(author) & " ]; then\n")
     result.add("      echo \"repro hooks:   3. To push right now with the " &
       "build that installed this hook:\" >&2\n")
     result.add("      echo " & quoteShellPosix("repro hooks:        " &
-      "REPROBUILD_REPRO=" & quoteShellPosix(site.authorBin) & " git push") &
+      "REPROBUILD_REPRO=" & quoteShellPosix(author) & " git push") &
       " >&2\n")
     result.add("    fi\n")
   result.add("  fi\n")
@@ -25677,7 +26349,13 @@ const
   #       echo <quoteShellPosix("repro hooks: ... REPROBUILD_REPRO=" &
   #                             quoteShellPosix(author) & " git push")> >&2
   #     The message always contains spaces, so its quoting is always the
-  #     single-quoted form.
+  #     single-quoted form. Since 2026-12-02 the path inside is spelled
+  #     with `/` on Windows (`remedyProsePath`), like every remedy path. The
+  #     line's prefix and suffix did not change, so that needed no new
+  #     entry: the reader returns the path as written, and a body written
+  #     with backslashes by an earlier build re-renders with `/`, differs,
+  #     and is refreshed by the next plain `hooks ensure` (the contract
+  #     token renders an empty site, so it did not move).
   #
   # The list only grows: a change to how the line is written ADDS an entry
   # and removes none. Widening it is safe because the value read only proposes
@@ -26866,6 +27544,42 @@ proc applicableVcsHookNames(repoRoot: string): seq[string] =
   ## A backend never refreshes workspace locks or pushes source-cache refs.
   if isRecordStoreCheckout(repoRoot): @["pre-push"] else: @VcsHookNames
 
+type
+  VcsHookSlotState* = enum
+    ## What one managed hook's slot holds, read from the files alone
+    ## (CLI/hooks.md §"Checks — what `repro health` reports about an
+    ## installed hook set"). Whether a wired body is one THIS build services
+    ## (``stale``) is a further question only ``repro health`` asks.
+    vhssWired        ## the dispatcher is in the slot and the managed body
+                     ## beside it
+    vhssShadowed     ## a foreign hook is in the slot while the managed body
+                     ## sits beside it unreferenced, or the dispatcher was
+                     ## displaced to ``<hook>.legacy``
+    vhssForeignOnly  ## a foreign hook is in the slot and no managed body was
+                     ## ever written: prek or pre-commit installed alone.
+                     ## Reported as ``shadowed`` -- it looks installed and the
+                     ## managed gate is absent -- never as ``missing``, whose
+                     ## definition is an empty slot
+    vhssMissing      ## nothing of the managed hook is in force
+
+proc classifyVcsHookSlot*(hooksDir, hookName: string): VcsHookSlotState =
+  ## Classify one slot of ``hooksDir``. Read-only, and shared by
+  ## ``repro health``'s ``vcs-hooks`` row and ``repro workspace status`` so the
+  ## two can never disagree about which state a hook is in.
+  let standard = hookPath(hooksDir, hookName)
+  let occupied = fileExists(extendedPath(standard))
+  let wired = occupied and isReprobuildVcsHook(standard, hookName)
+  let hasManaged = fileExists(extendedPath(managedHookPath(hooksDir, hookName)))
+  # A dispatcher moved to ``<hook>.legacy`` is the signature of pre-commit or
+  # prek installing over it: shadowed, even before the managed body was ever
+  # written beside it.
+  let displaced = isReprobuildVcsHook(
+    hooksDir / (hookName & ".legacy"), hookName)
+  if wired and hasManaged: vhssWired
+  elif occupied and not wired and (hasManaged or displaced): vhssShadowed
+  elif occupied and not wired: vhssForeignOnly
+  else: vhssMissing
+
 proc removeObsoleteStoreHooks(repoRoot, hooksDir: string): bool =
   ## Restore displaced user hooks while removing our obsolete workspace set.
   if not isRecordStoreCheckout(repoRoot): return false
@@ -27197,7 +27911,8 @@ proc enumerateParticipatingReposStrict(workspaceRoot: string):
   # (Workspace-Settings-Files.md §4) for the project the root names on its own.
   let unrecordedProject =
     if declaresWorkspace: "" else: detectWorkspaceProjectName(workspaceRoot)
-  if isCompositionalWorkspaceToml(workspaceRoot, unrecordedProject):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(workspaceRoot, unrecordedProject):
     # PS-2: hooks are installed in EVERY participating repo, so the hook
     # target set is the whole active project set — not just the primary.
     let resolved = extendWithActiveProjectSet(workspaceRoot,
@@ -27232,16 +27947,12 @@ proc enumerateParticipatingReposStrict(workspaceRoot: string):
     return
   let projectName = detectWorkspaceProjectName(workspaceRoot)
   if projectName.len > 0:
-    let manifestsRoot = manifestsRoot(workspaceRoot)
-    let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-    let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
+    # A project, variant or repo-set (``resolveManifestName``): a workspace
+    # whose recorded primary is a repo-set installs hooks in its members too.
     var resolved: ResolvedProject
-    if fileExists(projectFile):
+    if rootDefinesManifestName(workspaceRoot, projectName):
       resolved = extendWithActiveProjectSet(workspaceRoot,
-        resolveProject(projectFile))
-    elif fileExists(variantFile):
-      resolved = extendWithActiveProjectSet(workspaceRoot,
-        resolveVariant(variantFile))
+        resolveManifestName(workspaceRoot, projectName))
     else:
       resolved.projectName = ""
     if resolved.projectName.len > 0:
@@ -27891,17 +28602,36 @@ proc endProgressItems(mode: BuildProgressMode; isTty: bool) {.gcsafe.} =
     stderr.write("\r\27[2K")
     stderr.flushFile()
 
+proc workspaceLeafScope(workspaceRoot: string;
+                        repos: openArray[ResolvedRepo]): seq[string] =
+  ## The participating checkouts of the workspace at ``workspaceRoot``: the
+  ## leaves a shared-pool refresh made by a command run in that workspace
+  ## checks afterwards (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a
+  ## refresh checks"). Every declared path, checked out or not and whatever
+  ## URL it borrows: ``refreshSharedBare`` intersects the list with the
+  ## refreshed pool's registry, which skips the rest. Pass the participating
+  ## set BEFORE ``--only`` / ``--except`` / tag narrowing: the scope is the
+  ## workspace, not the repos a run selects.
+  for repo in repos:
+    if repo.path.len > 0:
+      result.add(absolutePath(workspaceRoot / repo.path))
+
 proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
                                 label, purpose: string; emitProgress: bool;
-                                mode: BuildProgressMode): SharedCloneResult =
+                                mode: BuildProgressMode;
+                                leafScope: openArray[string]):
+    SharedCloneResult =
   ## ``refreshSharedBare`` for a command that reports progress. ``label``
   ## prefixes every line (``workspace sync``); ``purpose`` says what the
-  ## refresh is for (``to clone <path>``).
+  ## refresh is for (``to clone <path>``); ``leafScope`` names the checkouts
+  ## the command reads or writes, the only ones the post-refresh detector
+  ## runs in (``workspaceLeafScope``).
   ##
   ## Why it exists: a refresh fetches (or clones) into the shared bare and
-  ## then runs the leaf detector in every checkout on the host that borrows
-  ## from it (Shared-Clone-Pool-Integrity.md §4.2). On a host with a few
-  ## dozen sibling workspaces that is minutes of work with nothing on stderr:
+  ## then runs the leaf detector in the command's own checkouts that borrow
+  ## from it (Shared-Clone-Pool-Integrity.md §4.2). Before that was confined
+  ## to them it ran in every borrower on the host, and on a host with a few
+  ## dozen sibling workspaces that was minutes of work with nothing on stderr:
   ## `repro sync --only <repo>` for a repo with no checkout printed
   ## ``checking 1 repositories...`` and then nothing until the clone was
   ## done, which a user cannot tell from a hang. CLI/sync.md "Progress and
@@ -27911,7 +28641,8 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
   ## announcement is a phase line, printed in every progress mode; the
   ## borrowers are per-item lines (``emitProgressItem``).
   if not emitProgress:
-    return refreshSharedBare(gitBin, cacheRoot, fetchUrl)
+    return refreshSharedBare(gitBin, cacheRoot, fetchUrl,
+      leafScope = leafScope)
   let isTty = isatty(stderr)
   let hook: SharedBareProgressHook =
     proc (event: SharedBareProgress) {.closure, gcsafe.} =
@@ -27928,7 +28659,7 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
         emitProgressItem(mode, isTty, label &
           ": checking borrowing checkout [" & $event.index & "/" &
           $event.total & "] " & event.leaf & "...")
-  result = refreshSharedBare(gitBin, cacheRoot, fetchUrl, hook)
+  result = refreshSharedBare(gitBin, cacheRoot, fetchUrl, hook, leafScope)
   endProgressItems(mode, isTty)
 
 proc runManifestRefreshHookCommand*(hookName, currentRepo: string;
@@ -28905,6 +29636,16 @@ proc findRunQuotaDaemonBin*(): string =
   ##   1. ``$RUNQUOTAD_BIN`` env override (highest priority — operator
   ##      explicit choice; used by the nix dev-shell flake.nix to point
   ##      at the locally-built daemon).
+  ##   1b. The PER-USER PIN (``runquota daemon pin``;
+  ##      ``runquota_ipc/daemon_pin``), POSIX only: every session of the
+  ##      user that sets no ``RUNQUOTAD_BIN`` names the same candidate, so
+  ##      two dev shells carrying different images no longer ask each
+  ##      other's per-user daemon to make way. A pin that no longer applies
+  ##      raises
+  ##      ``DaemonPinError`` -- deliberately not an ``OSError``, so the
+  ##      callers that fall back to "no candidate" on an unusable
+  ##      ``RUNQUOTAD_BIN`` do not swallow it: a pin that quietly stopped
+  ##      applying would restart the war.
   ##   2. ``runquotad`` on ``$PATH`` (``findExe``). Covers nix dev-shells,
   ##      direnv-managed shells, system installs.
   ##   3. Sibling-repo discovery: ``../runquota/build/bin/runquotad{.exe}``
@@ -28923,6 +29664,9 @@ proc findRunQuotaDaemonBin*(): string =
       raise newException(OSError, "RUNQUOTAD_BIN is not executable: " & result)
     if executableFile(result):
       return
+  let pinned = readDaemonPin()
+  if pinned.isSome:
+    return pinned.get
   result = findExe("runquotad")
   if result.len > 0:
     return
@@ -29047,7 +29791,6 @@ const
     "IO_MON_SRC",
     "STACKABLE_HOOKS_SRC",
     "SHM_GSET_SRC",
-    "SHM_QUEUE_SRC",
     "CLI_SPEC_SRC",
     "CONFUTILS_SRC",
     "REPRO_FROM_SOURCE_ROOT",
@@ -29582,7 +30325,7 @@ when not defined(windows):
     if carried.args.len == 0:
       args.add(["--idle-exit-after", $idleSeconds])
     args.add(withCarriedSettings(budget.args, carried.args))
-    let logPath = socket.parentDir / userEndpointLogName
+    let logPath = userDaemonLogPath(socket)
     let logFd = openUserDaemonLog(logPath)
     var launch: UserDaemonLaunch
     try:
@@ -29701,7 +30444,14 @@ when not defined(windows):
       "`RUNQUOTA_SOCKET=<its socket> RUNQUOTA_ENDPOINT_SCOPE=private`), or " &
       "without RunQuota (`" & RunQuotaBypassFlag & "`)"
 
-  proc adoptOrStartUserRunQuota(runquotad: string): owned(Process) =
+  type UserDaemonRefusedError = object of OSError
+    ## The daemon at a per-user socket answered this client's `Hello` with a
+    ## refusal. Carries the socket and the daemon's own words, so the caller
+    ## can start a daemon beside it (`adoptOrStartUserRunQuota`).
+    socket: string
+    refusal: string
+
+  proc adoptOrStartUserRunQuotaOn(runquotad, socket: string): owned(Process) =
     ## THE SHARED PER-USER DAEMON (reprobuild-pm
     ## `spec/RunQuota-Host-Configuration.md`, "The shared per-user daemon
     ## (POSIX)"). On a host with no provisioned service, every invocation of
@@ -29744,11 +30494,17 @@ when not defined(windows):
     ## every other client and not help, so the loop fails at once, quoting
     ## the daemon's diagnostic (`probeRunQuotaDaemon`, `rdaRefused`). Before
     ## the probe kept the two apart, a refusal read as case 3: the loop
-    ## waited out the deadline and then advised stopping the daemon.
+    ## waited out the deadline and then advised stopping the daemon. It
+    ## raises `UserDaemonRefusedError`, an `OSError` carrying the socket and
+    ## the refusal, after leaving the start lock and the environment as it
+    ## found them; `adoptOrStartUserRunQuota` then starts one beside it.
+    ##
+    ## `socket` is the per-user socket, or a daemon-beside socket in the same
+    ## verified directory (`besideUserSocketName`).
+    # The idle period is validated BEFORE anything is created: an invalid one
+    # is an error with nothing left behind, the directory included.
     let idleSeconds = autoRunQuotaIdleExitSeconds()
-    let directory = userEndpointDir()
-    ensureUserEndpointDir(directory)
-    let socket = directory / endpointSocketName
+    ensureUserEndpointDir(socket.parentDir)
     let previous = saveRunQuotaEnvironment()
     # PUBLISHED BEFORE THE LOOP, so every probe below -- the reachability
     # check, the handover, the hold -- addresses this endpoint under the
@@ -29784,8 +30540,11 @@ when not defined(windows):
           if present: probeRunQuotaDaemon()
           else: RunQuotaDaemonProbe(answer: rdaUnreachable)
         if probe.answer == rdaRefused:
-          raise newException(OSError, refusedUserDaemonMessage(socket,
-            probe.refusal))
+          var refused = newException(UserDaemonRefusedError,
+            refusedUserDaemonMessage(socket, probe.refusal))
+          refused.socket = socket
+          refused.refusal = probe.refusal
+          raise refused
         if probe.answer == rdaAnswered:
           let report = decideRunQuotaHandover(runquotad)
           if report.note.len > 0:
@@ -29821,6 +30580,41 @@ when not defined(windows):
     finally:
       if not published:
         restoreRunQuotaEnvironment(previous)
+
+  proc adoptOrStartUserRunQuota(runquotad: string): owned(Process) =
+    ## The per-user adopt-or-start (`adoptOrStartUserRunQuotaOn`) on this
+    ## user's per-user socket. When the daemon there REFUSES this client's
+    ## handshake, start or adopt this install's daemon BESIDE it, on the
+    ## socket named by the candidate's image (`besideUserSocketName`). The
+    ## refusing daemon is left alone: it serves the user's
+    ## other clients, and neither asking nor waiting changes its answer. Two
+    ## daemons of one user each admit against the whole budget, which is why
+    ## the choice is said on stderr every time. Without a candidate to digest
+    ## there is no beside socket to name, and the refusal stands as before.
+    # Computed only: `adoptOrStartUserRunQuotaOn` creates and verifies the
+    # directory once it has validated its inputs.
+    let directory = userEndpointDir()
+    let socket = directory / endpointSocketName
+    try:
+      return adoptOrStartUserRunQuotaOn(runquotad, socket)
+    except UserDaemonRefusedError as refused:
+      let digest = if runquotad.len > 0: imageDigestOf(runquotad) else: ""
+      let besideName = besideUserSocketName(digest)
+      if besideName.len == 0:
+        raise
+      let beside = directory / besideName
+      try:
+        stderr.writeLine("repro: note: runquotad at " & refused.socket &
+          " refused this client (" & refused.refusal & "); it is left " &
+          "serving its other clients, and this build uses " & runquotad &
+          " beside it at " & beside & ". Two daemons of this user each " &
+          "admit against the whole budget until one of them idles out; " &
+          "`runquota daemon pin` makes every session of this user name one " &
+          "runquotad")
+        stderr.flushFile()
+      except IOError, OSError:
+        discard
+      return adoptOrStartUserRunQuotaOn(runquotad, beside)
 
 when defined(windows):
   proc spawnDetachedRunQuotaDaemon*(runquotad: string;
@@ -30182,7 +30976,12 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     let runquotad = invocationRunQuotaDaemonBinFor(
       try: findRunQuotaDaemonBin()
       except OSError: "")
-    if inheritedSocket.len > 0 and inheritedSocket == userSocket:
+    # A DAEMON-BESIDE socket an outer `repro` published is per-user too
+    # (`isBesideUserSocket`): the nested one runs the same adopt-or-start,
+    # is refused at the per-user socket the same way, and so names the same
+    # beside socket.
+    if inheritedSocket.len > 0 and (inheritedSocket == userSocket or
+        isBesideUserSocket(inheritedSocket, userSocket)):
       return adoptOrStartUserRunQuota(runquotad)
     if getEnv("RUNQUOTA_ENDPOINT_SCOPE") == "private":
       try:
@@ -30217,12 +31016,22 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     # before directoryResolvesWithin can resolve the actual traversal.
     let selectedSlash = configuredEndpoint.path.rfind('/')
     let selectedDirectory = configuredEndpoint.path[0 .. selectedSlash]
+    let fromVariable =
+      if explicitSocket.len > 0: " (from RUNQUOTA_SOCKET)" else: ""
     var endpointExists = false
     try:
       discard getFileInfo(configuredEndpoint.path, followSymlink = false)
       endpointExists = true
     except OSError as error:
       if error.errorCode != ENOENT:
+        # NOT THE BARE OS ERROR. A directory this process may not search --
+        # the host's `/run/runquota` is 0750 to its group, and a session
+        # started before its user joined that group does not carry it --
+        # fails this `stat` with `EACCES`, whose text is only "Permission
+        # denied" and the path. It is classified and given the same hint as
+        # the build's warning, which names the group and the remedy.
+        error.msg = runQuotaEndpointErrorText(configuredEndpoint.path,
+          error, fromVariable & "; refusing per-user auto-start")
         raise
     if endpointExists:
       var client =
@@ -30235,11 +31044,14 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
           # that has exited -- exported to a nested `repro` by an older
           # build -- looked like a fault of the command being run. A private
           # selection additionally gets the same remedy as the other
-          # private-selection failures.
-          error.msg = "RunQuota endpoint " & configuredEndpoint.path &
-            (if explicitSocket.len > 0: " (from RUNQUOTA_SOCKET)" else: "") &
-            " exists but cannot be used: " & error.msg &
-            "; refusing per-user auto-start"
+          # private-selection failures. The reason is classified
+          # (`EACCES (Permission denied)`, ...) and carries the hint the
+          # build's warning gives, so a refused endpoint names the group the
+          # process lacks and the new-login / `sg` remedy.
+          error.msg = runQuotaEndpointErrorText(configuredEndpoint.path,
+            error, "; refusing per-user auto-start",
+            lead = "RunQuota endpoint " & configuredEndpoint.path &
+              fromVariable & " exists but cannot be used: ")
           addPrivateScopeRemedy(error)
           raise
       client.close()
@@ -30303,6 +31115,75 @@ proc releaseAutoRunQuotaProcess*(process: var owned(Process)) =
   except CatchableError:
     discard
   process = nil
+
+# ---------------------------------------------------------------------------
+# The launcher, installed into `repro_runquota` for the build's own session.
+#
+# `startAutoRunQuotaIfNeeded` adopts or starts the daemon before a command
+# runs, but the build engine opens its session later, through
+# `repro_runquota.openRunQuotaSession`, which cannot import this module. A
+# shared per-user daemon can idle out between the two, or be exiting in the
+# very instant the session connects: the connection is then closed before its
+# `HelloOk`. The session hands that failure to `recoverUserRunQuotaEndpoint`,
+# which runs the same adopt-or-start as the auto-start -- adopt a daemon that
+# answers, wait for one that holds the lifetime lock and does not answer
+# (case 3), start this install's when none is alive -- and the session then
+# connects once more. The daemon cannot close that instant by itself: a
+# client whose `connect(2)` completes after it has decided to go, and before
+# its listener is closed, is closed unserved, so the client must be the one
+# that treats it as a daemon that is going away.
+#
+# THE HOLD. The adopt-or-start takes this thread's hold on the daemon it
+# adopted or started, exactly as for the auto-start. The started `Process` is
+# closed here (it owns no stream; the daemon is never this process's child)
+# and the hold is left for the caller: when this thread already held one,
+# the outer `startAutoRunQuotaIfNeeded` / `releaseAutoRunQuotaProcess` pair
+# releases it at the end of the step; when it held none, the session releases
+# it on every path out of the recovery, whether its own connection opened or
+# not (`repro_runquota.connectSessionClient`).
+#
+# Installed at module initialisation, so it is in place before any entry
+# point that links this module -- the engine, the graph helper, the build
+# daemon -- opens a session.
+# ---------------------------------------------------------------------------
+
+proc locateRunQuotaDaemonForDiagnostics(): string {.nimcall, gcsafe.} =
+  ## The `runquotad` this invocation's auto-start would start, or "".
+  {.cast(gcsafe).}:
+    try:
+      invocationRunQuotaDaemonBinFor(findRunQuotaDaemonBin())
+    except CatchableError:
+      ""
+
+when not defined(windows):
+  proc recoverUserRunQuotaEndpoint(): bool {.nimcall, gcsafe.} =
+    ## The per-user adopt-or-start, for a build session whose connection to
+    ## the per-user socket failed before its `Hello` completed. `false` when
+    ## this invocation may not start a daemon (auto-start off, RunQuota
+    ## bypassed) or none answers afterwards (no `runquotad` to start).
+    ## Raises the adopt-or-start's own error, which names the socket and the
+    ## lifetime lock.
+    {.cast(gcsafe).}:
+      if not autoRunQuotaEnabled() or runQuotaBypassedByEnv():
+        return false
+      let runquotad = invocationRunQuotaDaemonBinFor(
+        try: findRunQuotaDaemonBin()
+        except OSError: "")
+      var started = adoptOrStartUserRunQuota(runquotad)
+      if started != nil:
+        try:
+          started.close()
+        except CatchableError:
+          discard
+      isRunQuotaDaemonReachable()
+
+  installRunQuotaLauncherHooks(recoverUserRunQuotaEndpoint,
+    locateRunQuotaDaemonForDiagnostics)
+else:
+  # Windows has no per-user socket to recover: its daemon serves the shared
+  # per-user pipe and is never idled out by this mechanism. The locator still
+  # keeps the engine's diagnostic honest.
+  installRunQuotaLauncherHooks(nil, locateRunQuotaDaemonForDiagnostics)
 
 proc runCatalogPublishCommand*(rootFlag: string; modules: seq[string];
                               checkOnly: bool): int =
@@ -33080,6 +33961,15 @@ proc refuseUnpinnableCheckout(name, depAbs, url, revision: string;
   msg.add(" " & remedy & ", and run the command again.")
   raise newException(UnpinnableSiblingError, msg)
 
+proc edgeReachedLockedDeps(deps: seq[LockedDep]): seq[LockedDep] =
+  ## ``deps`` without the develop-set entries no ``depends`` edge of the same
+  ## lock reaches (``developSetEdgeGaps``). The writer gives every entry it
+  ## records an edge, so such an entry is one no refresh derived; it is not
+  ## evidence that the name is a sibling, and it is not carried forward.
+  let unreached = developSetEdgeGaps(deps).notReached
+  for d in deps:
+    if d.name notin unreached or isSelfLockedDep(d): result.add(d)
+
 proc cachedProducerLockedDep(checkoutRoot, consumerRoot, pathBase: string;
                             existingDeps: seq[LockedDep]): Option[LockedDep] =
   ## A fetched checkout is a materialization of a pin, not a new repository
@@ -33398,6 +34288,40 @@ proc respelledUnderInvokingAncestor(canonical, invoking: string): string =
     ancestor = parent
   canonical
 
+proc linkedWorktreeLivesInItsOwnWorkspace(top, main: string): bool =
+  ## Is the linked worktree checked out at ``top`` inside an initialized
+  ## workspace that does not contain its main worktree ``main``? Both are
+  ## canonical (git prints them with every symlink resolved).
+  ##
+  ## Such a worktree has siblings of its own: the workspace it lives in
+  ## declares and places them, and the build in it reads them. Placing its
+  ## lock's dependencies at the main worktree's position instead judged them
+  ## against ANOTHER workspace's checkouts: a certifying `repro test` reported
+  ## the worktree's workspace and refused on "pinned sibling revision(s) would
+  ## move backward" observed in the checkouts behind its git common directory.
+  ## The managed `pre-commit` hook and the pre-push gate read the same frame.
+  ##
+  ## The workspace is found from the worktree's own path, never from the
+  ## common directory, and only a real marker counts (settings, state file,
+  ## resolved manifest checkout): the MO-2 committed-lock fallback is the
+  ## worktree's own lock, which every checkout of the repository carries. A
+  ## worktree in the same workspace as its main worktree (a nested
+  ## ``.claude/worktrees/<id>``, or one beside it), and one in no initialized
+  ## workspace (``git worktree add ../elsewhere``), keep the main worktree's
+  ## position, the frame Workspace-Manifests.md places a committed lock in.
+  let found = discoverWorkspaceRoot(top)
+  if found.marker in {wrmNone, wrmCommittedLock} or found.root.len == 0:
+    return false
+  let root =
+    try: os.normalizedPath(expandFilename(found.root))
+    except OSError: os.normalizedPath(absolutePath(found.root))
+  proc inside(path: string): bool =
+    if cmpPaths(path, root) == 0: return true
+    let rel = relativePath(path, root).replace('\\', '/')
+    rel.len > 0 and rel != ".." and not rel.startsWith("../") and
+      not rel.isAbsolute
+  inside(top) and not inside(main)
+
 proc committedLockPathBase(projectRoot: string): string =
   ## The directory a COMMITTED lock's dependency checkouts are placed
   ## relative to — the frame of every in-memory ``LockedDep.path``.
@@ -33419,7 +34343,7 @@ proc committedLockPathBase(projectRoot: string): string =
   ## A LINKED WORKTREE is a checkout of the same repository at a different
   ## depth, and that broke the invariant silently. Refreshed in
   ## ``reprobuild/.claude/worktrees/agent-<id>`` — four levels below the repo
-  ## root — the writer produced ``path = "../../../../nim-shm-queue"``: correct
+  ## root — the writer produced ``path = "../../../../<sibling>"``: correct
   ## from that one worktree, and from the repo root (or any clone, or CI) a
   ## path four levels ABOVE the workspace, outside the home directory. The
   ## verifier cannot catch it either, because the lock is self-consistent for
@@ -33449,6 +34373,11 @@ proc committedLockPathBase(projectRoot: string): string =
   ## answer is re-expressed under the invoking spelling
   ## (``respelledUnderInvokingAncestor``).
   ##
+  ## A linked worktree that lives in an initialized workspace of its own, one
+  ## that does not contain the main worktree, keeps its own position
+  ## (``linkedWorktreeLivesInItsOwnWorkspace``): its siblings are that
+  ## workspace's, not the checkouts behind its git common directory.
+  ##
   ## Degrades to ``projectRoot`` whenever the main worktree cannot be
   ## determined: no VCS tool, a directory that is not a checkout, or a layout
   ## whose worktree listing is unavailable. That is the previous behaviour,
@@ -33459,6 +34388,7 @@ proc committedLockPathBase(projectRoot: string): string =
   if top.len == 0: return normalized
   let main = gitMainWorktreeTop(normalized)
   if main.len == 0 or cmpPaths(main, top) == 0: return normalized
+  if linkedWorktreeLivesInItsOwnWorkspace(top, main): return normalized
   # ``top`` is canonical, so the project is measured against it canonically.
   # When the project cannot be canonicalised the invoking spelling is the best
   # remaining guess; it is right whenever no alias is involved.
@@ -33912,8 +34842,8 @@ proc lockedDepsForWorkspace*(workspaceRoot: string;
     # Its entries are placed where THIS machine has them, by name, so a
     # sibling that is checked out is found and re-observed below even when
     # an older lock recorded a location that has since gone stale.
-    try: existingDeps = parseWorkspaceLockedDeps(
-      readFile(extendedPath(existingLockP)), existingLockP, lockDir = root).deps
+    try: existingDeps = edgeReachedLockedDeps(parseWorkspaceLockedDeps(
+      readFile(extendedPath(existingLockP)), existingLockP, lockDir = root).deps)
     except CatchableError: discard
   # Sibling deps: the develop-mode discovery set FIRST, then the recipe's
   # ``uses:`` producer siblings folded in (deduped by name, and by the
@@ -35648,10 +36578,20 @@ proc buildPoolsJson(pools: openArray[BuildPool]): JsonNode =
     result.add(buildPoolJson(pool))
 
 proc buildActionJson(action: BuildAction): JsonNode =
-  let identityError = actionCacheIdentityError(action)
-  let binaryCacheKey =
-    if identityError.len == 0: deriveActionCacheKeyHex(action)
-    else: ""
+  var identityError = actionCacheIdentityError(action)
+  var binaryCacheKey = ""
+  if identityError.len == 0 and action.cacheEntryIdentity.isSome:
+    # A key that names a `/nix/store` root binds it by the NAR hash this
+    # host's store holds (`actionCacheEntryOf`). This report does not ask
+    # the store, so it says why there is no key rather than leaving the
+    # field empty with no reason.
+    let unbound = unboundNixStoreRoots(action)
+    if unbound.len > 0:
+      identityError = "the binary-cache key binds the Nix store root " &
+        unbound[0] & " by the NAR hash this host's store holds for it, " &
+        "which this report does not ask the store for"
+    else:
+      binaryCacheKey = deriveActionCacheKeyHex(action)
   %*{
     "id": action.id,
     "kind": $action.kind,
@@ -35938,7 +36878,7 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
   # MR5 — see executeBuildTarget for the bootstrap toolchain rationale.
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   var inspectionStats: BuildStats
   # The interface edge follows the same runquota policy as the one
   # ``executeBuildTarget`` runs: an explicit or environment bypass skips the
@@ -35996,6 +36936,34 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
     provisioningPins = buildProvisioningPins(toolArtifact, projectRoot)
     recordMaterializedProducersForInspection(toolArtifact, projectRoot,
       outDir, publicCliPath, effectiveMode)
+    # The bootstrap tool graph, as `repro build` runs it: the tools'
+    # provisioning edges as one graph of this command, under its RunQuota
+    # and monitor settings (those of its provider compile), before the
+    # identities are resolved from the receipts it wrote. An inspection
+    # writes no build report, so its trace is not kept.
+    forgetCommandGraphReceipts()
+    toolProvisioningReportItems.setLen(0)
+    toolProvisioningReportTrace.setLen(0)
+    var toolGraphConfig = BuildEngineConfig(
+      cacheRoot: outDir / "build-engine-cache",
+      actionCacheRoot: currentActionCacheRoot(),
+      runQuotaCliPath: publicCliPath,
+      monitorCliPath: selfSpawnIoMonitorPath(publicCliPath),
+      monitorCliArgs: internalIoMonitorArgs,
+      stdoutLimit: 1024 * 1024,
+      stderrLimit: 1024 * 1024,
+      rebuildMissingOutputsOnCacheHit: true,
+      bypassRunQuota: effectiveProviderCompileRunQuotaBypass(
+        bypassRunQuotaExplicit),
+      fallbackToRunQuotaBypass: effectiveMode in {tpmPathOnly, tpmScoop},
+      inlineRunQuota: true,
+      dryRun: false,
+      forceRebuild: forceRefresh,
+      suppressTrace: true,
+      skipCacheHitEvidence: true)
+    discard runBootstrapToolGraph(toolArtifact, outDir, effectiveMode,
+      storeRootOverride = buildToolStoreRoot(effectiveMode),
+      pins = provisioningPins, config = toolGraphConfig)
     let keyedResolution = warmResolveAndWriteIdentityKeyed(toolArtifact,
       outDir, effectiveMode, pins = provisioningPins,
       storeRootOverride = buildToolStoreRoot(effectiveMode))
@@ -36086,7 +37054,10 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
     # edge runs `nim c`, whose module and config search enumerates every
     # ANCESTOR of its working directory, so without the classification its
     # key carries the immediate membership of `/` and of the user's home.
-    wireFilesystemRoots(providerCompileConfig, projectRoot, outDir)
+    # The portable identity too: see the matching site in
+    # `executeBuildTarget`.
+    wirePortableCache(providerCompileConfig, projectRoot, outDir)
+    wireProviderCompilePortableRoots(providerCompileConfig)
     # This pass logs nothing of its own, and it is the pass that most
     # often does the actual compiling. Record it so the ONE line that IS
     # logged (in `executeBuildTarget`) can report the invocation rather
@@ -36249,7 +37220,7 @@ proc refreshRecipeProviderSnapshot(target: string;
   let stubPath = outDir / "project-interface.nim"
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   var snapshotStats: BuildStats
   # Same runquota policy as ``prepareBuildGraphInspection``'s interface edge.
   let artifact = extractInterfaceEdge(modulePath, interfacePath, stubPath,
@@ -36310,7 +37281,10 @@ proc refreshRecipeProviderSnapshot(target: string;
     # edge runs `nim c`, whose module and config search enumerates every
     # ANCESTOR of its working directory, so without the classification its
     # key carries the immediate membership of `/` and of the user's home.
-    wireFilesystemRoots(providerCompileConfig, projectRoot, outDir)
+    # The portable identity too: see the matching site in
+    # `executeBuildTarget`.
+    wirePortableCache(providerCompileConfig, projectRoot, outDir)
+    wireProviderCompilePortableRoots(providerCompileConfig)
     # This pass logs nothing of its own, and it is the pass that most
     # often does the actual compiling. Record it so the ONE line that IS
     # logged (in `executeBuildTarget`) can report the invocation rather
@@ -38585,15 +39559,25 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
     BuildGraph(actions: info.actions, pools: info.pools), resolverForKeys)
   for action in keyedGraph.actions.mitems:
     action = withArgFilesExpanded(action)
+    # As `runBuild` keys it: a closed launch's temporary directory is the
+    # action's scratch directory (Edge-Derived-Identities.md §3.4,
+    # decision 24).
+    action = action.withImplicitScratchEnv(config.hermeticEnv)
   # The roots a build keys by; with `REPRO_PORTABLE_CACHE=0` there are none,
   # and the description is still the one the declared roots give. A build
   # also names its inputs by reprobuild's installed images, beside the
   # monitor image it runs (`portableInputRoots`).
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
-  let roots = portableInputRoots(
-    (if config.portableRoots.len > 0: config.portableRoots
-     else: config.filesystemRoots),
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+  let keyRoots =
+    if config.portableRoots.len > 0: config.portableRoots
+    else: config.filesystemRoots
+  # Without credentials, as a build's: each action binds by presence only
+  # the credential files it declares itself (`credentialScopedRoots`).
+  let configuration = configurationRootsOf(keyedGraph.actions, keyRoots &
+    @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])
+  let roots = portableInputRoots(keyRoots,
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    withoutCredentials(configuration))
   let memoRoot = currentActionCacheRoot() / "portable-memo"
   var byId = initTable[string, BuildAction]()
   var producerOf = initTable[string, string]()
@@ -38655,14 +39639,15 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         if producer.actionId in records:
           upstream.add(records[producer.actionId])
       else:
-        let identity = readIdentity(roots, physical)
+        let identity = readIdentity(credentialScopedRoots(action, roots),
+          physical)
         input.identity = if identity == ReadOfAbsent: "" else: identity
       result.inputs.add(input)
     result.inputs.sort(proc (x, y: InputEvidence): int = cmp(x.path, y.path))
     let resolver = resolverFor(action, upstream)
     let found =
-      try: lookupMemo(memoRoot, roots, result.weakHex, resolver,
-        config.portableNixStore)
+      try: lookupMemo(memoRoot, credentialScopedRoots(action, roots),
+        result.weakHex, resolver, config.portableNixStore)
       except CatchableError: none(PortableMemoRecord)
     if found.isSome:
       records[id] = found.get()
@@ -38670,7 +39655,8 @@ proc actionKeyQuery(selector: string; mode: ToolProvisioningMode;
         strongHex: found.get().strongHex, inputs: found.get().inputs))
     else:
       let why =
-        try: explainMemoMiss(memoRoot, roots, result.weakHex, resolver,
+        try: explainMemoMiss(memoRoot, credentialScopedRoots(action, roots),
+          result.weakHex, resolver,
           config.portableNixStore)
         except CatchableError: ""
       result.recordedNote =
@@ -38759,7 +39745,10 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   # portable identity is off, which the procedure answers as "not shared".
   config.monitorCliPath = selfSpawnIoMonitorPath(publicCliPath)
   let roots = portableInputRoots(config.portableRoots,
-    installedImagesDirOf(config), portableNixStoreBoundDir(config))
+    installedImagesDirOf(config), portableNixStoreBoundDir(config),
+    withoutCredentials(configurationRootsOf(info.actions,
+      config.portableRoots &
+        @[LogicalRoot(label: InstalledImagesRootLabel, kind: lrkTracked)])))
   var byId = initTable[string, BuildAction]()
   for action in info.actions:
     byId[action.id] = action
@@ -38787,7 +39776,8 @@ proc cacheSharingReport(selector: string; mode: ToolProvisioningMode;
   for action in info.actions:
     if action.id notin selected:
       continue
-    let refusal = crossCheckoutSharingRefusal(action, roots)
+    let refusal = crossCheckoutSharingRefusal(action,
+      credentialScopedRoots(action, roots))
     if action.cacheable:
       inc cacheable
     if refusal.len == 0:
@@ -39826,6 +40816,22 @@ proc objectFunctionBytes*(objectPath, symbolName: string;
           " (until patch-body relocation is implemented, only a function " &
           "alone in its section and with no relocations can be patched)")
 
+proc hcrTargetSymbolRefsFor*(supportProfile, objectPath, objectSymbol,
+                             targetSymbol: string): seq[HcrSymbolRef] =
+  ## HCR-Overview §4.3: the `SymbolRef` of the patched function, read from the
+  ## recompiled object, so the agent can tell a `static` function from its
+  ## same-named neighbour in another translation unit. ELF only: on Mach-O how
+  ## same-named locals are told apart is not yet specified, so that profile
+  ## still sends the v1 bare-name request (empty result). So does a patch
+  ## whose body is filed under another name than the target's (watch metadata
+  ## may name an `objectSymbol` such as `draw_v2` for target `draw`): that
+  ## symbol's binding and translation unit say nothing about the target's.
+  if hcrProfileIsElf(supportProfile) and
+      objectSymbol == hcrObjectSymbolFor(supportProfile, targetSymbol):
+    @[elfTargetSymbolRef(objectPath, objectSymbol, targetSymbol)]
+  else:
+    @[]
+
 proc hcrUnwindMetadataFor*(supportProfile, objectPath: string): seq[byte] =
   ## The `unwindMetadataPayload` bytes a coordinator sends with a direct patch.
   ##
@@ -40495,7 +41501,10 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
     # document; in inference mode there is nothing to infer them from and the
     # set is empty, which is the honest answer rather than a guess.
     changedFiles = [session.metadata.sourcePath],
-    changedTypes = session.metadata.changedTypes)
+    changedTypes = session.metadata.changedTypes,
+    targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
+      session.newObject, session.metadata.objectSymbol,
+      session.metadata.targetSymbol))
   # Named-Targets M4 §3.4: emit ``hcr/patchCompiling`` for the SSE
   # consumer before the patch is sent to the agent. ``target`` is the
   # per-target label set on the config.
@@ -41630,22 +42639,16 @@ proc resolveDevelopWorkspacePrimary(
   let unrecordedProject =
     if fileExists(workspaceToml): ""
     else: detectWorkspaceProjectName(workspaceRoot)
-  if isCompositionalWorkspaceToml(workspaceRoot, unrecordedProject):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(workspaceRoot, unrecordedProject):
     return composeWorkspaceLayers(workspaceRoot, unrecordedProject)
   let manifestsRoot = manifestsRoot(workspaceRoot)
   if fileExists(workspaceToml):
     # A malformed state file raises the strict reader's diagnostic; it is
     # never mistaken for an absent one.
     let recorded = readWorkspaceLocal(absolutePath(workspaceToml))
-    if recorded.workspace.project.len > 0:
-      let projectFile = manifestsRoot / "projects" /
-        (recorded.workspace.project & ".toml")
-      let variantFile = manifestsRoot / "variants" /
-        (recorded.workspace.project & ".toml")
-      if fileExists(projectFile):
-        return resolveProject(projectFile)
-      if fileExists(variantFile):
-        return resolveVariant(variantFile)
+    if rootDefinesManifestName(workspaceRoot, recorded.workspace.project):
+      return resolveManifestName(workspaceRoot, recorded.workspace.project)
   # Last resort: a workspace with exactly one ``projects/*.toml`` and no
   # metadata file. M22's primary callers always have a workspace.toml
   # (M9 init writes one) so this arm mostly serves tests that pre-seed
@@ -42612,6 +43615,96 @@ proc isExactLockedRevision*(value: string): bool =
     if ch notin {'0'..'9', 'a'..'f'}: return false
   true
 
+# Forward declarations (bodies below), moved up for
+# ``developResetVictimRefusal``.
+proc gitRunPlain(identity: GitToolIdentity;
+                 args: openArray[string]): tuple[code: int; output: string]
+
+proc gitRunPlainQuery(identity: GitToolIdentity;
+                      args: openArray[string]):
+    tuple[code: int; output: string; diagnostic: string]
+
+proc developResetPathRejection(absTarget, workspaceRoot, intoDir: string):
+    string =
+  ## Why ``--reset`` may not delete ``absTarget`` because of a link at it or
+  ## on its way to it, or "" when there is none.
+  ##
+  ## ``removeDir`` opens a directory link and empties what it points at
+  ## before failing on the link itself ("Not a directory"): a `../<name>`
+  ## linked to a checkout elsewhere lost its working tree, `.git` included,
+  ## and nothing was cloned. So the target must not be a link.
+  ##
+  ## Nor may a directory on its way be one. ``developPlacementRejection``
+  ## judges the RESOLVED target, and a link inside a repository is committed
+  ## content: `vendor -> ../elsewhere` made the nested placement
+  ## `vendor/<name>` resolve to `<parent>/elsewhere/<name>`, a checkout no
+  ## placement rule names, and the resolved path was in scope, so `--reset`
+  ## deleted it. The directories from the placement base down to the
+  ## target's parent must be real ones. The base is `--into` when given,
+  ## else the workspace root when the target is spelled beneath it, else the
+  ## workspace root's parent; links in the base's own spelling, and above it,
+  ## are the operator's.
+  if symlinkExists(absTarget):
+    return "is a symbolic link (or junction), and --reset deletes only a " &
+      "real checkout, never through a link"
+  let root = os.normalizedPath(absolutePath(workspaceRoot))
+  let base =
+    if intoDir.len > 0: os.normalizedPath(absolutePath(intoDir))
+    elif strictlyInside(absTarget, root): root
+    else: parentDir(root)
+  let why = containedPathRejection(absTarget, base)
+  if why.len > 0:
+    return "cannot be deleted as a checkout placed beneath " & base & ": " &
+      why
+  ""
+
+proc developResetVictimRefusal(identity: GitToolIdentity;
+    absTarget, lockUrl, workspaceRoot, intoDir: string): string =
+  ## Why ``--reset`` may NOT delete ``absTarget`` to re-clone it from
+  ## ``lockUrl``, or "" when it may.
+  ##
+  ## The target of a lock dependency defaults to ``../<name>``, beside the
+  ## workspace, and the name is the lock's, which a commit can carry. A lock
+  ## naming a dependency `dotfiles` (or `.ssh`, or a sibling workspace) made
+  ## `repro develop --all --reset` delete that directory, git checkout or
+  ## not, because its HEAD was not the locked revision. `--reset` promises to
+  ## move a checkout OF THIS DEPENDENCY to the lock, so it deletes only a git
+  ## checkout one of whose remotes names the same repository as the lock's
+  ## url (``canonicalRemoteIdentity``); anything else is refused and left in
+  ## place.
+  ##
+  ## A link at the target or on its path is refused first
+  ## (``developResetPathRejection``).
+  let linked = developResetPathRejection(absTarget, workspaceRoot, intoDir)
+  if linked.len > 0:
+    return linked
+  if not (dirExists(absTarget / ".git") or fileExists(absTarget / ".git")):
+    return "is not a git checkout, so it is not a checkout of " & lockUrl
+  var remotes: seq[string]
+  let res = gitRunPlainQuery(identity, ["-C", absTarget, "config",
+    "--get-regexp", "^remote\\..*\\.url$"])
+  if res.code == 0:
+    for line in res.output.splitLines():
+      let fields = line.splitWhitespace()
+      if fields.len == 2: remotes.add(fields[1])
+  let wanted = canonicalRemoteIdentity(lockUrl)
+  for url in remotes:
+    if canonicalRemoteIdentity(url) == wanted:
+      return ""
+  "is a git checkout of " &
+    (if remotes.len == 0: "no remote" else: remotes.join(", ")) &
+    ", not of the lock's " & lockUrl
+
+proc removeResetCheckout(absTarget, workspaceRoot, intoDir: string) =
+  ## ``--reset``'s delete of a checkout ``developResetVictimRefusal`` cleared.
+  ## The link question is asked again of the same path right in front of the
+  ## delete: ``removeDir`` is never handed a link, nor a path through one.
+  let why = developResetPathRejection(absTarget, workspaceRoot, intoDir)
+  if why.len > 0:
+    raise newException(OSError, "REFUSED: --reset will not delete " &
+      absTarget & ": it " & why & "; nothing was removed")
+  removeDir(absTarget)
+
 proc cloneNodeAtLockedRevision(workspaceRoot, absTarget: string;
                                node: LockedDep;
                                identity: GitToolIdentity;
@@ -42649,6 +43742,19 @@ proc cloneNodeAtLockedRevision(workspaceRoot, absTarget: string;
         "characters). An abbreviation, a 41-hex string, or a hex-looking " &
         "branch name is not an exact pin, and this command never checks out " &
         "a revision no lock record names; refusing to place it.")
+  if gitOptionShaped(coords.url):
+    # The url is the lock's, which a commit can carry, and it is handed to
+    # `git clone`: one that begins with `-` is read by git as an option
+    # (`--upload-pack=<cmd>` runs a command). Refused here, before any git
+    # runs and before anything is created; the clone executor refuses it too,
+    # and passes every url after `--end-of-options`.
+    return (ok: false,
+      diagnostic: "REFUSED: the lock's dependency '" & node.name &
+        "' records url " &
+        argvValueShown(coords.url) & ", which begins with '-', so git " &
+        "would read it as an option rather than as a repository; correct " &
+        "the lock (or revert the commit that introduced it); nothing was " &
+        "cloned")
   let relTarget = relativePath(absTarget, workspaceRoot)
   let receiptDir = workspaceRoot / ".repro" / "workspace" / "receipts"
   createDir(receiptDir)
@@ -43405,6 +44511,21 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
       let devHead =
         if dirExists(absTarget): gitHeadShaOf(gitBinary, absTarget) else: ""
       let drifted = devHead != node.coordinates.revision
+      if args.reset and drifted and dirExists(absTarget):
+        # Asked before the `--dry-run` answer, so the preview refuses what
+        # the real run would refuse.
+        let victim = developResetVictimRefusal(identity, absTarget,
+          node.coordinates.url, root, args.intoDir)
+        if victim.len > 0:
+          outcome.mode = "refused"
+          outcome.ok = false
+          outcome.diagnostic = "REFUSED: --reset will not delete " &
+            absTarget & " for '" & node.name & "': it " & victim &
+            ". Nothing was removed; move it aside yourself if it is " &
+            "meant to be replaced"
+          outcomes.add(outcome)
+          anyFailure = true
+          continue
       if args.reset and drifted and args.dryRun:
         outcome.mode = "would-reset"
         outcome.ok = true
@@ -43412,7 +44533,7 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
         continue
       if args.reset and drifted:
         if dirExists(absTarget):
-          removeDir(absTarget)
+          removeResetCheckout(absTarget, root, args.intoDir)
         let resetRes =
           cloneNodeAtLockedRevision(root, absTarget, node, identity,
             args.intoDir)
@@ -43470,9 +44591,29 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
       # ``--reset`` was requested, in which case reconcile the drifted checkout
       # to the lock by overwriting it (re-clone + hard-reset at the locked SHA).
       let headSha = gitHeadShaOf(gitBinary, absTarget)
+      let resetVictim =
+        if args.reset and not (headSha.len > 0 and
+            headSha == node.coordinates.revision):
+          developResetVictimRefusal(identity, absTarget, node.coordinates.url,
+            root, args.intoDir)
+        else: ""
       if headSha.len > 0 and headSha == node.coordinates.revision:
         outcome.mode = "adopted"
         outcome.ok = true
+      elif resetVictim.len > 0:
+        # `--reset` deletes only a checkout of this dependency: the target
+        # defaults to `../<lock name>`, so a lock naming a sibling directory
+        # would otherwise delete it. Asked before the `--dry-run` answer, so
+        # the preview refuses what the real run would refuse.
+        outcome.mode = "refused"
+        outcome.ok = false
+        outcome.diagnostic = "REFUSED: --reset will not delete " &
+          absTarget & " for '" & node.name & "': it " & resetVictim &
+          ". Nothing was removed; move it aside yourself if it is meant " &
+          "to be replaced"
+        outcomes.add(outcome)
+        anyFailure = true
+        continue
       elif args.reset and args.dryRun:
         # ``--dry-run`` reports the plan and stops short of the destructive
         # re-clone. Nothing is removed, nothing is fetched.
@@ -43485,7 +44626,8 @@ proc executeDevelopAll(args: DevelopAllArgs): DevelopAllResult =
         # fetches the EXACT locked SHA and force-resets onto it, so the tree
         # ends byte-identical to a fresh lock-pinned checkout regardless of
         # what the prior checkout contained (shallow, dirty, or diverged).
-        removeDir(absTarget)
+        # ``resetVictim`` above proved it a checkout of this dependency.
+        removeResetCheckout(absTarget, root, args.intoDir)
         let resetRes =
           cloneNodeAtLockedRevision(root, absTarget, node, identity,
             args.intoDir)
@@ -44457,7 +45599,7 @@ proc runDevelopCommand*(c: ReproCommandLineDevelop;
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
   # MR5 — see executeBuildTarget for the bootstrap toolchain rationale.
-  ensureBootstrapToolchainEnv(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
   # The interface extraction below is a leased build edge that does NOT fall
   # back to the RunQuota bypass, so a host without a running daemon needs the
   # same automatic one every other edge-running command (`build`, `run`,
@@ -44621,7 +45763,7 @@ proc runToolRealizeCommand*(packageName, project, toolProvisioning: string;
   let outDir = projectRoot / ".repro" / "tool-realize"
   var artifact: ProjectInterfaceArtifact
   try:
-    ensureBootstrapToolchainEnv(requestedToolProvisioning(requested),
+    ensureBootstrapToolchain(requestedToolProvisioning(requested),
       resolveStoreRoot() / "tool-store")
     var autoRunQuota = startAutoRunQuotaIfNeeded(runQuotaBypassedByEnv())
     defer: releaseAutoRunQuotaProcess(autoRunQuota)
@@ -45631,7 +46773,9 @@ proc runHcrCoordinateCommand(conf: ReproCommandLineHcrCoordinate): int =
     # empty `changedFiles` told every application that nothing changed.
     # `changedTypes` stays empty here because this command has no place for a
     # caller to declare one.
-    changedFiles = [sourcePath])
+    changedFiles = [sourcePath],
+    targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
+      newObject, symbolName, parsed.patchFunction))
   client.sendCoordinatorMessage(connection,
     client.coordinatorPatchRequestMessage(request))
   while client.session.state == hssPatchRequested:
@@ -45930,6 +47074,61 @@ proc installUserDaemonParentPrewarmer() =
     proc(request: UserDaemonBuildRequest): string =
       daemonRequestProjectRoot(request.rawArgs, request.workingDir))
 
+proc daemonBuildRequestBypassesRunQuota(rawArgs: openArray[string]): bool =
+  ## Whether a hosted ``repro build`` request's own arguments bypass RunQuota:
+  ## ``--no-runquota`` (the last of it and ``--runquota`` wins, which the
+  ## parser already settles into ``noRunquota``), or ``--dry-run`` without an
+  ## explicit ``--runquota`` -- the rule ``repro build`` applies to itself.
+  ## Read with the parser the worker reads the request with
+  ## (``buildRequestOf``). Arguments it rejects bypass nothing; the build
+  ## then reports them itself.
+  let request = buildRequestOf(rawArgs)
+  if request.isNone:
+    return false
+  let c = request.get
+  c.noRunquota or (c.dryRun and not c.runquota)
+
+proc daemonRunQuotaEndpointDecline(command: string;
+                                   argsBypass = false): string =
+  ## Why this daemon worker must not run a ``command`` request (``build``,
+  ## ``watch``) because its OWN credentials are refused by the RunQuota
+  ## endpoint the request names, or "" when nothing stands in the way.
+  ## ``argsBypass`` says the request's arguments bypass RunQuota
+  ## (``daemonBuildRequestBypassesRunQuota``): such a build never connects,
+  ## so the daemon's credentials cannot stand in its way.
+  ## The decline is "unsupported, fallback allowed" with the reason
+  ## ``runquota-endpoint``, the same shape as the cgroup and project-pin
+  ## declines, so a ``--daemon=auto`` client builds in its own process and
+  ## ``--daemon=require`` reports the decline as its error.
+  ##
+  ## THE DEFECT. The worker runs a request with the DAEMON's supplementary
+  ## groups, fixed when the service manager that started it logged in. A
+  ## user added to the rendezvous group after that has a caller that may use
+  ## the host socket (0750 directory, 0660 socket, both of that group) and a
+  ## daemon that may not, so every routed build failed with the daemon's
+  ## bare "Permission denied", whatever groups the caller carried. A refusal
+  ## by credentials is the one failure that depends on WHICH process
+  ## connects, so it is the one the request is declined for: the client
+  ## builds in its own process, under its own credentials, and a caller
+  ## without the group gets its own engine's classified diagnostic there.
+  ## Every other outcome (answered, absent, not listening, untrusted, a
+  ## refused Hello) is the same from either process and is left to the
+  ## build. Called after the request's environment is installed, so the
+  ## endpoint probed is the request's.
+  if argsBypass or runQuotaBypassedByEnv():
+    return ""
+  let probe = probeRunQuotaEndpoint()
+  if probe.kind != refRefused:
+    return ""
+  # The hint is the daemon's (`runQuotaDaemonRefusedHint`), not the one a
+  # process refused on its own behalf gets: a new login session and `sg`
+  # change the caller's groups, and this process inherited its groups from
+  # whatever started it, normally the user's service manager, which a new
+  # login does not restart while the user lingers.
+  "daemon-hosted " & command & " declined: this repro-daemon (pid " &
+    $getCurrentProcessId() & ") " & runQuotaFailureReason(probe) & ". " &
+    runQuotaDaemonRefusedHint(probe, command)
+
 proc installUserDaemonBuildExecutor() =
   setUserDaemonBuildExecutor(proc(request: UserDaemonBuildRequest;
       emit: UserDaemonBuildEmit;
@@ -45998,6 +47197,13 @@ proc installUserDaemonBuildExecutor() =
         emit(bekUnsupported, "daemon-hosted build declined: " &
           pinVerdict.message, true, 64, "warning",
           "{\"fallbackAllowed\":true,\"reason\":\"project-pin\"}")
+        return 64
+      let runQuotaDecline = daemonRunQuotaEndpointDecline("build",
+        daemonBuildRequestBypassesRunQuota(request.rawArgs))
+      if runQuotaDecline.len > 0:
+        setUserDaemonWorkerNote("runquotaEndpoint=Refused")
+        emit(bekUnsupported, runQuotaDecline, true, 64, "warning",
+          "{\"fallbackAllowed\":true,\"reason\":\"runquota-endpoint\"}")
         return 64
       if pinVerdict.providerNim.len > 0:
         # The restore list replays in order, so the variable is recorded
@@ -46124,6 +47330,14 @@ proc installUserDaemonWatchExecutor() =
       # a hole closed for builds and left open for watch cycles reappears on
       # the next `repro watch` that spawns the same actions.
       ensureBuiltSourcePackageEnvironment()
+      # The build executor's RunQuota-credentials decline, for the same
+      # reason: watch cycles launch the same leased actions.
+      let runQuotaDecline = daemonRunQuotaEndpointDecline("watch")
+      if runQuotaDecline.len > 0:
+        emit(bekUnsupported, runQuotaDecline, true, 64, "warning",
+          "{\"fallbackAllowed\":true,\"reason\":\"runquota-endpoint\"}",
+          @[], "")
+        return 64
       let cliPath =
         if request.publicCliPath.len > 0: request.publicCliPath
         else: stablePublicCliPath()
@@ -46564,6 +47778,12 @@ type
       ## of ``repro branch`` from its ``--except`` (CLI/branch.md §"--except"),
       ## whose excluded repos stay members of the new workspace but must get no
       ## checkout there. The membership this init records is unaffected.
+    sourceLeafScope: seq[string]
+      ## Internal, no command-line flag: the checkouts of the workspace the
+      ## fork form of ``repro branch`` cuts from. A shared-pool refresh this
+      ## init makes checks those leaves as well as the new workspace's
+      ## (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a refresh
+      ## checks"); a plain ``init`` leaves it empty.
 
   WorkspaceInitResolution = object
     project: ResolvedProject
@@ -46851,7 +48071,8 @@ proc resolveWorkspaceInitProject(parsed: WorkspaceInitArgs):
         extra.add(name)
     if extra.len == 0: primary
     else: unionProjectSet(parsed.workspaceRoot, primary, extra)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let options = ComposeOptions(
       skipInaccessibleLayers: parsed.allowMissingLayers)
     let composed = composeWorkspaceLayersWithOptions(
@@ -46867,28 +48088,18 @@ proc resolveWorkspaceInitProject(parsed: WorkspaceInitArgs):
         visibility: visibilityLabel(sl.visibility),
         diagnostic: sl.diagnostic))
     return
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" /
-    (parsed.projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" /
-    (parsed.projectName & ".toml")
   # An EXPLICIT ``repro workspace init <project>`` names one project and
   # initializes exactly that one; the active project set is materialized by
   # ``repro sync`` / ``repro workspace enable`` instead. (The
   # compositional branch above has no explicit-name semantics — membership
   # there comes from workspace.toml — so it does extend.) ``additionalProjects``
   # is the caller saying "this membership, explicitly", which is not the same
-  # as inferring one, so it applies here too.
-  if fileExists(projectFile):
-    result.project = withAdditional(resolveProject(projectFile))
-    return
-  if fileExists(variantFile):
-    result.project = withAdditional(resolveVariant(variantFile))
-    return
-  raise newException(ValueError,
-    "no project or variant named '" & parsed.projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  # as inferring one, so it applies here too. The name may be a project, a
+  # variant or a repo-set (``resolveManifestName``): ``repro branch`` hands
+  # its first ``--projects`` entry here, after validating it against the same
+  # lookup.
+  result.project = withAdditional(
+    resolveManifestName(parsed.workspaceRoot, parsed.projectName))
 
 proc localHeadOrEmpty(identity: GitToolIdentity; repoPath: string): string =
   ## Best-effort HEAD-SHA query. A failed observation returns the empty
@@ -46899,13 +48110,6 @@ proc localHeadOrEmpty(identity: GitToolIdentity; repoPath: string): string =
     res.headSha
   else:
     ""
-
-proc gitRunPlain(identity: GitToolIdentity;
-                 args: openArray[string]): tuple[code: int; output: string]
-
-proc gitRunPlainQuery(identity: GitToolIdentity;
-                      args: openArray[string]):
-    tuple[code: int; output: string; diagnostic: string]
 
 proc collectUninitializedSubmodules(identity: GitToolIdentity;
     workspaceRoot, prefix: string; clonedPaths: openArray[string]):
@@ -47622,10 +48826,16 @@ proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
       let staging = createTempDir("manifest-clone-", "", target.parentDir)
       defer:
         if dirExists(staging): removeDir(staging)
-      var argv = @["clone", "--no-local"]
+      # The url can be the committed `repro-workspace.toml`'s: refused when
+      # git would read it as an option, and passed after `--end-of-options`.
+      if gitOptionShaped(url):
+        raise newException(ValueError, "REFUSED: the manifest repo url " &
+          argvValueShown(url) & " begins with '-', so git would read it as " &
+          "an option; nothing was run")
+      var argv = @GitNoExtTransport & @["clone", "--no-local"]
       if args.manifestBranch.len > 0: argv.add(@["--branch",
           args.manifestBranch])
-      argv.add(@[url, staging])
+      argv.add(@["--end-of-options", url, staging])
       let cloned = gitRunPlain(identity, argv)
       if cloned.code != 0:
         raise newException(ValueError, "could not bootstrap manifest repo '" &
@@ -48434,6 +49644,10 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
   # standalone (no ``--reference``) and the accelerator is a no-op for it.
   let cacheRoot = cloneObjectsRoot(args.cloneObjects, args.workspaceRoot)
   var sharedBareByUrl = initTable[string, string]()
+  # The leaves a refresh checks (§4.2): this workspace's, and, for a fork, the
+  # source workspace's. Never another workspace's.
+  let leafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos) &
+    args.sourceLeafScope
   #
   # ``init`` has no ``--progress`` flag; it reports like the default
   # single-line mode (``refreshSharedBareAnnounced``): the refresh is
@@ -48444,7 +49658,8 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
     if sharedBareByUrl.hasKey(fetchUrl):
       return sharedBareByUrl[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
-      fetchUrl, "workspace init", "to clone " & path, not args.json, bpmLine)
+      fetchUrl, "workspace init", "to clone " & path, not args.json, bpmLine,
+      leafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -49951,7 +51166,8 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
   ## gate / check can reuse it (active-branch derivation, manifest-layer root);
   ## the non-compositional branches return ``none`` exactly as before.
   let workspaceToml = workspaceTomlPath(workspaceRoot)
-  if isCompositionalWorkspaceToml(workspaceRoot, projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(workspaceRoot, projectName):
     let absToml = absolutePath(workspaceToml)
     let wl = effectiveWorkspaceLocal(workspaceRoot, projectName)
     # PS-2 — layers compose WITHIN the project; the active project set unions
@@ -49986,9 +51202,6 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
       name = legacyMigratedWorkspaceProjectName(workspaceRoot)
   if name.len == 0:
     raise noNameableProjectError(workspaceRoot, opLabel)
-  let manifestsRoot = manifestsRoot(workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (name & ".toml")
-  let variantFile = manifestsRoot / "variants" / (name & ".toml")
   # PS-2 — when the project name was NOT supplied by the caller (it came from
   # the workspace's own metadata), the question being asked is "what does this
   # WORKSPACE consist of", so the answer is the union of the active project
@@ -49999,27 +51212,9 @@ proc resolveWorkspaceMembershipLadder(workspaceRoot, projectName,
     if membershipFromMetadata:
       extendWithActiveProjectSet(workspaceRoot, resolved)
     else: resolved
-  # Workspace-Membership-Model.md — a repo-set that is ENABLED is what used to
-  # be called a project, so `repo-sets/<name>.toml` joins THIS ladder too,
-  # under the same name and in the same last position `project_set.nim` gives
-  # it. Without this rung a workspace whose recorded active set predates the
-  # manifest repo's conversion keeps resolving through `project_set.nim` (which
-  # already knows repo-sets) while sync / pull / check — the verbs that come
-  # through here — fail with "no project or variant named …" for a name that is
-  # perfectly resolvable. Looked up LAST, so a manifest repo mid-conversion
-  # keeps preferring the project it already has and nothing resolves
-  # differently until the `projects/` file is actually gone.
-  let repoSetFile = manifestsRoot / repoSetsDirName / (name & ".toml")
-  if fileExists(projectFile):
-    return (withSet(resolveProject(projectFile)), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (withSet(resolveVariant(variantFile)), none(WorkspaceLocal))
-  if fileExists(repoSetFile):
-    return (withSet(resolveRepoSet(repoSetFile)), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no repo-set, project or variant named '" & name & "' found under '" &
-      manifestsRoot & "' (looked for '" & projectFile & "', '" &
-      variantFile & "' and '" & repoSetFile & "')")
+  # The name -> file lookup (projects/, variants/, then repo-sets/) is the
+  # one every verb shares; see ``resolveManifestName``.
+  (withSet(resolveManifestName(workspaceRoot, name)), none(WorkspaceLocal))
 
 proc resolveWorkspaceProjectShared*(workspaceRoot, projectName, opLabel: string):
     tuple[resolved: ResolvedProject; workspaceLocal: Option[WorkspaceLocal]] =
@@ -50065,9 +51260,7 @@ proc refuseRepoPassedAsProject(workspaceRoot: string;
   ## resolved before still resolves identically.
   let root = manifestsRoot(workspaceRoot)
   for name in scopeProjects:
-    if fileExists(root / "projects" / (name & ".toml")) or
-        fileExists(root / "variants" / (name & ".toml")) or
-        fileExists(root / repoSetsDirName / (name & ".toml")):
+    if rootDefinesManifestName(workspaceRoot, name):
       continue
     if fileExists(root / "repos" / (name & ".toml")):
       raise newException(ValueError, repoPassedAsProjectMessage(name, command))
@@ -50097,9 +51290,6 @@ proc resolveNamedProjectOrVariant(workspaceRoot, name, command: string;
   ## alone dropped every such repo from ``sync <project>`` and from
   ## ``ws enable <project>``, which syncs through here.
   let manifestsRoot = manifestsRoot(workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (name & ".toml")
-  let variantFile = manifestsRoot / "variants" / (name & ".toml")
-  let repoSetFile = manifestsRoot / repoSetsDirName / (name & ".toml")
   #
   # Only a PROJECT is composed: a name the root declares only as a variant or
   # a repo-set resolves from the root below, exactly as before. The lookup
@@ -50110,20 +51300,15 @@ proc resolveNamedProjectOrVariant(workspaceRoot, name, command: string;
   # declares (the composer's ``noLayerDeclaresProjectTag``) falls through to
   # the diagnostics below; any other composition failure (an unreachable
   # layer, a malformed fragment, conflicting declarations) is the answer.
-  if not namesOnlyRootVariantOrRepoSet(workspaceRoot, name) and
-      isCompositionalWorkspaceToml(workspaceRoot, name):
+  if routesToLayerComposer(workspaceRoot, name, nameOverridesState = true):
     try:
       return resolveWorkspaceProjectByName(workspaceRoot, name,
         layersMayOmitProject = true)
     except WorkspaceManifestParseError as err:
       if noLayerDeclaresProjectTag notin err.innerMessage:
         raise
-  if fileExists(projectFile):
-    return resolveProject(projectFile)
-  if fileExists(variantFile):
-    return resolveVariant(variantFile)
-  if fileExists(repoSetFile):
-    return resolveRepoSet(repoSetFile)
+  if rootDefinesManifestName(workspaceRoot, name):
+    return resolveManifestName(workspaceRoot, name)
   if name in participatingRepos or
       fileExists(manifestsRoot / "repos" / (name & ".toml")):
     raise newException(ValueError, repoPassedAsProjectMessage(name, command))
@@ -51464,6 +52649,13 @@ proc renderCoherenceTextLines*(report: CoherenceReport): seq[string] =
     return @[]
   result.add("lock coherence: " & $report.interrupting &
     " needing attention, " & $report.informational & " informational")
+  # The row paths below are relative to the workspace enumerated here. Name
+  # it absolutely: a stage that places siblings from another frame (a linked
+  # worktree's main-worktree position, §13.5) can print the same relative
+  # names for other checkouts.
+  if report.workspaceRoot.len > 0:
+    result.add("  checkouts of workspace " & report.workspaceRoot &
+      " (each path below is relative to it)")
   for finding in report.findings:
     let head =
       if finding.checkoutHead.len > 0: finding.checkoutHead
@@ -54928,7 +56120,11 @@ proc syncFetchActionFor(identity: GitToolIdentity; workspaceRoot: string;
     deps.add(sharedBareRefreshDep)
   let rName = gitRemoteNameFor(repo)
   result = action(id,
-    @[identity.binaryPath, "-C", repoAbs, "fetch", "--quiet", rName],
+    # The remote name is the manifest's: after `--end-of-options`, so it is
+    # never read as an option (the resolver also refuses one that begins
+    # with `-`).
+    @[identity.binaryPath, "-C", repoAbs, "fetch", "--quiet",
+      "--end-of-options", rName],
     # Named-Lock-Files §7.2. `repro sync` fetches workspace CHECKOUTS;
     # `Workspace-Manifests.md` §"Mode-agnostic" keeps checkout state out of
     # the lock entirely. See `lockIdentityOutsideSolvedGraph`.
@@ -55637,11 +56833,17 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
                              workspaceRoot, cacheRoot: string;
                              repos: seq[ResolvedRepo];
                              emitProgress: bool;
-                             progressMode: BuildProgressMode):
+                             progressMode: BuildProgressMode;
+                             leafScope: seq[string]):
     Table[int, RepoRelocationOutcome] =
   ## Decide and perform the relocation for every declared repo that has a
   ## `previously` list. Per-repo atomicity throughout: one repo awaiting a
   ## decision must not block the other hundred.
+  ##
+  ## ``leafScope`` is the workspace's participating checkouts
+  ## (``workspaceLeafScope``); the checkouts at declared previous paths are
+  ## added to it, since this pass reads them. A refresh made here runs the
+  ## leaf detector in those only (Shared-Clone-Pool-Integrity.md §4.2).
   ##
   ## MUTATING, and therefore NOT called under `--dry-run`. The dry run's
   ## relocation line comes from the plan preview in `executeWorkspaceSync`
@@ -55670,6 +56872,11 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     if repo.path notin liveByPath:
       liveByPath[repo.path] = repo.name
   var bareForUrl = initTable[string, string]()
+  var relocationLeafScope = leafScope
+  for repo in repos:
+    for prior in repo.previously:
+      if prior.path.len > 0:
+        relocationLeafScope.add(absolutePath(workspaceRoot / prior.path))
 
   for repoIdx, repo in repos:
     if repo.previously.len == 0:
@@ -55987,11 +57194,11 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     if cacheRoot.len > 0 and newCloneUrl.len > 0:
       if newCloneUrl notin bareForUrl:
         # Announced like the clone-path refresh: it runs the same leaf
-        # detector over every borrower on the host.
+        # detector over this workspace's borrowers.
         let refreshed = refreshSharedBareAnnounced(identity.binaryPath,
           cacheRoot, newCloneUrl, "workspace sync",
           "to verify the relocation of '" & repo.name & "'", emitProgress,
-          progressMode)
+          progressMode, relocationLeafScope)
         emitLeafReports(refreshed.leafReports)
         bareForUrl[newCloneUrl] =
           if refreshed.ok: refreshed.sharedBarePath else: ""
@@ -56363,6 +57570,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   report.project = resolved.projectName
   report.scopeProjects = args.scopeProjects
   report.dryRun = args.dryRun
+  # The leaves a shared-pool refresh made by this sync checks: every
+  # participating checkout of this workspace, taken before the narrowing
+  # below, and never another workspace's (Shared-Clone-Pool-Integrity.md
+  # §4.2, "The leaves a refresh checks"; CLI/sync.md phase 3).
+  let syncLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
 
   # Narrow the participating set: scope projects, then RA-18 manifest tags,
   # then ``--only`` / ``--except`` / ``--filter``. All three go through
@@ -56412,6 +57624,13 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     result.report = report
     return
 
+  # Sync files its own state under the root's ``.repro/`` (engine cache,
+  # force-push records) and classifies the root's cleanliness below. In an
+  # MO-2 committed-lock repository nothing may have ignored that directory
+  # yet, and a ``.repro/`` left by an earlier writer would have the root
+  # refused as ``case=dirty``; settle the ignore before either happens.
+  ensureReproStateIgnoredBestEffort(args.workspaceRoot)
+
   # Step 3: resolve the git identity once.
   let identity = ensureGitToolResolvable(
     args.toolProvisioning, getEnv("PATH"))
@@ -56431,7 +57650,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   let relocations = relocateDeclaredRenames(identity, args.workspaceRoot,
     cloneObjectsRoot(args.cloneObjects, args.workspaceRoot), resolved.repos,
     emitProgress = not args.json and args.progressMode != bpmQuiet,
-    progressMode = args.progressMode)
+    progressMode = args.progressMode, leafScope = syncLeafScope)
 
   alignWorkspaceRemotes(args.workspaceRoot, resolved.repos, identity)
 
@@ -56542,7 +57761,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   # removes remote-tracking refs whose commit exists nowhere (message A) and
   # explains, without touching anything, a branch of the user's that depends
   # on a commit that is gone (message B). The pool refreshes below run it
-  # again, for every registered leaf, once the refresh has moved the pool.
+  # again once the refresh has moved the pool, in this workspace's leaves of
+  # that pool only (``syncLeafScope``); a leaf of another workspace is left
+  # to its own next touch (Shared-Clone-Pool-Integrity §4.2).
   block sharedCloneLeaves:
     var reports: seq[LeafCheckReport]
     # One set for the whole pass: a repository that is a submodule of more
@@ -56633,7 +57854,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
         var ra = gitRefreshBareAction(rid, identity,
           remoteUrl = cloneUrl, barePath = barePath,
           receiptPath = ".repro" / "workspace" / "receipts" /
-            (rid & ".receipt"))
+            (rid & ".receipt"), leafScope = syncLeafScope)
         ra.cwd = args.workspaceRoot
         ra.pool = SyncFetchPool
         ra.poolUnits = 1'u32
@@ -56864,7 +58085,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
       return sharedBareForClone[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
       fetchUrl, "workspace sync", "to clone " & path, emitProgress,
-      args.progressMode)
+      args.progressMode, syncLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -57093,7 +58314,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
           stderr.writeLine("workspace sync: [" &
             (if isClone: "cloned" else: "updated") & "] " &
             resolved.repos[repoIdx].path)
-      elif outcome.reason == "merge-ff-refused":
+      elif outcome.reason == "merge-ff-refused" or
+          (outcome.reason == CheckoutThroughLinkReason and not isClone):
+        # A checkout reached through a symbolic link or junction is refused,
+        # not failed: nothing was attempted, and the executor's message names
+        # the link and the remedy (`checkoutLinkRefusal`).
         checkoutStatus[repoIdx] = ("refused", outcome.stderr)
       elif isClone:
         # RA-23: cloning a newly-declared dependency failed (auth /
@@ -57127,10 +58352,25 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
             ("declared_branch_missing", diagnostic)
           stderr.writeLine("workspace sync: DECLARED BRANCH MISSING for repo '" &
             offender & "' (continuing with the other repos): " & diagnostic)
+        elif outcome.reason in ["clone-cleanup-refused",
+                                CheckoutThroughLinkReason]:
+          # The clone executor refused the checkout path: it would clone
+          # through a symbolic link or junction, or clear something that
+          # resolves to the workspace or an ancestor of it. Its message names
+          # the offender and carries the remedy for exactly that. Access to
+          # the remote is not the problem, so the generic remedy below would
+          # send the operator the wrong way, and it is not added.
+          let diagnostic = outcome.stderr.strip()
+          checkoutStatus[repoIdx] = ("clone_failed",
+            "clone of newly-declared repo refused: " & diagnostic)
+          stderr.writeLine("workspace sync: REFUSED to clone newly-declared " &
+            "repo '" & offender & "' (continuing with the other repos): " &
+            diagnostic)
         else:
           # Principle 2: name the offending repo AND a concrete remedy. This
           # generic path is for auth/network/URL failures; a bad declared
-          # branch was classified above and gets a different remedy.
+          # branch and a refused checkout path were classified above and get
+          # their own remedies.
           let remedy = "ensure read access to '" & repo.fetchUrl &
             "' (auth / network), then re-run 'repro sync'; or run " &
             "'repro ws remove " & repo.name & "' to drop the repository"
@@ -57331,7 +58571,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     let actionTag =
       if wasForceReset: "force_reset" else: syncActionTag(decision.action)
     let message =
-      if wasForceReset and status == "failed":
+      if wasForceReset and status in ["failed", "refused"]:
         # The overwrite line is a claim about what HAPPENED, so it may only be
         # printed when it did. A force-reset can be REFUSED by the executor —
         # `executeForceReset` locates its target relative to the workspace
@@ -57593,6 +58833,9 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
 
   var resolved = resolveSyncBaseProject(args, "repro workspace sync")
   result.project = resolved.projectName
+  # The leaves a clone-phase refresh checks (§4.2), as in
+  # ``executeWorkspaceSync``: the whole participating set, before narrowing.
+  let syncLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
 
   resolved.repos = narrowSyncRepoSet(args, args.workspaceRoot, resolved.repos,
     "repro workspace sync")
@@ -57607,6 +58850,23 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
   let jobsCheckout = resolveJobs(args.jobsCheckout, args.jobs,
     int(osproc.countProcessors()))
   let cacheRoot = args.workspaceRoot / ".repro" / "workspace" / "engine-cache"
+
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`). The fast-forward, rebase
+  # and merge below run git in the checkout directly, not through the VCS
+  # executor that asks this for `repro sync`, so it is asked here: an
+  # existing checkout that is a link, or is reached through one (a committed
+  # `vendor -> ../elsewhere`), is a checkout outside the workspace. It is
+  # neither fetched, observed nor integrated, and is reported as refused. A
+  # missing checkout is cloned, and the clone executor asks it.
+  var linkRefusal = initTable[int, string]()
+  for idx, repo in resolved.repos:
+    let repoAbs = args.workspaceRoot / repo.path
+    if not dirExists(repoAbs) and not symlinkExists(repoAbs):
+      continue
+    let why = checkoutLinkRefusal(repoAbs, args.workspaceRoot)
+    if why.len > 0:
+      linkRefusal[idx] = checkoutLinkRefusalMessage("syncing", repoAbs, why,
+        "the sync")
 
   # Fetch phase, through the engine so it runs under the bounded `vcs/fetch`
   # pool rather than opening one connection per repo.
@@ -57624,7 +58884,8 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     if args.dryRun: newSeq[ResolvedRepo]()
     else: resolved.repos
   for idx, repo in reposToFetch:
-    if not hasGitEntry(args.workspaceRoot / repo.path):
+    if not hasGitEntry(args.workspaceRoot / repo.path) or
+        linkRefusal.hasKey(idx):
       continue
     let idSeg = safeRepoIdSegment(repo.name) & "-" & $idx
     let actionId = "workspace-mainline-sync-fetch-" & idSeg
@@ -57690,6 +58951,12 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     if roleResolved.isSome:
       obs.roleBranch = roleResolved.get().branch
       obs.roleDeclaredBy = roleDeclarerText(roleResolved.get())
+    if linkRefusal.hasKey(idx):
+      # Not observed: `git status` may rewrite that checkout's index. It
+      # exists, so nothing clones over it, and the report below refuses it.
+      obs.exists = true
+      observations.add(obs)
+      continue
     if not hasGitEntry(repoAbs):
       obs.exists = false
       observations.add(obs)
@@ -57754,7 +59021,7 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     # Announced for the same reason as in ``executeWorkspaceSync``.
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath,
       clonePoolRoot, fetchUrl, "workspace sync", "to clone " & path,
-      emitProgress, args.progressMode)
+      emitProgress, args.progressMode, syncLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
@@ -57834,6 +59101,17 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
       headAfter: observations[i].headSha,
       message: decision.message,
       diagnostic: decision.refusalReason)
+
+    # A checkout reached through a link outranks every verdict: it was not
+    # observed, and nothing may be done in it.
+    if linkRefusal.hasKey(i):
+      entry.outcome = "checkout_through_link"
+      entry.action = "none"
+      entry.message = "refusing to sync '" & repo.path & "' through a link"
+      entry.diagnostic = linkRefusal[i]
+      anyRefusal = true
+      result.repos.add(entry)
+      continue
 
     # A fetch failure outranks the planner's verdict: it was reached with refs
     # that may be stale, so reporting `up_to_date` would be a fiction.
@@ -58798,7 +60076,7 @@ proc convergeRepoToManifestRevision(
     const MaxPullFetchLockRetries = 5
     for attempt in 0 .. MaxPullFetchLockRetries:
       fetched = gitRunPlain(identity, ["-C", repoPath, "fetch", "--quiet",
-        "--prune", rName])
+        "--prune", "--end-of-options", rName])
       if fetched.code == 0 or attempt == MaxPullFetchLockRetries or
           not isTransientGitLockContention(fetched.output):
         break
@@ -58896,6 +60174,9 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
 
   let cacheRoot = cloneObjectsRoot(args.cloneObjects, args.workspaceRoot)
   var sharedBareByUrl = initTable[string, string]()
+  # The leaves a refresh checks (§4.2): this workspace's participating
+  # checkouts, never another workspace's.
+  let pullLeafScope = workspaceLeafScope(args.workspaceRoot, resolved.repos)
   # ``pull`` has neither ``--progress`` nor ``--json``; its refresh is
   # announced as ``init``'s is (``refreshSharedBareAnnounced``).
   proc sharedReferenceFor(fetchUrl, path: string): string =
@@ -58904,7 +60185,8 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
     if sharedBareByUrl.hasKey(fetchUrl):
       return sharedBareByUrl[fetchUrl]
     let refreshed = refreshSharedBareAnnounced(identity.binaryPath, cacheRoot,
-      fetchUrl, "workspace pull", "to clone " & path, true, bpmLine)
+      fetchUrl, "workspace pull", "to clone " & path, true, bpmLine,
+      pullLeafScope)
     emitLeafReports(refreshed.leafReports)
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     sharedBareByUrl[fetchUrl] = reference
@@ -58960,6 +60242,20 @@ proc executeWorkspacePull(args: WorkspacePullArgs): WorkspacePullOutcome =
       entry.outcome = pullOutcomeTag(ppoCloned)
     else:
       entry.outcome = pullOutcomeTag(ppoConvergedExisting)
+
+      # NEVER THROUGH A LINK (`checkoutLinkRefusal`): convergence runs git in
+      # the checkout directly, and a checkout that is a link, or is reached
+      # through one (a committed `vendor -> ../elsewhere`), is one outside the
+      # workspace. `--force` does not lift it: it overrides the work-loss gate
+      # below, not where the checkout is.
+      let linked = checkoutLinkRefusal(absPath, args.workspaceRoot)
+      if linked.len > 0:
+        entry.outcome = pullOutcomeTag(ppoFailed)
+        entry.diagnostic = checkoutLinkRefusalMessage("converging", absPath,
+          linked, "`repro workspace pull`")
+        report.repos.add(entry)
+        anyFailure = true
+        continue
 
       # The work-loss gate. Convergence repoints `<revision>` to the remote
       # tip, so any commit on it that the remote does not carry stops being
@@ -59518,7 +60814,8 @@ proc resolveWorkspaceLockProject(parsed: WorkspaceLockArgs):
   ## ``WorkspaceLocal`` (when composer mode applies) so the caller can
   ## pick the anchor manifest layer for the lock destination.
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let absToml = absolutePath(workspaceToml)
     let workspaceLocal = effectiveWorkspaceLocal(parsed.workspaceRoot,
       parsed.projectName)
@@ -59557,19 +60854,8 @@ proc resolveWorkspaceLockProject(parsed: WorkspaceLockArgs):
     # it, are identical.
     raise noNameableProjectError(parsed.workspaceRoot,
       "`repro workspace lock`")
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" /
-    (parsed.projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" /
-    (parsed.projectName & ".toml")
-  if fileExists(projectFile):
-    return (resolveProject(projectFile), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (resolveVariant(variantFile), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no project or variant named '" & parsed.projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  (resolveManifestName(parsed.workspaceRoot, parsed.projectName),
+    none(WorkspaceLocal))
 
 proc pickRecordStoreRoot(parsed: WorkspaceLockArgs;
                            workspaceLocal: Option[WorkspaceLocal]): string =
@@ -60971,6 +62257,17 @@ proc managedHookBodyIsCurrent(hookName, body: string): bool =
   if site.authorBin.len == 0:
     return false
   body == vcsManagedHookBody(hookName, managedHookContract(hookName), site)
+
+proc managedHookBodyWrittenBy*(hookName, authorBin: string;
+                               windowsHost = defined(windows)): string =
+  ## The managed body this build writes for ``hookName`` when ``authorBin``
+  ## generated it, with no installing build and no refusal-record directory,
+  ## spelled for a Windows host when ``windowsHost`` is set. The re-render
+  ## ``managedHookBodyIsCurrent`` performs, exposed so a test can hold its
+  ## fixed point (render, read the author back, render again: same bytes) and
+  ## the escape hatch's spelling for either host on any host.
+  vcsManagedHookBody(hookName, managedHookContract(hookName),
+    ManagedHookSite(authorBin: authorBin), windowsHost)
 
 proc effectivePrePushHook(identity: GitToolIdentity; repoRoot: string):
     tuple[kind: EffectivePrePushHookKind; hookPath: string;
@@ -63892,6 +65189,12 @@ proc commitHookReportDir(workspaceRoot: string): string =
   ## actually reads. See ``emitPostCommitWarning``.
   if workspaceRoot.len == 0 or not isInitializedWorkspace(workspaceRoot):
     return ""
+  # Every writer files into the directory returned here, so it is made
+  # ignored here, before any of them creates it. In an MO-2 committed-lock
+  # repository this is the FIRST thing that ever writes ``.repro/``, on the
+  # first commit after `repro hooks ensure --vcs`, before any workspace verb
+  # has written the managed ``info/exclude`` block.
+  ensureReproStateIgnoredBestEffort(workspaceRoot)
   workspaceReportDir(workspaceRoot)
 
 proc managedHookRefusalRecordDir(repoRoot: string): string =
@@ -64188,22 +65491,15 @@ proc resolveWorkspaceReposForHook(workspaceRoot: string): seq[ResolvedRepo] =
     let unrecordedProject =
       if hasWorkspaceStateFile(workspaceRoot): ""
       else: detectWorkspaceProjectName(workspaceRoot)
-    if isCompositionalWorkspaceToml(workspaceRoot, unrecordedProject):
+    # The routing rule every resolver shares (``routesToLayerComposer``).
+    if routesToLayerComposer(workspaceRoot, unrecordedProject):
       return withActiveSet(
         composeWorkspaceLayers(workspaceRoot, unrecordedProject))
     else:
       let projectName = detectWorkspaceProjectName(workspaceRoot)
-      if projectName.len == 0:
+      if not rootDefinesManifestName(workspaceRoot, projectName):
         return @[]
-      let manifestsRoot = manifestsRoot(workspaceRoot)
-      let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-      let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
-      if fileExists(projectFile):
-        return withActiveSet(resolveProject(projectFile))
-      elif fileExists(variantFile):
-        return withActiveSet(resolveVariant(variantFile))
-      else:
-        return @[]
+      return withActiveSet(resolveManifestName(workspaceRoot, projectName))
   except CatchableError:
     return @[]
 
@@ -65081,6 +66377,13 @@ proc flakeNotWrittenDiagnostic*(moves: openArray[FlakePlannedMove];
 proc shortRev(rev: string): string =
   if rev.len >= 12: rev[0 ..< 12] else: rev
 
+proc pinRevShown(rev: string): string =
+  ## A pinned revision as a message shows it: a full commit id as it is, and
+  ## anything else (a lock's value, which a commit can carry) escaped and
+  ## double-quoted, so it reads as data and never as part of a command.
+  if isExactRevision(rev): rev
+  else: strutils.escape(if rev.len > 120: rev[0 ..< 120] & "..." else: rev)
+
 proc pinRegressionShellWord(value: string): string =
   ## ``value`` as one shell word: bare when it needs no quoting — sibling
   ## names and comma-separated lists of them, which is what these messages
@@ -65133,8 +66436,10 @@ proc classifySiblingPin*(identity: GitToolIdentity;
   if headRev.len == 0:
     return (relation: sprUnknown, aheadBy: 0, behindBy: 0, detail:
       "the checkout's HEAD could not be read")
+  # ``pinnedRev`` is a lock's, which a commit can carry: after
+  # `--end-of-options`, so it is never read as an option.
   let present = gitRunPlain(identity,
-    ["-C", dir, "cat-file", "-e", pinnedRev & "^{commit}"])
+    ["-C", dir, "cat-file", "-e", "--end-of-options", pinnedRev & "^{commit}"])
   if present.code != 0:
     return (relation: sprUnprovable, aheadBy: 0, behindBy: 0, detail:
       "the pinned revision " & shortRev(pinnedRev) & " is not present in " &
@@ -65150,7 +66455,7 @@ proc classifySiblingPin*(identity: GitToolIdentity;
   # closed on it with no remedy (reprobuild-pm issue
   # `2026-10-12-release-commit-pin-refused-by-commit-and-push-gates.md`).
   let counts = gitRunPlainQuery(identity,
-    ["-C", dir, "rev-list", "--left-right", "--count",
+    ["-C", dir, "rev-list", "--left-right", "--count", "--end-of-options",
      pinnedRev & "..." & headRev])
   if counts.code != 0:
     return (relation: sprUnknown, aheadBy: 0, behindBy: 0, detail:
@@ -65194,7 +66499,9 @@ proc pinRegressionDistance*(r: PinRegression): string =
       $r.aheadBy & " only in the checkout, " & $r.behindBy &
       " only in the pin)"
   of sprUnprovable:
-    "pinned commit " & r.pinned & " not present in " & r.path
+    "pinned commit " & pinRevShown(r.pinned) & " not present in " &
+      (if r.path.len > 0: r.path
+       else: "the repository fetched from the lock's url")
   of sprAhead:
     "ahead by " & $r.aheadBy & " commit(s)"
   of sprAt:
@@ -65203,8 +66510,8 @@ proc pinRegressionDistance*(r: PinRegression): string =
     "relation unknown"
 
 proc pinRegressionLogFragment*(r: PinRegression): string =
-  r.sibling & " " & pinRegressionDistance(r) & " (pinned " & r.pinned &
-    ", observed " & r.observed & ")"
+  r.sibling & " " & pinRegressionDistance(r) & " (pinned " &
+    pinRevShown(r.pinned) & ", observed " & pinRevShown(r.observed) & ")"
 
 proc pinRegressionAllowedLine*(r: PinRegression;
     via = PinRegressionAllowEnv): string =
@@ -65255,6 +66562,9 @@ proc pinRegressionForwardCommands*(r: PinRegression; workspaceRoot: string;
     identity: GitToolIdentity): seq[string] =
   ## The commands that bring the checkout forward, most precise first. Every
   ## element is one command line that runs where the refusal is printed.
+  # Without a checkout there is nothing to run `git -C` in: the direction was
+  # judged in a mirror fetched from the lock's url, which the user never sees.
+  if r.path.len == 0: return
   let sync = pinRegressionSyncCommand(workspaceRoot, r.repo)
   case r.relation
   of sprBehind:
@@ -65267,10 +66577,12 @@ proc pinRegressionForwardCommands*(r: PinRegression; workspaceRoot: string;
       "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     if up.code == 0 and up.output.strip().len > 0 and
         gitRunPlain(identity, ["-C", r.path, "merge-base", "--is-ancestor",
-          r.pinned, "@{u}"]).code == 0:
+          "--end-of-options", r.pinned, "@{u}"]).code == 0:
       target = up.output.strip()
-    result.add("git -C " & remedyPathWord(r.path) & " merge --ff-only " &
-      quoteShellPosix(target))
+    # The pin is the lock's: a command names it only when it is a commit id.
+    if target != r.pinned or isExactRevision(r.pinned):
+      result.add("git -C " & remedyPathWord(r.path) & " merge --ff-only " &
+        quoteShellPosix(target))
     if sync.len > 0: result.add(sync)
   of sprDiverged:
     # `repro ws sync` also migrates a force-pushed or rewritten history, the
@@ -65331,13 +66643,15 @@ proc renderPinRegressionRefusal*(refused: openArray[PinRegression];
     elif r.path.len == 0:
       # Nothing to judge the direction in, and nothing to run a command in.
       result.add("  " & pinRegressionSubject(r) & ": " &
-        pinRegressionDistance(r) & " — pinned " & r.pinned & ", observed " &
-        r.observed & " (no checkout to judge the direction in)")
+        pinRegressionDistance(r) & " — pinned " & pinRevShown(r.pinned) &
+        ", observed " & pinRevShown(r.observed) &
+        " (no checkout to judge the direction in)")
       continue
     else:
       result.add("  " & pinRegressionSubject(r) & ": " &
-        pinRegressionDistance(r) & " — pinned " & r.pinned & ", observed " &
-        r.observed & " (checkout " & remedyProsePath(r.path) & ")")
+        pinRegressionDistance(r) & " — pinned " & pinRevShown(r.pinned) &
+        ", observed " & pinRevShown(r.observed) & " (checkout " &
+        remedyProsePath(r.path) & ")")
     let forward = pinRegressionForwardCommands(r, workspaceRoot, identity)
     for i, cmd in forward:
       let lead =
@@ -65346,6 +66660,18 @@ proc renderPinRegressionRefusal*(refused: openArray[PinRegression];
           "fetch it so the direction can be decided"
         else: "bring the checkout forward"
       result.add("      " & lead & ": `" & cmd & "`")
+    if r.path.len == 0:
+      # Judged in a mirror fetched from the lock's url: there is no checkout
+      # here for a `git -C` command to run in.
+      result.add("      there is no checkout of it here to fetch into or to " &
+        "list what this " & action & " would drop; check it out in the " &
+        "workspace first")
+      continue
+    if not (isExactRevision(r.observed) and isExactRevision(r.pinned)):
+      # A lock's value that is not a commit id is never put in a command.
+      result.add("      the pinned value is not a commit id, so no command " &
+        "is suggested to list what this " & action & " would drop")
+      continue
     let dropped = "git -C " & remedyPathWord(r.path) & " log --oneline " &
       quoteShellPosix(r.observed & ".." & r.pinned)
     if r.relation == sprUnprovable:
@@ -66439,9 +67765,13 @@ proc gatherConsistencyInputs(repoRoot: string; source: ConsistencySource;
   result.resolveRef = proc (depAbs, gitRef: string): string =
     ## A `sourceRevision` that names a ref, resolved in the producer checkout.
     if gitForRefs.len == 0 or not dirExists(extendedPath(depAbs)): return ""
+    # The ref is the producer recipe's, which a commit can carry: one that
+    # begins with `-` names no ref and is refused, and the rest are passed
+    # after `--end-of-options`, so none is read as an option.
+    if gitRef.startsWith("-"): return ""
     try:
       let res = execCmdEx(quoteShell(gitForRefs) & " -C " &
-        quoteShell(depAbs) & " rev-parse --verify --quiet " &
+        quoteShell(depAbs) & " rev-parse --verify --quiet --end-of-options " &
         quoteShell(gitRef & "^{commit}"), options = {poUsePath},
         env = scrubbedGitRepositoryEnv())
       if res.exitCode == 0:
@@ -67435,7 +68765,7 @@ proc applyCommittedLockRepin(plan: CommittedLockRepinPlan):
 # Unified-Locking-And-Hooks.md §13.5 for `repro.lock`, stage 3c).
 #
 # Two repos can pin each other: `reprobuild`'s flake.lock pins `codetracer`
-# (`codetracer-src`) and its committed repro.lock pins `nim-shm-queue`, while
+# (`codetracer-src`) and its committed repro.lock pins sibling libraries, while
 # each of those reaches `reprobuild` through its own `depends` closure. With a
 # new local commit on both sides, the two pushes refused each other and no
 # ordering terminated: the dependent needs the dependency published first
@@ -67721,6 +69051,14 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
   var cycle: PushCycleView
   var cycleResolved = false
   let identity = ensureGitToolResolvable(tpmPathOnly, getEnv("PATH"))
+  # A linked worktree places its lock's siblings from the main worktree's
+  # position (Workspace-Manifests.md schema-v3 placement), so the checkouts
+  # this stage reads are not the ones beside the tree being pushed, and a
+  # workspace enumerated around that tree (the coherence report) names other
+  # checkouts under the same relative names. The evidence says so.
+  let linkedFrame =
+    os.normalizedPath(pathBase) != os.normalizedPath(root)
+  var readDirs: seq[string]   ## the checkouts the offending rows read
   for o in obs.observations:
     if o.observed.len > 0 and o.pinned.len > 0 and o.observed != o.pinned:
       let dir = absolutePath(pathBase / o.path)
@@ -67759,10 +69097,27 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
           " [sibling=" & o.name & " pinned=" & o.pinned & " observed=" &
           o.observed & " relation=ahead unpublished=true deferred=mutual-pin]")
         continue
-      bad.add(o.name & " (" & o.path & "): repro.lock pins " & o.pinned &
-        ", checkout is at " & o.observed & " (" &
+      # Which checkout was read is said in absolute terms (§13.5, "Which
+      # checkout each statement names"): the relative spelling is relative to
+      # the lock's placement frame, which in a linked worktree is the MAIN
+      # worktree's position, so on its own it reads as the checkout beside
+      # the worktree being pushed.
+      var row = o.name & " (" & o.path & " = " & dir & "): repro.lock pins " &
+        o.pinned & ", checkout is at " & o.observed & " (" &
         siblingPinRelationTag(o.relation) & ")" &
-        (if headUnpublished: "; HEAD unpublished" else: ""))
+        (if headUnpublished: "; HEAD unpublished" else: "")
+      if linkedFrame:
+        let beside = os.normalizedPath(root / o.path)
+        if beside != os.normalizedPath(dir) and isGitCheckoutDir(beside):
+          let besideHead = gitRunPlainQuery(identity,
+            ["-C", beside, "rev-parse", "HEAD"])
+          row.add("; NOT compared: " & beside & " (the same name beside " &
+            "this linked worktree" &
+            (if besideHead.code == 0:
+               ", at " & besideHead.output.strip()
+             else: "") & ")")
+      bad.add(row)
+      readDirs.add(dir)
       if not siblingAwaitsThisPush(cycle, o.name, headUnpublished, dir):
         inc refreshable
         if flakeResolves(o.name): updatable.add(o.name)
@@ -67782,6 +69137,12 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
   if bad.len == 0: return
   result.stale = true
   result.evidence = bad.join("; ")
+  if linkedFrame:
+    result.evidence = "siblings placed from the main worktree's position " &
+      pathBase & " (repro.lock places a linked worktree's siblings from " &
+      "there), " &
+      "not beside the linked worktree being pushed, " & root & ": " &
+      result.evidence
   # The refresh is named only when some offending row is one it can fix; a
   # row whose sibling awaits this push gets its own sentence instead, because
   # the refresh would record that sibling's unpublished HEAD.
@@ -67810,6 +69171,16 @@ proc verifyCommittedLockSiblingPins*(repoRoot: string;
         "repro.lock, then re-push (the managed pre-commit hook re-pins " &
         "siblings on every commit once it is installed: " &
         "`repro hooks ensure --vcs`)")
+  if linkedFrame:
+    # The named refresh re-pins from the same main-worktree checkouts, so
+    # from a linked worktree it can move a pin that matches the tree that
+    # was built onto a checkout that was not. Say so before it is run.
+    remedyParts.add("From this linked worktree `repro lock refresh` reads " &
+      "the same checkouts (" & readDirs.join(", ") & "), placed from the " &
+      "main worktree's position " & pathBase & ", not those beside " & root &
+      ": if the pins are the revisions this worktree was built against, " &
+      "those checkouts are the stale side; bring them to the pins (or push " &
+      "from the main worktree) instead of refreshing")
   result.remediation = remedyParts.join(" ")
   result.summary = "the committed repro.lock does not pin the sibling " &
     "revisions this repo is being pushed against: " & result.evidence
@@ -77890,7 +79261,8 @@ proc roleBranchAdvancedFailure(declared: tuple[role, branch: string];
 
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):
-    tuple[examined, stale, unverified, engineOlderThanEnvelope: bool;
+    tuple[examined, stale, unverified, engineOlderThanEnvelope,
+          engineRecipeSdkMismatch, runQuotaUnavailable: bool;
           evidence, remediation: string]
   ## Forward declaration; defined beside ``unreachedDevelopSiblings``, whose
   ## solve-completeness rule it shares with ``repro lock refresh``.
@@ -78385,6 +79757,12 @@ proc executeCheckPrePush(parsed: CheckArgs;
   # below, where an evidence-only repo is verified from published evidence and
   # a shared-private repo is an actionable clone-required error.
   var unreadablePrivate: seq[ResolvedRepo]
+  # Reprobuild's own state under the root's ``.repro/`` is never a reason to
+  # refuse a push. The writers ignore it before filing, but a checkout
+  # dirtied by a build that predates them still carries ``?? .repro/``; the
+  # gate is what such a checkout runs next, so it settles the ignore before
+  # it observes the root's cleanliness.
+  ensureReproStateIgnoredBestEffort(parsed.workspaceRoot)
   proc observeCheckout(obs: var RepoObs; remoteName: string) =
     ## The M4 evidence triple (HEAD, clean, published) plus the branch, for a
     ## checkout already known to be a git worktree. ``remoteName`` scopes the
@@ -79437,7 +80815,8 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # outside a workspace: the derivation could not run truthfully, and its
     # compile is exactly what that refusal exists to spare.
     var depSet: tuple[examined, stale, unverified,
-                      engineOlderThanEnvelope: bool;
+                      engineOlderThanEnvelope, engineRecipeSdkMismatch,
+                      runQuotaUnavailable: bool;
                       evidence, remediation: string]
     if not needsWorkspace:
       try:
@@ -79445,7 +80824,8 @@ proc executeCheckPrePush(parsed: CheckArgs;
           parsed.workspaceRoot)
       except CatchableError as err:
         depSet = (examined: true, stale: false, unverified: true,
-          engineOlderThanEnvelope: false,
+          engineOlderThanEnvelope: false, engineRecipeSdkMismatch: false,
+          runQuotaUnavailable: false,
           evidence: "the dependency set could not be verified: " & err.msg,
           remediation: "investigate the failure (" & err.msg &
             "), then re-push")
@@ -79458,6 +80838,14 @@ proc executeCheckPrePush(parsed: CheckArgs;
           # recognisable — the anchor cannot trail an envelope bump unnoticed.
           elif depSet.engineOlderThanEnvelope:
             "gate_engine_older_than_interface_envelope"
+          # §13.5 (amended 2026-11-29): the engine's extraction runner does
+          # not compile against the recipe's SDK -- not the recipe's fault.
+          elif depSet.engineRecipeSdkMismatch:
+            "gate_engine_recipe_sdk_mismatch"
+          # §13.5 (amended 2026-12-04): RunQuota could not serve the solve's
+          # leased edges -- not the recipe's fault either.
+          elif depSet.runQuotaUnavailable:
+            "gate_runquota_unavailable"
           else: "committed_lock_dependency_set_unverified",
         remediation: depSet.remediation,
         evidence: depSet.evidence,
@@ -81023,7 +82411,7 @@ proc pushArgsOf(c: ReproCommandLinePush): PushArgs =
   # membership came from codetracer's committed lock — 25 repos, `reprobuild`
   # not among them — while the hook fired by its own `git push` walked up to the
   # real workspace, whose 37-repo closure does contain `reprobuild` (through
-  # `nim-shm-queue`). The command published nothing and the gate refused over a
+  # a sibling library). The command published nothing and the gate refused over a
   # repo the command had never considered (reprobuild-pm issue
   # 2026-10-15-codetracer-and-reprobuild-pre-push-gates-deadlock-…; CLI/push.md
   # §"The closure is what the gate requires published").
@@ -81185,6 +82573,19 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
   let repoAbs = workspaceRoot / repo.path
   if not discoverGitWorktree(identity, repoAbs).ok:
     return
+  # NEVER THROUGH A LINK (`checkoutLinkRefusal`): the reconcile fetches,
+  # fast-forwards, merges or rebases in the checkout directly, and one that
+  # is a link, or is reached through one, is a checkout outside the
+  # workspace.
+  let linked = checkoutLinkRefusal(repoAbs, workspaceRoot)
+  if linked.len > 0:
+    result.stopped = true
+    result.diagnostic = checkoutLinkRefusalMessage("reconciling", repoAbs,
+      linked, "'repro push --sync'")
+    result.remediation = "remove or replace the link on the way to " &
+      repo.path & " so that it is a real directory, then re-run " &
+      "'repro push --sync'"
+    return
   let branchRes = gitRunPlainQuery(identity,
     ["-C", repoAbs, "symbolic-ref", "--short", "-q", "HEAD"])
   if branchRes.code != 0 or branchRes.output.strip().len == 0:
@@ -81219,7 +82620,7 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
         " and its upstream, then retry 'repro push --sync'"
   # Fetch the upstream so the remote-tracking ref reflects teammate movement.
   let fetchRes = gitRunPlain(identity, ["-C", repoAbs, "fetch", "--quiet",
-    rName])
+    "--end-of-options", rName])
   if fetchRes.code != 0:
     result.stopped = true
     result.diagnostic = "git fetch " & rName & " failed in " & repo.path &
@@ -81281,9 +82682,9 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
         " hit a conflict: " & m.output.strip()
       result.remediation = "resolve the conflict in " &
         remedyProsePath(repo.path) &
-        " (git -C " & remedyPathWord(repo.path) & " merge " &
+        " (`git -C " & remedyPathWord(repo.path) & " merge " &
         quoteShellPosix(rName & "/" & branch) &
-        "), commit, then re-run 'repro push'"
+        "`), commit, then re-run 'repro push'"
       return
     result.action = "merge"
     result.integrated = true
@@ -81302,9 +82703,9 @@ proc reconcileMemberForPush(identity: GitToolIdentity; workspaceRoot: string;
         " hit a conflict: " & r.output.strip()
       result.remediation = "resolve the conflict in " &
         remedyProsePath(repo.path) &
-        " (git -C " & remedyPathWord(repo.path) & " rebase " &
+        " (`git -C " & remedyPathWord(repo.path) & " rebase " &
         quoteShellPosix(rName & "/" & branch) &
-        "), then re-run 'repro push'"
+        "`), then re-run 'repro push'"
       return
     result.action = "rebase"
     result.integrated = true
@@ -83427,8 +84828,8 @@ proc executePush(args: PushArgs): PushReport =
       entry.diagnostic = "HEAD " & entry.headSha &
         " is unpublished but the checkout is on a detached HEAD"
       entry.remediation = "attach " & remedyProsePath(repo.path) &
-        " to a branch (git -C " & remedyPathWord(repo.path) &
-        " switch -c <branch>) then re-run 'repro push'"
+        " to a branch (`git -C " & remedyPathWord(repo.path) &
+        " switch -c <branch>`) then re-run 'repro push'"
       result.repos.add(entry)
       result.exitCode = 2
       return
@@ -83858,6 +85259,50 @@ proc visibilityTag(visibility: WorkspaceVisibility): string =
   of wvTeam: "team"
   of wvPersonal: "personal"
 
+const HealthDigestMaxShown = 5
+  ## How many findings a digested `repro health` detail names in default text
+  ## mode. CLI/health.md §Modes fixes this at 5 for every row that reports a
+  ## finding list, so it is a constant rather than a per-call-site default:
+  ## two rows that digested at different widths would make the `(+N more)`
+  ## suffix unreadable as a convention.
+  ##
+  ## Declared ahead of ``repro workspace status``, whose hook-set line digests
+  ## at the same width.
+
+proc formatFindingList(items: openArray[string]; verbose: bool;
+                       maxShown = HealthDigestMaxShown): string =
+  ## Render a finding list for a `repro health` detail: in full when `verbose`
+  ## or short enough, otherwise the first `maxShown` plus `(+N more)`.
+  ##
+  ## Was `formatHookList`, nested inside `gatherHealthChecks`'s `hooksCheck`
+  ## block. It is file-level and renamed because it now has a second caller —
+  ## the `lease-reaper` row's stuck-record list — and nothing about it was ever
+  ## hook-specific. A second copy of a five-line formatter in the same proc is
+  ## what §Code Quality's "keep it DRY" exists to stop, and two copies would
+  ## also be free to drift apart on the one thing that has to be uniform: the
+  ## width at which a list becomes a digest.
+  ##
+  ## The CALLER still builds its detail twice — once through this and once
+  ## unabridged — and passes the pair as `detail` / `fullDetail`, so
+  ## `--json` and `--verbose` keep the full list (`toJsonNode` emits
+  ## `fullDetail` as `detail` and this digest as `digest`).
+  if verbose or items.len <= maxShown:
+    items.join(", ")
+  else:
+    let shown = items[0 ..< maxShown]
+    let elided = items.len - maxShown
+    shown.join(", ") & " (+" & $elided & " more)"
+
+proc reproSelfPath(): string =
+  ## Best-effort absolute path to the running ``repro`` binary, used to
+  ## render copy-pasteable remedy commands that don't depend on PATH.
+  try:
+    result = publicCliImagePath()
+  except CatchableError:
+    result = ""
+  if result.len == 0:
+    result = "repro"
+
 # ---- M12.A: `repro workspace status` --------------------------------------
 
 type
@@ -83887,6 +85332,18 @@ type
     modifiedCount*: int
     unmergedBranches*: seq[string]
     fileDetails*: seq[FileStatusEntry]
+    hooks*: WorkspaceStatusHookSet
+      ## The managed git hook set (``observeVcsHookSet``).
+
+  WorkspaceStatusHookSet* = object
+    ## One repo's managed git hook set, as ``repro workspace status`` reports
+    ## it (spec/CLI/workspace.md §"`repro workspace status`"). ``state`` is
+    ## ``installed`` / ``missing`` / ``partial`` / ``shadowed`` /
+    ## ``not-queried``; empty means not queried, for entries built by callers
+    ## that predate the field.
+    state*: string
+    missing*: seq[string]    ## hook names whose slot is empty
+    shadowed*: seq[string]   ## hook names whose slot a foreign hook holds
 
   WorkspaceStatusManifestEntry* = object
     ## One per refreshed manifest layer (M10's ``refreshManifestLayers``
@@ -83915,11 +85372,46 @@ type
     repos*: seq[WorkspaceStatusRepoEntry]
     summary*: tuple[clean, dirty, missing, drifted, atLock,
       noLockRecorded: int]
+    hooksNotInstalled*: int
+      ## Repos whose hook set is ``missing``, ``partial`` or ``shadowed``.
     leafReports*: seq[LeafCheckReport]
       ## Shared-Clone-Pool-Integrity §4.2: the detector's report for each
       ## checkout that borrows from a shared clone (report-only unless
       ## ``--fix``).
     exitCode*: int
+
+const hookSetsNotRunning = ["missing", "partial", "shadowed"]
+  ## The hook-set states in which some managed hook does not run.
+
+proc hookSetState(hooks: WorkspaceStatusHookSet): string =
+  if hooks.state.len == 0: "not-queried" else: hooks.state
+
+proc observeVcsHookSet*(repoRoot: string): WorkspaceStatusHookSet =
+  ## Classify every managed hook of ``repoRoot`` (``classifyVcsHookSlot``)
+  ## and summarise the set. Read-only: ``status`` reports a missing gate and
+  ## never installs one. Raises ``ValueError`` when Git cannot name the
+  ## repo's hooks directory.
+  let hooksDir = gitHooksDir(repoRoot)
+  let names = applicableVcsHookNames(repoRoot)
+  for hookName in names:
+    case classifyVcsHookSlot(hooksDir, hookName)
+    of vhssWired: discard
+    of vhssShadowed, vhssForeignOnly: result.shadowed.add(hookName)
+    of vhssMissing: result.missing.add(hookName)
+  result.state =
+    if result.shadowed.len > 0: "shadowed"
+    elif result.missing.len == names.len: "missing"
+    elif result.missing.len > 0: "partial"
+    else: "installed"
+
+proc describeHookSetGap(name: string; hooks: WorkspaceStatusHookSet): string =
+  ## ``lib-b (shadowed: pre-commit, pre-push; missing: post-commit)``.
+  var parts: seq[string]
+  if hooks.shadowed.len > 0:
+    parts.add("shadowed: " & hooks.shadowed.join(", "))
+  if hooks.missing.len > 0:
+    parts.add("missing: " & hooks.missing.join(", "))
+  name & " (" & parts.join("; ") & ")"
 
 proc toJsonNode*(report: WorkspaceStatusReport): JsonNode =
   result = newJObject()
@@ -83981,6 +85473,8 @@ proc toJsonNode*(report: WorkspaceStatusReport): JsonNode =
       fdObj["path"] = %fd.path
       details.add(fdObj)
     obj["fileDetails"] = details
+    obj["hooks"] = %*{"state": hookSetState(entry.hooks),
+      "missing": entry.hooks.missing, "shadowed": entry.hooks.shadowed}
     repos.add(obj)
   result["repos"] = repos
   var summary = newJObject()
@@ -83990,6 +85484,7 @@ proc toJsonNode*(report: WorkspaceStatusReport): JsonNode =
   summary["drifted"] = %report.summary.drifted
   summary["atLock"] = %report.summary.atLock
   summary["noLockRecorded"] = %report.summary.noLockRecorded
+  summary["hooksNotInstalled"] = %report.hooksNotInstalled
   result["summary"] = summary
   result["exitCode"] = %report.exitCode
 
@@ -84008,7 +85503,12 @@ proc isRoutineStatusEntry*(entry: WorkspaceStatusRepoEntry;
   ## workspace has an active branch, a checkout on another branch or with a
   ## detached HEAD (empty ``branch``) is off it; when the workspace has none,
   ## the branch condition cannot be failed.
-  entry.checkoutState == "clean" and
+  ##
+  ## A repository whose managed hook set was queried and is not ``installed``
+  ## is never routine: its commits and pushes skip the publication gate, and
+  ## nothing at commit time says so.
+  hookSetState(entry.hooks) notin hookSetsNotRunning and
+    entry.checkoutState == "clean" and
     entry.lockState in ["at-lock", "no-lock-recorded"] and
     entry.modifiedCount == 0 and entry.untrackedCount == 0 and
     entry.stashCount == 0 and
@@ -84060,6 +85560,8 @@ proc renderStatusTextLines*(report: WorkspaceStatusReport;
       line.add(" ahead=" & $entry.aheadCount & " behind=" & $entry.behindCount)
     if entry.unmergedBranches.len > 0:
       line.add(" unmerged=" & entry.unmergedBranches.join(","))
+    if hookSetState(entry.hooks) in hookSetsNotRunning:
+      line.add(" hooks=" & entry.hooks.state)
     if entry.diagnostic.len > 0:
       line.add(" (" & entry.diagnostic & ")")
     result.add(line)
@@ -84073,6 +85575,20 @@ proc renderStatusTextLines*(report: WorkspaceStatusReport;
     " drifted=" & $report.summary.drifted &
     " atLock=" & $report.summary.atLock &
     " noLockRecorded=" & $report.summary.noLockRecorded)
+  # Loud on purpose, and printed whatever ``verbose`` says: a checkout without
+  # its managed hooks commits and pushes ungated, and no other command an
+  # operator runs in the life of a workspace says so.
+  var gaps: seq[string]
+  for entry in report.repos:
+    if hookSetState(entry.hooks) in hookSetsNotRunning:
+      gaps.add(describeHookSetGap(entry.path, entry.hooks))
+  if gaps.len > 0:
+    result.add("workspace status: " & $gaps.len & " repo(s) WITHOUT their " &
+      "managed git hooks, so commits and pushes there skip the publication " &
+      "gate, the lock refresh and the post-commit cache push: " &
+      formatFindingList(gaps, verbose) & ". Remedy: " &
+      remedyPathWord(reproSelfPath()) & " hooks ensure --vcs " &
+      remedyPathWord(report.workspaceRoot))
   if report.repos.len > 0 and routine == report.repos.len:
     result.add("workspace status: all clean (" & $report.repos.len &
       " repo(s))")
@@ -84097,7 +85613,15 @@ type
     verbose: bool
       ## ``--verbose`` / ``-v``: list routine clean repos in the text output
       ## too. ``--json`` and the report always carry every repo.
+    hooks: bool
+      ## Query each repo's managed hook set. Part of the default report only:
+      ## a selective query flag does not ask for it.
     report: ReportSpec    ## Opt-in ``--write-report[=PATH]`` artifact.
+
+proc resolveInvokedWorkspaceRoot(explicit: string): string
+  ## Forward declaration: `repro workspace status` and `repro health` resolve
+  ## the workspace they act on the way `repro branch` and `repro switch` do
+  ## (defined below).
 
 proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     WorkspaceStatusArgs =
@@ -84121,8 +85645,18 @@ proc workspaceStatusArgsOf(c: ReproCommandLineWorkspaceStatus):
     result.files = true
     result.aheadBehind = true
     result.unmerged = true
-  result.workspaceRoot =
-    if c.workspaceRoot.len > 0: absolutePath(c.workspaceRoot) else: getCurrentDir()
+    result.hooks = true
+  # Without ``--workspace-root`` the reported workspace is the one that
+  # encloses the current directory (``resolveInvokedWorkspaceRoot``), as for
+  # `repro branch`, `repro switch` and `repro health` (CLI/workspace.md,
+  # "every workspace verb finds its workspace"). Taken verbatim, a run from
+  # inside a member checkout that carries its own committed ``repro.lock``
+  # resolved that member as a manifest-optional workspace of its own: the
+  # listing named it as the workspace, swept only its few lock siblings, and
+  # ``--fix`` -- a repair route for a checkout whose shared cache was deleted
+  # (Shared-Clone-Pool-Integrity §4.5) -- never reached the checkouts the
+  # real workspace declares beneath it.
+  result.workspaceRoot = resolveInvokedWorkspaceRoot(c.workspaceRoot)
 
 proc resolveWorkspaceStatusProject(parsed: WorkspaceStatusArgs):
     tuple[resolved: ResolvedProject;
@@ -84284,8 +85818,13 @@ proc executeWorkspaceStatus(args: WorkspaceStatusArgs): WorkspaceStatusReport =
     entry.expectedRevision = repo.revision
     entry.manifestLayer = repo.manifestLayer
 
-    if not dirExists(repoAbsPath / ".git"):
+    # A linked worktree's `.git` is a pointer FILE, not a directory; it is a
+    # checkout all the same (`git worktree add`, and every workspace
+    # `repro branch` forks). Testing for the directory alone listed a present,
+    # clean worktree as "missing".
+    if not isGitCheckoutDir(repoAbsPath):
       entry.checkoutState = "missing"
+      entry.hooks.state = "not-queried"
       entry.lockState =
         if repo.path in lockedShas: "missing-but-locked"
         elif report.hasLockIndex: "no-lock-recorded"
@@ -84375,6 +85914,19 @@ proc executeWorkspaceStatus(args: WorkspaceStatusArgs): WorkspaceStatusReport =
       if entry.diagnostic.len > 0: entry.diagnostic.add("; ")
       entry.diagnostic.add("could not re-wire to a re-created shared " &
         "cache: " & poolRepairFailure)
+
+    if args.hooks:
+      try:
+        entry.hooks = observeVcsHookSet(repoAbsPath)
+      except CatchableError as err:
+        entry.hooks.state = "not-queried"
+        if entry.diagnostic.len > 0: entry.diagnostic.add("; ")
+        entry.diagnostic.add("could not read the managed git hook set: " &
+          err.msg)
+      if entry.hooks.state in hookSetsNotRunning:
+        inc report.hooksNotInstalled
+    else:
+      entry.hooks.state = "not-queried"
 
     # Shared-Clone-Pool-Integrity §4.2: is anything this checkout names gone
     # from it and from its shared clone? Report-only unless ``--fix``.
@@ -84535,7 +86087,8 @@ proc resolveWorkspaceListProject(parsed: WorkspaceListArgs):
   ## named project / variant. A metadata-only workspace.toml (M13)
   ## routes to single-project mode.
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     return extendWithActiveProjectSet(parsed.workspaceRoot,
       composeWorkspaceLayers(parsed.workspaceRoot, parsed.projectName))
   if parsed.projectName.len == 0:
@@ -84557,19 +86110,7 @@ proc resolveWorkspaceListProject(parsed: WorkspaceListArgs):
         resolveWorkspaceListProject(withProject))
     raise noNameableProjectError(parsed.workspaceRoot,
       "`repro workspace list`")
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" /
-    (parsed.projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" /
-    (parsed.projectName & ".toml")
-  if fileExists(projectFile):
-    return resolveProject(projectFile)
-  if fileExists(variantFile):
-    return resolveVariant(variantFile)
-  raise newException(ValueError,
-    "no project or variant named '" & parsed.projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  resolveManifestName(parsed.workspaceRoot, parsed.projectName)
 
 proc executeWorkspaceList(args: WorkspaceListArgs): WorkspaceListReport =
   var report: WorkspaceListReport
@@ -84652,6 +86193,7 @@ type
     hfSharedCloneLeaves ## Remove stale remote-tracking refs the shared-clone detector found.
     hfSharedClonePackTemporaries ## Remove git pack temporaries abandoned in shared clone pools.
     hfMigrateStateFile ## Move the old state file / its layers (Workspace-Settings-Files §8 step 2).
+    hfCloneIntegrity  ## Rewrite a multi-pack-index that names a missing pack (never a ref).
 
   HealthCheck* = object
     ## One diagnosed layer. ``remedy`` is the exact command the user (or
@@ -84723,10 +86265,9 @@ type
     packTemporaryPools: seq[string]
       ## ``shared-clone-pack-temporaries``: the pools holding abandoned git
       ## pack temporaries, which ``--fix`` sweeps under each pool's lock.
-
-proc resolveInvokedWorkspaceRoot(explicit: string): string
-  ## Forward declaration: `repro health` resolves the workspace it diagnoses
-  ## the way `repro branch` and `repro switch` do (defined below).
+    staleIndexCheckouts: seq[tuple[checkout, commonDir: string]]
+      ## ``clone-integrity``: the checkouts whose multi-pack-index names a
+      ## missing pack, with the common directory ``--fix`` rewrites it in.
 
 proc healthArgsOf(c: ReproCommandLineHealth): HealthArgs =
   ## What `repro health` was given, from its configuration object (repro's
@@ -84763,15 +86304,6 @@ proc resolveHealthProject(parsed: HealthArgs): ResolvedProject =
   resolveWorkspaceProjectShared(parsed.workspaceRoot, parsed.projectName,
     "`repro health`").resolved
 
-proc reproSelfPath(): string =
-  ## Best-effort absolute path to the running ``repro`` binary, used to
-  ## render copy-pasteable remedy commands that don't depend on PATH.
-  try:
-    result = publicCliImagePath()
-  except CatchableError:
-    result = ""
-  if result.len == 0:
-    result = "repro"
 
 proc detectDirenvEnvrcState(workspaceRoot: string):
     tuple[hasEnvrc, trusted: bool] =
@@ -85167,13 +86699,6 @@ proc hookInterpreterSkewCheck(workspaceRoot: string): HealthCheck =
       "shell on the machine: " & rows.join(" | "),
     remedy: "", fixKind: hfNone)
 
-const HealthDigestMaxShown = 5
-  ## How many findings a digested `repro health` detail names in default text
-  ## mode. CLI/health.md §Modes fixes this at 5 for every row that reports a
-  ## finding list, so it is a constant rather than a per-call-site default:
-  ## two rows that digested at different widths would make the `(+N more)`
-  ## suffix unreadable as a convention.
-
 proc siblingDestination(workspaceRoot: string; repo: ResolvedRepo): string =
   ## The absolute directory a clone of the missing ``repo`` creates: its
   ## location (relative to ``workspaceRoot``, as the membership resolution
@@ -85219,29 +86744,6 @@ proc siblingCloneExtent(workspaceRoot, projectName: string): seq[string] =
     if loc.membershipRoot.len > 0 and loc.membershipRoot notin result:
       result.add(loc.membershipRoot)
 
-proc formatFindingList(items: openArray[string]; verbose: bool;
-                       maxShown = HealthDigestMaxShown): string =
-  ## Render a finding list for a `repro health` detail: in full when `verbose`
-  ## or short enough, otherwise the first `maxShown` plus `(+N more)`.
-  ##
-  ## Was `formatHookList`, nested inside `gatherHealthChecks`'s `hooksCheck`
-  ## block. It is file-level and renamed because it now has a second caller —
-  ## the `lease-reaper` row's stuck-record list — and nothing about it was ever
-  ## hook-specific. A second copy of a five-line formatter in the same proc is
-  ## what §Code Quality's "keep it DRY" exists to stop, and two copies would
-  ## also be free to drift apart on the one thing that has to be uniform: the
-  ## width at which a list becomes a digest.
-  ##
-  ## The CALLER still builds its detail twice — once through this and once
-  ## unabridged — and passes the pair as `detail` / `fullDetail`, so
-  ## `--json` and `--verbose` keep the full list (`toJsonNode` emits
-  ## `fullDetail` as `detail` and this digest as `digest`).
-  if verbose or items.len <= maxShown:
-    items.join(", ")
-  else:
-    let shown = items[0 ..< maxShown]
-    let elided = items.len - maxShown
-    shown.join(", ") & " (+" & $elided & " more)"
 
 proc lockWriterOutcomeCheck(workspaceRoot, self: string): HealthCheck =
   ## The ``lock-writer`` row of ``repro health`` (CLI/health.md, **Lock
@@ -85854,6 +87356,67 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
             " is readable by this user, then re-run " & self & " health",
           fixKind: hfNone))
 
+    # QUARANTINED ADDRESSES (Ephemeral-State-Leases §4.4), whatever verdict the
+    # arms above reached. A record the reaper could not decode is moved into
+    # `quarantine/`, and from then on its address reads as ABSENT to the store:
+    # the state it described may still exist with nothing naming it, and every
+    # consume of that address is refused until an operator resolves it. The
+    # sweep that moved it reports it once; this row is where it stays visible
+    # for as long as the file is there. Read from the directory itself, not
+    # from the tick's verdict, so it holds with no daemon and when a tick
+    # cannot persist anything — and an `ok` arm (no store records at all, say)
+    # is raised to `warn`, because a refused consume is not healthy.
+    # A directory that cannot be listed is reported the same way, never read
+    # as empty: it may hold an address whose consumes are being refused. A
+    # entry that is not a quarantined record file is reported too: the directory is not
+    # resolved while it is there.
+    var quarantinedAddrs: seq[QuarantinedAddress] = @[]
+    var unidentified: seq[string] = @[]
+    var listError = ""
+    try:
+      let listing = listQuarantine(storeRoot)
+      quarantinedAddrs = listing.addresses
+      unidentified = listing.unidentified
+    except CatchableError as err:
+      listError = err.msg
+    if (quarantinedAddrs.len > 0 or unidentified.len > 0 or
+        listError.len > 0) and checks.len > 0 and
+        checks[^1].name == "lease-reaper":
+      var items: seq[string] = @[]
+      for q in quarantinedAddrs:
+        items.add(q.address & " (" & q.path & ")")
+      proc quarantineSuffix(verbose: bool): string =
+        if quarantinedAddrs.len > 0:
+          result.add(". Quarantined: " & $quarantinedAddrs.len &
+            " address(es) whose lease record could not be decoded and was " &
+            "moved aside; a consume of each fails until an operator " &
+            "resolves it: " & formatFindingList(items, verbose))
+        if unidentified.len > 0:
+          result.add(". Unidentified quarantined entries, which are not " &
+            "quarantined record files: " & formatFindingList(unidentified, verbose))
+        if listError.len > 0:
+          result.add(". Quarantine unlistable, so a quarantined address " &
+            "may be hidden there: " & listError)
+      var row = checks[^1]
+      let baseFull = if row.fullDetail.len > 0: row.fullDetail else: row.detail
+      let digested = row.detail & quarantineSuffix(parsed.verbose)
+      let full = baseFull & quarantineSuffix(true)
+      row.detail = digested
+      row.fullDetail = if digested != full: full else: ""
+      if row.status == hsOk:
+        row.status = hsWarn
+      var fixes: seq[string] = @[]
+      if quarantinedAddrs.len > 0 or unidentified.len > 0:
+        fixes.add("for each quarantined file: " &
+          quarantinedAddressRemedy(storeRoot))
+      if listError.len > 0:
+        fixes.add("make " & storeRoot / QuarantineDirName &
+          " a directory this user can read (or remove what stands in its place), then re-run " & self & " health")
+      if row.remedy.len > 0:
+        fixes.insert(row.remedy, 0)
+      row.remedy = fixes.join("; ")
+      checks[^1] = row
+
   # 3. Store health. The content-addressed store root must be present
   #    and readable.
   parsed.progress.beginRow("store")
@@ -86283,20 +87846,13 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
         gitTopLevel(repo.repoPath), hooksDir,
         applicableVcsHookNames(repo.repoPath)))
       for hookName in applicableVcsHookNames(repo.repoPath):
-        let standard = hookPath(hooksDir, hookName)
         let managed = managedHookPath(hooksDir, hookName)
         let chained = chainedHookStartFinding(repo.name, hooksDir, hookName)
         if chained.finding.len > 0:
           if chained.certain: unstartable.add(chained.finding)
           else: possiblyUnstartable.add(chained.finding)
-        let wired = fileExists(extendedPath(standard)) and
-          isReprobuildVcsHook(standard, hookName)
-        # A dispatcher moved to ``<hook>.legacy`` is the signature of
-        # pre-commit or prek installing over it: shadowed, even before the
-        # managed body was ever written beside it.
-        let displaced = isReprobuildVcsHook(
-          hooksDir / (hookName & ".legacy"), hookName)
-        if wired and fileExists(extendedPath(managed)):
+        let slot = classifyVcsHookSlot(hooksDir, hookName)
+        if slot == vhssWired:
           # PRESENT. Now the question this arm did not use to ask: is the body
           # one THIS build services?
           var body = ""
@@ -86331,11 +87887,18 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
           let author = managedHookAuthorBin(body)
           if author.len > 0 and author notin writers:
             writers.add(author)
-        elif fileExists(extendedPath(standard)) and not wired and
-            (fileExists(extendedPath(managed)) or displaced):
+        elif slot == vhssShadowed:
+          let displaced = isReprobuildVcsHook(
+            hooksDir / (hookName & ".legacy"), hookName)
           shadowed.add(repo.name & "/" & hookName &
             (if displaced: " (dispatcher displaced to " & hookName & ".legacy)"
              else: ""))
+        elif slot == vhssForeignOnly:
+          # prek or pre-commit installed alone: its checks run, the managed
+          # gate does not, and the checkout looks installed. Filing it under
+          # ``missing`` ("the repo never got hooks") misdescribed it.
+          shadowed.add(repo.name & "/" & hookName &
+            " (foreign hook in the slot, managed body never written)")
         else:
           missing.add(repo.name & "/" & hookName)
     let remedy = self & " hooks ensure --vcs " &
@@ -87128,6 +88691,93 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
           " (then commit)",
         fixKind: hfNone))
 
+  # Clone integrity: a multi-pack-index naming a pack that is not there, and
+  # refs whose object is missing -- the two states a clone is left in when
+  # packs are removed behind git's back. Both were found together in a
+  # workspace clone on 2026-11-24, where they cost a commit that had never
+  # been pushed, and nothing here said so. Every decision is
+  # ``clone_integrity.probeCloneIntegrity``'s, the probe ``repro branch``'s
+  # ``clone_corrupt`` uses too. ``fail`` for a stale index or a lost
+  # commit (neither is legitimate, and a lost commit is data loss); ``warn``
+  # for remote-tracking refs alone, which a fetch restores. ``--fix`` only
+  # rewrites the index; deleting the ref to a lost commit erases the record
+  # of which commit was lost, so the refs stay the operator's.
+  #
+  # It runs BEFORE ``unpublished-heads`` and ``disjoint-local-branches``:
+  # those fetch a repo whose local probe flags it, and a fetch into a
+  # corrupt clone restores remote-tracking refs (or fails over the broken
+  # ones), so a row after them would report the clone as the fetch left it,
+  # not as it was found.
+  parsed.progress.beginRow("clone-integrity")
+  block cloneIntegrityCheck:
+    if not ctx.resolvedOk:
+      checks.add(skippedForUnresolvedManifest("clone-integrity",
+        ctx.manifestRemedy))
+      break cloneIntegrityCheck
+    if not ctx.gitOk:
+      checks.add(HealthCheck(name: "clone-integrity", status: hsWarn,
+        detail: "skipped: no usable git tool", remedy: self & " health",
+        fixKind: hfNone))
+      break cloneIntegrityCheck
+    var examined, corrupt = 0
+    var lost, stale, refetchable, unchecked, remedies: seq[string]
+    var seenCommonDirs = initHashSet[string]()
+    for index, repo in ctx.resolved.repos:
+      parsed.progress.beginItem(repo.path, index + 1, ctx.resolved.repos.len)
+      let abs = parsed.workspaceRoot / repo.path
+      if not dirExists(abs / ".git") and not fileExists(abs / ".git"):
+        continue
+      let report = probeCloneIntegrity(ctx.gitIdentity.binaryPath, abs)
+      # Two checkouts that are worktrees of one clone share its store: it is
+      # examined, reported and repaired once.
+      if report.commonDir.len > 0:
+        if report.commonDir in seenCommonDirs: continue
+        seenCommonDirs.incl(report.commonDir)
+      inc examined
+      for line in report.diagnostics:
+        unchecked.add(repo.path & ": could not be checked: " & line)
+      if not report.hasFindings:
+        continue
+      lost.add(describeLostCommits(report, repo.path))
+      stale.add(describeStaleIndex(report, repo.path))
+      refetchable.add(describeRefetchable(report, repo.path))
+      if report.isCorrupt: inc corrupt
+      if report.index.stale.len > 0:
+        ctx.staleIndexCheckouts.add((checkout: abs,
+          commonDir: report.commonDir))
+      remedies.add("in " & repo.path & ": " & repairCommands(report,
+        remedyPathWord(repo.path), gitRemoteNameFor(repo), self).join("; "))
+    let findings = lost & stale & refetchable
+    if findings.len == 0 and unchecked.len == 0:
+      checks.add(HealthCheck(name: "clone-integrity", status: hsOk,
+        detail: "examined " & $examined & " checkout(s); every " &
+          "multi-pack-index names packs that are present and every ref " &
+          "names an object that is present",
+        remedy: "", fixKind: hfNone))
+      break cloneIntegrityCheck
+    let listed = findings & unchecked
+    let prefix = "examined " & $examined & " checkout(s); " &
+      (if findings.len > 0:
+         $lost.len & " lost commit(s) or ref(s) naming missing objects, " &
+           $stale.len &
+           " stale multi-pack-index file(s), " & $refetchable.len &
+           " checkout(s) with refetchable remote-tracking refs: "
+       else: $unchecked.len & " checkout(s) could not be checked: ")
+    # ``fail`` only for what a fetch cannot restore (a lost commit, a ref
+    # naming a missing object) or a stale index; remote-tracking refs alone
+    # are a ``warn``, the verdict ``shared-clone-leaves`` gives the same
+    # state in a leaf.
+    checks.add(HealthCheck(name: "clone-integrity",
+      status: (if corrupt > 0: hsFail else: hsWarn),
+      detail: prefix & formatFindingList(listed, parsed.verbose),
+      fullDetail: prefix & listed.join("; "),
+      remedy:
+        (if remedies.len > 0: remedies.join(" && ")
+         else: "inspect the checkouts named above and re-run `" & self &
+           " health`"),
+      fixKind: (if ctx.staleIndexCheckouts.len > 0: hfCloneIntegrity
+                else: hfNone)))
+
   # 13. F0.3 — participating checkouts whose HEAD is on no remote.
   #
   #     ``repro check --mode=pre-push`` refuses a push when ANY repo in the
@@ -87715,12 +89365,23 @@ proc healthFixWillAct(c: HealthCheck; ctx: HealthContext): bool =
     return false
   case c.fixKind
   of hfNone, hfMigrateStateFile: false
+  of hfCloneIntegrity: ctx.gitOk and ctx.staleIndexCheckouts.len > 0
   of hfDirenvAllow: resolveDirenvBin().len > 0
   of hfStartDaemon: c.status == hsFail
   of hfCloneSiblings: ctx.gitOk and ctx.missingSiblings.len > 0
   of hfSharedCloneLeaves: ctx.gitOk
   of hfSharedClonePackTemporaries: ctx.packTemporaryPools.len > 0
   of hfEnsureVcsHooks, hfWorkspaceErgonomics: true
+
+proc direnvAllowPlanStep*(checkName, workspaceRoot: string;
+                          windowsHost = defined(windows)): string =
+  ## The ``--fix`` plan's step for the direnv row. The root is PROSE beside
+  ## the command, not part of it, so it is not quoted; it is spelled with the
+  ## separators every remedy path gets (`remedyProsePath`), so one plan spells
+  ## a path one way on Windows (Unified-Locking-And-Hooks.md §"The named
+  ## command must RUN where the message is printed", rule 3).
+  checkName & ": run `direnv allow` in " &
+    remedyProsePath(workspaceRoot, windowsHost)
 
 proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
                          ctx: HealthContext): seq[string] =
@@ -87738,7 +89399,7 @@ proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
     case c.fixKind
     of hfNone, hfMigrateStateFile: discard
     of hfDirenvAllow:
-      steps.add(c.name & ": run `direnv allow` in " & parsed.workspaceRoot)
+      steps.add(direnvAllowPlanStep(c.name, parsed.workspaceRoot))
     of hfStartDaemon:
       steps.add(c.name & ": start the user store daemon")
     of hfCloneSiblings:
@@ -87773,6 +89434,12 @@ proc healthFixPlanLines*(parsed: HealthArgs; checks: seq[HealthCheck];
     of hfSharedClonePackTemporaries:
       steps.add(c.name & ": remove abandoned git pack temporaries from " &
         $ctx.packTemporaryPools.len & " shared clone pool(s)")
+    of hfCloneIntegrity:
+      var where: seq[string]
+      for entry in ctx.staleIndexCheckouts: where.add(entry.checkout)
+      steps.add(c.name & ": rewrite the stale multi-pack-index (keeping " &
+        "the old one under repro-repairs/) in " &
+        formatFindingList(where, parsed.verbose) & "; no ref is changed")
     of hfWorkspaceErgonomics:
       steps.add(c.name & ": repair the workspace ergonomics files " &
         "(.gitignore, AGENTS.md, workspace-projects.md)")
@@ -87858,8 +89525,10 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
           continue
         emit("fix: cloning missing sibling " & repo.path & " into " & abs &
           " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
-        let res = gitRunPlain(ctx.gitIdentity,
-          ["clone", repo.fetchUrl, abs])
+        # The url is the manifest's: after `--end-of-options`, never over
+        # `ext::` (the resolver refuses one that begins with `-`).
+        let res = gitRunPlain(ctx.gitIdentity, @GitNoExtTransport &
+          @["clone", "--end-of-options", repo.fetchUrl, abs])
         if res.code == 0 and isGitCheckoutDir(abs):
           inc cloned
           emit("fix: cloned " & repo.path)
@@ -87974,6 +89643,31 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
       # Done before the diagnosis (``applyStateFileMigrationFix``); a row
       # still failing here is one the migration refused, already reported.
       discard
+    of hfCloneIntegrity:
+      # Only the index: the rewrite copies the stale files to
+      # ``<common-dir>/repro-repairs/<UTC>/`` first, never touches a ref, and
+      # never runs gc, prune or repack. The re-diagnosis after the fixes is
+      # the re-check.
+      if not ctx.gitOk:
+        emit("fix: cannot rewrite a multi-pack-index (no usable git tool)")
+        continue
+      for entry in ctx.staleIndexCheckouts:
+        emit("fix: rewriting the stale multi-pack-index of " & entry.checkout)
+        var rewrite: MultiPackIndexRewrite
+        withCheckoutVcsLock(entry.checkout,
+            (block: rewrite.diagnostic = "could not lock checkout: " &
+               entry.checkout)):
+          rewrite = rewriteStaleMultiPackIndex(ctx.gitIdentity.binaryPath,
+            entry.commonDir)
+        if rewrite.ok and rewrite.rewritten:
+          emit("fix: rewrote the multi-pack-index of " & entry.checkout &
+            "; the stale one is kept in " & rewrite.evidenceDir)
+        elif rewrite.ok:
+          emit("fix: the multi-pack-index of " & entry.checkout &
+            " is already consistent")
+        else:
+          emit("fix: could NOT rewrite the multi-pack-index of " &
+            entry.checkout & ": " & rewrite.diagnostic)
     of hfWorkspaceErgonomics:
       emit("fix: repairing workspace ergonomics files")
       let gitignoreFile = parsed.workspaceRoot / ".gitignore"
@@ -89550,13 +91244,23 @@ proc renderBranchTextLines*(report: BranchReport): seq[string] =
   if report.exitCode == 0:
     # An `--except`ed repo has no branch (CLI/branch.md §"--except"), so it is
     # counted apart rather than among the repos the branch spans.
+    # A `not_materialized` repo (absent from the source, undeclared by the
+    # committed manifests the fork is cut from) has no branch either, and is
+    # counted apart for the same reason; its line above says why.
     var excluded = 0
+    var notMaterialized = 0
     for entry in report.repos:
       if entry.outcome == "excluded":
         inc excluded
+      elif entry.outcome == "not_materialized":
+        inc notMaterialized
+    var apart: seq[string]
+    if excluded > 0: apart.add($excluded & " excluded")
+    if notMaterialized > 0: apart.add($notMaterialized & " not materialized")
     result.add("workspace branch: '" & report.branch &
-      "' created across " & $(report.repos.len - excluded) & " repos" &
-      (if excluded > 0: " (" & $excluded & " excluded)" else: "") &
+      "' created across " & $(report.repos.len - excluded - notMaterialized) &
+      " repos" &
+      (if apart.len > 0: " (" & apart.join(", ") & ")" else: "") &
       "; metadata=" & report.recordedBranch)
     # M27 fork form: the operator's next step is in a DIFFERENT directory than
     # the one they ran from, so say where it is (communicate-before-execute's
@@ -89591,7 +91295,7 @@ proc renderBranchTextLines*(report: BranchReport): seq[string] =
       # earlier run's branches are on disk.
       if branchOutcomeCreatedBranch(entry.outcome):
         created.add(entry.path)
-      elif entry.outcome notin ["ready", "excluded",
+      elif entry.outcome notin ["ready", "excluded", "not_materialized",
                                  branchOutcomeTag(broAlreadyAtHead)]:
         # `excluded` (left out by `--except`) is a requested outcome, never a
         # blocker.
@@ -89921,7 +91625,8 @@ proc resolveBranchProject(parsed: BranchArgs):
   ## ``[workspace].project`` field rather than asking the user to
   ## repeat it (M13's contract).
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let absToml = absolutePath(workspaceToml)
     let workspaceLocal = effectiveWorkspaceLocal(parsed.workspaceRoot,
       parsed.projectName)
@@ -89944,21 +91649,12 @@ proc resolveBranchProject(parsed: BranchArgs):
     # explanation that this command does not apply there).
     raise noNameableProjectError(parsed.workspaceRoot,
       "`repro branch <name>`", acceptsProjectArgument = false)
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
-  proc withSet(resolved: ResolvedProject): ResolvedProject =
-    if membershipFromMetadata:
-      extendWithActiveProjectSet(parsed.workspaceRoot, resolved)
-    else: resolved
-  if fileExists(projectFile):
-    return (withSet(resolveProject(projectFile)), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (withSet(resolveVariant(variantFile)), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no project or variant named '" & projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  let primary = resolveManifestName(parsed.workspaceRoot, projectName)
+  if membershipFromMetadata:
+    (extendWithActiveProjectSet(parsed.workspaceRoot, primary),
+      none(WorkspaceLocal))
+  else:
+    (primary, none(WorkspaceLocal))
 
 proc executeBranchShow(parsed: BranchArgs): BranchReport =
   ## Read-only path. Returns the value recorded in M13 metadata. We
@@ -90759,7 +92455,8 @@ proc resolveSwitchProject(parsed: SwitchArgs):
   ## the project name from a metadata-only workspace.toml's
   ## ``[workspace].project`` field (the M13 schema).
   let workspaceToml = workspaceTomlPath(parsed.workspaceRoot)
-  if isCompositionalWorkspaceToml(parsed.workspaceRoot, parsed.projectName):
+  # The routing rule every resolver shares (``routesToLayerComposer``).
+  if routesToLayerComposer(parsed.workspaceRoot, parsed.projectName):
     let absToml = absolutePath(workspaceToml)
     let workspaceLocal = effectiveWorkspaceLocal(parsed.workspaceRoot,
       parsed.projectName)
@@ -90781,21 +92478,12 @@ proc resolveSwitchProject(parsed: SwitchArgs):
     # ``resolveBranchProject``).
     raise noNameableProjectError(parsed.workspaceRoot, "this command",
       acceptsProjectArgument = false)
-  let manifestsRoot = manifestsRoot(parsed.workspaceRoot)
-  let projectFile = manifestsRoot / "projects" / (projectName & ".toml")
-  let variantFile = manifestsRoot / "variants" / (projectName & ".toml")
-  proc withSet(resolved: ResolvedProject): ResolvedProject =
-    if membershipFromMetadata:
-      extendWithActiveProjectSet(parsed.workspaceRoot, resolved)
-    else: resolved
-  if fileExists(projectFile):
-    return (withSet(resolveProject(projectFile)), none(WorkspaceLocal))
-  if fileExists(variantFile):
-    return (withSet(resolveVariant(variantFile)), none(WorkspaceLocal))
-  raise newException(ValueError,
-    "no project or variant named '" & projectName &
-      "' found under '" & manifestsRoot &
-      "' (looked for '" & projectFile & "' and '" & variantFile & "')")
+  let primary = resolveManifestName(parsed.workspaceRoot, projectName)
+  if membershipFromMetadata:
+    (extendWithActiveProjectSet(parsed.workspaceRoot, primary),
+      none(WorkspaceLocal))
+  else:
+    (primary, none(WorkspaceLocal))
 
 type
   SwitchUpstreamRel = enum
@@ -91055,8 +92743,8 @@ proc executeWorkspaceSwitch(parsed: SwitchArgs): SwitchReport =
     # after ``git clone`` is ``origin``.
     let remoteName = remoteNameForRepo
     let lsRemote = gitRunPlainQuery(identity,
-      ["-C", state.repoPath, "ls-remote", "--heads", remoteName,
-       state.target])
+      ["-C", state.repoPath, "ls-remote", "--heads", "--end-of-options",
+       remoteName, state.target])
     if lsRemote.code != 0:
       # Network / config failure: treat as probe-failed so the
       # operator sees the real diagnostic rather than a misleading
@@ -92627,6 +94315,15 @@ proc findProjectRecipe*(start: string): string =
       return ""
     dir = parent
 
+proc workspaceRootFlagWord*(root: string;
+                            windowsHost = defined(windows)): string =
+  ## ``--workspace-root=<root>`` as the `repro ws add|remove` tip that
+  ## ``refuseWorkspaceFlags`` prints carries it, before that tip quotes each
+  ## word with ``quoteShellPosix``: the root spelled with `/` on Windows, so
+  ## the quoted word is the one rule 3 of Unified-Locking-And-Hooks.md
+  ## §"The named command must RUN where the message is printed" asks for.
+  "--workspace-root=" & remedyProsePath(root, windowsHost)
+
 proc refusedWordsOf(c: ReproCommandLineAdd): tuple[flags, words: seq[string]] =
   ## The workspace-repository flags given to `repro add` (`flags`, as their
   ## names) and the same flags as `repro ws add` takes them (`words`).
@@ -92650,7 +94347,7 @@ proc refusedWordsOf(c: ReproCommandLineAdd): tuple[flags, words: seq[string]] =
     result.words.add("--depends-of=" & c.dependsOf.get())
   if c.workspaceRoot.len > 0:
     result.flags.add("--workspace-root")
-    result.words.add("--workspace-root=" & c.workspaceRoot)
+    result.words.add(workspaceRootFlagWord(c.workspaceRoot))
   if c.toolProvisioning.len > 0:
     result.flags.add("--tool-provisioning")
     result.words.add("--tool-provisioning=" & c.toolProvisioning)
@@ -92666,7 +94363,7 @@ proc refusedWordsOf(c: ReproCommandLineRemove): tuple[flags,
     result.words.add("--force")
   if c.workspaceRoot.len > 0:
     result.flags.add("--workspace-root")
-    result.words.add("--workspace-root=" & c.workspaceRoot)
+    result.words.add(workspaceRootFlagWord(c.workspaceRoot))
   if c.toolProvisioning.len > 0:
     result.flags.add("--tool-provisioning")
     result.words.add("--tool-provisioning=" & c.toolProvisioning)
@@ -93019,8 +94716,8 @@ proc executeBranchCreateAndCheckout(parsed: BranchArgs): BranchReport =
     if localProbe.code == 0 and localProbe.output.strip().len > 0:
       continue          # already local here — a plain switch target.
     let remoteProbe = gitRunPlainQuery(identity,
-      ["-C", repoAbs, "ls-remote", "--heads", gitRemoteNameFor(repo),
-       parsed.branchName])
+      ["-C", repoAbs, "ls-remote", "--heads", "--end-of-options",
+       gitRemoteNameFor(repo), parsed.branchName])
     if remoteProbe.code == 0 and remoteProbe.output.strip().len > 0:
       remoteHits.add(repo.path)
   if remoteHits.len > 0:
@@ -93519,7 +95216,23 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
       mainlineUndeclared: bool
       mainlineUnresolved: bool
       mainlineFetchFailed: bool
+      cloneCorrupt: bool
+        ## The role fetch failed AND the source clone's probe
+        ## (``clone_integrity.probeCloneIntegrity``) found a stale
+        ## multi-pack-index or refs naming missing objects: reported
+        ## ``clone_corrupt``, never
+        ## ``mainline_fetch_failed``, whose ``--no-fetch`` advice would cut
+        ## the new workspace from the corrupt clone. ``mainlineFetchFailed``
+        ## stays set too, so every guard that skips an unfetched repo still
+        ## skips it.
       mainlineDiagnostic: string
+      notMaterialized: bool
+        ## Absent from the source, and target init did not clone it either:
+        ## the manifests committed at the source root's HEAD, which the new
+        ## workspace is cut from, do not declare it (its membership came from
+        ## an uncommitted manifest edit or a personal layer). Skipped and
+        ## reported ``not_materialized``, never probed: no re-run of the
+        ## fork can create its checkout.
 
   var states: seq[ForkSourceState]
   var anyProbeFailed = false
@@ -93773,13 +95486,46 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
             "already on disk"
         else:
           states[idx].mainlineFetchFailed = true
-          states[idx].mainlineDiagnostic = "could not refresh '" &
+          let fetchFailure = "could not refresh '" &
             states[idx].repo.path & "' " &
             roleBranchLabel(states[idx].role, states[idx].roleBranch) &
             " from remote '" &
-            gitRemoteNameFor(states[idx].repo) & "': " & diag &
-            ". Re-run with `--no-fetch` to cut from the role refs " &
-            "already on disk"
+            gitRemoteNameFor(states[idx].repo) & "': " & diag
+          # A failed fetch from a corrupt clone is the clone's failure, not
+          # the remote's: examine it with the probe `repro health`'s
+          # `clone-integrity` row uses, and say what is broken and how to
+          # repair it before the fetch's own error.
+          let integrity = probeCloneIntegrity(identity.binaryPath,
+            states[idx].srcPath)
+          if integrity.isCorrupt:
+            states[idx].cloneCorrupt = true
+            states[idx].mainlineDiagnostic = "the source clone of '" &
+              states[idx].repo.path & "' is corrupt: " &
+              describeFindings(integrity, states[idx].repo.path).join("; ") &
+              ". Cutting from it would carry the corruption into the new " &
+              "workspace. Repair it first: run `repro health` (row " &
+              "`clone-integrity`; `repro health --fix` rewrites a stale " &
+              "multi-pack-index) and follow its remedy (" &
+              repairCommands(integrity, remedyPathWord(states[idx].srcPath),
+                gitRemoteNameFor(states[idx].repo)).join("; ") &
+              "), or leave the repo out with `--except=" &
+              states[idx].repo.path & "`. The fetch reported: " &
+              fetchFailure
+          else:
+            # Remote-tracking refs naming missing objects are restored by
+            # deleting them and fetching; they are named so the operator
+            # can tell whether they caused the failure.
+            let refetchable = describeRefetchable(integrity,
+              states[idx].repo.path)
+            states[idx].mainlineDiagnostic = fetchFailure &
+              (if refetchable.len > 0:
+                 ". Note: " & refetchable.join("; ") & " (" &
+                 repairCommands(integrity,
+                   remedyPathWord(states[idx].srcPath),
+                   gitRemoteNameFor(states[idx].repo)).join("; ") & ")"
+               else: "") &
+              ". Re-run with `--no-fetch` to cut from the role refs " &
+              "already on disk"
 
   if parsed.cutsFromRole:
     # Read the tips. A repo ABSENT from the source has nothing to read yet — it
@@ -94010,6 +95756,7 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
           state.mainlineFetchFailed:
         entry.outcome =
           if state.mainlineUndeclared: "mainline_undeclared"
+          elif state.cloneCorrupt: "clone_corrupt"
           elif state.mainlineFetchFailed: "mainline_fetch_failed"
           else: "mainline_unresolved"
         entry.diagnostic = state.mainlineDiagnostic
@@ -94090,6 +95837,19 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
       probeFailed: bool
       probeReason: string
 
+  # The source root's committed HEAD: where the new workspace's root branch is
+  # cut, and so the manifests its members are materialized from. Probed before
+  # anything is created, so a failure here is reported with nothing to clean.
+  let rootHead = queryGitState(headShaQuery(parsed.workspaceRoot), identity)
+  if rootHead.status != gqsOk:
+    result.exitCode = 1
+    result.repos.add(BranchRepoEntry(
+      name: "<workspace-root>", path: ".",
+      outcome: "probe_failed",
+      diagnostic: "head-sha probe failed on the workspace root: " &
+        rootHead.diagnostic))
+    return
+
   # ---- materialize the new workspace ------------------------------------
   # Resuming (see the destination guard) means the root clone is already there.
   materializationStarted = true
@@ -94124,6 +95884,47 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
         diagnostic: "could not check out target workspace root at mainline tip '" &
           rootRoleTip & "': " & co.output.strip()))
       return
+  elif not parsed.existingBranch:
+    # The root clone is on `origin/HEAD`, which need not be the commit the
+    # root branch is cut at below: the source root is often on another
+    # branch (agent-harbor's root on `agents`, its `origin/HEAD` `dev`). Init
+    # reads the membership from the root's checkout, so materializing from
+    # `origin/HEAD` left out every member that only the source root's HEAD
+    # declares — and that member, absent from the source as well, then failed
+    # its target probe in a directory nothing had created. Detach the root
+    # at the source root's HEAD first, so the members init clones are the
+    # ones the source's committed manifests declare. A resumed root already
+    # on the branch is left alone: the branch pass decides whether it is at
+    # the right commit.
+    let onBranch = gitRunPlainQuery(identity,
+      ["-C", parsed.forkPath, "symbolic-ref", "--quiet", "HEAD"])
+    let current = gitRunPlainQuery(identity,
+      ["-C", parsed.forkPath, "rev-parse", "--verify", "--quiet", "HEAD"])
+    let attachedToFork = onBranch.code == 0 and
+      onBranch.output.strip() == "refs/heads/" & parsed.branchName
+    if not attachedToFork and
+        (current.code != 0 or current.output.strip() != rootHead.headSha):
+      var co = gitRunPlain(identity,
+        ["-C", parsed.forkPath, "checkout", "--detach", "--quiet",
+         rootHead.headSha])
+      if co.code != 0:
+        # A source root HEAD that is on no branch of `origin` (a local-only
+        # commit) is fetched from the source root itself: `git fetch <path>`
+        # without a refspec brings that repository's HEAD.
+        discard gitRunPlain(identity,
+          ["-C", parsed.forkPath, "fetch", "--quiet", parsed.workspaceRoot])
+        co = gitRunPlain(identity,
+          ["-C", parsed.forkPath, "checkout", "--detach", "--quiet",
+           rootHead.headSha])
+      if co.code != 0:
+        result.exitCode = 1
+        result.repos.add(BranchRepoEntry(
+          name: "<workspace-root>", path: ".",
+          outcome: "root_checkout_failed",
+          diagnostic: "could not check out the target workspace root at " &
+            "the source workspace root's HEAD '" & rootHead.headSha & "': " &
+            co.output.strip()))
+        return
 
   if not resuming:
     clonedPaths.incl(".")
@@ -94145,6 +95946,11 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
   # `--except`: the excluded repos stay members (init records the whole set)
   # but get no checkout.
   initArgs.excludedRepos = parsed.exceptRepos
+  # A shared-pool refresh during the cut checks the source workspace's
+  # checkouts as well as the new ones, and no other workspace's
+  # (Shared-Clone-Pool-Integrity.md §4.2, "The leaves a refresh checks").
+  for state in states:
+    initArgs.sourceLeafScope.add(absolutePath(state.srcPath))
   var initOutcome: WorkspaceInitOutcome
   try:
     initOutcome = executeWorkspaceInit(initArgs)
@@ -94250,6 +96056,24 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
         if not states[idx].useDeclaredBaseline:
           continue
         let targetPath = parsed.forkPath / states[idx].repo.path
+        if not states[idx].sourcePresent and not dirExists(targetPath):
+          # Absent from the source and not materialized by init: the
+          # committed manifests the new workspace was materialized from do
+          # not declare it here. There is no checkout to probe, and no re-run
+          # of this command can create one, so it is skipped with the reason
+          # and the remedy rather than failed.
+          states[idx].notMaterialized = true
+          states[idx].probeReason = "'" & states[idx].repo.name &
+            "' has no checkout in the source workspace, and the manifests " &
+            "committed at the source workspace root's HEAD (" &
+            rootHead.headSha[0 ..< min(8, rootHead.headSha.len)] &
+            "), which the new workspace is cut from, do not declare it at '" &
+            states[idx].repo.path & "' (its membership comes from an " &
+            "uncommitted manifest edit or a personal manifest layer), so " &
+            "the new workspace has no checkout of it. To add it there, " &
+            "declare it in the new workspace's manifests and run `repro ws " &
+            "enable " & forkProjects.join(" ") & "` in it"
+          continue
         let targetHead = queryGitState(headShaQuery(targetPath), identity)
         if targetHead.status != gqsOk:
           states[idx].probeFailed = true
@@ -94290,6 +96114,9 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
           sourceBranch: state.sourceBranch)
         if state.probeFailed:
           entry.outcome = "probe_failed"
+          entry.diagnostic = state.probeReason
+        elif state.notMaterialized:
+          entry.outcome = "not_materialized"
           entry.diagnostic = state.probeReason
         else:
           entry.outcome = "ready"
@@ -94333,15 +96160,6 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
 
   const RootEntryIndex = -1
   let rootActionId = "workspace-start-fork-root"
-  let rootHead = queryGitState(headShaQuery(parsed.workspaceRoot), identity)
-  if rootHead.status != gqsOk:
-    result.exitCode = 1
-    result.repos.add(BranchRepoEntry(
-      name: "<workspace-root>", path: ".",
-      outcome: "probe_failed",
-      diagnostic: "head-sha probe failed on the workspace root: " &
-        rootHead.diagnostic))
-    return
   # WV-6 — the ROOT repo carries the membership manifests. Under
   # ``--existing-branch`` the branch belongs to somebody else's feature and the
   # root repo usually has no such branch, so it is switched only when the
@@ -94410,6 +96228,8 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
       actionRepoIndex[actionId] = idx
   else:
     for idx, state in states:
+      if state.notMaterialized:
+        continue
       let receiptRel = ".repro" / "workspace" / "receipts" /
         ("start-fork-" & safeRepoIdSegment(state.repo.name) & "-" & $idx &
          ".receipt")
@@ -94601,6 +96421,14 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
           elif copied.changed:
             entry.outcome = "branched_with_changes"
       result.repos.add(entry)
+  for state in states:
+    if state.notMaterialized:
+      result.repos.add(BranchRepoEntry(
+        name: state.repo.name,
+        path: state.repo.path,
+        baselineSource: state.baselineSource,
+        outcome: "not_materialized",
+        diagnostic: state.probeReason))
 
   mayHaveBranches = result.repos.anyIt(branchOutcomeCreatedBranch(it.outcome))
   if failures > 0 or rootFailed:
@@ -94739,6 +96567,11 @@ type
       ## for the build the verb-alias and
       ## certifying paths run. Selectors and the words after ``--`` are not
       ## in it.
+    shardBuildFlags: seq[string]
+      ## ``buildFlags`` without ``--write-report``: the command line of the
+      ## build a sharded run (``--shard``) starts. There ``--write-report``
+      ## names the shard's own report, which the run writes itself, so the
+      ## build must not be told to write its report at the same path.
     lockFlag: string
       ## The ``--lock=<value>`` word that bound ``default``, as given (the
       ## bare ``PATH`` form or ``default=PATH``); empty when no ``--lock``
@@ -97313,6 +99146,11 @@ proc testOptionsOf[C, O](c: C; origin: O): ReproTestShardOpts =
   # is left out, because the build reads the same variable.
   result.buildFlags = argvOf(origin, only = reproBuildFlagNames(),
     commandWords = false)
+  # The sharded run's build: the same words, the report flag never written
+  # (``--no-write-report`` still is; it means the same to both).
+  result.shardBuildFlags = argvOf(origin,
+    only = reproBuildFlagNames(excluding = [reproBuildReportParam]),
+    commandWords = false)
 
 proc testBuildArgs(opts: ReproTestShardOpts;
                    selectors: seq[string]): seq[string] =
@@ -97953,7 +99791,9 @@ proc certificateNodeVerdict(run: CertificateNodeRun;
       result.outputTrees.add(record.scratchTrees)
     if record.status notin {asSucceeded, asCacheHit, asUpToDate}:
       failed.add(id & " (" & $record.status &
-        (if record.status == asFailed: ", exit code " & $record.exitCode
+        (if record.status == asFailed and record.launched:
+           ", exit code " & $record.exitCode
+         elif record.status == asFailed: ", not started"
          else: "") & ")")
     elif record.launched:
       if record.monitorDepfile.len > 0:
@@ -99369,12 +101209,10 @@ proc runWorkspaceModeShard(opts: ReproTestShardOpts;
     writeFile(partitionFilePath, lines.join("\n") & "\n")
 
   # The build, scoped to exactly the assigned test commands. The shard's own
-  # report is written below; ``--write-report`` names it, not a build report.
+  # report is written below; ``--write-report`` names it, not a build report,
+  # so the build gets the words without it (``shardBuildFlags``).
   var shardOpts = opts
-  shardOpts.buildFlags = @[]
-  for arg in opts.buildFlags:
-    if not arg.startsWith("--write-report"):
-      shardOpts.buildFlags.add(arg)
+  shardOpts.buildFlags = opts.shardBuildFlags
   var run: CertifyingRun
   let start = epochTime()
   if assigned.len == 0:
@@ -99764,15 +101602,16 @@ proc reproTestRunVariants*(args: openArray[string]):
       delEnv("REPRO_VARIANTS")
 
 proc reproTestBuildWords*(args: openArray[string]):
-    tuple[buildFlags, variants: seq[string]] =
+    tuple[buildFlags, variants, shardBuildFlags: seq[string]] =
   ## What ``repro test <args>`` hands the builds it runs (``buildFlags``:
-  ## the build flags its command line gave, as words) and the variant
+  ## the build flags its command line gave, as words; ``shardBuildFlags``:
+  ## those a sharded run's build gets, without ``--write-report``) and the variant
   ## assignments it evaluates the recipe with itself (``variants``: the
   ## certificate plan, the lock refresh, the sharded path). Runs nothing;
   ## for the tests of the build's command line.
   let (c, origin) = loadTestCommandLine(args)
   let opts = testOptionsOf(c, origin)
-  (opts.buildFlags, opts.variants)
+  (opts.buildFlags, opts.variants, opts.shardBuildFlags)
 
 const checkSetTarget* = "pre-commit"
   ## Agents-Push-Gate.md §2 — the conventional target name a pre-commit
@@ -101203,6 +103042,41 @@ type CompiledProviderSolverInputs = object
     ## (``parseSolverDeclarationFiles``). The fold reads it to recognise a
     ## back-edge copy of the root's own recipe (``foldProviderSolverInputs``).
 
+type SiblingSourceSurface = object
+  ## What a sibling recipe's interface says about what it provides, as the
+  ## lock fold reads it (``pathToolNamesake``).
+  read: bool
+    ## The interface was read. Nothing below is known otherwise.
+  packageName: string
+  exportsSource: bool
+    ## It exports something only its source tree can supply: a library (its
+    ## ``src/`` goes on the consumer's compile path), a resource type, a
+    ## service or an activity.
+
+proc sourceSurfaceOf(iface: ProjectInterface): SiblingSourceSurface =
+  SiblingSourceSurface(read: true, packageName: iface.packageName,
+    exportsSource: iface.publicLibraries.len > 0 or
+      iface.publicResources.len > 0 or iface.publicServices.len > 0 or
+      iface.publicActivities.len > 0)
+
+proc pathToolNamesake(surface: SiblingSourceSurface;
+                      selector, ownerProvisioning: string): bool =
+  ## Whether a PATH-provisioned ``uses:`` of ``selector`` that discovery
+  ## resolved to this recipe names a tool on PATH rather than this recipe.
+  ##
+  ## Discovery resolves a selector to ``<ancestor>/<selector>``, so a checkout
+  ## that is merely called like the tool (the tool's own source repository,
+  ## kept under the tool's name) is found as readily as a sibling the recipe
+  ## builds against. The recipe settles which one it is: it is the
+  ## dependency when it declares the package the selector names, or exports
+  ## something a consumer can only take from its source tree. An executable
+  ## does not count: path provisioning takes executables from PATH.
+  proc folded(name: string): string =
+    name.toLowerAscii().multiReplace(("-", ""), ("_", ""))
+  ownerProvisioning == "path" and surface.read and
+    not surface.exportsSource and
+    folded(surface.packageName) != folded(selector)
+
 type DurableSolverProviderArtifacts = object
   interfaceArtifact: ProjectInterfaceArtifact
   providerArtifact: ProviderCompileArtifact
@@ -101437,7 +103311,8 @@ proc solverInputsFromCompiledProvider(projectDir: string;
                                       strict = false;
                                       allowEmptySolve = false;
                                       failure: ptr string = nil;
-                                      readDeclarationUses = false):
+                                      readDeclarationUses = false;
+                                      sourceSurface: ptr SiblingSourceSurface = nil):
     Option[CompiledProviderSolverInputs] =
   ## MO-12 — obtain solver inputs from the compiled project provider. Compiles
   ## the project's ``repro.nim`` / ``reprobuild.nim`` recipe to a provider
@@ -101465,6 +103340,12 @@ proc solverInputsFromCompiledProvider(projectDir: string;
   ## its ``uses:`` reported. Its dependencies are declared in it and nowhere
   ## else (Unified-Locking-And-Hooks.md §14.9), so a lock writer that skipped
   ## it would record none of them.
+  ##
+  ## ``sourceSurface``, when given, receives what the recipe's interface says
+  ## it provides (``sourceSurfaceOf``), as soon as the interface is read and
+  ## whether or not a solve follows. The lock fold reads it to tell a sibling
+  ## a ``uses:`` builds against from a checkout that only shares the name of
+  ## a tool found on PATH (``pathToolNamesake``).
   result = none(CompiledProviderSolverInputs)
   # With ``allowEmptySolve``: what to answer, once the interface is known,
   # for every outcome that yields no solve.
@@ -101532,7 +103413,7 @@ proc solverInputsFromCompiledProvider(projectDir: string;
       # before an interface extraction / provider compile). Keep this after
       # the durable probe: provisioning-mode environment is irrelevant when
       # the monitored artifacts validate, and changing it first defeats reuse.
-      ensureBootstrapToolchainEnv(tpmPathOnly,
+      ensureBootstrapToolchain(tpmPathOnly,
         resolveStoreRoot() / "tool-store")
     var compileStats: BuildStats
     let artifact =
@@ -101543,6 +103424,8 @@ proc solverInputsFromCompiledProvider(projectDir: string;
           compileWorkDir, scratchDir, projectRootForModule(modulePath),
           publicCliPath, cacheRoot, compileStats, requireStub = false,
           bypassRunQuota = runQuotaBypassedByEnv())
+    if sourceSurface != nil:
+      sourceSurface[] = sourceSurfaceOf(artifact.projectInterface)
     # Only recipes with solver-bound ``uses:`` produce a non-trivial solve;
     # skip the (more expensive) provider compile otherwise so a plain recipe
     # falls straight back to the sidecar without paying for it.
@@ -101806,6 +103689,43 @@ proc foldProviderSolverInputs(projectDir: string;
   for useDef in aggregate.toolUses:
     pending.add((root, useDef))
   var seenRecipeDirs = @[root]
+  # The tool provisioning each folded recipe declares, by its directory: a
+  # ``uses:`` is read under the provisioning of the recipe that wrote it.
+  var ownerProvisioning = {root: aggregate.defaultToolProvisioning}.toTable
+  # A PATH-provisioned ``uses:`` names a tool found on PATH. Discovery can
+  # still land on a checkout of that name above the recipe; when its recipe
+  # does not provide the selector (``pathToolNamesake``), it is not a
+  # dependency: its recipe is not folded into the solve, and the edge and the
+  # selector are dropped so the lock writer records no entry for it.
+  # ``pathToolDirs`` remembers each such directory so a second
+  # path-provisioned edge to it is classified without another compile.
+  var pathToolDirs: seq[string] = @[]
+  var pathToolEdges: seq[UsesEdge] = @[]
+  # Which recipe files registered each package. A recipe's provider also
+  # imports the recipes its ``uses:`` discovers at macro expansion, so a
+  # PATH-tool namesake's packages (its own, and those its ``uses:`` name)
+  # arrive through the consumer's provider too, not only through the fold.
+  # A package some provider registers itself is kept; one registered only
+  # from recipes in ``pathToolDirs`` is dropped below with the rest of that
+  # recipe (``declarationFiles``).
+  var registeredOwn = initHashSet[string]()
+  var registeredFrom = initTable[string, seq[string]]()
+  var parentPackages = initHashSet[string]()
+    ## Packages some recipe declares (a ``package`` block). The rest of the
+    ## solver's packages are the targets of ``uses:`` edges.
+  proc noteRegistrations(inputs: CompiledProviderSolverInputs) =
+    for name in inputs.declarationSites.keys: parentPackages.incl(name)
+    for pkg in inputs.packages:
+      let files = inputs.declarationFiles.getOrDefault(pkg.name)
+      if files.len == 0:
+        registeredOwn.incl(pkg.name)
+      else:
+        var known = registeredFrom.getOrDefault(pkg.name)
+        for file in files:
+          let at = os.normalizedPath(absolutePath(file))
+          if at notin known: known.add(at)
+        registeredFrom[pkg.name] = known
+  noteRegistrations(aggregate)
   # Which selectors resolved to a recipe from SOME owner. Discovery walks up
   # from the naming recipe's directory, so the same selector can miss from one
   # owner and hit from another; only a selector no owner reached is reported.
@@ -101840,6 +103760,15 @@ proc foldProviderSolverInputs(projectDir: string;
     if useDef.packageSelector notin reachedSelectors:
       reachedSelectors.add(useDef.packageSelector)
     recipeDir = absolutePath(recipeDir)
+    let provisioning = ownerProvisioning.getOrDefault(owner, "")
+    if recipeDir in pathToolDirs:
+      if provisioning == "path":
+        let edge: UsesEdge = (owner: owner, selector: useDef.packageSelector)
+        if edge notin pathToolEdges: pathToolEdges.add(edge)
+        continue
+      # A consumer that is not path-provisioned does take this recipe as a
+      # dependency: fold it after all.
+      pathToolDirs.keepItIf(it != recipeDir)
     if recipeDir in seenRecipeDirs:
       continue
     if isAnotherCheckoutOfRoot(recipeDir, root):
@@ -101850,12 +103779,20 @@ proc foldProviderSolverInputs(projectDir: string;
       # The edge itself stays recorded above, as for a back-edge that
       # finds the root directory directly.
       continue
-    seenRecipeDirs.add(recipeDir)
+    var surface: SiblingSourceSurface
     let provider = solverInputsFromCompiledProvider(recipeDir,
-      requireSolverBinding = false, strict = true)
+      requireSolverBinding = false, strict = true,
+      sourceSurface = addr surface)
+    if pathToolNamesake(surface, useDef.packageSelector, provisioning):
+      pathToolDirs.add(recipeDir)
+      let edge: UsesEdge = (owner: owner, selector: useDef.packageSelector)
+      if edge notin pathToolEdges: pathToolEdges.add(edge)
+      continue
+    seenRecipeDirs.add(recipeDir)
     if provider.isNone:
       continue
     var producerInputs = provider.get()
+    ownerProvisioning[recipeDir] = producerInputs.defaultToolProvisioning
     # The sibling's provider imported its own ``uses:`` producers' recipes at
     # macro expansion, and a back-edge to the root among them imported
     # whatever checkout of the root sits beside the sibling. A package it
@@ -101877,9 +103814,77 @@ proc foldProviderSolverInputs(projectDir: string;
       if not fromRoot:
         kept.add(pkg)
     producerInputs.packages = kept
+    noteRegistrations(producerInputs)
     for transitiveUse in producerInputs.toolUses:
       pending.add((recipeDir, transitiveUse))
     aggregate.mergeProviderSolverInputs(producerInputs)
+  # Drop the PATH-tool edges, and every selector no other edge still names.
+  var keptEdges: seq[UsesEdge] = @[]
+  for edge in edges:
+    if edge notin pathToolEdges: keptEdges.add(edge)
+  edges = keptEdges
+  var keptSelectors: seq[string] = @[]
+  for selector in aggregate.usesSelectors:
+    var pathTool = false
+    for edge in pathToolEdges:
+      if edge.selector == selector: pathTool = true
+    var stillNamed = false
+    for edge in edges:
+      if edge.selector == selector: stillNamed = true
+    if not pathTool or stillNamed: keptSelectors.add(selector)
+  aggregate.usesSelectors = keptSelectors
+  # Drop what only a PATH-tool namesake's recipe registered.
+  if pathToolDirs.len > 0:
+    proc inPathToolDir(file: string): bool =
+      for dir in pathToolDirs:
+        let base = os.normalizedPath(dir)
+        if file == base or file.startsWith(base & DirSep): return true
+      false
+    var dropped = initHashSet[string]()
+    for name, files in registeredFrom:
+      if name in registeredOwn or files.len == 0: continue
+      var onlyThere = true
+      for file in files:
+        if not inPathToolDir(file):
+          onlyThere = false
+          break
+      if onlyThere: dropped.incl(name)
+    # A package that is only the target of ``uses:`` edges, and that only
+    # dropped packages reach, goes with them: it is the tool recipe's own
+    # dependency (its ``uses: "gh >=2"``), not the consumer's.
+    proc targets(pkg: PackageDecl): seq[string] =
+      for dep in pkg.depends: result.add(dep.name)
+      for vd in pkg.versionDepends:
+        for dep in vd.depends: result.add(dep.name)
+    var changed = dropped.len > 0
+    while changed:
+      changed = false
+      var reachedByKept = initHashSet[string]()
+      var reachedByDropped = initHashSet[string]()
+      for pkg in aggregate.packages:
+        for name in targets(pkg):
+          if pkg.name in dropped: reachedByDropped.incl(name)
+          else: reachedByKept.incl(name)
+      for pkg in aggregate.packages:
+        if pkg.name in dropped or pkg.name in parentPackages: continue
+        if pkg.name in reachedByDropped and pkg.name notin reachedByKept:
+          dropped.incl(pkg.name)
+          changed = true
+    if dropped.len > 0:
+      var keptPackages: seq[PackageDecl] = @[]
+      for pkg in aggregate.packages:
+        if pkg.name in dropped: continue
+        var kept = pkg
+        kept.depends = @[]
+        for dep in pkg.depends:
+          if dep.name notin dropped: kept.depends.add(dep)
+        for vd in kept.versionDepends.mitems:
+          var deps: seq[DependencyDecl] = @[]
+          for dep in vd.depends:
+            if dep.name notin dropped: deps.add(dep)
+          vd.depends = deps
+        keptPackages.add(kept)
+      aggregate.packages = keptPackages
   aggregate.sourceRecipeRoots = seenRecipeDirs[1 .. ^1]
   aggregate.usesEdges = edges
   aggregate.unreachedSelectors = @[]
@@ -101940,23 +103945,77 @@ proc engineEnvelopeSkewSentence(skew: EngineEnvelopeSkew): string =
     "that tree's interface envelope, so it cannot read a recipe compiled " &
     "against it. The recipe itself is not at fault"
 
+proc runWithEngineBuiltFromSdk(sdkRoot, verbArgs, noTreeRemedy: string):
+    string =
+  ## Run ``verbArgs`` (a `repro` verb and its arguments) with an engine built
+  ## from the SDK tree at ``sdkRoot``, runnable where printed: its flake's
+  ## default package, or, without a flake, the tree's own build. With no tree
+  ## known, ``noTreeRemedy`` says what build to use instead.
+  let built = engineBuiltFromSdkCommand(sdkRoot)
+  if built.len > 0:
+    "build an engine from that tree and run it: `" & built & " " & verbArgs &
+      "`"
+  elif sdkRoot.len > 0:
+    "build `repro` from " & remedyProsePath(sdkRoot) & " (its " &
+      "CONTRIBUTING.md: `just build` in its development shell) and run `" &
+      remedyPathWord(sdkRoot / "build" / "bin" / "repro") & " " &
+      verbArgs & "`"
+  else:
+    noTreeRemedy
+
 proc engineEnvelopeSkewRemedy(skew: EngineEnvelopeSkew;
     verbArgs: string): string =
   ## The remedy, runnable where printed: run ``verbArgs`` (a `repro` verb and
   ## its arguments) with an engine built from the SDK tree. Without a flake
   ## to build from, the tree's own build is named instead.
-  let built = engineBuiltFromSdkCommand(skew.sdkRoot)
-  if built.len > 0:
-    "build an engine from that tree and run it: `" & built & " " & verbArgs &
-      "`"
-  elif skew.sdkRoot.len > 0:
-    "build `repro` from " & remedyProsePath(skew.sdkRoot) & " (its " &
-      "CONTRIBUTING.md: `just build` in its development shell) and run `" &
-      remedyPathWord(skew.sdkRoot / "build" / "bin" / "repro") & " " &
-      verbArgs & "`"
-  else:
+  runWithEngineBuiltFromSdk(skew.sdkRoot, verbArgs,
     "run `repro " & verbArgs & "` with a build of reprobuild that reads " &
-      "interface envelope version " & $skew.written
+      "interface envelope version " & $skew.written)
+
+proc engineSdkMismatchRemedy(m: EngineSdkMismatch; verbArgs: string): string =
+  ## Unified-Locking-And-Hooks.md §13.5, "An engine the recipe's SDK does not
+  ## match" (amended 2026-11-29): the two remedies that can work, runnable
+  ## where printed. Either the tree moves to the engine (its own revision
+  ## when the engine names a clean one, else "at least as new as" its
+  ## version), or ``verbArgs`` runs with an engine built from the tree. When
+  ## the tree is NEWER than the engine, moving it back is the less likely
+  ## intent, so the engine alternative is listed first.
+  let version = if m.engineVersion.len > 0: m.engineVersion else: "unknown"
+  let atLeast = "a revision at least as new as reprobuild " & version
+  let revision = m.engineRevision
+  let exactRevision = revision.len > 0 and revision != "unknown" and
+    not revision.endsWith("-dirty")
+  let moveTree =
+    if m.sdkRoot.len == 0:
+      "move the reprobuild tree the recipe compiles against to " & atLeast
+    else:
+      let tree = remedyPathWord(m.sdkRoot)
+      if exactRevision:
+        "move the tree to this engine's own revision: `git -C " & tree &
+          " fetch origin`, then `git -C " & tree & " checkout --detach " &
+          revision & "` (" & atLeast & " also works)"
+      else:
+        # The engine's revision is unknown or names uncommitted changes, so
+        # no exact checkout can be given.
+        "move the tree to " & atLeast & ": `git -C " & tree &
+          " fetch origin`, then `git -C " & tree & " checkout --detach " &
+          "<" & atLeast & ">`"
+  let useTree = runWithEngineBuiltFromSdk(m.sdkRoot, verbArgs,
+    "run `repro " & verbArgs & "` with a build of the reprobuild tree the " &
+      "recipe compiles against")
+  let order = compareVersions(m.sdkVersion, m.engineVersion)
+  if order.comparable and order.order > 0:
+    "either " & useTree & "; or " & moveTree
+  else:
+    "either " & moveTree & "; or " & useTree
+
+proc engineSdkMismatchFields(m: EngineSdkMismatch): string =
+  ## The evidence's field list (§13.5), in the order the spec gives.
+  proc known(s: string): string = (if s.len > 0: s else: "unknown")
+  "engine-version=" & known(m.engineVersion) & " engine-revision=" &
+    known(m.engineRevision) & " sdk=" & known(m.sdkRoot) & " sdk-version=" &
+    known(m.sdkVersion) & " sdk-revision=" & known(m.sdkRevision) &
+    " missing=" & known(m.missing)
 
 proc unreadableRecipeLockRefusal(recipe, failure: string): string =
   ## Why a refresh refuses to write: the recipe's solve could not be read,
@@ -101965,14 +104024,40 @@ proc unreadableRecipeLockRefusal(recipe, failure: string): string =
   ## When the read failed because this engine is older than the envelope
   ## the recipe's SDK writes, that is said FIRST, with the remedy: no edit
   ## to the recipe can clear it, and a reader told only "could not read the
-  ## solve" looks at the recipe.
+  ## solve" looks at the recipe. When the engine could not open the RunQuota
+  ## session the solve needs, the report says that INSTEAD of "could not read
+  ## the solve" (§13.5, "A solve RunQuota could not serve").
   let dir =
     if dirExists(extendedPath(recipe)): recipe else: recipe.parentDir
   let skew = engineEnvelopeSkewOf(failure, dir)
+  let mismatch = parseEngineSdkMismatch(failure)
+  let unavailable = parseRunQuotaSessionUnavailable(failure)
+  if unavailable.found and not skew.found and not mismatch.found:
+    # §13.5 (amended 2026-12-04): the engine could not open the RunQuota
+    # session the solve's leased edges need. The recipe is readable, and
+    # "could not read the solve of <recipe>" would send the reader to it;
+    # the report leads with what failed instead. Read from the record the
+    # engine wrote, never from its wording. The engine's error, which
+    # follows, lists the remedies for this process and endpoint. The text
+    # names no command to re-run: the pre-push gate quotes it as the
+    # derivation's error, and there `repro lock refresh` is no remedy.
+    return runQuotaSessionUnavailableSentence(recipe) & " [" &
+      runQuotaSessionUnavailableFields(unavailable.unavailable) & "]; " &
+      "make RunQuota serve this process by one of the remedies the " &
+      "error below lists, and re-run. No lock was written (the " &
+      "committed lock is left as it is): " & failure
   let lead =
     if skew.found:
       engineEnvelopeSkewSentence(skew) & "; " &
         engineEnvelopeSkewRemedy(skew, "lock refresh " &
+          remedyPathWord(absolutePath(dir))) & ". "
+    elif mismatch.found:
+      # §13.5 (amended 2026-11-29): the engine's extraction runner does not
+      # compile against the recipe's SDK. Read from the record the
+      # extraction wrote, never from the compiler's wording.
+      engineSdkMismatchSentence(mismatch.mismatch) & " [" &
+        engineSdkMismatchFields(mismatch.mismatch) & "]; " &
+        engineSdkMismatchRemedy(mismatch.mismatch, "lock refresh " &
           remedyPathWord(absolutePath(dir))) & ". "
     else: ""
   lead & "could not read the solve of " & recipe & ", so a lock written " &
@@ -102372,7 +104457,7 @@ proc declaredDevelopSet(projectDir, lockPath: string):
   except CatchableError:
     return
   let pathBase = committedLockPathBase(absolutePath(projectDir))
-  for d in existing:
+  for d in edgeReachedLockedDeps(existing):
     if isSelfLockedDep(d) or d.path.len == 0 or d.coordinates.kind != ckVcs:
       continue
     result.addMember(d.name, pathBase / d.path, true)
@@ -102610,7 +104695,8 @@ proc recipeDependencySet(projectDir: string): RecipeDependencySet =
 
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):
-    tuple[examined, stale, unverified, engineOlderThanEnvelope: bool;
+    tuple[examined, stale, unverified, engineOlderThanEnvelope,
+          engineRecipeSdkMismatch, runQuotaUnavailable: bool;
           evidence, remediation: string] =
   ## Unified-Locking-And-Hooks.md §13.5 / §14.9 — does the committed
   ## ``repro.lock`` at ``repoRoot`` carry exactly the dependencies its
@@ -102717,6 +104803,52 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
         engineEnvelopeSkewRemedy(skew, "hooks ensure --vcs --re-anchor " &
           remedyPathWord(anchorRoot)) & ", then re-push"
       return
+    # §13.5 (amended 2026-11-29): the extraction runner THIS engine generated
+    # did not compile against the recipe's SDK -- the tree is older (or
+    # newer) than the engine and lacks what the runner calls. Not an
+    # unreadable recipe, and `repro lock refresh` with the same engine fails
+    # the same way. Recognised by the record the extraction wrote
+    # (`parseEngineSdkMismatch`), never by compiler wording.
+    let mismatch = parseEngineSdkMismatch(derived.diagnostic)
+    if mismatch.found:
+      result.engineRecipeSdkMismatch = true
+      let anchorRoot =
+        if workspaceRoot.len > 0: workspaceRoot
+        else:
+          let enclosing = enclosingWorkspaceRoot(root)
+          if enclosing.len > 0: enclosing else: root
+      result.evidence = engineSdkMismatchSentence(mismatch.mismatch) & " [" &
+        engineSdkMismatchFields(mismatch.mismatch) & "]: " &
+        derived.diagnostic
+      result.remediation = "this gate cannot verify " & root /
+        CanonicalProjectFileName & " until its engine and that tree " &
+        "match; " & engineSdkMismatchRemedy(mismatch.mismatch,
+          "hooks ensure --vcs --re-anchor " & remedyPathWord(anchorRoot)) &
+        ", then re-push"
+      return
+    # §13.5 (amended 2026-12-04): the engine needed a RunQuota lease for the
+    # derivation's provider compile and interface extraction, under a
+    # provisioning mode that may not bypass RunQuota, and no daemon served
+    # its session. The recipe is readable, and `repro lock refresh` from
+    # this process fails the same way, so neither is named as the remedy.
+    # Recognised by the record the engine's refusal ends with
+    # (`parseRunQuotaSessionUnavailable`), never by its wording; the
+    # remedies themselves are the engine's, carried in the derivation's
+    # error, because only the engine knows which daemon it found and which
+    # endpoint and log it used.
+    let unavailable = parseRunQuotaSessionUnavailable(derived.diagnostic)
+    if unavailable.found:
+      result.runQuotaUnavailable = true
+      result.evidence = runQuotaSessionUnavailableSentence(root /
+        CanonicalProjectFileName) & " [" &
+        runQuotaSessionUnavailableFields(unavailable.unavailable) & "]: " &
+        derived.diagnostic
+      result.remediation = "this gate cannot verify " & root /
+        CanonicalProjectFileName & " until RunQuota serves this process; " &
+        "make it serve by one of the remedies the engine's error in the " &
+        "evidence gives (among them the explicit bypass, `--no-runquota` " &
+        "or `REPROBUILD_NO_RUNQUOTA=1`), then re-push"
+      return
     result.evidence = "the dependency set " & root / CanonicalProjectFileName &
       " derives could not be computed: " & derived.diagnostic
     result.remediation = "make the recipe readable — `repro lock refresh " &
@@ -102730,9 +104862,26 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
     if name notin pinned: missing.add(name)
   for name in pinned:
     if name notin derivedNames: extra.add(name)
-  if missing.len == 0 and extra.len == 0: return
+  # The same set can still be a lock no refresh wrote: every develop-set
+  # entry is reached from the root's ``depends``, and every name an edge
+  # reaches has its own entry (``developSetEdgeGaps``). `repro develop
+  # --direct` / `--transitive-of` follow these edges.
+  var gaps: tuple[notReached, noEntry: seq[string]]
+  if hasLock:
+    try:
+      gaps = developSetEdgeGaps(
+        parseLockedDependencies(readFile(extendedPath(lockPath))).deps)
+    except CatchableError: discard
+  if missing.len == 0 and extra.len == 0 and gaps.notReached.len == 0 and
+      gaps.noEntry.len == 0: return
   result.stale = true
   var parts: seq[string]
+  if gaps.notReached.len > 0:
+    parts.add("pinned by repro.lock but reached by no `depends` edge from " &
+      "the root entry: " & gaps.notReached.join(", "))
+  if gaps.noEntry.len > 0:
+    parts.add("reached by a `depends` edge of repro.lock but given no " &
+      "entry: " & gaps.noEntry.join(", "))
   if missing.len > 0:
     parts.add("derived from repro.nim but not pinned by " &
       (if hasLock: "repro.lock" else: "any repro.lock (there is none)") &
@@ -102741,7 +104890,11 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
     parts.add("pinned by repro.lock but declared by no repro.nim in the " &
       "closure: " & extra.join(", "))
   result.evidence = parts.join("; ") & " [missing=" & missing.join(",") &
-    " extra=" & extra.join(",") & "]"
+    " extra=" & extra.join(",") &
+    (if gaps.notReached.len > 0: " not-reached=" & gaps.notReached.join(",")
+     else: "") &
+    (if gaps.noEntry.len > 0: " no-entry=" & gaps.noEntry.join(",")
+     else: "") & "]"
   result.remediation = refresh & " (a lock records only the dependencies " &
     "repro.nim derives; a dependency it needs is declared there, with " &
     "`uses:`, or with `pinned:` for a sibling that is only cloned)"
@@ -103663,14 +105816,16 @@ proc runLockGenerationVerb(r: LockVerbInputs; verb: string;
         stderr.writeLine("repro lock " & verb & ": " & lockP & " is solved " &
           "for " & lockPlatform & " and this host is " & hostPlatform & "; " &
           "a sibling re-pin maintains the project's committed lock " &
-          committedLockPath(projectDir) & ", not one selected with --lock. " &
+          remedyProsePath(committedLockPath(projectDir)) &
+          ", not one selected with --lock. " &
           "The companion solve files under " &
-          (projectDir / CompanionLockDir) & " are re-pinned with the " &
+          remedyProsePath(projectDir / CompanionLockDir) &
+          " are re-pinned with the " &
           "committed lock, so to bring this file's revisions up to date run " &
           "`repro lock refresh " & remedyPathWord(projectDir) & "` instead; " &
           "a native re-solve of it needs a host whose platform is " &
           lockPlatform & " (`repro lock refresh " &
-          remedyPathWord(projectDir) & " --lock " & quoteShell(lockP) &
+          remedyPathWord(projectDir) & " --lock " & remedyPathWord(lockP) &
           " --platform=" & lockPlatform & "` there). Pass --platform=" &
           hostPlatform & " to re-solve it for this host deliberately " &
           "(nothing was written)")
@@ -110589,6 +112744,28 @@ proc lockUpdateGitTopLevel(dir: string): string =
     discard
   ""
 
+proc lockUpdateProjectRoot*(dir: string): string =
+  ## The project `repro lock update` run in ``dir`` operates on: the nearest
+  ## directory from ``dir`` up to its git top-level that holds a committed
+  ## `repro.lock`, so a nested project (its own `repro.nim` and `repro.lock`
+  ## below the repository root) is updated in its own lock, as `repro lock
+  ## refresh .` is. Without one, the top-level (else ``dir``), which may hold
+  ## only a `flake.lock`.
+  let start = os.normalizedPath(absolutePath(dir))
+  let top = lockUpdateGitTopLevel(start)
+  let stop = if top.len > 0: os.normalizedPath(absolutePath(top)) else: start
+  var cur = start
+  while true:
+    if fileExists(extendedPath(cur / CommittedLockFileName)):
+      return cur
+    if cur == stop: break
+    let parent = parentDir(cur)
+    if parent.len == 0 or parent == cur or
+        not (cur.startsWith(stop & DirSep) or cur == stop):
+      break
+    cur = parent
+  stop
+
 proc runLockUpdateNix(root: string; inputs: openArray[string]):
     tuple[ok: bool; output: string] =
   ## `nix flake update <inputs…> --flake <root>`: re-lock exactly the named
@@ -110677,6 +112854,61 @@ proc nixSaid(output: string): string =
   for line in output.splitLines():
     if line.strip().len > 0: result.add("\n  nix: " & line)
 
+proc lockUpdateFetchUrl*(url: string): string =
+  ## The url `git fetch` is handed for a lock's ``url``: a `git+` flake
+  ## reference without its scheme prefix and its query, and a `github:` /
+  ## `gitlab:` flake reference (`github:owner/repo[/ref][?query]`) as the
+  ## forge's https url. Handed verbatim, git read `github:owner/repo` as an
+  ## ssh host named `github` and the mirror that judges a move's direction
+  ## could not be made, so every move of a branch-following `github:` input
+  ## was refused as "relation unknown".
+  for (scheme, host) in [("github:", "github.com"), ("gitlab:", "gitlab.com")]:
+    if url.startsWith(scheme):
+      let parts = url[scheme.len .. ^1].split('?')[0].split('/')
+      if parts.len >= 2 and parts[0].len > 0 and parts[1].len > 0:
+        return "https://" & host & "/" & parts[0] & "/" & parts[1]
+      return url
+  if url.startsWith("git+"): url[4 .. ^1].split('?')[0] else: url
+
+proc fetchLockUpdateMirror(git: GitToolIdentity; url: string;
+    revisions: openArray[string]; dir: string): string =
+  ## A bare, blob-less mirror of ``url`` at ``dir`` holding the commits of
+  ## ``revisions``, for judging the direction of a move when this machine has
+  ## no checkout of the repository. Returns "" on success, else why not.
+  ##
+  ## Only history is needed (`git rev-list` over commits), so no blob is
+  ## fetched. The revisions are asked for by id first; a server that refuses
+  ## an unadvertised id is asked for its branches and tags instead.
+  if url.len == 0:
+    return "the lock records no url to fetch it from"
+  # The url and the revisions are the lock's, which a commit can carry. The
+  # caller refuses such a lock first (``executeLockUpdate``); this holds the
+  # line for any other caller: nothing that git could read as an option.
+  if gitOptionShaped(url):
+    return "the url " & argvValueShown(url) & " begins with '-', so git " &
+      "would read it as an option"
+  for r in revisions:
+    if r.len > 0 and not isExactRevision(r):
+      return "the revision " & argvValueShown(r) & " is not a full commit id"
+  let init = gitRunPlain(git, ["init", "-q", "--bare", dir])
+  if init.code != 0:
+    return "`git init --bare " & dir & "` failed (" & init.output.strip() & ")"
+  var wanted: seq[string]
+  for r in revisions:
+    if r.len > 0 and r notin wanted: wanted.add(r)
+  # After `--end-of-options` (git >= 2.24), so neither the url nor a
+  # revision can be read as an option (`--upload-pack=...` runs a command),
+  # and never over `ext::`.
+  let byId = gitRunPlain(git, @["-C", dir, "-c", "protocol.ext.allow=never",
+    "fetch", "-q", "--filter=blob:none", "--no-tags", "--end-of-options",
+    url] & wanted)
+  if byId.code == 0: return ""
+  let byRefs = gitRunPlain(git, ["-C", dir, "-c", "protocol.ext.allow=never",
+    "fetch", "-q", "--filter=blob:none", "--end-of-options", url,
+    "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"])
+  if byRefs.code == 0: return ""
+  "fetching " & url & " failed (" & byRefs.output.strip() & ")"
+
 proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   ## The whole of `repro lock update` (see the section comment). Never
   ## raises; every outcome is in the result, and every file is either fully
@@ -110687,9 +112919,18 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   let flakeLockPath = root / "flake.lock"
   let reproNimPath = root / "repro.nim"
   let reproLockPath = root / CommittedLockFileName
+  # Every refusal names the lock it read, so a refusal shows which project
+  # the command resolved (a nested project's lock or its repository's).
+  let lockReadLine =
+    if fileExists(extendedPath(reproLockPath)):
+      "the lock this update read: " & reproLockPath
+    else:
+      "no " & CommittedLockFileName & " at " & root & " (the project this " &
+        "update resolved)"
   template refuseNow(code: int; line: string) =
     result.exitCode = code
     result.refusal.add(line)
+    result.refusal.add(lockReadLine)
     return
   if req.dependency.len == 0:
     refuseNow(LockUpdateExitUsage, "missing <dependency>")
@@ -110842,6 +113083,70 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
       req.dependency & "') is resolved by neither " & flakeLockPath &
       " nor " & reproLockPath & ", so there is no resolution to move; " &
       "nothing was written")
+  # ---- (2b) the lock's values that reach git and nix argv ------------------
+  # A lock is committed content, so a teammate's commit or a pull request
+  # chooses its urls, refs and revisions, and this command hands them to
+  # `git fetch` (the mirror below), to the direction checks and to nix. A
+  # url or ref that begins with `-` is read by git as an option, and some
+  # options run a command; `git fetch` reads options after positional
+  # arguments too, so a "revision" is no safer. Every value of every
+  # resolution of the repository is checked here, before any of them reaches
+  # a subprocess, and the git calls also mark the end of their options.
+  var unsafe: seq[string]
+  proc checkUrl(lockPath, subject, url: string) =
+    if gitOptionShaped(url) or gitOptionShaped(lockUpdateFetchUrl(url)):
+      unsafe.add("REFUSED: " & lockPath & ": " & subject & " records url " &
+        argvValueShown(url) & ", which begins with '-', so git would read " &
+        "it as an option rather than as a repository")
+  proc checkRef(lockPath, subject, gitRef: string) =
+    if gitOptionShaped(gitRef):
+      unsafe.add("REFUSED: " & lockPath & ": " & subject & " records ref " &
+        argvValueShown(gitRef) & ", which begins with '-', so git would " &
+        "read it as an option")
+  proc checkRev(lockPath, subject, rev: string) =
+    if rev.len > 0 and not isExactRevision(rev):
+      unsafe.add("REFUSED: " & lockPath & ": " & subject & " records " &
+        "revision " & argvValueShown(rev) & ", which is not a full commit " &
+        "id (40 or 64 hex digits); a lock records exact object ids only")
+  for i in reproOfRepo:
+    let d = ld.deps[i]
+    let subject = "dependency '" & d.name & "'"
+    checkUrl(reproLockPath, subject, d.coordinates.url)
+    checkRev(reproLockPath, subject, d.coordinates.revision)
+  if flakeOfRepo.len > 0:
+    var nodes: JsonNode
+    try:
+      nodes = parseJson(inputs.flakeLock.text){"nodes"}
+    except CatchableError:
+      nodes = nil
+    for r in flakeOfRepo:
+      let subject = "dependency '" & r.input & "' (flake input)"
+      if gitOptionShaped(r.input):
+        unsafe.add("REFUSED: " & flakeLockPath & ": the flake input name " &
+          argvValueShown(r.input) & " begins with '-', so nix would read " &
+          "it as an option")
+      checkUrl(flakeLockPath, subject, r.url)
+      checkRev(flakeLockPath, subject, r.lockedRev)
+      checkRev(flakeLockPath, subject, r.originalRev)
+      let node = if nodes.isNil or nodes.kind != JObject: nil
+                 else: nodes{r.node}
+      if node.isNil or node.kind != JObject: continue
+      for side in ["locked", "original"]:
+        let attrs = node{side}
+        if attrs.isNil or attrs.kind != JObject: continue
+        for key in ["url", "ref"]:
+          let v = attrs{key}
+          if v.isNil or v.kind != JString: continue
+          if key == "url": checkUrl(flakeLockPath, subject, v.getStr())
+          else: checkRef(flakeLockPath, subject, v.getStr())
+  if unsafe.len > 0:
+    result.exitCode = LockUpdateExitFailed
+    for line in unsafe: result.refusal.add(line)
+    result.refusal.add("the lock is not acted on: correct it (or revert " &
+      "the commit that introduced it), then run this again; nothing was " &
+      "written")
+    result.refusal.add(lockReadLine)
+    return
   # The sibling checkout: the workspace repo of that identity, else the
   # checkout a `repro.lock` entry points at.
   var checkout = ""
@@ -110862,8 +113167,8 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         checkoutRepo = ld.deps[i].name
         break
   proc revParse(dir, spec: string): string =
-    let res = gitRunPlainQuery(git, ["-C", dir, "rev-parse", "--verify", "--quiet",
-      spec & "^{commit}"])
+    let res = gitRunPlainQuery(git, ["-C", dir, "rev-parse", "--verify",
+      "--quiet", "--end-of-options", spec & "^{commit}"])
     if res.code == 0 and isExactRevision(res.output.strip()):
       res.output.strip().toLowerAscii()
     else: ""
@@ -110875,17 +113180,19 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
   var checkoutHead = ""
   if checkout.len > 0: checkoutHead = revParse(checkout, "HEAD")
   if req.target.len > 0:
-    if isExactRevision(req.target):
-      target = req.target.toLowerAscii()
-    elif checkout.len > 0:
-      target = revParse(checkout, req.target)
-      if target.len == 0:
-        refuseNow(LockUpdateExitUsage, "--to " & req.target & " does not " &
-          "resolve to a commit in " & checkout & "; nothing was written")
-    else:
-      refuseNow(LockUpdateExitUsage, "--to " & req.target & " is not a full " &
-        "commit id, and there is no checkout of " & identity & " here to " &
-        "resolve it in; pass the commit id; nothing was written")
+    # `--to` reaches git argv (the mirror fetch, the direction checks) and is
+    # written into both locks, so, like every revision a lock records, it is
+    # a full commit id. A ref is resolved by the user, never passed to git.
+    if not isExactRevision(req.target):
+      refuseNow(LockUpdateExitUsage, "REFUSED: --to " &
+        argvValueShown(req.target) & " is not a full commit id (40 or 64 " &
+        "hex digits); name the target by its commit id" &
+        (if checkout.len > 0:
+           " (`git -C " & remedyPathWord(checkout) &
+             " rev-parse --verify --end-of-options <ref>^{commit}` prints it)"
+         else: "") &
+        "; nothing was written")
+    target = req.target.toLowerAscii()
     targetSource = "--to"
   elif checkoutHead.len > 0:
     # The reason the `flake.lock` refresh skips a dirty sibling
@@ -110948,8 +113255,44 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
         ": compare them with git and restore them by hand")
     else:
       result.refusal.add("nothing was written: every file is as it was")
+    result.refusal.add(lockReadLine)
     result.written = @[]
     return
+  # No checkout to judge a direction in: a blob-less mirror fetched from the
+  # url the lock records, made only when a resolution would actually move,
+  # and removed when the update ends.
+  var mirror = ""
+  var mirrorTried = false
+  var mirrorDetail = ""
+  defer:
+    if mirror.len > 0:
+      try: removeDir(extendedPath(parentDir(mirror)))
+      except CatchableError: discard
+  proc judgeIn(): string =
+    if checkout.len > 0: return checkout
+    if mirrorTried: return mirror
+    mirrorTried = true
+    var url = ""
+    var revs = @[target]
+    for i in reproOfRepo:
+      if url.len == 0: url = ld.deps[i].coordinates.url
+      revs.add(ld.deps[i].coordinates.revision.toLowerAscii())
+    for r in flakeOfRepo:
+      if url.len == 0 and r.url.len > 0 and not r.url.startsWith("path:"):
+        url = r.url
+      revs.add(r.lockedRev.toLowerAscii())
+    let fetchUrl = lockUpdateFetchUrl(url)
+    try:
+      let scratch = createTempDir("repro-lock-update-", "")
+      let dir = scratch / "mirror.git"
+      mirrorDetail = fetchLockUpdateMirror(git, fetchUrl, revs, dir)
+      if mirrorDetail.len == 0:
+        mirror = dir
+      else:
+        removeDir(scratch)
+    except CatchableError as err:
+      mirrorDetail = "no mirror could be made (" & err.msg & ")"
+    mirror
   try:
     if branchTip:
       # No checkout and every flake resolution follows a branch: the target
@@ -110994,8 +113337,12 @@ proc executeLockUpdate*(req: LockUpdateRequest): LockUpdateOutcome =
           var aheadBy, behindBy = 0
           var detail = "there is no checkout of " & identity & " here to " &
             "decide the direction in"
-          if checkout.len > 0:
-            let cls = classifySiblingPin(git, checkout, cur, target)
+          let judgeDir = judgeIn()
+          if judgeDir.len == 0 and mirrorDetail.len > 0:
+            detail = detail & ", and a mirror fetched to judge it in " &
+              "could not be made: " & mirrorDetail
+          if judgeDir.len > 0:
+            let cls = classifySiblingPin(git, judgeDir, cur, target)
             relation = cls.relation
             aheadBy = cls.aheadBy
             behindBy = cls.behindBy
@@ -111476,8 +113823,7 @@ proc runReproLockUpdate*(c: ReproCommandLineLockUpdate): int =
       "`repro lock update --help`)")
     return LockUpdateExitUsage
   if req.repoRoot.len == 0:
-    let top = lockUpdateGitTopLevel(getCurrentDir())
-    req.repoRoot = if top.len > 0: top else: getCurrentDir()
+    req.repoRoot = lockUpdateProjectRoot(getCurrentDir())
   let envAllowance = parsePinRegressionAllowance(getEnv(PinRegressionAllowEnv))
   for n in envAllowance.names:
     if n notin req.allowRegression: req.allowRegression.add(n)
@@ -113910,11 +116256,20 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
     if noCheckout.len > 0:
       stderr.writeLine(verb & " remove: " & name & " — " & noCheckout)
       return 1
-    var paths = @[target.rel]
-    removeFile(target.abs)
+    # The definition's own directory (`projects/`, `repo-sets/`) is committed
+    # content too: a link there would make this delete land outside the
+    # manifest repository. Asked before anything is deleted.
     let docRel = target.rel.changeFileExt("md")
-    if fileExists(manifestRoot / docRel):
-      removeFile(manifestRoot / docRel)
+    for rel in [target.rel, docRel]:
+      let outside = containedPathRejection(manifestRoot / rel, manifestRoot)
+      if outside.len > 0:
+        stderr.writeLine(verb & " remove: REFUSED to delete " &
+          argvValueShown(rel) & ": " & outside & "; nothing was removed")
+        return 1
+    var paths = @[target.rel]
+    removeContainedPath(target.abs, manifestRoot)
+    if fileExists(manifestRoot / docRel) or symlinkExists(manifestRoot / docRel):
+      removeContainedPath(manifestRoot / docRel, manifestRoot)
       paths.add(docRel)
     # Now that the definition is gone, anything it alone referenced is an
     # orphan. A fragment is a REUSABLE declaration, so the default is to leave
@@ -113922,18 +116277,41 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
     # re-authoring job rather than one member line.
     var orphans: seq[string]
     for fragmentRel in referencedFragments:
+      # `includes` and `member_repos` are the definition's, which a commit
+      # can carry, and Nim's `/` folds `..`: `includes = ["../x.toml"]` or
+      # `member_repos = ["../../x"]` named a file outside the manifest repo,
+      # and the prune deleted it (and its `.md` sibling). Only a `.toml`
+      # strictly beneath `repos/` is a fragment this verb may orphan, and
+      # only through real directories: a committed link (`repos/evil ->
+      # ../../outside`, or `repos` itself) passed the spelling check and the
+      # prune deleted the files it pointed at.
+      let outside =
+        if not fragmentRel.endsWith(".toml"): "it is not a `.toml` file"
+        else: containedPathRejection(manifestRoot / fragmentRel,
+          manifestRoot / "repos", anchor = manifestRoot)
+      if outside.len > 0:
+        stderr.writeLine(verb & " remove: REFUSED to treat " &
+          argvValueShown(fragmentRel) & " as a repo fragment beneath " &
+          (manifestRoot / "repos") & ": " & outside &
+          "; it is neither reported nor pruned")
+        continue
       let repoName = fragmentRel.splitFile.name
       if membershipsDeclaringRepo(manifestRoot, repoName).len == 0:
         orphans.add(fragmentRel)
     if pruneOrphans:
       for fragmentRel in orphans:
+        # Each delete re-asks the containment question of the path it
+        # removes (``removeContainedPath``), and a link is unlinked itself.
         let abs = manifestRoot / fragmentRel
-        if fileExists(abs):
-          removeFile(abs)
+        if fileExists(abs) or symlinkExists(abs):
+          removeContainedPath(abs, manifestRoot / "repos",
+            anchor = manifestRoot)
           paths.add(fragmentRel)
         let fragmentDocRel = fragmentRel.changeFileExt("md")
-        if fileExists(manifestRoot / fragmentDocRel):
-          removeFile(manifestRoot / fragmentDocRel)
+        let docAbs = manifestRoot / fragmentDocRel
+        if fileExists(docAbs) or symlinkExists(docAbs):
+          removeContainedPath(docAbs, manifestRoot / "repos",
+            anchor = manifestRoot)
           paths.add(fragmentDocRel)
     let msg = "Remove " &
       (if target.kind == mkRepoSet: "repo-set " else: "project ") & name &
@@ -114626,6 +117004,16 @@ proc runCmakeRegenerationOf[T](c: T): int =
     stderr.writeLine("repro cmake regeneration: error: " & err.msg)
     1
 
+proc runNixRealiseOf[T](c: T): int =
+  ## ``repro internal nix-realise`` (``__repro-nix-realise``): the process of
+  ## a Nix tool's `nix-realise` edge (``runNixRealise``).
+  try:
+    runNixRealise(c.drvPathFile, c.outputsFile, c.executable, c.receipt,
+      c.nix)
+  except CatchableError as err:
+    stderr.writeLine("repro nix realise: error: " & err.msg)
+    1
+
 proc runDirenvActivationOf[T](c: T; publicCliPath: string): int =
   ## ``repro internal direnv-activate`` (``__repro-direnv-activate``).
   try:
@@ -114706,6 +117094,8 @@ proc runInternalCommand(conf: ReproCommandLineInternal;
     runDevSessionHttpOf(conf.devSessionHttp)
   of ReproCommandLineInternalCommand.cmakeRegenerate:
     runCmakeRegenerationOf(conf.cmakeRegenerate)
+  of ReproCommandLineInternalCommand.nixRealise:
+    runNixRealiseOf(conf.nixRealise)
 
 proc runSelfCommand(conf: ReproCommandLineSelf): int =
   ## ``repro self <subcommand>`` (``repro_cli_support/selfhost``), its
@@ -115688,6 +118078,8 @@ proc runReproCommandLine(programName: string; args: seq[string];
     return runDevSessionHttpOf(conf.reproDevSessionHttp)
   of ReproCommandLineCommand.reproCmakeRegenerate:
     return runCmakeRegenerationOf(conf.reproCmakeRegenerate)
+  of ReproCommandLineCommand.reproNixRealise:
+    return runNixRealiseOf(conf.reproNixRealise)
 
 proc runReproCommandLineInProcess*(args: seq[string]): int =
   ## ``repro <args>`` run in this process, through the same generated parser
@@ -115695,13 +118087,56 @@ proc runReproCommandLineInProcess*(args: seq[string]): int =
   ## (``runThinApp``). For tests that drive a command in-process.
   runReproCommandLine("repro", args, stablePublicCliPath())
 
-proc runThinAppDispatch(programName: string): int =
+proc monitorsAnAction(args: openArray[string]): bool =
+  ## Whether this invocation (``args`` without the image) is the monitor the
+  ## build engine wraps an action in: ``repro internal io monitor ... --
+  ## <command>``.
+  ##
+  ## That process is the engine image, so it enters through ``runThinApp``
+  ## like any ``repro`` command, but its environment is not its own: the
+  ## command it starts inherits it, and the engine composed it for that
+  ## command. Everything the entry would add for processes the ENGINE starts
+  ## would reach the action instead, under no key, and in particular:
+  ##
+  ##   * the source roots. The engine names each root it seeded with an
+  ##     EMPTY value in the action's environment
+  ##     (``repro_build_engine.withheldSeededSourceRoots``), and seeding reads
+  ##     empty as unset, so the monitor filled every one of them back in with
+  ##     the engine's own trees. A project whose ``config.nims`` honours
+  ##     ``IO_MON_SRC`` or ``SHM_GSET_SRC`` then compiled against the engine's
+  ##     copy rather than its own sibling: with repro 0.2.38, io-mon's shim
+  ##     built against the engine's older nim-shm-gset and failed to compile;
+  ##   * ``REPRO_INVOKING_CLI`` and ``REPRO_SHARED_POOL_CLI``, which name
+  ##     this image to what IT starts. The action is started by the monitor
+  ##     on the engine's behalf and gets what the engine composed for it:
+  ##     the engine's own values when it inherits, none when it is isolated;
+  ##   * the scoping of ``REPRO_PUBLIC_CLI_PATH`` to this install
+  ##     (``scopePublicCliPathToRunningInstall``), which REMOVES a value that
+  ##     names another install. The engine already scoped its own value at its
+  ##     entry, so a value naming another install here is one the action
+  ##     declared (a test that runs a different install's ``repro``), and
+  ##     removing it would take a declared variable away from the action.
+  ##
+  ## The monitor needs none of them itself: it compiles nothing, wires no
+  ## shared pool, calls no provider back and spawns no ``repro``.
+  args.len >= internalIoMonitorArgs.len and
+    args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
+
+proc runThinAppDispatch(programName: string; monitoringAnAction: bool): int =
+  ## ``monitoringAnAction``: ``monitorsAnAction`` of this process's command
+  ## line, computed once by the entry that calls this.
+  #
   # Source-only inputs captured by a packaged or locally built CLI must cross
   # every nested interface/resource compiler boundary. Explicit caller
   # overrides remain authoritative; this only fills missing environment keys.
-  ensureBuiltSourcePackageEnvironment()
+  # Not under the monitor, whose environment is the action's
+  # (``monitorsAnAction``).
+  if not monitoringAnAction:
+    ensureBuiltSourcePackageEnvironment()
   # darwin release archive: its own non-SIP tools bundle, when the caller set
-  # no tools root (a no-op elsewhere).
+  # no tools root (a no-op elsewhere). Kept under the monitor too: the
+  # monitor and the shim it injects into the action are what run from that
+  # bundle.
   ensureShippedMacosToolsEnvironment()
   # There is no provider-nimcache session token to seed. It existed so the
   # ~84 from-source recipes of one `repro build` would meet in ONE shared
@@ -115720,8 +118155,6 @@ proc runThinAppDispatch(programName: string): int =
   # keyed itself on where the engine is installed. The monitor needs no
   # PATH for its own DLLs: the loader searches the application directory
   # first.
-  let monitoringAnAction = args.len >= internalIoMonitorArgs.len and
-    args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
   when defined(windows):
     let appDir = parentDir(getAppFilename())
     if appDir.len > 0 and not monitoringAnAction:
@@ -115736,9 +118169,13 @@ proc runThinAppDispatch(programName: string): int =
   # the pool's transport launcher tries before PATH, so an older installed
   # repro first on PATH does not serve the transport. Use the existing image
   # guard so embedded library callers never record their test/provider
-  # executable as a CLI. Keep the hint scoped to this dispatch.
+  # executable as a CLI. Keep the hint scoped to this dispatch. Not under the
+  # monitor, which wires no pool and whose environment is the action's
+  # (``monitorsAnAction``).
   let previousPoolCli = getEnv("REPRO_SHARED_POOL_CLI")
-  let poolCli = internalReproHelperCliPath(publicCliPath)
+  let poolCli =
+    if monitoringAnAction: ""
+    else: internalReproHelperCliPath(publicCliPath)
   if poolCli.len > 0:
     putEnv("REPRO_SHARED_POOL_CLI", poolCli)
   defer:
@@ -115767,6 +118204,24 @@ proc runThinAppDispatch(programName: string): int =
     "line is declared for this image")
   2
 
+proc stagedDaemonSourceImage(args: openArray[string]): string =
+  ## The image a development-mode ``repro daemon serve`` was staged from
+  ## (its ``--source-exe``), or "". Such a daemon runs a COPY of that image
+  ## under ``<state>/dev-bin/<generation>/``, so the copy's own directory
+  ## says nothing about which install it belongs to; the source image does.
+  ## It is read from argv here because the daemon declares it
+  ## (``declareRunningImageSource``) only after the entry has scoped
+  ## ``REPRO_PUBLIC_CLI_PATH`` (``scopePublicCliPathToRunningInstall``).
+  if args.len < 2 or args[0] != "daemon" or args[1] != "serve":
+    return ""
+  const flag = "--source-exe"
+  for i, arg in args:
+    if arg == flag and i + 1 < args.len:
+      return args[i + 1]
+    if arg.startsWith(flag & "="):
+      return arg[flag.len + 1 .. ^1]
+  ""
+
 proc runThinApp*(programName: string): int =
   ## Single chokepoint for the outcome-dependent report default: the verbs
   ## stage what they would leave behind, and the real exit code decides.
@@ -115778,6 +118233,19 @@ proc runThinApp*(programName: string): int =
   ## see ``runningImageIsReproCli`` for the three defects that distinction
   ## fixes. Set before dispatch, because every verb that reaches the engine
   ## reads it.
+  ##
+  ## And the place an inherited ``REPRO_PUBLIC_CLI_PATH`` is checked against
+  ## the install this image belongs to, before anything reads it or starts a
+  ## child: a value another install's launcher exported is removed, so this
+  ## engine names, spawns and bakes into managed hooks ITS OWN image, and its
+  ## children do not inherit the other install's
+  ## (``scopePublicCliPathToInstallOf``).
+  let monitoringAnAction = monitorsAnAction(commandLineParams())
+  # Not under the monitor, whose environment is the action's
+  # (``monitorsAnAction``).
+  if not monitoringAnAction:
+    discard scopePublicCliPathToRunningInstall(
+      [stagedDaemonSourceImage(commandLineParams())])
   if programName == "repro":
     markRunningImageAsReproCli()
     # M5 rules 1 and 3: the project's pins are applied BEFORE dispatch, so a
@@ -115793,15 +118261,18 @@ proc runThinApp*(programName: string): int =
     # calls back into `repro` (`useFlakeDevShell`'s override resolution);
     # without the name it could only guess from PATH, where an older release
     # answers a verb it does not know. Overwritten, not inherited: the
-    # nearest engine is the one whose protocol its children speak.
-    putEnv("REPRO_INVOKING_CLI", stablePublicCliPath())
-  result = runThinAppDispatch(programName)
+    # nearest engine is the one whose protocol its children speak. Not under
+    # the monitor: its child is the action, which the engine started without
+    # this name (``monitorsAnAction``).
+    if not monitoringAnAction:
+      putEnv("REPRO_INVOKING_CLI", stablePublicCliPath())
+  result = runThinAppDispatch(programName, monitoringAnAction)
   flushStagedFailureReport(result)
 
 const GraphHelperRoles* = [
     "compile-provider", "extract-interface", "compile-profile",
     "probe-profile-platforms", "dev-env-introspect", "render-dev-env-shell",
-    "cmake-regenerate"]
+    "cmake-regenerate", "nix-realise"]
   ## The helper commands the BUILD GRAPH runs inside its own actions, and
   ## so the only commands the graph helper image (``reprobuild-helper``,
   ## `apps/reprobuild-helper`) answers. Each is spelt ``internal <role>``
@@ -115881,6 +118352,10 @@ proc runGraphHelperApp*(): int =
       ". Run " & ReproThinClientName & " (or " & ReprobuildEngineName &
       ") for everything else.")
     return 2
+  # The helper is an image of an install too: a REPRO_PUBLIC_CLI_PATH that
+  # another install exported is not the engine that scheduled this edge
+  # (see ``runThinApp``).
+  discard scopePublicCliPathToRunningInstall()
   let engine = graphHelperEngineImage()
   if engine.len == 0:
     stderr.writeLine(ReprobuildHelperName & ": no " & ReprobuildEngineName &
@@ -115891,7 +118366,8 @@ proc runGraphHelperApp*(): int =
   if getEnv(PublicCliPathEnvVar).len == 0:
     putEnv(PublicCliPathEnvVar, engine)
   putEnv("REPRO_INVOKING_CLI", engine)
-  result = runThinAppDispatch(ReproThinClientName)
+  # Never the monitor: ``internal io monitor`` is not a graph helper role.
+  result = runThinAppDispatch(ReproThinClientName, monitoringAnAction = false)
   flushStagedFailureReport(result)
 
 when defined(reproSourceRevalidationTest):
