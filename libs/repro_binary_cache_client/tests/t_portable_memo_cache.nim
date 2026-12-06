@@ -8,7 +8,10 @@
 ## outputs whose bytes are not the ones their record names are refused, and a
 ## host will not publish them; and
 ## several candidate path sets for one weak fingerprint are all discoverable,
-## with a republish reusing its slot.
+## with a republish reusing its slot. A cache that cannot be reached is
+## reported, naming it, in each edge's trace (`portable-lookup-failed`) and
+## once for the build, never taken for a cache without the record
+## (Binary-Caches.md §"Preferred Consumption Model"); the edges still run.
 ##
 ## Campaign M17 (Edge-Derived-Identities.md §3.3a): only checksum- and
 ## hybrid-policy records are published, so every action here is recorded
@@ -168,10 +171,12 @@ proc lookupFor(target: MemoRemote): PortableMemoLookup =
   result = proc (roots: seq[LogicalRoot]; weakHex: string;
                  resolve: IdentityResolver; nixStore: NixStoreResolver;
                  nixStorePrefetch: NixStorePrefetch):
-                 Option[PortableMemoRecord] =
+                 PortableMemoLookupResult =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve,
-        nixStore, nixStorePrefetch).hit
+      let found = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch)
+      result = PortableMemoLookupResult(hit: found.hit,
+        failure: found.failure)
 
 proc restorerFor(target: MemoRemote): PortableMemoRestorer =
   result = proc (roots: seq[LogicalRoot]; record: PortableMemoRecord):
@@ -215,6 +220,7 @@ proc startOtherServer(): tuple[process: Process, url: string] =
 type ChainRun = object
   compile, link: ActionResult
   trace: string
+  run: BuildRunResult
 
 proc buildChain(projectRoot: string; publisher: PortableMemoPublisher = nil;
                 lookup: PortableMemoLookup = nil;
@@ -256,6 +262,12 @@ proc buildChain(projectRoot: string; publisher: PortableMemoPublisher = nil;
     else: result.link = r
   for event in run.trace:
     result.trace.add($event & "\n")
+  result.run = run
+
+proc traceLines(trace, event: string): seq[string] =
+  for line in trace.splitLines():
+    if event in line:
+      result.add(line)
 
 suite "Cache-Scope P3.3 — remote memoization plane":
 
@@ -731,6 +743,7 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     check refused.hit.isNone
     check "path-set slot 0" in refused.reason
     check "cannot be read" in refused.reason
+    check "path-set slot 0" in refused.failure
     # A cache that is not there is not a cache without the slot either.
     let gone = startOtherServer()
     stopServer(gone.process)
@@ -740,6 +753,9 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     checkpoint(unreachable.reason)
     check unreachable.hit.isNone
     check "cannot be read" in unreachable.reason
+    # And it is reported as a cache that could not be asked, naming it.
+    checkpoint(unreachable.failure)
+    check gone.url in unreachable.failure
     # Free means every cache said so: one that answers "no such key" does
     # not make the slot free while another cannot be reached.
     var mixed = remote("unreadable-lookup-mixed")
@@ -749,12 +765,18 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     checkpoint(half.reason)
     check half.hit.isNone
     check "cannot be read" in half.reason
+    # The failure names the cache that could not be reached, not the one
+    # that answered "no such key" after it.
+    checkpoint(half.failure)
+    check gone.url in half.failure
+    check ("endpoint " & baseUrl & ":") notin half.failure
     # The control: a weak fingerprint nothing was published for is free.
     let free = lookupRemoteMemo(remote("unreadable-lookup-free"), rootsOf(p),
       repeat('4', 64))
     checkpoint(free.reason)
     check free.hit.isNone
     check "cannot be read" notin free.reason
+    check free.failure == ""
 
 suite "Cache-Scope P3.4 — lookup without materialization":
 
@@ -966,6 +988,49 @@ suite "Cache-Scope P3.4 — lookup without materialization":
       check r.status == asSucceeded
     check dirExists(b / "tree")
     check readFile(b / "bin" / "use") == "used the tree\n"
+
+  test "a cache that cannot be reached is reported, not taken for a miss":
+    ## Binary-Caches.md §"Preferred Consumption Model": a lookup that could
+    ## not get a configured cache's answer says so, naming the cache, in
+    ## the trace of every edge it failed for and once for the build; the
+    ## build still runs the edges. The cache here is a real server that
+    ## has been stopped, so every connect to it is refused.
+    let gone = startOtherServer()
+    stopServer(gone.process)
+    var offline = remote("unreachable-chain")
+    offline.endpoints[0].baseUrl = gone.url
+    let d = project("unreachable-chain", "int main;\n")
+    let run = buildChain(d, lookup = lookupFor(offline),
+      restorer = restorerFor(offline))
+    checkpoint(run.trace)
+    check run.compile.launched
+    check run.link.launched
+    check run.compile.status == asSucceeded
+    check run.link.status == asSucceeded
+    let failed = traceLines(run.trace, "portable-lookup-failed")
+    # Both edges looked up, and both lookups failed.
+    check failed.len == 2
+    for line in failed:
+      check gone.url in line
+    # The fallback is still recorded as a miss.
+    check traceLines(run.trace, "portable-miss").len == 2
+    # Once for the build, though both edges failed: the first failure.
+    checkpoint(run.run.portableLookupFailure)
+    check gone.url in run.run.portableLookupFailure
+    check "cannot be read" in run.run.portableLookupFailure
+
+  test "a cache that answers with nothing published reports no failure":
+    # The control: the same chain against a reachable cache that holds
+    # nothing for it is an ordinary miss.
+    let e = project("reachable-empty-chain", "int empty;\n")
+    let run = buildChain(e, lookup = lookupFor(remote("reachable-empty")),
+      restorer = restorerFor(remote("reachable-empty")))
+    checkpoint(run.trace)
+    check run.compile.launched
+    check run.link.launched
+    check traceLines(run.trace, "portable-miss").len == 2
+    check traceLines(run.trace, "portable-lookup-failed").len == 0
+    check run.run.portableLookupFailure == ""
 
   test "an output that cannot be restored falls back to executing":
     let a = project("fail-a", "int main;\n")

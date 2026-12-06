@@ -117,10 +117,12 @@ proc lookupFor(target: MemoRemote): PortableMemoLookup =
   result = proc (roots: seq[LogicalRoot]; weakHex: string;
                  resolve: IdentityResolver; nixStore: NixStoreResolver;
                  nixStorePrefetch: NixStorePrefetch):
-                 Option[PortableMemoRecord] =
+                 PortableMemoLookupResult =
     {.cast(gcsafe).}:
-      result = lookupRemoteMemo(target, roots, weakHex, resolve,
-        nixStore, nixStorePrefetch).hit
+      let found = lookupRemoteMemo(target, roots, weakHex, resolve,
+        nixStore, nixStorePrefetch)
+      result = PortableMemoLookupResult(hit: found.hit,
+        failure: found.failure)
 
 proc restorerFor(target: MemoRemote): PortableMemoRestorer =
   result = proc (roots: seq[LogicalRoot]; record: PortableMemoRecord):
