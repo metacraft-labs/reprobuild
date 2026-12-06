@@ -986,7 +986,7 @@ tests/integration/t_edge_reading_a_shared_tool_cache_is_never_published_cross_ho
 tests/integration/t_environment_prefix_library.nim	1
 tests/integration/t_every_selector_spelling_plans_the_certificates_its_build_materializes.nim	1
 tests/integration/t_execution_lease_confinement.nim	3
-tests/integration/t_exit_codes_are_documented_and_stable.nim	6
+tests/integration/t_exit_codes_are_documented_and_stable.nim	5
 tests/integration/t_ext_repro_action_rows.nim	1
 tests/integration/t_ext_test_execution_rows.nim	1
 tests/integration/t_flake_inputs_match_original_coordinates.nim	1
@@ -1102,7 +1102,7 @@ tests/integration/t_shared_bare_refresh_keeps_objects_borrowers_reference.nim	1
 tests/integration/t_skip_lock_refresh_leaves_the_flake_lock_alone.nim	1
 tests/integration/t_skip_lock_refresh_leaves_the_repro_lock_alone.nim	1
 tests/integration/t_source_interface_openssl_runtime.nim	1
-tests/integration/t_spec_6_2_matches_implementation.nim	6
+tests/integration/t_spec_6_2_matches_implementation.nim	5
 tests/integration/t_spec_example_fixtures_present.nim	4
 tests/integration/t_spi_leaf_detector_messages.nim	1
 tests/integration/t_spi_leaf_fetches_thin_pack_over_partial_pool.nim	2

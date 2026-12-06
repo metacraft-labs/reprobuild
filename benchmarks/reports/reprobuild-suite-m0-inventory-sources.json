@@ -1941,10 +1941,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1990,
+      "integration": 1991,
       "platform/destructive": 213,
       "pure unit": 876,
-      "unclassified": 422
+      "unclassified": 421
     },
     "graphOwnedTestArtifacts": [
       {
@@ -4457,7 +4457,7 @@
             "socketB",
             "sourcePath"
           ],
-          "line": 178,
+          "line": 180,
           "path": "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",
           "patterns": [
             "gcc"
@@ -4483,7 +4483,7 @@
             "socketB",
             "sourcePath"
           ],
-          "line": 181,
+          "line": 183,
           "path": "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",
           "patterns": [
             "cc"
@@ -5994,7 +5994,7 @@
             "shell",
             "workRoot"
           ],
-          "line": 532,
+          "line": 539,
           "path": "tests/integration/t_declared_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -6016,7 +6016,7 @@
             "shell",
             "workRoot"
           ],
-          "line": 534,
+          "line": 541,
           "path": "tests/integration/t_declared_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -6040,7 +6040,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 373,
+          "line": 383,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -6058,7 +6058,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 375,
+          "line": 385,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -8885,7 +8885,7 @@
             "cmd",
             "tmp"
           ],
-          "line": 330,
+          "line": 326,
           "path": "tests/integration/t_spec_6_2_matches_implementation.nim",
           "patterns": [
             "nim-compile-verb"
@@ -16692,8 +16692,8 @@
     },
     {
       "binary": "build/test-bin/t_e2e_watch_via_adapter",
-      "class": "unclassified",
-      "classificationReason": "mutates the process environment",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -47559,7 +47559,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_attest",
-        "repro_attest_agent"
+        "repro_attest_agent",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -57972,7 +57973,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -65738,7 +65740,8 @@
       "localDependencyShape": [
         "repro_attest",
         "repro_attest_agent",
-        "repro_attest_verify"
+        "repro_attest_verify",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -65773,7 +65776,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_attest"
+        "repro_attest",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -72714,7 +72718,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_runquota"
+        "repro_runquota",
+        "repro_test_support"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": false,
