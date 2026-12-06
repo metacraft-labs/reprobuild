@@ -47,6 +47,11 @@
 ## dir, then rolls back with `--accept-overwrite` and asserts the saved
 ## bytes are the drifted ones.
 ##
+## OPT-IN: the run writes the operator's real `~/dotfiles/home.nim`,
+## real Scoop and the real registry, so it starts only when the operator
+## sets `REPRO_M70_REAL_HOST=1`. Without it a suite run reports the case
+## skipped, saying how to start it.
+##
 ## MODES (test design §"Pass Criteria"): a full run is Steps 1-8. With
 ## `REPRO_M70_ROLLBACK_ONLY=1` it is a rollback-only run, Steps 1-7, for
 ## a host that must be left as it was found: Step 8 is skipped and the
@@ -252,6 +257,8 @@ proc pathMapEnv(extraFd: string = ""): string =
   entries.join(";")
 
 const
+  RealHostOptInEnvVar = "REPRO_M70_REAL_HOST"
+    ## `1`: the operator starts the real-host run; see the header.
   RollbackOnlyEnvVar = "REPRO_M70_ROLLBACK_ONLY"
     ## `1`: a rollback-only run (Steps 1-7); see the header.
   M70ValueName = "M70Value"
@@ -282,10 +289,19 @@ when not defined(windows):
         # one level up.
 else:
   suite "M70 gate: e2e_dotfiles_replacement_on_real_host":
-    when isNixSupported:
+    # This branch is the Windows one, so the case is compiled here. It was
+    # once wrapped in `when isNixSupported`, which is false on Windows: the
+    # case compiled to nothing on every platform and never ran.
+    when defined(windows):
       test "real ~/dotfiles replaced by repro home apply; non-destructive":
-        when not defined(windows):
-          skip("platform-skip: M70 gate is Windows-host-specific")
+        if getEnv(RealHostOptInEnvVar) != "1":
+          # It writes the operator's real `~/dotfiles/home.nim`, Scoop and
+          # registry, so it runs only when the operator starts it; a suite
+          # run reports it skipped (header, "OPT-IN").
+          echo "[opt-in] t_e2e_dotfiles_replacement_on_real_host: set " &
+            RealHostOptInEnvVar & "=1 to run it on this host"
+          skip("opt-in: the real-host run starts only with " &
+            RealHostOptInEnvVar & "=1")
           return
 
         # -------------------------------------------------------------------
