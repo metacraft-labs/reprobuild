@@ -1047,8 +1047,18 @@
     # `-d:nimStrictMode` boot, with a strict-mode test (499ee2d3); the rest
     # is the fork's CI and its own `repro.lock` / `repro.nim` pins, no
     # compiler or stdlib source.
+    #
+    # Advanced from 1bfa8206 to 7f04ee8e. On the JS backend the compiler no
+    # longer deep-copies (`nimCopy`) on iteration: an inline iterator called on
+    # a case-object field (`for k, v in jsonObject`) bound a copy of the whole
+    # table, and a by-value `pairs` / `items` (`-d:nimNoLentIterators`) copied
+    # every element into a read-only loop variable (36d796bb). A nil converted
+    # to a closure type is `null` instead of `null.bind(null)` (b5104766).
+    # std/unittest's `test` works inside a generic: testImpl binds its own
+    # symbols (7f04ee8e, codetracer-pm 772aa512). Rides along: two vm_trace
+    # fixes for static-block and macro traces (c54f8af5, d5982273).
     nim-fork-src = {
-      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=1bfa820689c03ec10c4a266a421cb7d46a3d2979";
+      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=7f04ee8e5fc51e1f532845fec2a81be584965b16";
       flake = false;
     };
     nim-csources-src = {
