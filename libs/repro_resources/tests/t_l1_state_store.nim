@@ -274,6 +274,11 @@ suite "L1: persistent resource-state store":
     check quarantinedFilesFor(store, "grp/state one").len == 1
     check quarantinedFilesFor(store, "x.rec.1-2-3").len == 1
     check quarantinedFilesFor(store, "absent").len == 0
+    # ...but it is listed as unidentified: the directory is not resolved
+    # while it is there, so `repro reap` and `repro health` report it.
+    check listQuarantine(store.root).unidentified == @[
+      store.root / QuarantineDirName / "operator-notes.txt",
+      store.root / QuarantineDirName / "plain.rec.not-a-stamp"]
     expect QuarantinedStateAddressError:
       refuseQuarantinedAddress(store, "ünï")
     refuseQuarantinedAddress(store, "absent")      # nothing quarantined: no raise
@@ -281,6 +286,60 @@ suite "L1: persistent resource-state store":
     let missing = store.root & "-never-created"
     check listQuarantinedAddresses(missing).len == 0
     check not dirExists(missing)
+
+  test "a quarantine directory that cannot be listed fails closed":
+    # §4.4: an unlistable `quarantine/` may hold an address whose consume
+    # must be refused, so it is an error, never an empty listing; only an
+    # ABSENT directory reads as empty.
+    let store = scratchStore("quarantine-unlistable")
+    let qdir = store.root / QuarantineDirName
+    createDir(qdir)
+    writeFile(qdir / "cluster.rec.1700000000-1-1", "\x00")
+    check listQuarantinedAddresses(store).len == 1
+    when not defined(windows):
+      setFilePermissions(qdir, {})
+      try:
+        expect QuarantineListingError:
+          discard listQuarantine(store.root)
+        # A consume's check fails closed: it raises rather than allow.
+        expect QuarantineListingError:
+          refuseQuarantinedAddress(store, "anything")
+        expect QuarantineListingError:
+          discard probeConsumedRecord(store, "anything")
+      finally:
+        setFilePermissions(qdir, {fpUserRead, fpUserWrite, fpUserExec})
+    # Something other than a directory in its place is not "absent" either.
+    removeDir(qdir)
+    writeFile(qdir, "not a directory")
+    expect QuarantineListingError:
+      discard listQuarantine(store.root)
+    removeFile(qdir)
+    check listQuarantine(store.root).addresses.len == 0
+
+  test "a consume's probe reads absent only when neither recorded nor quarantined":
+    let store = scratchStore("probe-consumed")
+    discard stubThing("db", "v1")
+    let inst = collectedResources()[0]
+    check probeConsumedRecord(store, "db").isNone
+    writeStateRecord(store, inst, ResourceBinding(address: "db",
+      typeId: inst.typeId, resourceId: stubIdentity(inst),
+      postWriteDigest: stubDigest(inst), present: true))
+    check probeConsumedRecord(store, "db").get.address == "db"
+    # A record that does not decode and that no sweep has moved yet: the
+    # codec error is the answer, never "absent".
+    let path = store.root / "db.rec"
+    writeFile(path, "\x00")
+    expect CatchableError:
+      discard probeConsumedRecord(store, "db")
+    check fileExists(path)
+    # Moved aside: the §4.4 refusal, naming the file.
+    let scan = scanStateRecords(store)
+    check scan.quarantined.len == 1
+    try:
+      discard probeConsumedRecord(store, "db")
+      check false
+    except QuarantinedStateAddressError as err:
+      check err.files == @[scan.quarantined[0].quarantinePath]
 
   test "NON-REGRESSION: no-store reconcile is unchanged + writes nothing":
     let a = stubThing("A", "va")

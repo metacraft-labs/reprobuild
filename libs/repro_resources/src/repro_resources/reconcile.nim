@@ -517,21 +517,16 @@ proc reconcileResources*(desired: seq[ResourceInstance];
     #
     # A quarantined record is re-checked here, under the hold: a sweep in
     # another process may have moved this record aside since the up-front
-    # check, and "no record" must then not read as "materialize" (§4.4). The
-    # re-check comes AFTER the record probe: the sweep moves a record by an
-    # atomic rename, so a probe that found no record was taken after any move
-    # that emptied the path, and the quarantine listing that follows sees the
-    # moved file. Checked the other way round, a move landing between the two
-    # would read as "never recorded" and materialize a second instance.
+    # check, and "no record" must then not read as "materialize" (§4.4).
+    # `probeConsumedRecord` says "absent" only when the address is neither
+    # recorded nor quarantined, across a sweep's move and put-back.
     var reuseRec = none(ResourceStateRecord)
     if isLeasedState and store.isSome:
       inUseHolds.add(holdStateInUse(store.get, inst.address))
-      let recorded = hasStateRecord(store.get, inst.address)
-      refuseQuarantinedAddress(store.get, inst.address)
-      if recorded:
-        let rec = readStateRecord(store.get, inst.address)
-        if rec.present and rec.digest == desiredDigest:
-          reuseRec = some(rec)
+      let found = probeConsumedRecord(store.get, inst.address)
+      if found.isSome and found.get.present and
+          found.get.digest == desiredDigest:
+        reuseRec = found
 
     var effective = none(ResourceBinding)
     var action: ResourceActionKind

@@ -727,17 +727,64 @@ proc canonicalWorkTreeIdentityOf*(rootPid: int): CanonicalWorkTreeIdentity =
         result.processGroup = int(group)
         result.leaderStamp = processStartStamp(int(group))
 
+when defined(posix):
+  proc syncPath(path: string): string =
+    ## fsync(2) of `path`, "" on success. A record that was renamed into
+    ## place but whose bytes never reached the disk reads back empty after a
+    ## power loss (renaming onto a name that did not exist is not covered by
+    ## ext4's `auto_da_alloc`), and an empty record is "not a complete
+    ## record": the key would stay held after the reboot that ended the tree.
+    # A directory is synced the same way, opened read-only, so the rename
+    # that published the record is durable too.
+    let fd = posix.open(path.cstring, O_RDONLY or O_CLOEXEC)
+    if fd < 0:
+      return "cannot open " & path & " to sync it: " & $strerror(errno)
+    defer: discard posix.close(fd)
+    if fsync(fd) != 0:
+      return "cannot sync " & path & ": " & $strerror(errno)
+    ""
+
 proc writeRecordFile(keyDir, text: string): string =
-  ## Writes `<keyDir>/tree` by rename, so a reader sees a whole record or
-  ## none. "" on success.
+  ## Writes `<keyDir>/tree` durably and by rename, so a reader sees a whole
+  ## record or none, also after a power loss. "" on success.
   let path = canonicalWorkTreeRecordPath(keyDir)
   let temp = path & ".tmp"
   try:
     writeFile(extendedPath(temp), text)
+    when defined(posix):
+      let synced = syncPath(temp)
+      if synced.len > 0:
+        return "cannot record the process tree in " & path & ": " & synced
     moveFile(extendedPath(temp), extendedPath(path))
+    when defined(posix):
+      let dirSynced = syncPath(keyDir)
+      if dirSynced.len > 0:
+        return "cannot record the process tree in " & path & ": " & dirSynced
   except CatchableError as err:
     return "cannot record the process tree in " & path & ": " & err.msg
   ""
+
+proc recordedTreeStillRuns(keyDir: string): string =
+  ## Why the tree recorded in `keyDir` may still be running, or "" when it is
+  ## proved gone or there is no record to judge. Called by the holder that
+  ## wrote the record, after it saw the tree's root exit: a member of the
+  ## root's process group that outlived the root (a backgrounded child)
+  ## still writes the work tree.
+  let path = canonicalWorkTreeRecordPath(keyDir)
+  var text = ""
+  try:
+    if not fileExists(extendedPath(path)):
+      return ""
+    text = readFile(extendedPath(path))
+  except CatchableError:
+    return ""
+  let identity = decodeCanonicalWorkTree(text)
+  if identity.isNone or canonicalWorkTreeVerdict(identity.get()) == ctvGone:
+    return ""
+  "the action's root process exited, but its " &
+    describeCanonicalWorkTree(identity.get()) & " still has a running " &
+    "process; the work tree " & keyDir / "work" & " and the record " & path &
+    " are kept, and the key stays held until that process is gone"
 
 proc removeRecordFile(keyDir: string): string =
   let path = canonicalWorkTreeRecordPath(keyDir)
@@ -897,12 +944,18 @@ proc releaseCanonicalWork*(lease: var CanonicalWorkLease;
   ## `treeStopped = false` says the caller could NOT establish that the
   ## action's process tree ended (its teardown failed): the record and the
   ## work tree are then kept, so the next holder waits until the tree is
-  ## proved gone, as after a dead engine.
+  ## proved gone, as after a dead engine. The same holds when the record
+  ## shows the tree still running although its root exited: a process of the
+  ## root's group outlived it. The reason is then returned.
   if not lease.lock.isHeld:
     return ""
   if not treeStopped:
     releaseExclusiveFileLock(lease.lock)
     return ""
+  let straggler = recordedTreeStillRuns(lease.keyDir)
+  if straggler.len > 0:
+    releaseExclusiveFileLock(lease.lock)
+    return straggler
   let record = removeRecordFile(lease.keyDir)
   if record.len > 0:
     # A record left behind only defers the next holder until the tree it

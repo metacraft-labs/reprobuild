@@ -75,9 +75,10 @@ package cs_m8d_generated_packages:
     "appimagetool"
     "appimage-runtime"
     "file"
-    # The installed prefix's edges name these by name and, unlike the
-    # producers, do not declare them on the package (a recipe using
-    # `installedPrefix` lists them, as reprobuild's own does).
+    # The rest of the installed prefix's tools (`InstalledPrefixTools`).
+    # Given the package's site, `installedPrefix` declares them on the
+    # package too, but from `build:`, after the tool set is read; the
+    # producer tool-dependency test pins this list against the constant.
     "cp"
     "ln"
     "mkdir"
@@ -212,7 +213,8 @@ package cs_m8d_generated_packages:
               producer: exe.id)],
             systemSonames: @GlibcSonames,
             omitShellCompletion: OmitCompletion)
-          let prefix = installedPrefix(spec, activeProviderProjectRoot())
+          let prefix = installedPrefix(spec, activeProviderProjectRoot(),
+            site)
           artifacts.add(prefix.assemble)
           artifacts.add(prefix.gate)
         else:

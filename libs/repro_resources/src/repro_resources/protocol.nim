@@ -565,14 +565,11 @@ proc reconcileResourcesViaSession*(desired: seq[ResourceInstance];
     var reuseRec = none(ResourceStateRecord)
     if isLeasedState and store.isSome:
       inUseHolds.add(holdStateInUse(store.get, inst.address))
-      # Re-checked under the hold, after the record probe, for the reason
-      # given in `reconcileResources`.
-      let recorded = hasStateRecord(store.get, inst.address)
-      refuseQuarantinedAddress(store.get, inst.address)
-      if recorded:
-        let rec = readStateRecord(store.get, inst.address)
-        if rec.present and rec.digest == desiredDigest:
-          reuseRec = some(rec)
+      # Quarantine re-checked under the hold, as in `reconcileResources`.
+      let found = probeConsumedRecord(store.get, inst.address)
+      if found.isSome and found.get.present and
+          found.get.digest == desiredDigest:
+        reuseRec = found
 
     var effective = none(ResourceBinding)
     var action: ResourceActionKind

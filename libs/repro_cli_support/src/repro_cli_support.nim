@@ -20160,9 +20160,21 @@ proc reconcileConsumedStateGroups*(consumes: seq[RunEdgeLease];
   # run-edge's command uses them. Taken AFTER the start sweep above, which
   # must stay able to reap this run's own lapsed group. If this reconcile
   # fails, nothing will use the states, so the holds are dropped here.
+  #
+  # A quarantined address in ANY consumed group refuses the whole consume
+  # before any group is held or reconciled (Ephemeral-State-Leases.md §4.4):
+  # checked per group, the groups before it would be materialized for a
+  # command that is then never run. Each group's reconcile re-checks its own
+  # addresses under their holds.
+  var desiredByLease: seq[seq[ResourceInstance]] = @[]
+  for lease in consumes:
+    let desired = buildStateGroupDesired(lease, runEdgeName, resources, groups)
+    desiredByLease.add(desired)
+    if desired.len > 0:
+      refuseQuarantinedConsumes(store, collectLeaseHolders(desired))
   try:
-    for lease in consumes:
-      let desired = buildStateGroupDesired(lease, runEdgeName, resources, groups)
+    for i, lease in consumes:
+      let desired = desiredByLease[i]
       if desired.len == 0:
         result.missingGroups.add(lease.address)
         continue
@@ -87344,19 +87356,37 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
     # from the tick's verdict, so it holds with no daemon and when a tick
     # cannot persist anything — and an `ok` arm (no store records at all, say)
     # is raised to `warn`, because a refused consume is not healthy.
-    let quarantinedAddrs =
-      try: listQuarantinedAddresses(storeRoot)
-      except CatchableError: @[]
-    if quarantinedAddrs.len > 0 and checks.len > 0 and
+    # A directory that cannot be listed is reported the same way, never read
+    # as empty: it may hold an address whose consumes are being refused. A
+    # file whose name holds no address is reported too: the directory is not
+    # resolved while it is there.
+    var quarantinedAddrs: seq[QuarantinedAddress] = @[]
+    var unidentified: seq[string] = @[]
+    var listError = ""
+    try:
+      let listing = listQuarantine(storeRoot)
+      quarantinedAddrs = listing.addresses
+      unidentified = listing.unidentified
+    except CatchableError as err:
+      listError = err.msg
+    if (quarantinedAddrs.len > 0 or unidentified.len > 0 or
+        listError.len > 0) and checks.len > 0 and
         checks[^1].name == "lease-reaper":
       var items: seq[string] = @[]
       for q in quarantinedAddrs:
         items.add(q.address & " (" & q.path & ")")
       proc quarantineSuffix(verbose: bool): string =
-        ". Quarantined: " & $quarantinedAddrs.len & " address(es) whose " &
-          "lease record could not be decoded and was moved aside; a consume " &
-          "of each fails until an operator resolves it: " &
-          formatFindingList(items, verbose)
+        if quarantinedAddrs.len > 0:
+          result.add(". Quarantined: " & $quarantinedAddrs.len &
+            " address(es) whose lease record could not be decoded and was " &
+            "moved aside; a consume of each fails until an operator " &
+            "resolves it: " & formatFindingList(items, verbose))
+        if unidentified.len > 0:
+          result.add(". Unidentified quarantined file(s), whose name holds " &
+            "no address: " & formatFindingList(unidentified, verbose))
+        if listError.len > 0:
+          result.add(". Quarantine unlistable, so a quarantined address " &
+            "may be hidden there: " & listError)
       var row = checks[^1]
       let baseFull = if row.fullDetail.len > 0: row.fullDetail else: row.detail
       let digested = row.detail & quarantineSuffix(parsed.verbose)
@@ -87365,7 +87395,13 @@ proc gatherHealthChecksOverSettings(parsed: HealthArgs):
       row.fullDetail = if digested != full: full else: ""
       if row.status == hsOk:
         row.status = hsWarn
-      let fix = quarantinedAddressRemedy(storeRoot)
+      var fixes: seq[string] = @[]
+      if quarantinedAddrs.len > 0 or unidentified.len > 0:
+        fixes.add(quarantinedAddressRemedy(storeRoot))
+      if listError.len > 0:
+        fixes.add("make " & storeRoot / QuarantineDirName &
+          " readable by this user, then re-run " & self & " health")
+      let fix = fixes.join("; ")
       row.remedy =
         if row.remedy.len > 0: row.remedy & "; for each quarantined address: " & fix
         else: fix
@@ -118041,13 +118077,50 @@ proc runReproCommandLineInProcess*(args: seq[string]): int =
   ## (``runThinApp``). For tests that drive a command in-process.
   runReproCommandLine("repro", args, stablePublicCliPath())
 
-proc runThinAppDispatch(programName: string): int =
+proc monitorsAnAction(args: openArray[string]): bool =
+  ## Whether this invocation (``args`` without the image) is the monitor the
+  ## build engine wraps an action in: ``repro internal io monitor ... --
+  ## <command>``.
+  ##
+  ## That process is the engine image, so it enters through ``runThinApp``
+  ## like any ``repro`` command, but its environment is not its own: the
+  ## command it starts inherits it, and the engine composed it for that
+  ## command. Everything the entry would add for processes the ENGINE starts
+  ## would reach the action instead, under no key, and in particular:
+  ##
+  ##   * the source roots. The engine names each root it seeded with an
+  ##     EMPTY value in the action's environment
+  ##     (``repro_build_engine.withheldSeededSourceRoots``), and seeding reads
+  ##     empty as unset, so the monitor filled every one of them back in with
+  ##     the engine's own trees. A project whose ``config.nims`` honours
+  ##     ``IO_MON_SRC`` or ``SHM_GSET_SRC`` then compiled against the engine's
+  ##     copy rather than its own sibling: with repro 0.2.38, io-mon's shim
+  ##     built against the engine's older nim-shm-gset and failed to compile;
+  ##   * ``REPRO_INVOKING_CLI`` and ``REPRO_SHARED_POOL_CLI``, which name
+  ##     this image to what IT starts. The action is started by the monitor
+  ##     on the engine's behalf and gets what the engine composed for it:
+  ##     the engine's own values when it inherits, none when it is isolated.
+  ##
+  ## The monitor needs none of them itself: it compiles nothing, wires no
+  ## shared pool, and calls no provider back.
+  args.len >= internalIoMonitorArgs.len and
+    args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
+
+proc runThinAppDispatch(programName: string; monitoringAnAction: bool): int =
+  ## ``monitoringAnAction``: ``monitorsAnAction`` of this process's command
+  ## line, computed once by the entry that calls this.
+  #
   # Source-only inputs captured by a packaged or locally built CLI must cross
   # every nested interface/resource compiler boundary. Explicit caller
   # overrides remain authoritative; this only fills missing environment keys.
-  ensureBuiltSourcePackageEnvironment()
+  # Not under the monitor, whose environment is the action's
+  # (``monitorsAnAction``).
+  if not monitoringAnAction:
+    ensureBuiltSourcePackageEnvironment()
   # darwin release archive: its own non-SIP tools bundle, when the caller set
-  # no tools root (a no-op elsewhere).
+  # no tools root (a no-op elsewhere). Kept under the monitor too: the
+  # monitor and the shim it injects into the action are what run from that
+  # bundle.
   ensureShippedMacosToolsEnvironment()
   # There is no provider-nimcache session token to seed. It existed so the
   # ~84 from-source recipes of one `repro build` would meet in ONE shared
@@ -118066,8 +118139,6 @@ proc runThinAppDispatch(programName: string): int =
   # keyed itself on where the engine is installed. The monitor needs no
   # PATH for its own DLLs: the loader searches the application directory
   # first.
-  let monitoringAnAction = args.len >= internalIoMonitorArgs.len and
-    args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
   when defined(windows):
     let appDir = parentDir(getAppFilename())
     if appDir.len > 0 and not monitoringAnAction:
@@ -118082,9 +118153,13 @@ proc runThinAppDispatch(programName: string): int =
   # the pool's transport launcher tries before PATH, so an older installed
   # repro first on PATH does not serve the transport. Use the existing image
   # guard so embedded library callers never record their test/provider
-  # executable as a CLI. Keep the hint scoped to this dispatch.
+  # executable as a CLI. Keep the hint scoped to this dispatch. Not under the
+  # monitor, which wires no pool and whose environment is the action's
+  # (``monitorsAnAction``).
   let previousPoolCli = getEnv("REPRO_SHARED_POOL_CLI")
-  let poolCli = internalReproHelperCliPath(publicCliPath)
+  let poolCli =
+    if monitoringAnAction: ""
+    else: internalReproHelperCliPath(publicCliPath)
   if poolCli.len > 0:
     putEnv("REPRO_SHARED_POOL_CLI", poolCli)
   defer:
@@ -118113,6 +118188,24 @@ proc runThinAppDispatch(programName: string): int =
     "line is declared for this image")
   2
 
+proc stagedDaemonSourceImage(args: openArray[string]): string =
+  ## The image a development-mode ``repro daemon serve`` was staged from
+  ## (its ``--source-exe``), or "". Such a daemon runs a COPY of that image
+  ## under ``<state>/dev-bin/<generation>/``, so the copy's own directory
+  ## says nothing about which install it belongs to; the source image does.
+  ## It is read from argv here because the daemon declares it
+  ## (``declareRunningImageSource``) only after the entry has scoped
+  ## ``REPRO_PUBLIC_CLI_PATH`` (``scopePublicCliPathToRunningInstall``).
+  if args.len < 2 or args[0] != "daemon" or args[1] != "serve":
+    return ""
+  const flag = "--source-exe"
+  for i, arg in args:
+    if arg == flag and i + 1 < args.len:
+      return args[i + 1]
+    if arg.startsWith(flag & "="):
+      return arg[flag.len + 1 .. ^1]
+  ""
+
 proc runThinApp*(programName: string): int =
   ## Single chokepoint for the outcome-dependent report default: the verbs
   ## stage what they would leave behind, and the real exit code decides.
@@ -118124,6 +118217,16 @@ proc runThinApp*(programName: string): int =
   ## see ``runningImageIsReproCli`` for the three defects that distinction
   ## fixes. Set before dispatch, because every verb that reaches the engine
   ## reads it.
+  ##
+  ## And the place an inherited ``REPRO_PUBLIC_CLI_PATH`` is checked against
+  ## the install this image belongs to, before anything reads it or starts a
+  ## child: a value another install's launcher exported is removed, so this
+  ## engine names, spawns and bakes into managed hooks ITS OWN image, and its
+  ## children do not inherit the other install's
+  ## (``scopePublicCliPathToInstallOf``).
+  discard scopePublicCliPathToRunningInstall(
+    [stagedDaemonSourceImage(commandLineParams())])
+  let monitoringAnAction = monitorsAnAction(commandLineParams())
   if programName == "repro":
     markRunningImageAsReproCli()
     # M5 rules 1 and 3: the project's pins are applied BEFORE dispatch, so a
@@ -118139,9 +118242,12 @@ proc runThinApp*(programName: string): int =
     # calls back into `repro` (`useFlakeDevShell`'s override resolution);
     # without the name it could only guess from PATH, where an older release
     # answers a verb it does not know. Overwritten, not inherited: the
-    # nearest engine is the one whose protocol its children speak.
-    putEnv("REPRO_INVOKING_CLI", stablePublicCliPath())
-  result = runThinAppDispatch(programName)
+    # nearest engine is the one whose protocol its children speak. Not under
+    # the monitor: its child is the action, which the engine started without
+    # this name (``monitorsAnAction``).
+    if not monitoringAnAction:
+      putEnv("REPRO_INVOKING_CLI", stablePublicCliPath())
+  result = runThinAppDispatch(programName, monitoringAnAction)
   flushStagedFailureReport(result)
 
 const GraphHelperRoles* = [
@@ -118227,6 +118333,10 @@ proc runGraphHelperApp*(): int =
       ". Run " & ReproThinClientName & " (or " & ReprobuildEngineName &
       ") for everything else.")
     return 2
+  # The helper is an image of an install too: a REPRO_PUBLIC_CLI_PATH that
+  # another install exported is not the engine that scheduled this edge
+  # (see ``runThinApp``).
+  discard scopePublicCliPathToRunningInstall()
   let engine = graphHelperEngineImage()
   if engine.len == 0:
     stderr.writeLine(ReprobuildHelperName & ": no " & ReprobuildEngineName &
@@ -118237,7 +118347,8 @@ proc runGraphHelperApp*(): int =
   if getEnv(PublicCliPathEnvVar).len == 0:
     putEnv(PublicCliPathEnvVar, engine)
   putEnv("REPRO_INVOKING_CLI", engine)
-  result = runThinAppDispatch(ReproThinClientName)
+  # Never the monitor: ``internal io monitor`` is not a graph helper role.
+  result = runThinAppDispatch(ReproThinClientName, monitoringAnAction = false)
   flushStagedFailureReport(result)
 
 when defined(reproSourceRevalidationTest):

@@ -98,7 +98,9 @@ reprobuild refuses any run that consumes that resource instead of creating a
 second copy beside the first. Every `repro reap` lists it and exits non-zero,
 and `repro health` lists it on its `lease-reaper` row. To resolve it, destroy
 the resource yourself or confirm that it is gone, then delete the quarantined
-file.
+file. Any other file you leave in `quarantine/` is reported the same way, and
+so is a `quarantine/` directory that reprobuild cannot read: it might hold a
+damaged record, so runs that consume state are refused until it can be read.
 
 ## How this maps onto Terraform
 

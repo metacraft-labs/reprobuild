@@ -39,6 +39,13 @@
 ##       it and exits non-zero on every run. Negative control: once the
 ##       operator destroys the state and removes the file, the same consume
 ##       materializes it again.
+##   (p) the refusal precedes EVERY provider call of the graph: a state
+##       ordered before the quarantined one is neither observed nor created;
+##   (q) a record a sweep quarantines DURING the reconcile (here: inside an
+##       earlier state's observe) is refused at its own reuse decision, under
+##       its in-use hold, though the up-front check passed;
+##   (r) `repro reap` fails on ANY file left in `quarantine/`, including one
+##       whose name holds no address, and on a directory it cannot list.
 
 import std/[tables, options, times, os, strutils, unittest]
 
@@ -60,6 +67,8 @@ var stubWorld {.threadvar.}: Table[string, string]   ## resourceId -> realized v
 var stubMaterializations {.threadvar.}: int          ## the witness counter (all addresses)
 var stubMatByAddr {.threadvar.}: Table[string, int]  ## per-address materialization witness
 var stubObsByAddr {.threadvar.}: Table[string, int]  ## per-address observe witness
+var stubOnObserve {.threadvar.}: proc (address: string) {.closure.}
+  ## (q): runs inside `observe`, so a test can change the store mid-reconcile
 
 proc stubIdentity(inst: ResourceInstance): string =
   "stub:" & inst.address
@@ -71,6 +80,8 @@ proc stubDigest(inst: ResourceInstance): Digest256 =
 proc stubObserve(inst: ResourceInstance;
                  recorded: Option[ResourceBinding]): ObservedState =
   stubObsByAddr[inst.address] = stubObsByAddr.getOrDefault(inst.address) + 1
+  if stubOnObserve != nil:
+    stubOnObserve(inst.address)
   let id = stubIdentity(inst)
   if stubWorld.hasKey(id):
     result.present = true
@@ -134,6 +145,7 @@ suite "L2: per-consume-edge lease policy + renewal + max-deadline":
     stubMaterializations = 0
     stubMatByAddr = initTable[string, int]()
     stubObsByAddr = initTable[string, int]()
+    stubOnObserve = nil
     resetDesiredResources()
     registerStub()
 
@@ -693,3 +705,130 @@ suite "L2: per-consume-edge lease policy + renewal + max-deadline":
     removeFile(qfile)
     consume(t0 + initDuration(minutes = 1))
     check stubMatByAddr["cluster"] == 2
+
+  # (p)/(q) run against both reconcile loops.
+  proc consumePair(store: StateStore; now: Time; viaSession: bool) =
+    ## `cluster` dependsOn `alpha`, so `alpha` is decided first; one consumer
+    ## leases both.
+    let ttl = initDuration(minutes = 30)
+    resetDesiredResources()
+    let alpha = stubState("alpha", "up-1")
+    discard resource("l2.stub", "cluster", StubAttrs(value: "up-1"),
+      dependsOn = @[alpha.address])
+    discard stubConsumer("smoke", "probe", consumes = @[
+      leased("alpha", "smoke", delayed(ttl)),
+      leased("cluster", "smoke", delayed(ttl))])
+    if viaSession:
+      let noSession: ResourceSessionResolver = proc (typeId: string): ProviderHandle =
+        raise newException(AssertionDefect, "unexpected session for " & typeId)
+      let linked: ResourceInProcessPredicate = proc (typeId: string): bool = true
+      discard reconcileResourcesViaSession(collectedResources(), noSession,
+        store = some(store), now = now, inProcess = linked)
+    else:
+      discard reconcileResources(collectedResources(), store = some(store),
+                                 now = now)
+
+  proc seedCluster(store: StateStore; now: Time) =
+    ## A first run that records only `cluster` (alpha stays unrecorded).
+    resetDesiredResources()
+    discard stubState("cluster", "up-1")
+    discard stubConsumer("smoke", "probe",
+      consumes = @[leased("cluster", "smoke", delayed(initDuration(minutes = 30)))])
+    discard reconcileResources(collectedResources(), store = some(store),
+                               now = now)
+    doAssert stubMatByAddr["cluster"] == 1
+
+  test "(p) the refusal precedes every provider call of the graph":
+    for viaSession in [false, true]:
+      stubWorld = initTable[string, string]()
+      stubMatByAddr = initTable[string, int]()
+      stubObsByAddr = initTable[string, int]()
+      let store = scratchStore("quarantined-pair-" & $viaSession)
+      let t0 = fromUnix(1_702_000_000)
+      seedCluster(store, t0)
+      let qfile = corruptAndQuarantine(store, "cluster", t0)
+      var raised = false
+      try:
+        consumePair(store, t0, viaSession)
+      except QuarantinedStateAddressError as err:
+        raised = true
+        check err.address == "cluster"
+        check err.files == @[qfile]
+      check raised
+      # `alpha` comes first in the graph and was never touched.
+      check stubObsByAddr.getOrDefault("alpha") == 0
+      check stubMatByAddr.getOrDefault("alpha") == 0
+      check not hasStateRecord(store, "alpha")
+      # Negative control: resolved, the same consume runs both states.
+      stubWorld.del("stub:cluster")
+      removeFile(qfile)
+      consumePair(store, t0, viaSession)
+      check stubMatByAddr.getOrDefault("alpha") == 1
+      check stubMatByAddr.getOrDefault("cluster") == 2
+
+  test "(q) a record quarantined mid-reconcile is refused under its hold":
+    for viaSession in [false, true]:
+      stubWorld = initTable[string, string]()
+      stubMatByAddr = initTable[string, int]()
+      stubObsByAddr = initTable[string, int]()
+      let store = scratchStore("quarantined-midrun-" & $viaSession)
+      let t0 = fromUnix(1_702_000_000)
+      seedCluster(store, t0)
+      # While `alpha` is observed (after the up-front check passed), another
+      # sweep finds `cluster`'s record corrupt and moves it aside.
+      var qfile = ""
+      stubOnObserve = proc (address: string) =
+        if address == "alpha" and qfile.len == 0:
+          let path = store.root / "cluster.rec"
+          var bytes = readFile(path)
+          bytes[20] = char(ord(bytes[20]) xor 0xFF)
+          writeFile(path, bytes)
+          let scan = scanStateRecords(store)
+          doAssert scan.quarantined.len == 1
+          qfile = scan.quarantined[0].quarantinePath
+      let clusterObs = stubObsByAddr.getOrDefault("cluster")
+      var raised = false
+      try:
+        consumePair(store, t0, viaSession)
+      except QuarantinedStateAddressError as err:
+        raised = true
+        check err.address == "cluster"
+        check err.files == @[qfile]
+      stubOnObserve = nil
+      check raised
+      check stubObsByAddr.getOrDefault("alpha") == 1     # the hook did run
+      check stubObsByAddr.getOrDefault("cluster") == clusterObs
+      check stubMatByAddr.getOrDefault("cluster") == 1   # never re-created
+      check not hasStateRecord(store, "cluster")
+
+  test "(r) reap fails on an unidentified quarantined file and an unlistable directory":
+    let store = scratchStore("quarantine-unidentified")
+    let t0 = fromUnix(1_702_000_000)
+    proc reap(): (int, seq[string]) =
+      var lines: seq[string] = @[]
+      let rc = runReap(force = false, targets = @[], storeRoot = store.root,
+        now = t0, echoLine = proc (line: string) = lines.add(line))
+      (rc, lines)
+    check reap()[0] == 0
+    let qdir = store.root / QuarantineDirName
+    createDir(qdir)
+    writeFile(qdir / "notes.txt", "x")
+    for _ in 0 ..< 2:
+      let (rc, lines) = reap()
+      check rc == 1
+      check lines.contains("  - " & qdir / "notes.txt")
+    when not defined(windows):
+      removeFile(qdir / "notes.txt")
+      setFilePermissions(qdir, {})
+      try:
+        let (rc, lines) = reap()
+        check rc == 1
+        var named = false
+        for l in lines:
+          if l.startsWith("quarantine unlistable: ") and l.contains(qdir):
+            named = true
+        check named
+      finally:
+        setFilePermissions(qdir, {fpUserRead, fpUserWrite, fpUserExec})
+    removeDir(qdir)
+    check reap()[0] == 0

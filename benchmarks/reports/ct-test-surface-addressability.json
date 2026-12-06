@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22773,
-      "suite": 5360
+      "case": 22794,
+      "suite": 5363
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27105,
+      "nim-unittest": 27129,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28133,
+    "itemsTotal": 28157,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22773,
-    "casesAddressableThroughTheSurface": 21451,
+    "caseItemsInCatalog": 22794,
+    "casesAddressableThroughTheSurface": 21472,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22744,
+    "distinctCaseIdentities": 22765,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3456,
-      "compared": 3465,
+      "agree": 3458,
+      "compared": 3467,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3465,
+    "sourcesAddressableThroughTheSurface": 3467,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3473,
-    "trackedStaticCaseCount": 21867
+    "trackedNimSuiteSources": 3475,
+    "trackedStaticCaseCount": 21888
   },
   "schemaVersion": 2,
   "surface": {
@@ -2556,6 +2556,7 @@
     "tests/integration/t_an_unobservable_sibling_is_not_substituted.nim",
     "tests/integration/t_an_unpushed_sibling_revision_is_not_recorded.nim",
     "tests/integration/t_an_unresolvable_membership_is_not_read_as_no_overrides.nim",
+    "tests/integration/t_another_installs_public_cli_path_does_not_redirect_this_install.nim",
     "tests/integration/t_any_os_fixture_roots_follow_the_hosts_temp_dir.nim",
     "tests/integration/t_apply_if_binds_config_by_workspace_path.nim",
     "tests/integration/t_apps_writes_the_helper_lists.nim",
@@ -3677,6 +3678,7 @@
     "tests/integration/t_workspace_vcs_hybrid_workspace_clone.nim",
     "tests/integration/t_workspace_vcs_switch_preserves_dirty_state.nim",
     "tests/integration/t_worktree_state_reads_stdout_not_git_diagnostics.nim",
+    "tests/integration/t_wrapped_monitor_leaves_the_action_environment_alone.nim",
     "tests/integration/test_cs_m12_editor_checks_repro_nim.nim",
     "tests/integration/test_cs_m12_engine_modes_unchanged.nim",
     "tests/integration/test_cs_m12_program_imports_repro_nim.nim",
