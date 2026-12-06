@@ -7,14 +7,15 @@
 ##     `=>exec:<hex>`, `=>directory`, `=>special`), so a changed file behind an
 ##     unchanged link does not verify; a read of a link that does not resolve
 ##     says why (`=>unresolved:<reason>`). A PROBE of a link names the link
-##     only.
+##     and, since `rbpm-v5`, what it lands on (`=>exec`, `=>file`,
+##     `=>directory`, `=>special`, or `=>unresolved:<reason>`), never bytes.
 ##   * NIX STORE ROOTS: one input per store path, identity `nar:<hex>`, read
 ##     access only, no executable bit.
 ##   * THE EXECUTED TOOL: an input of its own role (`tool`), at most one per
 ##     record, bound into the strong fingerprint with its role, so the same
 ##     path as an observed read is a different input.
 ##   * v2 REFUSED: an `rbpm-v2` record or `rbps-v2` path set is refused as a
-##     legacy format, naming it.
+##     legacy format, naming it; so are v3 and, since `rbpm-v5`, v4.
 ##
 ## MOCK POLICY -- none: the real codec over constructed records.
 
@@ -55,7 +56,8 @@ proc v3Inputs(): seq[PortableInput] =
       digest: symlinkReadIdentity("rel:locked.bin", ReadOfUnreadable),
       role: irObserved),
     PortableInput(kind: pikProbe, path: "project:lib/libz.so",
-      digest: symlinkProbeIdentity("rel:libz.so.1"), role: irObserved),
+      digest: symlinkLandedProbeIdentity("rel:libz.so.1", "file"),
+      role: irObserved),
     PortableInput(kind: pikRead, path: "project:odd",
       digest: symlinkReadIdentity("a:b=>file:" & hex('9'), "file:" & hex('3')),
       role: irObserved),
@@ -81,9 +83,9 @@ suite "the published-trace record v3":
     check back.tool.len == 1
     check back.tool[0].path == "project:tools/cc"
     check recordConsistencyReason(back) == ""
-    check decodeItem(bytes).elems[0].text == "rbpm-v4"
+    check decodeItem(bytes).elems[0].text == "rbpm-v5"
     check decodePathSet(encodePathSet(back.pathSet)) == back.pathSet
-    check decodeItem(encodePathSet(back.pathSet)).elems[0].text == "rbps-v4"
+    check decodeItem(encodePathSet(back.pathSet)).elems[0].text == "rbps-v5"
 
   test "a link's target and what a read found are fields of their own":
     let root = decodeItem(encodeMemo(v3Record()))
@@ -117,7 +119,7 @@ suite "the published-trace record v3":
     # The link is not the file it points to.
     check symlinkReadIdentity("libz.so.1", "file:" & hex('1')) !=
       "file:" & hex('1')
-    # A probe names the link only: the same target is the same probe.
+    # The link as a link is its target text.
     check symlinkProbeIdentity("t") == "symlink:1:t"
     # A read always says what it found; why a link did not resolve is bound.
     check symlinkReadIdentity("t", ReadOfAbsent) == "symlink:1:t=>unresolved:absent"
@@ -150,12 +152,41 @@ suite "the published-trace record v3":
     check not identityParts(pikRead, "symlink:-1:abc", parts)
     check not identityParts(pikRead, "symlink:3:abc=>garbage", parts)
 
+  test "a probe of a link states what it lands on, never bytes":
+    # Falsifier: without the landing, a helper behind an unchanged link
+    # whose executable bit is set probes the same (the M17 §8 corpus's
+    # ninth blind case).
+    check symlinkLandedProbeIdentity("as.real", "file") !=
+      symlinkLandedProbeIdentity("as.real", "exec")
+    check symlinkLandedProbeIdentity("t", "exec") == "symlink:1:t=>exec"
+    check symlinkLandedProbeIdentity("t", "absent") ==
+      "symlink:1:t=>unresolved:absent"
+    var parts: IdentityParts
+    check identityParts(pikProbe, symlinkLandedProbeIdentity("t", "exec"),
+      parts)
+    check parts.entryKind == iekSymlink
+    check parts.resolvedKind == iekFile
+    check parts.executable
+    check parts.digest == ""
+    check identityParts(pikProbe, "symlink:1:t=>unresolved:loop", parts)
+    check parts.resolvedKind == iekAbsent
+    check parts.unresolvedReason == "loop"
+    for landed in ["directory", "special", "file"]:
+      check identityParts(pikProbe, "symlink:1:t=>" & landed, parts)
+      var back = ""
+      check identityFromParts(pikProbe, parts, back)
+      check back == "symlink:1:t=>" & landed
+    # The bare link (v4's form), a nested link and an `absent` landing (a
+    # dangling link says why) are refused.
+    for bad in ["symlink:1:t", "symlink:1:t=>absent",
+                "symlink:1:t=>symlink:1:u=>file", "symlink:1:t=>bogus",
+                "symlink:1:t=>unresolved:bogus"]:
+      check not identityParts(pikProbe, bad, parts)
+
   test "a probe never carries what it would have read; nar is read-only":
     var parts: IdentityParts
     check not identityParts(pikProbe,
       symlinkReadIdentity("t", "file:" & hex('1')), parts)
-    check identityParts(pikProbe, symlinkProbeIdentity("t"), parts)
-    check parts.entryKind == iekSymlink
     check not identityParts(pikProbe, nixStoreRootIdentity("sha256-AAAA"),
       parts)
     check not identityParts(pikEnumeration, nixStoreRootIdentity("x"), parts)
@@ -166,7 +197,8 @@ suite "the published-trace record v3":
       entryKind: iekSymlink, linkTarget: "t", resolvedKind: iekFile,
       digest: hex('1')), text)
     check not identityFromParts(pikProbe, IdentityParts(
-      entryKind: iekSymlink, linkTarget: "t", unresolvedReason: "loop"), text)
+      entryKind: iekSymlink, linkTarget: "t", resolvedKind: iekDirectory,
+      executable: true), text)
     # An unresolved reason on anything but a link read is refused.
     check not identityFromParts(pikRead, IdentityParts(entryKind: iekFile,
       digest: hex('1'), unresolvedReason: "loop"), text)
@@ -201,6 +233,25 @@ suite "the published-trace record v3":
       digest: "file", role: irTool)
     expect MemoCodecError:
       discard encodeMemo(v3Record(probeTool))
+
+  test "v4: an rbpm-v4 record or rbps-v4 path set is refused, naming the format":
+    # A v4 record stated a probed link by its target text alone, so it could
+    # match a consumer whose helper behind the link is now executable.
+    let legacyMemo = encodeDeterministic(cArray([cText("rbpm-v4"),
+      cText(hex('a'))]))
+    try:
+      discard decodeMemo(legacyMemo)
+      check false
+    except LegacyMemoFormatError as err:
+      check "rbpm-v4" in err.msg
+      check "lands on" in err.msg
+    let legacyPathSet = encodeDeterministic(cArray([cText("rbps-v4"),
+      cArray([])]))
+    try:
+      discard decodePathSet(legacyPathSet)
+      check false
+    except LegacyMemoFormatError as err:
+      check "rbps-v4" in err.msg
 
   test "v3: an rbpm-v3 record or rbps-v3 path set is refused, naming the format":
     # A v3 record stated every probed file as `file`, the executable ones

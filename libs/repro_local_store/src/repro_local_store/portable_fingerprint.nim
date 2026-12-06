@@ -172,7 +172,7 @@ type
     ## (Edge-Derived-Identities.md §2.1 / §3.1, "its kind (regular file,
     ## directory, symlink)"). Every access identity below is ONE of these plus,
     ## for a file, its executable bit and content digest; the record codec
-    ## (`portable_memo.nim`, `rbpm-v2`) carries them as separate fields.
+    ## (`portable_memo.nim`, since `rbpm-v2`) carries them as separate fields.
     iekAbsent = "absent"
     iekFile = "file"
     iekDirectory = "directory"
@@ -277,7 +277,8 @@ const
     ## The identity of a PROBE whose target does not exist. A probe whose
     ## target exists is identified by the KIND it found (`probeIdentity`):
     ## `file` or `exec` (a regular file, by its executable bit, since
-    ## `rbpm-v4`), `directory`, `special` or a link. (Until `rbpm-v2` every present target
+    ## `rbpm-v4`), `directory`, `special`, or a link with what it lands on
+    ## (since `rbpm-v5`). (Until `rbpm-v2` every present target
     ## was `present`, so a file replaced by a directory at a probed path went
     ## unseen on the portable walk, while the local walk compared the kind.)
 
@@ -658,9 +659,26 @@ func isUnresolvedReason*(reason: string): bool =
 func symlinkProbeIdentity*(target: string): string =
   ## The identity of a symbolic link as a link: `symlink:<len>:<target>`. The
   ## length frames the target, so a target that contains `:` or `=>` cannot
-  ## be read as the rest of the identity. A PROBE of a link is identified by
-  ## this alone, whether or not the link resolves.
+  ## be read as the rest of the identity. A read or a probe through the link
+  ## adds `=>` and what it found there (`symlinkReadIdentity`,
+  ## `symlinkLandedProbeIdentity`).
   SymlinkPrefix & $target.len & ":" & target
+
+func symlinkLandedProbeIdentity*(target, landedProbeIdentity: string):
+    string =
+  ## The identity of a PROBE of a symbolic link: the link
+  ## (`symlinkProbeIdentity`), then `=>` and the probe identity of what it
+  ## lands on (`file`, `exec`, `directory` or `special`), or
+  ## `unresolved:<reason>` when it does not resolve; `landedProbeIdentity`
+  ## "" or `ProbeAbsent` is `unresolved:absent`. Never bytes: a probe saw
+  ## what stands there. Binding the landing is what keeps a helper whose
+  ## executable bit is set behind an unchanged link a change: a tool that
+  ## tests a path for execute permission follows the link.
+  result = symlinkProbeIdentity(target) & ResolvedSeparator
+  if landedProbeIdentity.len == 0 or landedProbeIdentity == ProbeAbsent:
+    result.add(UnresolvedPrefix & "absent")
+  else:
+    result.add(landedProbeIdentity)
 
 func symlinkReadIdentity*(target, resolvedIdentity: string): string =
   ## The identity of a READ through a symbolic link: the link
@@ -1121,13 +1139,13 @@ type
     linkTarget*: string
       ## A symbolic link's target text; set only for `iekSymlink`.
     resolvedKind*: InputEntryKind
-      ## What a READ through a symbolic link found: `iekFile`,
+      ## What a READ or a PROBE through a symbolic link found: `iekFile`,
       ## `iekDirectory` or `iekSpecial`, or `iekAbsent` when the link did not
       ## resolve (then `unresolvedReason` says why). `iekAbsent` for every
       ## other identity.
     unresolvedReason*: string
-      ## Why a READ through a symbolic link did not resolve: `absent`,
-      ## `loop`, `denied` or `errno-<n>`. Set only then.
+      ## Why a READ or a PROBE through a symbolic link did not resolve:
+      ## `absent`, `loop`, `denied` or `errno-<n>`. Set only then.
 
 func isHexDigest(text: string): bool =
   if text.len != 64:
@@ -1146,8 +1164,10 @@ func identityParts*(access: PortableInputKind; identity: string;
   ## The ancestor-probe identity (`ancestorProbeIdentity`) is a probe's.
   parts = IdentityParts()
   if identity.startsWith(SymlinkPrefix):
-    # `symlink:<len>:<target>`, then for a read `=><resolved>` unless the
-    # link dangles. The length is decimal with no sign and no leading zero.
+    # `symlink:<len>:<target>`, then `=>` and what the access found behind
+    # it: for a read the read identity of what it resolves to, for a probe
+    # the probe identity of what it lands on, or `unresolved:<reason>`. The
+    # length is decimal with no sign and no leading zero.
     if access notin {pikRead, pikProbe}:
       return false
     let colon = identity.find(':', SymlinkPrefix.len)
@@ -1167,16 +1187,24 @@ func identityParts*(access: PortableInputKind; identity: string;
     parts.entryKind = iekSymlink
     parts.linkTarget = identity[colon + 1 ..< colon + 1 + n]
     let rest = identity[colon + 1 + n .. ^1]
-    if access == pikProbe:
-      return rest.len == 0   # a probe names the link only
     if not rest.startsWith(ResolvedSeparator):
-      return false           # a read always says what it found
+      return false           # a read or a probe always says what it found
     let resolved = rest[ResolvedSeparator.len .. ^1]
     if resolved.startsWith(UnresolvedPrefix):
       let reason = resolved[UnresolvedPrefix.len .. ^1]
       if not isUnresolvedReason(reason):
         return false
       parts.unresolvedReason = reason
+      return true
+    if access == pikProbe:
+      # What the link lands on, as a probe of it reads: a kind, and a
+      # file's executable bit, never a digest.
+      var landed: IdentityParts
+      if resolved == ProbeAbsent or resolved.startsWith(SymlinkPrefix) or
+          not identityParts(pikProbe, resolved, landed):
+        return false
+      parts.resolvedKind = landed.entryKind
+      parts.executable = landed.executable
       return true
     var inner: IdentityParts
     if resolved == ReadOfAbsent or resolved.startsWith(SymlinkPrefix) or
@@ -1240,10 +1268,20 @@ func identityFromParts*(access: PortableInputKind; parts: IdentityParts;
     if access notin {pikRead, pikProbe} or parts.linkTarget.len == 0:
       return false
     if access == pikProbe:
-      if parts.resolvedKind != iekAbsent or parts.executable or
-          parts.digest.len != 0 or parts.unresolvedReason.len != 0:
+      if parts.digest.len != 0:
         return false
-      identity = symlinkProbeIdentity(parts.linkTarget)
+      if parts.resolvedKind == iekAbsent:
+        if parts.executable or not isUnresolvedReason(parts.unresolvedReason):
+          return false
+        identity = symlinkProbeIdentity(parts.linkTarget) &
+          ResolvedSeparator & UnresolvedPrefix & parts.unresolvedReason
+        return true
+      if parts.unresolvedReason.len != 0 or
+          parts.resolvedKind notin {iekFile, iekDirectory, iekSpecial} or
+          (parts.executable and parts.resolvedKind != iekFile):
+        return false
+      identity = symlinkLandedProbeIdentity(parts.linkTarget,
+        probeIdentityOf(parts.resolvedKind, parts.executable))
       return true
     if parts.resolvedKind == iekAbsent:
       if parts.executable or parts.digest.len != 0 or

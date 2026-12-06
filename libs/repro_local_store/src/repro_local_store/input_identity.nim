@@ -24,25 +24,29 @@
 ##     inside a checkout reads the same on every checkout.
 ##
 ## THE IDENTITY TEXT. One grammar for every walk (the portable record codec,
-## `rbpm-v4`, parses exactly these; agreed with its owner 2026-11-29, and
-## the probe of an executable file, `exec`, added with `rbpm-v4`):
+## `rbpm-v5`, parses exactly these; agreed with its owner 2026-11-29, the
+## probe of an executable file, `exec`, added with `rbpm-v4`, and what a
+## probed link lands on added with `rbpm-v5`):
 ##
 ##   READ    absent | directory | special | unreadable
 ##           | file:<digest> | exec:<digest>
 ##           | symlink:<len>:<target>=><resolved>
-##   PROBE   absent | file | exec | directory | special | symlink:<len>:<target>
+##   PROBE   absent | file | exec | directory | special
+##           | symlink:<len>:<target>=><landed>
 ##
 ## where `<resolved>` is the READ identity of what the link resolves to
-## (`file:`, `exec:`, `directory`, `special` or `unreadable`), or
-## `unresolved:<reason>` when it does not resolve (`absent`, `loop`,
-## `denied` or `errno-<n>`; see `EntryFacts.unresolvedReason`). `<len>` is
-## the byte length of the rendered target, so no target text can forge a
-## field boundary. A PROBE of a link never carries `=>`: a probe observed
-## that something stands at the path and what, not the bytes behind it. A
-## probe of a regular file states its executable bit (`exec` when set,
-## `file` when clear): a tool that tests a path for execute permission, as
-## a compiler driver searching for a helper program does, branches on the
-## bit without reading the file.
+## (`file:`, `exec:`, `directory`, `special` or `unreadable`), `<landed>` is
+## the PROBE identity of what it resolves to (`file`, `exec`, `directory`
+## or `special`), and either is `unresolved:<reason>` when the link does not
+## resolve (`absent`, `loop`, `denied` or `errno-<n>`; see
+## `EntryFacts.unresolvedReason`). `<len>` is the byte length of the
+## rendered target, so no target text can forge a field boundary. A probe
+## never binds bytes: it observed what stands at the path, and behind a
+## link, what the link lands on. A probe of a regular file states its
+## executable bit (`exec` when set, `file` when clear): a tool that tests a
+## path for execute permission, as a compiler driver searching for a helper
+## program does, branches on the bit without reading the file, and follows
+## a link to do it.
 ##
 ## The rules this owns, each of which used to be spelled by each walk:
 ##   * a symbolic link is identified AS a link, by its target text, and a
@@ -126,8 +130,8 @@ const
   IdSymlinkPrefix* = "symlink:"
   IdResolvedSeparator* = "=>"
   IdUnresolvedPrefix* = "unresolved:"
-    ## After `=>` on a READ of a link that does not resolve, followed by
-    ## `EntryFacts.unresolvedReason`.
+    ## After `=>` on a READ or a PROBE of a link that does not resolve,
+    ## followed by `EntryFacts.unresolvedReason`.
 
 when defined(posix):
   proc classify(mode: posix.Mode): EntryKind =
@@ -248,17 +252,31 @@ proc readIdentityOf*(path: string; digest: ContentDigestFn;
   ## side and the lookup side of every walk.
   readIdentityOf(path, entryFactsAt(path), digest, render)
 
-func probeIdentityText*(facts: EntryFacts; renderedTarget: string): string =
-  case facts.kind
-  of ekSymlink: IdSymlinkPrefix & framedTarget(renderedTarget)
-  of ekAbsent: IdAbsent
-  of ekFile: (if facts.executable: "exec" else: "file")
+func probeKindText(kind: EntryKind; executable: bool): string =
+  ## What a probe found at a path that is not a link.
+  case kind
+  of ekAbsent, ekSymlink: IdAbsent
+  of ekFile: (if executable: "exec" else: "file")
   of ekDirectory: IdDirectory
   of ekSpecial: IdSpecial
 
+func probeIdentityText*(facts: EntryFacts; renderedTarget: string): string =
+  ## A probe of a link states the link (its target text) and, after `=>`,
+  ## what it lands on: the kind, and for a regular file its executable bit,
+  ## never its bytes; or `unresolved:<reason>` when it does not resolve. A
+  ## tool that tests a path for execute permission follows the link, so a
+  ## helper reached through one branches on its target's bit.
+  case facts.kind
+  of ekSymlink:
+    IdSymlinkPrefix & framedTarget(renderedTarget) & IdResolvedSeparator &
+      (if facts.resolved == ekAbsent:
+         IdUnresolvedPrefix & facts.unresolvedReason
+       else: probeKindText(facts.resolved, facts.executable))
+  else: probeKindText(facts.kind, facts.executable)
+
 proc probeIdentityOf*(path: string; render: TargetRenderFn = nil): string =
   ## The identity of an observed PROBE of `path`: the kind of what stands
-  ## there, and for a link its target text.
+  ## there, and for a link its target text and what it lands on.
   let facts = entryFactsAt(path)
   probeIdentityText(facts, renderedTarget(facts, render))
 

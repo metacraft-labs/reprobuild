@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3677,
+    "nimTestBinaries": 3679,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 936,
+    "pureUnitTests": 938,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3742
+    "testEntries": 3744
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -639,7 +639,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 8,
+      "count": 9,
       "defines": [],
       "dependencyShape": [
         "repro_local_store"
@@ -652,6 +652,7 @@
         "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
         "libs/repro_local_store/tests/t_materialize_never_writes_through_a_destination_link.nim",
         "libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim",
+        "libs/repro_local_store/tests/t_probe_of_a_link_binds_its_landing.nim",
         "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
         "libs/repro_local_store/tests/t_store_optimise_dedup.nim"
       ],
@@ -704,7 +705,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 14,
+      "count": 15,
       "defines": [],
       "dependencyShape": [
         "repro_core",
@@ -720,6 +721,7 @@
         "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
         "libs/repro_local_store/tests/t_portable_output_store.nim",
         "libs/repro_local_store/tests/t_prefix_owning_path.nim",
+        "libs/repro_local_store/tests/t_recorded_parent_walk_resolves_on_the_consumer.nim",
         "libs/repro_local_store/tests/t_sqlite_smoke.nim",
         "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
         "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
@@ -2127,7 +2129,7 @@
       "graph-fixture": 34,
       "integration": 2091,
       "platform/destructive": 231,
-      "pure unit": 936,
+      "pure unit": 938,
       "unclassified": 450
     },
     "graphOwnedTestArtifacts": [
@@ -2360,9 +2362,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3677,
+    "nimTestBinaryCount": 3679,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3742
+    "testEntryCount": 3744
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -27257,6 +27259,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_probe_of_a_link_binds_its_landing",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_probe_of_a_link_binds_its_landing.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_published_trace_record",
       "class": "unclassified",
       "classificationReason": "imports `posix`, which grants out-of-process reach",
@@ -27287,7 +27306,25 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_recorded_parent_walk_resolves_on_the_consumer",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_recorded_parent_walk_resolves_on_the_consumer.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

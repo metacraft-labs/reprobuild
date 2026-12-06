@@ -71,7 +71,11 @@ import ../../../repro_build_engine/src/repro_build_engine/platform as enginePlat
 
 const
   MemoCacheToolchain* = "reprobuild-memo"
-  MemoCacheVersion* = "4"
+  MemoCacheVersion* = "5"
+    ## "5" with `rbpm-v5` (a probed link states what it lands on): no lookup
+    ## fetches a v4 path set, whose probes of links name the target text
+    ## alone and could match a consumer whose helper behind the link is now
+    ## executable.
     ## "4" with `rbpm-v4` (a probed file states its executable bit): no
     ## lookup fetches a v3 path set, whose probes of executable files read
     ## `file` and could match a consumer whose file is not executable.

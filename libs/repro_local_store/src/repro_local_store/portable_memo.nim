@@ -53,9 +53,19 @@
 ## `rbps-v2` path set are refused as legacy, the same way v1 is: none can
 ## state these, so none is read as v3.
 ##
+## ## `rbpm-v5`
+##
+## The current version, field for field `rbpm-v4`. What moved is the
+## identity of a PROBE of a symbolic link: it states what the link lands on
+## (`symlink:<len>:<target>=>exec`, say), where v4 stated the link's target
+## text alone. A v4 record made while a helper behind a link was not
+## executable says the same as one made after its bit was set, so a v4
+## record could be served to a build that runs the helper. `rbpm-v4` and
+## `rbps-v4` are therefore refused as legacy, like v3.
+##
 ## ## `rbpm-v4`
 ##
-## The current version, field for field `rbpm-v3`. What moved is the identity
+## Field for field `rbpm-v3`. What moved is the identity
 ## of a PROBE of a regular file: it states the file's executable bit (`exec`
 ## or `file`), where v3 stated every probed file as `file`. A v3 record made
 ## while a probed helper was executable says `file` for it, and a consumer
@@ -133,17 +143,22 @@ type
     ## never read by this build (see the module doc). A miss, not a forgery.
 
 const
-  PathSetTag* = "rbps-v4"
-  MemoTag* = "rbpm-v4"
+  PathSetTag* = "rbps-v5"
+  MemoTag* = "rbpm-v5"
   LegacyPathSetTag* = "rbps-v1"
   LegacyMemoTag* = "rbpm-v1"
   LegacyV2PathSetTag* = "rbps-v2"
   LegacyV2MemoTag* = "rbpm-v2"
   LegacyV3PathSetTag* = "rbps-v3"
   LegacyV3MemoTag* = "rbpm-v3"
+  LegacyV4PathSetTag* = "rbps-v4"
+  LegacyV4MemoTag* = "rbpm-v4"
 
 proc legacyRefusal(tag: string): string =
-  if tag in [LegacyV3MemoTag, LegacyV3PathSetTag]:
+  if tag in [LegacyV4MemoTag, LegacyV4PathSetTag]:
+    "an " & tag & " record (written before rbpm-v5): it states a probed " &
+      "link without what it lands on, so it is not used across hosts"
+  elif tag in [LegacyV3MemoTag, LegacyV3PathSetTag]:
     "an " & tag & " record (written before rbpm-v4): it states a probed " &
       "file without its executable bit, so it is not used across hosts"
   elif tag in [LegacyV2MemoTag, LegacyV2PathSetTag]:
@@ -228,7 +243,7 @@ proc decodePathSet*(bytes: openArray[byte]): PathSet =
   expect(root.kind == ckArray and root.elems.len >= 1, "path-set envelope")
   expect(root.elems[0].kind == ckText, "path-set tag")
   if root.elems[0].text in [LegacyPathSetTag, LegacyV2PathSetTag,
-                            LegacyV3PathSetTag]:
+                            LegacyV3PathSetTag, LegacyV4PathSetTag]:
     raise newException(LegacyMemoFormatError,
       legacyRefusal(root.elems[0].text))
   expect(root.elems[0].text == PathSetTag and root.elems.len == 2,
@@ -394,7 +409,7 @@ proc decodeMemo*(bytes: openArray[byte]): PortableMemoRecord =
   expect(root.kind == ckArray and root.elems.len >= 1, "memo envelope")
   expect(root.elems[0].kind == ckText, "memo tag")
   if root.elems[0].text in [LegacyMemoTag, LegacyV2MemoTag,
-                            LegacyV3MemoTag]:
+                            LegacyV3MemoTag, LegacyV4MemoTag]:
     raise newException(LegacyMemoFormatError,
       legacyRefusal(root.elems[0].text))
   expect(root.elems[0].text == MemoTag and root.elems.len == 11,
@@ -463,14 +478,43 @@ proc recordConsistencyReason*(record: PortableMemoRecord): string =
 proc toPhysicalPath*(roots: openArray[LogicalRoot]; logical: string):
     Option[string] =
   ## Inverse of `toLogicalPath` for a `<label>:<rel>` path on THIS host.
+  ##
+  ## The relative part is joined as spelled, `..` included. A read the
+  ## monitor reported through a parent walk (`src/walkdir/../walk.h`) is
+  ## recorded with that spelling, and on POSIX the kernel resolves each `..`
+  ## after the links before it: if `src/walkdir` is a link here, the action
+  ## reads another file, and that file is the one to check. Nim's `/` would
+  ## fold the walk lexically to `src/walk.h`, the producer's file, and a
+  ## stale record would hit. On Windows the Win32 path layer folds `..`
+  ## lexically before following any link, so the folded path is what an
+  ## action there reads, and `/` gives it.
+  ##
+  ## A spelling may climb above its root (`src/../../site.h`, from an
+  ## `#include "../../site.h"` in `src/`): the recorder keeps what the
+  ## monitor reported under the root it was spelled in, and the same
+  ## spelling reaches the same place relative to this host's root. A
+  ## relative part that starts with a separator is not one the recorder
+  ## writes, and is refused.
   let colon = logical.find(':')
   if colon <= 0:
     return none(string)
   let label = logical[0 ..< colon]
   let rel = logical[colon + 1 .. ^1]
+  if rel.startsWith('/') or rel.startsWith('\\'):
+    return none(string)
   for root in roots:
     if root.label == label and root.kind == lrkTracked:
-      return some(if rel.len == 0: root.path else: root.path / rel)
+      if rel.len == 0:
+        return some(root.path)
+      when defined(windows):
+        return some(root.path / rel)
+      else:
+        if root.path.len == 0:
+          return some(root.path / rel)
+        var base = root.path
+        while base.len > 1 and base.endsWith("/"):
+          base.setLen(base.len - 1)
+        return some(if base == "/": "/" & rel else: base & "/" & rel)
   none(string)
 
 proc nixStoreBindingHere(entry: PathSetEntry;
@@ -683,8 +727,8 @@ proc markMemoPublished*(storeRoot: string; record: PortableMemoRecord;
     text.toOpenArrayByte(0, text.high))
 
 proc candidatePathSets*(storeRoot, weakHex: string): seq[PathSet] =
-  ## Every `rbps-v3` path set stored for `weakHex`. A corrupt candidate, and a
-  ## legacy `rbps-v1` one, is skipped, never trusted.
+  ## Every current-version path set stored for `weakHex`. A corrupt
+  ## candidate, and a legacy one, is skipped, never trusted.
   let weakDir = storeRoot / weakHex
   if not dirExists(extendedPath(weakDir)):
     return

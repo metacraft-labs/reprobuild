@@ -305,11 +305,14 @@ suite "t_verifier_walks_agree":
         check verdict(walk, c, mutated = true) == c.expectChanged
 
   when defined(posix):
-    test "a PROBE of a link binds the link, never what is behind it":
+    test "a PROBE of a link binds the link and what it lands on, never bytes":
       # Only the portable walk records probes (the local record has no access
       # kind; the peer PathSet has none either). A probe observed that a link
-      # stands there and where it points: retargeting it is a change, a change
-      # to the bytes behind it is not (the shared function's PROBE grammar).
+      # stands there, where it points, and what it lands on (`rbpm-v5`):
+      # retargeting it is a change, and so is setting the executable bit of
+      # its target (a tool testing execute permission follows the link); a
+      # change to the bytes behind it is not (the shared function's PROBE
+      # grammar).
       proc probeOf(dir, path: string): string =
         let roots = [LogicalRoot(label: "project", path: dir,
           kind: lrkTracked)]
@@ -321,11 +324,14 @@ suite "t_verifier_walks_agree":
       writeFile(dir / "a.txt", "one")
       writeFile(dir / "b.txt", "one")
       createSymlink("a.txt", dir / "link")
+      setFilePermissions(dir / "a.txt", {fpUserRead, fpUserWrite})
       let before = probeOf(dir, dir / "link")
-      check before.startsWith("symlink:")
-      check "=>" notin before
+      check before == "symlink:9:rel:a.txt=>file"
       writeFile(dir / "a.txt", "two")
       check probeOf(dir, dir / "link") == before
+      setFilePermissions(dir / "a.txt", {fpUserRead, fpUserWrite, fpUserExec})
+      check probeOf(dir, dir / "link") == "symlink:9:rel:a.txt=>exec"
+      setFilePermissions(dir / "a.txt", {fpUserRead, fpUserWrite})
       relink("b.txt", dir / "link")
       check probeOf(dir, dir / "link") != before
 
