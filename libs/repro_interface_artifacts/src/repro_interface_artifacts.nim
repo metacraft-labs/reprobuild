@@ -277,9 +277,10 @@ proc seedSourcePackageEnvironment*(roots: openArray[(string, string)]) =
     # silently changes its meaning. New binaries normalize such roots while
     # compiling; rejecting them here also keeps older binaries from poisoning
     # cold out-of-tree interface extraction.
-    # Empty counts as unset: a build withholds the engine's roots from its
-    # actions by blanking them (``withheldSeededSourceRoots`` in the build
-    # engine), and an inner ``repro`` run by such an action seeds its own.
+    # Empty counts as unset: an older build withheld the engine's roots from
+    # its actions by blanking them (a current one removes them,
+    # ``withheldSourceRootNames`` in the build engine), and an inner
+    # ``repro`` run by such an action seeds its own.
     if getEnv(envName).len == 0 and root.isAbsolute and
         dirExists(extendedPath(root)):
       putEnv(envName, root)
@@ -5783,8 +5784,14 @@ proc providerCompileLaunchEnv*(homeDir: string; modulePath = "";
   for name in [SiblingPolicyEnvVar, SiblingPinnedPackagesEnvVar]:
     if name notin seenRoots:
       seenRoots.add(name)
+  # A root set but EMPTY is not declared: an empty `$<PKG>_SRC` is not a
+  # tree, and `getEnv(name, default)` in a configuration reads it as set, so
+  # the compile would put an empty `--path` where the default belonged. The
+  # engine launching the edge removes an empty one it would otherwise
+  # inherit (`repro_build_engine.withheldSourceRootNames`).
   for name in seenRoots:
-    if existsEnv(name):
+    let rootName = name.endsWith("_SRC") or name == SeededSourceEnvironmentVar
+    if existsEnv(name) and (getEnv(name).len > 0 or not rootName):
       result.add(name & "=" & getEnv(name))
   # The catalog revision the recipe's enclosing lock pins, resolved HERE
   # (unmonitored) rather than by the compile reading the lock: otherwise the

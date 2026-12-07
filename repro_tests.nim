@@ -3325,6 +3325,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let TmpDir = absolutePath(\"build/test-tmp/\" &"),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_withheld_source_roots_reach_no_action_empty.nim",
+    binary: "build/test-bin/t_withheld_source_roots_reach_no_action_empty",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let tmpDir = absolutePath(\"build\" / \"test-tmp\" /"),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_workspace_declaring_nothing_unchanged.nim",
     binary: "build/test-bin/t_workspace_declaring_nothing_unchanged",
     defines: @[],

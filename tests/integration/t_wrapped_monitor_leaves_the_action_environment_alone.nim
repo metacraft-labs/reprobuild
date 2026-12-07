@@ -7,8 +7,8 @@
 ## The engine keeps its OWN source roots out of the actions it builds: a
 ## project's ``config.nims`` reads a set ``IO_MON_SRC`` or ``SHM_GSET_SRC`` as
 ## a tree its caller pinned, ahead of its own sibling checkout. So the launch
-## environment names every root the engine seeded with an EMPTY value
-## (``withheldSeededSourceRoots``), and an isolated action receives nothing
+## environment leaves out every root the engine seeded
+## (``withheldSourceRootNames``), and an isolated action receives nothing
 ## else from the host beyond the pinned essentials.
 ##
 ## But a wrapped action is not started by the engine. It is started by the
@@ -34,14 +34,16 @@
 ##      is a shell that writes its whole environment (``env -0``), as a
 ##      program that walks ``environ`` would see it, and the command line of
 ##      its parent. The
-##      dump must hold no seeded source root with a value, no
+##      dump must hold no seeded source root at all (not even empty), no
 ##      ``REPRO_BOOTSTRAP_SOURCE_ENV``, no ``REPRO_INVOKING_CLI`` and no
 ##      ``REPRO_SHARED_POOL_CLI``, and it must hold the pinned ``HOME`` and
 ##      ``USER`` rather than the host's (Edge-Derived-Identities.md §3.4).
 ##      A root the action DECLARES still reaches it with the declared value.
 ##   2. THE ENTRY ALONE. The engine image is run directly as the monitor
 ##      around ``env``, from an environment built from nothing in which the
-##      roots are blanked, as the engine launches it. Same assertions, and an
+##      roots are absent, as the engine launches it, except one a packaged
+##      wrapper would have filled back in, which the engine names with
+##      ``--payload-unset-env`` and the command must not receive. Same assertions, and an
 ##      engine payload assignment (``--payload-env``) still reaches the
 ##      command: the payload path is not part of what the entry withholds.
 ##   3. NOTHING TAKEN AWAY EITHER. The entry also scopes
@@ -55,7 +57,7 @@
 ## POSITIVE CONTROLS, so that an absent variable proves something:
 ##   * the test process itself holds every project-visible root with a value
 ##     and lists it as seeded (``seededSourceRootNames``) before it builds:
-##     the roots the launch blanks are real;
+##     the roots the launch withholds are real;
 ##   * the dump carries a marker the action declared, so it came from the
 ##     monitored command and not from somewhere else;
 ##   * in case 1 the action's parent is ``... internal io monitor ...``, so the
@@ -140,9 +142,10 @@ template checkNoEngineEnvironment(dump: EnvDump; seeded: HashSet[string];
     if name in declared:
       continue
     if isSourceRootName(name, seeded):
+      # Not even empty: `getEnv(name, default)` reads an empty one as set.
       checkpoint(name & "=" & value & " reached the command")
-      check value.len == 0
-  check dump.valueOf(SeededSourceEnvironmentVar) in ["<unset>", ""]
+      check false
+  check dump.valueOf(SeededSourceEnvironmentVar) == "<unset>"
   for name in CliNames:
     check dump.valueOf(name) == "<unset>"
 
@@ -263,7 +266,7 @@ suite "t_wrapped_monitor_leaves_the_action_environment_alone":
       skip("Linux only: the parent check reads /proc, the dump uses GNU " &
         "`env -0`, and the pinned account checked here is the POSIX table")
 
-  test "2. the monitor entry forwards a blanked root as blank":
+  test "2. the monitor entry removes a withheld root the wrapper filled in":
     when defined(linux):
       let repoRoot = findRepoRoot()
       let tools = prepareMonitorTools(repoRoot,
@@ -275,22 +278,27 @@ suite "t_wrapped_monitor_leaves_the_action_environment_alone":
           for name in ProjectVisibleSourceRootNames:
             check name in seeded
           # The monitor's environment as the engine composes it for an
-          # isolated action: built from nothing, every seeded root blank.
+          # isolated action: built from nothing, no seeded root in it.
           let childEnv = newStringTable(modeCaseSensitive)
           childEnv["PATH"] = parentDir(envExe)
           childEnv["HOME"] = PinnedHome
           childEnv["REPRO_CACHE_DISABLE"] = "1"
           childEnv["REPRO_MONITOR_SHIM_LIB"] = tools.shim
           childEnv[MarkerName] = MarkerValue
-          for entry in withheldSeededSourceRoots():
-            childEnv[entry[0 ..< entry.find('=')]] = ""
           for name in ProjectVisibleSourceRootNames:
-            check childEnv.hasKey(name) and childEnv[name] == ""
+            check name in withheldSourceRootNames()
+            check not childEnv.hasKey(name)
+          # A packaged `repro` is entered through a wrapper that fills an
+          # unset root back in with the engine's tree before the monitor
+          # runs; the engine names the root for removal.
+          let refilled = "STACKABLE_HOOKS_SRC"
+          childEnv[refilled] = TmpDir / "wrapper-filled-in"
           let payloadRoot = "CLI_SPEC_SRC"
           let payloadValue = TmpDir / "payload-root"
           let args = tools.monitorCliArgs & @[
             "--depfile", TmpDir / "probe.iomon",
             MonitorPayloadEnvFlag & payloadRoot & "=" & payloadValue,
+            MonitorPayloadUnsetEnvFlag & refilled,
             "--", envExe, "-0"]
           let p = startProcess(tools.monitorCliPath, workingDir = TmpDir,
             args = args, env = childEnv, options = {})
@@ -302,6 +310,7 @@ suite "t_wrapped_monitor_leaves_the_action_environment_alone":
           require code == 0
           let dump = parseEnvDump(output)
           check dump.valueOf(MarkerName) == MarkerValue
+          check dump.valueOf(refilled) == "<unset>"
           checkNoEngineEnvironment(dump, seeded, [payloadRoot])
           check dump.valueOf(payloadRoot) == payloadValue
         finally:

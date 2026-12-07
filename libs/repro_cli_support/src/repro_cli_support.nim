@@ -143,6 +143,11 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
   ## declared, with no shell between the two
   ## (``repro_build_engine.deferRuntimeLibraryEnvForShell``).
   let taken = takeMonitorPayloadEnv(reproWordsAfterMount(argv, mount))
+  # The source roots the engine withheld from the action
+  # (``--payload-unset-env``), which a packaged wrapper may have filled back
+  # in before this process started.
+  for name in taken.unset:
+    delEnv(name)
   for (name, value) in taken.env:
     putEnv(name, value)
   io_mon_cli.runFsSnoopCli(programName, taken.rest)
@@ -118410,11 +118415,10 @@ proc monitorsAnAction(args: openArray[string]): bool =
   ## command. Everything the entry would add for processes the ENGINE starts
   ## would reach the action instead, under no key, and in particular:
   ##
-  ##   * the source roots. The engine names each root it seeded with an
-  ##     EMPTY value in the action's environment
-  ##     (``repro_build_engine.withheldSeededSourceRoots``), and seeding reads
-  ##     empty as unset, so the monitor filled every one of them back in with
-  ##     the engine's own trees. A project whose ``config.nims`` honours
+  ##   * the source roots. The engine removes each root it seeded from the
+  ##     action's environment (``repro_build_engine.withheldSourceRootNames``),
+  ##     and seeding reads a missing root as unset, so the monitor filled
+  ##     every one of them back in with the engine's own trees. A project whose ``config.nims`` honours
   ##     ``IO_MON_SRC`` or ``SHM_GSET_SRC`` then compiled against the engine's
   ##     copy rather than its own sibling: with repro 0.2.38, io-mon's shim
   ##     built against the engine's older nim-shm-gset and failed to compile;
