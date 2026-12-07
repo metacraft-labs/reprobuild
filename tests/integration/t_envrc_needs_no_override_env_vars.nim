@@ -261,7 +261,11 @@ suite "NF-1: the single call replaces the six override variables":
       let repro = absolutePath(reproBinary)
       let overridesLib = absolutePath("scripts/lib/dev_shell_overrides.sh")
       check fileExists(overridesLib)
-      let scratch = createTempDir("nf1-envrc-parity-", "")
+      # Resolved once: the CLI reports the directories it overrides as the OS
+      # resolves them, and on macOS the default temp directory is under
+      # `/tmp`, a symlink to `/private/tmp`, so an unresolved expectation
+      # names the same directory differently.
+      let scratch = expandFilename(createTempDir("nf1-envrc-parity-", ""))
       defer: removeDir(scratch)
 
       let ws = scratch / "ws"

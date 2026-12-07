@@ -1297,6 +1297,25 @@ package reprobuild:
           workspaceRelativeSourcePath(entry[1], siblingSpellingRoot)))
     let testNimPaths = ioMonNimPaths & sourceOnlyNimPaths
 
+    # The environment every Nim test compile and execute edge declares, so
+    # `repro build .#test#<name>` runs the same action `just test` does.
+    # `scripts/run_tests.sh` unsets these two before the suite because an
+    # agent or operator shell may carry them; a graph edge inherits the
+    # caller's environment instead, so it must declare them. A declared value
+    # replaces the inherited one and enters the action's key, so a result
+    # computed under a caller's catalog is never replayed for another.
+    #
+    # * `REPROBUILD_PACKAGES_ROOT` replaces the whole catalog search, at
+    #   recipe COMPILE time too: a test compiled with it never reaches its
+    #   fixture catalog (`tests/reprobuild-packages`). Empty is "unset" to
+    #   its reader, which consults it only when non-empty.
+    # * `GIT_OPTIONAL_LOCKS=0` stops a plain `git status` writing the index,
+    #   which tests rely on it doing. Git reads an empty value as false, so
+    #   the declared value is "1", git's default.
+    const suiteEnv = [("REPROBUILD_PACKAGES_ROOT", ""),
+      ("GIT_OPTIONAL_LOCKS", "1")]
+    let testCompileEnv = sourceOnlyEnv & @suiteEnv
+
     # Suite-Modernization M4: the shared pure-unit binaries, as (path, action
     # id) pairs, filled in as this loop passes over them.
     #
@@ -1383,7 +1402,7 @@ package reprobuild:
         paths = testNimPaths,
         extraPassC = platformPassC,
         extraPassL = platformPassL & testRuntimePassL,
-        extraEnv = sourceOnlyEnv,
+        extraEnv = testCompileEnv,
         # A grouped source's own compile is its group's FALLBACK, not a
         # second test binary: see ``typedTestBinary``.
         typedTestBinary = spec.group.len == 0,
@@ -1774,7 +1793,7 @@ package reprobuild:
         requiredBinaries = requiredBinaries,
         actionId = executeActionId,
         registerImplicitName = false,
-        extraEnv = optInLayerEnvFor(spec.source, on = false),
+        extraEnv = @suiteEnv & optInLayerEnvFor(spec.source, on = false),
         dependencyPolicy = executePolicy)
       reprobuildTestExecuteActions.add(executeEdge)
       # The ON edge for a test that has an opt-in layer. See
@@ -1789,7 +1808,7 @@ package reprobuild:
           actionId = executeActionId & ".live",
           registerImplicitName = false,
           cacheable = false,
-          extraEnv = optInLayerEnvFor(spec.source, on = true),
+          extraEnv = @suiteEnv & optInLayerEnvFor(spec.source, on = true),
           dependencyPolicy = executePolicy)
         discard target(row.targetName, liveEdge)
 
@@ -1816,7 +1835,7 @@ package reprobuild:
         paths = testNimPaths,
         extraPassC = groupPassC,
         extraPassL = groupPassL & testRuntimePassL,
-        extraEnv = sourceOnlyEnv,
+        extraEnv = testCompileEnv,
         after = [moduleEdge])
       appendRegisteredActionToolIdentityRefs(groupEdge.action.id, ["gcc"])
       reprobuildTestBuildActions.add(moduleEdge)
@@ -1826,6 +1845,7 @@ package reprobuild:
         requiredBinaries = groupRequiredBinaries[gi],
         actionId = reproTestExecuteId(groupBinary),
         registerImplicitName = false,
+        extraEnv = suiteEnv,
         dependencyPolicy = automaticMonitorPolicy())
       reprobuildTestExecuteActions.add(groupExecute)
       discard collect("test-group-fallback-" & groupName,

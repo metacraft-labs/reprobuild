@@ -1009,36 +1009,61 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   # object is absent is fetched by SHA (a targeted fetch, not a whole-remote
   # fetch). If the remote cannot be listed at all the answer is unknown, and
   # that is reported as a probe error, never as "not published".
-  let queryRemote = if answeredScope.len > 0: answeredScope else: "origin"
+  #
+  # In any-remote mode every configured remote is asked, not a remote named
+  # ``origin``: a checkout made by the `repo` tool names its only remote after
+  # the org, so ``ls-remote origin`` failed there and a local commit that no
+  # remote holds was reported as a probe error instead of "not published".
+  # The answer is an error only when no remote could be listed at all.
+  var queryRemotes: seq[string] = @[]
+  if answeredScope.len > 0:
+    queryRemotes.add(answeredScope)
+  else:
+    let configured = runGitQuery(payload, ["-C", repoPath, "remote"])
+    if configured.exitCode != 0:
+      return (ok: false, published: false, scopedRemote: answeredScope,
+        diagnostic: "cannot list the remotes of " & repoPath &
+          " to check whether HEAD is published: " & configured.output.strip())
+    for raw in configured.output.splitLines:
+      let name = raw.strip()
+      if name.len > 0:
+        queryRemotes.add(name)
   let head = runGitQuery(payload, ["-C", repoPath, "rev-parse", "HEAD"])
   if head.exitCode == 0:
     let headSha = head.output.strip()
-    let tips = runGitQuery(payload,
-      ["-C", repoPath, "ls-remote", "--heads", "--end-of-options",
-       queryRemote])
-    if tips.exitCode != 0:
-      return (ok: false, published: false, scopedRemote: answeredScope,
-        diagnostic: "cannot reach remote '" & queryRemote &
-          "' to check whether HEAD is published: " & tips.output.strip())
-    for raw in tips.output.splitLines:
-      # ``ls-remote`` lines are ``<sha>\trefs/heads/<branch>``.
-      let fields = raw.splitWhitespace()
-      if fields.len == 0:
+    var unreachable: seq[string] = @[]
+    for queryRemote in queryRemotes:
+      let tips = runGitQuery(payload,
+        ["-C", repoPath, "ls-remote", "--heads", "--end-of-options",
+           queryRemote])
+      if tips.exitCode != 0:
+        unreachable.add("'" & queryRemote & "': " & tips.output.strip())
         continue
-      let tipSha = fields[0]
-      if tipSha == headSha:
-        return (ok: true, published: true, scopedRemote: answeredScope,
-          diagnostic: "")
-      # Is HEAD an ancestor of this remote tip? Make the tip's object present
-      # first (a targeted fetch of that one commit), then test ancestry.
-      if runGitQuery(payload, ["-C", repoPath, "cat-file", "-e",
-          tipSha & "^{commit}"]).exitCode != 0:
-        discard runGitQuery(payload, ["-C", repoPath, "fetch", "--no-tags",
-          "--quiet", "--end-of-options", queryRemote, tipSha])
-      if runGitQuery(payload, ["-C", repoPath, "merge-base",
-          "--is-ancestor", headSha, tipSha]).exitCode == 0:
-        return (ok: true, published: true, scopedRemote: answeredScope,
-          diagnostic: "")
+      for raw in tips.output.splitLines:
+        # ``ls-remote`` lines are ``<sha>\trefs/heads/<branch>``.
+        let fields = raw.splitWhitespace()
+        if fields.len == 0:
+          continue
+        let tipSha = fields[0]
+        if tipSha == headSha:
+          return (ok: true, published: true, scopedRemote: answeredScope,
+            diagnostic: "")
+        # Is HEAD an ancestor of this remote tip? Make the tip's object
+        # present first (a targeted fetch of that one commit), then test
+        # ancestry.
+        if runGitQuery(payload, ["-C", repoPath, "cat-file", "-e",
+            tipSha & "^{commit}"]).exitCode != 0:
+          discard runGitQuery(payload, ["-C", repoPath, "fetch", "--no-tags",
+            "--quiet", "--end-of-options", queryRemote, tipSha])
+        if runGitQuery(payload, ["-C", repoPath, "merge-base",
+            "--is-ancestor", headSha, tipSha]).exitCode == 0:
+          return (ok: true, published: true, scopedRemote: answeredScope,
+            diagnostic: "")
+    if queryRemotes.len > 0 and unreachable.len == queryRemotes.len:
+      return (ok: false, published: false, scopedRemote: answeredScope,
+        diagnostic: "cannot reach " &
+          (if queryRemotes.len == 1: "remote " else: "any remote, ") &
+          unreachable.join("; ") & " to check whether HEAD is published")
   (ok: true, published: false, scopedRemote: answeredScope, diagnostic: "")
 
 proc writeReceipt(receiptPath, content: string) =

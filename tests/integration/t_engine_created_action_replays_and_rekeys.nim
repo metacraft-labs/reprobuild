@@ -149,7 +149,10 @@ proc byId(res: BuildRunResult; id: string): ActionResult =
 proc describe(r: ActionResult): string =
   "status=" & $r.status & " decision=" & $r.cacheDecision &
     " launched=" & $r.launched & " policy=" & $r.dependencyPolicyKind &
-    " reads=" & $r.monitorReadCount & " reason=" & r.reason
+    " reads=" & $r.monitorReadCount & " reason=" & r.reason &
+    " missReason=" & r.cacheMissReason &
+    " publishSkip=" & r.cachePublishSkipReason &
+    " diagnostics=" & $r.evidence.diagnostics
 
 const MonitorPolicy = "{\"kind\":\"automaticMonitor\"}"
 

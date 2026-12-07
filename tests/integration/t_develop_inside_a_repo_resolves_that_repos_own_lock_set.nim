@@ -150,7 +150,11 @@ suite "repro develop run inside a participating repo uses that repo's lock set":
     if gitBin.len == 0:
       skip("git not on PATH; this case builds real repositories")
     else:
-      let scratch = createTempDir("develop-inside-repo-", "")
+      # Resolved once: the CLI reports the paths it works in as the OS
+      # resolves them (the working directory it runs in), and on macOS the
+      # default temp directory is under `/tmp`, a symlink to `/private/tmp`,
+      # so an unresolved expectation names the same directory differently.
+      let scratch = expandFilename(createTempDir("develop-inside-repo-", ""))
       defer: removeDir(scratch)
       let reproBin = reproBinary()
       var origins: array[3, string]
