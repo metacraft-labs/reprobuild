@@ -3542,7 +3542,7 @@
           "executedVariables": [
             "src"
           ],
-          "line": 87,
+          "line": 92,
           "path": "tests/e2e/addon/t_e2e_addon_service_cannot_exec_outside_closure.nim",
           "patterns": [
             "static-c-compiler"
@@ -10907,7 +10907,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_fingerprint.nim",
       "sourceSuiteCount": 3,
-      "staticCaseCount": 20,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

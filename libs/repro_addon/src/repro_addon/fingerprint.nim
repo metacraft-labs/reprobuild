@@ -506,58 +506,97 @@ proc tmpfsHalfRamSizeOption*(memTotalKb, pageSize: int): string =
   if pages mod 2 == 0: return ""
   "size=" & $(((pages + 1) div 2) * (pageSize div 1024)) & "k"
 
-const DevMountConfigPaths* = [
-  # Where a host configures the options of the ``/dev`` mount: the
-  # ``dev.mount`` unit (systemd.mount(5): an fstab line becomes it) and
-  # its drop-ins, in systemd's unit search path. ``/etc/fstab`` is read
-  # separately (``fstabMountsDev``). The kernel takes no ``devtmpfs`` size
-  # on its command line (``devtmpfs.mount=`` only says whether it mounts
-  # ``/dev``), so there is nothing to read there.
-  "/etc/systemd/system/dev.mount", "/etc/systemd/system/dev.mount.d",
-  "/run/systemd/system/dev.mount", "/run/systemd/system/dev.mount.d",
-  "/usr/lib/systemd/system/dev.mount", "/usr/lib/systemd/system/dev.mount.d",
-  "/lib/systemd/system/dev.mount", "/lib/systemd/system/dev.mount.d"]
+const DefaultSizedMounts* = [
+  # The memory-backed mounts the base gets with a size it did not choose:
+  # each mount point with the mount unit systemd names it by
+  # (systemd.mount(5): the unit name is the escaped path). Their ``size=``
+  # and ``nr_inodes=`` are defaults computed from the RAM pages the kernel
+  # counts when the mount is made, which is neither ``MemTotal`` nor the
+  # same from one boot to the next:
+  # - ``/dev``: the kernel's devtmpfs, mounted before init with the tmpfs
+  #   defaults, half of the pages counted at that point (mm/shmem.c,
+  #   ``shmem_default_max_blocks`` and ``shmem_default_max_inodes``);
+  # - ``/run``, ``/dev/shm``, ``/run/lock``: mounted by systemd itself or
+  #   by the initramfs, with a percentage of RAM or the tmpfs defaults
+  #   (systemd ``src/shared/mount-setup.c``, ``TMPFS_LIMITS_*``;
+  #   initramfs-tools ``init``, ``RUNSIZE``);
+  # - ``/tmp``: the distribution's ``tmp.mount`` (``size=50%`` on Debian
+  #   13; https://www.freedesktop.org/software/systemd/man/latest/tmp.mount.html).
+  # Measured: ubuntu-26.04-amd64's ``/run`` read ``size=401904k`` before a
+  # bootstrap and ``size=401908k`` a boot later at the same memory
+  # (reprobuild d091870843), as its ``MemTotal`` moved from 2009520 to
+  # 2009528 kB between two boots of a stock guest.
+  ("/dev", "dev.mount"), ("/run", "run.mount"), ("/dev/shm", "dev-shm.mount"),
+  ("/run/lock", "run-lock.mount"), ("/tmp", "tmp.mount")]
 
-proc fstabMountsDev*(fstab: string): bool =
-  ## Whether an ``/etc/fstab`` text has an entry for ``/dev`` (fstab(5):
-  ## the second field is the mount point; ``#`` starts a comment).
+const OperatorUnitDirs* = ["/etc/systemd/system", "/run/systemd/system"]
+  ## Where a host's administrator configures a unit (systemd.unit(5),
+  ## "System Unit Search Path"): a unit file there replaces the
+  ## distribution's, a ``<unit>.d`` drop-in there amends it. The vendor
+  ## directories (``/usr/lib/systemd/system``, ``/lib/systemd/system``)
+  ## hold the distribution's defaults, which is what ``DefaultSizedMounts``
+  ## drops; an fstab line is read from ``/etc/fstab`` itself
+  ## (``fstabMounts``), not from the generator's output.
+
+proc fstabMounts*(fstab, mountPoint: string): bool =
+  ## Whether an ``/etc/fstab`` text has an entry for ``mountPoint``
+  ## (fstab(5): the second field is the mount point; ``#`` starts a
+  ## comment).
   for line in fstab.splitLines():
     let l = line.strip()
     if l.len == 0 or l.startsWith("#"): continue
     let f = l.splitWhitespace()
-    if f.len >= 2 and f[1] == "/dev": return true
+    if f.len >= 2 and f[1] == mountPoint: return true
   false
 
-proc withoutDevtmpfsDefaults*(superOpts: string): string =
-  ## ``superOpts`` of the ``/dev`` devtmpfs mount without ``size=`` and
-  ## ``nr_inodes=``, for a host that configures neither (no
-  ## ``/etc/fstab`` entry for ``/dev``, no ``dev.mount`` unit or drop-in).
-  ## The kernel then mounts ``/dev`` with the tmpfs defaults, half of the
-  ## RAM pages it counts at that early point of boot (mm/shmem.c), which is
-  ## neither ``MemTotal`` nor the same from one boot to the next. Measured
-  ## 2026-11-27 on ubuntu-24.04: ``size=987968k,nr_inodes=246992`` before a
-  ## bootstrap, ``size=987964k,nr_inodes=246991`` a boot later. Whether a
-  ## limit is the default is decided from that configuration, not from the
-  ## value: the early page count cannot be read back.
+proc cmdlineMounts*(cmdline, mountPoint: string): bool =
+  ## Whether a kernel command line asks systemd for a mount at
+  ## ``mountPoint`` (``systemd.mount-extra=WHAT:WHERE[:TYPE[:OPTIONS]]``,
+  ## systemd-fstab-generator(8)). The kernel takes no option for
+  ## devtmpfs's size (``devtmpfs.mount=`` only says whether it mounts
+  ## ``/dev``), so there is nothing else to read there.
+  for tok in cmdline.splitWhitespace():
+    const Key = "systemd.mount-extra="
+    if not tok.startsWith(Key): continue
+    let f = tok[Key.len .. ^1].split(':')
+    if f.len >= 2 and f[1] == mountPoint: return true
+  false
+
+proc mountConfigured*(mountPoint, unit: string; root = ""): bool =
+  ## Whether the host's administrator configures the mount at
+  ## ``mountPoint``: an ``/etc/fstab`` entry, a ``systemd.mount-extra=``
+  ## on the kernel command line, or ``unit`` or a ``unit.d`` drop-in in
+  ## ``OperatorUnitDirs``. Unreadable counts as configured, so nothing is
+  ## dropped on a guess.
+  for d in OperatorUnitDirs:
+    for p in [root & d / unit, root & d / unit & ".d"]:
+      if fileExists(p) or dirExists(p) or symlinkExists(p):
+        return true
+  try:
+    if fstabMounts(readFile(root & "/etc/fstab"), mountPoint): return true
+  except IOError, OSError:
+    if fileExists(root & "/etc/fstab"): return true
+  try:
+    result = cmdlineMounts(readFile(root & "/proc/cmdline"), mountPoint)
+  except IOError, OSError:
+    result = true
+
+proc unconfiguredDefaultMounts*(root = ""): seq[string] =
+  ## The mount points of ``DefaultSizedMounts`` the host does not
+  ## configure (``mountConfigured``): the ones whose limits are defaults.
+  for (mp, unit) in DefaultSizedMounts:
+    if not mountConfigured(mp, unit, root): result.add(mp)
+
+proc withoutDefaultLimits*(superOpts: string): string =
+  ## ``superOpts`` without ``size=`` and ``nr_inodes=``: the record of a
+  ## memory-backed mount whose limits are defaults the host did not set.
   var kept: seq[string]
   for o in superOpts.split(','):
     if not (o.startsWith("size=") or o.startsWith("nr_inodes=")): kept.add(o)
   kept.join(",")
 
-proc devMountConfigured*(root = ""): bool =
-  ## Whether the host configures the ``/dev`` mount's options
-  ## (``DevMountConfigPaths``, ``fstabMountsDev``). Unreadable counts as
-  ## configured, so nothing is dropped on a guess.
-  for p in DevMountConfigPaths:
-    if fileExists(root & p) or dirExists(root & p) or symlinkExists(root & p):
-      return true
-  try:
-    result = fstabMountsDev(readFile(root & "/etc/fstab"))
-  except IOError, OSError:
-    result = fileExists(root & "/etc/fstab")
-
 proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096;
-                     devConfigured = true):
+                     defaultLimits: openArray[string] = []):
     seq[tuple[key, value: string]] =
   ## ``/proc/self/mountinfo``. Key: the mount point, with ``#<n>`` appended
   ## to the second and later mounts stacked on the same point (in table
@@ -569,7 +608,10 @@ proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096;
   ## of a 50%-of-RAM limit on an odd page count (``tmpfsHalfRamSizeOption``)
   ## is dropped: it is the same limit the kernel prints nothing for on an
   ## even count, so the record does not change with the boot's page-count
-  ## parity. Every other ``size=`` is kept.
+  ## parity. Every other ``size=`` is kept, except on a mount point in
+  ## ``defaultLimits`` (``unconfiguredDefaultMounts``): there ``size=`` and
+  ## ``nr_inodes=`` are defaults computed from memory, and both are
+  ## dropped (``withoutDefaultLimits``).
   var seen = initCountTable[string]()
   for line in text.splitLines():
     if line.len == 0: continue
@@ -587,8 +629,8 @@ proc parseMountinfo*(text: string; memTotalKb = 0; pageSize = 4096;
     let fstype = post[0]
     let source = unescapeMountField(post[1])
     var superOpts = post[2]
-    if fstype == "devtmpfs" and mountPoint == "/dev" and not devConfigured:
-      superOpts = withoutDevtmpfsDefaults(superOpts)
+    if fstype in ["tmpfs", "devtmpfs"] and mountPoint in defaultLimits:
+      superOpts = withoutDefaultLimits(superOpts)
     if fstype == "tmpfs" and memTotalKb > 0:
       let half = tmpfsHalfRamSizeOption(memTotalKb, pageSize)
       if half.len > 0:
@@ -864,7 +906,7 @@ proc collectFingerprint*(opts = CollectOptions(root: "/", live: true)):
       discard                    # no normalisation without it
     collectFileComponent(result, fcMounts,
       parseMountinfo(readFile("/proc/self/mountinfo"), memTotalKb,
-                     int(sysconf(SC_PAGESIZE)), devMountConfigured()))
+                     int(sysconf(SC_PAGESIZE)), unconfiguredDefaultMounts()))
     var ephLo, ephHi = 0
     try:
       let r = readFile("/proc/sys/net/ipv4/ip_local_port_range").splitWhitespace()
