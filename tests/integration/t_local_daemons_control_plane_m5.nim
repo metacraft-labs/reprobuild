@@ -1,5 +1,44 @@
+## Local daemons/control-plane M5: the per-user daemon hosts `repro watch`
+## sessions (detached, re-attached, several at once), and the direct paths
+## stay available.
+##
+## RUNQUOTA ISOLATION. A daemon-hosted watch cycle is a build, so before it
+## runs the daemon worker probes the RunQuota endpoint the request names and
+## DECLINES the request (exit 64, `runquota-endpoint`) when the endpoint
+## refuses the daemon's own credentials
+## (`daemonRunQuotaEndpointDecline`: the worker runs with the daemon's
+## groups, so the client is to run it in its own process instead).
+## That is correct behaviour, and it made these hosting tests depend on the
+## host's group state: on a host whose `systemd --user` manager started
+## before its user was granted the `runquota` group, the test and the daemon
+## it starts carry the manager's groups, the host endpoint refused them,
+## every watch was declined, and the tests waited ten minutes for a file the
+## declined watch never wrote (issue
+## 2026-12-06-daemon-hosted-watch-tests-fail-where-the-user-manager-predates-the-runquota-group-grant).
+##
+## So every request these tests send carries `hostedRunQuotaEnv`: the
+## documented full bypass `REPROBUILD_NO_RUNQUOTA=1`, and an endpoint that
+## REFUSES (`refusingRunQuotaSocket`, a real listening socket at mode 0000
+## under the host endpoint policy naming this test's uid and gid, the
+## arrangement of `t_refused_runquota_endpoint_names_the_group_and_remedy`).
+## The refusing endpoint recreates the issue's condition on every host, so a
+## request that stops bypassing RunQuota fails here as it failed there,
+## instead of only on hosts with a stale user manager. The case "a declined
+## daemon-hosted watch fails at once with the decline's reason" is the
+## negative control: the same endpoint without the bypass is declined.
+##
+## FAIL FAST. A wait for a watch's output also watches its session: a session
+## that ended (`unsupported`, `failed`, ...) can never write the file, so the
+## wait fails at once, instead of running out its timeout, with the session's
+## line and its events replayed by `repro watch --attach`. The events carry
+## the reason: a decline's message is the session's terminal event.
+##
+## NO MOCKS: the real CLI, a real daemon and a real refusing socket.
+
 from repro_core/process_streams import drainStream
-import std/[os, osproc, streams, strutils, tempfiles, times, unittest]
+from std/posix import getegid, geteuid
+import std/[exitprocs, net, os, osproc, sequtils, streams, strutils,
+  tempfiles, times, unittest]
 
 import repro_test_support
 
@@ -25,12 +64,67 @@ proc daemonArgs(tempRoot: string): seq[string] =
     "--log", daemonLogPath(tempRoot)
   ]
 
-proc daemonEnv(tempRoot: string): seq[(string, string)] =
+var refusingSocketPath = ""
+
+proc refusingRunQuotaSocket(): string =
+  ## A RunQuota endpoint whose `connect(2)` fails with a real `EACCES` while
+  ## its listener is alive: a listening Unix socket at mode 0000 in a 0750
+  ## directory of this uid and gid. Created once per process; its directory
+  ## is removed at exit.
+  if refusingSocketPath.len > 0:
+    return refusingSocketPath
+  # A short base: a Unix socket path must fit `sun_path` (108 bytes).
+  let dir = createTempDir("m5rq-", "", "/tmp")
+  addExitProc(proc() =
+    try: removeDir(dir) except OSError: discard)
+  setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec,
+    fpGroupRead, fpGroupExec})
+  let path = dir / "d.sock"
+  # Never closed: the listener must stay alive for the process's lifetime,
+  # so the refusal is by mode, not by an absent listener.
+  let listener = newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_IP)
+  listener.bindUnix(path)
+  listener.listen()
+  setFilePermissions(path, {})
+  refusingSocketPath = path
+  path
+
+proc refusingRunQuotaEnv(): seq[(string, string)] =
+  ## The host endpoint policy pointed at `refusingRunQuotaSocket`: a process
+  ## that connects is refused by credentials, as one without the `runquota`
+  ## group is by `/run/runquota/runquotad.sock`.
+  @[
+    ("RUNQUOTA_SOCKET", refusingRunQuotaSocket()),
+    ("RUNQUOTA_ENDPOINT_OWNER_UID", $geteuid()),
+    ("RUNQUOTA_ENDPOINT_GROUP", $getegid())
+  ]
+
+proc hostedRunQuotaEnv(): seq[(string, string)] =
+  ## What every hosting request carries: the refusing endpoint and the
+  ## bypass, so whether the daemon may lease is never what a hosting test
+  ## measures (see the module comment).
+  refusingRunQuotaEnv() & @[("REPROBUILD_NO_RUNQUOTA", "1")]
+
+# The request's environment is this process's, overlaid by each command's:
+# leave no inherited RunQuota setting to decide for a case (the build
+# engine, for one, exports `REPROBUILD_NO_RUNQUOTA=1` to test edges, which
+# would make the negative control vacuous).
+for key in ["RUNQUOTA_STRICT", "REPROBUILD_NO_RUNQUOTA", "RUNQUOTA_SOCKET",
+            "RUNQUOTA_ENDPOINT_SCOPE", "RUNQUOTA_CLASS"]:
+  delEnv(key)
+
+proc daemonEnv(tempRoot: string;
+               runQuota: seq[(string, string)] = hostedRunQuotaEnv()):
+    seq[(string, string)] =
   @[
     ("REPRO_DAEMON_ENDPOINT", daemonEndpoint(tempRoot)),
     ("REPRO_DAEMON_STATE_DIR", daemonStateDir(tempRoot)),
     ("REPROBUILD_STORE_ROOT", tempRoot / "store")
-  ]
+  ] & runQuota
+
+proc envArgs(env: openArray[(string, string)]): seq[string] =
+  ## `env(1)` assignments for `env`.
+  env.mapIt(it[0] & "=" & it[1])
 
 proc stopDaemon(tempRoot: string) =
   discard runShell(shellCommand(@[publicReproBin(), "daemon", "stop"] &
@@ -141,12 +235,57 @@ proc daemonDiagnostics(tempRoot: string): string =
   if fileExists(daemonLogPath(tempRoot)):
     result.add("daemon log:\n" & readFile(daemonLogPath(tempRoot)) & "\n")
 
+const LiveSessionStates = ["accepted", "running", "cancelling", "watching",
+                           "idle"]
+  ## The states `repro daemon sessions` prints for a session that may still
+  ## write; any other (`unsupported`, `failed`, `succeeded`, `stopped`,
+  ## `cancelled`) is final.
+
+proc endedSessionLine(tempRoot, sessionId: string): string =
+  ## The `repro daemon sessions` line of `sessionId` when that session has
+  ## ended, "" while it is live or not listed. The line carries the session's
+  ## state and exit code.
+  let res = runShell(shellCommand(@[publicReproBin(), "daemon", "sessions"] &
+    daemonArgs(tempRoot)), repoRoot())
+  if res.code != 0:
+    return ""
+  for line in res.output.splitLines:
+    let fields = line.split('\t')
+    if fields.len >= 3 and fields[0] == sessionId and
+        fields[2] notin LiveSessionStates:
+      return line
+
+proc sessionEvents(tempRoot, sessionId: string): string =
+  ## The events of an ended watch session, replayed by attaching to it. They
+  ## carry the reason it ended: a decline's message is its terminal event,
+  ## while the session line keeps only the worker's generic status.
+  let res = runShell(shellCommand(@[publicReproBin(), "watch",
+    "--daemon=require", "--attach=" & sessionId], daemonEnv(tempRoot)),
+    repoRoot(), timeoutMs = 60_000)
+  "attach exit=" & $res.code & "\n" & res.output
+
 proc waitForFileContent(path, expected: string; tempRoot = "";
-                        timeoutSeconds = 120.0) =
+                        sessionId = ""; timeoutSeconds = 120.0) =
+  ## Wait for `path` to hold `expected`. With `sessionId`, the watch session
+  ## that is to write it is checked too, and a session that has ended fails
+  ## the wait at once with its line and its events: it can never write the
+  ## file.
   let deadline = epochTime() + timeoutSeconds
+  var nextSessionCheck = 0.0
   while epochTime() < deadline:
     if fileExists(path) and readFile(path) == expected:
       return
+    if sessionId.len > 0 and epochTime() >= nextSessionCheck:
+      nextSessionCheck = epochTime() + 0.5
+      let ended = endedSessionLine(tempRoot, sessionId)
+      if ended.len > 0:
+        # A last look: the session may have written the file and then ended.
+        if fileExists(path) and readFile(path) == expected:
+          return
+        checkpoint(daemonDiagnostics(tempRoot))
+        raise newException(IOError, "watch session " & sessionId &
+          " ended before " & path & " held " & expected.escape & ": " &
+          ended & "\n" & sessionEvents(tempRoot, sessionId))
     sleep(25)
   checkpoint("expected " & path & " to contain " & expected)
   if fileExists(path):
@@ -210,7 +349,7 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
         ["--detach"]), repoRoot())
       let sessionA = sessionIdFromDetached(outA)
       waitForFileContent(projectA / "dist" / "copied.txt", "a0\n", tempRoot,
-        timeoutSeconds = 600.0)
+        sessionA, timeoutSeconds = 600.0)
       discard waitForSessionsContains(tempRoot, sessionA & "\twatch\twatching")
 
       let outB = requireSuccess(watchCommand(projectB, tempRoot, "work-b",
@@ -219,7 +358,7 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
       check sessionA != sessionB
 
       waitForFileContent(projectB / "dist" / "copied.txt", "b0\n", tempRoot,
-        timeoutSeconds = 600.0)
+        sessionB, timeoutSeconds = 600.0)
       let active = waitForSessionsContains(tempRoot, "watching")
       check active.contains(sessionA)
       check active.contains(sessionB)
@@ -228,12 +367,14 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
 
       waitForTimestampBoundary()
       writeFile(projectA / "src" / "input.txt", "a1\n")
-      waitForFileContent(projectA / "dist" / "copied.txt", "a1\n", tempRoot)
+      waitForFileContent(projectA / "dist" / "copied.txt", "a1\n", tempRoot,
+        sessionA)
       check readFile(projectB / "dist" / "copied.txt") == "b0\n"
 
       waitForTimestampBoundary()
       writeFile(projectB / "src" / "input.txt", "b1\n")
-      waitForFileContent(projectB / "dist" / "copied.txt", "b1\n", tempRoot)
+      waitForFileContent(projectB / "dist" / "copied.txt", "b1\n", tempRoot,
+        sessionB)
       discard requireSuccess(shellCommand(@[
         publicReproBin(), "watch",
         "--daemon=require",
@@ -265,15 +406,12 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
         ["--detach"]), repoRoot())
       let sessionId = sessionIdFromDetached(detached)
       waitForFileContent(projectRoot / "dist" / "copied.txt", "r0\n", tempRoot,
-        timeoutSeconds = 600.0)
+        sessionId, timeoutSeconds = 600.0)
       discard waitForSessionsContains(tempRoot, sessionId & "\twatch\twatching")
 
       waitForTimestampBoundary()
       let attached = startProcess("env",
-        args = @[
-          "REPRO_DAEMON_ENDPOINT=" & daemonEndpoint(tempRoot),
-          "REPRO_DAEMON_STATE_DIR=" & daemonStateDir(tempRoot),
-          "REPROBUILD_STORE_ROOT=" & tempRoot / "store",
+        args = envArgs(daemonEnv(tempRoot)) & @[
           "PATH=" & getEnv("PATH"),
           publicReproBin(), "watch",
           "--daemon=require",
@@ -288,15 +426,19 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
         attached.close()
 
       writeFile(projectRoot / "src" / "input.txt", "r1\n")
-      waitForFileContent(projectRoot / "dist" / "copied.txt", "r1\n", tempRoot)
+      waitForFileContent(projectRoot / "dist" / "copied.txt", "r1\n", tempRoot,
+        sessionId)
       discard requireSuccess(shellCommand(@[
         publicReproBin(), "watch",
         "--daemon=require",
         "--stop=" & sessionId
       ], daemonEnv(tempRoot)), repoRoot())
 
-      let exitCode = attached.waitForExit()
+      # Read to the end of the pipe BEFORE waiting: the attach client replays
+      # every event of the session, which can exceed the pipe buffer, and a
+      # client blocked writing to a pipe nobody reads never exits.
       let output = drainStream(attached.outputStream)
+      let exitCode = attached.waitForExit()
       checkpoint(output)
       check exitCode == 0
       check output.contains("cycle 1 start initial")
@@ -304,6 +446,43 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
       check output.contains("daemon-hosted watch stopped")
       let stopped = waitForSessionsContains(tempRoot, "stopped")
       check stopped.contains(sessionId)
+
+    test "a declined daemon-hosted watch fails at once with the decline's reason":
+      # The negative control of the RunQuota isolation (module comment): the
+      # refusing endpoint the hosting cases carry, WITHOUT the bypass. The
+      # daemon declines the watch, as specified, and the wait for its output
+      # fails as soon as the session ends, with the daemon's reason, instead
+      # of running out its timeout.
+      let tempRoot = createTempDir("repro-daemon-m5-declined", "")
+      var daemon: owned(Process)
+      defer:
+        closeForegroundDaemon(daemon, tempRoot)
+        removeDir(tempRoot)
+      daemon = startForegroundDaemon(tempRoot)
+
+      let projectRoot = tempRoot / "project"
+      writeWatchProject(projectRoot, "daemonM5Declined", "x0\n")
+      let detached = requireSuccess(shellCommand(
+        watchCommand(projectRoot, tempRoot, "work", ["--detach"]).args,
+        daemonEnv(tempRoot, refusingRunQuotaEnv())), repoRoot())
+      let sessionId = sessionIdFromDetached(detached)
+      const TimeoutSeconds = 600.0
+      let started = epochTime()
+      var failure = ""
+      try:
+        waitForFileContent(projectRoot / "dist" / "copied.txt", "x0\n",
+          tempRoot, sessionId, timeoutSeconds = TimeoutSeconds)
+      except IOError as err:
+        failure = err.msg
+      let elapsed = epochTime() - started
+      checkpoint(failure)
+      check failure.contains("watch session " & sessionId & " ended before")
+      check failure.contains("\t64\t")
+      check failure.contains("daemon-hosted watch declined")
+      check failure.contains(refusingRunQuotaSocket())
+      # Far inside the timeout: the wait ended on the session, not the clock.
+      check elapsed < TimeoutSeconds / 4
+      check not fileExists(projectRoot / "dist" / "copied.txt")
 
     test "integration_daemon_watch_macos_kqueue":
       when defined(macosx):
@@ -317,10 +496,7 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
         let projectRoot = tempRoot / "project"
         writeWatchProject(projectRoot, "daemonM5Kqueue", "k0\n")
         let watcher = startProcess("env",
-          args = @[
-            "REPRO_DAEMON_ENDPOINT=" & daemonEndpoint(tempRoot),
-            "REPRO_DAEMON_STATE_DIR=" & daemonStateDir(tempRoot),
-            "REPROBUILD_STORE_ROOT=" & tempRoot / "store",
+          args = envArgs(daemonEnv(tempRoot)) & @[
             publicReproBin(), "watch", projectRoot,
             "--daemon=require",
             "--tool-provisioning=path",
