@@ -2637,7 +2637,7 @@ tests/integration/t_nim_convention_rekeys_on_observed_phase1_reads.nim	nim	3
 tests/integration/t_nim_package_path_handling.nim	nim	1
 tests/integration/t_nim_unittest_edge_reaches_declared_c_backend.nim	nim	1
 tests/integration/t_nitro_enclave_attestation_surface.nim	nim	27
-tests/integration/t_nix_builtin_edges_are_monitored.nim	nim	9
+tests/integration/t_nix_builtin_edges_are_monitored.nim	nim	11
 tests/integration/t_nix_daemon_ipc.nim	nim	9
 tests/integration/t_nix_daemon_provisioner.nim	nim	12
 tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim	nim	1

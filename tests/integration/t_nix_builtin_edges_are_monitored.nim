@@ -30,6 +30,15 @@
 ##     record (level 1), and an unrelated edge run after it in the same
 ##     build is still a hit. Falsifier: graded level 2, the session's cache
 ##     is off and that edge misses.
+##   * A PROXY THE EDGE'S OWN ENVIRONMENT NAMES IS AN INTERNET PEER
+##     (operator decision, 2026-12-07, a follow-up): a fetch through a
+##     proxy on 127.0.0.1 that the edge's own `env` names is level 1.
+##     Falsifier: a check that reads no proxy, or only the engine's
+##     environment, grades it level 2. A fetch from that same address with
+##     no proxy in the edge's own environment, while ANOTHER edge's `env`
+##     names it, stays level 2. Falsifier: a check that takes a proxy from
+##     any action's environment grades it level 1. The parser takes an
+##     exact address only (unit cases, which need no Nix).
 ##   * A PINNED FETCH IS KEPT once its path is in the store.
 ##   * THE ARCHIVE: its capture is its evidence, and its second run hits.
 ##   * ONLY ITS OWN PROCESS: an edge whose process argv is not the one its
@@ -55,6 +64,7 @@ import repro_core/nix_store_roots
 import repro_test_support
 import repro_test_support/reasoned_skip
 import repro_tool_profiles
+import repro_lock/identity
 
 const
   RepoMarker = "repro.nim"
@@ -114,14 +124,14 @@ proc explain(item: ActionResult) =
     checkpoint "  " & line
 
 const ProxyVariables = ["http_proxy", "https_proxy", "all_proxy",
-  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "no_proxy", "NO_PROXY"]
 
 proc clearProxies(): seq[(string, string)] =
   ## Remove the proxy variables from this process's environment, which the
-  ## edges' Nix inherits, and return them for `restoreProxies`. A proxy on
-  ## this host makes every fetch a connection to a LOCAL peer, which is
-  ## level 2 by design; the cases that need an internet peer reach it
-  ## directly.
+  ## edges' Nix inherits, and return them for `restoreProxies`. The cases
+  ## set the proxy they test in an edge's own `env`, and the others reach
+  ## their peer directly: a proxy the engine's environment names is the
+  ## edges' named proxy too, which would grade a local peer level 1.
   for name in ProxyVariables:
     if existsEnv(name):
       result.add((name, getEnv(name)))
@@ -144,27 +154,59 @@ proc githubReachable(): bool =
   code == 0
 
 type ServedFile = object
-  ## What `serveOnce` serves: one file's bytes, on a listening socket.
+  ## What `serveFile` serves: one file's bytes, on a listening socket.
   server: Socket
   body: string
   requests: int
+  answered: int
+    ## How many requests asked for a URL ending in `/served.tar.gz`: the
+    ## fetches, as opposed to the pokes that unblock the thread.
 
 proc serveFile(served: ptr ServedFile) {.thread.} =
   ## A minimal HTTP/1.0 server on loopback, for `requests` requests: it
   ## answers every request with the one file, then closes the connection.
+  ## It serves a proxy's request (`GET http://host/path`) the same way, so
+  ## it stands in for a forward proxy too.
   for _ in 1 .. served.requests:
     var client: Socket
     try:
       served.server.accept(client)
       var line = ""
+      var first = true
       while true:
         client.readLine(line, timeout = 10_000)
+        if first:
+          let words = line.split(' ')
+          if words.len >= 2 and words[1].endsWith("/served.tar.gz"):
+            atomicInc(served.answered)
+        first = false
         if line.len == 0 or line == "\r\L" or line == "\c\L": break
       client.send("HTTP/1.0 200 OK\r\LContent-Type: application/gzip\r\L" &
         "Content-Length: " & $served.body.len & "\r\L\r\L" & served.body)
       client.close()
     except CatchableError:
       discard
+
+proc stopServing(served: ptr ServedFile; port: Port;
+                 thread: var Thread[ptr ServedFile]) =
+  ## Unblock the server's remaining accepts, then wait for it.
+  for _ in 1 .. served.requests:
+    try:
+      let poke = dial("127.0.0.1", port)
+      poke.send("GET / HTTP/1.0\r\L\r\L")
+      poke.close()
+    except CatchableError:
+      break
+  joinThread(thread)
+
+proc gradedLevels(item: ActionResult): tuple[edge, session: bool] =
+  ## Whether `item`'s diagnostics name a level 1 loss of a built-in edge's
+  ## internet peer, and whether they name a level 2 (unknown-scope) loss.
+  for line in item.evidence.diagnostics:
+    if "a level 1 loss" in line:
+      result.edge = true
+    if "unknown-scope loss" in line:
+      result.session = true
 
 proc derivationExpression(): string =
   ## A derivation that needs nothing fetched: its name comes from the
@@ -397,6 +439,8 @@ suite "the built-in Nix edges are monitored":
       # on loopback, a service that reads this host's files) is a process
       # on this host, so a fetch from it stays a level 2 loss.
       # Falsifier: a check that accepts any `a.b.c.d:port` grades it level 1.
+      let proxies = clearProxies()
+      defer: restoreProxies(proxies)
       let tree = root / "tarball-src" / "served"
       createDir(tree)
       writeFile(tree / "file", "from loopback\n")
@@ -413,6 +457,8 @@ suite "the built-in Nix edges are monitored":
       var thread: Thread[ptr ServedFile]
       createThread(thread, serveFile, addr served)
       defer: server.close()
+      # Runs first: the thread holds `addr served` until it is joined.
+      defer: stopServing(addr served, port, thread)
       let local = expressionEdges("loopback",
         "let src = builtins.fetchTarball \"http://127.0.0.1:" & $port &
         "/served.tar.gz\"; in derivation { name = \"repro-t-loopback-\" + " &
@@ -430,15 +476,150 @@ suite "the built-in Nix edges are monitored":
           sawEdgeLoss = true
       check sawSessionLoss
       check not sawEdgeLoss
-      # Unblock the server's remaining accepts, then wait for it.
-      for _ in 1 .. 4:
-        try:
-          let poke = dial("127.0.0.1", port)
-          poke.send("GET / HTTP/1.0\r\L\r\L")
-          poke.close()
-        except CatchableError:
-          break
-      joinThread(thread)
+
+  test "the proxy an edge's own environment names is an internet peer":
+    skipUnlessNix:
+      # Operator decision, 2026-12-07 (a follow-up): for a recognised
+      # built-in Nix edge, a connection to the exact proxy address its own
+      # environment names is level 1; any other local peer stays level 2.
+      let proxies = clearProxies()
+      defer: restoreProxies(proxies)
+      let tree = root / "proxy-src" / "served"
+      createDir(tree)
+      writeFile(tree / "file", "via the proxy\n")
+      let tarball = root / "proxied.tar.gz"
+      check execCmd(quoteShellCommand(["tar", "-C", root / "proxy-src",
+        "-czf", tarball, "served"])) == 0
+      let server = newSocket()
+      server.setSockOpt(OptReuseAddr, true)
+      server.bindAddr(Port(0), "127.0.0.1")
+      server.listen()
+      let port = server.getLocalAddr()[1]
+      var served = ServedFile(server: server, body: readFile(tarball),
+        requests: 8)
+      var thread: Thread[ptr ServedFile]
+      createThread(thread, serveFile, addr served)
+      defer: server.close()
+      # Runs first: the thread holds `addr served` until it is joined.
+      defer: stopServing(addr served, port, thread)
+      let named = "http_proxy=http://127.0.0.1:" & $port
+      proc fetching(name, url: string): string =
+        "let src = builtins.fetchTarball \"" & url & "\"; in derivation " &
+        "{ name = \"repro-t-" & name & "-\" + builtins.substring 0 3 " &
+        "(builtins.readFile (src + \"/file\")); " &
+        "system = builtins.currentSystem; builder = \"/bin/sh\"; }\n"
+      # 1. Through the proxy its own `env` names (and nothing else does): a
+      # host name only the proxy resolves, so the one peer is the proxy.
+      var proxied = expressionEdges("proxied",
+        fetching("proxied", "http://repro-t-proxied.invalid/served.tar.gz"))
+      proxied.actions[^1].env.add(named)
+      let pid = proxied.actions[^1].id
+      let before = served.answered
+      let viaProxy = runWith(proxied.actions,
+        root / "cache-proxied").resultOf(pid)
+      explain(viaProxy)
+      check viaProxy.status == asSucceeded
+      # Not vacuous: the fetch did go through the proxy.
+      check served.answered > before
+      let graded = gradedLevels(viaProxy)
+      check graded.edge
+      check not graded.session
+      var namesProxy = false
+      for line in viaProxy.evidence.diagnostics:
+        if "a level 1 loss" in line and "http_proxy" in line:
+          namesProxy = true
+      check namesProxy
+      check "monitor-loss" in viaProxy.cachePublishSkipReason
+      # 2. The same address reached directly, its own environment naming no
+      # proxy, while ANOTHER edge's `env` names it: still a local peer.
+      var direct = expressionEdges("direct",
+        fetching("direct", "http://127.0.0.1:" & $port & "/served.tar.gz"))
+      var other = expressionEdges("other", derivationExpression())
+      other.actions[^1].env.add(named)
+      let did = direct.actions[^1].id
+      let oid = other.actions[^1].id
+      # The other edge is graded first, so a proxy remembered from it would
+      # be there when the direct fetch is graded.
+      direct.actions[^1].deps.add(oid)
+      let beforeDirect = served.answered
+      let run = runWith(other.actions & direct.actions, root / "cache-direct")
+      let named2 = run.resultOf(oid)
+      explain(named2)
+      check named2.status == asSucceeded
+      let unnamed = run.resultOf(did)
+      explain(unnamed)
+      check unnamed.status == asSucceeded
+      check served.answered > beforeDirect
+      let local = gradedLevels(unnamed)
+      check local.session
+      check not local.edge
+
+  test "a named proxy is an exact address in one of four variables":
+    # Unit cases of the parser (no Nix): only an IP literal with an
+    # explicit port names an exact address.
+    proc one(value: string): seq[NamedProxy] =
+      builtinEdgeNamedProxies(BuildAction(id: "u",
+        kind: bakForeignProvision, provisionArgv: @["nix"],
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        env: @["https_proxy=" & value]))
+    let proxies = clearProxies()
+    defer: restoreProxies(proxies)
+    check one("http://127.0.0.1:3128").len == 1
+    check one("127.0.0.1:3128").len == 1
+    check one("http://user:secret@127.0.0.1:3128/").len == 1
+    check one("http://[::1]:8080").len == 1
+    check one("http://localhost:3128").len == 0
+    check one("http://127.0.0.1").len == 0
+    check one("http://127.0.0.1:99999").len == 0
+    check one("http://127.0.0.1:0").len == 0
+    check one("").len == 0
+    let p = one("http://user:secret@127.0.0.1:3128/")
+    check p.len == 1 and p[0].variable == "https_proxy"
+    check isNamedProxyPeer("127.0.0.1:3128", p).len > 0
+    check isNamedProxyPeer("127.0.0.1:3129", p).len == 0
+    check isNamedProxyPeer("127.0.0.2:3128", p).len == 0
+    check isNamedProxyPeer("[::1]:8080", one("http://[::1]:8080")).len > 0
+    check isNamedProxyPeer("/tmp/127.0.0.1:3128", p).len == 0
+    # Only the four variables count; `all_proxy` names nothing here.
+    for variable in ["http_proxy", "https_proxy", "HTTP_PROXY",
+                     "HTTPS_PROXY"]:
+      check builtinEdgeNamedProxies(BuildAction(id: "u",
+        kind: bakForeignProvision, provisionArgv: @["nix"],
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        env: @[variable & "=http://127.0.0.1:1"])).len == 1
+    for variable in ["all_proxy", "ALL_PROXY", "ftp_proxy"]:
+      check builtinEdgeNamedProxies(BuildAction(id: "u",
+        kind: bakForeignProvision, provisionArgv: @["nix"],
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        env: @[variable & "=http://127.0.0.1:1"])).len == 0
+    # The last of duplicated entries wins, as in the launch overlay.
+    check builtinEdgeNamedProxies(BuildAction(id: "u",
+      kind: bakForeignProvision, provisionArgv: @["nix"],
+      governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+      env: @["https_proxy=http://127.0.0.1:3", "https_proxy=junk"])).len == 0
+    check builtinEdgeNamedProxies(BuildAction(id: "u",
+      kind: bakForeignProvision, provisionArgv: @["nix"],
+      governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+      env: @["https_proxy=junk", "https_proxy=http://127.0.0.1:3"])).len == 1
+    # Exact spellings only: no trimming, one `@` at most, and an
+    # IPv4-mapped form is not the IPv4 address.
+    check one(" http://127.0.0.1:3128").len == 0
+    check one("http://127.0.0.1:3128\t").len == 0
+    check one("1x://127.0.0.1:3128").len == 0
+    check one("socks5h://127.0.0.1:1080").len == 1
+    check one("http://a@b@127.0.0.1:3128").len == 0
+    check isNamedProxyPeer("[::ffff:127.0.0.1]:3128", p).len == 0
+    # The engine's environment is the base the edge's process inherits.
+    putEnv("http_proxy", "http://127.0.0.1:2")
+    check builtinEdgeNamedProxies(BuildAction(id: "u",
+      kind: bakForeignProvision, provisionArgv: @["nix"],
+      governingLockIdentity: lockIdentityOutsideSolvedGraph())).len == 1
+    # And the edge's own `env` overrides it, as the process sees it.
+    check builtinEdgeNamedProxies(BuildAction(id: "u",
+      kind: bakForeignProvision, provisionArgv: @["nix"],
+      governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+      env: @["http_proxy=http://localhost:2"])).len == 0
+    delEnv("http_proxy")
 
   test "an edge runs only its own process":
     skipUnlessNix:

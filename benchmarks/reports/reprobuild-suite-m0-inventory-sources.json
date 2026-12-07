@@ -58363,6 +58363,7 @@
         "repro_cli_support",
         "repro_core",
         "repro_local_store",
+        "repro_lock",
         "repro_test_support",
         "repro_tool_profiles"
       ],
@@ -58370,7 +58371,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_nix_builtin_edges_are_monitored.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
