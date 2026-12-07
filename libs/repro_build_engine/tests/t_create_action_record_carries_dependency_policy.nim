@@ -44,7 +44,7 @@ from repro_depfile import MakeDepfileFormatName
 
 proc decode(node: JsonNode): BuildAction =
   parseCreateActionRecord($node, "consumer.rbdyn", 2,
-    lockIdentityOutsideSolvedGraph())
+    lockIdentityOutsideSolvedGraph(), [])
 
 proc record(policy: JsonNode; cacheable = true): JsonNode =
   result = %*{

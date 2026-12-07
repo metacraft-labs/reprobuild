@@ -2428,6 +2428,7 @@ flag	repro internal runquota-helper	--pool
 flag	repro internal runquota-helper	--pool-capacity
 flag	repro internal runquota-helper	--pool-units
 flag	repro internal runquota-helper	--result
+flag	repro internal runquota-helper	--state-dependent-peak
 flag	repro internal runquota-helper	--stats
 flag	repro internal runquota-helper	--stderr-limit
 flag	repro internal runquota-helper	--stdout-limit

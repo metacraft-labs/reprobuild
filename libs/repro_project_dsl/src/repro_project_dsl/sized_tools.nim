@@ -120,3 +120,28 @@ func sizedWidthFor*(packageName, executableName, subcommand: string;
       return sized("-j")
   else:
     discard
+
+func stateDependentPeakFor*(packageName, executableName, subcommand: string;
+                            argumentNames: openArray[string]): bool =
+  ## Whether the edge a typed call records runs a tool whose PEAK MEMORY
+  ## DEPENDS ON STATE THE COMMAND DOES NOT NAME, so that RunQuota must not
+  ## cap it from its history (``BuildActionDef.stateDependentPeak``; RunQuota
+  ## protocol minor ``StateDependentPeakMinor``). Keyed as ``sizedWidthFor``.
+  ##
+  ## cargo is the case: its target directory decides whether a run compiles
+  ## every crate or finds them all fresh. Measured with cargo 1.95 on
+  ## codetracer's plugin host engine, a cold compile peaks at 1.3 GiB and an
+  ## up-to-date rerun at 25.4 MiB, with the same command line, so a cap
+  ## learned from the reruns killed the next compile. Every cargo subcommand
+  ## the typed tools
+  ## declare builds in that directory, and so does ``cargo nextest run``.
+  ## The test-binary edge (``cargo-test-binary``) runs a built binary and
+  ## keeps no state, so it is not one.
+  case packageName
+  of "cargo":
+    executableName == "cargo" and subcommand in ["build", "install", "test"]
+  of "cargo-nextest":
+    executableName == "cargo-nextest" and subcommand == "nextest" and
+      "run" in argumentNames
+  else:
+    false

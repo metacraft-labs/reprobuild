@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3486,
+    "nimTestBinaries": 3487,
     "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 878,
+    "pureUnitTests": 879,
     "staticallyDetectedRuntimeCompilerFlowTests": 170,
-    "testEntries": 3550
+    "testEntries": 3551
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -331,7 +331,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 35,
+      "count": 36,
       "defines": [],
       "dependencyShape": [
         "repro_dsl_stdlib",
@@ -373,7 +373,8 @@
         "libs/repro_dsl_stdlib/tests/t_s7_nim_c_declares_its_nimcache_as_derived.nim",
         "libs/repro_dsl_stdlib/tests/t_shell_entropy_is_not_blessed.nim",
         "libs/repro_dsl_stdlib/tests/t_shell_extra_env.nim",
-        "libs/repro_dsl_stdlib/tests/t_sized_typed_tools.nim"
+        "libs/repro_dsl_stdlib/tests/t_sized_typed_tools.nim",
+        "libs/repro_dsl_stdlib/tests/t_state_dependent_peak_actions.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1944,7 +1945,7 @@
       "graph-fixture": 33,
       "integration": 2003,
       "platform/destructive": 214,
-      "pure unit": 878,
+      "pure unit": 879,
       "unclassified": 422
     },
     "graphOwnedTestArtifacts": [
@@ -2165,9 +2166,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3486,
+    "nimTestBinaryCount": 3487,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3550
+    "testEntryCount": 3551
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -22448,6 +22449,24 @@
       "source": "libs/repro_dsl_stdlib/tests/t_solver_inputs_render_order_independent.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 13,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_state_dependent_peak_actions",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_state_dependent_peak_actions.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -73096,8 +73115,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_runquota_width_flag_and_frontier.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 15,
+      "sourceSuiteCount": 6,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

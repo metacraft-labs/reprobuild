@@ -402,7 +402,12 @@ nim-stackable-hooks
 # It also carries nested run/acquire sub-leases, a resizable lease's holder
 # narrowing itself (RQSP minor 21) and `--expect-mem` (minor 20). Its
 # flake.lock moves nim-shm-lease to 9e1cd2b (below).
-runquota=db54aaff872118a0829fb140f23a76d23c950e05
+# Moved to 810c791 (2026-12-07), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: a lease request may say its command's peak depends on state
+# outside the command (RQSP minor 24), and the daemon then caps it as a
+# command with no recorded maximum. Cargo edges send it, so an up-to-date
+# cargo run no longer teaches a cap that kills the next compile.
+runquota=810c7910f85524cc9c2943df83137fce2917ce72
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the

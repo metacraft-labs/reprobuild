@@ -205,6 +205,12 @@ template modeBTestOf(root: string): ModeBTest {.dirty.} =
     check build.widthFlag == "-j"
     check run.widthFlag == "-j"
     check run.cpuMinMilli == build.cpuMinMilli
+    # Neither edge is capped from its history: cargo's `target` decides how
+    # much a run compiles, so an up-to-date run's peak is no bound on the
+    # next compile. Mutation: the convention not passing
+    # `stateDependentPeak`.
+    check build.stateDependentPeak
+    check run.stateDependentPeak
 
     # A stamp waits for the run and declares the target's output.
     check targets["test"].actions.len == 2

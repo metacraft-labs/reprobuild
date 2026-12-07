@@ -463,6 +463,14 @@ type
       ## ``-j``, ``--workers``). The GRANTED width is passed with it at launch
       ## (``repro_runquota.applyGrantedWidth``); the argv the action is keyed
       ## on is the declared one. Empty: the command line is left alone.
+    stateDependentPeak*: bool
+      ## The command's tool keeps state between runs that decides how much
+      ## work a run does (cargo's target directory), so its lease asks
+      ## RunQuota never to cap it from the command's history
+      ## (``ReproResourceRequest.stateDependentPeak``). The engine mixes it
+      ## into no key: it changes how the action is capped, never what it
+      ## produces (a lowered edge's key still covers the DSL payload that
+      ## carries it, as it does the width fields).
     memoryBytes*: uint64
     commandStatsId*: string
     cacheable*: bool
@@ -4110,6 +4118,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
              cpuMilli = 1000'u32; memoryBytes = 0'u64;
              cpuMinMilli = 0'u32; cpuPreferredMilli = 0'u32;
              widthFlag = "";
+             stateDependentPeak = false;
              commandStatsId = ""; cacheable = false;
              weakFingerprint = weakFingerprintFromText(id);
              actionCachePolicy = ffpTimestamp;
@@ -4190,6 +4199,7 @@ proc action*(id: string; argv: openArray[string]; cwd = "";
     cpuMinMilli: cpuMinMilli,
     cpuPreferredMilli: cpuPreferredMilli,
     widthFlag: widthFlag,
+    stateDependentPeak: stateDependentPeak,
     memoryBytes: memoryBytes,
     commandStatsId: commandStatsId,
     cacheable: cacheable,
@@ -6457,6 +6467,9 @@ type
     poolUnits*: uint32
     cpuMilli*, cpuMinMilli*, cpuPreferredMilli*: uint32
     widthFlag*: string
+    stateDependentPeak*: bool
+      ## As `BuildAction.stateDependentPeak`. Not keyed, as for a lowered
+      ## edge.
     commandStatsId*: string
     cacheable*: bool
     actionCachePolicy*: FileFingerprintPolicy
@@ -6564,6 +6577,7 @@ proc createdAction*(spec: CreatedActionSpec;
     pool = spec.pool, poolUnits = spec.poolUnits, cpuMilli = spec.cpuMilli,
     cpuMinMilli = spec.cpuMinMilli, cpuPreferredMilli = spec.cpuPreferredMilli,
     widthFlag = spec.widthFlag,
+    stateDependentPeak = spec.stateDependentPeak,
     commandStatsId = spec.commandStatsId, cacheable = spec.cacheable,
     weakFingerprint = weakFingerprint, env = spec.env,
     envPassthrough = spec.envPassthrough,
@@ -6605,6 +6619,7 @@ proc createActionRecord*(spec: CreatedActionSpec): string =
   if spec.cpuPreferredMilli != 0'u32:
     node["cpuPreferredMilli"] = %spec.cpuPreferredMilli
   if spec.widthFlag.len > 0: node["widthFlag"] = %spec.widthFlag
+  if spec.stateDependentPeak: node["stateDependentPeak"] = %true
   if spec.commandStatsId.len > 0:
     node["commandStatsId"] = %spec.commandStatsId
   if spec.cacheable: node["cacheable"] = %true
@@ -6620,8 +6635,8 @@ proc createActionRecord*(spec: CreatedActionSpec): string =
 const CreatedActionFields = ["id", "argv", "cwd", "inputs", "outputs",
   "optionalOutputs", "deps", "env", "envPassthrough", "scratchDirs",
   "targetNames", "isolateHostEnvironment", "pool", "poolUnits", "cpuMilli",
-  "cpuMinMilli", "cpuPreferredMilli", "widthFlag", "commandStatsId",
-  "cacheable", "actionCachePolicy", "dependencyPolicy"]
+  "cpuMinMilli", "cpuPreferredMilli", "widthFlag", "stateDependentPeak",
+  "commandStatsId", "cacheable", "actionCachePolicy", "dependencyPolicy"]
   ## Every member a record may have. Any other is refused, not ignored: a
   ## misspelt `isolateHostEnvironment` would otherwise launch the action
   ## with the engine's whole environment and key it as if it had not.
@@ -6698,6 +6713,7 @@ proc parseCreatedActionSpec*(payload: string): CreatedActionSpec =
   result.cpuMinMilli = uintField("cpuMinMilli", 0'u32)
   result.cpuPreferredMilli = uintField("cpuPreferredMilli", 0'u32)
   result.widthFlag = stringField("widthFlag")
+  result.stateDependentPeak = boolField("stateDependentPeak")
   result.commandStatsId = stringField("commandStatsId")
   result.cacheable = boolField("cacheable")
   # The input-check policy, as a declared edge's `actionCachePolicy`:
@@ -20831,7 +20847,8 @@ proc startRunQuotaProcess(action: BuildAction; config: BuildEngineConfig;
     memoryBytes: action.memoryBytes,
     namedPool: action.pool,
     namedPoolUnits: action.poolUnits,
-    namedPoolCapacity: poolCapacity)
+    namedPoolCapacity: poolCapacity,
+    stateDependentPeak: action.stateDependentPeak)
   var command = preparedRunQuotaCommand(action.withWidthPlaceholders(), config)
   command.widthFlag = action.widthFlag
   let helper = if config.runQuotaCliPath.len > 0: config.runQuotaCliPath
@@ -20839,7 +20856,9 @@ proc startRunQuotaProcess(action: BuildAction; config: BuildEngineConfig;
   startProcess(helper, args = helperCliArgs(rq, command, resultPath,
     memoryCap), options = {poUsePath, poStdErrToStdOut})
 
-proc runQuotaRequest(action: BuildAction): ReproResourceRequest =
+proc runQuotaRequest*(action: BuildAction): ReproResourceRequest =
+  ## The lease request of an action launched inline (the helper path builds
+  ## the same request in ``startRunQuotaProcess``).
   ReproResourceRequest(
     label: action.id,
     commandStatsId: action.commandStatsId,
@@ -20848,7 +20867,8 @@ proc runQuotaRequest(action: BuildAction): ReproResourceRequest =
     cpuPreferredMilli: action.cpuPreferredMilli,
     memoryBytes: action.memoryBytes,
     namedPool: action.pool,
-    namedPoolUnits: action.poolUnits)
+    namedPoolUnits: action.poolUnits,
+    stateDependentPeak: action.stateDependentPeak)
 
 proc runQuotaCommand(action: BuildAction; config: BuildEngineConfig):
     ReproCommandSpec =

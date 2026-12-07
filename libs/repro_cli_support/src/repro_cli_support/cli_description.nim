@@ -2035,6 +2035,9 @@ proc runquotaHelperParams(): NimNode {.compileTime.} =
       help = "A `NAME=VALUE` entry of the command's environment"
     boolFlag isolatedEnv is bool,
       help = "Give the command only the `--env` entries"
+    boolFlag stateDependentPeak is bool,
+      help = "The command's peak depends on state it does not name: " &
+        "never cap it from its history"
     flag memoryCap is string,
       help = "The build's memory-cap policy, as the engine resolved it"
     pos command is seq[string], afterSeparator = true,

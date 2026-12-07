@@ -3605,6 +3605,10 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
     result.cpuMinMilli = payload.cpuMinMilli
     result.cpuPreferredMilli = payload.cpuPreferredMilli
     result.widthFlag = payload.widthFlag
+    # An action whose tool keeps state that decides its peak (cargo) asks
+    # RunQuota not to cap it from its history; applied here for the same
+    # reason as the width.
+    result.stateDependentPeak = payload.stateDependentPeak
     result.cacheEntryIdentity = payload.cacheEntryIdentity
     # M9.N Batch B: propagate the convention-supplied tool-identity
     # refs through to the engine-side ``BuildAction``. The engine
@@ -5720,7 +5724,11 @@ const
   # passthrough resolution and the stage-2 census both read this field,
   # and a census that answers differently cold and warm is not a
   # measurement.
-  LoweredGraphCacheVersion = 23'u16
+  LoweredGraphCacheVersion = 24'u16
+    # v24: ``BuildAction.stateDependentPeak`` (a byte) after the
+    # configuration roots. A v23 record decoded without it would cap a cargo
+    # edge from its history on the warm path only, so a compile after a run
+    # of up-to-date builds would be killed at a cap learned from those.
     # v23: after ``scratchEnv``, ``BuildAction.provisionArgv`` (a string
     # list), ``provisionMonitorRequired`` (a byte), ``entropyBlessedImages``
     # (a count, then image, spec and justification each) and
@@ -7293,6 +7301,7 @@ proc writeBuildAction(outp: var seq[byte]; action: BuildAction) =
     outp.writeString(root.path)
     outp.add(byte(ord(root.kind)))
     outp.writeStringSeq(root.credentials)
+  outp.add(if action.stateDependentPeak: 1'u8 else: 0'u8)
 
 proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
   result = BuildAction(
@@ -7423,6 +7432,11 @@ proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
     root.kind = LogicalRootKind(kindByte)
     root.credentials = readStringSeq(bytes, pos)
     result.configurationRoots.add(root)
+  let stateDependentByte = readByteValue(bytes, pos)
+  if stateDependentByte > 1'u8:
+    raiseEnvelopeError(eeMalformed,
+      "invalid lowered action state-dependent-peak sentinel")
+  result.stateDependentPeak = stateDependentByte == 1'u8
 
 proc encodeLoweredAction*(action: BuildAction): seq[byte] =
   ## One lowered action as the lowered-graph cache stores it.

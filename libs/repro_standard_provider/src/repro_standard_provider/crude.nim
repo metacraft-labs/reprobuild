@@ -259,10 +259,14 @@ proc registerCrudeTestTarget*(packageName, projectRoot: string;
                               testStampPath: string;
                               inputs: openArray[string];
                               widthFlag = "";
-                              deps: openArray[string] = []) =
+                              deps: openArray[string] = [];
+                              stateDependentPeak = false) =
   ## The delegated tool's test command as the non-default ``test`` target:
   ## a run action (sized by ``widthFlag``, monitored, failing the build when
-  ## the command fails) and a stamp action writing ``testStampPath``. Called
+  ## the command fails) and a stamp action writing ``testStampPath``.
+  ## ``stateDependentPeak`` marks the run action as one whose tool keeps
+  ## state that decides its peak (``BuildActionDef.stateDependentPeak``),
+  ## as for the build action of ``emitCrudeFragment``. Called
   ## from inside a fragment's build proc: by ``emitCrudeFragment``, and by a
   ## convention whose default target is not delegated but whose tests are.
   let testAction = buildAction(
@@ -275,7 +279,8 @@ proc registerCrudeTestTarget*(packageName, projectRoot: string;
     cacheable = true,
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "standard-provider.crude-test",
-    sizedBy = widthFlag)
+    sizedBy = widthFlag,
+    stateDependentPeak = stateDependentPeak)
   createDir(extendedPath(parentDir(testStampPath)))
   let stampAction = fs.stamp(
     output = testStampPath,
@@ -296,7 +301,8 @@ proc emitCrudeFragment*(projectRoot: string;
                        outputFiles: openArray[string] = [];
                        widthFlag = "";
                        testArgv: openArray[string] = [];
-                       testStampPath = ""):
+                       testStampPath = "";
+                       stateDependentPeak = false):
                          GraphFragment {.gcsafe.} =
   ## ``toolCacheDirs`` are directories the delegated tool owns for its own
   ## reuse (cargo's ``target``): pruned from the inputs like an output
@@ -306,7 +312,11 @@ proc emitCrudeFragment*(projectRoot: string;
   ## action that are files (a delegated build's answer about what it
   ## produced). ``widthFlag`` sizes the action: it asks RunQuota for a width
   ## range and the engine writes the granted width after that flag, in the
-  ## command (``sized_tools``).
+  ## command (``sized_tools``). ``stateDependentPeak`` says the delegated
+  ## tool's peak memory depends on state it keeps between runs (cargo's
+  ## ``target``, which is why it is one of ``toolCacheDirs``): the build and
+  ## test actions then ask RunQuota never to cap them from their history
+  ## (``BuildActionDef.stateDependentPeak``).
   ##
   ## ``testArgv``, when non-empty, is the delegated tool's test command
   ## (``cargo test ...``). It becomes a run action that waits for the build
@@ -361,7 +371,8 @@ proc emitCrudeFragment*(projectRoot: string;
         cacheable = true,
         dependencyPolicy = automaticMonitorPolicy(),
         commandStatsId = "standard-provider.crude",
-        sizedBy = widthFlag)
+        sizedBy = widthFlag,
+        stateDependentPeak = stateDependentPeak)
       # Single-action target: register exactly ONE alias so the engine's
       # "direct target alias" bookkeeping (libs/repro_cli_support) doesn't
       # complain about two distinct target names pointing at the same
@@ -373,6 +384,7 @@ proc emitCrudeFragment*(projectRoot: string;
       defaultTarget(target("default", action))
       if testArgvSeq.len > 0:
         registerCrudeTestTarget(packageName, projectRoot, testArgvSeq,
-          testStampPath, inputs, widthFlag, deps = @[action.id])
+          testStampPath, inputs, widthFlag, deps = @[action.id],
+          stateDependentPeak = stateDependentPeak)
     result = buildPackageFragment(pkg, request, registerAll,
       includeDefault = false)

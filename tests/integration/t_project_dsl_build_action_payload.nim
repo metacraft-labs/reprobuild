@@ -501,21 +501,31 @@ suite "project DSL build action payload":
     check image37[^4 .. ^1] == @[0'u8, 0, 0, 0]
     check image37[^20 .. ^5] == @[3'u8, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0]
-    # The current payload ends with the relocatable byte (v38), 0 for this
-    # action, right after the canonical work key. A version that appends
-    # another field fails here rather than quietly testing nothing at the
-    # boundary.
+    # The current payload (v42) ends, after the passthrough list (v36):
+    # the canonical work key (v37, an empty string: 4 bytes), the
+    # relocatable byte (v38), the empty package tool references and their
+    # empty kinds list (v39, a u32 count of zero each), the
+    # isolate-host-environment byte (v40), the empty scratch-environment
+    # list (v41, a u32 count of zero) and the state-dependent-peak byte
+    # (v42), each 0 for this action. The version is pinned beside it: a
+    # version that appends another field fails here rather than quietly
+    # testing nothing at the boundary.
+    check BuildActionPayloadVersion == 42'u16
     check currentImage[^1] == 0'u8
     check currentImage[^5 .. ^2] == @[0'u8, 0, 0, 0]
-    check currentImage[^21 .. ^6] == @[3'u8, 0, 0, 0, 0, 0, 0, 0,
+    check currentImage[^6] == 0'u8
+    check currentImage[^14 .. ^7] == @[0'u8, 0, 0, 0, 0, 0, 0, 0]
+    check currentImage[^15] == 0'u8
+    check currentImage[^19 .. ^16] == @[0'u8, 0, 0, 0]
+    check currentImage[^35 .. ^20] == @[3'u8, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0]
     var relocated = action
     relocated.relocatable = true
     let relocatedImage = encodeBuildActionPayload(relocated)
-    check relocatedImage[^1] == 1'u8
+    check relocatedImage[^15] == 1'u8
     check decodeBuildActionPayload(relocatedImage).relocatable
     var corrupt = relocatedImage
-    corrupt[^1] = 2'u8
+    corrupt[^15] = 2'u8
     expect BuildActionPayloadError:
       discard decodeBuildActionPayload(corrupt)
 

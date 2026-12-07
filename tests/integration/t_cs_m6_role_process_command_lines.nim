@@ -40,7 +40,8 @@ import std/[options, os, sequtils, strutils, unittest]
 
 import repro_cli_support/cli_program
 import repro_cli_support/daemon_cli
-from repro_cli_support/runquota_helper_cli import selectsRunQuotaHelper
+from repro_cli_support/runquota_helper_cli import selectsRunQuotaHelper,
+  helperRequestOf
 import repro_daemon_core
 import repro_runquota
 import repro_store_daemon
@@ -251,6 +252,21 @@ suite "CS-M6 round 8b: the role processes' command lines":
     check h.env == @["K=v=w", "EMPTY="]
     check h.isolatedEnv
     check h.command == @["cargo", "test", "--", "--help"]
+    # The request the helper rebuilds from those words is the one written,
+    # and it reaches RunQuota's request with the state-dependent-peak bit
+    # off; a marked request's words carry it through. Mutation:
+    # `helperRequestOf` not reading `stateDependentPeak`.
+    let rebuilt = helperRequestOf(h)
+    check rebuilt == request
+    check not h.stateDependentPeak
+    check not rebuilt.toRunQuotaRequest().stateDependentPeak
+    var marked = request
+    marked.stateDependentPeak = true
+    let m = parse(helperCliArgs(marked, command,
+      "/tmp/result.json")).internal.runquotaHelper
+    check m.stateDependentPeak
+    check helperRequestOf(m) == marked
+    check helperRequestOf(m).toRunQuotaRequest().stateDependentPeak
     # The per-user daemon, with every optional flag set.
     var daemon = defaultUserDaemonConfig()
     daemon.endpoint = "/run/user/1/repro/d.sock"

@@ -299,6 +299,28 @@ Each action has a command id of its own, so the rule that makes
 `runquota run` advisory for a command id derived from the program name
 does not apply to Reprobuild's actions.
 
+**Actions whose peak depends on state outside the command** get no cap
+from their history. cargo is the case: its target directory decides whether
+a run compiles every crate or finds them all fresh, so an up-to-date run
+peaks at about 25 MiB and the next run that compiles at well over 1 GiB,
+with the same command line. A cap learned from the fresh runs would kill
+the next compile. Such an action asks RunQuota for the cap of a command with
+no recorded maximum instead: the memory free when it starts, or a size
+declared with `runquota expect-growth` when that is larger. Its successful
+runs are still recorded. Every cargo action the standard library and the
+Rust convention create is marked this way (`cargo.build`, `cargo.install`,
+`cargo.test`, `cargo nextest run`, and the delegated cargo build and test of
+a workspace cargo builds as a whole). A recipe marks an action whose tool is
+incremental in the same way itself:
+
+```nim
+shell("cd engine && cargo build --release", stateDependentPeak = true)
+buildAction(id, call, ..., stateDependentPeak = true)
+withStateDependentPeak(action)   # any action already recorded, e.g. a typed call's
+```
+
+A RunQuota daemon too old to read the mark caps the action as before.
+
 * **Resolved once per build**, from the environment of the process running
   the build (for a build handed to the Reprobuild daemon, the caller's
   environment, which the daemon installs for the request), never from an

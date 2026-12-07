@@ -220,8 +220,18 @@ proc shell*(command: string; args: seq[string] = @[]; actionId = "";
             commandStatsId = "";
             extraEnv: openArray[(string, string)] = [];
             dependencyPolicy = automaticMonitorPolicy(
-              captureBreadth = mcbFullCapture)): BuildActionDef
+              captureBreadth = mcbFullCapture);
+            stateDependentPeak = false): BuildActionDef
     {.discardable.} =
+  ## ``stateDependentPeak``: the script runs a tool that keeps state between
+  ## runs which decides how much work a run does -- ``cargo build`` with a
+  ## kept target directory, an incremental compiler with its cache -- so a
+  ## run that found nothing to do says nothing about the next run's memory.
+  ## The edge then asks RunQuota never to cap it from the command's history
+  ## (``BuildActionDef.stateDependentPeak``); it is capped as a command with
+  ## no recorded maximum is, by the memory free when it starts. A shell
+  ## line cannot say what it runs, so only the recipe can set this.
+  ##
   ## ``extraEnv`` declares environment variables ON THIS ACTION. Two
   ## consequences, and the second is the one worth reaching for:
   ##
@@ -350,3 +360,5 @@ proc shell*(command: string; args: seq[string] = @[]; actionId = "";
       # so a caller that inspects it sees what the engine will see.
       result.packageToolIdentityRefs = declared
       result.packageToolIdentityRefKinds = kinds
+  if stateDependentPeak:
+    result = withStateDependentPeak(result)

@@ -1780,6 +1780,20 @@ type
       ## default) are the one-slot default of a single-process action. Set by
       ## ``buildAction`` for the standard library's parallel tools, never by a
       ## recipe; payload codec v33.
+    stateDependentPeak*: bool
+      ## The action's tool keeps state between runs that decides how much
+      ## work a run does (cargo's target directory), so its peak memory says
+      ## nothing about the next run's: RunQuota is asked never to cap it from
+      ## the command's history (RunQuota protocol ``StateDependentPeakBit``).
+      ## Set by ``buildAction`` for the typed tools that are
+      ## (``sized_tools.stateDependentPeakFor``), by the standard provider's
+      ## cargo conventions, and by a recipe for a shell edge whose tool is
+      ## incremental (``buildAction(stateDependentPeak = true)``,
+      ## ``shell(stateDependentPeak = true)``, ``withStateDependentPeak``).
+      ## It changes how the action is capped, never what it produces; like
+      ## the width fields it reaches the action's key only through the
+      ## payload that carries it, so setting it re-runs the edge once.
+      ## Payload codec v42.
     depfile*: string
     dynamicDepsFile*: string
     cacheable*: bool

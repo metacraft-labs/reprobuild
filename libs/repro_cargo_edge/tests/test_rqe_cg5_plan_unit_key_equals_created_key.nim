@@ -149,6 +149,12 @@ suite "a unit created from the units edge's record has planUnitEdges' key":
     check outcome.modeB
     check outcome.reason == "a [patch] table"
     check records(text) == @[modeB]
+    # The fallback is cargo over its kept `target`: its lease asks RunQuota
+    # not to cap it from its history, through the record as well: an
+    # up-to-date run's peak is no bound on the next compile. Mutation:
+    # `modeBBuildSpec` not setting it.
+    check modeB.stateDependentPeak
+    check records(text)[0].stateDependentPeak
 
   test "a refused plan cannot carry units":
     expect CargoPlanError:

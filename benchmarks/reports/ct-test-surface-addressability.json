@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22863,
-      "suite": 5376
+      "case": 22874,
+      "suite": 5380
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27211,
+      "nim-unittest": 27226,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28239,
+    "itemsTotal": 28254,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22863,
-    "casesAddressableThroughTheSurface": 21541,
+    "caseItemsInCatalog": 22874,
+    "casesAddressableThroughTheSurface": 21552,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22834,
+    "distinctCaseIdentities": 22845,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3469,
-      "compared": 3478,
+      "agree": 3470,
+      "compared": 3479,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3478,
+    "sourcesAddressableThroughTheSurface": 3479,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3486,
-    "trackedStaticCaseCount": 21957
+    "trackedNimSuiteSources": 3487,
+    "trackedStaticCaseCount": 21968
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "5481aa244c3cb51dce98715af4214cb0b2e8f3e6799aef75cf3d87deac4065a4"
+    "sha256": "49a5638c9c0506a562e7dfd08edb2445048b35adfc03162425a305264ed13838"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1174,6 +1174,7 @@
     "libs/repro_dsl_stdlib/tests/t_smoke_phase_e_requires_elevation.nim",
     "libs/repro_dsl_stdlib/tests/t_solver_inputs_canonical_under_random_permutations.nim",
     "libs/repro_dsl_stdlib/tests/t_solver_inputs_render_order_independent.nim",
+    "libs/repro_dsl_stdlib/tests/t_state_dependent_peak_actions.nim",
     "libs/repro_dsl_stdlib/tests/t_tarball_archive_detail_fields.nim",
     "libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim",
     "libs/repro_dsl_stdlib/tests/t_tool_input_check_policies.nim",

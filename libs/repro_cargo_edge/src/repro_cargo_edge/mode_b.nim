@@ -38,7 +38,9 @@ proc modeBBuildSpec*(id, helper, cargo, projectRoot, packageName: string;
   ## ``inputs`` are the workspace's files (the crude fallback's input set),
   ## which order and dirty-check it; its key comes from what the monitor
   ## records it reading. `target`, cargo's own incremental state, is neither
-  ## an input nor an output.
+  ## an input nor an output; because it decides how much a run compiles, the
+  ## edge asks RunQuota never to cap it from its history
+  ## (`stateDependentPeak`).
   result = initCreatedActionSpec(id, edgeCommand(helper,
     modeBProductsFile(projectRoot, packageName), @[cargo] & @ModeBBuildArgs))
   result.cwd = projectRoot
@@ -46,6 +48,7 @@ proc modeBBuildSpec*(id, helper, cargo, projectRoot, packageName: string;
   result.outputs = @[modeBProductsFile(projectRoot, packageName)]
   result.pool = "compile"
   result.widthFlag = "-j"
+  result.stateDependentPeak = true
   result.commandStatsId = ModeBStatsId
   result.cacheable = true
   result.policyKind = CreatedActionAutomaticMonitor

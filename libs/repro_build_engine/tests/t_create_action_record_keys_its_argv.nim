@@ -24,7 +24,7 @@ proc record(argv: openArray[string]; cwd = "/work"): BuildAction =
     "dependencyPolicy": {"kind": "automaticMonitor"}
   })
   parseCreateActionRecord(payload, "consumer.rbdyn", 2,
-    lockIdentityOutsideSolvedGraph())
+    lockIdentityOutsideSolvedGraph(), [])
 
 suite "create-action record keys its command line":
 
