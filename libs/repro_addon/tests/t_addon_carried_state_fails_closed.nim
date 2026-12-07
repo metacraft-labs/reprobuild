@@ -3717,7 +3717,8 @@ suite "a polkit grant to a disjunction of other accounts does not reach the acco
   # ``&&`` term that is a disjunction whose every operand is an excluding
   # subject term excludes the account. ubuntu-26.04's packagekit rule is
   # the case that made every service of that host reach everything.
-  # Falsifier: polkit-disjunction-unread.
+  # Falsifiers: polkit-disjunction-unread (F2) and guard-loose-operators-split
+  # (a condition with ||, ?: or , at its top level is not a conjunction).
   # Each case has carried state of its own: by this suite the shared backup
   # ``pendingRefused`` restores from has been consumed, and every apply
   # would be admitted whatever the rule says.
@@ -3778,7 +3779,15 @@ polkit.addRule(function(action, subject) {
     for cond in [
         "((subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) || subject.isInGroup(\"adm\"))",
         "!(subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\"))",
+        "(subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\") && subject.local)",
         "(subject.user != \"bob\" || subject.isInGroup(\"sudo\"))"]:
       checkpoint cond
       check refusedUnder(confinedNnp("f2n.service", ""), guarded(cond))
 
+  test "F2 audit: ||, ?: or , at a condition's top level keeps nothing out":
+    for cond in [
+        "subject.user == \"bob\" && action.id == \"x\" || true",
+        "subject.user == \"bob\" && action.id == \"x\" ? true : true",
+        "subject.user == \"bob\" && action.id == \"x\", true"]:
+      checkpoint cond
+      check refusedUnder(confinedNnp("f2o.service", ""), guarded(cond))

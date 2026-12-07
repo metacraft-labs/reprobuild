@@ -23,7 +23,9 @@
 ##   a top-level ``&&`` term that is a disjunction (``||``) all of whose
 ##   operands are such terms naming other accounts excludes it too, while a
 ##   disjunction with any other operand keeps nothing out (§13 decision 58,
-##   a privileged daemon's polkit grant, amended 2026-12-02, F2);
+##   a privileged daemon's polkit grant, amended 2026-12-02, F2). A
+##   condition with ``||``, ``?:`` or ``,`` at its top level is not a
+##   conjunction, and there only a whole-condition disjunction excludes;
 ## - an ``addAdminRule`` result, an array of ``"unix-user:<n>"`` and
 ##   ``"unix-group:<n>"`` identities, names an account it lists;
 ## - any other result expression, a ``polkit.Result`` used any other way,
@@ -277,6 +279,31 @@ proc subjectTerm(ts: seq[Tok]; name: var string): bool =
     return true
   false
 
+proc hasTopLevel(ts: seq[Tok]; ops: openArray[string]): bool =
+  ## Whether one of ``ops`` sits in ``ts`` outside every bracket.
+  var depth = 0
+  for k in ts:
+    if k.kind == tkPunct and k.text in ["(", "[", "{"]: inc depth
+    elif k.kind == tkPunct and k.text in [")", "]", "}"]: dec depth
+    elif depth == 0 and k.kind == tkPunct and k.text in ops: return true
+
+proc conjunctionTerms(cond: seq[Tok]): seq[seq[Tok]] =
+  ## The top-level ``&&`` terms of an ``if`` condition, each of which must
+  ## hold for the guarded result. A condition is a conjunction only when no
+  ## operator that binds more loosely than ``&&`` sits at its top level:
+  ## ``||``, ``?:`` (and ``??``, which this lexer splits into ``?``) and
+  ## ``,`` (https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Operator_precedence).
+  ## ``a && b || c`` is ``(a && b) || c``, true for every caller when ``c``
+  ## is, so splitting it at ``&&`` would let ``a`` exclude what ``c``
+  ## grants (A13 F2 audit). A condition that is one disjunction is a single
+  ## term, judged as a whole by ``excludingDisjunction``; any other such
+  ## condition has no term, and so excludes nothing.
+  let c = stripParens(cond)
+  when DaemonMutation != "guard-loose-operators-split":
+    if hasTopLevel(c, ["?", ","]): return
+    if hasTopLevel(c, ["||"]): return @[c]
+  splitTop(c, "&&")
+
 type DisjunctionVerdict = enum
   dxNone      ## not an excluding disjunction: it keeps nothing out
   dxExcludes  ## every operand names another account
@@ -338,7 +365,7 @@ proc judgeReturn(r: var JsReader; expr: seq[Tok]; guards: seq[seq[Tok]]) =
     return
   # A grant: excluded only by a guard term naming another account.
   for g in guards:
-    for term in splitTop(stripParens(g), "&&"):
+    for term in conjunctionTerms(g):
       var n: string
       if subjectTerm(term, n):
         if identityNames(r.a, n):

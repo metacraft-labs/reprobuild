@@ -590,6 +590,9 @@
 ## ``polkit-disjunction-unread``             a disjunction of excluding subject
 ##                                           terms keeps nothing out (F2,
 ##                                           decision 58 as amended 2026-12-02)
+## ``guard-loose-operators-split``           a polkit condition with ``||``,
+##                                           ``?:`` or ``,`` at its top level is
+##                                           split at ``&&`` anyway (F2 audit)
 ## ``template-live-by-name``                the live check reads a template
 ##                                           by its own name, which systemd
 ##                                           refuses (decision 135)
@@ -2366,6 +2369,7 @@ const
                           "boot-closure-reads-generation-dropins",
                           "polkit-subject-rebind-trusted",
                           "polkit-disjunction-unread",
+                          "guard-loose-operators-split",
                           "narrowed-live-set",
                           # A13 review round 8, §13 decision 135.
                           "template-live-by-name",
