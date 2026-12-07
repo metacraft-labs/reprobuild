@@ -76,6 +76,7 @@ import std/[json, net, os, osproc, sequtils, strtabs, streams, strutils,
 
 import repro_test_support
 import repro_cli_support/dev_session
+import repro_cli_support/session_process_owner
 import repro_dev_env_artifacts
 import repro_dev_env_engine
 when defined(posix):
@@ -951,6 +952,57 @@ suite "e2e_repro_dev_sessions":
     requirePidGone(helperPid)
     requireControlApiGone(httpBind)
     check not fileExists(readyPath)
+
+  test "e2e_supervisor_refuses_a_launch_without_its_activations_digest":
+    # Development-Environments-And-Control-API §"Concurrent Activations Of
+    # One Project", item 1: a supervisor reading the dev-env edge's SHARED
+    # artifact must be handed the digest of the generation its activation
+    # decoded. A launch that names an output directory and carries no digest
+    # cannot be checked, so it is refused rather than read unchecked -- the
+    # zero-filled field of a construction site that forgot it would
+    # otherwise reopen the very window the digest closes.
+    #
+    # In-process, like the duplicate-owner case above, because the condition
+    # is a launch configuration no CLI path produces any more: `repro up`
+    # always passes the digest. The artifact, the directory and the
+    # supervisor are real; nothing is started, so no resolver is needed.
+    let root = createTempDir("repro-session-no-digest-", "")
+    defer: removeDir(root)
+    let artifact = root / "dev-env.rbde"
+    writeDevEnvArtifact(artifact, DevEnvArtifact(projectRoot: root))
+    let sessionDir = root / "session"
+    var refusal = ""
+    try:
+      discard runDevSessionSupervisor(DevSessionSupervisorConfig(
+        outDir: root, artifactPath: artifact, projectRoot: root,
+        publicCliPath: reproBinary()), nil)
+    except ValueError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    check refusal.contains("without the digest")
+    check refusal.contains(root)
+    # Refused before any session state exists.
+    check not dirExists(sessionDir)
+    # Control: the same launch WITH the digest of the file passes the check
+    # and reaches ownership admission, where an existing owner record makes
+    # it stop. Without this, a check that refused every launch would pass.
+    createDir(sessionDir)
+    writeFile(sessionDir / "session.json", "existing session record")
+    let held = acquireSessionProcessLock(sessionDir / "supervisor.lock")
+    defer: held.release()
+    let bytes = readFile(artifact)
+    var admitted = ""
+    try:
+      discard runDevSessionSupervisor(DevSessionSupervisorConfig(
+        outDir: root, artifactPath: artifact, projectRoot: root,
+        artifactDigest: devEnvArtifactDigest(
+          bytes.toOpenArrayByte(0, bytes.high)),
+        publicCliPath: reproBinary()), nil)
+    except IOError as err:
+      admitted = err.msg
+    checkpoint("with digest: " & admitted)
+    check admitted.contains("session already has an owner")
+    check readFile(sessionDir / "session.json") == "existing session record"
 
   when isIoMonitorSupported:
     test "e2e_repro_up_down_supervises_real_services":
@@ -2335,6 +2387,7 @@ suite "e2e_repro_dev_sessions":
           supervisor.close()
         discard waitForStatus(metadataPath, "up", timeoutMs = 60000)
         check fileExists(state / "first.ready")
+        check not fileExists(state / "second.ready")
         check readFile(state / "starts.log") == "first-start\n"
         discard requireRepro(c, @["down", c.projectRoot])
         discard waitForStatus(metadataPath, "down")
