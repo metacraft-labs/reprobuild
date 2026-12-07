@@ -396,7 +396,13 @@ nim-stackable-hooks
 # comes back as a poll timeout instead of raising, which `repro_runquota`
 # already treats as no frame (`gpoNoFrame`). Only additions to the APIs used
 # here; the daemon pin and endpoint classification are unchanged.
-runquota=19a616f2ef07af100522ddce0d5fca948d7ffc83
+# Moved to db54aaf (2026-12-06), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: the daemon grants with the lease file off when its directory
+# (C:\ProgramData\runquota on Windows) does not exist, instead of refusing.
+# It also carries nested run/acquire sub-leases, a resizable lease's holder
+# narrowing itself (RQSP minor 21) and `--expect-mem` (minor 20). Its
+# flake.lock moves nim-shm-lease to 9e1cd2b (below).
+runquota=db54aaff872118a0829fb140f23a76d23c950e05
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the
@@ -437,8 +443,10 @@ nim-confutils=7ac80e942f9d63fd58097c356ef5c64fa2987109
 # flake.lock names it; e3254b7 is an ancestor. Moved 22e3100 -> 08a3f50 (2026-11-16)
 # with the runquota pin above, for the same reason; 22e3100 is an ancestor.
 # Moved c0ba8f7 -> 61c1b3b (2026-12-01) with the runquota pin above;
-# c0ba8f7 is an ancestor.
-nim-shm-lease=61c1b3b12c1e557fe8cb4c86ede591eef906f7ad
+# c0ba8f7 is an ancestor. Moved 61c1b3b -> 9e1cd2b (2026-12-07) with the
+# runquota pin above (db54aaf); 61c1b3b is an ancestor. 19a616f's flake.lock
+# already named 6e771af, which this pin had not followed.
+nim-shm-lease=9e1cd2b45860806a149e04e21d7036314ce486c7
 
 # The shared-actions repo, declared here as an ordinary sibling (GitHub
 # materialises a `uses: metacraft-labs/metacraft-github-actions/...@dev`
