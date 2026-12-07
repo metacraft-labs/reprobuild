@@ -9553,6 +9553,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_interface_artifacts_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim",
+    binary: "build/test-bin/t_recipe_compile_judges_io_mon_against_the_recipes_pins",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var fx: Fixture"),
+  TestSpec(
     source: "libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim",
     binary: "build/test-bin/t_recipe_compile_needs_no_nim_shm_queue",
     defines: @[],

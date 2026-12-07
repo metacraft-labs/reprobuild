@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22834,
-      "suite": 5370
+      "case": 22841,
+      "suite": 5371
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27176,
+      "nim-unittest": 27184,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28204,
+    "itemsTotal": 28212,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22834,
-    "casesAddressableThroughTheSurface": 21512,
+    "caseItemsInCatalog": 22841,
+    "casesAddressableThroughTheSurface": 21519,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22805,
+    "distinctCaseIdentities": 22812,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3463,
-      "compared": 3472,
+      "agree": 3464,
+      "compared": 3473,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3472,
+    "sourcesAddressableThroughTheSurface": 3473,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3480,
-    "trackedStaticCaseCount": 21928
+    "trackedNimSuiteSources": 3481,
+    "trackedStaticCaseCount": 21935
   },
   "schemaVersion": 2,
   "surface": {
@@ -1297,6 +1297,7 @@
     "libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim",
     "libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim",
+    "libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim",
