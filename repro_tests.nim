@@ -23773,6 +23773,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_a_class_refusal_is_judged_by_the_connect_that_failed.nim",
+    binary: "build/test-bin/t_a_class_refusal_is_judged_by_the_connect_that_failed",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "tests/integration/t_a_clean_workspace_pushes_without_a_diagnostic.nim",
     binary: "build/test-bin/t_a_clean_workspace_pushes_without_a_diagnostic",
     defines: @[],

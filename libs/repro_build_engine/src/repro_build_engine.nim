@@ -18185,7 +18185,8 @@ proc launchChildEnv(action: BuildAction;
   ##
   ## AN ACTION LAUNCHED UNDER A LEASE GETS ``0`` INSTEAD. Its environment
   ## names that lease in ``RUNQUOTA_PARENT_LEASE`` and its grant in
-  ## ``RUNQUOTA_PARENT_CPU_MILLI``, and the same layer sets this switch to
+  ## ``RUNQUOTA_PARENT_CPU_MILLI`` and ``RUNQUOTA_PARENT_MEMORY_BYTES``, and
+  ## the same layer sets this switch to
   ## ``0`` (``repro_runquota.withParentLease``, appended after this list, so
   ## it wins). An inner ``repro build`` there takes its actions' leases as
   ## SUB-LEASES of the action's lease: granted from that lease's width, never
@@ -26407,12 +26408,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     except CatchableError as err:
       runQuotaDaemonReachable = some(false)
       if config.fallbackToRunQuotaBypass:
+        # A failure after the connect (the pools' declaration, say) is not
+        # classified by the session open; with a class named it is a class
+        # refusal all the same (`runQuotaFailureUnderClass`), so it stops
+        # the build instead of falling back to unleased.
         let failure =
           if err of ReproRunQuotaConnectError:
             (ref ReproRunQuotaConnectError)(err).failure
           else:
-            RunQuotaEndpointFailure(kind: refOther, errorName: "error",
-              detail: err.msg)
+            runQuotaFailureUnderClass(RunQuotaEndpointFailure(kind: refOther,
+              errorName: "error", detail: err.msg))
         noteUnleasedFallback(failure)
         result = false
       else:

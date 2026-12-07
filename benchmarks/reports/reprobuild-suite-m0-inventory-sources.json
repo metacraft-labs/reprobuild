@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3481,
+    "nimTestBinaries": 3482,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 169,
-    "testEntries": 3545
+    "testEntries": 3546
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,7 +1941,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1999,
+      "integration": 2000,
       "platform/destructive": 213,
       "pure unit": 877,
       "unclassified": 423
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3481,
+    "nimTestBinaryCount": 3482,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3545
+    "testEntryCount": 3546
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -46485,6 +46485,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_class_refusal_is_judged_by_the_connect_that_failed",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_runquota",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_a_class_refusal_is_judged_by_the_connect_that_failed.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_clean_workspace_pushes_without_a_diagnostic",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -47024,7 +47044,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_refused_class_socket_stops_the_build.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -61320,7 +61340,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_repro_build_inside_a_lease_sub_leases.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -63171,7 +63191,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

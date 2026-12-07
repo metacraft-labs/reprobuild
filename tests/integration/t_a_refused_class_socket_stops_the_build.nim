@@ -26,12 +26,25 @@
 ##
 ## * the_probe_names_the_class_socket_and_refuses_to_run_unleased: the
 ##   helper path's probe classifies the failure as a class refusal, names
-##   the class socket (not the shared endpoint), says it was refused by this
-##   process's credentials, and the fallback decision is not to run.
-##   Mutations: the class refusal classified as `refOther` (kind, path and
-##   decision all fail); `byCredentials` not set (the credentials check
-##   fails, and the per-user daemon would no longer decline a request whose
-##   class socket refuses the daemon's own credentials).
+##   the class socket (not the shared endpoint), and the fallback decision
+##   is not to run. It is NOT a refusal of this process's credentials: the
+##   client's own trust check refused the 0000 socket before any connect,
+##   although `access(2)` on it says EACCES. Mutations: the class refusal
+##   classified as `refOther` (kind, path and decision all fail);
+##   `byCredentials` taken from `access(2)` on the class socket, as the
+##   engine did before (the credentials check fails). The kernel's own
+##   denial is in `t_a_class_refusal_is_judged_by_the_connect_that_failed`.
+## * an_undeclared_class_stops_the_helper_build_at_its_probe: a class with no
+##   socket, which the daemon refuses only at the session's registration on
+##   the shared socket. The helper path's probe registers a session when a
+##   class is named, so the build stops once, before any action. Mutation,
+##   and the engine before: the probe stopped at the Hello, answered
+##   "reachable", and each helper failed its own action.
+## * a_failure_after_the_connect_is_a_class_refusal_once_a_class_is_named:
+##   `runQuotaFailureUnderClass`, the engine's classification of a failure
+##   the session open did not classify, with a class named: a class
+##   refusal, by credentials when it was the kernel's `EACCES`. A unit check
+##   of the classification: no such failure can be made on demand.
 ## * a_refused_class_socket_stops_the_inline_build and
 ##   ..._helper_build: the engine's `runBuild`, with the unleased fallback
 ##   enabled as `repro build` runs it, raises once, before any action runs,
@@ -138,11 +151,13 @@ type ClassCase = object
   daemon: LoggedDaemon
   root, classSocket: string
 
-proc startRefusingClassDaemon(prefix: string): ClassCase =
+proc startRefusingClassDaemon(prefix: string; claim = ClassName;
+                              refuseClassSocket = true): ClassCase =
   ## A private daemon serving class `ci` beside its shared socket, whose
-  ## class socket refuses this process (mode 0000). `RUNQUOTA_SOCKET` names
-  ## the served shared socket and `RUNQUOTA_CLASS` the class. The caller
-  ## stops the daemon, removes `root` and unsets `RUNQUOTA_CLASS`.
+  ## class socket refuses this process (mode 0000) unless
+  ## `refuseClassSocket` is false. `RUNQUOTA_SOCKET` names the served shared
+  ## socket and `RUNQUOTA_CLASS` the class `claim`. The caller stops the
+  ## daemon, removes `root` and unsets `RUNQUOTA_CLASS`.
   doAssert geteuid() != 0, "root bypasses the socket's mode"
   scrubInheritedSupervisor()
   delEnv("RUNQUOTA_CLASS")
@@ -161,11 +176,12 @@ proc startRefusingClassDaemon(prefix: string): ClassCase =
     sleep(25)
   doAssert present(result.classSocket),
     "the daemon did not create " & result.classSocket
-  doAssert chmod(result.classSocket.cstring, Mode(0)) == 0
+  if refuseClassSocket:
+    doAssert chmod(result.classSocket.cstring, Mode(0)) == 0
   # The premise, measured: the shared socket serves this process.
   doAssert probeRunQuotaEndpoint().kind == refNone,
     "the shared socket does not serve this process"
-  putEnv("RUNQUOTA_CLASS", ClassName)
+  putEnv("RUNQUOTA_CLASS", claim)
 
 proc finish(c: ClassCase) =
   delEnv("RUNQUOTA_CLASS")
@@ -231,14 +247,18 @@ suite "a refused class socket stops the build":
     checkpoint "probe: " & $probe
     check $probe.kind == "refClassRefused"
     check probe.endpoint == c.classSocket
-    when compiles(runQuotaRefusedByCredentials(probe)):
-      # The one class refusal that depends on which process connects: the
-      # per-user daemon declines a request for it.
-      check runQuotaRefusedByCredentials(probe)
-    else:
-      checkpoint "this engine does not say whether the class socket " &
-        "refused this process's credentials"
-      fail()
+    # NOT A REFUSAL OF THIS PROCESS'S CREDENTIALS: under the private policy
+    # the client's own trust check refuses a socket of mode 0000 before any
+    # connect is made, so the kernel was never asked. `access(2)` on the
+    # path says EACCES all the same, which is why the engine must not ask
+    # it. The kernel's own denial, which is by credentials, is in
+    # `t_a_class_refusal_is_judged_by_the_connect_that_failed`.
+    var errnoOfAccess = 0'i32
+    if access(c.classSocket.cstring, W_OK) != 0:
+      errnoOfAccess = errno
+    check errnoOfAccess == EACCES
+    check "refusing mode 0000" in probe.detail
+    check not runQuotaRefusedByCredentials(probe)
     let decision = runQuotaUnleasedFallback(probe, strict = false)
     checkpoint "decision: " & $decision
     check not decision.run
@@ -263,6 +283,54 @@ suite "a refused class socket stops the build":
     check ("class " & ClassName & " refused") in run.output
     check "running the command without a lease" notin run.output
     check not run.ran
+
+  test "an_undeclared_class_stops_the_helper_build_at_its_probe":
+    # No socket for `gpu`: the client goes to the shared socket, whose
+    # daemon accepts the Hello and refuses only the session's registration
+    # for a class the host does not declare. The helper path's probe must
+    # see that refusal once, before any action launches; a probe that
+    # stopped at the Hello answered "reachable", and each helper then failed
+    # its own action.
+    let c = startRefusingClassDaemon("repro-class-undeclared-",
+      claim = "gpu", refuseClassSocket = false)
+    defer: c.finish()
+    let probe = probeRunQuotaEndpoint()
+    checkpoint "probe: " & $probe
+    check $probe.kind == "refClassRefused"
+    check not runQuotaUnleasedFallback(probe, strict = false).run
+    let build = engineBuild(c.root, inline = false)
+    check build.errorName.len > 0
+    check "class gpu refused" in build.message
+    check "not running the command" in build.message
+    check build.outputs == 0
+    check build.failedActions.len == 0
+
+  test "a_failure_after_the_connect_is_a_class_refusal_once_a_class_is_named":
+    # The session open classifies every failure of the connect and the
+    # registration; a failure after it (the engine's own steps before the
+    # first lease) reaches the fallback unclassified. With a class named it
+    # is a class refusal all the same, and a refusal of this process's
+    # credentials keeps saying so. This is the engine's classification
+    # itself (`runQuotaFailureUnderClass`): no such failure can be made to
+    # happen on demand against a real daemon.
+    putEnv("RUNQUOTA_CLASS", ClassName)
+    defer: delEnv("RUNQUOTA_CLASS")
+    when compiles(runQuotaFailureUnderClass(RunQuotaEndpointFailure())):
+      let after = runQuotaFailureUnderClass(RunQuotaEndpointFailure(
+        kind: refOther, errorName: "error", detail: "a step failed"))
+      check $after.kind == "refClassRefused"
+      check not after.byCredentials
+      check not runQuotaUnleasedFallback(after, strict = false).run
+      let refused = runQuotaFailureUnderClass(RunQuotaEndpointFailure(
+        kind: refRefused, endpoint: "/run/runquota/runquotad.sock",
+        errorName: "EACCES", detail: "Permission denied"))
+      check $refused.kind == "refClassRefused"
+      check refused.byCredentials
+      check runQuotaRefusedByCredentials(refused)
+    else:
+      checkpoint "this engine does not classify a failure after the " &
+        "connect under the class"
+      fail()
 
   test "with_no_class_the_same_daemon_builds":
     let c = startRefusingClassDaemon("repro-class-refused-control-")

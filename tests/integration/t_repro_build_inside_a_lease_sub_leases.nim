@@ -32,6 +32,11 @@
 ##   not call it safe for concurrent invocations: a sub-lease carries no
 ##   named pool, so the build gates its named pools alone. Mutation: the
 ##   report computing `concurrentInvocationsSafe` from `bypassed` alone.
+## * the_action_names_its_own_memory_over_an_inherited_one: under a
+##   `runquota run` whose environment carries a parent's memory
+##   (`RUNQUOTA_PARENT_MEMORY_BYTES`, 128 MiB), the action sees its own
+##   sub-lease's granted memory (0) there instead. Mutation: the engine not
+##   writing the variable lets the inherited 128 MiB through.
 ## * minimum_clamped_to_the_parent: under `runquota acquire --cpu 500` (half a
 ##   slot) the one-slot minimum of every action is clamped to 500 and the
 ##   build finishes on 500-milli sub-leases. Mutation: no clamp: the daemon
@@ -99,19 +104,21 @@ proc actionScript(runquotaCli, socket: string): string =
   "mkdir -p out\n" &
   "echo \"lease=${RUNQUOTA_PARENT_LEASE:-unset}\" > out/env.txt\n" &
   "echo \"cpu=${RUNQUOTA_PARENT_CPU_MILLI:-unset}\" >> out/env.txt\n" &
+  "echo \"mem=${RUNQUOTA_PARENT_MEMORY_BYTES:-unset}\" >> out/env.txt\n" &
   "RUNQUOTA_SOCKET=" & quoteShell(socket) &
     " RUNQUOTA_ENDPOINT_SCOPE=private " & quoteShell(runquotaCli) &
     " leases --json > out/leases.json\n" &
   "touch out/$1.done\n"
 
-proc readEnv(project: string): tuple[lease, cpu: string] =
+proc readEnv(project: string): tuple[lease, cpu, mem: string] =
   ## `lease` is the lease id `RUNQUOTA_PARENT_LEASE` names: the variable
   ## is spelled `<lease id>@<daemon run>`, and the run is not compared here.
   if not fileExists(project / "out" / "env.txt"):
-    return ("missing", "missing")
+    return ("missing", "missing", "missing")
   for line in readFile(project / "out" / "env.txt").splitLines:
     if line.startsWith("lease="): result.lease = line[6 .. ^1].split('@')[0]
     elif line.startsWith("cpu="): result.cpu = line[4 .. ^1]
+    elif line.startsWith("mem="): result.mem = line[4 .. ^1]
 
 proc readOr(path, missing: string): string =
   ## `path`'s contents, or `missing` when it cannot be read.
@@ -207,6 +214,42 @@ suite "repro build inside a RunQuota lease":
     check mine{"resources"}{"memory_bytes"}.getBiggestInt() == 0
     # The engine said what that lease was granted.
     check env.cpu == $mine{"resources"}{"cpu_milli"}.getBiggestInt()
+
+  test "the_action_names_its_own_memory_over_an_inherited_one":
+    # Under `runquota run` whose tree already carries a parent's memory
+    # (128 MiB here, as a supervisor that exports it would), the action sees
+    # the memory ITS OWN lease was granted, which a sub-lease holds none of:
+    # the engine writes `RUNQUOTA_PARENT_MEMORY_BYTES` beside the lease and
+    # CPU it names, replacing the inherited value. Mutation (the engine
+    # before): the variable was not written, so the run's 128 MiB reached
+    # the action beside the action's own lease.
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let daemon = startLoggedDaemon(repoRoot, 1000)
+    defer: daemon.stop()
+    let s = setUp("m26-mem-", daemon)
+    defer: removeDir(s.scratch)
+    const inherited = "134217728"
+    let run = daemon.runBounded(s.runquotaCli,
+      @[s.runquotaCli, "run", "--width", "1", "--stats-key", "outer-run",
+        "--", "env", "RUNQUOTA_PARENT_MEMORY_BYTES=" & inherited] &
+        reproBuildArgs(s.reproBin, s.project, s.scratch),
+      s.project, BoundSeconds, maxHostLeases = 1)
+    report(run)
+    check run.code == 0
+    let snapshot = readSnapshot(s.project)
+    check not snapshot.isNil
+    if snapshot.isNil: return
+    let env = readEnv(s.project)
+    checkpoint "action env: " & $env
+    check env.lease.allCharsInSet(Digits) and env.lease.len > 0
+    if not (env.lease.allCharsInSet(Digits) and env.lease.len > 0): return
+    let mine = snapshot.leaseById(parseBiggestInt(env.lease))
+    check not mine.isNil
+    if mine.isNil: return
+    check mine{"parent_lease_id"}.getBiggestInt() > 0
+    check env.mem != inherited
+    check env.mem == $mine{"resources"}{"memory_bytes"}.getBiggestInt()
 
   test "minimum_clamped_to_the_parent":
     scrubInheritedSupervisor()

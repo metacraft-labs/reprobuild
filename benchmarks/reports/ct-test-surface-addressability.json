@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22842,
-      "suite": 5373
+      "case": 22849,
+      "suite": 5374
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27187,
+      "nim-unittest": 27195,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28215,
+    "itemsTotal": 28223,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -458,11 +458,11 @@
       "sites": [
         {
           "file": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
-          "startLine": 160
+          "startLine": 170
         },
         {
           "file": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
-          "startLine": 301
+          "startLine": 392
         }
       ]
     },
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22842,
-    "casesAddressableThroughTheSurface": 21520,
+    "caseItemsInCatalog": 22849,
+    "casesAddressableThroughTheSurface": 21527,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22813,
+    "distinctCaseIdentities": 22820,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3464,
-      "compared": 3473,
+      "agree": 3465,
+      "compared": 3474,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3473,
+    "sourcesAddressableThroughTheSurface": 3474,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3481,
-    "trackedStaticCaseCount": 21936
+    "trackedNimSuiteSources": 3482,
+    "trackedStaticCaseCount": 21943
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "98880e5d312afbaed2df7324d945444ee38704998e98c2059f69ad992c04cc68"
+    "sha256": "3be3ca065c7854cd4588dbba116092c14ab3f123307d6d4ec7f58cfbeb9ef1fd"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2482,6 +2482,7 @@
     "tests/integration/t_a_behind_pin_skip_names_the_sibling_distance_and_remedy.nim",
     "tests/integration/t_a_bundle_says_when_a_project_pins_an_upstream_nim.nim",
     "tests/integration/t_a_changed_library_source_or_flag_is_never_a_hit.nim",
+    "tests/integration/t_a_class_refusal_is_judged_by_the_connect_that_failed.nim",
     "tests/integration/t_a_clean_workspace_pushes_without_a_diagnostic.nim",
     "tests/integration/t_a_commit_that_moves_no_sibling_does_not_touch_the_lock.nim",
     "tests/integration/t_a_committed_lock_never_records_a_local_path_as_a_url.nim",

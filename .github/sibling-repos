@@ -398,7 +398,12 @@ nim-stackable-hooks
 # reporting-only sub-leases, which the engine's nested builds use; parent and
 # bridge leases spelled `<lease id>@<run id>`; and a client under a parent
 # lease that refuses a daemon predating sub-leases (`subLeaseUpgradeRefusal`).
-runquota=e50181fd155f6f38820c6cd2678bb2d619bb77ce
+# Moved to 5538ff3 (2026-12-07), branch rq-heavy-work-class-refusal-errno on
+# runquota's `agents` tip 85f5d6c, with `runquota-src` in flake.lock: a class
+# refusal carries its cause, the path whose connect failed and its errno
+# (`ClassSocketRefusedError.cause`, `failedEndpoint`, `osError`). It has to
+# land on `agents` before this branch does.
+runquota=5538ff3ff433f84be50550dca8ef68c0e75daedd
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the
