@@ -10316,7 +10316,8 @@ proc runToolProvisioningGraph(edges: BootstrapToolGraph; toolStore: string;
         cacheHit = succeeded[action.id])
 
 proc ensureBootstrapToolchain*(mode: ToolProvisioningMode; storeRoot: string;
-                               publicCliPath = publicCliImagePath()) =
+                               publicCliPath = publicCliImagePath();
+                               bypassRunQuota = false) =
   ## `ensureBootstrapToolchainEnv`, with the compilers it realises run first
   ## as a bootstrap graph of their own (campaign M19 deliverable 5, part
   ## 5c-ii; Edge-Derived-Identities.md §5.4, the amendment "5c, the plan",
@@ -10328,6 +10329,10 @@ proc ensureBootstrapToolchain*(mode: ToolProvisioningMode; storeRoot: string;
   ## graph per compiler. A compiler the graph did not realise is realised
   ## there as before, and a failure is reported there, with its own
   ## diagnostic.
+  ##
+  ## ``bypassRunQuota`` is the calling invocation's own bypass
+  ## (``--no-runquota``): the graph is a step that invocation drives, so it
+  ## runs unleased too. ``$REPROBUILD_NO_RUNQUOTA`` bypasses either way.
   let toolStore =
     if storeRoot.len > 0: storeRoot
     else: getCurrentDir() / ".repro" / "tool-store"
@@ -10342,7 +10347,7 @@ proc ensureBootstrapToolchain*(mode: ToolProvisioningMode; storeRoot: string;
       stdoutLimit: 1024 * 1024,
       stderrLimit: 1024 * 1024,
       rebuildMissingOutputsOnCacheHit: true,
-      bypassRunQuota: runQuotaBypassedByEnv(),
+      bypassRunQuota: bypassRunQuota or runQuotaBypassedByEnv(),
       fallbackToRunQuotaBypass: true,
       inlineRunQuota: true,
       dryRun: false,
@@ -14522,7 +14527,7 @@ proc cacheAttributionLines*(item: ActionResult): seq[string] =
 proc applyRunEdgeDevEnv(actions: var seq[BuildAction];
                         snapshot: ProviderGraphSnapshot;
                         projectRoot, workRoot, publicCliPath: string;
-                        announce: bool)
+                        announce, bypassRunQuota: bool)
   ## Defined beside ``computePublicDevEnv``, which it needs; see there.
 
 proc runProjectGraph(g: BuildGraph; config: BuildEngineConfig):
@@ -15765,8 +15770,10 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   # MR5 — ensure a reprobuild-provisioned nim+gcc is on $REPRO_NIM_COMPILER /
   # $CC for the interface-extract step. See `ensureBootstrapToolchainEnv`
   # for the rationale. Bootstrap toolchain is cached in the per-user
-  # tool-store (shared across projects), not the per-build outDir.
-  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
+  # tool-store (shared across projects), not the per-build outDir. The
+  # build's own RunQuota bypass reaches it: it is a step the build drives.
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store",
+    bypassRunQuota = bypassRunQuota)
   let artifact = persistingExtractionFailure:
     extractInterfaceEdge(modulePath, interfacePath, stubPath,
       compileWorkDir, compileScratchDir, result.projectRoot, publicCliPath,
@@ -17270,7 +17277,8 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     # members of its ``test`` / ``bench`` collections), keyed by the
     # contribution's identity. A no-op unless the plan holds such an edge.
     applyRunEdgeDevEnv(scheduledActions, refresh.snapshot, projectRoot,
-      workRoot, publicCliPath, announce = progressMode != bpmQuiet)
+      workRoot, publicCliPath, announce = progressMode != bpmQuiet,
+      bypassRunQuota = bypassRunQuota)
     # Cross-Repo-Source-Consumption SC-4 (§4.3): a producer SOURCE change
     # rebuilds the consumer actions that READ it. Actions whose reads are
     # keyed (monitored, or built-in) get only the producer's realized
@@ -18554,7 +18562,16 @@ proc releaseAutoRunQuotaProcess*(process: var owned(Process))
 proc computePublicDevEnv(selection: DevEnvCliSelection;
                          publicCliPath: string;
                          renderShell = false;
-                         announce = false): DevEnvEdgeResult =
+                         announce = false;
+                         bypassRunQuota = false): DevEnvEdgeResult =
+  ## ``bypassRunQuota`` is the driving invocation's own RunQuota bypass (a
+  ## ``repro build --no-runquota`` realizing its run-edges' environment).
+  ## ``$REPROBUILD_NO_RUNQUOTA`` bypasses whether or not it is passed. A
+  ## bypassed activation neither starts nor adopts a daemon and launches
+  ## its edge's actions without a lease: ``--no-runquota`` is documented to
+  ## bypass RunQuota entirely, and that covers every step the build drives,
+  ## not only its graph's actions.
+  ##
   ## ``announce`` implements Interactive-UX-And-Progress.md Principle 1 for
   ## this edge: say what is about to happen, show live per-action progress
   ## while it happens, and end with what it did and how long it took.
@@ -18600,7 +18617,8 @@ proc computePublicDevEnv(selection: DevEnvCliSelection;
     progressCallback = proc(event: BuildProgressEvent) =
       printForeignProgress(final = false)
       progress.renderProgress(event)
-  var autoRunQuota = startAutoRunQuotaIfNeeded(runQuotaBypassedByEnv())
+  let activationBypassesRunQuota = bypassRunQuota or runQuotaBypassedByEnv()
+  var autoRunQuota = startAutoRunQuotaIfNeeded(activationBypassesRunQuota)
   defer: releaseAutoRunQuotaProcess(autoRunQuota)
   let toolProvisioning = requestedToolProvisioning(tpmUnspecified)
   # Per-tool overrides reach an activation through the environment and the
@@ -18621,7 +18639,8 @@ proc computePublicDevEnv(selection: DevEnvCliSelection;
   # CLI compile helper can prepare the catalog. Fetch outside the isolated
   # compile so network access and credentials belong to preparation.
   discard ensureLockPinnedCatalog(selection.modulePath, selection.projectRoot)
-  ensureBootstrapToolchain(toolProvisioning, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(toolProvisioning, resolveStoreRoot() / "tool-store",
+    bypassRunQuota = activationBypassesRunQuota)
   let monitor = publicDevEnvMonitor(publicCliPath)
   let config = DevEnvEdgeConfig(
     progressCallback: progressCallback,
@@ -18645,7 +18664,8 @@ proc computePublicDevEnv(selection: DevEnvCliSelection;
     toolProvisioning: toolProvisioning,
     toolProvisioningOverrides: toolProvisioningOverrides,
     renderShell: renderShell,
-    statsEnabled: selection.statsPath.len > 0)
+    statsEnabled: selection.statsPath.len > 0,
+    bypassRunQuota: activationBypassesRunQuota)
   try:
     result = computeDevEnvEdge(config)
   except CatchableError:
@@ -18680,7 +18700,7 @@ proc emitDevEnvDiagnostics(artifact: DevEnvArtifact): bool
 proc applyRunEdgeDevEnv(actions: var seq[BuildAction];
                         snapshot: ProviderGraphSnapshot;
                         projectRoot, workRoot, publicCliPath: string;
-                        announce: bool) =
+                        announce, bypassRunQuota: bool) =
   ## Give the run-edges of a package that declares ``devEnv:`` that
   ## environment. ``repro_cli_support/dev_env_run_edges`` states which
   ## edges, how the values merge and how they are keyed.
@@ -18696,6 +18716,11 @@ proc applyRunEdgeDevEnv(actions: var seq[BuildAction];
   ## reports an error diagnostic, stops the build before any action runs:
   ## running the edge without it would be the very defect this exists to
   ## remove, a verdict that depends on the shell ``repro`` came from.
+  ##
+  ## ``bypassRunQuota`` is the build's: a ``--no-runquota`` build realizes
+  ## the environment without RunQuota too. The realization is a step the
+  ## build drives, and inside an admitted step its own lease would wait on a
+  ## budget the enclosing lease is holding.
   var aliases = DirectTargetAliases(
     byAction: initTable[string, string](),
     rankByAction: initTable[string, int]())
@@ -18725,7 +18750,8 @@ proc applyRunEdgeDevEnv(actions: var seq[BuildAction];
   try:
     # Announced like any activation (a cold one evaluates a flake), unless
     # this build was asked to be quiet.
-    edge = computePublicDevEnv(selection, publicCliPath, announce = announce)
+    edge = computePublicDevEnv(selection, publicCliPath, announce = announce,
+      bypassRunQuota = bypassRunQuota)
   except CatchableError as error:
     restoreBootstrapToolchainEnv(toolchainEnv)
     raise newException(ValueError,
@@ -37302,7 +37328,9 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
   # MR5 — see executeBuildTarget for the bootstrap toolchain rationale.
-  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store",
+    bypassRunQuota =
+      effectiveProviderCompileRunQuotaBypass(bypassRunQuotaExplicit))
   var inspectionStats: BuildStats
   # The interface edge follows the same runquota policy as the one
   # ``executeBuildTarget`` runs: an explicit or environment bypass skips the
@@ -37644,7 +37672,9 @@ proc refreshRecipeProviderSnapshot(target: string;
   let stubPath = outDir / "project-interface.nim"
   let compileWorkDir = reprobuildLibraryWorkDir()
   let compileScratchDir = outDir / "provider-work"
-  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store")
+  ensureBootstrapToolchain(mode, resolveStoreRoot() / "tool-store",
+    bypassRunQuota =
+      effectiveProviderCompileRunQuotaBypass(bypassRunQuotaExplicit))
   var snapshotStats: BuildStats
   # Same runquota policy as ``prepareBuildGraphInspection``'s interface edge.
   let artifact = extractInterfaceEdge(modulePath, interfacePath, stubPath,

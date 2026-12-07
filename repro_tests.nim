@@ -20653,6 +20653,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_dev_env_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/dev-env/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted.nim",
+    binary: "build/test-bin/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: runSaturatedRunQuotaHolderRole()"),
+  TestSpec(
     source: "tests/e2e/dev-env/t_e2e_provider_dev_env_implicit_floor.nim",
     binary: "build/test-bin/t_e2e_provider_dev_env_implicit_floor",
     defines: @[],
