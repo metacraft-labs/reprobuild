@@ -6065,6 +6065,9 @@ proc sdkIsSourceCheckout(sdkRoot: string): bool =
   sdkRoot.len > 0 and (dirExists(extendedPath(sdkRoot / ".git")) or
     fileExists(extendedPath(sdkRoot / ".git")))
 
+var rejectedSiblingPinNotices {.threadvar.}: HashSet[string]
+  ## The rejected-pin notices `sdkPinnedSiblingRevision` has printed.
+
 proc sdkPinnedSiblingRevision(sdkRoot, name: string): string =
   ## The revision the SDK at ``sdkRoot`` pins for the sibling directory
   ## ``name``, read exactly as `config.nims`'s `pinnedSiblingRevision` reads
@@ -6075,9 +6078,23 @@ proc sdkPinnedSiblingRevision(sdkRoot, name: string): string =
       if fileExists(extendedPath(path)): readFile(extendedPath(path)) else: ""
     except CatchableError: ""
   if sdkRoot.len == 0: return ""
-  pinnedSiblingRevisionIn(textOf(sdkRoot / "repro.lock"),
+  let checked = pinnedSiblingRevisionCheckedIn(textOf(sdkRoot / "repro.lock"),
     flakeLockDirectPins(textOf(sdkRoot / "flake.lock")),
     textOf(sdkRoot / ".github" / "sibling-repos"), name)
+  if checked.rejected.len > 0:
+    # Treated as pinning nothing, and said once per record: the value is not
+    # a commit id (nor, in `.github/sibling-repos`, a branch name), so it is
+    # neither handed to git nor printed in a command to run.
+    let notice = "repro: notice: " & sdkRoot / checked.source & " pins '" &
+      name & "' at " & checked.rejected.escape() & ", which is not a " &
+      "commit id" & (if checked.source == ".github/sibling-repos":
+        " or a branch name" else: "") & "; treated as pinning nothing"
+    if not rejectedSiblingPinNotices.containsOrIncl(notice):
+      try:
+        stderr.writeLine(notice)
+      except IOError:
+        discard
+  checked.pin
 
 proc recipeRepositoryRoot*(modulePath: string): string =
   ## The repository a recipe module lies in: the nearest directory, the
@@ -6097,8 +6114,29 @@ proc recipeRepositoryRoot*(modulePath: string): string =
     dir = parent
   ""
 
+var currentBuildProjectRoot {.threadvar.}: string
+  ## The root of the project the running build is for, while it compiles the
+  ## recipe of a cross-repo PRODUCER of that project
+  ## (`withBuildProjectRoot`): the consumer, as the build names it
+  ## (`repro build`'s project root, handed to the extraction helper as
+  ## `--build-project-root`). "" otherwise.
+
+template withBuildProjectRoot*(root: string; body: untyped) =
+  ## Run ``body`` with ``root`` as the project the build is for
+  ## (`currentBuildProjectRoot`), so the recipe compiles it runs judge a
+  ## workspace sibling the producer's own repository does not pin against
+  ## the consumer's pin (`siblingPinAuthority`). An empty ``root`` changes
+  ## nothing.
+  let savedBuildProjectRoot = currentBuildProjectRoot
+  if root.len > 0:
+    currentBuildProjectRoot = root
+  try:
+    body
+  finally:
+    currentBuildProjectRoot = savedBuildProjectRoot
+
 proc siblingPinAuthority(sdkRoot, recipeRoot, envName,
-    siblingName: string): tuple[root, pin: string] =
+    siblingName: string; buildRoot = ""): tuple[root, pin: string] =
   ## The tree whose pin a workspace sibling ``siblingName`` of package
   ## ``envName`` is judged against, and that pin.
   ##
@@ -6116,15 +6154,30 @@ proc siblingPinAuthority(sdkRoot, recipeRoot, envName,
   ## runquota was judged the same way (codetracer 607f48d9936 pins
   ## 8160685d8856, the engine 19a616f2ef07).
   ##
-  ## A recipe repository that does not pin the sibling, and the engine's
-  ## own recipe, keep ``sdkRoot``'s pin.
-  if recipeRoot.len > 0 and
-      cmpPaths(os.normalizedPath(absolutePath(recipeRoot)),
+  ## When the recipe's repository does not pin the sibling, the project the
+  ## build is for (``buildRoot``: the consumer, when the recipe is one of its
+  ## cross-repo producers) is asked next. A producer such as isonim pins
+  ## none of io-mon and its libraries; judged against the engine's pin, the
+  ## io-mon sibling at codetracer's pin was replaced by the engine's copy and
+  ## codetracer's build was refused while loading isonim (measured
+  ## 2026-12-07, engine built from reprobuild c4b3f27b40, codetracer
+  ## 607f48d9936).
+  ##
+  ## Only when neither pins the sibling, and for the engine's own recipe
+  ## (any reprobuild tree's), does ``sdkRoot``'s pin apply.
+  proc otherThanSdk(root: string): bool =
+    root.len > 0 and
+      cmpPaths(os.normalizedPath(absolutePath(root)),
         os.normalizedPath(absolutePath(sdkRoot))) != 0 and
-      not workDirIsReprobuildTree(recipeRoot):
+      not workDirIsReprobuildTree(root)
+  if otherThanSdk(recipeRoot):
     let pin = sdkPinnedSiblingRevision(recipeRoot, siblingName)
     if pin.len > 0:
       return (recipeRoot, pin)
+    if otherThanSdk(buildRoot):
+      let buildPin = sdkPinnedSiblingRevision(buildRoot, siblingName)
+      if buildPin.len > 0:
+        return (buildRoot, buildPin)
   (sdkRoot, sdkPinnedSiblingRevision(sdkRoot, siblingName))
 
 proc packageCheckoutOf(packageRoot: string): string =
@@ -6174,12 +6227,12 @@ proc observeSiblingCheckout*(checkout, pin: string;
     result.dirtyKnown = true
     result.dirty = status.output.strip().len > 0
   result.atOrAhead = siblingGitQuery(checkout,
-    ["merge-base", "--is-ancestor", pin, "HEAD"]).code == 0
+    ["merge-base", "--is-ancestor", "--end-of-options", pin, "HEAD"]).code == 0
   if not result.atOrAhead:
     # A pin the sibling never fetched is not an ancestor either; the report
     # then says to fetch it (`SiblingObservation.pinMissing`).
     result.pinMissing = siblingGitQuery(checkout,
-      ["cat-file", "-e", pin]).code != 0
+      ["cat-file", "-e", "--end-of-options", pin]).code != 0
 
 proc staleSiblingRefusal(sdkRoot, envName, marker, checkout, pin,
     why: string): string =
@@ -6192,7 +6245,8 @@ proc staleSiblingRefusal(sdkRoot, envName, marker, checkout, pin,
     sdkRoot & " pins '" & siblingName & "' at " & pin & ", but " & why &
     ", and $" & envName & " names no tree of the pin; compiling against " &
     "it would not compile what " & sdkRoot & " builds. Check the sibling " &
-    "out at the pin (`git -C " & quoteShell(checkout) & " checkout " & pin &
+    "out at the pin (`git -C " & quoteShell(checkout) & " checkout " &
+    quoteShell(pin) &
     "`), or set " & envName & " to a tree of that revision (the " &
     "development shell exports it), or set " & SiblingPolicyEnvVar &
     "=sibling to compile against the checkout as it is"
@@ -6282,7 +6336,8 @@ proc staleSiblingRoot(identity: EngineSourceIdentity; sdkRoot, envName,
         built & ", the tree this engine was built with for the revision " &
         pin & " its sources (" & sdkRoot & ") pin, instead of the sibling " &
         checkout & ": " & why & ". Check the sibling out at or after the " &
-        "pin (`git -C " & quoteShell(checkout) & " checkout " & pin &
+        "pin (`git -C " & quoteShell(checkout) & " checkout " &
+        quoteShell(pin) &
         "`), or set " & SiblingPolicyEnvVar & "=sibling to compile " &
         "against it as it is")
       return built
@@ -6292,7 +6347,7 @@ proc staleSiblingRoot(identity: EngineSourceIdentity; sdkRoot, envName,
 proc resolveSiblingFirstPackagePath*(sdkRoot, envName: string;
     candidates: openArray[string]; marker: string;
     builtCandidate: string; identity: EngineSourceIdentity;
-    notices: var seq[string]; recipeRoot = ""): string =
+    notices: var seq[string]; recipeRoot = ""; buildRoot = ""): string =
   ## One package of `SiblingFirstPackageEnvNames`, resolved to EXACTLY ONE
   ## root: the sibling checkout (the first of ``candidates`` holding
   ## ``marker``) or the tree `$<envName>` names, as `chooseSiblingSource`
@@ -6328,7 +6383,8 @@ proc resolveSiblingFirstPackagePath*(sdkRoot, envName: string;
   let checkoutSdk = sdkIsSourceCheckout(sdkRoot)
   let authority =
     if sibling.len > 0:
-      siblingPinAuthority(sdkRoot, recipeRoot, envName, siblingName)
+      siblingPinAuthority(sdkRoot, recipeRoot, envName, siblingName,
+        buildRoot)
     else: (root: sdkRoot, pin: sdkPinnedSiblingRevision(sdkRoot, siblingName))
   let pin = authority.pin
   let envPinPresent = explicitPath.len > 0 and sibling.len > 0 and
@@ -6396,7 +6452,7 @@ proc isWorkspaceSiblingCheckout(checkout, sdkRoot: string;
 
 proc pinCheckedSiblingRoot(identity: EngineSourceIdentity; sdkRoot,
     envName, marker, resolved: string; workspaceRoots: openArray[string];
-    notices: var seq[string]; recipeRoot = ""): string =
+    notices: var seq[string]; recipeRoot = ""; buildRoot = ""): string =
   ## The sibling-source policy for a package the recipe compile resolves in
   ## the PLAIN order (`resolveBootstrapPackagePath`, `resolveRunquotaRoot`:
   ## the caller's `$<PKG>_SRC` first, then the sibling): it keeps that
@@ -6432,7 +6488,7 @@ proc pinCheckedSiblingRoot(identity: EngineSourceIdentity; sdkRoot,
   # The pin is ``recipeRoot``'s when another project's recipe pins the
   # sibling (`siblingPinAuthority`), else ``sdkRoot``'s.
   let authority = siblingPinAuthority(sdkRoot, recipeRoot, envName,
-    checkout.extractFilename())
+    checkout.extractFilename(), buildRoot)
   let pin = authority.pin
   if pin.len == 0:
     return
@@ -6690,7 +6746,8 @@ proc mixedPackageClosureRefusal(dependent, library: ResolvedBootstrapPackage;
 proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
     consumerParent: string; identity: EngineSourceIdentity;
     configurationRoots: openArray[string] = [];
-    recipeRoot = ""): SiblingPackagePaths =
+    recipeRoot = ""; buildRoot = currentBuildProjectRoot):
+    SiblingPackagePaths =
   ## `bootstrapSiblingPackagePathFlags`, judged against ``identity`` (which
   ## tree this engine was built from, `runningEngineSourceIdentity`) and
   ## returning its notices instead of printing them -- the seam a test uses
@@ -6710,6 +6767,10 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
   ## (`recipeRepositoryRoot`), "" when unknown. A workspace sibling is
   ## judged against that repository's pin when it pins one
   ## (`siblingPinAuthority`), not against ``reprobuildRoot``'s.
+  ##
+  ## ``buildRoot``: the project the build is for, when the recipe is one of
+  ## its cross-repo producers (`withBuildProjectRoot`). A sibling the
+  ## recipe's repository does not pin is judged against its pin next.
   ## MR14 — produce the ``--path:`` flags for the source-only sibling
   ## dependencies that ``reprobuild/config.nims`` lines 126-192 register
   ## via ``addPackagePath``. The list MUST stay in sync with config.nims
@@ -6925,7 +6986,7 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
         resolved = resolveSiblingFirstPackagePath(reprobuildRoot,
           spec.envName, spec.candidates, spec.marker,
           builtSourcePackageRoot(spec.envName), identity, notices,
-          recipeRoot)
+          recipeRoot, buildRoot)
       except SiblingSourceUnavailableError as err:
         refuse(err.msg)
         continue
@@ -6935,7 +6996,7 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
           spec.envName, spec.marker,
           resolveBootstrapPackagePath(spec.envName, spec.candidates,
             spec.marker, builtSourcePackageRoot(spec.envName)),
-          workspaceRoots, notices, recipeRoot)
+          workspaceRoots, notices, recipeRoot, buildRoot)
       except SiblingSourceUnavailableError as err:
         refuse(err.msg)
         continue
@@ -6966,7 +7027,7 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
     runquotaRoot = pinCheckedSiblingRoot(identity, reprobuildRoot,
       "RUNQUOTA_SRC", "libs" / "runquota_core" / "src" / "runquota_core.nim",
       resolveRunquotaRoot(reprobuildRoot, consumerParent),
-      [reprobuildParent, consumerParent], notices, recipeRoot)
+      [reprobuildParent, consumerParent], notices, recipeRoot, buildRoot)
   except SiblingSourceUnavailableError as err:
     refuse(err.msg)
   # runquota's sibling, wherever a workspace root holds one: the recipe's
@@ -7022,7 +7083,7 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       return
     let name = checkout.extractFilename()
     let authority = siblingPinAuthority(reprobuildRoot, recipeRoot,
-      pkg.envName, name)
+      pkg.envName, name, buildRoot)
     if authority.pin.len == 0:
       result.reason = "its workspace checkout " & checkout & " was not " &
         "taken, and no repository pins '" & name & "'"
@@ -7038,7 +7099,8 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       "against the revision " & authority.pin & " that " & authority.root &
       " pins for '" & name & "', and " & verdict
     result.remedy = "Bring " & checkout & " to that pin (`git -C " &
-      quoteShell(checkout) & " checkout " & authority.pin & "`), or set " &
+      quoteShell(checkout) & " checkout " & quoteShell(authority.pin) &
+      "`), or set " &
       pkg.envName & " to a tree of that revision"
   for (dependentName, libraryNames) in BootstrapPackageLibraries:
     let d = packageIndex(dependentName)
@@ -7085,7 +7147,8 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
           try:
             judged = pinCheckedSiblingRoot(identity, reprobuildRoot,
               library.envName, library.marker, checkoutRoot,
-              @workspaceRoots & configRoots, ignoredNotices, recipeRoot)
+              @workspaceRoots & configRoots, ignoredNotices, recipeRoot,
+              buildRoot)
           except SiblingSourceUnavailableError:
             judged = ""
           if not samePackageRoot(judged, checkoutRoot):
@@ -11368,8 +11431,13 @@ proc extractInterfaceFromModule*(modulePath, artifactPath, stubPath: string;
                                  consumerRoot = "";
                                  useExtractionCache = true;
                                  recipeRelative = false;
-                                 relocationAnchors: openArray[string] = []):
+                                 relocationAnchors: openArray[string] = [];
+                                 buildProjectRoot = ""):
     ProjectInterfaceArtifact =
+  ## ``buildProjectRoot``: the project the build is for, when ``modulePath``
+  ## is the recipe of one of its cross-repo producers
+  ## (`withBuildProjectRoot`); "" otherwise.
+  ##
   ## Extract the project interface of ``modulePath`` (see
   ## ``extractInterfaceFromModuleBody``), then refuse it when the
   ## installed prefix's compiler compiles recipes in this process and the
@@ -11393,9 +11461,10 @@ proc extractInterfaceFromModule*(modulePath, artifactPath, stubPath: string;
   ## property of reading one: see ``extractInterfaceFromModuleBody``, which
   ## checks every artifact it returns, warm or cold, so this entry makes no
   ## check of its own.
-  extractInterfaceFromModuleBody(modulePath, artifactPath,
-    stubPath, workDir, scratchDir, requireStub, resourceModule, extraPaths,
-    consumerRoot, useExtractionCache, recipeRelative, relocationAnchors)
+  withBuildProjectRoot(buildProjectRoot):
+    result = extractInterfaceFromModuleBody(modulePath, artifactPath,
+      stubPath, workDir, scratchDir, requireStub, resourceModule, extraPaths,
+      consumerRoot, useExtractionCache, recipeRelative, relocationAnchors)
 
 proc providerFingerprintFor*(inputSources: openArray[string];
                              interfaceFingerprint: ContentDigest;

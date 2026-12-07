@@ -456,9 +456,33 @@ proc pinnedFlakeInputRevisionIn*(flakeLockText, name: string): string =
   ## `pinnedFlakeInputRevisionIn` over the text of a `flake.lock`.
   pinnedFlakeInputRevisionIn(flakeLockDirectPins(flakeLockText), name)
 
-proc pinnedSiblingRevisionIn*(lockText: string;
+proc isValidSiblingPin*(value: string; branchAllowed: bool): bool =
+  ## A sibling pin as a repository's records may hold it: a commit id of 40
+  ## (SHA-1) or 64 (SHA-256) hexadecimal digits, or, where ``branchAllowed``
+  ## (a `.github/sibling-repos` value, which may name a branch such as
+  ## `dev`), a name of `[A-Za-z0-9._/-]` characters that does not start with
+  ## `-`. Anything else -- empty, an option, a value with spaces or shell
+  ## characters -- is not a pin.
+  if value.len == 0:
+    return false
+  if value.len in [40, 64]:
+    var hex = true
+    for c in value:
+      if c notin HexDigits:
+        hex = false
+        break
+    if hex:
+      return true
+  if not branchAllowed or value[0] == '-':
+    return false
+  for c in value:
+    if c notin {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '_', '/', '-'}:
+      return false
+  true
+
+proc pinnedSiblingRevisionCheckedIn*(lockText: string;
     flakePins: openArray[FlakeLockPin]; siblingReposText, name: string):
-    string =
+    tuple[pin, rejected, source: string] =
   ## The revision a repository pins for the sibling directory ``name``, from
   ## the first of its three records that pins it:
   ##
@@ -476,7 +500,16 @@ proc pinnedSiblingRevisionIn*(lockText: string;
   ##      id it does hold must equal flake.lock's
   ##      (`scripts/check_sibling_lock_pins.py`).
   ##
-  ## "" when none pins it.
+  ## ``pin`` is "" when none pins it. A record whose value is not a pin
+  ## (`isValidSiblingPin`) pins NOTHING: ``pin`` stays "" and ``rejected``
+  ## holds the value and ``source`` the record it came from, for the caller
+  ## to say so. The value comes from a repository's own files and reaches
+  ## `git` and a printed command line; a value such as ``-c x`` must not
+  ## become an option of either.
+  proc take(value, source: string; branchAllowed: bool):
+      tuple[pin, rejected, source: string] =
+    if isValidSiblingPin(value, branchAllowed): (value, "", source)
+    else: ("", value, source)
   if lockText.len > 0:
     # One inline table per `deps` entry, with no nested braces.
     # A name also heads its `packages` entry, which has no revision.
@@ -489,19 +522,29 @@ proc pinnedSiblingRevisionIn*(lockText: string;
       if stop > at and revAt > at and revAt < stop:
         let start = revAt + field.len
         let close = lockText.find('"', start)
-        if close > start: return lockText[start ..< close]
+        if close > start:
+          return take(lockText[start ..< close], "repro.lock", false)
       at = lockText.find(key, at + key.len)
   let flakePin = pinnedFlakeInputRevisionIn(flakePins, name)
   if flakePin.len > 0:
-    return flakePin
+    return take(flakePin, "flake.lock", false)
   for raw in siblingReposText.splitLines():
     let line = raw.strip()
     if line.len == 0 or line[0] == '#': continue
     for sep in ["!=", "="]:
       let at = line.find(sep)
       if at > 0 and line[0 ..< at] == name:
-        return line[at + sep.len .. ^1].strip()
-  ""
+        return take(line[at + sep.len .. ^1].strip(),
+          ".github/sibling-repos", true)
+  ("", "", "")
+
+proc pinnedSiblingRevisionIn*(lockText: string;
+    flakePins: openArray[FlakeLockPin]; siblingReposText, name: string):
+    string =
+  ## `pinnedSiblingRevisionCheckedIn`'s pin: "" when none pins it, or when
+  ## the record that would is not a pin.
+  pinnedSiblingRevisionCheckedIn(lockText, flakePins, siblingReposText,
+    name).pin
 
 proc shortRevision*(rev: string): string =
   ## The first twelve characters of a revision, as every report prints it.

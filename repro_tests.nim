@@ -3889,6 +3889,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cargo_gc_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cargo_gc/tests/t_rqe_cg2_cargo_shim_wrapper_loop.nim",
+    binary: "build/test-bin/t_rqe_cg2_cargo_shim_wrapper_loop",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker isMainModule"),
+  TestSpec(
     source: "libs/repro_cas_store/tests/t_cas_ingest_link.nim",
     binary: "build/test-bin/t_cas_ingest_link",
     defines: @[],

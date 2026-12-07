@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3491,
+    "nimTestBinaries": 3492,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 880,
     "staticallyDetectedRuntimeCompilerFlowTests": 171,
-    "testEntries": 3555
+    "testEntries": 3556
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1971,7 +1971,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2006,
+      "integration": 2007,
       "platform/destructive": 214,
       "pure unit": 880,
       "unclassified": 422
@@ -2194,9 +2194,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3491,
+    "nimTestBinaryCount": 3492,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3555
+    "testEntryCount": 3556
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15953,6 +15953,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_rqe_cg2_cargo_shim_wrapper_loop",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cargo_gc",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cargo_gc",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cargo_gc/tests/t_rqe_cg2_cargo_shim_wrapper_loop.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_cas_ingest_link",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -24904,13 +24922,14 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_interface_artifacts"
       ],
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -25874,7 +25893,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

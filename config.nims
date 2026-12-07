@@ -795,11 +795,12 @@ proc observeSibling(sibling: string; envPinPresent: bool;
     result.dirty = dirty.output.strip().len > 0
   if result.headRev.len >= 12:
     result.atOrAhead = siblingGit(sibling,
-      "merge-base --is-ancestor " & result.pin & " HEAD").exitCode == 0
+      "merge-base --is-ancestor --end-of-options " & result.pin &
+      " HEAD").exitCode == 0
     if not result.atOrAhead:
       # Not `<pin>^{commit}`: `^` is cmd.exe's escape character.
       result.pinMissing = siblingGit(sibling,
-        "cat-file -e " & result.pin).exitCode != 0
+        "cat-file -e --end-of-options " & result.pin).exitCode != 0
 
 proc siblingHeadFromFiles(sibling: string): string =
   ## The sibling's HEAD read from its files, for an evaluation that cannot

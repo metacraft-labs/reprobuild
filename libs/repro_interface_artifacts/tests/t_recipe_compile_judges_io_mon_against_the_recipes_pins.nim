@@ -46,6 +46,7 @@
 import std/[os, osproc, strutils, tempfiles, unittest]
 
 import repro_interface_artifacts
+import repro_core/sibling_source_policy
 
 const
   ClearedVariables = ["IO_MON_SRC", "SHM_GSET_SRC", "STACKABLE_HOOKS_SRC",
@@ -197,6 +198,28 @@ proc refusalOf(fx: Fixture; recipe: string): string =
     result = err.msg
 
 proc wsSrc(fx: Fixture; name: string): string = fx.ws / name / "src"
+
+proc makeProducer(fx: Fixture; ioMonPin = ""): string =
+  ## A cross-repo producer of the project in the same workspace: its own
+  ## repository and configuration, pinning io-mon at ``ioMonPin`` ("" pins
+  ## nothing at all, as isonim pins none of io-mon and its libraries).
+  ## Answers its recipe.
+  let producer = fx.ws / "producer"
+  initRepo(producer)
+  writeFile(producer / "config.nims", readFile(fx.project / "config.nims"))
+  writeFile(producer / "repro.nim", "import io_mon\ndiscard revision\n")
+  if ioMonPin.len > 0:
+    writeFile(producer / "repro.lock", "version = 1\ndeps = [" &
+      lockEntry("io-mon", ioMonPin) & "]\n")
+  discard commitAll(producer, "producer")
+  producer / "repro.nim"
+
+proc resolveForBuild(fx: Fixture; recipe, buildRoot: string):
+    SiblingPackagePaths =
+  ## ``recipe`` compiled for the build of the project at ``buildRoot``.
+  bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.ws, fx.identity,
+    recipeConfigurationWorkspaceRoots(recipe), recipeRepositoryRoot(recipe),
+    buildRoot)
 
 suite "a recipe compile judges io-mon against the recipe's pins":
   var fx: Fixture
@@ -375,3 +398,133 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     check ("--path:" & fx.engineIoMon) notin paths.flags
     for (name, _) in Libraries:
       check ("--path:" & fx.wsSrc(name)) in paths.flags
+
+  test "a producer that pins nothing takes the siblings at the consumer's pins":
+    # isonim's shape inside codetracer's build: the producer pins none of
+    # io-mon and its libraries, the consumer pins io-mon at A, the engine at B.
+    fx = makeFixture()
+    let producerRecipe = fx.makeProducer()
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = fx.resolveForBuild(producerRecipe, fx.project)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    check refusal == ""
+    check ("--path:" & fx.wsSrc("io-mon")) in paths.flags
+    for (name, _) in Libraries:
+      check ("--path:" & fx.wsSrc(name)) in paths.flags
+    check ("--path:" & fx.engineIoMon) notin paths.flags
+    check ("RUNQUOTA_SRC", fx.runquota) in paths.chosenRoots
+    # The same through the build's scope (`withBuildProjectRoot`), as the
+    # extraction helper runs it from `--build-project-root`.
+    var scoped: SiblingPackagePaths
+    var scopedRefusal = ""
+    withBuildProjectRoot(fx.project):
+      try:
+        scoped = bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.ws,
+          fx.identity, recipeConfigurationWorkspaceRoots(producerRecipe),
+          recipeRepositoryRoot(producerRecipe))
+      except SiblingSourceUnavailableError as err:
+        scopedRefusal = err.msg
+    checkpoint("scoped refusal: " & scopedRefusal)
+    check scopedRefusal == ""
+    check ("--path:" & fx.wsSrc("io-mon")) in scoped.flags
+
+  test "a producer and a consumer that pin nothing are judged against the engine's pins":
+    fx = makeFixture()
+    fx.writeProjectPins("")
+    let producerRecipe = fx.makeProducer()
+    var refusal = ""
+    try:
+      discard fx.resolveForBuild(producerRecipe, fx.project)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    # The engine's copy stands in for io-mon, the libraries are the
+    # workspace's: the mixed set is refused, naming the engine's pin.
+    check fx.engineIoMon in refusal
+    check ("that " & fx.sdk & " pins for 'io-mon'") in refusal
+
+  test "a producer's own pin wins over the consumer's":
+    # The producer pins io-mon at A, its checkout's revision; the consumer
+    # pins B. Judged against the consumer's pin the sibling would be stale.
+    fx = makeFixture()
+    fx.writeProjectPins(fx.revB)
+    let producerRecipe = fx.makeProducer(fx.revA)
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = fx.resolveForBuild(producerRecipe, fx.project)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    check refusal == ""
+    check ("--path:" & fx.wsSrc("io-mon")) in paths.flags
+    # The control: the consumer's own recipe, judged against its pin B, is
+    # refused with the same checkout.
+    check (fx.project & " pins 'io-mon' at " & fx.revB) in
+      fx.refusalOf(fx.recipe)
+
+  test "a pin that is not a commit id or branch name never reaches git as an option":
+    fx = makeFixture()
+    # The parser: commit ids and (from sibling-repos) branch names only.
+    let hex40 = repeat('a', 40)
+    check isValidSiblingPin(hex40, false)
+    check isValidSiblingPin(repeat('b', 64), false)
+    check isValidSiblingPin("dev", true)
+    check not isValidSiblingPin("dev", false)
+    for bad in ["-c", "--version", "-c core.pager=touch x", "a b", "",
+                "x;y", "$(id)"]:
+      check not isValidSiblingPin(bad, true)
+    let fromLock = pinnedSiblingRevisionCheckedIn("deps = [" &
+      lockEntry("io-mon", "--version") & "]", [], "", "io-mon")
+    check fromLock.pin == ""
+    check fromLock.rejected == "--version"
+    check fromLock.source == "repro.lock"
+    let fromRepos = pinnedSiblingRevisionCheckedIn("", [],
+      "io-mon=-c core.pager=x\n", "io-mon")
+    check fromRepos.pin == ""
+    check fromRepos.rejected == "-c core.pager=x"
+    # A rejected pin pins nothing: the project's `--version` for io-mon
+    # leaves the engine's pin B, so the sibling at A is replaced by the
+    # engine's copy and the mixed set is refused -- naming the engine's pin,
+    # never `--version`.
+    fx.writeProjectPins("--version")
+    let refusal = fx.refusalOf(fx.recipe)
+    checkpoint("refusal: " & refusal)
+    check fx.engineIoMon in refusal
+    check "--version" notin refusal
+    # git itself: even handed such a value, the observation passes it after
+    # `--end-of-options`, so git reads it as a revision, never as an option.
+    # A `git` in front of the real one records every argv it is given.
+    let realGit = findExe("git")
+    let shim = fx.root / "git-shim"
+    createDir(shim)
+    let argvLog = fx.root / "git-argv.log"
+    writeFile(shim / "git", "#!/bin/sh\nprintf '%s\\037' \"$@\" >> " &
+      quoteShell(argvLog) & "\necho >> " & quoteShell(argvLog) &
+      "\nexec " & quoteShell(realGit) & " \"$@\"\n")
+    setFilePermissions(shim / "git", {fpUserRead, fpUserWrite, fpUserExec})
+    let savedPath = getEnv("PATH")
+    putEnv("PATH", shim & PathSep & savedPath)
+    let obs =
+      try:
+        observeSiblingCheckout(fx.ioMon, "-c", siblingPresent = true,
+          envPinPresent = false)
+      finally:
+        putEnv("PATH", savedPath)
+    check not obs.atOrAhead
+    check obs.pinMissing
+    var probed = 0
+    for line in readFile(argvLog).splitLines():
+      let argv = line.split('\x1F')
+      let at = argv.find("-c")
+      if at < 0 or argv.find("merge-base") < 0 and argv.find("cat-file") < 0:
+        continue
+      inc probed
+      checkpoint("git argv: " & argv.join(" "))
+      check at > 0 and argv[at - 1] == "--end-of-options"
+    check probed == 2

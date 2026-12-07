@@ -114,3 +114,50 @@ suite "execution-observation mark":
     foreign[^1] = (if foreign[^1] == 'x': 'y' else: 'x')
     writeFile(current, foreign)
     check not cache.observedExecutionOf(hit.record)
+
+  test "a content-keyed record's hot projection answers false, never raises":
+    # The warm in-place path (`allowMetadataOnlyHit`, no blob verification)
+    # serves `hotMetadataRecord`'s projection: no strong fingerprint, and no
+    # input content hashes either. For a hybrid or checksum record the
+    # strong fingerprint therefore cannot be recomputed from it. The query
+    # is documented to answer false on any problem; it used to let
+    # `computeStrongFingerprint`'s "content fingerprint missing" escape,
+    # which aborted a warm `repro test` before it built anything.
+    let root = createTempDir("repro-observed-execution-hot-", "")
+    defer:
+      try: removeDir(root)
+      except OSError: discard
+    let work = root / "work"
+    createDir(work)
+    writeFile(work / "in.txt", "input\n")
+    writeFile(work / "out.txt", "output\n")
+    var cache = openActionCache(root / "action-cache", attachShm = false)
+    defer: cache.closeShmTier()
+    var cas = openLocalCas(root / "cas")
+
+    # Hybrid, through the lookup the engine's warm path makes.
+    let hybridWeak = weakOf("observed-execution.hot-hybrid")
+    let hybrid = cache.recordActionResult(cas, hybridWeak, ffpHybrid,
+      [work / "in.txt"], [work / "out.txt"])
+    require hybrid.observedExecution
+    let hot = cache.lookupActionResult(cas, hybridWeak, ffpHybrid,
+      verifyOutputBlobs = false, allowMetadataOnlyHit = true)
+    require hot.status == aclHit
+    # It really is the projection, not the full record.
+    require hot.record.strongFingerprint == ContentDigest()
+    require hot.record.inputs.len == 1
+    require not hot.record.inputs[0].hasLocalHash
+    check not cache.observedExecutionOf(hot.record)
+    # The full record of the same execution still answers true.
+    let full = cache.lookupActionResult(cas, hybridWeak, ffpHybrid)
+    require full.status == aclHit
+    check cache.observedExecutionOf(full.record)
+
+    # Checksum, through the hot read itself.
+    let checksumWeak = weakOf("observed-execution.hot-checksum")
+    discard cache.recordActionResult(cas, checksumWeak, ffpChecksum,
+      [work / "in.txt"], [work / "out.txt"])
+    let projected = cache.readHotRecord(checksumWeak)
+    require projected.found
+    require projected.record.strongFingerprint == ContentDigest()
+    check not cache.observedExecutionOf(projected.record)

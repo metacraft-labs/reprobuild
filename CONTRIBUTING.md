@@ -425,6 +425,51 @@ and every later commit was refused by `just lint` until someone else
 regenerated the page. When the drift is inherited, regenerate in a
 `chore(docs)` commit of its own.
 
+## Pushing to `agents`: which `repro` runs your hooks
+
+The managed pre-commit and pre-push hooks run whichever `repro` they resolve:
+`$REPROBUILD_REPRO` when it is set and executable, otherwise the first `repro`
+on `PATH`. That binary compiles this repository's own recipe and judges the
+siblings, so its revision matters, not just its version string. Four
+consequences catch pushers who reach for an older or interim build.
+
+**The engine must be at least as new as the recipe it compiles.** The recipe
+in this repository uses the engine's DSL as of the commit you are pushing. A
+`repro` built before a DSL change refuses the newer recipe. For example, from
+`5f45f0b7ca` the recipe passes a `ToolDependencySite` to `installedPrefix`, and
+a `repro` built from `b8837f8f4` cannot compile it. Build the `repro` that runs your hooks from the current `agents` tip, or from the
+tree you are pushing.
+
+**A newer engine may speak a newer hook protocol.** The installed hooks embed a
+contract token and refuse a `repro` that would generate a different hook body
+(`repro hooks: … could not be evaluated`). The non-invasive fix is to point
+`REPROBUILD_REPRO` at a build that matches the installed hooks.
+`repro hooks ensure --vcs` instead rewrites the hooks under `.git/hooks`, which
+every linked worktree of that clone shares. Run it only when you mean to move
+every user of that clone to your build's protocol.
+
+**The engine takes io-mon and its libraries from one side.** Since
+`4b2f42a565` a recipe compile takes io-mon, nim-stackable-hooks, nim-shm-gset
+and nim-cli-spec either all from the project's checkouts or all from the
+engine's own copies, and refuses a mix before compiling. When the project's
+io-mon is used, the sibling checkouts of those libraries must sit at the
+revisions this tree pins (`flake.nix` and `.github/sibling-repos`): they pass
+the same pin check as any other sibling, and a mix is refused with both
+packages and their origins named. Bring those checkouts to the
+pins before pushing; do not move the pins to match a stale checkout.
+
+**GC-root an interim `repro`.** `nix build --no-link` registers no garbage
+collector root, and a NixOS host's automatic GC (`min-free`) can delete the
+store path while you are still using it. In one observed case it did so within
+minutes of the build. Keep it alive for as long as you use it:
+
+```bash
+nix build --out-link ~/.cache/repro-interim/<rev> "github:metacraft-labs/reprobuild/<rev>#default"
+export REPROBUILD_REPRO=~/.cache/repro-interim/<rev>/bin/repro
+```
+
+Remove the link when you are done, and the next collection reclaims the path.
+
 ## Nix Dev Shell
 
 `nix develop` activates the compiler and library toolchain. Every input this

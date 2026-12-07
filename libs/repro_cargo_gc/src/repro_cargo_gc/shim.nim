@@ -56,6 +56,15 @@ const
     ## the real cargo.
   RealVar* = "REPRO_CARGO_REAL"
     ## The real cargo, when it is not simply the next one on `PATH`.
+  TriedVar* = "REPRO_CARGO_SHIM_TRIED"
+    ## The candidates this chain of shim entries has already handed the call
+    ## to, `:`-separated (see "LOOPS" at `findRealCargo`).
+  DepthVar* = "REPRO_CARGO_SHIM_DEPTH"
+    ## How many times the shim has been entered in this process's ancestry.
+  ChainPidVar* = "REPRO_CARGO_SHIM_CHAIN_PID"
+    ## The process id of the shim that last handed the call on.
+  MaxShimDepth* = 16
+    ## More shim entries than this in one ancestry is a loop: refuse loudly.
   InjectedFormat* = "--message-format=json-render-diagnostics"
   ShimLogName* = "shim.log"
   ShimLogMaxBytes = 1_000_000
@@ -240,19 +249,33 @@ proc logShim*(targetDir, message: string) =
   except CatchableError, IOError, OSError:
     discard
 
-proc findRealCargo*(pathVar, explicit: string): string =
+proc findRealCargo*(pathVar, explicit: string;
+                    tried: openArray[string] = []): string =
   ## `explicit` (`REPRO_CARGO_REAL`) when it names an executable file, else
   ## the first `cargo` on `pathVar` AFTER this program's own entry: not the
-  ## same file (by identity, so a symlink or hard link to the shim is skipped)
-  ## and not in the directory the shim was found in. A `cargo` that sits BEFORE
-  ## the shim on the path is another wrapper that put itself in front (a
-  ## repository's dev-bin/cargo); handing it the call would send it back here,
-  ## because such a wrapper takes the first `cargo` that is not itself, which
-  ## is the shim, and the two would call each other for ever. So the search
-  ## starts after the shim's entry. When the shim is not on `pathVar` at all
-  ## (it was run by an absolute path), the whole path is searched. Not
-  ## resolved through symlinks, so a rustup proxy still sees the name it
-  ## dispatches on. "" when there is none.
+  ## same file (by identity, so a symlink or hard link to the shim is skipped),
+  ## not in the directory the shim was found in, and not one of `tried`. A
+  ## `cargo` that sits BEFORE the shim on the path is another wrapper that put
+  ## itself in front (a repository's dev-bin/cargo); handing it the call would
+  ## send it back here, because such a wrapper takes the first `cargo` that is
+  ## not itself, which is the shim. So the search starts after the shim's
+  ## entry. When the shim is not on `pathVar` at all (it was run by an
+  ## absolute path), the whole path is searched. Not resolved through
+  ## symlinks, so a rustup proxy still sees the name it dispatches on. ""
+  ## when there is none.
+  ##
+  ## LOOPS. Starting after the shim's entry does not cover every
+  ## arrangement: a wrapper AFTER the shim on the path, a wrapper that
+  ## re-runs `cargo` through a `PATH` it rewrote (putting the shim back in
+  ## front), or the shim run by an absolute path. In each, the candidate the
+  ## shim picks calls `cargo`, reaches the shim again, and without more
+  ## information the shim would pick the same candidate for ever. `tried` is
+  ## that information: the candidates this chain already handed the call to
+  ## (`chainState`), compared by identity (device and inode, so another
+  ## spelling of the same file is still recognised) and by spelling when a
+  ## recorded path no longer exists. A candidate that has been handed the call
+  ## and brought it back here is not the real cargo, so the search passes over
+  ## it to the next `cargo`.
   when defined(posix):
     proc executableFile(path: string): bool =
       var st: Stat
@@ -265,6 +288,15 @@ proc findRealCargo*(pathVar, explicit: string): string =
       var st: Stat
       haveSelf and stat(candidate.cstring, st) == 0 and
         st.st_dev == self.st_dev and st.st_ino == self.st_ino
+    let triedPaths = @tried
+    var triedIds: seq[(Dev, Ino)]
+    for path in triedPaths:
+      var st: Stat
+      if stat(path.cstring, st) == 0: triedIds.add (st.st_dev, st.st_ino)
+    proc wasTried(candidate: string): bool =
+      if candidate in triedPaths: return true
+      var st: Stat
+      stat(candidate.cstring, st) == 0 and (st.st_dev, st.st_ino) in triedIds
     let dirs = pathVar.split(':')
     # The first entry that is this program; every entry up to it is skipped.
     var start = 0
@@ -283,8 +315,68 @@ proc findRealCargo*(pathVar, explicit: string): string =
         continue
       let real = try: expandFilename(parentDir(candidate)) except OSError: ""
       if real.len > 0 and real in shimDirs: continue
+      if wasTried(candidate): continue
       return candidate
   ""
+
+type
+  ShimChain* = object
+    ## What this shim entry knows about the shim entries before it.
+    depth*: int          ## shim entries in this ancestry, this one included
+    tried*: seq[string]  ## candidates this chain already handed the call to
+
+proc splitTried(value: string): seq[string] =
+  for path in value.split(':'):
+    if path.len > 0: result.add path
+
+proc chainState*(env: proc (name: string): string;
+                 pid, parentPid: int): ShimChain =
+  ## Read the chain state the environment carries into this shim entry.
+  ##
+  ## `REPRO_CARGO_SHIM_DEPTH` counts shim entries in this process's
+  ## ancestry and is NEVER reset: it is the backstop that turns any loop
+  ## the tried list does not break (a wrapper that makes a fresh copy of
+  ## itself every time, one that reaches the shim through a grandchild) into
+  ## a loud refusal at `MaxShimDepth`. A legitimate nested `cargo` (a build
+  ## script that runs cargo) adds one entry, or two when it passes through a
+  ## wrapper again, so the cap is set well above any real nesting.
+  ##
+  ## `REPRO_CARGO_SHIM_TRIED` IS reset, when this entry is not a
+  ## continuation of the chain that recorded it. Every hand-off appends the
+  ## candidate, so once the chain reaches the real cargo, the real cargo is
+  ## on the list too, and everything it runs inherits it. A build script's
+  ## `cargo` must be free to pick that cargo again, so the list cannot simply
+  ## be carried down. A continuation is recognised by process: the shim that
+  ## handed the call on wrote its own process id to
+  ## `REPRO_CARGO_SHIM_CHAIN_PID`, and an entry that IS that process (every
+  ## step exec'd, as a wrapper that ends in `exec cargo` does) or is its
+  ## direct child (a wrapper that runs cargo without exec; the child the
+  ## recording shim starts) continues the chain. Anything further away, such
+  ## as cargo -> build script -> cargo, starts a fresh one. The cost of that
+  ## choice is a cargo that itself runs `cargo` from `PATH` as its own direct
+  ## child: it would see itself on the list and pass over itself. Cargo does
+  ## not do that (it re-runs itself through its own path, `$CARGO`).
+  ##
+  ## The variables are deliberately left in the real cargo's environment:
+  ## the shim cannot tell a wrapper from the real cargo when it hands the call
+  ## on, which is the whole problem, so it cannot scrub them from one and
+  ## not the other.
+  let prior = try: parseInt(env(DepthVar)) except ValueError: 0
+  result.depth = max(prior, 0) + 1
+  let tried = splitTried(env(TriedVar))
+  let chainPid = try: parseInt(env(ChainPidVar)) except ValueError: 0
+  if chainPid > 0 and (chainPid == pid or chainPid == parentPid):
+    result.tried = tried
+
+proc chainDescription(tried: openArray[string]): string =
+  if tried.len == 0: "(none)" else: tried.join(" -> ")
+
+proc recordHandOff(chain: ShimChain; candidate: string) =
+  ## Before this shim hands the call to `candidate`, by exec or by a child:
+  ## everything that candidate runs sees it on the tried list.
+  putEnv(TriedVar, (chain.tried & @[candidate]).join(":"))
+  putEnv(DepthVar, $chain.depth)
+  putEnv(ChainPidVar, $getCurrentProcessId())
 
 when defined(posix):
   type ShimOutcome = object
@@ -529,11 +621,31 @@ proc runShim*(args: seq[string]): int =
   ## The shim's whole behaviour; returns the exit status for a recorded run
   ## and does not return for a pass-through (it execs the real cargo).
   when defined(posix):
-    let real = findRealCargo(getEnv("PATH"), getEnv(RealVar))
+    let chain = chainState(proc (n: string): string = getEnv(n),
+      int(getpid()), int(getppid()))
+    if chain.depth > MaxShimDepth:
+      # Never loop silently: a chain this deep is not a build that nests
+      # cargo, it is something on PATH that keeps sending `cargo` back here.
+      stderr.writeLine "repro-cargo-shim: entered " & $chain.depth &
+        " times in one process ancestry (limit " & $MaxShimDepth &
+        "); a `cargo` on PATH keeps running the shim again. Candidates " &
+        "tried in this chain: " & chainDescription(chain.tried) &
+        ". Set " & RealVar & " to the real cargo, or remove the wrapper " &
+        "that calls `cargo` back."
+      return 126
+    let real = findRealCargo(getEnv("PATH"), getEnv(RealVar), chain.tried)
     if real.len == 0:
-      stderr.writeLine "repro-cargo-shim: cannot find the real cargo on PATH " &
-        "(set " & RealVar & " to its path)"
+      if chain.tried.len > 0:
+        stderr.writeLine "repro-cargo-shim: cannot find the real cargo on " &
+          "PATH: every cargo after the shim ran the shim again (shim entry " &
+          $chain.depth & "; candidates tried: " &
+          chainDescription(chain.tried) & "). Set " & RealVar &
+          " to the real cargo."
+      else:
+        stderr.writeLine "repro-cargo-shim: cannot find the real cargo on " &
+          "PATH (set " & RealVar & " to its path)"
       return 127
+    recordHandOff(chain, real)
     if getEnv(ShimActiveVar).len > 0 or recordingDisabled(getEnv(RecordVar)):
       execReal(real, args)
     let plan = planShim(args, isatty(1) != 0, sameOpenFile(1, 2))

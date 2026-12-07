@@ -172,6 +172,21 @@ in the shim's directory). The path is not resolved through symlinks, so a rustup
 proxy still sees the name `cargo`. A copy of the shim binary (a different file)
 under the name `cargo` is not recognised as itself: install a link.
 
+**A repository's own `cargo` wrapper.** A wrapper such as a `dev-bin/cargo`
+that takes the first `cargo` on `PATH` that is not itself would, placed after
+the shim (or re-running `cargo` through a `PATH` it rewrote, or with the shim
+run by an absolute path), be picked by the shim as the real cargo and send the
+call straight back. Before the shim hands the call to a candidate it appends
+the candidate to `REPRO_CARGO_SHIM_TRIED` (`:`-separated) and records its own
+process id in `REPRO_CARGO_SHIM_CHAIN_PID`; re-entered by that process or a
+direct child of it, the shim passes over every candidate on the list (compared
+by file identity) and falls through to the next `cargo`. A shim entry further
+down the process tree (a build script's `cargo`) starts a fresh list, so it
+may pick the real cargo again. `REPRO_CARGO_SHIM_DEPTH` counts shim entries in
+the process ancestry and is never reset: past 16 the shim refuses with exit
+status 126 and a message naming the candidates tried, instead of looping. When
+every candidate on `PATH` has led back to the shim it exits 127 and names them.
+
 **`cargo nextest` is not covered.** `cargo nextest` runs the cargo named by the
 `CARGO` environment variable, which is the real cargo, not the shim, and it asks
 that cargo for `--message-format json` itself. Whether the shim sees nextest's

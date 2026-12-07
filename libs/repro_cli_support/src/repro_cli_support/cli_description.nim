@@ -2074,6 +2074,9 @@ proc extractInterfaceParams(): NimNode {.compileTime.} =
     flag scratchDir is string, help = "The scratch directory"
     flag consumerRoot is string,
       help = "The workspace the recipe's dependencies resolve in"
+    flag buildProjectRoot is string,
+      help = "The project the build is for, when the recipe is one of its " &
+        "cross-repo producers"
     flag resourceModule is string, help = "The recipe's resource module"
     boolFlag requireStub is bool, help = "Fail when no stub is produced"
     flag extraPath is seq[string], help = "An extra Nim search path"

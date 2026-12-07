@@ -13970,8 +13970,15 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
                           providerCompilerCommand: seq[string] = @[];
                           cancelCheck: BuildCancelCallback = nil;
                           observeRunResult:
-                            proc(r: BuildRunResult) {.closure.} = nil):
+                            proc(r: BuildRunResult) {.closure.} = nil;
+                          buildProjectRoot = ""):
     ProjectInterfaceArtifact =
+  ## ``buildProjectRoot``: the project the build is for, when ``modulePath``
+  ## is the recipe of one of its cross-repo producers. A workspace sibling
+  ## the producer's repository does not pin is judged against that
+  ## project's pin before this engine's (`withBuildProjectRoot`). It is on
+  ## the edge's argv, so the extraction is keyed on the consumer it was
+  ## judged for.
   ## N3 (Distribution-And-Packaging §5.3): the recipe's `uses: nim` range is
   ## checked inside the extraction itself
   ## (`repro_interface_artifacts.extractInterfaceFromModule`), and the
@@ -14021,7 +14028,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
     # is refused below, never served from here.)
     result = extractInterfaceFromModule(modulePath, artifactPath, stubPath,
       workDir, scratchDir, requireStub, resourceModule, extraPaths,
-      consumerRoot)
+      consumerRoot, buildProjectRoot = buildProjectRoot)
     # Shared-Development-Services §4.3's stale-lift precondition -- see
     # the publish sites at the foot of this proc for the full note. This
     # is the embedded/bootstrap path, and it produced the bytes in this
@@ -14091,6 +14098,8 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
   # parameters (`repro internal extract-interface`).
   var variantValues: seq[(string, seq[string])] = @[
     ("requireStub", @[(if requireStub: "true" else: "false")])]
+  if buildProjectRoot.len > 0:
+    variantValues.add(("buildProjectRoot", @[absolutePath(buildProjectRoot)]))
   if resourceModule.len > 0:
     variantValues.add(("resourceModule", @[
       if relocatable: recipeSpelling(resourceModule) else: resourceModule]))
@@ -16309,6 +16318,10 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
                 projectRootForModule(producerProjectFile), publicCliPath,
                 producerOutDirBase / "build-engine-cache", buildStats,
                 requireStub = false,
+                # The consumer: a sibling the producer's own repository does
+                # not pin is judged against the pin of the project this build
+                # is for (`withBuildProjectRoot`).
+                buildProjectRoot = result.projectRoot,
                 bypassRunQuota = bypassRunQuota,
                 fallbackToRunQuotaBypass = fallbackToRunQuotaBypass,
                 forceRebuild = forceRebuild,
@@ -17710,7 +17723,9 @@ proc runInterfaceExtractHelper[T](c: T): int =
       extraPaths,
       (if consumerRoot.len > 0: absolutePath(consumerRoot) else: ""),
       useExtractionCache = false, recipeRelative = recipeRelative,
-      relocationAnchors = anchors)
+      relocationAnchors = anchors,
+      buildProjectRoot = (if c.buildProjectRoot.len > 0:
+        absolutePath(c.buildProjectRoot) else: ""))
     return 0
   except CatchableError as err:
     stderr.writeLine("repro interface extract: error: " & err.msg)
