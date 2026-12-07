@@ -47,6 +47,7 @@
 
 import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, unittest]
+import repro_test_support/reasoned_skip
 
 import repro_lock
 
@@ -269,7 +270,8 @@ suite "a repository reaches its dependencies wherever they are":
       checkpoint("skipped — needs a POSIX host, git, sh and cargo on PATH " &
         "(the reprobuild dev shell provides cargo) and a built " &
         "./build/bin/repro (`just build`)")
-      skip()
+      skip("needs a POSIX host, git, sh and cargo on PATH and a built " &
+        "./build/bin/repro (named above)")
     else:
       let scratch = getTempDir() / "deps-layouts-" & $getCurrentProcessId()
       makeWritable(scratch)

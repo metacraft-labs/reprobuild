@@ -21,6 +21,7 @@
 ## refusal check.
 
 import std/[os, osproc, strutils, unittest]
+import repro_test_support/reasoned_skip
 
 import repro_core/dependency_links
 import repro_core/link_target
@@ -31,7 +32,7 @@ suite "Windows dependency links":
     when not defined(windows):
       checkpoint("skipped — directory junctions and the Developer Mode " &
         "rule of SC-AREQ3 exist only on Windows")
-      skip()
+      skip("directory junctions exist only on Windows")
     else:
       let scratch = getTempDir() / "deps-links-win-" & $getCurrentProcessId()
       removeDir(scratch)

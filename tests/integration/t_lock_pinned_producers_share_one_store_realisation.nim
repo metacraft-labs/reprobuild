@@ -50,6 +50,7 @@
 
 import repro_test_support/binary_cache_route
 import std/[json, os, osproc, strutils, unittest]
+import repro_test_support/reasoned_skip
 
 import repro_lock
 
@@ -189,7 +190,8 @@ suite "lock-pinned producers live once per host, in the store":
         "built ./build/bin/repro (`just build`); the Windows link shapes " &
         "are covered by t_windows_dependency_links_are_junctions_and_" &
         "relative_symlinks")
-      skip()
+      skip("needs a POSIX host, git and sh on PATH and a built " &
+        "./build/bin/repro (named above)")
     else:
       let scratch = getTempDir() / "store-producers-" & $getCurrentProcessId()
       makeWritable(scratch)
