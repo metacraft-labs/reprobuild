@@ -3728,8 +3728,8 @@ proc rootRecipeOfThisCompile(): string {.compileTime.} =
   else:
     querySetting(projectFull)
 
-proc workspaceProducerLocation(selector, consumerSourceFile: string):
-    tuple[workspaceRoot, modulePath: string] =
+proc findWorkspaceProducerLocation(selector, consumerSourceFile,
+    rootRecipe: string): tuple[workspaceRoot, modulePath: string] =
   ## Cross-Repo-Source-Consumption SC-9 — compile-time discovery of a
   ## workspace/sibling PROJECT's ``repro.nim`` for a ``uses:`` selector that
   ## names a workspace producer, so ``usesImportCode`` can IMPORT that
@@ -3787,7 +3787,6 @@ proc workspaceProducerLocation(selector, consumerSourceFile: string):
   # would take Y's constraints. The back-edge resolves to the root recipe itself, exactly as it does when the
   # directory beside the sibling IS the root. The engine's lock fold applies
   # the same rule (`isAnotherCheckoutOf`).
-  let rootRecipe = rootRecipeOfThisCompile()
   if rootRecipe.len > 0 and rootRecipe.endsWith(".nim") and
       isAnotherCheckoutOf(sibling.dir, rootRecipe.parentDir):
     result.modulePath =
@@ -3803,6 +3802,36 @@ proc workspaceProducerLocation(selector, consumerSourceFile: string):
         candidate[0 ..< candidate.len - ".nim".len].replace('\\', '/')
       result.workspaceRoot = sibling.workspaceRoot
       return
+
+var workspaceProducerLocations {.compileTime.}:
+    Table[string, tuple[workspaceRoot, modulePath: string]]
+  ## Every answer `workspaceProducerLocation` has given in this compile, by
+  ## the recipe the compile is for, the selector and the consumer file.
+
+proc workspaceProducerLocation(selector, consumerSourceFile: string):
+    tuple[workspaceRoot, modulePath: string] =
+  ## `findWorkspaceProducerLocation` for the recipe this compile is for,
+  ## answered once per compile for each selector and consumer file.
+  ##
+  ## Every `uses:` (and `nativeBuildDeps:`) entry of a recipe is asked about
+  ## by several parts of the DSL: the import emission, the resource-producer
+  ## detection, the engine-skew check and the sibling-dependency record. All
+  ## of them run inside the recipe's one `package` expansion, which the Nim
+  ## VM runs under a fixed loop budget (`--maxLoopIterationsVM`, 10 million
+  ## by default). Each answer walks the ancestors for the sibling, and for a
+  ## sibling compares the two checkouts (`isAnotherCheckoutOf`, which reads
+  ## both repositories' git configs). Repeating that for every asker made
+  ## codetracer's recipe (about 130 entries, 35 of them workspace siblings)
+  ## exceed the budget. The answer depends only on the three key parts and on
+  ## the directories and files of the workspace, which a compile does not
+  ## change, so the first answer is kept.
+  let rootRecipe = rootRecipeOfThisCompile()
+  let key = rootRecipe & "\0" & selector & "\0" & consumerSourceFile
+  if key in workspaceProducerLocations:
+    return workspaceProducerLocations[key]
+  result = findWorkspaceProducerLocation(selector, consumerSourceFile,
+    rootRecipe)
+  workspaceProducerLocations[key] = result
 
 proc workspaceProducerModule(selector, consumerSourceFile: string): string =
   ## The producer module path alone. See `workspaceProducerLocation`.
@@ -3850,6 +3879,14 @@ proc parseResourceModuleDecl*(reproSource, projectRoot: string):
   ## (the producer's ``repro.nim`` dir) into absolute paths. A bare
   ## ``resourceModule "<path>"`` with no body declares the module with no extra
   ## ``--path``s.
+  ##
+  ## A source that never spells ``resourceModule`` declares none, and is not
+  ## split into lines: every line the parse accepts starts with that word, so
+  ## the answer is the same, and a substring search is far cheaper in the
+  ## Nim VM, where a recipe's macro expansion asks for every workspace
+  ## producer it names (see `workspaceProducerLocation`).
+  if "resourceModule" notin reproSource:
+    return
   proc unquote(fragment: string): string =
     let f = fragment.strip()
     if f.len >= 2 and f[0] == '"' and f[^1] == '"':
@@ -3909,6 +3946,51 @@ proc parseResourceModuleDecl*(reproSource, projectRoot: string):
       return
     inc i
 
+proc declaresResourceTypeBlock(source: string): bool =
+  ## Whether a module's source has a line whose first token is
+  ## ``resourceType`` (see `workspaceProducerDeclaresResourceType`). A source
+  ## that never spells the word has none and is not split into lines; the
+  ## substring search is far cheaper in the Nim VM than the line scan.
+  if "resourceType" notin source:
+    return false
+  for rawLine in source.splitLines():
+    let line = rawLine.strip()
+    if line.startsWith("resourceType\"") or line == "resourceType" or
+        line.startsWith("resourceType ") or line.startsWith("resourceType("):
+      return true
+  false
+
+type ProducerRecipeFacts = object
+  ## What a workspace producer's ``repro.nim`` says about its resources.
+  resourceModuleDecl: ProducerResourceModuleDecl
+    ## Its ``resourceModule`` surface entry (`parseResourceModuleDecl`).
+  declaresResourceType: bool
+    ## Whether it, or the module that entry names, declares a
+    ## ``resourceType`` (`workspaceProducerDeclaresResourceType`).
+
+var producerRecipeFacts {.compileTime.}: Table[string, ProducerRecipeFacts]
+  ## `producerRecipeFactsOf`'s answers in this compile, by recipe file.
+
+proc producerRecipeFactsOf(sourcePath: string): ProducerRecipeFacts =
+  ## The facts of the producer recipe at ``sourcePath`` (an existing file),
+  ## read once per compile. Like `workspaceProducerLocation`, they are asked
+  ## for again for each of a recipe's ``uses:`` entries within one VM-budgeted
+  ## ``package`` expansion; a large sibling recipe (reprobuild's is 220 KB)
+  ## made each re-read and line scan costly. The files do not change during
+  ## a compile, so the first answer is kept.
+  if sourcePath in producerRecipeFacts:
+    return producerRecipeFacts[sourcePath]
+  let source = readFile(sourcePath)
+  result.resourceModuleDecl =
+    parseResourceModuleDecl(source, sourcePath.parentDir)
+  let resourceModule = result.resourceModuleDecl.resourceModule
+  # Inline ``resourceType`` blocks, or a separate-module producer: a
+  # ``resourceModule`` surface entry naming a module that carries them.
+  result.declaresResourceType = declaresResourceTypeBlock(source) or
+    (resourceModule.len > 0 and fileExists(resourceModule) and
+      declaresResourceTypeBlock(readFile(resourceModule)))
+  producerRecipeFacts[sourcePath] = result
+
 proc producerResourceModuleFor*(selector, consumerSourceFile: string):
     ProducerResourceModuleDecl =
   ## Resolve a workspace producer selector to its declared resource module +
@@ -3920,7 +4002,7 @@ proc producerResourceModuleFor*(selector, consumerSourceFile: string):
   let sourcePath = modulePath & ".nim"
   if not fileExists(sourcePath):
     return
-  parseResourceModuleDecl(readFile(sourcePath), sourcePath.parentDir)
+  producerRecipeFactsOf(sourcePath).resourceModuleDecl
 
 proc workspaceProducerDeclaresResourceType(selector,
                                            consumerSourceFile: string): bool =
@@ -3956,23 +4038,7 @@ proc workspaceProducerDeclaresResourceType(selector,
   let sourcePath = modulePath & ".nim"
   if not fileExists(sourcePath):
     return false
-  proc scanForResourceType(source: string): bool =
-    for rawLine in source.splitLines():
-      let line = rawLine.strip()
-      if line.startsWith("resourceType\"") or line == "resourceType" or
-          line.startsWith("resourceType ") or line.startsWith("resourceType("):
-        return true
-    false
-  let reproSource = readFile(sourcePath)
-  if scanForResourceType(reproSource):
-    return true
-  # Separate-module producer: a ``resourceModule`` surface entry pointing at a
-  # module that carries the ``resourceType`` blocks.
-  let decl = parseResourceModuleDecl(reproSource, sourcePath.parentDir)
-  if decl.resourceModule.len > 0 and fileExists(decl.resourceModule) and
-      scanForResourceType(readFile(decl.resourceModule)):
-    return true
-  false
+  producerRecipeFactsOf(sourcePath).declaresResourceType
 
 proc stampImportSpecs(line: string): seq[string] =
   ## VM-safe extraction of module names from a single ``import``/``include``
