@@ -1132,8 +1132,23 @@ regen-suite-artifacts:
     python3 ./scripts/reprobuild_suite_inventory.py --write-static-case-counts 2>&1 | tee -a test-logs/regen-suite-artifacts.log
     python3 ./scripts/reprobuild_suite_inventory.py --write-inventory-sources 2>&1 | tee -a test-logs/regen-suite-artifacts.log
 
+# The release step: move every version declaration, then record the
+# managed-hook contract tokens this tree generates as release v<version>
+# (scripts/release/managed_hook_release_records.sh). Both land in the release
+# commit, which is the commit the tag names; the release pipeline refuses a tag
+# whose record is missing or differs. Run it in the dev shell: recording
+# compiles repro_cli_support (several minutes).
 bump-version version:
     bash ./scripts/bump_version.sh {{version}}
+    bash ./scripts/release/managed_hook_release_records.sh record v{{version}}
+
+# Rebuild the managed-hook contract record of each release from its tag (all
+# recorded releases when none is named) and fail on any difference, on a
+# record whose tag is not an ancestor of HEAD, or on a release with no record.
+# Each tag is compiled in its own dev shell: minutes per tag, ~5 GB each;
+# REPRO_HOOK_RECORD_JOBS runs several at once.
+check-managed-hook-release-records *tags:
+    bash ./scripts/release/managed_hook_release_records.sh check {{tags}}
 
 bench *args:
     mkdir -p bench-results test-logs

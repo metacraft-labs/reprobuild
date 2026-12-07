@@ -647,6 +647,27 @@ jobs:
           set -euo pipefail
           dev-exec ./build/bin/repro build --tool-provisioning=path --daemon=off --no-runquota .#release
 
+      # ── The release's managed-hook contract record ─────────────────────────
+      #
+      # Every build migrates the managed hook bodies an earlier release wrote,
+      # because each release records the contract tokens its own code
+      # generates (libs/repro_cli_support/src/repro_cli_support/
+      # managed_hook_release_contracts.txt, written by `just bump-version`).
+      # A release without its record, or with a record its code does not
+      # generate, would leave the bodies it writes unmigratable by every later
+      # build. This checkout is the tag's tree, so compiling the token
+      # extractor here measures exactly what the release writes. Once, on one
+      # leg: the token is the same on every platform (its machine-local parts
+      # are rendered empty). Tag runs only; a proving run has no record.
+      - name: Refuse a release whose managed-hook contract record is missing or wrong
+        if: matrix.platform == 'linux' && matrix.arch == 'x86_64' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dev-exec bash scripts/release/managed_hook_release_records.sh verify-tree "${TAG}"
+
       # The Nix package of this revision is published to the organisation
       # cache by the `publish-nix-cache` job, not by this leg: that push needs
       # nothing this leg builds, and a failure in it must not cost the leg

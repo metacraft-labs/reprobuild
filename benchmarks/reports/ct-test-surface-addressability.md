@@ -49,19 +49,19 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Measure | Value |
 |---|---|
-| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `40ed844f3970…` |
+| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `49a5638c9c05…` |
 | Surface provenance | not declared ($CT_TEST_PROVENANCE was empty when this was measured) |
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 28,216 — 22,843 cases, 5,373 suites |
+| Items returned | 28,244 — 22,867 cases, 5,377 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,483 |
-| …addressable through the surface | **3,475 (99.77%)** |
-| Tracked static case count | 21,937 |
-| …addressable through the surface | **21,521 (98.1%)** |
-| Per-source case-count agreement | 3,466 of 3,475 agree with the independent scanner |
-| Distinct case identities vs case items | 22,814 distinct for 22,843 items — **27** colliding identities |
+| Tracked Nim suite sources | 3,487 |
+| …addressable through the surface | **3,479 (99.77%)** |
+| Tracked static case count | 21,961 |
+| …addressable through the surface | **21,545 (98.11%)** |
+| Per-source case-count agreement | 3,470 of 3,479 agree with the independent scanner |
+| Distinct case identities vs case items | 22,838 distinct for 22,867 items — **27** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 

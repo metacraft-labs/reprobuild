@@ -806,6 +806,7 @@ libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_va
 libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim	nim	5
 libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim	nim	3
 libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim	nim	17
+libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim	nim	7
 libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim	nim	2
 libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim	nim	1
 libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim	nim	9
@@ -1726,7 +1727,7 @@ tests/e2e/dev-env/t_e2e_native_shell_hooks.nim	nim	5
 tests/e2e/dev-env/t_e2e_nf4_flake_dev_shell.nim	nim	6
 tests/e2e/dev-env/t_e2e_provider_dev_env_implicit_floor.nim	nim	3
 tests/e2e/dev-env/t_e2e_provider_dev_env_introspection.nim	nim	2
-tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim	nim	28
+tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim	nim	29
 tests/e2e/dev-env/t_e2e_repro_down_activity_discovery.nim	nim	7
 tests/e2e/dev-env/t_e2e_repro_exec_does_not_leak_engine_source_root.nim	nim	3
 tests/e2e/dev-env/t_e2e_repro_exec_installed_prefix_nim.nim	nim	4
@@ -2400,6 +2401,7 @@ tests/integration/t_hooks_consult_only_the_repos_own_dependencies.nim	nim	4
 tests/integration/t_hooks_ensure_coexists_with_pre_commit_shim.nim	nim	1
 tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim	nim	1
 tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim	nim	1
+tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim	nim	1
 tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim	nim	3
 tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim	nim	3
 tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim	nim	18
@@ -2631,6 +2633,7 @@ tests/integration/t_nim_convention_rekeys_on_observed_phase1_reads.nim	nim	3
 tests/integration/t_nim_package_path_handling.nim	nim	1
 tests/integration/t_nim_unittest_edge_reaches_declared_c_backend.nim	nim	1
 tests/integration/t_nitro_enclave_attestation_surface.nim	nim	27
+tests/integration/t_nix_builtin_edges_are_monitored.nim	nim	9
 tests/integration/t_nix_daemon_ipc.nim	nim	9
 tests/integration/t_nix_daemon_provisioner.nim	nim	12
 tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim	nim	1
@@ -3401,6 +3404,7 @@ tests/unit/t_m9r83_install_mirror_action_shapes.nim	nim	9
 tests/unit/t_m9r83_install_mirror_publish.nim	nim	9
 tests/unit/t_m9r8_dispatcher_gate.nim	nim	5
 tests/unit/t_m9r9_auto_recurse.nim	nim	20
+tests/unit/t_managed_hook_release_records.nim	nim	6
 tests/unit/t_manifest_editor_edge_cases.nim	nim	31
 tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim	nim	6
 tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim	nim	3

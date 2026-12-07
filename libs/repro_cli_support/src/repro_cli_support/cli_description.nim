@@ -912,9 +912,10 @@ proc hooksActionFlags(): NimNode {.compileTime.} =
       help = "Register PATH as a git-checkout record store; implies --vcs"
     boolFlag reAnchor is bool,
       help = "With `ensure --vcs`: also replace managed hooks that demand a " &
-        "contract this build does not generate (plain `ensure` leaves " &
-        "them untouched and exits non-zero). Reconcile what supplies " &
-        "repro first"
+        "contract this build does not generate and no earlier release " &
+        "generated (plain `ensure` migrates an earlier release's hooks " &
+        "and leaves these untouched and exits non-zero). Reconcile what " &
+        "supplies repro first"
     boolFlag shellDirenv is bool,
       help = "The direnv `.envrc` activation block"
     boolFlag shellAutocomplete is bool,
@@ -2170,6 +2171,8 @@ proc devSessionSupervisorParams(): NimNode {.compileTime.} =
     flag outDir is string, help = "The session's output directory"
     flag workDir is string, help = "The work directory"
     flag artifact is string, help = "The environment artifact"
+    flag artifactDigest is string,
+      help = "The digest of the artifact bytes the activation decoded"
     flag activity is string, help = "The activities"
     flag lockSlice is string, help = "The lock slice"
     flag developOverrides is string, help = "The develop-override document"

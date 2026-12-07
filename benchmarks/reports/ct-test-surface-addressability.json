@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22843,
-      "suite": 5373
+      "case": 22867,
+      "suite": 5377
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27188,
+      "nim-unittest": 27216,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28216,
+    "itemsTotal": 28244,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -483,29 +483,29 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22843,
-    "casesAddressableThroughTheSurface": 21521,
+    "caseCoveragePercent": 98.11,
+    "caseItemsInCatalog": 22867,
+    "casesAddressableThroughTheSurface": 21545,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22814,
+    "distinctCaseIdentities": 22838,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3466,
-      "compared": 3475,
+      "agree": 3470,
+      "compared": 3479,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3475,
+    "sourcesAddressableThroughTheSurface": 3479,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3483,
-    "trackedStaticCaseCount": 21937
+    "trackedNimSuiteSources": 3487,
+    "trackedStaticCaseCount": 21961
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "40ed844f3970563f8b612c40a2aed734348d45c65def2768a6f37ad3e2998d0f"
+    "sha256": "49a5638c9c0506a562e7dfd08edb2445048b35adfc03162425a305264ed13838"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1300,6 +1300,7 @@
     "libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim",
     "libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim",
+    "libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim",
@@ -2894,6 +2895,7 @@
     "tests/integration/t_hooks_ensure_coexists_with_pre_commit_shim.nim",
     "tests/integration/t_hooks_ensure_generates_the_gate_from_the_imported_policy.nim",
     "tests/integration/t_hooks_ensure_installs_a_managed_pre_commit_hook.nim",
+    "tests/integration/t_hooks_ensure_migrates_a_body_an_earlier_release_wrote.nim",
     "tests/integration/t_hooks_ensure_never_replaces_a_body_whose_contract_it_does_not_generate.nim",
     "tests/integration/t_hooks_ensure_never_writes_hooks_through_a_link.nim",
     "tests/integration/t_hooks_ensure_reconciles_a_git_backed_workspace_root.nim",
@@ -3125,6 +3127,7 @@
     "tests/integration/t_nim_package_path_handling.nim",
     "tests/integration/t_nim_unittest_edge_reaches_declared_c_backend.nim",
     "tests/integration/t_nitro_enclave_attestation_surface.nim",
+    "tests/integration/t_nix_builtin_edges_are_monitored.nim",
     "tests/integration/t_nix_daemon_ipc.nim",
     "tests/integration/t_nix_daemon_provisioner.nim",
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
@@ -3892,6 +3895,7 @@
     "tests/unit/t_m9r83_install_mirror_publish.nim",
     "tests/unit/t_m9r8_dispatcher_gate.nim",
     "tests/unit/t_m9r9_auto_recurse.nim",
+    "tests/unit/t_managed_hook_release_records.nim",
     "tests/unit/t_manifest_editor_edge_cases.nim",
     "tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim",
     "tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim",
