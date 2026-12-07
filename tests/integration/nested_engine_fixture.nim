@@ -227,12 +227,15 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
   result.elapsedMillis = inMilliseconds(getMonoTime() - started)
 
 proc writeOneActionProject*(project, actionScript: string;
-                            actionCount = 1; statsIdPrefix = "") =
-  ## A recipe whose build is `actionCount` independent, uncacheable actions,
-  ## each running `actionScript` with `sh` and its index as `$1`
-  ## (`m26.action.<i>`, output `out/<i>.done`). With `statsIdPrefix`, each
-  ## action's command stats id is `<statsIdPrefix><i>`, unlike its id, so a
-  ## case can tell which of the two a lease was recorded under.
+                            actionCount = 1; statsIdPrefix = "";
+                            cacheable = false) =
+  ## A recipe whose build is `actionCount` independent actions, each running
+  ## `actionScript` with `sh` and its index as `$1` (`m26.action.<i>`,
+  ## output `out/<i>.done`). With `statsIdPrefix`, each action's command
+  ## stats id is `<statsIdPrefix><i>`, unlike its id, so a case can tell
+  ## which of the two a lease was recorded under. The actions are
+  ## uncacheable unless `cacheable`, so that every build launches them; a
+  ## cacheable one's script must write only its declared output.
   let sh = findExe("sh")
   doAssert sh.len > 0, "no sh on PATH"
   createDir(project)
@@ -255,7 +258,7 @@ proc writeOneActionProject*(project, actionScript: string;
       (if statsIdPrefix.len > 0:
         "      commandStatsId = " & escape(statsIdPrefix & $i) & ",\n"
        else: "") &
-      "      cacheable = false)\n"
+      "      cacheable = " & $cacheable & ")\n"
   writeFile(project / "repro.nim", "import repro_project_dsl\n\n" &
     "package m26_nested_engine:\n" &
     "  defaultToolProvisioning \"path\"\n\n" &

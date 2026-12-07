@@ -2811,7 +2811,14 @@ proc cancelAndWait*(running: var ReproDirectRunningProcess):
 # * every kind but `refAbsent` is warned about, once per engine run, naming
 #   the endpoint, the error and what it usually means;
 # * `RUNQUOTA_STRICT` turns every kind, absence included, into a refusal of
-#   the build before any action launches unleased.
+#   the build before any action launches unleased;
+# * a refusal by the CLASS the build names (`RUNQUOTA_CLASS`,
+#   `refClassRefused`) stops the build whatever `RUNQUOTA_STRICT` says: the
+#   work asked for a reservation, and running it unleased would put it
+#   outside every budget, which is what the class socket's refusal exists to
+#   prevent. Once a class is named every failure to reach it is such a
+#   refusal (`runquota_client.connectForClass` lists them), as RunQuota's
+#   own launchers decide (`tryConnectDefault`, `unleasedFallback`).
 #
 # This mirrors RunQuota's own client library (`unleasedFallback`), so `repro`
 # and `runquota run` say the same thing about the same endpoint. It is
@@ -2832,12 +2839,23 @@ type
     refNotListening  ## a socket file with nothing listening (ECONNREFUSED)
     refUntrusted     ## the endpoint failed RunQuota's trust checks
     refOther         ## anything else, including a refused Hello
+    refClassRefused  ## the class `RUNQUOTA_CLASS` names cannot be reached:
+                     ## its socket refused this process, or any other
+                     ## failure while a class is named. Never run unleased.
 
   RunQuotaEndpointFailure* = object
     kind*: RunQuotaEndpointFailureKind
     endpoint*: string
+      ## The path the failure is about: the class's socket for
+      ## `refClassRefused` (when it could be derived), the endpoint
+      ## connected to otherwise.
     errorName*: string
     detail*: string
+    byCredentials*: bool
+      ## `refClassRefused` only: the class socket refuses THIS PROCESS'S
+      ## credentials (`EACCES`, `EPERM` for its mode or a directory on its
+      ## path), the one class refusal that depends on which process
+      ## connects (`runQuotaRefusedByCredentials`).
 
   ReproRunQuotaConnectError* = object of ReproRunQuotaError
     ## ``openRunQuotaSession`` could not get a session; ``failure`` says why.
@@ -2877,24 +2895,83 @@ proc runQuotaOsErrorKind(code: int32): RunQuotaEndpointFailureKind =
 proc singleLine(text: string): string =
   text.replace('\n', ' ').replace('\r', ' ').strip()
 
+const RunQuotaClassEnvVar = "RUNQUOTA_CLASS"
+  ## The class this process's work claims (`runquota_client.connectDefault`
+  ## reads the same variable to pick the class's socket).
+
+proc runQuotaClassNamed(): string =
+  getEnv(RunQuotaClassEnvVar).strip()
+
+proc classSocketRefusesCredentials(socketPath: string): bool =
+  ## Whether `socketPath` refuses this process by its credentials: the
+  ## kernel's own access check (`access(2)` for write, which a connect to a
+  ## Unix socket needs, after search permission on every directory of the
+  ## path) fails with `EACCES` or `EPERM`. A socket that is not there, or
+  ## one this process may write, is refused for some other reason.
+  ## https://man7.org/linux/man-pages/man7/unix.7.html ("Pathname socket
+  ## ownership and permissions").
+  when defined(posix):
+    if socketPath.len == 0:
+      return false
+    if access(socketPath.cstring, W_OK) == 0:
+      return false
+    let code = errno
+    code == EACCES or code == EPERM
+  else:
+    discard socketPath
+    false
+
 proc classifyRunQuotaFailure*(endpoint: string;
                               error: ref CatchableError):
     RunQuotaEndpointFailure =
   ## The failure of a connect (or of the Hello and session registration
   ## after it) to ``endpoint``, classified.
+  ##
+  ## WITH A CLASS NAMED, EVERY FAILURE IS A CLASS REFUSAL
+  ## (`refClassRefused`), named by the class's socket when the client
+  ## derived one: `connectDefault` raises `ClassSocketRefusedError` for every
+  ## failure to reach the class, and a failure after it (the session's
+  ## registration refused on the shared socket, where a daemon with class
+  ## sockets refuses a class claim) is still the class that could not be
+  ## had. RunQuota's launchers classify it the same way
+  ## (`tryConnectDefault`).
+  if error of ClassSocketRefusedError:
+    let refusal = (ref ClassSocketRefusedError)(error)
+    let socket =
+      if refusal.socketPath.len > 0: refusal.socketPath else: endpoint
+    return RunQuotaEndpointFailure(kind: refClassRefused, endpoint: socket,
+      errorName: "class " & refusal.className & " refused",
+      detail: singleLine(error.msg),
+      byCredentials: classSocketRefusesCredentials(refusal.socketPath))
   if error of EndpointTrustError:
-    return RunQuotaEndpointFailure(kind: refUntrusted, endpoint: endpoint,
+    result = RunQuotaEndpointFailure(kind: refUntrusted, endpoint: endpoint,
       errorName: "trust check", detail: singleLine(error.msg))
-  if error of OSError:
+  elif error of OSError and (ref OSError)(error).errorCode != 0:
     let code = (ref OSError)(error).errorCode
-    if code != 0:
-      var text = osErrorMsg(OSErrorCode(code)).singleLine()
-      if text.len == 0: text = singleLine(error.msg)
-      return RunQuotaEndpointFailure(kind: runQuotaOsErrorKind(code),
-        endpoint: endpoint, errorName: runQuotaOsErrorName(code),
-        detail: text)
-  RunQuotaEndpointFailure(kind: refOther, endpoint: endpoint,
-    errorName: "error", detail: singleLine(error.msg))
+    var text = osErrorMsg(OSErrorCode(code)).singleLine()
+    if text.len == 0: text = singleLine(error.msg)
+    result = RunQuotaEndpointFailure(kind: runQuotaOsErrorKind(code),
+      endpoint: endpoint, errorName: runQuotaOsErrorName(code),
+      detail: text)
+  else:
+    result = RunQuotaEndpointFailure(kind: refOther, endpoint: endpoint,
+      errorName: "error", detail: singleLine(error.msg))
+  let className = runQuotaClassNamed()
+  if className.len > 0:
+    result = RunQuotaEndpointFailure(kind: refClassRefused,
+      endpoint: result.endpoint, errorName: "class " & className & " refused",
+      detail: result.errorName & (if result.detail.len > 0:
+        ": " & result.detail else: ""))
+
+proc runQuotaRefusedByCredentials*(failure: RunQuotaEndpointFailure): bool =
+  ## Whether ``failure`` is a refusal of THIS PROCESS'S credentials: the
+  ## endpoint refused the connect (`refRefused`), or the class's socket did
+  ## (`refClassRefused` with `byCredentials`). It is the one failure that
+  ## depends on which process connects, so the per-user repro-daemon
+  ## declines a request for it and the client builds under its own
+  ## credentials (`daemonRunQuotaEndpointDecline`).
+  failure.kind == refRefused or
+    (failure.kind == refClassRefused and failure.byCredentials)
 
 proc resolvedRunQuotaEndpoint(): string =
   try: defaultEndpoint().path
@@ -2910,6 +2987,10 @@ proc probeRunQuotaEndpoint*(): RunQuotaEndpointFailure =
   ## actions are leased at all; asking the shared endpoint directly answered
   ## "unreachable" wherever only the class socket is, and the build then ran
   ## every action unleased beside a daemon its helpers could have used.
+  ##
+  ## A refusal by that class's socket is `refClassRefused`, and the failure
+  ## names the class socket's path, not the shared endpoint's: it is the
+  ## path that refused, and the one the operator must look at.
   let endpoint = resolvedRunQuotaEndpoint()
   try:
     var client = connectDefault()
@@ -3138,7 +3219,8 @@ proc runQuotaDaemonRefusedHint*(failure: RunQuotaEndpointFailure;
   ## daemon's own probe: the group is read from the endpoint's modes only
   ## for a `refused` failure.
   let missing =
-    if failure.kind == refRefused: runQuotaMissingGroup(failure.endpoint)
+    if runQuotaRefusedByCredentials(failure):
+      runQuotaMissingGroup(failure.endpoint)
     else: RunQuotaMissingGroup()
   runQuotaDaemonMissingGroupHint(missing, command)
 
@@ -3158,6 +3240,21 @@ proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
       "socket behind; start it (`runquota daemon start` or the host service)."
   of refAbsent:
     "No daemon is provisioned at that path."
+  of refClassRefused:
+    # One hint for every class refusal, as RunQuota's launchers give it
+    # (`runquota_client.failureHint`): the refusal may be the host file's
+    # (who may claim the class) or no daemon at all. A refusal of this
+    # process's credentials names the group it lacks first, when the modes
+    # say which.
+    var lead = ""
+    if failure.byCredentials:
+      let missing = runQuotaMissingGroup(failure.endpoint)
+      if missing.found:
+        lead = runQuotaMissingGroupHint(missing) & " "
+    lead & "If no daemon is running, start it (`runquota daemon start` or " &
+      "the host service); otherwise the host file decides who may claim " &
+      "the class, so ask its operator. Or unset " & RunQuotaClassEnvVar &
+      " to run the work without the class."
   of refUntrusted, refOther, refNone:
     ""
 
@@ -3200,6 +3297,15 @@ proc runQuotaUnleasedFallback*(failure: RunQuotaEndpointFailure;
   ## Whether the engine may launch unleased after ``failure``, and the line
   ## to print (a warning) or raise (a strict refusal) first; an empty line
   ## when there is nothing to say (no daemon at all, not strict).
+  ##
+  ## A CLASS REFUSAL (`refClassRefused`) IS NEVER RUN UNLEASED, strict or
+  ## not: the build asked for a class's reservation it may not have, and
+  ## running it unleased would put it outside every budget instead. That is
+  ## not a daemon that is missing, which is the case the fallback exists for.
+  if failure.kind == refClassRefused:
+    return (false, withRunQuotaHint("repro: " &
+      runQuotaFailureReason(failure) & "; not running the command.",
+      failure))
   if strict:
     return (false, withRunQuotaHint("repro: " & RunQuotaStrictEnvVar &
       " is set and no lease can be had: " & runQuotaFailureReason(failure) &
@@ -3458,7 +3564,8 @@ proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
 
 proc runQuotaSessionRefusedMessage*(failure: RunQuotaEndpointFailure): string =
   ## The build engine's error when it must have a lease and the endpoint
-  ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`). Unlike
+  ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`), or the class it
+  ## names could not be had (`refClassRefused`). Unlike
   ## `runQuotaSessionUnreachableMessage` it offers no daemon to build,
   ## install or start -- one is there -- but the classified reason and the
   ## hint that names the group this process lacks. The first sentence is

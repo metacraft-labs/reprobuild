@@ -64,6 +64,15 @@
 ##   as it does when the parent is refused at once, and finishes. Mutation:
 ##   treating that decision as a denial failed the action ("runquota denied
 ##   queued lease").
+## * a_cached_build_under_a_parent_reports_its_sub_leases: a build under
+##   `runquota run`'s lease that is served entirely from the cache launches
+##   nothing, and its report still says its leases are sub-leases
+##   (`subLeased`) and that it is not safe for concurrent invocations: the
+##   statement is about the mode the build ran in, which an inherited parent
+##   and a daemon that speaks sub-leases decide. Mutation (the engine's state
+##   before this case): `runQuotaSubLeased` set only at a launch site, so
+##   the cached build reported `subLeased: false` and
+##   `concurrentInvocationsSafe: true`.
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon.
 ## Observation: `nested_engine_fixture` (a poller plus the action's own
@@ -465,3 +474,62 @@ suite "repro build inside a RunQuota lease":
     checkpoint "parent ids: " & $parents
     check parents.len == 2
     check parents.count(0'i64) == 1
+
+  test "a_cached_build_under_a_parent_reports_its_sub_leases":
+    scrubInheritedSupervisor()
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let daemon = startLoggedDaemon(repoRoot, 1000)
+    defer: daemon.stop()
+    let s = setUp("m26-cached-", daemon)
+    defer: removeDir(s.scratch)
+    # A cacheable action that writes only its declared output, so the
+    # second build is served from the cache and launches nothing.
+    writeOneActionProject(s.project, "#!/bin/sh\n" &
+      "mkdir -p out\n" &
+      "touch out/$1.done\n", cacheable = true)
+    proc projectAction(reportPath: string): JsonNode =
+      ## The report's entry for the project's one action, or an empty
+      ## object when the report or the entry is missing.
+      result = newJObject()
+      if not fileExists(reportPath): return
+      for item in parseFile(reportPath){"actions"}.getElems():
+        if item{"id"}.getStr() == "m26.action.0":
+          return item
+    # The first build fills the cache. It has no parent: what it reports
+    # is not under test.
+    let firstReport = s.scratch / "first-report.json"
+    let first = daemon.runBounded(s.runquotaCli,
+      reproBuildArgs(s.reproBin, s.project, s.scratch) &
+        @["--write-report=" & firstReport],
+      s.project, BoundSeconds)
+    report(first)
+    check first.code == 0
+    let firstAction = projectAction(firstReport)
+    checkpoint "first build's action: " & $firstAction
+    check firstAction{"launched"}.getBool(false)
+    # The second runs under `runquota run`'s lease, as the first case's
+    # build does, and is served entirely from the cache.
+    let secondReport = s.scratch / "second-report.json"
+    let second = daemon.runBounded(s.runquotaCli,
+      @[s.runquotaCli, "run", "--width", "1", "--stats-key", "outer-run",
+        "--"] & reproBuildArgs(s.reproBin, s.project, s.scratch) &
+        @["--write-report=" & secondReport],
+      s.project, BoundSeconds, maxHostLeases = 1)
+    report(second)
+    check second.code == 0
+    check not second.timedOut
+    check fileExists(secondReport)
+    if not fileExists(secondReport): return
+    let secondAction = projectAction(secondReport)
+    checkpoint "second build's action: " & $secondAction
+    check secondAction{"id"}.getStr() == "m26.action.0"
+    check not secondAction{"launched"}.getBool(true)
+    let runQuota = parseFile(secondReport){"runQuota"}
+    checkpoint "second report runQuota: " & $runQuota
+    check not runQuota.isNil
+    if runQuota.isNil: return
+    # Nothing was launched, yet any launch would have been a sub-lease of
+    # the run's lease: the build is not safe for concurrent invocations.
+    check not runQuota{"bypassed"}.getBool(true)
+    check runQuota{"subLeased"}.getBool(false)
+    check not runQuota{"concurrentInvocationsSafe"}.getBool(true)

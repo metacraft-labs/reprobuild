@@ -16,7 +16,7 @@ else:
     userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, startLockPath,
     openEndpointLockFile, releaseEndpointLock
   from repro_core/file_lock import flockHolderPids
-  from runquota_client import connectDefault, close
+  from runquota_client import connectDefault, close, ClassSocketRefusedError
   # Only these names: the pipe-feeding guard in ``runFeedingStdin``, and the
   # interrupt of an isolated certification (``interruptIsolatedPins``). `from …
   # import` keeps the rest of `std/posix` out of this module's namespace.
@@ -7812,8 +7812,9 @@ proc runQuotaReportJson*(bypassed: bool;
   ## tokens, which the bridge's lease holds. That is not a bypass:
   ## ``authority`` is "runquota-jobserver-bridge".
   ##
-  ## ``subLeased``: at least one action was launched while the build took
-  ## its leases as sub-leases of an inherited parent (``runQuotaSubLeased``).
+  ## ``subLeased``: the build took, or would have taken, its leases as
+  ## sub-leases of an inherited parent (``runQuotaSubLeased``: set at a
+  ## launch, and by policy for a build that launched nothing).
   ## RunQuota granted them, so ``authority`` stays "runquota", but a
   ## sub-lease carries no named pool.
   ##
@@ -31077,6 +31078,20 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     if endpointExists:
       var client =
         try: runquota_client.connectDefault()
+        except ClassSocketRefusedError as error:
+          # NOT THIS ENDPOINT'S FAILURE: the endpoint is there, and the class
+          # `RUNQUOTA_CLASS` names refused this process. No auto-start could
+          # change that, and the build must not run unleased for it, so the
+          # command stops with the engine's own words for it: the class
+          # socket's path, the class, and both remedies. The endpoint and the
+          # private-scope remedy said nothing about the class.
+          let refusal = runQuotaUnleasedFallback(
+            classifyRunQuotaFailure(configuredEndpoint.path, error)).message
+          # The command's own prefix (`repro build: error: `) leads it.
+          error.msg =
+            if refusal.startsWith("repro: "): refusal["repro: ".len .. ^1]
+            else: refusal
+          raise
         except CatchableError as error:
           # An existing endpoint that does not answer (or fails its trust
           # checks) is refused, never replaced, and the refusal NAMES it: a
@@ -47158,8 +47173,12 @@ proc daemonRunQuotaEndpointDecline(command: string;
   ## endpoint probed is the request's.
   if argsBypass or runQuotaBypassedByEnv():
     return ""
+  # A class socket that refuses the daemon's credentials is the same
+  # defect for a build that names a class (`RUNQUOTA_CLASS`): declined, so
+  # the client connects with its own. Every other class refusal is the same
+  # from either process, and the build stops on it wherever it runs.
   let probe = probeRunQuotaEndpoint()
-  if probe.kind != refRefused:
+  if not runQuotaRefusedByCredentials(probe):
     return ""
   # The hint is the daemon's (`runQuotaDaemonRefusedHint`), not the one a
   # process refused on its own behalf gets: a new login session and `sg`

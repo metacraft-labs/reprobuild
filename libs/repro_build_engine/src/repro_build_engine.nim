@@ -2520,7 +2520,10 @@ type
       ## launch, and the report does not call the build safe for concurrent
       ## invocations. Set when the launch is decided, before its offer, so a
       ## parent the daemon then refuses still counts: the local gate was the
-      ## one in force when the action was admitted.
+      ## one in force when the action was admitted. Also set by POLICY, for
+      ## a build that launches nothing (served from the cache): an
+      ## inherited parent and a daemon that speaks sub-leases
+      ## (`noteRunQuotaBypassPolicy`).
     memoryCap*: ReproMemoryCapPolicy
       ## The memory-cap policy this build's RunQuota launches applied
       ## (`currentReproMemoryCapPolicy`), resolved once, at the first leased
@@ -23472,6 +23475,28 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   finishStat("repro graph infer deps", inferStart)
   var runResult: BuildRunResult
   runResult.traceEnabled = not config.suppressTrace
+  proc runQuotaBypassedByEnvironment(): bool =
+    ## `REPROBUILD_NO_RUNQUOTA` names a bypass: this build leases nothing.
+    getEnv("REPROBUILD_NO_RUNQUOTA").normalize in ["1", "true", "yes", "on"]
+  var policySubLeasesKnown = false
+  var policySubLeasesAnswer = false
+  proc policySubLeases(): bool =
+    ## Whether this build's leases would be sub-leases of an inherited
+    ## parent, for the report's policy half (`noteRunQuotaBypassPolicy`):
+    ## a parent in the environment, and a daemon at `SubLeaseMinor` or
+    ## later behind the connection the build's clients make
+    ## (`helperLeasesAreSubLeases`, one `Hello`, made only when there is a
+    ## parent). An older daemon answers false here rather than stopping
+    ## the build: whether to stop is the launch path's decision, and a
+    ## build that launches nothing takes no lease to stop for.
+    if not policySubLeasesKnown:
+      policySubLeasesKnown = true
+      if inheritedParentLeaseSet():
+        try:
+          policySubLeasesAnswer = helperLeasesAreSubLeases()
+        except ReproRunQuotaUpgradeRequired:
+          policySubLeasesAnswer = false
+    policySubLeasesAnswer
   proc noteRunQuotaBypassPolicy() =
     ## RA-13, the POLICY half of the statement the build header and the run
     ## report make. `runQuotaBypassed` is otherwise set only where a LAUNCH
@@ -23499,8 +23524,22 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## Called at BOTH exits, and after the fast-noop path has assigned
     ## `runResult` wholesale — a flag set before that assignment is dropped
     ## by it, on exactly the warm path that most needs it.
+    ##
+    ## THE SAME HOLDS FOR SUB-LEASES. `runQuotaSubLeased` is otherwise set
+    ## only at a launch site, so a build under an inherited parent lease
+    ## that launched nothing (served from the cache, or a `--dry-run
+    ## --runquota`) reported `concurrentInvocationsSafe: true`, although any
+    ## action it had launched would have been a sub-lease, which carries no
+    ## named pool. So the policy says it too: not bypassed (by the flag or by
+    ## an inherited `REPROBUILD_NO_RUNQUOTA`, under which nothing is leased),
+    ## an inherited parent (`RUNQUOTA_PARENT_LEASE`), and a daemon that
+    ## speaks sub-leases, asked once (`policySubLeases`). A daemon that
+    ## predates sub-leases, or none, claims nothing here: a build that
+    ## launches would stop or fall back there, and says so itself.
     if config.bypassRunQuota:
       runResult.runQuotaBypassed = true
+    elif not runQuotaBypassedByEnvironment() and policySubLeases():
+      runResult.runQuotaSubLeased = true
   # STAGE 2 census — count, do not change. Taken over the graph as it
   # will actually be scheduled, after dependency inference, so the number
   # describes the build that runs rather than the graph as authored.
@@ -26131,8 +26170,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # (the bridge removed the variable), and an explicit bypass takes no
   # RunQuota part at all.
   let explicitRunQuotaBypass =
-    config.bypassRunQuota or
-    (getEnv("REPROBUILD_NO_RUNQUOTA").normalize in ["1", "true", "yes", "on"])
+    config.bypassRunQuota or runQuotaBypassedByEnvironment()
   var bridge = BridgeWidth(joined: false)
   if not explicitRunQuotaBypass and
       not inheritedParentLeaseSet():
@@ -26400,9 +26438,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # daemon is there and this process's credentials may not use it.
         # The underlying error is then the classified reason and its hint
         # (the group this process lacks, a new login or `sg`), never the
-        # OS error's bare "Permission denied".
+        # OS error's bare "Permission denied". A class that could not be
+        # had is said the same way, naming its socket and the class.
         if err of ReproRunQuotaConnectError and
-            (ref ReproRunQuotaConnectError)(err).failure.kind == refRefused:
+            (ref ReproRunQuotaConnectError)(err).failure.kind in
+              {refRefused, refClassRefused}:
           let failure = (ref ReproRunQuotaConnectError)(err).failure
           raise newException(ReproRunQuotaError,
             runQuotaSessionRefusedMessage(failure))
