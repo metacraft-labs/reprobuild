@@ -152,6 +152,7 @@ import repro_cas_store
 # iomon decoder reached into them) are gone.
 import io_mon
 from io_mon/blessed_daemon import BlessedDaemonEnvVar
+from io_mon/capture_budget import CaptureBudgetLossDetail
 import repro_build_engine/inline_site_tables
 import repro_platform
 import repro_runquota
@@ -1995,6 +1996,16 @@ type
       ## Entries also remain in `monitorProbes`, so every existing consumer
       ## of that field keeps the exact set it had before.
     diagnostics*: seq[string]
+    monitorDefects*: seq[string]
+      ## The loss details of every capture saturation this capture recorded
+      ## (``isCaptureSaturationLoss``), verbatim: the monitor stopped
+      ## recording because the capture reached its byte budget, or its
+      ## dependency set refused to grow. Graded like any unknown-scope loss
+      ## (not cached), and additionally REPORTED by the scheduler as a monitor
+      ## defect (``monitorDefectReport``): a capture that size is presumed to
+      ## be the monitor's fault — duplicates that escaped dedup, or the
+      ## monitor recording its own transport — not a workload, so it must not
+      ## pass as a routine loss that only ``repro why`` shows.
     entropyObservations*: seq[EntropyObservation]
       ## M6 — one entry per distinct (source, origin) the capture recorded.
       ## io-mon already dedupes per source per caller-origin per process, so
@@ -9056,6 +9067,35 @@ proc isInternetConnect(records: openArray[MonitorRecord];
         return false
       result = true
 
+const DepSetGrowthFailedLossDetail = "dep-set growth failed "
+  ## The loss io-mon's Linux host writes when the run's shared dependency set
+  ## refused to grow (io-mon ``src/io_mon/fs_snoop.nim``, the drain at
+  ## ``finishMonitor``): the run's byte budget, or a growth the host could not
+  ## allocate. Followed by the count, ``"<n> time(s)"``. Keep in step with
+  ## that emit site; io-mon exports no constant for it.
+
+proc isCaptureSaturationLoss*(detail: string): bool =
+  ## Whether an event-loss detail says the monitor stopped recording because
+  ## the capture itself grew too large: the fragment transport's budget loss
+  ## (io-mon's ``CaptureBudgetLossDetail``, ``"capture-budget-exceeded
+  ## used=<bytes> budget=<bytes>"``) or the dependency set's refused growth.
+  ## Such a loss is graded unknown-scope like any other, and is also reported
+  ## as a monitor defect (``PathSetEvidence.monitorDefects``).
+  detail.startsWith(CaptureBudgetLossDetail) or
+    detail.startsWith(DepSetGrowthFailedLossDetail)
+
+proc monitorDefectReport*(actionId, detail: string): string =
+  ## The line the scheduler writes to stderr for a capture saturation, once
+  ## per loss. Loud on purpose: a capture that hits its byte budget is
+  ## presumed to be a defect in the monitor (duplicates that escaped dedup,
+  ## the monitor recording its own transport, an unbounded retry), so it is
+  ## reported, never filed silently with the routine losses.
+  "repro: MONITOR DEFECT: action '" & actionId & "': the monitor stopped " &
+    "recording this action's capture (" & detail & "), so its dependency " &
+    "evidence is incomplete and the result is not cached. A capture this " &
+    "large is presumed to be a monitor defect, not the workload: please " &
+    "report it, naming this action and its command."
+
 proc classifyEventLossDetail*(detail: string): MonitorEvidenceStatus =
   ## M9.R.72.3 — spec-graded classification of io-mon eventLoss records.
   ##
@@ -9128,6 +9168,12 @@ proc classifyEventLossDetail*(detail: string): MonitorEvidenceStatus =
       ## in a Level 2 conservative bucket by default. See the memo.
   if detail.startsWith(KillBeforeFlushPrefix):
     return mesKnownScopeLoss
+  # A capture saturation (the byte budget, or the dependency set's refused
+  # growth): the records dropped after it could be anything the tree did, so
+  # the scope is unknown. Explicit rather than left to the fail-closed default
+  # below, because it is also a monitor defect (``isCaptureSaturationLoss``).
+  if isCaptureSaturationLoss(detail):
+    return mesUnknownScopeLoss
   if detail.startsWith(UnmonitoredSubtreePrefix):
     return mesUnknownScopeLoss
   if detail.startsWith(AmbiguousUnstampedPrefix):
@@ -9759,6 +9805,8 @@ proc foldOneMonitorRecord(record: MonitorRecord; cwd: string;
     else:
       let recordStatus = classifyEventLossDetail(record.detail)
       status = worseMonitorStatus(status, recordStatus)
+      if isCaptureSaturationLoss(record.detail):
+        evidence.monitorDefects.add(record.detail)
       if recordStatus == mesUnknownScopeLoss and record.detail.len > 0:
         # Principle 2 ("name the offender") applied to the one diagnostic that
         # could not. The summary elsewhere says an action will not be published
@@ -26469,9 +26517,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       detail.add(" host-bound=" & evidence.hostBoundInput)
     runResult.trace(id, "volatile-runtime-dropped", detail)
 
-  proc registerEvidenceInvalidation(evidence: EvidenceCollection) =
+  proc registerEvidenceInvalidation(id: string;
+                                    evidence: EvidenceCollection) =
     ## M9.R.73.2 — fold a completed action's evidence into the
-    ## session-scoped invalidation state.
+    ## session-scoped invalidation state, and report each capture
+    ## saturation it carries as a monitor defect (``monitorDefectReport``).
+    ## The report is here because this is the one call every path that
+    ## collects evidence makes.
     ##
     ## CALLED FROM EVERY PATH THAT COLLECTS EVIDENCE, including the
     ## "outputs are present, call it up to date" shortcut, which collects
@@ -26483,6 +26535,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       sessionInvalidatedPaths.incl(path)
     if evidence.monitorStatus == mesUnknownScopeLoss:
       sessionCacheHitsDisabled = true
+    for detail in evidence.evidence.monitorDefects:
+      stderr.writeLine(monitorDefectReport(id, detail))
+    if evidence.evidence.monitorDefects.len > 0:
+      stderr.flushFile()
 
   proc cacheLookupBlockedByMonitorLoss(action: BuildAction): bool =
     ## M9.R.73.2 — return ``true`` when ``action``'s DECLARED inputs
@@ -28444,7 +28500,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # M9.R.73.2 — fold Level 1 invalidated-path set (or Level 2
       # session-disable flag) into the session-scoped accumulator
       # so downstream cache LOOKUPS can skip narrowly.
-      registerEvidenceInvalidation(evidence)
+      registerEvidenceInvalidation(finished.id, evidence)
       # Cache ineligibility withholds publication, not successful outputs.
       if plan.action.cacheable and (not evidence.disableCacheHits or
           determinismProbeAdmits(plan.action, evidence)):
@@ -29375,7 +29431,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # in the build served normally — uncaught because the three
           # LAUNCH sites all fold and this one is only reached on a warm
           # graph.
-          registerEvidenceInvalidation(evidence)
+          registerEvidenceInvalidation(id, evidence)
           if not evidence.publishable:
             statuses[id] = asFailed
             runResult.results[idToIndex.resultIndex(id)].status = asFailed
@@ -29576,7 +29632,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # M9.R.73.2 — fold Level 1 invalidated-path set (or Level 2
             # session-disable flag) into the session-scoped accumulator
             # so downstream cache LOOKUPS can skip narrowly.
-            registerEvidenceInvalidation(evidence)
+            registerEvidenceInvalidation(id, evidence)
             # Cache ineligibility withholds publication, not successful outputs.
             if action.cacheable and (not evidence.disableCacheHits or
                 determinismProbeAdmits(action, evidence)):
@@ -30595,7 +30651,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # M9.R.73.2 — fold Level 1 invalidated-path set (or Level 2
         # session-disable flag) into the session-scoped accumulator
         # so downstream cache LOOKUPS can skip narrowly.
-        registerEvidenceInvalidation(evidence)
+        registerEvidenceInvalidation(finished.id, evidence)
         # Cache ineligibility withholds publication, not successful outputs.
         if action.cacheable and (not evidence.disableCacheHits or
             determinismProbeAdmits(action, evidence)):

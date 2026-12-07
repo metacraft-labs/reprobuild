@@ -2221,6 +2221,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker getAppFilename"),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_capture_budget_hit_is_a_monitor_defect.nim",
+    binary: "build/test-bin/t_capture_budget_hit_is_a_monitor_defect",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_build_engine_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_child_cpu_stats_row.nim",
     binary: "build/test-bin/t_child_cpu_stats_row",
     defines: @[],
