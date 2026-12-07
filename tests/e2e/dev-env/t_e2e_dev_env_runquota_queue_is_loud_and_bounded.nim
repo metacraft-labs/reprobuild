@@ -28,125 +28,25 @@
 ##
 ## Mocking: none. Real `runquotad`, real `runquota acquire`, real `repro`.
 
-import std/[os, osproc, strtabs, strutils, times, unittest]
+import std/[os, strtabs, strutils, times, unittest]
 
 import repro_test_support
 import ./dev_env_export_helper
+import ./saturated_runquota_helper
 
-const
-  holdFlag = "--repro-test-hold-until"
-  printFlag = "--repro-test-print"
+const printFlag = "--repro-test-print"
 
 # Two helper roles, both played by this very test binary re-executed with a
 # flag, so they are the same program on every platform and need no shell:
-# the lease holder `runquota acquire` keeps running, and the user command
-# `repro exec` must never get to start.
-#
-# The holder does not rely on being killed: terminating `runquota acquire` does
-# not terminate ITS child on Windows, so the holder also leaves as soon as the
-# release file it was handed appears (or after ten minutes, whichever is first).
+# the lease holder `runquota acquire` keeps running
+# (`saturated_runquota_helper`), and the user command `repro exec` must never
+# get to start.
+runSaturatedRunQuotaHolderRole()
 block:
   let params = commandLineParams()
-  if params.len == 2 and params[0] == holdFlag:
-    let releaseFile = params[1]
-    for _ in 0 ..< 600 * 10:
-      if fileExists(releaseFile):
-        break
-      sleep(100)
-    quit(0)
   if params.len == 2 and params[0] == printFlag:
     echo params[1]
     quit(0)
-
-type
-  PrivateRunQuota = object
-    daemon: Process
-    holder: Process
-    socket: string
-    releaseFile: string
-
-proc waitForDaemon(socket, cli: string; env: StringTableRef) =
-  ## The daemon is ready once a status round trip on its endpoint answers.
-  for _ in 0 ..< 200:
-    let probe = startProcess(cli, args = ["status"], env = env,
-      options = {poStdErrToStdOut})
-    let code = probe.waitForExit()
-    probe.close()
-    if code == 0:
-      return
-    sleep(50)
-  raise newException(OSError, "private runquotad did not answer on " & socket)
-
-proc overlayOf(env: StringTableRef): seq[tuple[name, value: string]] =
-  for key, value in env:
-    result.add((name: key, value: value))
-
-proc holderLeaseVisible(cli: string; env: StringTableRef): bool =
-  let res = runShell(shellCommand(@[cli, "leases", "--json"], overlayOf(env)),
-    timeoutMs = 30_000)
-  res.code == 0 and "holds the whole budget" in res.output and
-    "\"running\"" in res.output
-
-proc startSaturatedRunQuota(c: M74Case; env: StringTableRef): PrivateRunQuota =
-  ## A private daemon with one CPU of budget, and a lease holding all of it.
-  let daemonBin = requireRunQuotaDaemonBin(c.repoRoot)
-  let cli = requireRunQuotaCliBin(c.repoRoot)
-  result.socket = runquotaSocketEndpoint("repro-queue-" &
-    $getCurrentProcessId())
-  result.releaseFile = c.tempRoot / "release-holder"
-  env["RUNQUOTA_SOCKET"] = result.socket
-  # `env` was copied from the process environment before the call above
-  # selected the private scope there, so the daemon and the CLI it is
-  # handed would otherwise run under the host scope and be refused on a
-  # host with a `runquota` account.
-  # Only when set: the call selects it on POSIX only, and an empty value is
-  # refused by the endpoint policy rather than read as "unset".
-  if existsEnv("RUNQUOTA_ENDPOINT_SCOPE"):
-    env["RUNQUOTA_ENDPOINT_SCOPE"] = getEnv("RUNQUOTA_ENDPOINT_SCOPE")
-  result.daemon = startProcess(daemonBin, args = [
-    "--socket", result.socket,
-    "--cpu-milli", "1000",
-    "--memory-bytes", $(4'i64 * 1024 * 1024 * 1024),
-    "--no-write-stats",
-    "--estimate-db", c.tempRoot / "runquota-estimates.db"],
-    env = env, options = {})
-  waitForDaemon(result.socket, cli, env)
-  result.holder = startProcess(cli, args = [
-    "acquire", "--cpu", "1000", "--mem", $(64 * 1024 * 1024),
-    "--label", "another workspace's build (holds the whole budget)",
-    "--", getAppFilename(), holdFlag, result.releaseFile],
-    env = env, options = {})
-  for _ in 0 ..< 200:
-    if holderLeaseVisible(cli, env):
-      return
-    sleep(50)
-  raise newException(OSError, "the holder lease never appeared")
-
-proc stop(rq: var PrivateRunQuota) =
-  try:
-    writeFile(rq.releaseFile, "release\n")
-    sleep(500)
-  except CatchableError, OSError:
-    discard
-  for p in [rq.holder, rq.daemon]:
-    if p != nil:
-      try:
-        p.terminate()
-        discard p.waitForExit(5_000)
-        p.close()
-      except CatchableError, OSError:
-        discard
-
-proc removeScratch(dir: string) =
-  ## Best-effort: a background writer the activation started (the action
-  ## cache's hot-record flush) can still be finishing when the case ends, and
-  ## a scratch directory that outlives its test is not a test failure.
-  for _ in 0 ..< 20:
-    try:
-      removeDir(dir)
-      return
-    except OSError:
-      sleep(250)
 
 proc prepareExecCase(prefix: string): M74Case =
   ## The shared M74 fixture, with its recipe replaced by the smallest one that
@@ -204,7 +104,7 @@ when isIoMonitorSupported:
       check "runquota.waiting __repro_provider_compile" in stderrText
       # What it waited on: the daemon's reason and WHO holds the budget.
       check "waiting for resource budget" in stderrText
-      check "another workspace's build (holds the whole budget)" in stderrText
+      check HolderLabel in stderrText
       check "state=running" in stderrText
       # The give-up, with the remedies.
       check "gave up after" in stderrText

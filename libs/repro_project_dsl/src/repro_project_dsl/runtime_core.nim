@@ -2069,6 +2069,42 @@ else:
     discard dependency
     ""
 
+proc dependencyRoot*(name: string): string {.dynOrStatic.} =
+  ## The resolved root of the dependency ``name`` of this recipe's
+  ## repository (Cross-Repo-Source-Consumption.md §5.2.1, SC-AREQ2): the
+  ## develop checkout when the dependency is in develop mode, else the store
+  ## realisation of the revision the repository's own lock pins. It is the
+  ## directory `.repro/deps/<name>` names and `REPRO_DEP_<NAME>` holds, so a
+  ## recipe that needs a dependency's files as a value never writes
+  ## `"../<name>"`, which resolves only beside a sibling checkout.
+  ##
+  ## Read from `REPRO_DEP_<NAME>`, which the engine sets for the repository
+  ## whose recipe it evaluates; that variable is recorded as an input of the
+  ## graph, so a develop toggle or a moved pin re-evaluates it. Without the
+  ## variable (a recipe evaluated outside the engine), the link
+  ## `.repro/deps/<name>` beside the recipe or above it answers. Raises
+  ## ``ValueError`` when neither names it: the dependency is not a `uses:`
+  ## workspace project or lock-pinned VCS producer of this repository.
+  let envName = dependencyEnvVarName(name)
+  providerEnvironmentInput(envName)
+  let fromEnv = getEnv(envName)
+  if fromEnv.len > 0:
+    return fromEnv
+  var projectRoot = packageProjectRoot(currentOwningPackage())
+  if projectRoot.len == 0:
+    projectRoot = activeProviderProjectRoot()
+  if projectRoot.len == 0:
+    projectRoot = getCurrentDir()
+  let linked = dependencyRootFromLinks(projectRoot, name)
+  if linked.len > 0:
+    return linked
+  raise newException(ValueError, "dependencyRoot(\"" & name & "\"): " &
+    envName & " is not set and " & projectRoot / ".repro" / "deps" / name &
+    " is not a link: \"" & name & "\" is not a `uses:` dependency of this " &
+    "repository that resolves to a develop checkout or to a revision its " &
+    "repro.lock pins. Name it in `uses:` and pin it with `repro lock " &
+    "refresh` (or develop it with `repro develop`)")
+
 proc dirListing*(path: string): seq[string] {.dynOrStatic.} =
   if not dirExists(extendedPath(path)):
     return @[]

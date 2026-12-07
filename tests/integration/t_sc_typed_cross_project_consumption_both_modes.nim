@@ -424,9 +424,19 @@ suite "SC-10: typed cross-project consumption end-to-end in BOTH modes":
         ## to be launched from.
       let reproAbs = absolutePath(reproBinary)
       let scratch = getTempDir() / "sc10-" & $getCurrentProcessId()
+      discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
       removeDir(scratch)
       createDir(scratch)
       defer: removeDir(scratch)
+      # The lock-pinned leg realises both producers, read-only, in the store
+      # (Cross-Repo-Source-Consumption.md SC-AREQ1): one under this case's
+      # scratch, never the user's. Write permission comes back first.
+      defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
 
       # No host ``sctypedexe`` may satisfy the bare name by accident; this test
       # sets NO aux env var — the ONLY way both consume steps resolve is via the
@@ -579,6 +589,11 @@ created_at = "2026-07-03T00:00:00Z"
         checkpoint("lock-pinned exit=" & $code)
         checkpoint(output)
         check code == 0
+        # Both producers were realised in THIS case's store, which is the
+        # proof that the run honoured `REPRO_STORE_ROOT` and left the user's
+        # store alone.
+        check dirExists(scratch / "store" / "sources" / "sctypedexe")
+        check dirExists(scratch / "store" / "sources" / "sctypedlib")
 
         # (2) BOTH producers materialized from source BY THIS RUN (resolved via
         # the committed lock).

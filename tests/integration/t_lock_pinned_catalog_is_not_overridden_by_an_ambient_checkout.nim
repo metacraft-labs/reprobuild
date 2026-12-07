@@ -59,6 +59,7 @@ import std/[compilesettings, os, osproc, strtabs, strutils, tempfiles,
   unittest]
 
 import repro_cli_support
+import repro_core/dependency_links
 import repro_project_dsl/reprobuild_packages_catalog
 from repro_test_support import ReproEvalModeFlag
 
@@ -144,8 +145,13 @@ proc cloneAt(upstream, dest, revision: string) =
   discard git(dest, "checkout", "--quiet", "--detach", revision)
 
 proc materialized(consumer, revision: string): string =
-  consumer / ".repro" / "cross-repo-producers" / "reprobuild-packages" /
-    revision
+  ## Where the pinned catalog is realised: the store this test points
+  ## ``REPRO_STORE_ROOT`` at, shared by every consumer that pins the revision
+  ## (Cross-Repo-Source-Consumption.md SC-AREQ1). ``consumer`` is not part of
+  ## the path any more; it stays in the signature to keep each call naming
+  ## the consumer it asks about.
+  discard consumer
+  getEnv("REPRO_STORE_ROOT") / "sources" / "reprobuild-packages" / revision
 
 proc moduleIn(catalog, name: string): string =
   catalog / "packages" / "interfaces" / name / "repro"
@@ -181,6 +187,7 @@ for key in gitEnvironment:
   delEnv(key)
 
 let scratch = createTempDir("repro-ambient-catalog-", "")
+putEnv("REPRO_STORE_ROOT", scratch / "store")
 writeFile(scratch / "empty.gitconfig", "")
 putEnv("GIT_CONFIG_GLOBAL", scratch / "empty.gitconfig")
 putEnv("GIT_CONFIG_NOSYSTEM", "1")
@@ -499,4 +506,5 @@ suite "a lock-pinned catalog is not overridden by an ambient checkout":
     check selectExternalCatalog(recipe).root == lookalike
     check reprobuildPackagesSearch("rpambientonly", recipe).module == ""
 
+makeTreeWritable(scratch)
 removeDir(scratch)

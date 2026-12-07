@@ -5,8 +5,8 @@
 ## A project whose workspace has no `reprobuild-packages` checkout beside it
 ## resolves its `uses:` packages from the lock-pinned catalog, which
 ## `fetchLockPinnedProducer` materializes at
-## `<project>/.repro/cross-repo-producers/reprobuild-packages/<revision>`:
-## a clone with no `origin`, named by the commit. Observing it like a sibling
+## `<store root>/sources/reprobuild-packages/<revision>`: a clone with no
+## `origin`, named by the commit. Observing it like a sibling
 ## checkout named a dep by that revision with `url = ""`.
 ##
 ## What this adds to the fetched-catalog cases elsewhere in the suite is the
@@ -27,7 +27,8 @@
 ## quoted name anywhere in an entry fails 1b on the revision; removing the
 ## cache recognition from `catalogLockedDep` fails leg 1.
 ##
-## Hermetic: fresh temp dirs; `REPROBUILD_PACKAGES_ROOT` and
+## Hermetic: fresh temp dirs, `REPRO_STORE_ROOT` among them;
+## `REPROBUILD_PACKAGES_ROOT` and
 ## `REPRO_WORKSPACE_CONFIG` are removed from the child environment so the
 ## catalog lookup's own walk is what finds the catalog.
 
@@ -117,6 +118,11 @@ suite "lock refresh never names a dep by a revision":
     require fileExists(reproBinary)
     let scratch = createTempDir("repro-lock-revname-", "")
     defer: removeDir(scratch)
+    let savedStore = getEnv("REPRO_STORE_ROOT")
+    putEnv("REPRO_STORE_ROOT", scratch / "store")
+    defer:
+      if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+      else: delEnv("REPRO_STORE_ROOT")
     # The action cache the refreshes use, named so the precondition below can
     # find the extraction's shims in it: the runner's shared root when it
     # exports one, otherwise one of this case's own.
@@ -163,11 +169,14 @@ suite "lock refresh never names a dep by a revision":
     writeFile(consumer / "repro.lock", seedLock)
     discard git(consumer, "add", "repro.nim", ".gitignore", "repro.lock")
     discard git(consumer, "commit", "-q", "-m", "consumer with its lock")
-    let cache = consumer / ".repro" / "cross-repo-producers" /
-      "reprobuild-packages" / pinned
+    let cache = scratch / "store" / "sources" / "reprobuild-packages" /
+      pinned
     createDir(cache.parentDir)
     discard git("", "clone", "-q", catalog, cache)
     discard git(cache, "remote", "remove", "origin")
+    # The completion marker the fetch writes last: without it the tree is an
+    # unfinished materialisation, removed and fetched again.
+    writeFile(cache & ".realised", pinned & "\n")
     removeDir(scratch / "seed")
     check not dirExists(scratch / "under-test" / "reprobuild-packages")
     check not dirExists(scratch / "reprobuild-packages")

@@ -344,6 +344,25 @@ proc stateOrder(name, bytes: string): BiggestInt =
   except CatchableError:
     -1
 
+proc shipLockPath*(site: ShipSite): string =
+  ## Held for a whole shipping run: one run ships at a time.
+  site.stateDir / "ship.lock"
+
+proc repairShipLock*(site: ShipSite) =
+  ## Run as root by the privileged harvest and by a root caller's ship,
+  ## before anything else: a ``shipLockPath`` that is not the shipping
+  ## user's own is handed to it (``ensureDelegatedStateFile``). An engine
+  ## from A11 round 28 made it root-owned 0644 when it moved a pre-181
+  ## host's shipping state, and that host has shipped nothing since; the
+  ## move itself never runs again there (its legacy state is gone), so the
+  ## repair cannot wait for it. Absent (or its state directory absent):
+  ## nothing, the shipping user makes its own. Run as that user: nothing.
+  when not (mutated("confined-lock-root-owned") or mutated("ship-lock-repair-skipped")):
+    if geteuid() != 0: return
+    let name = extractFilename(shipLockPath(site))
+    if delegatedStateFileExists(site.stateDir, name):
+      ensureDelegatedStateFile(site.stateDir, name)
+
 proc moveLegacyShipState*(site: ShipSite;
                           lockWaitMs = ShipLockWaitSec * 1000): LegacyMove =
   ## The shipping state of a host an engine before §13 decision 181
@@ -404,19 +423,33 @@ proc moveLegacyShipState*(site: ShipSite;
       return
   defer: releaseExclusiveFileLock(shipLock)
   # And this engine's own shipping lock in the dynamic user's state (A11
-  # round 28, L3): no confined shipping run overlaps the move. Made 0666 if
-  # absent: the directory is the dynamic user's alone (0700), and a lock
-  # file root made 0600 would stop that user ever locking it again. Taken
-  # without following a link (``acquireExclusiveLockWithin``).
+  # round 28, L3): no confined shipping run overlaps the move. The lock file
+  # must stay the dynamic user's: a file root makes is root's, and its mode
+  # is clipped by the unit's UMask= (systemd's default 0022), so round 28's
+  # "made 0666" left it root-owned 0644 and no shipping run could open it
+  # again; every migrated host stopped shipping for good (A11 round 29).
+  # ``ensureDelegatedStateFile`` makes it, or repairs one an earlier engine
+  # made, as the directory owner's 0600, without following a link; it runs
+  # again once the lock is held, in case the name was replaced in between
+  # and ``acquireExclusiveLockWithin`` made a new root file.
   var confinedLock: ReproFileLock
   when not mutated("legacy-move-ignores-confined-lock"):
     try:
-      ensureDelegatedState(site.stateDir)
-      confinedLock = acquireExclusiveLockWithin(site.stateDir / "ship.lock", lockWaitMs,
-                                                mode = 0o666)
+      when mutated("confined-lock-root-owned"):
+        # FALSIFYING BUILD: round 28's lock, made by root under the umask.
+        ensureDelegatedState(site.stateDir)
+        confinedLock = acquireExclusiveLockWithin(shipLockPath(site), lockWaitMs,
+                                                  mode = 0o666)
+      else:
+        ensureDelegatedStateFile(site.stateDir, extractFilename(shipLockPath(site)))
+        confinedLock = acquireExclusiveLockWithin(shipLockPath(site), lockWaitMs)
+        ensureDelegatedStateFile(site.stateDir, extractFilename(shipLockPath(site)))
+    except ELockTimeout as e:
+      result.skipped = "a shipping run holds " & shipLockPath(site) & ": " & e.msg
+      return
     except IOError, OSError:
-      result.skipped = "a shipping run holds " & site.stateDir / "ship.lock" & ": " &
-        getCurrentExceptionMsg()
+      result.skipped = "cannot take this engine's shipping lock " &
+        shipLockPath(site) & ": " & getCurrentExceptionMsg()
       return
   defer: releaseExclusiveFileLock(confinedLock)
   writeDelegatedEntry(site.stateDir / "harvest", LegacyLeftName, "1\n",
@@ -552,10 +585,6 @@ proc clearStaleOutbox(site: ShipSite; host: string): int =
 proc runEvidenceShipOnce(site: ShipSite; conf: EvidenceConf; host: string;
                          forceHeartbeat: bool): ShipResult
 
-proc shipLockPath*(site: ShipSite): string =
-  ## Held for a whole shipping run: one run ships at a time.
-  site.stateDir / "ship.lock"
-
 proc runEvidenceShip*(site: ShipSite; conf: EvidenceConf; host: string;
                       forceHeartbeat = false;
                       onPass: proc () = nil;
@@ -576,9 +605,18 @@ proc runEvidenceShip*(site: ShipSite; conf: EvidenceConf; host: string;
   when not mutated("ship-runs-concurrently"):
     try:
       lock = acquireExclusiveLockWithin(shipLockPath(site), lockWaitMs)
-    except IOError as e:
+    except ELockTimeout as e:
       result.pending = outboxEntries(site.outbox).len
       result.error = "another shipping run holds " & shipLockPath(site) &
+        ": " & e.msg
+      return
+    except IOError as e:
+      # Not a holder: the lock file itself cannot be opened or locked (a
+      # file root made that this user cannot open, A11 round 29). Said as
+      # such, so it is not read as a busy lock; the next privileged harvest
+      # repairs a root-owned one (``moveLegacyShipState``).
+      result.pending = outboxEntries(site.outbox).len
+      result.error = "cannot take the shipping lock " & shipLockPath(site) &
         ": " & e.msg
       return
   defer: releaseExclusiveFileLock(lock)
@@ -925,6 +963,11 @@ proc shipFor*(site: ShipSite; conf: EvidenceConf; host: string;
     var s = site
     s.confined = false
     return runEvidenceShip(s, conf, host, forceHeartbeat)
+  try:
+    repairShipLock(site)
+  except CatchableError as e:
+    stderr.write("repro-addon evidence: the shipping lock " &
+      escapeControl(shipLockPath(site)) & ": " & escapeControl(e.msg) & "\n")
   result.hookEvents = harvestHookWrapperEvents(site, host)
   var legacyNotMoved = 0
   try:
@@ -984,6 +1027,12 @@ proc runHarvest*(site: ShipSite; host: string): int =
   ## in the outbox.
   var failed = false
   var legacyNotMoved = 0
+  try:
+    repairShipLock(site)
+  except CatchableError as e:
+    failed = true
+    stderr.write("repro system addon evidence-harvest: the shipping lock " &
+      escapeControl(shipLockPath(site)) & ": " & escapeControl(e.msg) & "\n")
   try:
     # The shipping state from before §13 decision 181 (the owner's
     # decision of 2026-11-26), before anything else lands in the outbox.

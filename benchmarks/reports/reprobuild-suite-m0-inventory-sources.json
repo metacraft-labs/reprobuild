@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3493,
+    "nimTestBinaries": 3498,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 882,
+    "pureUnitTests": 881,
     "staticallyDetectedRuntimeCompilerFlowTests": 171,
-    "testEntries": 3557
+    "testEntries": 3562
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1973,10 +1973,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2006,
-      "platform/destructive": 214,
-      "pure unit": 882,
-      "unclassified": 422
+      "integration": 2009,
+      "platform/destructive": 216,
+      "pure unit": 881,
+      "unclassified": 423
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2196,9 +2196,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3493,
+    "nimTestBinaryCount": 3498,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3557
+    "testEntryCount": 3562
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -7749,7 +7749,7 @@
             "parts",
             "upstream"
           ],
-          "line": 154,
+          "line": 160,
           "path": "tests/integration/t_lock_pinned_catalog_is_not_overridden_by_an_ambient_checkout.nim",
           "patterns": [
             "nim-argv"
@@ -11871,6 +11871,25 @@
       "source": "libs/repro_addon/tests/t_addon_service_floor.nim",
       "sourceSuiteCount": 7,
       "staticCaseCount": 33,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_ship_lock_round29",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_ship_lock_round29.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -16142,8 +16161,8 @@
     },
     {
       "binary": "build/test-bin/t_a_failing_producer_fetch_reports_why",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -16432,6 +16451,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
+        "repro_core",
         "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
@@ -41786,6 +41806,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/dev-env/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_e2e_provider_dev_env_implicit_floor",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -47328,6 +47365,26 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_repository_reaches_its_dependencies_wherever_they_are",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_lock",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_repository_reaches_its_dependencies_wherever_they_are.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -56528,6 +56585,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
+        "repro_core",
         "repro_project_dsl",
         "repro_test_support"
       ],
@@ -56574,6 +56632,26 @@
       "source": "tests/integration/t_lock_pinned_fetch_stays_inside_its_cache.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_lock_pinned_producers_share_one_store_realisation",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_lock",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_lock_pinned_producers_share_one_store_realisation.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -56748,6 +56826,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_lock",
         "repro_project_dsl",
         "repro_test_support"
@@ -58382,6 +58461,7 @@
         "repro_cli_support",
         "repro_core",
         "repro_local_store",
+        "repro_lock",
         "repro_test_support",
         "repro_tool_profiles"
       ],
@@ -58389,7 +58469,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_nix_builtin_edges_are_monitored.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -66857,6 +66937,23 @@
       "source": "tests/integration/t_when_each_case_runs_alone_no_fixture_outlives_its_process.nim",
       "sourceSuiteCount": 3,
       "staticCaseCount": 32,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_windows_dependency_links_are_junctions_and_relative_symlinks",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_windows_dependency_links_are_junctions_and_relative_symlinks.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

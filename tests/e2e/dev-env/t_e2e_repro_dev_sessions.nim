@@ -968,19 +968,24 @@ suite "e2e_repro_dev_sessions":
     # supervisor are real; nothing is started, so no resolver is needed.
     let root = createTempDir("repro-session-no-digest-", "")
     defer: removeDir(root)
+    # The project lives apart from the output directory and the artifact,
+    # so the check that the refusal names the project cannot be satisfied
+    # by a message that names only the artifact's path.
+    let project = root / "project"
+    createDir(project)
     let artifact = root / "dev-env.rbde"
-    writeDevEnvArtifact(artifact, DevEnvArtifact(projectRoot: root))
+    writeDevEnvArtifact(artifact, DevEnvArtifact(projectRoot: project))
     let sessionDir = root / "session"
     var refusal = ""
     try:
       discard runDevSessionSupervisor(DevSessionSupervisorConfig(
-        outDir: root, artifactPath: artifact, projectRoot: root,
+        outDir: root, artifactPath: artifact, projectRoot: project,
         publicCliPath: reproBinary()), nil)
     except ValueError as err:
       refusal = err.msg
     checkpoint("refusal: " & refusal)
     check refusal.contains("without the digest")
-    check refusal.contains(root)
+    check refusal.contains("dev session for " & project & " ")
     # Refused before any session state exists.
     check not dirExists(sessionDir)
     # Control: the same launch WITH the digest of the file passes the check
@@ -994,7 +999,7 @@ suite "e2e_repro_dev_sessions":
     var admitted = ""
     try:
       discard runDevSessionSupervisor(DevSessionSupervisorConfig(
-        outDir: root, artifactPath: artifact, projectRoot: root,
+        outDir: root, artifactPath: artifact, projectRoot: project,
         artifactDigest: devEnvArtifactDigest(
           bytes.toOpenArrayByte(0, bytes.high)),
         publicCliPath: reproBinary()), nil)

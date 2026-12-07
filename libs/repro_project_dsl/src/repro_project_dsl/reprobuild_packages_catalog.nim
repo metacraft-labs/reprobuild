@@ -20,6 +20,11 @@
 ## (`checkoutHeadRevision`).
 
 import std/[json, os, strutils, tables]
+# By path, not by package name: this module is also compiled on its own
+# (helpers and probes import it by path, with no `--path` set), and it needs
+# only this one pure module of repro_core.
+from "../../../repro_core/src/repro_core/store_root" import
+  userStoreRootOrEmpty, storeSourceRealisationPath
 # Relative, not `repro_core/source_root`: several consumers compile this module
 # with no search path for `repro_core` (it was std-only until it needed the
 # run-time source root), and the relative spelling resolves to the same file,
@@ -95,8 +100,10 @@ type
       ## The lock pins the catalog at ``R``, and a checkout beside the
       ## consumer or an ancestor is at ``R``.
     eckLockPinned
-      ## The lock pins the catalog at ``R``: the materialized copy under
-      ## ``<lockDir>/.repro/cross-repo-producers/reprobuild-packages/<R>``.
+      ## The lock pins the catalog at ``R``: its store realisation,
+      ## ``<store root>/sources/reprobuild-packages/<R>``
+      ## (Cross-Repo-Source-Consumption.md §5.2.1), shared by every consumer
+      ## on the host that pins ``R``.
     eckAmbientSibling
       ## No lock pins the catalog: the nearest checkout beside the consumer
       ## or an ancestor outside the consumer's repository.
@@ -866,9 +873,14 @@ proc findExternalCatalog(consumerSourceFile: string):
           " develop mode")
     # 4. The materialized pin.
     if result.kind == eckNone:
-      select(eckLockPinned, pin.consumerRoot / ".repro" /
-        "cross-repo-producers" / ReprobuildPackagesRepositoryName /
-        pin.revision, "locked at " & pin.revision)
+      # Absolute already in every ordinary case; `absolutePath` asks for the
+      # current directory, which a recipe's compile-time lookup (the Nim VM)
+      # cannot, so it is reached only for a relative `$REPRO_STORE_ROOT`.
+      let storeRoot = userStoreRootOrEmpty()
+      select(eckLockPinned, storeSourceRealisationPath(
+        (if storeRoot.isAbsolute: storeRoot else: absolutePath(storeRoot)),
+        ReprobuildPackagesRepositoryName, pin.revision),
+        "locked at " & pin.revision)
     let because = lockFile & " pins the catalog, and " & result.root &
       " was selected for it"
     for candidate in candidates:

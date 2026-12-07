@@ -78,6 +78,15 @@ type
       ## get a Nix provisioning edge here.
     renderShell*: bool
     statsEnabled*: bool
+    bypassRunQuota*: bool
+      ## Launch this edge's actions (the provider compile, the
+      ## introspection) without asking RunQuota for anything. Set when the
+      ## invocation that drives the activation bypasses RunQuota: a
+      ## ``repro build --no-runquota`` whose run-edges need this
+      ## environment, or any caller under ``$REPROBUILD_NO_RUNQUOTA``.
+      ## Without it the activation took a lease of its own, and inside a
+      ## step whose enclosing lease held the budget that lease never came,
+      ## although ``--no-runquota`` is documented to bypass RunQuota entirely.
     progressCallback*: BuildProgressCallback
       ## Interactive-UX-And-Progress.md Principle 1 ("Live progress, never
       ## silence"). The dev-env edge is the one engine invocation a user does
@@ -371,7 +380,7 @@ proc engineConfig(config: DevEnvEdgeConfig): BuildEngineConfig =
     stderrLimit: 1024 * 1024,
     rebuildMissingOutputsOnCacheHit: true,
     deferLocalOutputBlobs: true,
-    bypassRunQuota: false,
+    bypassRunQuota: config.bypassRunQuota,
     fallbackToRunQuotaBypass: true,
     inlineRunQuota: true,
     # A dev-env activation is a person (or a ``just`` recipe) waiting to run

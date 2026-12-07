@@ -127,6 +127,15 @@ suite "the lock records the catalog revision":
   test "a fetched catalog keeps its locked identity through both discovery routes":
     let temp = createTempDir("repro-fetched-catalog-", "")
     defer: removeDir(temp)
+    # The fetch realises the pin, read-only, in the store
+    # (Cross-Repo-Source-Consumption.md SC-AREQ1): one this case owns, never
+    # the user's. Write permission comes back before the scratch is removed.
+    defer: discard execCmdEx("chmod -R u+w " & quoteShell(temp))
+    let savedStore = getEnv("REPRO_STORE_ROOT")
+    putEnv("REPRO_STORE_ROOT", temp / "store")
+    defer:
+      if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+      else: delEnv("REPRO_STORE_ROOT")
     let source = temp / "catalog-source"
     initRepo(source, "https://example.invalid/reprobuild-packages.git")
     discard writeInterface(source)
@@ -145,6 +154,7 @@ suite "the lock records the catalog revision":
     # The real fetch deliberately creates no remote. Its directory leaf is
     # the revision, which must never become a dependency identity.
     let fetched = fetchLockPinnedProducer(pin, app)
+    check fetched == temp / "store" / "sources" / pin.name / head
     check git(fetched, "remote").len == 0
     check fetched.extractFilename == head
     for route in 0 .. 2:
@@ -165,6 +175,9 @@ suite "the lock records the catalog revision":
       discard serializeLockedDependencies(LockedDependencies(deps: deps))
     # The directory's spelling alone is not proof of the pin: an altered
     # cached checkout must fail instead of being certified with old metadata.
+    # The realisation is read-only, so the alteration first takes write
+    # permission back, as only a deliberate edit could.
+    discard execCmdEx("chmod -R u+w " & quoteShell(fetched))
     discard git(fetched, "-c", "user.name=Tester", "-c",
       "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
       "commit", "--allow-empty", "-q", "-m", "alter cached HEAD")

@@ -59,6 +59,8 @@ import repro_binary_cache_client/cache_key
 import repro_binary_cache_server/types as bcsTypes
 import repro_project_dsl/install_mirror_resolver
 from repro_core/link_target import readSymlinkTarget
+from repro_core/dependency_links import dependencyEnvVarName,
+  dependencyRootFromLinks
 from repro_core/relocation import recipeSourceName
 from repro_core/workspace_siblings import nearestWorkspaceSibling,
   isAnotherCheckoutOf

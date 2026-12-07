@@ -8890,6 +8890,13 @@ const
       ## and the (b) exec arm are NOT attributable by a peer pid and are never
       ## considered here.
 
+type NamedProxy* = object
+  ## A proxy a built-in Nix edge's own environment names, at an exact
+  ## address (`builtinEdgeNamedProxies`).
+  variable*: string   ## the variable that names it
+  address*: IpAddress
+  port*: int
+
 type
   MonitorPeerAttribution* = object
     ## The per-action state DA-2's attribution needs, carried through the fold.
@@ -8940,6 +8947,11 @@ type
       ## internet peer of a built-in Nix edge). Set by `collectEvidence`
       ## from `nixMonitoredBuiltinEdge`, which judges the exact process the
       ## edge ran; anything else leaves it empty.
+    namedProxies*: seq[NamedProxy]
+      ## The proxies `internetPeerEdge`'s own environment names
+      ## (`builtinEdgeNamedProxies`). A connection to one is graded as an
+      ## internet peer even when it is on this host (operator decision,
+      ## 2026-12-07, a follow-up). Empty when `internetPeerEdge` is.
     internetPeersNarrowed*: int
       ## How many internet peers `resolvePeerAttribution` graded level 1 for
       ## `internetPeerEdge`.
@@ -9025,6 +9037,33 @@ proc isThisHostAddress(address: IpAddress; own: openArray[IpAddress]): bool =
       return true
   false
 
+proc parseAddressAndPort(text: string):
+    tuple[ok: bool, address: IpAddress, port: int] =
+  ## `text` as an IP literal and an explicit port, spelled `a.b.c.d:port` or
+  ## `[v6]:port` (io-mon's spelling of an AF_INET / AF_INET6 peer, and the
+  ## authority of a proxy URL). The port must be 1 to 65535. Anything else,
+  ## a host name included, is not one.
+  let colon = text.rfind(':')
+  if colon <= 0 or colon == text.high:
+    return
+  let portText = text[colon + 1 .. ^1]
+  if not portText.allCharsInSet({'0' .. '9'}) or portText.len > 5:
+    return
+  let port = parseInt(portText)
+  if port < 1 or port > 65535:
+    return
+  var host = text[0 ..< colon]
+  if host.len >= 3 and host[0] == '[' and host[^1] == ']':
+    host = host[1 .. ^2]
+    if ':' notin host:
+      return
+  elif ':' in host or host.count('.') != 3:
+    return
+  try:
+    result = (true, parseIpAddress(host), port)
+  except ValueError:
+    result.ok = false
+
 proc isInternetPeerAddress(path: string): bool =
   ## Whether `path`, the destination io-mon records for an IPC peer, is an
   ## internet address of ANOTHER host: io-mon spells an AF_INET peer
@@ -9034,26 +9073,95 @@ proc isInternetPeerAddress(path: string): bool =
   ## this host's files, so it is not one; nor is anything that does not
   ## parse. When this host's own addresses cannot be read, no address is
   ## one, so every peer keeps its level 2 grading.
-  let colon = path.rfind(':')
-  if colon <= 0 or colon == path.high:
+  let peer = parseAddressAndPort(path)
+  if not peer.ok:
     return false
-  let port = path[colon + 1 .. ^1]
-  if not port.allCharsInSet({'0' .. '9'}) or port.len > 5:
-    return false
-  var host = path[0 ..< colon]
-  if host.len >= 3 and host[0] == '[' and host[^1] == ']':
-    host = host[1 .. ^2]
-    if ':' notin host:
-      return false
-  elif ':' in host or host.count('.') != 3:
-    return false
-  let address =
-    try: parseIpAddress(host)
-    except ValueError: return false
   let own =
     try: hostOwnAddresses()
     except CatchableError: return false
-  not isThisHostAddress(address, own)
+  not isThisHostAddress(peer.address, own)
+
+const BuiltinEdgeProxyVariables* = ["http_proxy", "https_proxy",
+  "HTTP_PROXY", "HTTPS_PROXY"]
+  ## The variables whose proxy a built-in Nix edge's connection may reach as
+  ## an internet peer (operator decision, 2026-12-07, a follow-up). Not
+  ## `all_proxy` / `ALL_PROXY`: the decision names these four. Residual,
+  ## recorded in the spec: libcurl, Nix's fetcher, never reads upper-case
+  ## `HTTP_PROXY` (https://curl.se/libcurl/c/CURLOPT_PROXY.html), so the
+  ## address it names may be a peer Nix reached directly; the decision
+  ## names it, so it counts.
+
+proc parseNamedProxy(variable, value: string):
+    tuple[ok: bool, proxy: NamedProxy] =
+  ## A proxy variable's value, `[scheme://][user[:password]@]host:port[/…]`
+  ## (curl's syntax, which Nix's fetcher reads,
+  ## https://curl.se/libcurl/c/CURLOPT_PROXY.html), as an exact address:
+  ## the host must be an IP literal and the port explicit. A host name
+  ## (`localhost`) or a missing port names no exact address: what it
+  ## reaches would have to be resolved, and the decision is about the
+  ## address named. Nothing is trimmed: a value with a blank or a control
+  ## character names none, and so does one with more than one `@`: where curl might read such a value differently, the
+  ## address is not exact.
+  if value.len == 0 or not value.allCharsInSet(PrintableChars - Whitespace):
+    return
+  var rest = value
+  let scheme = rest.find("://")
+  if scheme >= 0:
+    # A scheme is a letter, then letters, digits, `+`, `-` or `.`
+    # (RFC 3986 §3.1).
+    if scheme == 0 or rest[0] notin Letters or not rest[0 ..< scheme].
+        allCharsInSet(Letters + Digits + {'+', '-', '.'}):
+      return
+    rest = rest[scheme + 3 .. ^1]
+  let slash = rest.find('/')
+  if slash >= 0:
+    rest = rest[0 ..< slash]
+  if rest.count('@') > 1:
+    return
+  let at = rest.find('@')
+  if at >= 0:
+    rest = rest[at + 1 .. ^1]
+  let parsed = parseAddressAndPort(rest)
+  if parsed.ok:
+    result = (true, NamedProxy(variable: variable, address: parsed.address,
+      port: parsed.port))
+
+proc lookupEnv(env: openArray[string]; name: string):
+    tuple[present: bool, value: string]
+
+proc builtinEdgeNamedProxies*(action: BuildAction): seq[NamedProxy] =
+  ## The proxies a built-in Nix edge's OWN environment names
+  ## (`BuiltinEdgeProxyVariables`), each at an exact address
+  ## (`parseNamedProxy`). The environment is the one its process runs with
+  ## (`repro_tool_profiles.runProvisionProcess`): the engine's, overlaid
+  ## with the edge's own `env`, the edge's entry winning. Another process's
+  ## environment, another edge's `env` included, is never read.
+  ## Edge-Derived-Identities.md §5.3, the amendment "the built-in Nix edges,
+  ## monitored", item 4.
+  for variable in BuiltinEdgeProxyVariables:
+    var (present, value) = lookupEnv(action.env, variable)
+    if not present:
+      present = existsEnv(variable)
+      value = getEnv(variable)
+    if not present:
+      continue
+    let parsed = parseNamedProxy(variable, value)
+    if parsed.ok:
+      result.add(parsed.proxy)
+
+proc isNamedProxyPeer*(path: string; proxies: openArray[NamedProxy]): string =
+  ## The variable that names `path`, io-mon's spelling of an internet peer,
+  ## as a proxy in `proxies`: the address and the port must both be equal.
+  ## "" when none does.
+  if proxies.len == 0:
+    return ""
+  let peer = parseAddressAndPort(path)
+  if not peer.ok:
+    return ""
+  for proxy in proxies:
+    if proxy.address == peer.address and proxy.port == peer.port:
+      return proxy.variable
+  ""
 
 proc isInternetConnect(records: openArray[MonitorRecord];
                        path: string): bool =
@@ -9556,15 +9664,28 @@ proc resolvePeerAttribution(attribution: var MonitorPeerAttribution;
     # fetched reaches the store, content-addressed, only through the daemon;
     # so the loss reaches nothing but the edge's own declared outputs. The
     # unparsed text (`identity.key` empty) is not judged here.
+    #
+    # The proxy the edge's own environment names counts as such a peer even
+    # on this host (operator decision, 2026-12-07, a follow-up): the
+    # environment names it as the edge's route to the internet.
+    let viaProxy =
+      if attribution.internetPeerEdge.len > 0 and identity.key.len > 0 and
+          identity.peer == 0:
+        isNamedProxyPeer(identity.path, attribution.namedProxies)
+      else: ""
     if attribution.internetPeerEdge.len > 0 and identity.key.len > 0 and
-        identity.peer == 0 and isInternetPeerAddress(identity.path) and
+        identity.peer == 0 and
+        (viaProxy.len > 0 or isInternetPeerAddress(identity.path)) and
         isInternetConnect(attribution.ipcRecords, identity.path):
       status = worseMonitorStatus(status, mesKnownScopeLoss)
       # Counted, so that `collectEvidence` can take it back to level 2 when
       # the process tree turns out not to be Nix alone.
       inc attribution.internetPeersNarrowed
-      evidence.diagnostics.add("monitor loss: " & loss & " (an internet " &
-        "peer of " & attribution.internetPeerEdge & ": a level 1 loss, " &
+      let what =
+        if viaProxy.len > 0: "the proxy its own " & viaProxy & " names, an "
+        else: "an "
+      evidence.diagnostics.add("monitor loss: " & loss & " (" & what &
+        "internet peer of " & attribution.internetPeerEdge & ": a level 1 loss, " &
         "this edge's own record withheld and its declared outputs " &
         "invalidated; Monitor-Loss-Path-Invalidation.md, operator " &
         "decision 2026-12-07)")
@@ -12613,6 +12734,7 @@ proc collectEvidence(action: BuildAction; strict: bool;
       action.nixBuiltinEdgeEndpoints(evalMonitorCli))
   if action.nixMonitoredBuiltinEdge(evalMonitorCli) != nbeNone:
     attribution.internetPeerEdge = "the built-in Nix edge '" & action.id & "'"
+    attribution.namedProxies = builtinEdgeNamedProxies(action)
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture

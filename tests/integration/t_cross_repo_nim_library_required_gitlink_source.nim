@@ -264,7 +264,7 @@ proc repoState(repo: string): string =
 
 proc artifactDigest(consumer: string): string =
   let descriptor = consumer /
-    ".repro/cross-repo-producers/.source-artifacts/greetlib/greetlib.descriptor"
+    ".repro/gitlink-source-artifacts/greetlib/greetlib.descriptor"
   if not fileExists(descriptor):
     return "<no descriptor>"
   for line in readFile(descriptor).splitLines():
@@ -282,9 +282,17 @@ suite "§4.2a.2a: required gitlink source artifacts":
       removeDir(scratch)
       createDir(scratch)
       defer:
-        # The composed artifacts are read-only by design.
+        # The composed artifacts and the store realisations are read-only by
+        # design.
         discard execCmdEx("chmod -R u+w " & q(scratch))
         removeDir(scratch)
+      # Lock-pinned producers and acquired gitlinks are realised in a store
+      # this case owns.
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
 
       # The submodule's repository: the committed gitlink names `selected`;
       # a LATER commit exists that must not be taken.
@@ -325,8 +333,8 @@ suite "§4.2a.2a: required gitlink source artifacts":
         check repoState(producer) == before
         check not fileExists(producer / "build/PRODUCER-DEFAULT-RAN.marker")
         check not r.output.contains("greetlib.private-serial")
-        let composed = consumer / ".repro/cross-repo-producers" /
-          ".source-artifacts/greetlib/greetlib/src/greetlib/vend/vendor.txt"
+        let composed = consumer / ".repro/gitlink-source-artifacts" /
+          "greetlib/greetlib/src/greetlib/vend/vendor.txt"
         check fileExists(composed)
         if fileExists(composed):
           check getFilePermissions(composed) * {fpUserWrite} == {}

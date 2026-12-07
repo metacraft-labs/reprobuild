@@ -135,6 +135,9 @@ proc setupFixture(label: string): Fixture =
     $getCurrentProcessId()))
   removeDir(result.scratch)
   createDir(result.scratch)
+  # The producer is realised in a store this fixture owns
+  # (Cross-Repo-Source-Consumption.md SC-AREQ1), never in the user's.
+  putEnv("REPRO_STORE_ROOT", result.scratch / "store")
   result.remote = result.scratch / "remotes" / "exeprod"
   createDir(result.remote)
   writeFile(result.remote / "repro.nim", producerRecipe(PinnedStamp))
@@ -171,6 +174,16 @@ proc setupFixture(label: string): Fixture =
   result.cacheRoot = result.scratch / "action-cache-root"
   createDir(result.cacheRoot)
   doAssert not dirExists(parentDir(result.consumer) / "exeprod")
+
+proc cleanup(fx: Fixture) =
+  ## Remove the fixture; its store realisations are read-only, so write
+  ## permission comes back first.
+  discard execCmdEx("chmod -R u+w " & quoteShell(fx.scratch))
+  removeDir(fx.scratch)
+
+proc storeRealisation(fx: Fixture): string =
+  ## Where the lock pin R1 is realised: once per host, in the store.
+  fx.scratch / "store" / "sources" / "exeprod" / fx.pinnedRev
 
 proc pinInFlake(fx: Fixture) =
   ## The consumer's `flake.nix` pins the producer's repository by revision R1.
@@ -253,7 +266,7 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
       skip("needs Linux, sh and git on PATH, and a built ./build/bin/repro")
     else:
       let fx = setupFixture("bulk")
-      defer: removeDir(fx.scratch)
+      defer: cleanup(fx)
       pinInFlake(fx)
       for provenance in ["repro develop --all", ""]:
         writeOverride(fx, provenance)
@@ -264,8 +277,8 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
         # Built from the LOCK: the producer was fetched at R1 and its stamp
         # is the one consumed, not the R2 checkout's.
         check b.consumed == PinnedStamp
-        check fileExists(fx.consumer / ".repro" / "cross-repo-producers" /
-          "exeprod" / fx.pinnedRev / "repro.nim")
+        check fileExists(fx.storeRealisation / "repro.nim")
+        check not dirExists(fx.consumer / ".repro" / "cross-repo-producers")
         # Said once, naming both runnable remedies.
         check b.output.count(NoticeHead) == 1
         check notice(fx, provenance) in b.output.splitLines()
@@ -277,7 +290,7 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
       skip("needs Linux, sh and git on PATH, and a built ./build/bin/repro")
     else:
       let fx = setupFixture("explicit")
-      defer: removeDir(fx.scratch)
+      defer: cleanup(fx)
       pinInFlake(fx)
       writeOverride(fx, "repro develop --only=exeprod")
       let b = build(fx)
@@ -292,7 +305,7 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
       skip("needs Linux, sh and git on PATH, and a built ./build/bin/repro")
     else:
       let fx = setupFixture("unpinned")
-      defer: removeDir(fx.scratch)
+      defer: cleanup(fx)
       check not fileExists(fx.consumer / "flake.nix")
       # Two recipe states, neither pinning exactly: no flake.nix at all, and
       # a flake.nix that names the SAME repository on a branch (so the bulk
@@ -314,8 +327,7 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
           check b.consumed == CheckoutStamp
           check fileExists(fx.devCheckout / "build" / "bin" / "exeprod")
           check NoticeHead notin b.output
-          check not dirExists(fx.consumer / ".repro" / "cross-repo-producers" /
-            "exeprod" / fx.pinnedRev)
+          check not dirExists(fx.storeRealisation)
 
   test "t_build_does_not_substitute_a_bulk_override_of_a_repro_nim_exact_pin":
     if not prerequisitesMet():
@@ -324,7 +336,7 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
       # The same rule when the pin is an exact `uses:` version in repro.nim
       # (mapped to R1 by the producer's `versions:`), not a flake.nix rev.
       let fx = setupFixture("reponim")
-      defer: removeDir(fx.scratch)
+      defer: cleanup(fx)
       pinInReproNim(fx)
       let lockText = readFile(fx.consumer / "repro.lock")
       check reproNimPinLine(fx) == fx.consumer / "repro.nim:10"
@@ -333,8 +345,7 @@ suite "HL-11 §16.4: repro build honours override provenance for exact pins":
       checkpoint("bulk: exit " & $bulk.code & "\n" & bulk.output)
       check bulk.code == 0
       check bulk.consumed == PinnedStamp
-      check fileExists(fx.consumer / ".repro" / "cross-repo-producers" /
-        "exeprod" / fx.pinnedRev / "repro.nim")
+      check fileExists(fx.storeRealisation / "repro.nim")
       check not fileExists(fx.devCheckout / "build" / "bin" / "exeprod")
       check readFile(fx.consumer / "repro.lock") == lockText
       check bulk.output.count(NoticeHead) == 1
