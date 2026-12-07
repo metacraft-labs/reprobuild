@@ -157,9 +157,34 @@ proc privateSocketPath(): string =
   setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
   dir / ("rq-" & $getCurrentProcessId() & ".sock")
 
+const endpointScopeVar = "RUNQUOTA_ENDPOINT_SCOPE"
+
+proc selectTestOwnedEndpointScope(): bool =
+  ## The stub's endpoint is this test's own, so its policy is ``private``:
+  ## the rule for every test that starts a daemon of its own, which
+  ## ``repro_test_support``'s helper of the same name applies for fixtures
+  ## built on ``runquotaSocketEndpoint`` / ``runquotaRendezvousDir``. Under
+  ## the default host scope, a host with a ``runquota`` account judges the
+  ## directory against that account's uid: the stub's ``bindEndpoint`` and
+  ## the client's ``connect`` both refuse it ("configured daemon owner uid
+  ## 977"), and neither case reaches the wedged-daemon wiring. The stub
+  ## child inherits this process's environment, so one selection covers the
+  ## daemon and the client. A scope already set is kept, as that helper
+  ## keeps it.
+  ##
+  ## Returns whether it set the variable, so the caller can unset it again.
+  when defined(posix):
+    if not existsEnv(endpointScopeVar):
+      putEnv(endpointScopeVar, "private")
+      return true
+  false
+
 suite "repro_runquota grant-wait — wedged-but-connected daemon (end-to-end)":
 
   test "bounded daemonStatus against a connected-but-silent daemon raises within bound":
+    let scopeSelected = selectTestOwnedEndpointScope()
+    defer:
+      if scopeSelected: delEnv(endpointScopeVar)
     let socketPath = privateSocketPath()
     removeFile(socketPath)
     let stub = startStub(socketPath)
@@ -198,6 +223,9 @@ suite "repro_runquota grant-wait — wedged-but-connected daemon (end-to-end)":
     client.close()
 
   test "awaitGrant path with the REAL probe raises within the deadline (no hang)":
+    let scopeSelected = selectTestOwnedEndpointScope()
+    defer:
+      if scopeSelected: delEnv(endpointScopeVar)
     let socketPath = privateSocketPath()
     removeFile(socketPath)
     let stub = startStub(socketPath)
