@@ -5717,7 +5717,14 @@ const
   # passthrough resolution and the stage-2 census both read this field,
   # and a census that answers differently cold and warm is not a
   # measurement.
-  LoweredGraphCacheVersion = 22'u16
+  LoweredGraphCacheVersion = 23'u16
+    # v23: after ``scratchEnv``, ``BuildAction.provisionArgv`` (a string
+    # list), ``provisionMonitorRequired`` (a byte), ``entropyBlessedImages``
+    # (a count, then image, spec and justification each) and
+    # ``configurationRoots`` (a count, then label, path, kind byte and the
+    # credential list each). A v22 record decoded without them would run a
+    # Nix built-in unmonitored and keep its record on its declared inputs,
+    # or bind a declared credential by content, on the warm path only.
     # v22: ``BuildAction.scratchEnv`` (a string list) after
     # ``isolateHostEnvironment`` (Edge-Derived-Identities.md §3.4, decision
     # 20). A v21 record decoded without it would hand the edge the host's
@@ -6146,7 +6153,8 @@ proc registerNimbleCatalogProducers*(report: NimbleSourcesReport) =
   ## Nimble-Package-Catalog NPC-AREQ21 (Cross-Repo-Source-Consumption
   ## §4.2a.2b): each locked catalog package becomes a Nim source producer
   ## of the build -- ``producerMaterializedAuxPaths["nimble:<name>"]`` holds
-  ## its `<store tree>/<srcDir>`, read from its version record with no
+  ## its `<store tree>/<srcDir>`, then each `<store tree>/<entry>` of its
+  ## record's `paths` (NPC-M18), read from its version record with no
   ## provider run and no sub-build (SC-12) -- in the lock's topological
   ## order, then name. ``attachProducerAuxRefs`` puts the roots on every Nim
   ## compile in that order; the tool-identity resolver returns them.
@@ -6163,25 +6171,34 @@ proc registerNimbleCatalogProducers*(report: NimbleSourcesReport) =
   nimbleCatalogChannelKeys.clear()
   for p in report.packages:
     let selector = NimbleCatalogSelectorPrefix & p.row.name
+    # NPC-M18: the source directory, then the record's `paths` entries.
     producerMaterializedAuxPaths[selector] =
-      ProducerAuxPaths(nimPathDirs: @[p.srcPath])
+      ProducerAuxPaths(nimPathDirs: p.packageRoots)
     if p.developDir.len > 0:
       # NPC-AREQ27: a develop sibling replaces the store tree. No digest
       # names a working tree, so the key takes the content of the source
-      # directory the compile is handed (Cross-Repo-Source-Consumption §4.3
-      # rule 2): any edit under it moves every compile's key. A tree that
-      # cannot be read fails the build rather than key on a partial digest.
+      # directories the compile is handed (Cross-Repo-Source-Consumption
+      # §4.3 rule 2): any edit under one moves every compile's key. A tree
+      # that cannot be read fails the build rather than key on a partial
+      # digest.
       producerMaterializedSourceRoots[selector] = p.developDir
-      let content = producerChannelContent(selector,
-        [ProducerChannelDir(channel: "nimpath", path: p.srcPath)])
+      var dirs: seq[ProducerChannelDir]
+      for d in p.packageRoots:
+        dirs.add ProducerChannelDir(channel: "nimpath", path: d)
+      let content = producerChannelContent(selector, dirs)
       if not content.complete:
         raise newException(NimbleDevelopError, "the develop sibling of " &
           selector & " cannot be read (" & content.failure & ")")
       nimbleCatalogChannelKeys[selector] = "develop:" & content.digest
     else:
       producerMaterializedSourceRoots[selector] = p.storePath
-      nimbleCatalogChannelKeys[selector] = "blake3:" & p.row.tree & "/" &
+      # A package without `paths` keeps the key it had before they were
+      # applied; each entry is appended, so the key names every root.
+      var key = "blake3:" & p.row.tree & "/" &
         relativePath(p.srcPath, p.storePath, '/')
+      for d in p.pathDirs:
+        key.add "+" & relativePath(d, p.storePath, '/')
+      nimbleCatalogChannelKeys[selector] = key
     nimbleCatalogSelectorOrder.add selector
 
 proc foldNimbleCatalogChannels*(actions: var seq[BuildAction]) =
@@ -7260,6 +7277,19 @@ proc writeBuildAction(outp: var seq[byte]; action: BuildAction) =
   outp.writeStringSeq(action.relocationAnchors)
   outp.add(if action.isolateHostEnvironment: 1'u8 else: 0'u8)
   outp.writeStringSeq(action.scratchEnv)
+  outp.writeStringSeq(action.provisionArgv)
+  outp.add(if action.provisionMonitorRequired: 1'u8 else: 0'u8)
+  outp.writeU32Le(uint32(action.entropyBlessedImages.len))
+  for blessed in action.entropyBlessedImages:
+    outp.writeString(blessed.image)
+    outp.writeString(blessed.spec)
+    outp.writeString(blessed.justification)
+  outp.writeU32Le(uint32(action.configurationRoots.len))
+  for root in action.configurationRoots:
+    outp.writeString(root.label)
+    outp.writeString(root.path)
+    outp.add(byte(ord(root.kind)))
+    outp.writeStringSeq(root.credentials)
 
 proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
   result = BuildAction(
@@ -7365,6 +7395,31 @@ proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
       "invalid lowered action isolate-host-environment sentinel")
   result.isolateHostEnvironment = isolateByte == 1'u8
   result.scratchEnv = readStringSeq(bytes, pos)
+  result.provisionArgv = readStringSeq(bytes, pos)
+  let monitorRequiredByte = readByteValue(bytes, pos)
+  if monitorRequiredByte > 1'u8:
+    raiseEnvelopeError(eeMalformed,
+      "invalid lowered action provision-monitor-required sentinel")
+  result.provisionMonitorRequired = monitorRequiredByte == 1'u8
+  let blessedCount = readU32Le(bytes, pos)
+  for _ in 0'u32 ..< blessedCount:
+    var blessed = EntropyBlessedTool()
+    blessed.image = readString(bytes, pos)
+    blessed.spec = readString(bytes, pos)
+    blessed.justification = readString(bytes, pos)
+    result.entropyBlessedImages.add(blessed)
+  let rootCount = readU32Le(bytes, pos)
+  for _ in 0'u32 ..< rootCount:
+    var root = LogicalRoot()
+    root.label = readString(bytes, pos)
+    root.path = readString(bytes, pos)
+    let kindByte = readByteValue(bytes, pos)
+    if kindByte > byte(ord(high(LogicalRootKind))):
+      raiseEnvelopeError(eeMalformed,
+        "invalid lowered action configuration-root kind")
+    root.kind = LogicalRootKind(kindByte)
+    root.credentials = readStringSeq(bytes, pos)
+    result.configurationRoots.add(root)
 
 proc encodeLoweredAction*(action: BuildAction): seq[byte] =
   ## One lowered action as the lowered-graph cache stores it.
@@ -21320,6 +21375,7 @@ proc supervisorConfig(parsed: ParsedDevSessionCommand;
     monitorCliPath: publicDevEnvMonitor(publicCliPath).path,
     monitorShimLibPath: resolveMonitorShimLibPath(),
     artifactPath: edge.artifactPath,
+    artifactDigest: edge.artifactDigest,
     activity: parsed.selection.activity,
     lockSliceId: parsed.selection.lockSliceId,
     developOverridesPath: parsed.selection.developOverridesPath,
@@ -21338,6 +21394,7 @@ proc supervisorCliArgs(config: DevSessionSupervisorConfig): seq[string] =
     ("outDir", @[config.outDir]),
     ("workDir", @[config.workDir]),
     ("artifact", @[config.artifactPath]),
+    ("artifactDigest", @[config.artifactDigest]),
     ("activity", @[config.activity]),
     ("lockSlice", @[config.lockSliceId]),
     ("developOverrides", @[config.developOverridesPath]),
@@ -23080,7 +23137,7 @@ proc runUpOrDevCommand(parsed: ParsedDevSessionCommand;
   # that must refuse its already-held supervisor lock.
   var status = reusableDevSession(config)
   if status.isNil:
-    let budget = config.readyBudget(parsed.readyTimeoutMs)
+    let budget = edge.artifact.readyBudget(parsed.readyTimeoutMs)
     # Only the locked supervisor may clear an old bind; the parent accepts
     # a ready marker only for this new launch's session ID.
     let launch = config.startBackgroundSupervisor()
@@ -23313,6 +23370,7 @@ proc runDevSessionSupervisorHelper[T](c: T; publicCliPath: string): int =
     monitorCliPath: c.monitorCli,
     monitorShimLibPath: c.monitorShim,
     artifactPath: c.artifact,
+    artifactDigest: c.artifactDigest,
     activity: c.activity,
     lockSliceId: c.lockSlice,
     developOverridesPath: c.developOverrides,

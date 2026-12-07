@@ -241,27 +241,38 @@ proc chosenNimblePackages*(input: NimbleSolverInput;
         break
   result.sort(proc (a, b: ChosenNimble): int = cmp(a.name, b.name))
 
-proc moduleCollisions*(chosen: seq[ChosenNimble]): seq[string] =
-  ## One message per top-level module name that two or more chosen packages
-  ## export (their records' `layout.modules`), naming every package. Nim
-  ## resolves `import <module>` by `--path` order, so without this report
-  ## the order would pick one silently (NPC-AREQ18, threat model G16).
-  var owners = initOrderedTable[string, seq[string]]()
+proc moduleCollisions*(owners: seq[tuple[who: string; modules: seq[string]]]):
+    seq[string] =
+  ## One message per top-level module name that two or more owners export,
+  ## naming every owner (``who``: `nimble:<name> <version>`). Nim resolves
+  ## `import <module>` by `--path` order, so without this report the order
+  ## would pick one silently (NPC-AREQ18, threat model G16).
+  var byModule = initOrderedTable[string, seq[string]]()
   var modules: seq[string]
-  for c in chosen:
-    for m in c.record.layout.modules:
-      if m notin owners:
-        owners[m] = @[]
+  for o in owners:
+    for m in o.modules:
+      if m notin byModule:
+        byModule[m] = @[]
         modules.add m
-      let who = c.identity & " " & versionText(c.record.version)
-      if who notin owners[m]: owners[m].add who
+      if o.who notin byModule[m]: byModule[m].add o.who
   modules.sort()
   for m in modules:
-    if owners[m].len > 1:
+    if byModule[m].len > 1:
       result.add "module `" & m & "` is exported at the top level by " &
-        owners[m].join(" and ") & "; a Nim compile would take whichever " &
+        byModule[m].join(" and ") & "; a Nim compile would take whichever " &
         "`--path` comes first and say nothing. Remove one of them from the " &
         "closure, or pin versions whose layouts do not collide"
+
+proc moduleCollisions*(chosen: seq[ChosenNimble]): seq[string] =
+  ## The solve's check: each chosen package's modules are its record's
+  ## `layout.modules` (those under its `srcDir`). The modules under its
+  ## `paths` entries are not in the record; the build counts them once the
+  ## trees are present (``nimble_lock.layoutModuleCollisions``).
+  var owners: seq[tuple[who: string; modules: seq[string]]]
+  for c in chosen:
+    owners.add (c.identity & " " & versionText(c.record.version),
+      c.record.layout.modules)
+  moduleCollisions(owners)
 
 proc requirementChain*(input: NimbleSolverInput; name: string): seq[string] =
   ## How ``name`` (an index name, canonical or as written) was reached, from

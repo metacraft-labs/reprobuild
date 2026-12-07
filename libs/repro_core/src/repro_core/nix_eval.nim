@@ -417,6 +417,34 @@ proc nixEvalIsolationPrefix*(isolator: string): seq[string] =
   else:
     @[isolator, "--net", "--map-current-user", "--"]
 
+proc nixBuiltinExecPrefix*(isolator: string): seq[string] =
+  ## The argv a monitored built-in Nix edge (a mode-2 expression, a
+  ## selector, the flake archive) runs Nix behind (Edge-Derived-Identities.md
+  ## §5.3, the amendment "the built-in Nix edges, monitored", item 2). On
+  ## Linux `unshare --map-current-user --`: a user namespace and NO network
+  ## namespace, so these edges keep the network they fetch over, and Nix is
+  ## EXEC'd in the isolator's process, so the monitor's capture names the
+  ## `nix` image for the pid that draws entropy. Measured: two execs,
+  ## `unshare` then `nix`, the daemon socket reached. Elsewhere nothing:
+  ## Nix is the monitor's root process, the capture records no exec of it,
+  ## and the process-tree rule keeps no record.
+  when defined(linux):
+    if isolator.len > 0: @[isolator, "--map-current-user", "--"]
+    else: @[]
+  else:
+    @[]
+
+proc nixExpressionEvalArgv*(nix, expressionFile, outputPath,
+                            isolator: string): seq[string] =
+  ## The exact process argv of a mode-2 `nix-eval` edge
+  ## (`nixBuiltinExecPrefix`, then the host's Nix evaluating the file).
+  nixBuiltinExecPrefix(isolator) & @[nix] & nixEvalArgs(NixEvalPlan(
+    mode: nemReEvaluated, expressionFile: expressionFile), outputPath)
+
+proc nixSelectorEvalArgv*(nix, selector, isolator: string): seq[string] =
+  ## The exact process argv of a selector's `nix-eval` edge.
+  nixBuiltinExecPrefix(isolator) & @[nix] & nixSelectorEvalArgs(selector)
+
 proc nixPureFlakeEvalArgv*(nix, flakeDir, outputPath, isolator: string;
                            system = nixHostSystem()): seq[string] =
   ## The exact argv of a mode-1 `nix-eval` edge: the isolation, then the host's
@@ -468,6 +496,37 @@ proc hostNixEvalIsolatorPath*(): string =
   else:
     ""
 
+var builtinIsolatorProbes {.threadvar.}: Table[string, string]
+
+proc hostNixBuiltinIsolator*(): string =
+  ## The isolator a monitored built-in Nix edge runs Nix behind
+  ## (`nixBuiltinExecPrefix`), proved by running it, or "" where it cannot
+  ## run: unprivileged user namespaces disabled (a container's default
+  ## seccomp profile, `kernel.unprivileged_userns_clone=0`, an AppArmor
+  ## restriction), or an `unshare` without `--map-current-user`. There the
+  ## edges run Nix directly: it still evaluates, and since no exec of it is
+  ## recorded, the process-tree rule keeps no record. Asked once per isolator
+  ## in a process. Linux only; "" elsewhere.
+  when defined(linux):
+    let isolator = hostNixEvalIsolatorPath()
+    if isolator.len == 0:
+      return ""
+    if isolator notin builtinIsolatorProbes:
+      var works = false
+      try:
+        var p = uncontrolledStartProcess(isolator,
+          args = ["--map-current-user", "--", isolator, "--version"],
+          options = {poStdErrToStdOut})
+        discard drainStream(p.outputStream)
+        works = p.waitForExit() == 0
+        p.close()
+      except CatchableError:
+        works = false
+      builtinIsolatorProbes[isolator] = if works: isolator else: ""
+    builtinIsolatorProbes[isolator]
+  else:
+    ""
+
 proc probeNixEvalIsolator(nix: string): tuple[executable, reason: string] =
   ## The probe `hostNixEvalIsolator` memoises; see there.
   let isolator = hostNixEvalIsolatorPath()
@@ -499,20 +558,27 @@ proc probeNixEvalIsolator(nix: string): tuple[executable, reason: string] =
     let eq = entry.find('=')
     env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
   try:
+    # Stdout alone is the listing. Nix's own warnings go to stderr, and an
+    # isolated Nix warns exactly because it is isolated (measured with Nix
+    # 2.34.7: "you don't have Internet access; disabling some
+    # network-dependent features"), which, merged in, read as a second
+    # interface and failed every probe that should have passed.
     var p = uncontrolledStartProcess(probe[0], args = probe[1 .. ^1],
-      env = env, options = {poStdErrToStdOut})
-    let output = drainStream(p.outputStream)
+      env = env, options = {})
+    # Both at once, so that neither pipe can fill while the other is read.
+    let (output, diagnostics) = drainStdoutAndStderr(p)
     let code = p.waitForExit()
     p.close()
     if code != 0:
       return ("", "running nix behind " & isolator & " failed (exit " &
-        $code & "): " & output.strip())
+        $code & "): " & (output & diagnostics).strip())
     when defined(linux):
       let interfaces = nixNetDevInterfaces(output)
       if interfaces != @["lo"]:
         return ("", "nix behind " & isolator & " still sees network " &
           "interfaces " & $interfaces & ", so the evaluation would not be " &
-          "isolated")
+          "isolated" & (if diagnostics.strip().len > 0:
+            " (nix said: " & diagnostics.strip() & ")" else: ""))
   except CatchableError as err:
     return ("", "running nix behind " & isolator & " failed: " & err.msg)
   (isolator, "")
@@ -547,6 +613,10 @@ proc nixFlakeArchiveArgs*(flakeDir: string): seq[string] =
   ## not a fetch.
   @["--extra-experimental-features", "nix-command flakes",
     "flake", "archive", "--json", "--no-update-lock-file", "path:" & flakeDir]
+
+proc nixFlakeArchiveArgv*(nix, flakeDir, isolator: string): seq[string] =
+  ## The exact process argv of a mode-1 plan's `nix-flake-archive` edge.
+  nixBuiltinExecPrefix(isolator) & @[nix] & nixFlakeArchiveArgs(flakeDir)
 
 proc nixFlakeArchiveInputs*(output: string): seq[string] =
   ## The store path of every locked input in `nix flake archive --json`'s
@@ -631,6 +701,34 @@ proc nixOwnReadRoots*(cacheHome = getEnv("XDG_CACHE_HOME");
     if unique.len == 0 or unique[^1] != item:
       unique.add(item)
   result = unique
+
+
+proc nixExpressionOwnReadRoots*(cacheHome: string): seq[string] =
+  ## What a mode-2 expression's evaluation reads for itself and is not part
+  ## of its record (Edge-Derived-Identities.md §5.3, the amendment "the
+  ## built-in Nix edges, monitored", item 7): `nixOwnReadRoots`, except two.
+  ##
+  ## * The cache home is the edge's own scratch one (`cacheHome`), emptied
+  ##   before every run, not the user's.
+  ## * Of `/nix/var/nix` only the store's own state: its database, its daemon
+  ##   socket, its temporary and garbage-collector roots. NOT its profiles:
+  ##   `<nixpkgs>` through `NIX_PATH` resolves through the channels there
+  ##   (measured: `/nix/var/nix/profiles/per-user/root/channels/nixpkgs`
+  ##   read by an evaluation of the stdlib's `nixpkgs.nix`), so a channel
+  ##   update must miss.
+  ##
+  ## Everything else an impure evaluation reads -- the expression, what it
+  ## imports and reads, nixpkgs' user configuration and overlays
+  ## (`~/.config/nixpkgs/`, `~/.nixpkgs/config.nix`), the variables it
+  ## reads -- is evidence.
+  result = @[cacheHome]
+  for root in nixOwnReadRoots(cacheHome = cacheHome):
+    if root == "/nix/var/nix":
+      result.add(@["/nix/var/nix/db", "/nix/var/nix/daemon-socket",
+        "/nix/var/nix/temproots", "/nix/var/nix/gcroots"])
+    elif root != cacheHome / "nix":
+      result.add(root)
+  result.sort()
 
 proc nixPureFlakeTree*(flakeDir: string): NixPureFlakeTree =
   ## Read the evidence of a mode-1 edge from the flake tree on disk: every

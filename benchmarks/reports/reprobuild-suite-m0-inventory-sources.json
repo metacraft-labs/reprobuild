@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3481,
+    "nimTestBinaries": 3484,
     "pureUnitConsolidationGroups": 101,
     "pureUnitTests": 877,
     "staticallyDetectedRuntimeCompilerFlowTests": 170,
-    "testEntries": 3545
+    "testEntries": 3548
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1941,10 +1941,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 1998,
+      "integration": 2002,
       "platform/destructive": 214,
       "pure unit": 877,
-      "unclassified": 423
+      "unclassified": 422
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2164,9 +2164,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3481,
+    "nimTestBinaryCount": 3484,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3545
+    "testEntryCount": 3548
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -3171,7 +3171,7 @@
             "t3",
             "tree"
           ],
-          "line": 233,
+          "line": 242,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "gcc"
@@ -3204,7 +3204,7 @@
             "t3",
             "tree"
           ],
-          "line": 268,
+          "line": 277,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3237,7 +3237,7 @@
             "t3",
             "tree"
           ],
-          "line": 371,
+          "line": 396,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3270,7 +3270,7 @@
             "t3",
             "tree"
           ],
-          "line": 453,
+          "line": 478,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3303,7 +3303,7 @@
             "t3",
             "tree"
           ],
-          "line": 585,
+          "line": 610,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3336,7 +3336,7 @@
             "t3",
             "tree"
           ],
-          "line": 644,
+          "line": 669,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3369,7 +3369,7 @@
             "t3",
             "tree"
           ],
-          "line": 714,
+          "line": 739,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3402,7 +3402,7 @@
             "t3",
             "tree"
           ],
-          "line": 783,
+          "line": 808,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3435,7 +3435,7 @@
             "t3",
             "tree"
           ],
-          "line": 819,
+          "line": 844,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -3468,7 +3468,7 @@
             "t3",
             "tree"
           ],
-          "line": 927,
+          "line": 952,
           "path": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
           "patterns": [
             "nim-argv"
@@ -4479,7 +4479,7 @@
             "socketB",
             "sourcePath"
           ],
-          "line": 178,
+          "line": 180,
           "path": "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",
           "patterns": [
             "gcc"
@@ -4505,7 +4505,7 @@
             "socketB",
             "sourcePath"
           ],
-          "line": 181,
+          "line": 183,
           "path": "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",
           "patterns": [
             "cc"
@@ -6016,7 +6016,7 @@
             "shell",
             "workRoot"
           ],
-          "line": 532,
+          "line": 539,
           "path": "tests/integration/t_declared_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -6038,7 +6038,7 @@
             "shell",
             "workRoot"
           ],
-          "line": 534,
+          "line": 541,
           "path": "tests/integration/t_declared_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -6062,7 +6062,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 373,
+          "line": 383,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -6080,7 +6080,7 @@
             "readyPath",
             "workRoot"
           ],
-          "line": 375,
+          "line": 385,
           "path": "tests/integration/t_derived_daemon_ipc_trust.nim",
           "patterns": [
             "cc"
@@ -8907,7 +8907,7 @@
             "cmd",
             "tmp"
           ],
-          "line": 330,
+          "line": 326,
           "path": "tests/integration/t_spec_6_2_matches_implementation.nim",
           "patterns": [
             "nim-compile-verb"
@@ -16715,8 +16715,8 @@
     },
     {
       "binary": "build/test-bin/t_e2e_watch_via_adapter",
-      "class": "unclassified",
-      "classificationReason": "mutates the process environment",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -18248,7 +18248,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m11_srcdir_bin_paths_cannot_leave_tree.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -18473,6 +18473,50 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m17_source_set_override_accepts_an_origin.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m18_bindir_places_binaries",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_reader",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/test_npc_m18_bindir_places_binaries.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m18_layout_paths_reach_the_compile_path",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_dsl_stdlib",
+        "repro_nimble_reader",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/test_npc_m18_layout_paths_reach_the_compile_path.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -35102,7 +35146,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 38,
+      "staticCaseCount": 40,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
@@ -41642,13 +41686,14 @@
         "repro_cli_support",
         "repro_core",
         "repro_dev_env_artifacts",
+        "repro_dev_env_engine",
         "repro_test_support"
       ],
       "owner": "tests/e2e",
       "requiresReproBinary": true,
       "source": "tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 28,
+      "staticCaseCount": 29,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -47701,7 +47746,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_attest",
-        "repro_attest_agent"
+        "repro_attest_agent",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -58145,13 +58191,36 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nix_builtin_edges_are_monitored",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_nix_builtin_edges_are_monitored.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nix_daemon_ipc",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_core"
+        "repro_core",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -65953,7 +66022,8 @@
       "localDependencyShape": [
         "repro_attest",
         "repro_attest_agent",
-        "repro_attest_verify"
+        "repro_attest_verify",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -65988,7 +66058,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_attest"
+        "repro_attest",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
@@ -72949,7 +73020,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_runquota"
+        "repro_runquota",
+        "repro_test_support"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": false,

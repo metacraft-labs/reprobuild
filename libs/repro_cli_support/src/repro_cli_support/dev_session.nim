@@ -62,6 +62,15 @@ type
     monitorCliPath*: string
     monitorShimLibPath*: string
     artifactPath*: string
+    artifactDigest*: string
+      ## ``devEnvArtifactDigest`` of the bytes the launching activation
+      ## decoded (``DevEnvEdgeResult.artifactDigest``). ``artifactPath`` is
+      ## the dev-env edge's SHARED output, and a later activation of the same
+      ## project may replace it before this supervisor reads it; the
+      ## supervisor compares this digest under the edge lock and refuses to
+      ## start anything from another generation
+      ## (``readActivatedDevEnvArtifact``). Required whenever ``outDir`` is
+      ## set.
     activity*: string
     lockSliceId*: string
     developOverridesPath*: string
@@ -2433,25 +2442,16 @@ proc derivedReadyTimeoutMs*(artifact: DevEnvArtifact): int =
     declared.inc(service.declaredReadinessTimeoutMs)
   declared + DevSessionReadyMarginMs
 
-proc derivedReadyTimeoutMs*(config: DevSessionSupervisorConfig): int =
-  ## The same derivation, from the artifact the caller is about to hand the
-  ## supervisor. The declared timeouts ARE available to the parent at this
-  ## point in the flow: ``runUpOrDevCommand`` has just computed the dev-env
-  ## edge and put its ``artifactPath`` on the config, which is the same file
-  ## the supervisor re-reads to build its ``ServiceSpec`` set. No new
-  ## plumbing is needed to see them -- only this read.
-  ##
-  ## An unreadable artifact falls back to the bare margin, which is the ten
-  ## seconds this wait used to be. The supervisor reads the same file and
-  ## will fail with a message that names it, so the fallback only has to
-  ## survive long enough to let that happen.
-  try:
-    derivedReadyTimeoutMs(readDevEnvArtifact(config.artifactPath))
-  except CatchableError:
-    DevSessionReadyMarginMs
-
-proc readyBudget*(config: DevSessionSupervisorConfig; explicitMs: int):
+proc readyBudget*(artifact: DevEnvArtifact; explicitMs: int):
     DevSessionReadyBudget =
+  ## ``artifact`` is the activation's DECODED copy
+  ## (``DevEnvEdgeResult.artifact``), the generation the supervisor is
+  ## handed the digest of. Not the shared file at ``artifactPath``: once the
+  ## edge lock is released a later activation may replace that, and the
+  ## budget would then describe services this session will refuse to start
+  ## (Development-Environments-And-Control-API §"Concurrent Activations Of
+  ## One Project", item 1).
+  ##
   ## ``explicitMs`` is ``--ready-timeout`` in milliseconds, or 0 when the
   ## user did not pass it.
   ##
@@ -2465,7 +2465,7 @@ proc readyBudget*(config: DevSessionSupervisorConfig; explicitMs: int):
   ## here and the diagnostic says the wait was theirs, and names what the
   ## services would have been given, so nobody mistakes a short wait for a
   ## slow stack.
-  let derived = config.derivedReadyTimeoutMs()
+  let derived = derivedReadyTimeoutMs(artifact)
   if explicitMs > 0:
     DevSessionReadyBudget(timeoutMs: explicitMs, explicit: true,
       derivedMs: derived)
@@ -3427,6 +3427,57 @@ proc startHttpServer(config: DevSessionSupervisorConfig): Process =
     workingDir = config.projectRoot,
     options = {poUsePath, poParentStreams})
 
+type
+  DevSessionEnvironmentChangedError* = object of IOError
+    ## The dev-env artifact a supervisor was launched for has been replaced
+    ## by a later activation of the same project. The supervisor started
+    ## nothing; the session has to be started again from a fresh
+    ## activation.
+
+proc readActivatedDevEnvArtifact*(config: DevSessionSupervisorConfig):
+    DevEnvArtifact =
+  ## The artifact this supervisor's activation decoded, read again from the
+  ## dev-env edge's shared output -- or a refusal.
+  ##
+  ## The supervisor may be a detached process reading ``artifactPath`` well
+  ## after the activation that launched it released the edge lock. In that
+  ## window another activation of the same project may have rewritten
+  ## ``<outDir>``, and reading the file whole would start THAT activation's
+  ## services under a session whose shared-service checks described this
+  ## one's. So the file is read under the edge lock (no torn read), and the
+  ## digest of the bytes read is compared with ``artifactDigest``, the one
+  ## the activation took of the bytes it decoded. A mismatch raises
+  ## ``DevSessionEnvironmentChangedError`` and nothing is started
+  ## (Development-Environments-And-Control-API §"Concurrent Activations Of
+  ## One Project", item 1).
+  ##
+  ## A config with an ``outDir`` and no digest is refused too, rather than
+  ## read unchecked: an object construction that forgot the field would
+  ## otherwise silently reopen exactly this window.
+  if config.outDir.len == 0:
+    return readDevEnvArtifact(config.artifactPath)
+  if config.artifactDigest.len == 0:
+    raise newException(ValueError,
+      "dev session for " & config.projectRoot & " was launched without " &
+        "the digest of its activation's dev-env artifact (" &
+        config.artifactPath & "), so the generation it was activated with " &
+        "cannot be checked; refusing to start from whatever the file holds")
+  var generation: tuple[artifact: DevEnvArtifact; digest: string]
+  var edgeLock = acquireExclusiveFileLock(devEnvEdgeLockPath(config.outDir))
+  try:
+    generation = readDevEnvArtifactGeneration(config.artifactPath)
+  finally:
+    releaseExclusiveFileLock(edgeLock)
+  if generation.digest != config.artifactDigest:
+    raise newException(DevSessionEnvironmentChangedError,
+      "dev session for " & config.projectRoot & " cannot start: the " &
+        "development environment changed since activation (" &
+        config.artifactPath & " was replaced by a later activation of " &
+        "this project: activated digest " & config.artifactDigest &
+        ", found " & generation.digest & "). Nothing was started; run the " &
+        "command again to start the session from a fresh activation.")
+  generation.artifact
+
 proc runDevSessionSupervisor*(config: DevSessionSupervisorConfig;
                               producerOpsFor: DevSessionProducerOpsResolver):
     int =
@@ -3441,21 +3492,9 @@ proc runDevSessionSupervisor*(config: DevSessionSupervisorConfig;
   ## ``t_w2_activation_surfaces_declare_producer_ops.nim`` fails if a third one
   ## appears that does not.
   var artifactPath = config.artifactPath
-  # The artifact is the dev-env edge's shared output, and this supervisor
-  # may be a detached process reading it well after the activation that
-  # launched it released the edge lock. Read it under that lock, so a
-  # concurrent activation of the same project cannot be halfway through
-  # replacing it (`computeDevEnvEdge`).
-  var artifact =
-    if config.outDir.len > 0:
-      var edgeLock = acquireExclusiveFileLock(
-        devEnvEdgeLockPath(config.outDir))
-      try:
-        readDevEnvArtifact(artifactPath)
-      finally:
-        releaseExclusiveFileLock(edgeLock)
-    else:
-      readDevEnvArtifact(artifactPath)
+  # Before ANY session state is touched: a refusal here must leave the
+  # previous session's record exactly as it was.
+  var artifact = readActivatedDevEnvArtifact(config)
   var state = SessionState(
     schemaId: SessionSchemaId,
     producerOpsFor: producerOpsFor,

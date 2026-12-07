@@ -719,14 +719,47 @@ proc applyNimbleDevelopOverrides*(report: var NimbleSourcesReport;
         ": its srcDir " & c.sibling.file.srcDir.escape() &
         " is not a directory"
       continue
+    # NPC-M18: the checkout's own `paths`, read from its record as a store
+    # tree's are (the entries whose condition holds on the lock's
+    # platform, at its Nim), each checked to stay inside the checkout.
+    var entries: seq[string]
+    try:
+      entries = recordPaths(c.sibling.record,
+        nimblePlatformOf(report.platform), nimVersionValueOf(report.solvedNim))
+    except NimbleLockError as e:
+      refusals.add "the develop sibling " & c.o.packageDir & " of " & key &
+        ": " & e.msg
+      continue
+    var dirs: seq[string]
+    var bad = false
+    for entry in entries:
+      var dir = ""
+      let why = treeSubdir(c.o.packageDir, entry, dir)
+      if why.len > 0:
+        bad = true
+        refusals.add "the develop sibling " & c.o.packageDir & " of " & key &
+          ": its paths entry " & entry.escape() &
+          (case why
+           of "leaves": " leaves the package's tree"
+           of "links out": " links out of the package's tree"
+           else: " is not a directory")
+      elif dir notin dirs and dir != src:
+        dirs.add dir
+    if bad:
+      continue
     report.packages[idx].developDir = c.o.packageDir
     report.packages[idx].srcPath = src
+    report.packages[idx].pathDirs = dirs
     result.overrides.add c.o
     result.lines.add key & " <- " & c.o.shownDir(projectDir) & " (" &
       c.o.how & "); lock pins " & report.packages[idx].row.commit
   if refusals.len > 0:
     developError(refusals.join("\n  "))
-  report.nimPathDirs = report.packages.mapIt(it.srcPath)
+  report.nimPathDirs = @[]
+  for p in report.packages: report.nimPathDirs.add p.packageRoots
+  let collisions = layoutModuleCollisions(report.packages)
+  if collisions.len > 0:
+    developError(collisions.join("\n  "))
 
 proc pathsNote*(o: NimbleOverride; projectDir: string): string =
   ## What `repro.paths` says before the line of ``o``'s package.

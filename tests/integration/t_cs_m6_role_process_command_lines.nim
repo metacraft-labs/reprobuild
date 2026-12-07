@@ -146,7 +146,7 @@ suite "CS-M6 round 8b: the role processes' command lines":
         ("sessionId", @["s1"]), ("mode", @["dev"]),
         ("projectRoot", @["/p"]), ("module", @["/p/repro.nim"]),
         ("outDir", @["/o"]), ("workDir", @["/w"]), ("artifact", @["/a"]),
-        ("activity", @[""]), ("lockSlice", @[""]),
+        ("artifactDigest", @["d1"]), ("activity", @[""]), ("lockSlice", @[""]),
         ("developOverrides", @[""]), ("monitorCli", @["/m"]),
         ("monitorShim", @["/m.so"]), ("http", @[""]),
         ("debounceMs", @["40"]), ("httpAllowRemote", @["true"]),
@@ -155,6 +155,7 @@ suite "CS-M6 round 8b: the role processes' command lines":
         s.workDir, s.artifact, s.activity, s.http, s.monitorCli,
         s.monitorShim) == ("s1", "dev", "/p", "/p/repro.nim", "/o", "/w",
           "/a", "", "", "/m", "/m.so")
+      check s.artifactDigest == "d1"
       check s.debounceMs == 40
       check s.httpAllowRemote
       check not s.foreground

@@ -10,10 +10,12 @@
 ##   `namedBin` is built by the Nim convention's executable path from its
 ##   store tree: `nim c` (or the record's backend) of each entry, with the
 ##   closure's `--path:` roots and the applied overrides' defines and
-##   `passC` / `passL`. Nimble's install hooks, tasks and `binDir` side
-##   effects are never run, so a package whose record has `has_hooks` is
-##   refused, naming the hook, unless an applied override supplies how its
-##   binaries are built (`binaries`).
+##   `passC` / `passL`. Each binary is placed under the record's effective
+##   `binDir` of the package's output (directly in it when unset); a
+##   `binDir` that would leave the output is refused naming the package.
+##   Nimble's install hooks and tasks are never run, so a package whose
+##   record has `has_hooks` is refused, naming the hook, unless an applied
+##   override supplies how its binaries are built (`binaries`).
 ## * ``buildNimbleBinaries`` -- runs a plan's compiles as engine edges, so
 ##   they are cached, monitored and isolated like every Nim edge.
 ## * ``nimbleCheck`` -- `repro nimble check`: per locked package, the
@@ -21,7 +23,7 @@
 ##   never a failure of resolution), the binaries and why one cannot be
 ##   built, and the modules Nimble's install rules would not install.
 
-import std/[algorithm, options, os, sets, strutils, tables]
+import std/[options, os, sets, strutils, tables]
 
 import repro_build_engine
 import repro_lock
@@ -41,6 +43,10 @@ type
     package*: string
     version*: string
     backend*: string        ## `c`, `cpp` or `js`
+    binDir*: string
+      ## the record's effective `binDir`, normalized (`/`-separated, no `.`
+      ## component): where under the package's output each binary is
+      ## placed; "" = directly in it
     binaries*: seq[NimbleBinary]
     paths*: seq[string]     ## `--path:` roots: the lock's packages, build order
     defines*, passC*, passL*: seq[string]
@@ -148,6 +154,24 @@ proc planNimbleBinaries*(report: NimbleSourcesReport;
       "native override (`[[native]]` with `binaries`) of the pinned " &
       "index for this version says how to build it without"
     return
+  # NPC-M18: `binDir` places the binaries under the package's output. It is
+  # the generator's reading of a hostile `.nimble`: one that is absolute or
+  # climbs (`..`) would write outside the output, so it is refused.
+  let binDirUndecided = eff.undecidedText({rfBinDir})
+  if binDirUndecided.len > 0:
+    result.refusal = "nimble:" & p.row.name & " " & p.version & ": its " &
+      "binDir depends on the Nim version (`" & binDirUndecided & "`), and " &
+      "the lock records no Nim: declare `uses: nim` and re-lock"
+    return
+  let binDir = eff.binaries.binDir.replace('\\', '/')
+  var binParts: seq[string]
+  for c in binDir.split('/'):
+    if c.len > 0 and c != ".": binParts.add c
+  if binDir.isAbsolute or ".." in binParts:
+    result.refusal = "nimble:" & p.row.name & " " & p.version & ": binDir " &
+      eff.binaries.binDir.escape() & " leaves the package's output"
+    return
+  result.binDir = binParts.join("/")
   if supplied.len > 0:
     # The override says how the binaries are built: paths relative to the
     # package's tree.
@@ -184,6 +208,15 @@ proc planNimbleBinaries*(report: NimbleSourcesReport;
         "verified tree does not hold"
       return
 
+proc binaryOutput*(plan: NimbleBinaryPlan; b: NimbleBinary;
+                   outDir: string): string =
+  ## Where binary ``b`` of ``plan`` is placed in the package's output
+  ## ``outDir``: `<outDir>/<binDir>/<name>` (NPC-M18), `<outDir>/<name>`
+  ## when the record sets no `binDir`.
+  let file = addFileExt(b.name, ExeExt)
+  if plan.binDir.len == 0: outDir / file
+  else: outDir / plan.binDir / file
+
 proc binaryArgv*(plan: NimbleBinaryPlan; b: NimbleBinary;
                  nimExe, outDir, nimcacheRoot: string): seq[string] =
   ## The compile of one binary: the Nim convention's executable path, with
@@ -196,7 +229,7 @@ proc binaryArgv*(plan: NimbleBinaryPlan; b: NimbleBinary;
   for c in plan.passC: result.add "--passC:" & c
   for l in plan.passL: result.add "--passL:" & l
   result.add "--nimcache:" & (nimcacheRoot / (plan.package & "-" & b.name))
-  result.add "--out:" & (outDir / addFileExt(b.name, ExeExt))
+  result.add "--out:" & binaryOutput(plan, b, outDir)
   result.add b.source
 
 proc buildNimbleBinaries*(plan: NimbleBinaryPlan;
@@ -215,7 +248,8 @@ proc buildNimbleBinaries*(plan: NimbleBinaryPlan;
   createDir(stateDir)
   var actions: seq[BuildAction]
   for b in plan.binaries:
-    let output = outDir / addFileExt(b.name, ExeExt)
+    let output = binaryOutput(plan, b, outDir)
+    createDir(parentDir(output))
     let argv = binaryArgv(plan, b, nimExe, outDir, stateDir / "nimcache")
     actions.add action("nimble.bin/" & plan.package & "/" & b.name, argv,
       cwd = outDir, inputs = [b.source], outputs = [output],
@@ -231,17 +265,6 @@ proc buildNimbleBinaries*(plan: NimbleBinaryPlan;
   for res in run.results:
     if res.status == asFailed:
       result.failures.add res.id & ": " & (res.stderr & res.stdout).strip()
-
-proc treeModules(dir: string): seq[string] =
-  ## The top-level module names of a source directory of a verified tree:
-  ## `<dir>/<name>.nim`, as the generator lists them for a record.
-  if not dirExists(dir):
-    return
-  for kind, path in walkDir(dir):
-    if kind in {pcFile, pcLinkToFile} and path.endsWith(".nim"):
-      let name = extractFilename(path)[0 ..< extractFilename(path).len - 4]
-      if name.len > 0 and name notin result: result.add name
-  result.sort()
 
 proc uninstalledModules(p: LockedNimblePackage; plat: NimblePlatform;
                         nim: Option[NimVersionValue]): seq[string] =
@@ -313,7 +336,8 @@ proc nimbleCheck*(report: NimbleSourcesReport): tuple[lines: seq[string];
       inc result.refused
       result.lines.add "  binary refused: " & plan.refusal
     for b in plan.binaries:
-      result.lines.add "  binary " & b.name & " from " & b.source
+      result.lines.add "  binary " & b.name & " from " & b.source &
+        (if plan.binDir.len > 0: " into " & plan.binDir & "/" else: "")
     let installRules = effectiveLayout(p.record, plat,
       nimVersionValueOf(report.solvedNim)).undecidedText({rfSrcDir,
         rfInstallDirs, rfInstallFiles, rfInstallExt, rfSkipDirs, rfSkipFiles,

@@ -37,6 +37,8 @@ import repro_test_support/watch_log
 
 import repro_hcr_agent
 from repro_test_support import requireBinary, monitorShimPath
+when defined(posix):
+  from repro_test_support/process_fixtures import shortSocketDirAtProcessExit
 
 const
   SupportProfile = defaultDirectSupportProfile()
@@ -277,8 +279,10 @@ suite "t_e2e_repro_watch_hcr_multi_target_independent_patches":
       let logPath = tempRoot / "repro-watch.log"
       let artifactsA = projectRoot / ".repro" / "hcr-a"
       let artifactsB = projectRoot / ".repro" / "hcr-b"
-      let socketA = tempRoot / "hcr-a.sock"
-      let socketB = tempRoot / "hcr-b.sock"
+      # The agents' sockets must fit sun_path whatever the suite TMPDIR is.
+      let socketDir = shortSocketDirAtProcessExit("rhcr")
+      let socketA = socketDir / "hcr-a.sock"
+      let socketB = socketDir / "hcr-b.sock"
       let metadataA = projectRoot / "hcr-a-metadata.json"
       let metadataB = projectRoot / "hcr-b-metadata.json"
       createDir(parentDir(sourceA))
@@ -380,8 +384,9 @@ suite "t_e2e_repro_watch_hcr_multi_target_independent_patches":
       check requestA.patchRequest.sourceGenerationMap.len == 1
       # The watch reports the paths it observed canonicalised; under the stock
       # macOS TMPDIR (`/var` a symlink to `/private/var`) ``sourceA`` is not.
-      # ``tempRoot`` itself stays as created: the agent sockets live under it
-      # and the canonical spelling is 8 bytes nearer the platform sun_path.
+      # ``tempRoot`` itself stays as created; the agent sockets live in a
+      # short directory of their own (``socketDir``), so sun_path is not
+      # what decides that.
       let canonicalSourceA = expandFilename(sourceA)
       check requestA.patchRequest.sourceGenerationMap[0].sourcePath ==
         canonicalSourceA

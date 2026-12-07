@@ -8,6 +8,8 @@
 import std/[unittest, os, osproc, json, strutils, net, nativesockets, times,
   streams, tempfiles, strtabs]
 import repro_core/process_env
+when defined(posix):
+  from repro_test_support/process_fixtures import shortSocketDirAtProcessExit
 
 const RepoMarker = "repro.nim"
 const FixtureRelRoot = "tests/fixtures/nix-daemon-local-flake"
@@ -153,7 +155,8 @@ printf '%s\n' /tmp/reprobuild-nix-daemon-fake-store
 """)
       setFilePermissions(fakeNix, {fpUserRead, fpUserWrite, fpUserExec})
 
-      let socketPath = fixtureRoot / "nix-daemon.sock"
+      # The socket must fit sun_path whatever the suite TMPDIR is.
+      let socketPath = shortSocketDirAtProcessExit("rnd") / "nix-daemon.sock"
       var childEnv = inheritedEnvTable()
       childEnv.prependPathEntry(fakeBin)
       childEnv["LD_LIBRARY_PATH"] = fixtureRoot / "target-libraries"

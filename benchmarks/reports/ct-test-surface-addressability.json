@@ -16,8 +16,8 @@
       "source": "libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim"
     },
     {
-      "ctTestCaseCount": 34,
-      "inventoryStaticCaseCount": 38,
+      "ctTestCaseCount": 36,
+      "inventoryStaticCaseCount": 40,
       "source": "libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim"
     },
     {
@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22841,
-      "suite": 5371
+      "case": 22856,
+      "suite": 5374
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27184,
+      "nim-unittest": 27202,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28212,
+    "itemsTotal": 28230,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -90,15 +90,15 @@
       "sites": [
         {
           "file": "libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim",
-          "startLine": 110
+          "startLine": 111
         },
         {
           "file": "libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim",
-          "startLine": 169
+          "startLine": 171
         },
         {
           "file": "libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim",
-          "startLine": 218
+          "startLine": 220
         }
       ]
     },
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.1,
-    "caseItemsInCatalog": 22841,
-    "casesAddressableThroughTheSurface": 21519,
+    "caseItemsInCatalog": 22856,
+    "casesAddressableThroughTheSurface": 21534,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22812,
+    "distinctCaseIdentities": 22827,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3464,
-      "compared": 3473,
+      "agree": 3467,
+      "compared": 3476,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3473,
+    "sourcesAddressableThroughTheSurface": 3476,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3481,
-    "trackedStaticCaseCount": 21935
+    "trackedNimSuiteSources": 3484,
+    "trackedStaticCaseCount": 21950
   },
   "schemaVersion": 2,
   "surface": {
@@ -959,6 +959,8 @@
     "libs/repro_cli_support/tests/test_npc_m17_accepted_revived_origin_is_solved.nim",
     "libs/repro_cli_support/tests/test_npc_m17_develop_overlay_reads_acceptances.nim",
     "libs/repro_cli_support/tests/test_npc_m17_source_set_override_accepts_an_origin.nim",
+    "libs/repro_cli_support/tests/test_npc_m18_bindir_places_binaries.nim",
+    "libs/repro_cli_support/tests/test_npc_m18_layout_paths_reach_the_compile_path.nim",
     "libs/repro_cli_support/tests/test_npc_m6_pin_survives_repoint.nim",
     "libs/repro_cli_support/tests/test_npc_m6_refresh_rewind_refused.nim",
     "libs/repro_cli_support/tests/test_npc_m6_refresh_shows_index_age.nim",
@@ -3123,6 +3125,7 @@
     "tests/integration/t_nim_package_path_handling.nim",
     "tests/integration/t_nim_unittest_edge_reaches_declared_c_backend.nim",
     "tests/integration/t_nitro_enclave_attestation_surface.nim",
+    "tests/integration/t_nix_builtin_edges_are_monitored.nim",
     "tests/integration/t_nix_daemon_ipc.nim",
     "tests/integration/t_nix_daemon_provisioner.nim",
     "tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim",
