@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22933,
-      "suite": 5399
+      "case": 22942,
+      "suite": 5400
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27304,
+      "nim-unittest": 27314,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28332,
+    "itemsTotal": 28342,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -278,11 +278,11 @@
       "sites": [
         {
           "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
-          "startLine": 377
+          "startLine": 382
         },
         {
           "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
-          "startLine": 402
+          "startLine": 407
         }
       ]
     },
@@ -293,11 +293,11 @@
       "sites": [
         {
           "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
-          "startLine": 385
+          "startLine": 390
         },
         {
           "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
-          "startLine": 404
+          "startLine": 409
         }
       ]
     },
@@ -308,11 +308,11 @@
       "sites": [
         {
           "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
-          "startLine": 369
+          "startLine": 374
         },
         {
           "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
-          "startLine": 400
+          "startLine": 405
         }
       ]
     },
@@ -327,7 +327,7 @@
         },
         {
           "file": "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
-          "startLine": 315
+          "startLine": 319
         }
       ]
     },
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22933,
-    "casesAddressableThroughTheSurface": 21611,
+    "caseItemsInCatalog": 22942,
+    "casesAddressableThroughTheSurface": 21620,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22901,
+    "distinctCaseIdentities": 22910,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3487,
-      "compared": 3496,
+      "agree": 3488,
+      "compared": 3497,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3496,
+    "sourcesAddressableThroughTheSurface": 3497,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3504,
-    "trackedStaticCaseCount": 22027
+    "trackedNimSuiteSources": 3505,
+    "trackedStaticCaseCount": 22036
   },
   "schemaVersion": 2,
   "surface": {
@@ -3272,6 +3272,7 @@
     "tests/integration/t_pre_push_publishes_only_when_publish_locks_opted_in.nim",
     "tests/integration/t_pre_push_publishes_verified_range_drafts.nim",
     "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
+    "tests/integration/t_pre_push_refuses_a_self_pin_the_push_does_not_publish.nim",
     "tests/integration/t_pre_push_refuses_on_unreachable_team_backend.nim",
     "tests/integration/t_pre_push_refuses_stale_committed_sibling_pin.nim",
     "tests/integration/t_pre_push_refuses_when_lock_publish_fails.nim",

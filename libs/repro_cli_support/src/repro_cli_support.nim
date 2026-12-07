@@ -267,6 +267,7 @@ import repro_cli_support/dev_session
 import repro_cli_support/dev_session_access
 from repro_cli_support/session_process_owner import sessionProcessAlive
 import repro_cli_support/push_hook_protocol
+import repro_cli_support/committed_lock_self_pin
 when not defined(windows):
   from repro_core/descriptor_inheritance import
     markInheritableDescriptorsCloseOnExec, restoreInheritableDescriptors
@@ -81883,6 +81884,52 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # that says something on every clean push trains people to scroll past the
     # one push where it says something else. The verdict is still in the
     # report's structured form for anyone who asks.
+
+  # ---- 3c0. the committed repro.lock's self pin is published by this push --
+  #
+  # Unified-Locking-And-Hooks.md §13.5 (``committed_lock_self_pin.nim``): the
+  # self entry of the lock each pushed commit carries must name an ancestor
+  # of that commit. Asked before stage 4's integrity check, which otherwise
+  # reports such a lock only to the NEXT pusher, as a revision that is gone.
+  # Not asked at certificate issuance, which does not verify the root entry
+  # (§13.7.5). A pushed commit a remote-tracking ref of the push remote
+  # already reaches is reported as a notice, not refused: this push does not
+  # introduce its lock. Only for a remote NAME: a push by URL has no tracking
+  # namespace that says what that destination holds, so it is judged in full.
+  if not parsed.issuingForCurrentHead:
+    var tips: seq[string]
+    if parsed.pushedRefsPath.len > 0:
+      for update in outgoing.updates:
+        if update.localOid.len > 0 and not isZeroOid(update.localOid):
+          tips.add(update.localOid)
+    else:
+      tips.add("HEAD")
+    let pushedCommits = pushedCommitsToJudge(identity.binaryPath,
+      protocolRepoRoot, tips)
+    # The remote-tracking branch the remedy names. A push by URL hands the
+    # hook a URL, not a remote name, and that names no tracking ref.
+    let remote =
+      if parsed.hookRemoteName.len > 0 and
+          parsed.hookRemoteName.allIt(it notin {'/', ':', '\\'}):
+        parsed.hookRemoteName
+      else: "origin"
+    let branch =
+      if result.pushedBranch.len > 0 and result.pushedBranch != "HEAD":
+        result.pushedBranch
+      else: "<branch>"
+    let selfPin = verifyCommittedLockSelfPins(identity.binaryPath,
+      protocolRepoRoot, pushedCommits, remote & "/" & branch,
+      parsed.hookRemoteName, parsed.hookRemoteLocation)
+    for row in selfPin.skipped:
+      result.notices.add(CommittedSelfPinProperty & ": not judged: " & row)
+    if selfPin.refused:
+      result.failures.add(CheckFailure(
+        repo: currentRepoPath,
+        property: CommittedSelfPinProperty,
+        remediation: selfPin.remediation,
+        evidence: selfPin.evidence,
+        source: protocolRepoRoot / CommittedLockFileName))
+      result.exitCode = 2
 
   # ---- 3c. the committed repro.lock's sibling pins are VERIFIED ----------
   #
