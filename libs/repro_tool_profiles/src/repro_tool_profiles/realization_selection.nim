@@ -164,6 +164,9 @@ type
     kcAmbiguous
     kcCapabilityShortfall
     kcInvalidRecord      ## a record whose platform tokens do not parse
+    kcAppleSdkMissing
+      ## the only records for a macOS target are LLVM toolchain archives
+      ## that carry no Apple SDK of their own (``llvmArmCarriesAppleSdk``)
 
   KindChoice* = object
     ## The outcome of selecting within one kind.
@@ -428,6 +431,42 @@ proc matchesVersionRange*(version: string; range: Option[SemverRange]): bool =
   except ESemverParse:
     false
 
+proc isLlvmToolchainRecord*(record: InterfaceTarballProvisioning): bool =
+  ## Whether ``record`` realizes an LLVM toolchain (clang and its tools): its
+  ## ``packageId`` names the ``llvm`` release it is (``llvm@21.1.8``), which
+  ## is how every LLVM archive of the catalog identifies itself.
+  ## ``llvm-mingw`` is a different distribution and is not one.
+  let id = record.packageId.strip().toLowerAscii()
+  id == "llvm" or id.startsWith("llvm@")
+
+proc llvmArmAppleSdk*(record: InterfaceTarballProvisioning): string =
+  ## The Apple SDK an LLVM arm carries inside its own prefix: the value of
+  ## its ``SDKROOT=${prefix}/<path>`` environment binding, or "" when it
+  ## declares none. An SDK outside the prefix (a literal path, an Xcode or
+  ## Command Line Tools SDK) does not count: the arm's realization is the
+  ## toolchain and the SDK together.
+  for binding in record.detail.env:
+    let eq = binding.find('=')
+    if eq <= 0 or binding[0 ..< eq].strip() != "SDKROOT":
+      continue
+    let value = binding[eq + 1 .. ^1].strip()
+    if value.startsWith("${prefix}/") and value.len > "${prefix}/".len:
+      return value
+  ""
+
+proc llvmArmCarriesAppleSdk*(record: InterfaceTarballProvisioning): bool =
+  llvmArmAppleSdk(record).len > 0
+
+proc appleSdkRuleRefuses*(record: InterfaceTarballProvisioning;
+                          target: RealizationTarget): bool =
+  ## The rule for an LLVM arm on macOS: it is selected only when it carries
+  ## its own pinned Apple SDK, so an LLVM compile on macOS reads no Xcode or
+  ## Command Line Tools SDK. Every C or C++ compile on macOS includes the
+  ## SDK's libc headers, so the rule applies to every use of the arm there.
+  ## Another target, and any other archive, is unaffected.
+  target.os == poMacos and isLlvmToolchainRecord(record) and
+    not llvmArmCarriesAppleSdk(record)
+
 proc selectTarballRecord*(records: openArray[InterfaceTarballProvisioning];
                           target: RealizationTarget; version = "";
                           contributor = none(string); versionRange = ""): KindChoice =
@@ -446,6 +485,7 @@ proc selectTarballRecord*(records: openArray[InterfaceTarballProvisioning];
   var platformMatched = false
   var versions: seq[string] = @[]
   var contributorFiltered = false
+  var sdkRefused: seq[string] = @[]
   for i, record in records:
     if not contributorAllowed(record.contributor, contributor):
       contributorFiltered = true
@@ -461,6 +501,12 @@ proc selectTarballRecord*(records: openArray[InterfaceTarballProvisioning];
     let single = selectArm([PlatformBinary(cpu: arm.arm.cpu, os: arm.arm.os)],
       initPlatformTarget(target.platform.family), target.os)
     if single.index < 0:
+      continue
+    if appleSdkRuleRefuses(record, target):
+      # Not selected, and never replaced by another archive's SDK-less
+      # sibling: it is reported by name below when nothing else applies.
+      sdkRefused.add(if record.packageId.len > 0: record.packageId
+                     else: record.url)
       continue
     platformMatched = true
     let offered = if record.detail.version.len > 0: record.detail.version
@@ -480,6 +526,15 @@ proc selectTarballRecord*(records: openArray[InterfaceTarballProvisioning];
         (if range.isSome: "range '" & versionRange else: "version '" & version) &
         "' for " & describeTarget(target) & " (offered: " &
         (if versions.len > 0: versions.join(", ") else: "unversioned") & ")"
+    elif not platformMatched and sdkRefused.len > 0:
+      result.status = kcAppleSdkMissing
+      result.detail = "the LLVM archive " & sdkRefused.join(", ") & " for " &
+        describeTarget(target) & " carries no Apple SDK of its own, and an " &
+        "LLVM arm is selected on macOS only with its own pinned SDK, " &
+        "never with an Xcode or Command Line Tools SDK. Declare the SDK " &
+        "with the arm (an `SDKROOT=${prefix}/<sdk>` env binding naming an " &
+        "SDK inside its prefix), or compile with a toolchain realized from " &
+        "a verified Xcode"
     elif contributorFiltered and contributor.isSome:
       result.status = kcContributorNotOffered
       result.detail = "contributor " & contributorLabel(contributor.get) &

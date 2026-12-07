@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3264,
+    "nimTestBinaries": 3266,
     "pureUnitConsolidationGroups": 96,
-    "pureUnitTests": 853,
+    "pureUnitTests": 854,
     "staticallyDetectedRuntimeCompilerFlowTests": 164,
-    "testEntries": 3323
+    "testEntries": 3325
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1860,9 +1860,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 29,
-      "integration": 1838,
+      "integration": 1839,
       "platform/destructive": 206,
-      "pure unit": 853,
+      "pure unit": 854,
       "unclassified": 397
     },
     "graphOwnedTestArtifacts": [
@@ -2083,9 +2083,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3264,
+    "nimTestBinaryCount": 3266,
     "pythonTestFileCount": 59,
-    "testEntryCount": 3323
+    "testEntryCount": 3325
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -22566,8 +22566,8 @@
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_envelope_versions_do_not_collide.nim",
-      "sourceSuiteCount": 13,
-      "staticCaseCount": 30,
+      "sourceSuiteCount": 14,
+      "staticCaseCount": 32,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -33024,6 +33024,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_llvm_arm_must_carry_its_apple_sdk",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_llvm_arm_must_carry_its_apple_sdk.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_n48_tool_profiles_tar_operands",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -33245,6 +33265,27 @@
       "source": "libs/repro_tool_profiles/tests/t_uses_realization_version_range.nim",
       "sourceSuiteCount": 6,
       "staticCaseCount": 38,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_xcode_foreign_execution_profile",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": true,
+      "source": "libs/repro_tool_profiles/tests/t_xcode_foreign_execution_profile.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68683,8 +68724,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": true,
       "source": "tests/unit/t_tool_profile_keys_on_resolution_not_search_path.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 21,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68725,7 +68766,7 @@
       "requiresReproBinary": true,
       "source": "tests/unit/t_tool_provisioning_override_precedence.nim",
       "sourceSuiteCount": 3,
-      "staticCaseCount": 15,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

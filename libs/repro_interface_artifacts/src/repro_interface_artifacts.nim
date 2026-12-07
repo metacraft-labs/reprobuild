@@ -798,6 +798,18 @@ type
     headers*: seq[string]
     location*: SourceLocation
 
+  InterfaceXcodeProvisioning* = object
+    ## A tool realized from a verified Xcode on a macOS host, as a foreign
+    ## execution profile (``repro_project_dsl.XcodeProvisioningDef``). The
+    ## arm states the ``xcodebuild -version`` build numbers it accepts; the
+    ## realizer refuses a host whose build is not one of them, by name.
+    ## Encoded from v40.
+    packageName*: string
+    acceptedBuilds*: seq[string]
+    sdk*: string
+    selectors*: seq[string]
+    location*: SourceLocation
+
   InterfaceDeclaredPlatform* = object
     ## One coordinate of a package's ``platforms:`` declaration (PMC-1), in
     ## the token vocabulary the DSL stores (``PlatformConstraintDef``):
@@ -818,6 +830,8 @@ type
     scoopProvisioning*: seq[InterfaceScoopProvisioning]
     environmentPrefixProvisioning*: seq[InterfaceEnvironmentPrefixProvisioning]
       ## v30. See ``InterfaceEnvironmentPrefixProvisioning``.
+    xcodeProvisioning*: seq[InterfaceXcodeProvisioning]
+      ## v40. See ``InterfaceXcodeProvisioning``.
     platformsDeclared*: bool
       ## v35: the used package wrote an explicit ``platforms:`` block
       ## (``PackageDef.platformsDeclared``). ``false`` -- every v<35 artifact,
@@ -1335,8 +1349,18 @@ proc `==`*(a, b: InterfaceToolUse): bool {.noSideEffect.} =
 
 const
   EnvelopeMagic = [byte(ord('R')), byte(ord('B')), byte(ord('S')), byte(ord('Z'))]
-  EnvelopeVersion = 39'u16
-    ## v39 (current): ``InterfaceLibrary`` retains ``sourceGitlinks``
+  EnvelopeVersion = 40'u16
+    ## v40 (current): ``InterfaceToolUse`` retains ``xcodeProvisioning``
+    ##                (a tool realized from a verified Xcode: the accepted
+    ##                ``xcodebuild -version`` builds, the SDK name and the
+    ##                further Xcode tools it answers for), a ``u32`` count
+    ##                and its records after the declared-platforms block.
+    ##                v39 and older payloads decode it empty, which is what
+    ##                every use was. Like every realization it is left out
+    ##                of the fingerprint projection, and the realization
+    ##                digest appends it only when non-empty, so no
+    ##                fingerprint or key hashed from a use without one moves.
+    ## v39: ``InterfaceLibrary`` retains ``sourceGitlinks``
     ##                (Cross-Repo-Source-Consumption §4.2a.2a), a ``u32``
     ##                count plus one string per required gitlink path,
     ##                appended after the row's ``location``. v38 and older
@@ -2666,6 +2690,22 @@ proc readEnvironmentPrefixProvisioning(bytes: openArray[byte]; pos: var int):
   result.headers = readStringSeq(bytes, pos)
   result.location = readLocation(bytes, pos)
 
+proc writeXcodeProvisioning(outp: var seq[byte];
+    provisioning: InterfaceXcodeProvisioning; forFingerprint = false) =
+  outp.writeString(provisioning.packageName)
+  outp.writeStringSeq(provisioning.acceptedBuilds)
+  outp.writeString(provisioning.sdk)
+  outp.writeStringSeq(provisioning.selectors)
+  outp.writeLocation(provisioning.location, forFingerprint)
+
+proc readXcodeProvisioning(bytes: openArray[byte]; pos: var int):
+    InterfaceXcodeProvisioning =
+  result.packageName = readString(bytes, pos)
+  result.acceptedBuilds = readStringSeq(bytes, pos)
+  result.sdk = readString(bytes, pos)
+  result.selectors = readStringSeq(bytes, pos)
+  result.location = readLocation(bytes, pos)
+
 proc writeToolUse(outp: var seq[byte]; useDef: InterfaceToolUse;
                   version = EnvelopeVersion;
                   forFingerprint = false) =
@@ -2720,6 +2760,22 @@ proc writeToolUse(outp: var seq[byte]; useDef: InterfaceToolUse;
     # rewording it moves no consumer's fingerprint.
     if not forFingerprint:
       outp.writeString(useDef.platformsMessage)
+  # The Xcode block (v40). The wire payload carries it; the fingerprint
+  # projection never does, as for every realization since v13
+  # (``omitRealizations``), so no interface fingerprint moves with it. The
+  # realization digest binds it instead (``toolUseRealizationDigest``).
+  # A version that cannot carry an Xcode arm refuses one rather than drop it:
+  # a decoder of that payload would see a use with no Xcode arm, and an
+  # override to ``xcode`` would then be refused for the wrong reason.
+  if version < 40'u16:
+    if useDef.xcodeProvisioning.len > 0 and not forFingerprint:
+      raiseEnvelopeError(eeMalformed, "tool use '" & useDef.packageSelector &
+        "' declares an xcode arm, which interface envelope version " &
+        $version & " cannot carry (it needs version 40 or later)")
+  elif not forFingerprint:
+    outp.writeU32Le(uint32(useDef.xcodeProvisioning.len))
+    for provisioning in useDef.xcodeProvisioning:
+      outp.writeXcodeProvisioning(provisioning, forFingerprint)
   outp.writeLocation(useDef.location, forFingerprint)
 
 proc readToolUse(bytes: openArray[byte]; pos: var int;
@@ -2763,6 +2819,11 @@ proc readToolUse(bytes: openArray[byte]; pos: var int;
       result.declaredPlatforms[i].cpu = readString(bytes, pos)
       result.declaredPlatforms[i].os = readString(bytes, pos)
     result.platformsMessage = readString(bytes, pos)
+  if version >= 40'u16:
+    let xcodeCount = readElementCount(bytes, pos, 4)
+    result.xcodeProvisioning = newSeq[InterfaceXcodeProvisioning](xcodeCount)
+    for i in 0 ..< xcodeCount:
+      result.xcodeProvisioning[i] = readXcodeProvisioning(bytes, pos)
   result.location = readLocation(bytes, pos)
 
 proc writeProvisioningContribution(outp: var seq[byte];
@@ -3034,6 +3095,13 @@ proc toolUseRealizationDigest*(useDef: InterfaceToolUse): string =
     for provisioning in useDef.environmentPrefixProvisioning:
       payload.writeEnvironmentPrefixProvisioning(provisioning,
         forFingerprint = true)
+  # Appended only when present, under its own tag, so a use without one
+  # keeps its digest and no other block's bytes can be read as this one.
+  if useDef.xcodeProvisioning.len > 0:
+    payload.writeString("reprobuild.tool-use-xcode.v1")
+    payload.writeU32Le(uint32(useDef.xcodeProvisioning.len))
+    for provisioning in useDef.xcodeProvisioning:
+      payload.writeXcodeProvisioning(provisioning, forFingerprint = true)
   toHex(blake3DomainDigest(payload, hdMetadataEnvelope).bytes).toLowerAscii()
 
 proc decodeInterfacePayload*(bytes: openArray[byte];
@@ -3636,6 +3704,14 @@ proc toInterfaceToolUse(useDef: PackageUseDef;
             headers: provisioning.headers,
             location: SourceLocation(file: provisioning.sourceFile,
                                      line: provisioning.sourceLine)))
+      for provisioning in pkg.xcodeProvisioning:
+        result.xcodeProvisioning.add(InterfaceXcodeProvisioning(
+          packageName: pkg.packageName,
+          acceptedBuilds: provisioning.acceptedBuilds,
+          sdk: provisioning.sdk,
+          selectors: provisioning.selectors,
+          location: SourceLocation(file: provisioning.sourceFile,
+                                   line: provisioning.sourceLine)))
       # When the package declares an ``executable`` whose exportName
       # matches the use selector and renames the binary via ``name:``
       # (e.g. ``package foundry: executable foundry: name: "forge"``),

@@ -17,6 +17,8 @@ verifies:
     - tests/unit/t_tool_provisioning_override_precedence.nim
     - tests/unit/t_tool_provisioning_override_no_fallthrough.nim
     - tests/integration/t_tool_realize_cli.nim
+    - libs/repro_tool_profiles/tests/t_xcode_foreign_execution_profile.nim
+    - libs/repro_tool_profiles/tests/t_llvm_arm_must_carry_its_apple_sdk.nim
 unverified:
   - claim: "The repro.nim sample compiles."
     reason: "It ran on Linux with repro 0.2.24 built from reprobuild 84b459adda; no test compiles this page's samples (the snippet test reads reference/dsl.md only)."
@@ -38,6 +40,9 @@ unverified:
     owner: unassigned
   - claim: "macOS behaves as Linux for every step."
     reason: "The steps were run on Linux only."
+    owner: unassigned
+  - claim: "Step 6 realizes a tool from the selected Xcode on a Mac and runs its actions with that Xcode's DEVELOPER_DIR and SDKROOT."
+    reason: "The resolution was run on Linux against stand-in xcode-select and xcrun programs; the real-Xcode cases of the cited test, and a build that uses the tool, have not been run on a Mac."
     owner: unassigned
 ---
 
@@ -226,6 +231,48 @@ package tools:
 The pinned revision makes every machine obtain the same package, as a
 `flake.lock` does. Any package in the project can now name `cowsay` in
 `uses:`.
+
+### 6. Take a tool from Xcode on macOS
+
+Xcode is not downloaded or cached by reprobuild: it is installed on the Mac
+by its operator, and it may not be redistributed. A package can still name
+the Xcode builds it trusts, and a tool can be taken from the Mac's Xcode
+under that check. Declare an `xcode` entry in the package's
+`provisioning:` block:
+
+```nim title="repro.nim"
+package xcrun:
+  provisioning:
+    xcode acceptedBuilds = @["16C5032a"], sdk = "macosx",
+      selectors = @["notarytool", "xcodebuild"]
+```
+
+`acceptedBuilds` are the build numbers `xcodebuild -version` prints
+(`Build version 16C5032a`), `sdk` is the SDK `xcrun --sdk` selects
+(`macosx` when you leave it out), and `selectors` are the further Xcode tools
+the package answers for, which share its one recorded Xcode. Select the
+entry for that one package with the `xcode` mode, which exists only per
+tool:
+
+```bash
+repro build --tool-provisioning=path --tool-provisioning-for=xcrun=xcode
+```
+
+The Xcode is the one `xcode-select -p` names; a `DEVELOPER_DIR` or `SDKROOT`
+in your environment does not choose it. If its build is not one of
+`acceptedBuilds`, the command stops and names both the build it found and
+the ones the package accepts. Otherwise the build, the developer directory
+and the SDK become the tool's recorded identity, and every action that uses
+`xcrun`, `notarytool` or `xcodebuild` runs with that Xcode's `DEVELOPER_DIR`
+and its SDK as `SDKROOT`. Programs that ship with macOS itself, such as
+`/usr/bin/codesign`, are not part of Xcode and stay ordinary tools from your
+`PATH`.
+
+An LLVM release archive (a `tarball` entry of an `llvm@<version>` package)
+is taken on macOS only when it carries its own Apple SDK, named by an
+`env = "SDKROOT=${prefix}/<sdk>"` binding inside its prefix. One without an
+SDK is refused by name rather than compiled against the Xcode or Command
+Line Tools SDK of the machine.
 
 ## Check that it worked
 

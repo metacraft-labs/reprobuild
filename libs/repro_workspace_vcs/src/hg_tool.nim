@@ -78,6 +78,7 @@ proc modeName(mode: ToolProvisioningMode): string =
   of tpmTarball: "tarball"
   of tpmScoop: "scoop"
   of tpmFromSource: "from-source"
+  of tpmXcode: "xcode"
 
 proc raiseUnresolved(mode: ToolProvisioningMode; reason: string) {.noreturn.} =
   var err = newException(EHgToolUnresolved,
@@ -182,7 +183,7 @@ proc resolveHgTool*(mode: ToolProvisioningMode;
       platformCpu: host.cpu,
       installMethod: profile.installMethod)
     result.digest = identityDigest(result)
-  of tpmNix, tpmTarball, tpmScoop, tpmFromSource:
+  of tpmNix, tpmTarball, tpmScoop, tpmFromSource, tpmXcode:
     raiseUnresolved(mode,
       "M3 supports only --tool-provisioning=path for hg; the " &
         modeName(mode) & " backend will be wired through " &

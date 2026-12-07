@@ -959,3 +959,63 @@ suite "an action's PATH is a decision, and it is never the empty string":
     check empty.class == apcInherited
     check empty.env.len == 0
     check empty.passthrough == @["PATH"]
+
+suite "the fork-time overlay of a tool realized from Xcode":
+  # An ``xcode`` profile records the verified developer directory and its
+  # SDK as ``realizedStorePaths`` = ``[developerDir, sdkPath]``. What the
+  # child process sees is decided here, by the resolver closure, not by the
+  # profile: these cases pin that the closure turns those two paths into
+  # the action's ``DEVELOPER_DIR`` and ``SDKROOT``, and that the front end's
+  # macOS system directory (``/usr/bin/xcrun``) is never put in front of
+  # the action's PATH, where it would shadow every provisioned tool of the
+  # same name. The identities are built by hand because the realization
+  # itself needs a Mac; it is covered against stand-in front ends by
+  # ``t_xcode_foreign_execution_profile``.
+
+  const
+    DeveloperDir = "/Applications/Xcode.app/Contents/Developer"
+    SdkPath = DeveloperDir &
+      "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk"
+
+  proc xcodeIdentity(): PathOnlyBuildIdentity =
+    PathOnlyBuildIdentity(actionIdentities: @[
+      ToolActionIdentity(
+        installMethod: XcodeInstallMethod,
+        packageSelector: "xcrun",
+        executableName: "xcrun",
+        resolvedExecutablePath: "/usr/bin/xcrun",
+        realizedStorePaths: @[DeveloperDir, SdkPath],
+        exportedExecutables: @[DeveloperDir / "usr" / "bin" / "notarytool"])])
+
+  proc hasVar(resolved: ResolvedToolIdentity; name, value: string): bool =
+    (name, value) in resolved.prefixVars
+
+  test "the front end adds no system directory and runs under the profile":
+    let resolved = mkToolIdentityResolver(xcodeIdentity())("xcrun", dkBuild)
+    check resolved.isSome
+    checkpoint("binDirs: " & $resolved.get().binDirs)
+    check "/usr/bin" notin resolved.get().binDirs
+    check resolved.get().binDirs.len == 0
+    check resolved.get().hasVar("DEVELOPER_DIR", DeveloperDir)
+    check resolved.get().hasVar("SDKROOT", SdkPath)
+
+  test "a selector exported beside it runs under the same Xcode":
+    let resolved = mkToolIdentityResolver(xcodeIdentity())("notarytool",
+      dkBuild)
+    check resolved.isSome
+    check resolved.get().binDirs == @[DeveloperDir / "usr" / "bin"]
+    check resolved.get().hasVar("DEVELOPER_DIR", DeveloperDir)
+    check resolved.get().hasVar("SDKROOT", SdkPath)
+
+  test "a tool of another arm gains neither variable":
+    # Non-vacuity: two realized paths are what a nix or tarball profile
+    # records too; only the xcode install method turns them into variables.
+    var identity = xcodeIdentity()
+    identity.actionIdentities[0].installMethod = "tarball"
+    identity.actionIdentities[0].resolvedExecutablePath =
+      "/store/llvm/bin/xcrun"
+    let resolved = mkToolIdentityResolver(identity)("xcrun", dkBuild)
+    check resolved.isSome
+    check resolved.get().binDirs == @["/store/llvm/bin"]
+    for kv in resolved.get().prefixVars:
+      check kv[0] notin ["DEVELOPER_DIR", "SDKROOT"]

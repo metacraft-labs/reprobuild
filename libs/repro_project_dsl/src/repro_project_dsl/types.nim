@@ -1282,6 +1282,30 @@ type
     sourceFile*: string
     sourceLine*: int
 
+  XcodeProvisioningDef* = object
+    ## A tool realized from a verified Xcode installation on a macOS host, as
+    ## a foreign execution profile rather than a ``PATH`` lookup. Xcode is not
+    ## redistributable and is not a repro-built prefix, so this arm is never
+    ## fetched, substituted or published: the engine finds the host's Xcode
+    ## (``xcode-select -p``, never the ambient ``DEVELOPER_DIR``), checks that
+    ## ``xcodebuild -version`` reports one of ``acceptedBuilds``, and runs the
+    ## tool's actions with that ``DEVELOPER_DIR`` and the SDK's ``SDKROOT``.
+    ## The accepted build numbers are declared HERE, on the arm, so every
+    ## host that realizes the tool is held to the same verified build.
+    ## Selected only by a per-tool provisioning override to ``xcode``.
+    acceptedBuilds*: seq[string]
+      ## ``xcodebuild -version`` build numbers (``Build version 16C5032a``
+      ## -> ``16C5032a``). Non-empty.
+    sdk*: string
+      ## The SDK name ``xcrun --sdk`` resolves (``macosx`` when empty).
+    selectors*: seq[string]
+      ## Further Xcode tools this package answers for beside its own
+      ## executable (``notarytool``, ``xcodebuild``): each is resolved with
+      ## ``xcrun -f`` under the same verified Xcode and exported beside the
+      ## package's executable, so all of them share one recorded identity.
+    sourceFile*: string
+    sourceLine*: int
+
   ProvisioningContributionDef* = object
     ## A realization supplied independently of the package that owns the
     ## public interface. ``targetInterfaceFingerprint`` pins the contribution
@@ -1503,6 +1527,8 @@ type
     scoopProvisioning*: seq[ScoopProvisioningDef]
     environmentPrefixProvisioning*: seq[EnvironmentPrefixProvisioningDef]
       ## See ``EnvironmentPrefixProvisioningDef``.
+    xcodeProvisioning*: seq[XcodeProvisioningDef]
+      ## See ``XcodeProvisioningDef``.
     usesImportPaths*: seq[string]
     pinnedSiblings*: seq[string]
       ## The workspace repositories the ``pinned:`` block names: lock-pinned

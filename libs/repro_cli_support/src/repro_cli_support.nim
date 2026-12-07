@@ -8678,6 +8678,16 @@ proc toolIdentityCacheKeyInfo*(artifact: ProjectInterfaceArtifact;
       pathResolved.projectInterface.toolUses.add(useDef)
   if mode == tpmPathOnly or pathResolved.projectInterface.toolUses.len > 0:
     payload.addCacheField(pathModeResolutionSignature(pathResolved, pathValue))
+  # What the host's Xcode answers, for every use overridden to ``xcode``: the
+  # installation is checked again on every use, so a switched or upgraded
+  # Xcode re-resolves and a refusal is never hidden behind a cached
+  # identity. Absent when no use is, so every other key is unchanged.
+  for useDef in artifact.projectInterface.toolUses:
+    if selections.hasKey(useDef.packageSelector) and
+        selections[useDef.packageSelector].mode == tpmXcode:
+      payload.addCacheField("xcode-resolution.v1")
+      payload.addCacheField(useDef.packageSelector)
+      payload.addCacheField(xcodeResolutionSignature(useDef))
   # Cross-Repo-Source-Consumption SC-6 (§5.2 "a changed pin invalidates the
   # consumer") — fold each materialized cross-repo LIBRARY producer's realized
   # producer directories into the tool-identity cache key. Both channels are
@@ -10143,7 +10153,12 @@ proc mkToolIdentityResolver*(identity: PathOnlyBuildIdentity;
         if mergedExecutablePath.len == 0:
           mergedExecutablePath = actionIdy.resolvedExecutablePath
         let parent = parentDir(actionIdy.resolvedExecutablePath)
-        if parent.len > 0 and parent notin mergedBinDirs:
+        # An Xcode-profile tool that is a host binary (``/usr/bin/xcrun``)
+        # is found on the action's ordinary PATH; its system directory is
+        # never prepended, where it would shadow every provisioned tool.
+        if parent.len > 0 and parent notin mergedBinDirs and
+            not (actionIdy.installMethod == XcodeInstallMethod and
+                 isHostSystemBinDir(parent)):
           mergedBinDirs.add(parent)
       # ``pathSearchList`` is only a bin-dir list for the adapters that
       # BUILD one: nix / tarball / scoop record ``<storePath>/bin``, and
@@ -10207,6 +10222,14 @@ proc mkToolIdentityResolver*(identity: PathOnlyBuildIdentity;
         if mergedPrefixVars.allIt(it[0] != varName):
           mergedPrefixVars.add((varName,
             depLibraryPrefix(actionIdy.cmakePrefixList)))
+      # A tool realized from a verified Xcode runs with that Xcode's
+      # DEVELOPER_DIR and SDK as SDKROOT, never the ambient ones, so the
+      # action and the monitor's Apple toolchain drop-ins resolve the same
+      # toolchain. Both values are profile fields that key the action.
+      for kv in xcodeActionEnvironment(actionIdy.installMethod,
+                                       actionIdy.realizedStorePaths):
+        if mergedPrefixVars.allIt(it[0] != kv[0]):
+          mergedPrefixVars.add(kv)
     if not matched:
       # A reference that names no declared tool may name an executable a
       # declared tool's realization EXPORTS beside its own (a ``tarball``
@@ -10237,6 +10260,12 @@ proc mkToolIdentityResolver*(identity: PathOnlyBuildIdentity;
         let exportedDir = parentDir(exportedPath)
         if exportedDir.len > 0 and exportedDir notin mergedBinDirs:
           mergedBinDirs.add(exportedDir)
+        # An Xcode selector (``notarytool``, ``xcodebuild``) exported beside
+        # its package's executable runs under the same verified Xcode.
+        for kv in xcodeActionEnvironment(actionIdy.installMethod,
+                                         actionIdy.realizedStorePaths):
+          if mergedPrefixVars.allIt(it[0] != kv[0]):
+            mergedPrefixVars.add(kv)
     if matched:
       var nimPathDirs: seq[string] = @[]
       {.cast(gcsafe).}:
@@ -10244,7 +10273,10 @@ proc mkToolIdentityResolver*(identity: PathOnlyBuildIdentity;
           nimPathDirs = producerMaterializedAuxPaths[name].nimPathDirs
       let hasAuxLists = mergedPkgConfigDirs.len + mergedCmakePrefixDirs.len +
         mergedIncludeDirs.len + mergedLibDirs.len > 0
-      if mergedBinDirs.len == 0 and not hasAuxLists and nimPathDirs.len == 0:
+      # A tool with nothing to put on PATH can still name the variables its
+      # actions run with (an Xcode profile's DEVELOPER_DIR and SDKROOT).
+      if mergedBinDirs.len == 0 and not hasAuxLists and nimPathDirs.len == 0 and
+          mergedPrefixVars.len == 0:
         return none(ResolvedToolIdentity)
       return some(ResolvedToolIdentity(
         binDirs: mergedBinDirs,

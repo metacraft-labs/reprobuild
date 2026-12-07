@@ -187,7 +187,7 @@ not describe them yet:
 
 | Section | Holds |
 |---|---|
-| `provisioning:` | Where the package itself can be obtained: `nixPackage`, `tarball`, `scoopApp` and `environmentPrefix` entries |
+| `provisioning:` | Where the package itself can be obtained: `nixPackage`, `tarball`, `scoopApp`, `environmentPrefix` and `xcode` entries |
 | `toolProvisioning` | Another name for `defaultToolProvisioning` |
 | `versions:` | One `"<version>":` entry per version of the package |
 | `fetch:` | The pinned upstream source: its URL, its hash and how it is unpacked |

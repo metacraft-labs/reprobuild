@@ -161,7 +161,8 @@ proc readOverrideTable(path, content, schema, keyPath, platform: string;
         value.stringVal.strip().len == 0:
       raiseManifestError(path, keyPath & "." & package, schema, schema,
         "`" & package & "` must name a provisioning mode as a string " &
-          "(`path`, `nix`, `tarball`, `scoop` or `from-source`), or be a " &
+          "(`path`, `nix`, `tarball`, `scoop`, `from-source` or `xcode`), " &
+          "or be a " &
           "platform table (" & platformNames() & ")")
     result.add(ToolProvisioningConfigEntry(package: package,
       mode: value.stringVal.strip(), path: path,

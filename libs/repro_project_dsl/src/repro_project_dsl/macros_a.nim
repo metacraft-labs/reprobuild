@@ -1723,19 +1723,67 @@ proc parseEnvironmentPrefixProvisioning(node: NimNode):
     error("environmentPrefix needs libraries = @[...]: the files that make " &
       "the prefix the library, which the engine checks and hashes", node)
 
+proc parseXcodeProvisioning(node: NimNode): XcodeProvisioningDef =
+  ## ``xcode acceptedBuilds = @["16C5032a"], sdk = "macosx",
+  ## selectors = @["notarytool", "xcodebuild"]``: a tool realized from a
+  ## verified Xcode (``XcodeProvisioningDef``). Literals only, like
+  ## ``environmentPrefix``: the accepted builds are what every host is
+  ## checked against, so a value computed in the recipe has no place in them.
+  let loc = lineFile(node)
+  result.sourceFile = loc.file
+  result.sourceLine = loc.line
+  proc strSeq(value: NimNode; what: string): seq[string] =
+    var lit = value
+    if lit.kind == nnkPrefix and lit.len == 2 and lit[0].eqIdent("@"):
+      lit = lit[1]
+    if lit.kind != nnkBracket:
+      error("xcode " & what & " expects @[\"...\"] of string literals", value)
+    for item in lit:
+      let text = requireStrLit(item, "xcode " & what).strip()
+      if text.len == 0:
+        error("xcode " & what & " holds an empty string", item)
+      if text in result:
+        error("xcode " & what & " names `" & text & "` twice", item)
+      result.add(text)
+  for i in 1 ..< node.len:
+    let arg = node[i]
+    let builds = namedValue(arg, "acceptedBuilds")
+    if not builds.isNil:
+      result.acceptedBuilds = strSeq(builds, "acceptedBuilds")
+      continue
+    let sdk = namedValue(arg, "sdk")
+    if not sdk.isNil:
+      result.sdk = requireStrLit(sdk, "xcode sdk").strip()
+      continue
+    let selectors = namedValue(arg, "selectors")
+    if not selectors.isNil:
+      result.selectors = strSeq(selectors, "selectors")
+      continue
+    error("xcode accepts acceptedBuilds = @[...], sdk = \"<sdk>\" and " &
+      "selectors = @[...]; got " & arg.repr, arg)
+  if result.acceptedBuilds.len == 0:
+    error("xcode needs acceptedBuilds = @[...]: the `xcodebuild -version` " &
+      "build numbers every host realizing this tool is checked against", node)
+
 proc collectProvisioning(node: NimNode;
                          nixOutput: var seq[NixPackageProvisioningDef];
                          tarballOutput: var seq[TarballProvisioningDef];
                          scoopOutput: var seq[ScoopProvisioningDef];
-                         envOutput: var seq[EnvironmentPrefixProvisioningDef]) =
+                         envOutput: var seq[EnvironmentPrefixProvisioningDef];
+                         xcodeOutput: var seq[XcodeProvisioningDef]) =
   case node.kind
   of nnkStmtList:
     for child in node:
       collectProvisioning(child, nixOutput, tarballOutput, scoopOutput,
-        envOutput)
+        envOutput, xcodeOutput)
   of nnkCall, nnkCommand:
     if calleeName(node).normalize == "environmentprefix":
       envOutput.add(parseEnvironmentPrefixProvisioning(node))
+    elif calleeName(node).normalize == "xcode":
+      if xcodeOutput.len > 0:
+        error("a package declares one xcode arm: it is the one verified " &
+          "Xcode identity every selector of the package shares", node)
+      xcodeOutput.add(parseXcodeProvisioning(node))
     elif calleeName(node).normalize == "nixpackage":
       nixOutput.add(parseNixPackageProvisioning(node))
     elif calleeName(node).normalize == "tarball":
@@ -2453,7 +2501,7 @@ proc parsePackageDef(name: NimNode; body: NimNode;
         error("provisioning expects a body", stmt)
       collectProvisioning(stmt[stmt.len - 1], result.nixProvisioning,
         result.tarballProvisioning, result.scoopProvisioning,
-        result.environmentPrefixProvisioning)
+        result.environmentPrefixProvisioning, result.xcodeProvisioning)
     elif calleeName(stmt).normalize == "runtimelibrary":
       # Producer-side runtime library declaration:
       #
@@ -2944,6 +2992,19 @@ proc packageLiteral(pkg: PackageDef): string =
       escForCode(provisioning.variable) &
       ", libraries: @[" & libs.join(", ") & "]" &
       ", headers: @[" & hdrs.join(", ") & "]" &
+      ", sourceFile: " & escForCode(provisioning.sourceFile) &
+      ", sourceLine: " & $provisioning.sourceLine & ")")
+  result.add("], xcodeProvisioning: @[")
+  for provisioningIndex, provisioning in pkg.xcodeProvisioning:
+    if provisioningIndex > 0:
+      result.add(", ")
+    var builds, selectors: seq[string]
+    for build in provisioning.acceptedBuilds: builds.add(escForCode(build))
+    for selector in provisioning.selectors: selectors.add(escForCode(selector))
+    result.add("XcodeProvisioningDef(acceptedBuilds: @[" & builds.join(", ") &
+      "]" &
+      ", sdk: " & escForCode(provisioning.sdk) &
+      ", selectors: @[" & selectors.join(", ") & "]" &
       ", sourceFile: " & escForCode(provisioning.sourceFile) &
       ", sourceLine: " & $provisioning.sourceLine & ")")
   result.add("], usesImportPaths: @[")

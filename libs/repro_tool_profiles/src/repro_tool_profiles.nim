@@ -87,6 +87,10 @@ import repro_tool_profiles/elf_relocation
 # the tools a build step ran with.
 import repro_tool_profiles/[post_extract_step, prefix_portability]
 export post_extract_step, prefix_portability
+# Xcode as a foreign execution profile: the verification and recording of a
+# tool realized from the host's Xcode (the ``xcode`` arm and mode).
+import repro_tool_profiles/xcode_profile
+export xcode_profile
 # The gem-closure post-extraction step; importing it registers the step
 # implementation and its declaration reader.
 import repro_tool_profiles/gem_closure_step
@@ -124,6 +128,12 @@ type
       ## command an operator would invoke. v1 does NOT auto-recurse;
       ## auto-build is M9.Q.1 follow-up. The principle of from-source
       ## provisioning as a real mode is what matters in v1.
+    tpmXcode
+      ## A tool realized from the host's verified Xcode by its package's
+      ## ``xcode`` arm (``xcode_profile``). PER-TOOL ONLY: it is selected by
+      ## a per-tool provisioning override, never as an invocation's mode,
+      ## because no other tool has an Xcode arm. Appended last so the
+      ## ordinals of the other modes do not move.
 
   AdapterStrength* = enum
     asWeak
@@ -11210,6 +11220,106 @@ proc resolveEnvironmentPrefixTool*(useDef: InterfaceToolUse):
     cachePortability: cpLocalOnly)
   refreshProfileIdentity(result)
 
+proc xcodeToolProfile*(useDef: InterfaceToolUse;
+                       realization: XcodeRealization): PathOnlyToolProfile =
+  ## The profile of ``useDef`` realized from a verified Xcode. It records the
+  ## foreign execution profile, and every field below is fingerprinted, so
+  ## an action that uses the tool is keyed on it:
+  ##
+  ## * ``lockIdentity`` -- ``xcode:<build>:sdk:<sdk>@<version>``, the
+  ##   identity two hosts on the same build share;
+  ## * ``selectedStorePath`` / ``realizationBoundary`` -- the developer
+  ##   directory, and ``realizedStorePaths`` = ``[developerDir, sdkPath]``,
+  ##   which ``xcodeActionEnvironment`` turns into the action's
+  ##   ``DEVELOPER_DIR`` and ``SDKROOT``;
+  ## * a version probe holding ``xcodebuild -version`` verbatim and an SDK
+  ##   probe holding the SDK name, version and path;
+  ## * the use's executable and every selector, located with ``xcrun -f``
+  ##   (``exportedExecutables``), so ``notarytool`` or ``xcodebuild`` named
+  ##   by an action resolves to this one profile.
+  ##
+  ## ``adapterStrength`` is weak: the bytes are the host's installation,
+  ## not content reprobuild fetched and verified, and the build number is
+  ## what is checked. ``cachePortability`` is local-only: the prefix is never
+  ## published to or substituted from a binary cache (it is not
+  ## redistributable), whatever the identity says about two hosts.
+  let tools = realization.tools
+  var executable = ""
+  var exported: seq[string] = @[]
+  for tool in tools:
+    if tool.selector == useDef.executableName and executable.len == 0:
+      executable = tool.path
+    elif tool.path notin exported:
+      exported.add(tool.path)
+  if executable.len == 0 and tools.len > 0:
+    executable = tools[0].path
+  # Only the executable's own directory, and never a macOS system
+  # directory: ``/usr/bin/xcrun`` is found on the action's ordinary PATH, and
+  # each selector's directory is added only for an action that names that
+  # selector (the exported-executable projection).
+  var searchList: seq[string] = @[]
+  let executableDir = parentDir(executable)
+  if executableDir.len > 0 and not isHostSystemBinDir(executableDir):
+    searchList.add(executableDir)
+  result = PathOnlyToolProfile(
+    installMethod: XcodeInstallMethod,
+    packageSelector: useDef.packageSelector,
+    packageId: "xcode@" & realization.build,
+    declaredExecutablePath: useDef.executableName,
+    executableName: useDef.executableName,
+    selectedStorePath: realization.developerDir,
+    realizedStorePaths: @[realization.developerDir, realization.sdkPath],
+    realizationBoundary: realization.developerDir,
+    lockIdentity: xcodeLockIdentity(realization),
+    resolvedExecutablePath: executable,
+    exportedExecutables: exported,
+    pathSearchList: searchList,
+    probes: @[
+      ToolProbeResult(spec: ToolProbeSpec(kind: tpkVersion,
+        name: "xcodebuild-version", args: @["xcodebuild", "-version"]),
+        exitCode: 0, output: realization.versionOutput),
+      ToolProbeResult(spec: ToolProbeSpec(kind: tpkCapability,
+        name: "xcode-sdk", args: @["--sdk", realization.sdkName]),
+        exitCode: 0, output: realization.sdkName & "@" &
+          realization.sdkVersion & "\n" & realization.sdkPath)],
+    adapterStrength: asWeak,
+    cachePortability: cpLocalOnly)
+  refreshProfileIdentity(result)
+
+proc resolveXcodeTool*(useDef: InterfaceToolUse;
+                       commands = defaultXcodeHostCommands()):
+    PathOnlyToolProfile =
+  ## Realize ``useDef`` from its package's ``xcode`` arm: verify the host's
+  ## Xcode (``resolveXcodeRealization``: the ``xcode-select`` choice, an
+  ## accepted ``xcodebuild -version`` build, the SDK, every selector) and
+  ## record it (``xcodeToolProfile``). Nothing is fetched, built, substituted
+  ## or published. ``commands`` names the front ends asked; production takes
+  ## Apple's fixed paths.
+  if useDef.xcodeProvisioning.len == 0:
+    raise newException(ValueError, "tool-resolution failed: package \"" &
+      useDef.packageSelector & "\" declares no xcode arm")
+  xcodeToolProfile(useDef, resolveXcodeRealization(useDef.packageSelector,
+    useDef.executableName, useDef.xcodeProvisioning[0], commands))
+
+proc xcodeResolutionSignature*(useDef: InterfaceToolUse;
+                               commands = defaultXcodeHostCommands()):
+    string =
+  ## What a cache of resolved tool identities must key on for a use realized
+  ## from its ``xcode`` arm: the verified realization (build, SDK, developer
+  ## directory, every located tool) or, when the host would be refused, the
+  ## refusal. The host's Xcode is checked again on every use, so switching
+  ## Xcode (``xcode-select -s``) or upgrading it re-resolves, and a cache
+  ## never serves an identity the installed Xcode no longer has nor hides a
+  ## refusal.
+  try:
+    let profile = resolveXcodeTool(useDef, commands)
+    result = "realized\x1f" & profile.lockIdentity & "\x1f" &
+      profile.realizedStorePaths.join("\x1f") & "\x1f" &
+      profile.resolvedExecutablePath & "\x1f" &
+      profile.exportedExecutables.join("\x1f")
+  except CatchableError as e:
+    result = "refused\x1f" & e.msg
+
 type
   ToolFallbackNotice* = object
     ## One fallback a provisioning mode took for one tool: the mode's own arm
@@ -11354,6 +11464,7 @@ proc provisioningModeName*(mode: ToolProvisioningMode): string =
   of tpmTarball: "tarball"
   of tpmScoop: "scoop"
   of tpmFromSource: "from-source"
+  of tpmXcode: "xcode"
   of tpmUnspecified: "unspecified"
 
 proc useDeclaresProvisioningArm*(useDef: InterfaceToolUse;
@@ -11371,6 +11482,7 @@ proc useDeclaresProvisioningArm*(useDef: InterfaceToolUse;
   ## * ``tarball``: an archive whose (cpu, os) applies to this host.
   ## * ``scoop``: a Scoop arm, on Windows.
   ## * ``from-source``: a source recipe the from-source resolver finds.
+  ## * ``xcode``: an ``xcode`` arm, on macOS.
   case mode
   of tpmPathOnly:
     useDef.environmentPrefixProvisioning.len > 0 or
@@ -11389,13 +11501,16 @@ proc useDeclaresProvisioningArm*(useDef: InterfaceToolUse;
     useDef.executableName.len > 0 and
       fileExists(extendedPath(m9r14fResolveRecipeDir(useDef,
         fromSourceRecipeRoot()) / "repro.nim"))
+  of tpmXcode:
+    defined(macosx) and useDef.xcodeProvisioning.len > 0
   of tpmUnspecified:
     false
 
 proc declaredProvisioningModes*(useDef: InterfaceToolUse): seq[string] =
   ## The modes, in ``--tool-provisioning`` spelling, for which ``useDef``'s
   ## package declares an arm on this host (``useDeclaresProvisioningArm``).
-  for mode in [tpmPathOnly, tpmNix, tpmTarball, tpmScoop, tpmFromSource]:
+  for mode in [tpmPathOnly, tpmNix, tpmTarball, tpmScoop, tpmFromSource,
+               tpmXcode]:
     if useDeclaresProvisioningArm(useDef, mode):
       result.add(provisioningModeName(mode))
 
@@ -11627,6 +11742,20 @@ proc toolProfileFor(useDef: InterfaceToolUse; mode: ToolProvisioningMode;
       noteToolFallback(useDef, "tarball", ToolFallbackTarballToSource, result)
   of tpmScoop:
     result = resolveScoopTool(useDef, storeRoot)
+  of tpmXcode:
+    # Only a per-tool override selects this arm (the vocabulary refuses
+    # ``xcode`` as an invocation's mode); a use reaching here otherwise is
+    # a caller's error, refused rather than guessed at.
+    if not exact:
+      raise newException(ValueError, "tool-resolution failed: \"" &
+        useDef.packageSelector & "\" was asked for under " &
+        "--tool-provisioning=xcode, which is a per-tool mode only; select " &
+        "it with --tool-provisioning-for=" & useDef.packageSelector &
+        "=xcode")
+    if not useDeclaresProvisioningArm(useDef, tpmXcode):
+      raise noArmForOverride(useDef, ToolModeSelection(mode: tpmXcode,
+        overriddenBy: "override"))
+    result = resolveXcodeTool(useDef)
   of tpmFromSource:
     # M9.Q: principled from-source provisioning. The resolver maps the
     # tool's ``executableName`` to a sibling recipe at

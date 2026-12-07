@@ -693,9 +693,9 @@ suite "envelope lanes -- a tarball record's gem-closure step begins at v36":
     check toolUseRealizationDigest(stepped.toolUses[0]) !=
       toolUseRealizationDigest(plain.toolUses[0])
 
-  test "v39 is the default":
-    # version-literal-ok: a pin that must fail when the envelope moves past v39, so this matrix is extended
-    check interfaceEnvelopeVersion() == 39'u16
+  test "v40 is the default":
+    # version-literal-ok: a pin that must fail when the envelope moves past v40, so this matrix is extended
+    check interfaceEnvelopeVersion() == 40'u16
 
 suite "envelope lanes -- a recipe's pinned siblings begin at v38":
 
@@ -773,6 +773,56 @@ suite "envelope lanes -- a library's required gitlinks begin at v39":
       fingerprintBytes(plain, 38'u16)
     check interfaceFingerprint(withGitlinks(bothLanesInterface())) !=
       interfaceFingerprint(plain)
+
+suite "envelope lanes -- a tool use's xcode arm begins at v40":
+
+  proc withXcodeArm(pi: ProjectInterface): ProjectInterface =
+    # On top of the v39 lane, so every older block is present when v40 is
+    # exercised: the arm is the last block of a tool use before its location.
+    result = withToolUses(pi, envPrefixArm = true)
+    result.pinnedSiblings = @["codetracer"]
+    let arm = @[InterfaceXcodeProvisioning(
+      packageName: "sqlite", acceptedBuilds: @["16C5032a"],
+      sdk: "macosx", selectors: @["notarytool"],
+      location: SourceLocation(file: "repro.nim", line: 33))]
+    result.toolUses[0].xcodeProvisioning = arm
+    result.runtimeToolUses[0].xcodeProvisioning = arm
+
+  test "v40 carries the arm; v30..v39 refuse to encode it and decode a " &
+      "use without one with every other field intact":
+    let pi = withXcodeArm(bothLanesInterface())
+    var plain = pi
+    plain.toolUses[0].xcodeProvisioning = @[]
+    plain.runtimeToolUses[0].xcodeProvisioning = @[]
+    for v in 30'u16 .. 39'u16:
+      checkpoint "v" & $v
+      expect CatchableError:
+        discard encodeInterfacePayload(pi, v)
+      let back = atVersion(plain, v)
+      check back.toolUses[0].xcodeProvisioning.len == 0
+      check back.toolUses[0].location.line == 30
+      check back.runtimeToolUses[0].location.line == 30
+    for v in [40'u16, interfaceEnvelopeVersion()]:
+      checkpoint "v" & $v
+      let back = atVersion(pi, v)
+      check back.toolUses[0].xcodeProvisioning ==
+        pi.toolUses[0].xcodeProvisioning
+      check back.runtimeToolUses[0].xcodeProvisioning ==
+        pi.runtimeToolUses[0].xcodeProvisioning
+      check back.toolUses[0].environmentPrefixProvisioning.len == 1
+      check back.toolUses[0].location.line == 30
+      check back.pinnedSiblings == pi.pinnedSiblings
+
+  test "the arm moves no interface fingerprint, only the realization digest":
+    let pi = withXcodeArm(bothLanesInterface())
+    var plain = pi
+    plain.toolUses[0].xcodeProvisioning = @[]
+    plain.runtimeToolUses[0].xcodeProvisioning = @[]
+    check fingerprintBytes(plain, interfaceEnvelopeVersion()) ==
+      fingerprintBytes(plain, 39'u16)
+    check interfaceFingerprint(pi) == interfaceFingerprint(plain)
+    check toolUseRealizationDigest(pi.toolUses[0]) !=
+      toolUseRealizationDigest(plain.toolUses[0])
 
 suite "envelope lanes -- the version is the ONLY thing that varies":
 

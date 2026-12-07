@@ -100,8 +100,27 @@ proc parseToolProvisioning*(value: string): ToolProvisioningMode =
     # <name>`` selector onto a sibling recipe at
     # ``recipes/packages/source/<name>/``.
     tpmFromSource
+  of "xcode":
+    # A per-tool mode only: no tool but one whose package declares an
+    # ``xcode`` arm can be realized under it, so as an invocation's mode it
+    # would refuse every other tool. ``parseToolProvisioningForTool`` is
+    # the per-tool vocabulary that accepts it.
+    raise newException(ValueError, "--tool-provisioning=xcode is a " &
+      "per-tool mode: select it for the tools whose package declares an " &
+      "xcode arm, with --tool-provisioning-for=<package>=xcode, " &
+      ToolProvisioningOverridesEnvVar & " or a " &
+      "[tool-provisioning.overrides] entry")
   else:
     raise newException(ValueError, "unsupported --tool-provisioning=" & value)
+
+proc parseToolProvisioningForTool*(value: string): ToolProvisioningMode =
+  ## The per-tool vocabulary of the overrides (the flag, the variable and
+  ## the configuration): every invocation-wide mode, plus ``xcode``, which
+  ## realizes a tool from its package's ``xcode`` arm (the host's verified
+  ## Xcode) and exists only per tool.
+  if value.strip() == "xcode":
+    return tpmXcode
+  parseToolProvisioning(value)
 
 proc requestedToolProvisioning*(requested: ToolProvisioningMode):
     ToolProvisioningMode =
@@ -177,10 +196,10 @@ proc parseOverrideEntry(text, origin: string): tuple[package: string;
   if result.package.len == 0:
     raise overrideError(origin & ": `" & text & "` names no package")
   try:
-    result.mode = parseToolProvisioning(modeText)
+    result.mode = parseToolProvisioningForTool(modeText)
   except ValueError:
     raise overrideError(origin & ": `" & modeText & "` is not a " &
-      "provisioning mode (path, nix, tarball, scoop or from-source)")
+      "provisioning mode (path, nix, tarball, scoop, from-source or xcode)")
 
 proc parseToolProvisioningOverrideList*(values: openArray[string];
                                         source: ToolOverrideSource):
@@ -238,13 +257,13 @@ proc configOverrides*(entries: openArray[ToolProvisioningConfigEntry];
   for entry in entries:
     var mode: ToolProvisioningMode
     try:
-      mode = parseToolProvisioning(entry.mode)
+      mode = parseToolProvisioningForTool(entry.mode)
     except ValueError:
       raise overrideError(entry.path &
         (if entry.line > 0: ":" & $entry.line else: "") &
         ": [tool-provisioning.overrides] `" & entry.package & "` names `" &
         entry.mode & "`, which is not a provisioning mode (path, nix, " &
-        "tarball, scoop or from-source)")
+        "tarball, scoop, from-source or xcode)")
     let rank = platformSpecificity(entry.platform, hostPlatform)
     if rank < 0:
       continue

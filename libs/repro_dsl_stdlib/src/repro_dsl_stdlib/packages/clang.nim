@@ -172,11 +172,14 @@ package clang:
     # `llvm-*` tools a macOS build script reaches for all live in `bin/`.
     #
     # NOT claimed: that this compiler needs no Apple SDK. It carries the
-    # compiler's own headers; the libc headers and frameworks come from the
-    # SDK, which is the Xcode foreign execution profile's concern
-    # (reprobuild-pm spec/Xcode-Foreign-Execution-Profile.md). Whether a
-    # nim-libvterm compile succeeds with this arm and an SDK is measured on a
-    # macOS host, not here.
+    # compiler's own headers; the libc headers and frameworks come from an
+    # Apple SDK, and this archive carries none. An LLVM arm is selected on
+    # macOS only when it carries its own pinned SDK (an
+    # `env = "SDKROOT=${prefix}/<sdk>"` binding naming an SDK inside the
+    # prefix), so that an LLVM compile reads no Xcode or Command Line Tools
+    # SDK; until an SDK is pinned beside it, the selection refuses this arm
+    # by name (`realization_selection.appleSdkRuleRefuses`). A compile that
+    # should use Xcode's toolchain realizes it from an `xcode` arm instead.
     tarball url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-macOS-ARM64.tar.xz",
       sha256 = "b95bdd32a33a81ee4d40363aaeb26728a26783fcef26a4d80f65457433ea4669",
       archiveType = "tar.xz",

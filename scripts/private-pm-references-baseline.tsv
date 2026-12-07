@@ -200,7 +200,6 @@ libs/repro_dsl_stdlib/src/repro_dsl_stdlib/foreign_env/flake.nim	1
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/operations/pinned_fetch.nim	1
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/apt_closure.nim	1
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/apt_jammy.nim	1
-libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/clang.nim	1
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/erlang.nim	1
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/ghc.nim	1
 libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/iex.nim	1

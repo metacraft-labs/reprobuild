@@ -21,6 +21,8 @@
 ##     workspace file;
 ##   * one package twice at one level is a usage error, and a mode outside
 ##     the vocabulary is refused naming where it is written;
+##   * `xcode` is a per-tool mode: the flag, the variable and the
+##     configuration take it, and the invocation-wide vocabulary refuses it;
 ##   * an override naming a package no `uses:` entry references is an error
 ##     from the flag and a note from the variable or configuration;
 ##   * through the CLI's own tool-identity path (`warmResolveAndWriteIdentity`,
@@ -204,6 +206,30 @@ suite "per-tool provisioning overrides: surfaces and precedence":
       except ToolProvisioningOverrideError as err:
         check (ws / "repro-workspace.toml") in err.msg
         check "brew" in err.msg
+
+  test "xcode is a per-tool mode: every override surface takes it, the " &
+      "invocation-wide vocabulary refuses it":
+    let flag = parseToolProvisioningOverrideList(@["xcrun=xcode"], tosFlag)
+    check flag.len == 1 and flag[0].mode == tpmXcode
+    check provisioningModeName(flag[0].mode) == "xcode"
+    let env = parseToolProvisioningOverrideList(["xcrun=xcode,sdk=tarball"],
+      tosEnv)
+    check env[0].mode == tpmXcode and env[1].mode == tpmTarball
+    check parseToolProvisioningForTool("xcode") == tpmXcode
+    check parseToolProvisioningForTool("tarball") == tpmTarball
+    var refusal = ""
+    try:
+      discard parseToolProvisioning("xcode")
+    except ValueError as err:
+      refusal = err.msg
+    checkpoint(refusal)
+    check "per-tool mode" in refusal
+    check "--tool-provisioning-for=<package>=xcode" in refusal
+    withEnv("REPRO_WORKSPACE_CONFIG", ""):
+      workspace(ws, "xcrun = \"xcode\"\n", "")
+      let loaded = loadToolProvisioningOverrides(@[], ws / "proj", "")
+      check winningOverride(loaded, "xcrun").found
+      check winningOverride(loaded, "xcrun").entry.mode == tpmXcode
 
   test "an unmatched override is an error from the flag, a note otherwise":
     let uses = @[pathUse()]
