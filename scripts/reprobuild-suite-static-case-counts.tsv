@@ -453,7 +453,7 @@ libs/repro_cli_support/tests/test_npc_compile_edge_has_no_package_but_locked.nim
 libs/repro_cli_support/tests/test_npc_m10_force_pushed_head_snapshot_is_an_event.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m10_refusals_are_captured.nim	nim	4
 libs/repro_cli_support/tests/test_npc_m10_retired_snapshot_lock_still_builds.nim	nim	1
-libs/repro_cli_support/tests/test_npc_m11_srcdir_bin_paths_cannot_leave_tree.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m11_srcdir_bin_paths_cannot_leave_tree.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m14_build_refuses_other_nim_for_condition.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m15_alias_retarget_is_an_event_not_followed.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m15_conditional_layout_and_binaries_are_applied.nim	nim	2
@@ -465,6 +465,8 @@ libs/repro_cli_support/tests/test_npc_m17_accepted_repointed_origin_is_solved.ni
 libs/repro_cli_support/tests/test_npc_m17_accepted_revived_origin_is_solved.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m17_develop_overlay_reads_acceptances.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m17_source_set_override_accepts_an_origin.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m18_bindir_places_binaries.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m18_layout_paths_reach_the_compile_path.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m6_pin_survives_repoint.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m6_refresh_rewind_refused.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m6_refresh_shows_index_age.nim	nim	2
@@ -803,6 +805,7 @@ libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_va
 libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim	nim	5
 libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim	nim	3
 libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim	nim	17
+libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim	nim	7
 libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim	nim	2
 libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim	nim	1
 libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim	nim	9
@@ -1349,7 +1352,7 @@ libs/repro_system_apply/tests/t_b1_dsl_parse.nim	nim	12
 libs/repro_system_apply/tests/t_b2_pipeline.nim	nim	15
 libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	14
 libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim	nim	6
-libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim	nim	38
+libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim	nim	40
 libs/repro_test_support/tests/t_home_apply_guard.nim	nim	9
 libs/repro_test_support/tests/t_output_drain_frees_the_capture_after_the_reader_exits.nim	nim	3
 libs/repro_test_support/tests/t_owned_processes_stop_only_what_the_test_started.nim	nim	4
@@ -1723,7 +1726,7 @@ tests/e2e/dev-env/t_e2e_native_shell_hooks.nim	nim	5
 tests/e2e/dev-env/t_e2e_nf4_flake_dev_shell.nim	nim	6
 tests/e2e/dev-env/t_e2e_provider_dev_env_implicit_floor.nim	nim	3
 tests/e2e/dev-env/t_e2e_provider_dev_env_introspection.nim	nim	2
-tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim	nim	28
+tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim	nim	29
 tests/e2e/dev-env/t_e2e_repro_down_activity_discovery.nim	nim	7
 tests/e2e/dev-env/t_e2e_repro_exec_does_not_leak_engine_source_root.nim	nim	3
 tests/e2e/dev-env/t_e2e_repro_exec_installed_prefix_nim.nim	nim	4
@@ -2629,6 +2632,7 @@ tests/integration/t_nim_convention_rekeys_on_observed_phase1_reads.nim	nim	3
 tests/integration/t_nim_package_path_handling.nim	nim	1
 tests/integration/t_nim_unittest_edge_reaches_declared_c_backend.nim	nim	1
 tests/integration/t_nitro_enclave_attestation_surface.nim	nim	27
+tests/integration/t_nix_builtin_edges_are_monitored.nim	nim	9
 tests/integration/t_nix_daemon_ipc.nim	nim	9
 tests/integration/t_nix_daemon_provisioner.nim	nim	12
 tests/integration/t_nix_daemon_stale_path_after_imported_file_change.nim	nim	1

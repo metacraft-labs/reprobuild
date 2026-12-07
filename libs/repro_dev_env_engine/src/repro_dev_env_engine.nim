@@ -100,6 +100,14 @@ type
       ## The artifact this computation produced, decoded while the edge lock
       ## was still held (``devEnvEdgeLockPath``). This is the copy consumers
       ## activate from.
+    artifactDigest*: string
+      ## ``devEnvArtifactDigest`` of the bytes ``artifact`` was decoded from,
+      ## taken in the same read. It names the GENERATION of the shared file
+      ## this computation produced, so a consumer that has to read the file
+      ## again after the lock was released -- a detached development-session
+      ## supervisor -- can tell whether a later activation replaced it
+      ## (Development-Environments-And-Control-API §"Concurrent Activations
+      ## Of One Project", item 1).
     shellFragment*: string
       ## The rendered shell fragment, read while the edge lock was still held.
       ## Empty unless ``renderShell`` was requested. The same rule as
@@ -984,6 +992,26 @@ proc devEnvEdgeLockPath*(outDir: string): string =
   ## ``outDir``. See ``computeDevEnvEdge``.
   outDir / "dev-env.lock"
 
+proc devEnvArtifactDigest*(bytes: openArray[byte]): string =
+  ## The digest that identifies one generation of a ``DevEnvArtifact`` file:
+  ## BLAKE3-256 over the file's BYTES (content domain), in lowercase hex.
+  ##
+  ## Over the bytes, not the decoded ``artifactId``: the question it answers
+  ## is "is this still the file my activation decoded", and the bytes are
+  ## what was decoded. Two generations whose encodings are identical are the
+  ## same environment, so equal digests mean nothing changed.
+  toHex(casDigest(bytes).bytes)
+
+proc readDevEnvArtifactGeneration*(path: string):
+    tuple[artifact: DevEnvArtifact; digest: string] =
+  ## Read the artifact at ``path`` ONCE, and return it decoded together with
+  ## ``devEnvArtifactDigest`` of exactly those bytes. One read, so the digest
+  ## cannot describe a different generation from the one decoded. Callers
+  ## hold ``devEnvEdgeLockPath`` while they call it.
+  let bytes = readFile(extendedPath(path))
+  (artifact: decodeDevEnvArtifact(bytes.toOpenArrayByte(0, bytes.high)),
+   digest: devEnvArtifactDigest(bytes.toOpenArrayByte(0, bytes.high)))
+
 proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
   ## Bring the project's development environment up to date and return it.
   ##
@@ -1278,7 +1306,9 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
       result.artifactPath)
   # Read while the lock is held: once it is released, the next activation
   # may replace these files, and a reader would see a torn one.
-  result.artifact = readDevEnvArtifact(result.artifactPath)
+  let generation = readDevEnvArtifactGeneration(result.artifactPath)
+  result.artifact = generation.artifact
+  result.artifactDigest = generation.digest
   if active.renderShell:
     result.shellFragment = readFile(extendedPath(result.shellFragmentPath))
 

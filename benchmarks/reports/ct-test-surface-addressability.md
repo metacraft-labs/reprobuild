@@ -54,14 +54,14 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 28,213 — 22,841 cases, 5,372 suites |
+| Items returned | 28,239 — 22,863 cases, 5,376 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,482 |
-| …addressable through the surface | **3,474 (99.77%)** |
-| Tracked static case count | 21,935 |
-| …addressable through the surface | **21,519 (98.1%)** |
-| Per-source case-count agreement | 3,465 of 3,474 agree with the independent scanner |
-| Distinct case identities vs case items | 22,812 distinct for 22,841 items — **27** colliding identities |
+| Tracked Nim suite sources | 3,486 |
+| …addressable through the surface | **3,478 (99.77%)** |
+| Tracked static case count | 21,957 |
+| …addressable through the surface | **21,541 (98.11%)** |
+| Per-source case-count agreement | 3,469 of 3,478 agree with the independent scanner |
+| Distinct case identities vs case items | 22,834 distinct for 22,863 items — **27** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -88,7 +88,7 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 4 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim` | 5 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim` | 2 | 0 |
-| `libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim` | 38 | 34 |
+| `libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim` | 40 | 36 |
 | `libs/repro_tool_profiles/tests/t_tar_listing_ignores_tar_warnings.nim` | 3 | 2 |
 | `tests/e2e/m68/t_e2e_repro_home_depends_on_topological.nim` | 5 | 4 |
 | `tests/integration/t_stdlib_python_tarball_arms_realize.nim` | 1 | 0 |

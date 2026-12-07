@@ -5,12 +5,24 @@
 # <build>/nimcache/<name>/<name>.deps:
 #
 #   binary-sha256 <sha256 of <build>/bin/<name>>
-#   module  <path>    every Nim module and included file (nim --genDeps)
-#   csource <path>    every C file compiled with {.compile.} (Nim's record)
-#   header  <path>    every header those C files include
-#   read    <path>    every other file the compiler read: staticRead and
+#   module  <path> sha256:<hex>
+#                     every Nim module and included file (nim --genDeps)
+#   csource <path> sha256:<hex>
+#                     every C file compiled with {.compile.} (Nim's record)
+#   header  <path> sha256:<hex>
+#                     every header those C files include
+#   read    <path> sha256:<hex>
+#                     every other file the compiler read: staticRead and
 #                     slurp targets, what staticExec's commands read, and
 #                     a workspace binary a staticExec command executed
+#
+#   Each of those sources carries the sha256 of its bytes as the list is
+#   written, right after the build. fresh_binary compares a source's content
+#   with it, not its modification time: a checkout that rewrites a sibling
+#   with the same bytes (CI moves the shared siblings to another consumer's
+#   revisions and back) leaves the binary fresh, and any change to the bytes
+#   is refused whatever the file's timestamp says. The path is escaped (no
+#   raw space), so the last " sha256:" separates it from the digest.
 #   listing <sha256> <dir>
 #                     a directory the compiler or a staticExec command
 #                     listed (getdents), with the sha256 of the names of
@@ -683,15 +695,28 @@ lines += ["searchpath " + enc(p) for p in search]
 # Which entries the listing digests cover. fresh_binary digests a listing
 # the way the list says; only the falsifier writes "every-entry".
 lines.append("listing-filter " + listing_filter)
-lines += ["module " + enc(p) for p in modules]
-lines += ["csource " + enc(p) for p in csources]
+def with_digest(p):
+    # The entry's path and the sha256 of its bytes. A path that cannot be
+    # read (only a falsifier run records one: text-paths, trim-edge-spaces)
+    # is written without a digest, as before the digests; fresh_binary then
+    # refuses it as missing, or checks it by modification time.
+    try:
+        s = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                s.update(chunk)
+    except OSError:
+        return enc(p)
+    return enc(p) + " sha256:" + s.hexdigest()
+lines += ["module " + with_digest(p) for p in modules]
+lines += ["csource " + with_digest(p) for p in csources]
 seen = set(modules) | set(csources)
 for p in traced:
     if p in seen:
         continue
     seen.add(p)
     kind = "header" if p.endswith((".h", ".hpp", ".hh", ".inc")) else "read"
-    lines.append(kind + " " + enc(p))
+    lines.append(kind + " " + with_digest(p))
 for d, digest, full in listings:
     lines.append(("listing-full " if full else "listing ") + digest + " " + enc(d))
 for d, digest, kind in configs:

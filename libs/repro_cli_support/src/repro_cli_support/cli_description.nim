@@ -2169,6 +2169,8 @@ proc devSessionSupervisorParams(): NimNode {.compileTime.} =
     flag outDir is string, help = "The session's output directory"
     flag workDir is string, help = "The work directory"
     flag artifact is string, help = "The environment artifact"
+    flag artifactDigest is string,
+      help = "The digest of the artifact bytes the activation decoded"
     flag activity is string, help = "The activities"
     flag lockSlice is string, help = "The lock slice"
     flag developOverrides is string, help = "The develop-override document"
