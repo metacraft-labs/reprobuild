@@ -38,7 +38,7 @@
 ## process. It runs inside the compiler's VM during a recipe's macro
 ## expansion as well as in the engine, so it must stay callable from both.
 
-import std/[os, strutils]
+import std/[os, strutils, tables]
 from ./paths import extendedPath
 
 const MaxWorkspaceSiblingDepth* = 16
@@ -217,10 +217,8 @@ proc remoteIdentityOf*(url: string): string =
     if s >= 0: s else: value.len
   withoutRepoSuffix(value[0 ..< hostLen].toLowerAscii() & value[hostLen .. ^1])
 
-proc remoteIdentitiesOf*(commonDir: string): seq[string] =
-  ## The identities (``remoteIdentityOf``) of every remote URL the
-  ## repository's ``config`` declares. Every remote, not only ``origin``: a
-  ## fork-based checkout names its canonical remote after the upstream.
+proc readRemoteIdentities(commonDir: string): seq[string] =
+  ## ``remoteIdentitiesOf``, read from the file every time.
   let config = commonDir / "config"
   if not siblingFileExists(config):
     return @[]
@@ -238,6 +236,37 @@ proc remoteIdentitiesOf*(commonDir: string): seq[string] =
         let identity = remoteIdentityOf(line[eq + 1 .. ^1])
         if identity.len > 0 and identity notin result:
           result.add(identity)
+
+var vmRemoteIdentities {.compileTime.}: Table[string, seq[string]]
+  ## The answers ``remoteIdentitiesOf`` has given in this compile, by the
+  ## common git directory it was asked about. Compile time only.
+
+proc remoteIdentitiesOf*(commonDir: string): seq[string] =
+  ## The identities (``remoteIdentityOf``) of every remote URL the
+  ## repository's ``config`` declares. Every remote, not only ``origin``: a
+  ## fork-based checkout names its canonical remote after the upstream.
+  ##
+  ## In the compiler's VM each directory's answer is read once per compile
+  ## and kept. A recipe's ``uses:`` entries are resolved inside one
+  ## ``package`` expansion, which the VM runs under a fixed loop budget
+  ## (``--maxLoopIterationsVM``, 10 million by default), and the DSL asks
+  ## ``isAnotherCheckoutOf`` for every sibling it resolves, so the ROOT's
+  ## config was parsed again for each of them: with codetracer's 4.5 KB
+  ## config (37 submodule sections) and its 35 workspace siblings that was
+  ## where the budget ran out. A repository's config does not change during
+  ## a compile, so the kept answer is the one a fresh read would give. The
+  ## engine (outside the VM) reads the file every time, as it always did: a
+  ## long-lived process can see a config change.
+  when nimvm:
+    if commonDir in vmRemoteIdentities:
+      return vmRemoteIdentities[commonDir]
+    result = readRemoteIdentities(commonDir)
+    vmRemoteIdentities[commonDir] = result
+  else:
+    # `result =`, not a trailing expression: the `when nimvm` branch above
+    # is a statement, and a value left at the end of this branch is
+    # dropped without a diagnostic.
+    result = readRemoteIdentities(commonDir)
 
 proc isAnotherCheckoutOf*(candidate, root: string): bool =
   ## Whether ``candidate`` is a DIFFERENT checkout of the repository the

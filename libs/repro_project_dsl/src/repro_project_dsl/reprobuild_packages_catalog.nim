@@ -19,7 +19,7 @@
 ## checkout's ``HEAD`` commit is read from its git directory directly
 ## (`checkoutHeadRevision`).
 
-import std/[json, os, strutils]
+import std/[json, os, strutils, tables]
 # Relative, not `repro_core/source_root`: several consumers compile this module
 # with no search path for `repro_core` (it was std-only until it needed the
 # run-time source root), and the relative spelling resolves to the same file,
@@ -695,7 +695,47 @@ proc externalSiblingCandidates(consumerDir, repositoryTop: string):
         root: parent / ReprobuildPackagesRepositoryName)
     dir = parent
 
+# ---- once per compile ---------------------------------------------------
+#
+# Inside the Nim VM the consumer's surroundings are read once per compile. A
+# recipe's ``uses:`` entries are looked up inside its one ``package``
+# expansion, which the VM runs under a fixed loop budget
+# (``--maxLoopIterationsVM``, 10 million by default), and each lookup of a
+# name that no workspace project provides walked the consumer's ancestors
+# again for its repository, its lock, the develop overrides, the workspace
+# and every catalog beside them: about 95 of codetracer's 130 entries are
+# such names, and the walks were a large share of the budget its recipe
+# exceeded. None of what they read depends on the selector, and none of it
+# changes during a compile (the environment variables included: nothing in a
+# compile sets them), so the first answer for a consumer is kept. The engine
+# (outside the VM) asks the file system every time, as it always did.
+
+var
+  vmRepositoryLocalCatalogs {.compileTime.}:
+    Table[string, seq[tuple[origin, root: string]]]
+    ## `repositoryLocalCatalogs`' answers in this compile, by directory.
+  vmExternalCatalogSelections {.compileTime.}:
+    Table[string, ExternalCatalogSelection]
+    ## `selectExternalCatalog`'s answers in this compile, by consumer file.
+
+proc findRepositoryLocalCatalogs(consumerDir: string):
+    seq[tuple[origin, root: string]]
+
 proc repositoryLocalCatalogs(consumerDir: string):
+    seq[tuple[origin, root: string]] =
+  ## `findRepositoryLocalCatalogs`, once per compile in the VM (see above).
+  when nimvm:
+    if consumerDir in vmRepositoryLocalCatalogs:
+      return vmRepositoryLocalCatalogs[consumerDir]
+    result = findRepositoryLocalCatalogs(consumerDir)
+    vmRepositoryLocalCatalogs[consumerDir] = result
+  else:
+    # `result =`, not a trailing expression: the `when nimvm` branch above
+    # is a statement, and a value left at the end of this branch is
+    # dropped without a diagnostic.
+    result = findRepositoryLocalCatalogs(consumerDir)
+
+proc findRepositoryLocalCatalogs(consumerDir: string):
     seq[tuple[origin, root: string]] =
   ## The catalogs inside the consumer's repository that exist, in the order
   ## they are consulted: the repository's top when it is itself a catalog
@@ -727,6 +767,9 @@ proc passOver(selection: var ExternalCatalogSelection; root, reason: string) =
       return
   selection.passedOver.add PassedOverCatalog(root: root, reason: reason)
 
+proc findExternalCatalog(consumerSourceFile: string):
+    ExternalCatalogSelection
+
 proc selectExternalCatalog*(consumerSourceFile: string):
     ExternalCatalogSelection =
   ## Select the ONE external catalog for ``consumerSourceFile``
@@ -750,6 +793,23 @@ proc selectExternalCatalog*(consumerSourceFile: string):
   ## the reprobuild source tree.
   ##
   ## Does not consult ``$REPROBUILD_PACKAGES_ROOT``; the callers do, first.
+  ##
+  ## In the Nim VM each consumer file's selection is made once per compile
+  ## (see `repositoryLocalCatalogs`).
+  when nimvm:
+    if consumerSourceFile in vmExternalCatalogSelections:
+      return vmExternalCatalogSelections[consumerSourceFile]
+    result = findExternalCatalog(consumerSourceFile)
+    vmExternalCatalogSelections[consumerSourceFile] = result
+  else:
+    # `result =`, not a trailing expression: the `when nimvm` branch above
+    # is a statement, and a value left at the end of this branch is
+    # dropped without a diagnostic.
+    result = findExternalCatalog(consumerSourceFile)
+
+proc findExternalCatalog(consumerSourceFile: string):
+    ExternalCatalogSelection =
+  ## The selection `selectExternalCatalog` makes, made afresh.
   let consumerDir = consumerDirectoryOf(consumerSourceFile)
   let candidates = externalSiblingCandidates(consumerDir,
     enclosingRepositoryTop(consumerDir))

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3491,
+    "nimTestBinaries": 3492,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 881,
-    "staticallyDetectedRuntimeCompilerFlowTests": 170,
-    "testEntries": 3555
+    "staticallyDetectedRuntimeCompilerFlowTests": 171,
+    "testEntries": 3556
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1972,7 +1972,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2005,
+      "integration": 2006,
       "platform/destructive": 214,
       "pure unit": 881,
       "unclassified": 422
@@ -2195,9 +2195,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3491,
+    "nimTestBinaryCount": 3492,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3555
+    "testEntryCount": 3556
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -8283,6 +8283,26 @@
         }
       ],
       "source": "tests/integration/t_provisioning_contributions.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "cmd",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "cmd"
+          ],
+          "line": 158,
+          "path": "tests/integration/t_recipe_workspace_producers_cost_once_per_compile.nim",
+          "patterns": [
+            "nim-compile-verb"
+          ],
+          "snippet": "let cmd = quoteShell(nimExe) & \" c --compileOnly --hints:off\" &"
+        }
+      ],
+      "source": "tests/integration/t_recipe_workspace_producers_cost_once_per_compile.nim"
     },
     {
       "class": "integration",
@@ -60988,6 +61008,21 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_recipe_workspace_producers_cost_once_per_compile",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_recipe_workspace_producers_cost_once_per_compile.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {
