@@ -20,6 +20,10 @@
 ##   ``if`` conditions they sit under: a top-level ``&&`` term
 ##   ``subject.user == "<name>"`` or ``subject.isInGroup("<name>")`` naming
 ##   another account excludes this one; one naming this account names it;
+##   a top-level ``&&`` term that is a disjunction (``||``) all of whose
+##   operands are such terms naming other accounts excludes it too, while a
+##   disjunction with any other operand keeps nothing out (§13 decision 58,
+##   a privileged daemon's polkit grant, amended 2026-12-02, F2);
 ## - an ``addAdminRule`` result, an array of ``"unix-user:<n>"`` and
 ##   ``"unix-group:<n>"`` identities, names an account it lists;
 ## - any other result expression, a ``polkit.Result`` used any other way,
@@ -273,6 +277,37 @@ proc subjectTerm(ts: seq[Tok]; name: var string): bool =
     return true
   false
 
+type DisjunctionVerdict = enum
+  dxNone      ## not an excluding disjunction: it keeps nothing out
+  dxExcludes  ## every operand names another account
+  dxNames     ## an operand names this account
+
+proc excludingDisjunction(a: AccountNames; term: seq[Tok];
+                          named: var string): DisjunctionVerdict =
+  ## A guard term that is a disjunction (``||``) of excluding subject terms
+  ## -- ``subject.user == "<other>"`` or ``subject.isInGroup("<other
+  ## group>")`` -- excludes the account: whichever operand holds, the
+  ## caller is another account, so the polkit grant does not reach this one
+  ## (§13 decision 58 as amended 2026-12-02, the owner's F2 answer; packagekit's rule on ubuntu-26.04 grants
+  ## ``(subject.isInGroup("wheel") || subject.isInGroup("sudo"))``). An
+  ## operand naming this account names it (``named``); any other operand,
+  ## a nested disjunction among them, keeps nothing out (fail closed).
+  let d = splitTop(stripParens(term), "||")
+  if d.len < 2: return dxNone
+  when DaemonMutation == "polkit-disjunction-unread":
+    # FALSIFYING MUTATION: the reading before F2 -- only a top-level
+    # ``&&`` term excludes, so a disjunction keeps nothing out.
+    return dxNone
+  var others = 0
+  for op in d:
+    var n: string
+    if not subjectTerm(op, n): continue
+    if identityNames(a, n):
+      named = n
+      return dxNames
+    inc others
+  if others == d.len: dxExcludes else: dxNone
+
 proc judgeReturn(r: var JsReader; expr: seq[Tok]; guards: seq[seq[Tok]]) =
   let e = stripParens(expr)
   if e.len == 0: return
@@ -310,6 +345,13 @@ proc judgeReturn(r: var JsReader; expr: seq[Tok]; guards: seq[seq[Tok]]) =
           r.fail("a rule grants " & n)
           return
         return                     # this grant is another account's
+      var named: string
+      case excludingDisjunction(r.a, term, named)
+      of dxExcludes: return        # every operand is another account
+      of dxNames:
+        r.fail("a rule grants " & named)
+        return
+      of dxNone: discard
   r.fail("a rule grants a result its conditions do not keep from this account")
 
 proc statement(r: var JsReader; guards: seq[seq[Tok]])

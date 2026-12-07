@@ -1073,7 +1073,8 @@ proc unitNames(unit: string; texts: seq[string]; root: string): seq[string] =
   # ``unit_file_find_fragment()`` in src/shared/unit-file.c). Read only by
   # its own name, ``default.target`` lost ``multi-user.target.wants/``, the
   # boot closure stopped short and an essential unit could be given the
-  # restore requirement (A13 F1b; §13 decision 53).
+  # restore requirement (A13 F1b). §13 decision 53: the carried-state
+  # check reads a unit as systemd loads it, each drop-in included.
   var canon = unit
   when CarriedMutation != "unit-own-link-unfollowed":
     var hops = 0
