@@ -191,8 +191,16 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
          "evidence-harvest" in shipUnit and oldShipExe.len > 0 and
          oldShipExe notin shipUnit,
        id & "\n" & shipUnit)
-  # 4. The harvest moves the state, the sink still refusing.
-  discard g.exec("systemctl start repro-addon-evidence.service")
+  # 4. The harvest moves the state, the sink still refusing. Started twice:
+  # the stand-in's own shipping run, begun before the apply and still in
+  # its backoff while the sink refuses, can outlive the apply, and a start
+  # then joins that job and returns when it ends -- before any run of this
+  # engine's unit has harvested (A11 round 29, measured at 84fe27afca: the
+  # path unit had just started this engine's first run, its move under
+  # way). The second start runs, or joins, a run that began after the
+  # apply, and returns once that run has finished.
+  for i in 1 .. 2:
+    discard g.exec("systemctl start repro-addon-evidence.service")
   if pre181:
     let moved = g.exec("ls -1 " & ShipState & "/outbox; echo ---; " &
       "test -d " & LegacyOutbox & " && echo legacy-entries=$(ls -A " &
@@ -284,9 +292,16 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     discard g.exec("rm -f " & ShipState & "/ship.lock && " &
                    "install -o root -g root -m 0644 /dev/null " & ShipState & "/ship.lock")
     let planted = g.exec("stat -c '%u %a' " & ShipState & "/ship.lock").stdout.strip()
+    # Written beside the outbox and renamed into it, as every writer does:
+    # a copy made in place is seen by the path unit half written, and the
+    # shipping run reports it as unreadable instead of shipping its bytes
+    # (A11 round 29, measured at 84fe27afca on debian-12).
     let fresh = "09999999999999999998-1-lock-repair.evr"
-    g.copyTo(snap / queued[idx], ShipState & "/outbox/" & fresh)
-    discard g.exec("chmod 0644 " & ShipState & "/outbox/" & fresh)
+    let staged = ShipState & "/.a11-staging"
+    discard g.exec("mkdir -p " & staged)
+    g.copyTo(snap / queued[idx], staged & "/" & fresh)
+    discard g.exec("chmod 0644 " & staged & "/" & fresh & " && mv " & staged & "/" &
+                   fresh & " " & ShipState & "/outbox/" & fresh & " && rmdir " & staged)
     var after = before
     for attempt in 0 ..< 20:
       discard g.exec("systemctl start repro-addon-evidence.service")
