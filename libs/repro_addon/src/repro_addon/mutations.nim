@@ -1467,6 +1467,15 @@
 ## ``legacy-move-ignores-confined-lock``      the move does not take this
 ##                                            engine's shipping lock (round
 ##                                            28, L3)
+## ``confined-lock-root-owned``               the legacy move makes this
+##                                            engine's shipping lock as root
+##                                            under the unit's umask, and
+##                                            nothing repairs it (round 28's
+##                                            engine; A11 round 29)
+## ``ship-lock-repair-skipped``               a shipping lock an earlier
+##                                            engine left root-owned is not
+##                                            handed back to the shipping
+##                                            user (A11 round 29)
 ## ``egress-units-unhardened``                the egress units carry no MDWE or
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
@@ -2679,6 +2688,8 @@ const
                           "aside-dir-planted-file-kept",
                           "legacy-outbox-removed-when-empty",
                           "legacy-move-ignores-confined-lock",
+                          "confined-lock-root-owned",
+                          "ship-lock-repair-skipped",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
                           "egress-check-filter-without-network-io",

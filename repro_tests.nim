@@ -1369,6 +1369,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_addon_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_addon/tests/t_addon_ship_lock_round29.nim",
+    binary: "build/test-bin/t_addon_ship_lock_round29",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_addon/tests/t_addon_ship_migration_round26.nim",
     binary: "build/test-bin/t_addon_ship_migration_round26",
     defines: @[],

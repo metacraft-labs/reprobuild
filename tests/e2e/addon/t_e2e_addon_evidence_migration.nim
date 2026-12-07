@@ -28,19 +28,28 @@
 ##    and has no AF_UNIX, and the shipping unit runs as its dynamic user,
 ##    without AF_UNIX, on this engine;
 ## 4. (pre-181) the harvest moves the queued records and the receipt into
-##    the dynamic user's state directory; the apt hook cursor stays;
+##    the dynamic user's state directory, and leaves the old outbox there,
+##    empty (A11 round 28, M-b: units that keep the bootstrap engine write
+##    into it); the apt hook cursor stays;
 ## 5. an egress check run's record goes through the drop directory: the
 ##    shipping unit's harvest reports moving it;
 ## 6. the sink accepts the host again, and every record queued in step 2
-##    reaches it exactly once;
+##    reaches it exactly once; this engine's shipping lock is then the
+##    shipping user's own, 0600 (A11 round 29: round 28's legacy move made
+##    it root's, and no shipping run could take it again);
+## 6b. a shipping lock an earlier engine left root-owned 0644 is handed
+##    back by the next harvest, and a record queued after it ships;
 ## 7. (pre-181) with the shipping timer stopped, a record written into the
 ##    old outbox as the bootstrap engine writes it reaches the sink through
 ##    the path unit: the steady state of a migrated host.
 ##
 ## Falsifying builds, red here: ``migration-skips-ship-identity`` on the
-## pre-181 stand-in (the shipping unit stays root, step 3) and
+## pre-181 stand-in (the shipping unit stays root, step 3),
 ## ``migration-skips-egress-check`` on the pre-188 stand-in (the egress
-## check keeps CAP_DAC_OVERRIDE, step 3).
+## check keeps CAP_DAC_OVERRIDE, step 3), ``confined-lock-root-owned`` on
+## the pre-181 stand-in (round 28's lock: nothing ships, step 6) and
+## ``ship-lock-repair-skipped`` on the pre-188 stand-in (step 6b only: that
+## stand-in never runs the legacy move, so its own lock is the user's).
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1`` and a stand-in artefact.
 ##
@@ -186,14 +195,17 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   discard g.exec("systemctl start repro-addon-evidence.service")
   if pre181:
     let moved = g.exec("ls -1 " & ShipState & "/outbox; echo ---; " &
-      "test -e " & LegacyOutbox & " && echo legacy-outbox-present; " &
+      "test -d " & LegacyOutbox & " && echo legacy-entries=$(ls -A " &
+      LegacyOutbox & " | wc -l); " &
       "cat " & ShipState & "/harvest/legacy-left; true").stdout
     record["afterMove"] = %moved
     var allMoved = true
     for n in queued:
       if n notin moved: allMoved = false
-    step("pre-181: the harvest moved every queued record into the dynamic user's outbox",
-         allMoved and "legacy-outbox-present" notin moved, moved)
+    # The old outbox stays, emptied (A11 round 28, M-b).
+    step("pre-181: the harvest moved every queued record into the dynamic user's " &
+         "outbox and left the old outbox empty",
+         allMoved and "legacy-entries=0\n" in moved, moved)
     let newReceipt = g.exec("cat " & ShipState & "/receipt 2>/dev/null; true").stdout
     step("pre-181: the receipt was carried over, and the cursor left in place",
          newReceipt == receipt and
@@ -244,8 +256,57 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
           cast[string](e.body) == b: inc c
     counts.add(c)
   record["shippedCounts"] = %counts
+  let shipDiag = "\n" & g.exec("ls -ln " & ShipState & " " & ShipState & "/outbox; " &
+    "journalctl -q -o cat --no-pager -u repro-addon-evidence.service | tail -25; true").stdout
   step("every record queued before the upgrade reached the sink exactly once",
-       counts.len == queued.len and counts.allIt(it == 1), $counts)
+       counts.len == queued.len and counts.allIt(it == 1), $counts & shipDiag)
+  # The shipping lock is the shipping user's own (A11 round 29). On the
+  # pre-181 stand-in the legacy move, as root, took it first.
+  let lockOwner = g.exec("stat -c '%u %a %h' " & ShipState & "/ship.lock; " &
+                         "stat -c '%u' " & ShipState).stdout.splitLines()
+  record["shipLock"] = %lockOwner
+  step("this engine's shipping lock is the shipping user's, 0600",
+       lockOwner.len >= 2 and lockOwner[1].len > 0 and lockOwner[1] != "0" and
+         lockOwner[0] == lockOwner[1] & " 600 1",
+       $lockOwner & shipDiag)
+  # 6b. A lock an engine from round 28 left root-owned 0644 (it made the
+  # lock as root under the unit's umask) is handed back by the next
+  # harvest, and shipping goes on: a record queued after it reaches the
+  # sink. Red under ``ship-lock-repair-skipped``.
+  # Its record is the last one queued, never the first, which step 7
+  # counts (step 2 requires two or more).
+  if queued.len >= 2:
+    let idx = queued.len - 1
+    var before = 0
+    for e in sink.entries():
+      if e.kind == ekRecord and $e.senderHostId == bs.host and
+          cast[string](e.body) == queuedBytes[idx]: inc before
+    discard g.exec("rm -f " & ShipState & "/ship.lock && " &
+                   "install -o root -g root -m 0644 /dev/null " & ShipState & "/ship.lock")
+    let planted = g.exec("stat -c '%u %a' " & ShipState & "/ship.lock").stdout.strip()
+    let fresh = "09999999999999999998-1-lock-repair.evr"
+    g.copyTo(snap / queued[idx], ShipState & "/outbox/" & fresh)
+    discard g.exec("chmod 0644 " & ShipState & "/outbox/" & fresh)
+    var after = before
+    for attempt in 0 ..< 20:
+      discard g.exec("systemctl start repro-addon-evidence.service")
+      after = 0
+      for e in sink.entries():
+        if e.kind == ekRecord and $e.senderHostId == bs.host and
+            cast[string](e.body) == queuedBytes[idx]: inc after
+      if after > before: break
+      sleep(3000)
+    let repaired = g.exec("stat -c '%u %a' " & ShipState & "/ship.lock; " &
+                          "stat -c '%u' " & ShipState).stdout.splitLines()
+    record["lockRepair"] = %*{"planted": planted, "after": repaired,
+                              "before": before, "shipped": after}
+    step("a shipping lock left root-owned 0644 is handed back, and a record " &
+         "queued after it ships",
+         planted == "0 644" and repaired.len >= 2 and
+           repaired[0] == repaired[1] & " 600" and after == before + 1,
+         planted & " -> " & $repaired & "; shipped " & $before & " -> " & $after &
+           "\n" & g.exec("ls -ln " & ShipState & "; journalctl -q -o cat --no-pager " &
+             "-u repro-addon-evidence.service | tail -25; true").stdout)
   # 7. (pre-181) The steady state (A11 round 27, measured from round 28):
   # the units that keep the bootstrap engine write into the old outbox for
   # the host's life. A record written there as that engine writes it (a
