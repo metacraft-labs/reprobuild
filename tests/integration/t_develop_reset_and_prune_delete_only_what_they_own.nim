@@ -33,7 +33,8 @@
 ## link at the checkout path itself, emptied a directory outside the
 ## workspace. Now a clone refuses a link on the way to its target, its
 ## cleanup deletes through no link below the workspace root, and a link at the
-## checkout path is unlinked rather than followed. The refusal carries its own
+## checkout path is refused as an occupied target, neither followed nor
+## deleted. The refusal carries its own
 ## remedy to the user, not the one for an unreadable remote.
 ## `--force-sync` (`git reset --hard` + `git clean -ffdx`) overwrote a
 ## checkout outside the workspace through the same links, and a plain
@@ -356,9 +357,10 @@ suite "deletes fed by lock and manifest values stay on what they own":
         check must("git rev-parse HEAD", real) == realHead
 
   test "a half-clone cleanup deletes nothing through a link on the checkout path":
-    # `executeClone` removes a directory without `.git` at a checkout path
-    # before it clones there (an interrupted clone's leftover). It used to
-    # remove the RESOLVED directory, so a manifest path that ran through a
+    # `executeClone` used to remove a directory without `.git` at a checkout
+    # path before it cloned there (taking it for an interrupted clone's
+    # leftover; it now never deletes an occupied target). It removed the
+    # RESOLVED directory, so a manifest path that ran through a
     # link emptied a directory outside the workspace: `vendor -> ../elsewhere`
     # committed above `vendor/dep`, or a link at the checkout path itself.
     when defined(windows):
@@ -420,10 +422,13 @@ suite "deletes fed by lock and manifest values stay on what they own":
       check "Remedy: remove or replace the link yourself" in r.output
       check "ensure read access" notin r.output
       check symlinkExists(ws / "vendor")
-      # A link AT the checkout path is unlinked, never followed, and the
-      # clone lands in a real directory there.
-      check not symlinkExists(ws / "leaf")
-      check dirExists(ws / "leaf" / ".git")
+      # A link AT the checkout path is neither followed nor deleted: the
+      # clone executor deletes only what it created, so an occupied target
+      # (a link included) is refused and left as it is (CLI/sync.md §
+      # "Automatic cloning of missing repositories").
+      check symlinkExists(ws / "leaf")
+      check "REFUSED: not cloning into " & (ws / "leaf") & ": it is " &
+        "occupied by a symbolic link" in r.output
 
   test "force-sync does not reset or clean through a link on the checkout path":
     # `--force-sync` overwrites a dirty checkout with `git reset --hard` and

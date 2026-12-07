@@ -26857,6 +26857,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let repoRoot = findRepoRoot()"),
   TestSpec(
+    source: "tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim",
+    binary: "build/test-bin/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g04",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_dependency_lists_resolve_reprobuild_packages_interface.nim",
     binary: "build/test-bin/t_dependency_lists_resolve_reprobuild_packages_interface",
     defines: @[],
@@ -26914,7 +26926,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g04",
+    group: "t_group_tests_integration_g05",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_dev_env_artifact.nim",
@@ -27778,7 +27790,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g05",
+    group: "t_group_tests_integration_g06",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_every_commit_form_stages_through_the_installed_hook.nim",

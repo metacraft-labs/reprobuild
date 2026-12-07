@@ -57,11 +57,10 @@ suite "declared rename — the pre-flight refusals":
       check not dirExists(fx.workspaceRoot / "widget-pm")
 
   test "t_rename_refuses_an_occupied_destination":
-    ## §4 `destination_occupied`, and §3.2's note on why it is SCOPED to a repo
-    ## with a relocation in play: `executeClone` treats a directory with no
-    ## `.git` at the clone target as a half-cloned artifact and DELETES it,
-    ## which is correct behaviour that must survive. A fragment with no
-    ## `previously` entry reaches the clone path exactly as it does today.
+    ## §4 `destination_occupied`, the relocation path's form of the clone
+    ## path's own rule: an occupied target is refused, never deleted
+    ## (CLI/sync.md § "Automatic cloning of missing repositories"). A fragment
+    ## with no `previously` entry reaches the ordinary clone path.
     let gitBin = findExe("git")
     if gitBin.len == 0:
       skip("git is not on PATH; this case uses real Git repositories")

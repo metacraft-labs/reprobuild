@@ -219,6 +219,7 @@ import evidence as workspaceVcsEvidence
 import repro_workspace_manifests
 import git_tool
 import git_actions
+import nested_checkouts
 import vcs_argv_values
 import git_fast_forward
 import interrupted_fast_forward
@@ -58787,10 +58788,12 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
           stderr.writeLine("workspace sync: DECLARED BRANCH MISSING for repo '" &
             offender & "' (continuing with the other repos): " & diagnostic)
         elif outcome.reason in ["clone-cleanup-refused",
+                                "clone-target-occupied",
                                 CheckoutThroughLinkReason]:
           # The clone executor refused the checkout path: it would clone
-          # through a symbolic link or junction, or clear something that
-          # resolves to the workspace or an ancestor of it. Its message names
+          # through a symbolic link or junction, clear something that
+          # resolves to the workspace or an ancestor of it, or clone over a
+          # directory or file a clone did not create. Its message names
           # the offender and carries the remedy for exactly that. Access to
           # the remote is not the problem, so the generic remedy below would
           # send the operator the wrong way, and it is not added.
@@ -60436,6 +60439,68 @@ proc repoRemovalBlockers(identity: GitToolIdentity;
   result.add(uncommittedChangesBlocker(identity, repoDir))
   result.add(unpushedCommitsBlocker(identity, repoDir))
   result.add(stashBlocker(identity, repoDir))
+
+proc workspaceRelKey(path: string): string =
+  ## A workspace-relative checkout path in one comparable spelling: `/`
+  ## separators, no `./`, no trailing separator.
+  result = os.normalizedPath(path.strip()).replace('\\', '/')
+  while result.startsWith("./"):
+    result = result[2 .. ^1]
+  while result.len > 1 and result.endsWith("/"):
+    result.setLen(result.len - 1)
+
+proc nestedSurvivingCheckouts(workspaceRoot, treeRel: string;
+                              removedRels: openArray[string]): seq[string] =
+  ## The checkouts and linked worktrees nested inside the tree at
+  ## `treeRel` that are NOT among `removedRels` (the trees this command is
+  ## deleting), as workspace-relative paths. CLI/workspace.md §
+  ## "`repro workspace disable`": "A deleted tree never takes a nested
+  ## checkout with it". A non-empty answer refuses the deletion of that tree,
+  ## and `--force` does not override it: `--force` waives the work-loss gate
+  ## of the tree being removed, and the nested checkout is not that tree.
+  ##
+  ## The nested checkouts are read from the disk (`nestedCheckoutsWithin`),
+  ## not from the manifests: one declared by a disabled project, a develop
+  ## override, a linked worktree or a clone made by hand is at risk all the
+  ## same. A git that cannot be resolved only loses the submodule exemption,
+  ## so it errs toward refusing.
+  var gitBin = ""
+  try:
+    gitBin = ensureGitToolResolvable(tpmPathOnly, getEnv("PATH")).binaryPath
+  except CatchableError:
+    gitBin = ""
+  var removed: seq[string]
+  for r in removedRels:
+    removed.add(workspaceRelKey(r))
+  # `nestedCheckoutsWithin` reports the OUTERMOST nested checkouts only. One
+  # that is itself being removed does not end the question: a checkout nested
+  # inside IT (A at `app/`, B at `app/tools/` both removed, C at
+  # `app/tools/x/` staying) goes with A's `removeDir` too, so the walk
+  # continues into every nested checkout this command also deletes.
+  var pending = @[workspaceRelKey(treeRel)]
+  var seen: seq[string]
+  while pending.len > 0:
+    let base = pending.pop()
+    if base in seen:
+      continue
+    seen.add(base)
+    for rel in nestedCheckoutsWithin(gitBin, workspaceRoot / base):
+      let key = workspaceRelKey(base & "/" & rel)
+      if key in removed:
+        pending.add(key)
+      elif key notin result:
+        result.add(key)
+
+proc nestedCheckoutRejection(treeRel: string; nested: seq[string]): string =
+  ## The refusal for `nestedSurvivingCheckouts`' answer: the fact, then what
+  ## to do (RA-28). Phrased to follow "its declared checkout path '<p>' ".
+  "contains the checkout" & (if nested.len > 1: "s " else: " ") &
+    nested.mapIt("'" & it & "'").join(", ") & " nested inside it, which " &
+    (if nested.len > 1: "are" else: "is") & " not being removed, and " &
+    "deleting '" & treeRel.strip() & "' would delete " &
+    (if nested.len > 1: "them" else: "it") & " with every uncommitted file " &
+    "and unpushed commit (`--force` does not override this). Move the " &
+    "nested checkout out of the tree, or remove it first"
 
 proc branchConvergenceBlockers(identity: GitToolIdentity;
                                repoDir, branch, remoteName: string):
@@ -94562,6 +94627,27 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
   for repo in resolved.repos:
     if repo.name in gcNames:
       gcRepos.add(repo)
+  var gcPaths: seq[string]
+  for repo in gcRepos:
+    gcPaths.add(repo.path)
+
+  # A checkout nested inside the NAMED target's tree that is not itself being
+  # removed would be deleted with it (CLI/workspace.md § "`repro workspace
+  # disable`", "A deleted tree never takes a nested checkout with it"). Like
+  # the other named-target refusals above, this refuses the whole verb before
+  # anything is mutated: dropping the declaration while keeping the tree is
+  # the remedy the diagnostic offers, not something to do unasked.
+  let targetNested = nestedSurvivingCheckouts(parsed.workspaceRoot,
+    target.path, gcPaths)
+  if targetNested.len > 0:
+    result.exitCode = 1
+    result.declarationChanged = false
+    result.repos.add(RemoveRepoEntry(
+      name: target.name, path: target.path, effect: "refused",
+      diagnostic: undeletableCheckoutDiagnostic(target,
+        nestedCheckoutRejection(target.path, targetNested),
+        resolved.projectFile, parsed.workspaceRoot, landingStated = true)))
+    return
 
   # Dirty-detection per GC repo: a working tree with uncommitted changes is
   # what makes the removal destructive. A missing/clean tree is safe to
@@ -94610,6 +94696,16 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
     if landing.len > 0:
       inc refusedRemovals
       plan.add(GcEntry(repo: repo, rejection: landing, landingStated: true))
+      continue
+    # The swept-in route of the nested-checkout rule: skip this ONE delete
+    # and let the rest of the GC stand, as for the rejections above.
+    let nested = nestedSurvivingCheckouts(parsed.workspaceRoot, normalized,
+      gcPaths)
+    if nested.len > 0:
+      inc refusedRemovals
+      plan.add(GcEntry(repo: repo,
+        rejection: nestedCheckoutRejection(normalized, nested),
+        landingStated: true))
       continue
     let repoPath = parsed.workspaceRoot / normalized
     var dirty = false
@@ -109108,6 +109204,19 @@ proc runWorkspaceDisableCommand*(c: ReproCommandLineWorkspaceDisable): int =
         "repo's own tree.")
       continue
     if not dirExists(dir):
+      continue
+    # A checkout nested inside this tree that is not itself being removed
+    # (repo B at `app/tools/` under the disabled repo A at `app/`) would be
+    # deleted with it. A ignores `tools/`, so A read clean above and B was
+    # never asked. Refuse this tree and name B; the project is disabled
+    # either way, as for the refusals above.
+    let nested = nestedSurvivingCheckouts(workspaceRoot, normalized, orphaned)
+    if nested.len > 0:
+      inc removalFailures
+      stderr.writeLine("repro workspace disable: refusing to remove the " &
+        "declared checkout path '" & path & "' — it " &
+        nestedCheckoutRejection(normalized, nested) & ". The project is " &
+        "still disabled; this one checkout is left in place.")
       continue
     try:
       removeDir(dir)
