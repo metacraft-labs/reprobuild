@@ -212,7 +212,11 @@ suite "DS-6: --list answers the lock-set question, read-only":
       skip()
     else:
       let repro = absolutePath(reproBinary)
-      let scratch = createTempDir("ds6-list-", "")
+      # Resolved once: the CLI reports the paths it works in as the OS
+      # resolves them (the working directory it runs in), and on macOS the
+      # default temp directory is under `/tmp`, a symlink to `/private/tmp`,
+      # so an unresolved expectation names the same directory differently.
+      let scratch = expandFilename(createTempDir("ds6-list-", ""))
       defer: removeDir(scratch)
 
       let coreOrigin = scratch / "origin-core.git"

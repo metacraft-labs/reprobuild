@@ -141,6 +141,8 @@ suite "isPublishedQuery — remote naming":
       requireSuccess("git commit -q -m local", clonePath)
 
       let afterLocal = queryGitState(isPublishedQuery(clonePath, ""), identity)
+      if afterLocal.status != gqsOk:
+        checkpoint("any-remote query failed: " & afterLocal.diagnostic)
       check afterLocal.status == gqsOk
       check not afterLocal.isPublished
 

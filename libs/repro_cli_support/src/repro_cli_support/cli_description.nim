@@ -2038,6 +2038,8 @@ proc runquotaHelperParams(): NimNode {.compileTime.} =
     boolFlag stateDependentPeak is bool,
       help = "The command's peak depends on state it does not name: " &
         "never cap it from its history"
+    flag unsetEnv is seq[string],
+      help = "A variable removed from the environment the command inherits"
     flag memoryCap is string,
       help = "The build's memory-cap policy, as the engine resolved it"
     pos command is seq[string], afterSeparator = true,
@@ -2231,7 +2233,11 @@ proc withEnginePayloadEnv(body: NimNode): NimNode {.compileTime.} =
   let payloadEnv = cliUnbound(quote do:
     flag payloadEnv is seq[string], format = equals, visibility = hidden,
       help = "NAME=VALUE: set for the monitored command alone (written by " &
-        "the engine)")
+        "the engine)"
+    flag payloadUnsetEnv is seq[string], format = equals,
+      visibility = hidden,
+      help = "NAME: removed from the monitored command's environment " &
+        "(written by the engine)")
   result = body
   for stmt in result:
     if stmt.kind in {nnkCall, nnkCommand} and stmt.len >= 2 and

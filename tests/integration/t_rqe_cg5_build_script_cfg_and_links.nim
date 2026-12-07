@@ -586,13 +586,14 @@ suite "a build script as edges":
       "REPRO_MONITOR_EXEC_GEN", "REPRO_MONITOR_APP_ID",
       "REPRO_MONITOR_INTEREST", "REPRO_MONITOR_DEP_SHM"]
     # The source roots the engine seeded for its own compiles. It withholds
-    # them from an action by naming each with an EMPTY value
-    # (`withheldSeededSourceRoots`), so they reach the script, blank. The
+    # them from an action by removing them from what it inherits
+    # (`withheldSourceRootNames`), so they do not reach the script. The
     # wrapped monitor's `repro` process used to seed them again, and set
     # `REPRO_INVOKING_CLI` and `REPRO_SHARED_POOL_CLI`, so the script saw the
     # engine's trees under no key; it now leaves the action's environment
-    # alone. Listed by name and checked to be empty, so a value reaching the
-    # script fails this check, as does any other variable.
+    # alone. Listed by name and checked to be absent, so a value, or an
+    # empty one, reaching the script fails this check, as does any other
+    # variable.
     const WithheldRoots = ["REPRO_BOOTSTRAP_SOURCE_ENV",
       "BEARSSL_SRC", "CLI_SPEC_SRC", "CODETRACER_PINNED_SRC", "CONFUTILS_SRC",
       "ENTRYPOINTS_SRC", "IO_MON_SRC", "NIMCRYPTO_SRC",
@@ -611,7 +612,7 @@ suite "a build script as edges":
         continue
       if name in WithheldRoots:
         checkpoint name & ": ours " & ours.getOrDefault(name, "<unset>")
-        check ours.getOrDefault(name, "") == ""
+        check name notin ours
         check name notin theirs
         continue
       if name in EngineLaunch:

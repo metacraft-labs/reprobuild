@@ -26,12 +26,13 @@ import repro_nimble_reader/conditions
 import repro_solver/version_constraints
 import repro_solver/nimble_versions
 from repro_solver/version_encoder import DependencyDecl, newDependency,
-  rangeAdmits
+  rangeAdmits, ExactSpellingRangePrefix, ExactSpellingSeparator
 
 import ./reader
 import ./from_reader
 
-export Truth, NimVersionValue, parseNimVersionValue, nimVersionText
+export Truth, NimVersionValue, parseNimVersionValue, nimVersionText,
+  NimVersionDerivation, deriveNimVersion
 
 type
   NimblePlatform* = object
@@ -334,10 +335,11 @@ proc activeOn*(nodes: seq[ConditionNode]; p: NimblePlatform;
   decideOn(nodes, p, nim) == tTrue
 
 proc nimVersionValueOf*(text: string): Option[NimVersionValue] =
-  ## A Nim toolchain version as the compiler's three fields; none when it
-  ## does not read as `<major>.<minor>.<patch>`.
-  var v: NimVersionValue
-  if parseNimVersionValue(text, v): some(v) else: none(NimVersionValue)
+  ## A Nim toolchain version as the compiler's three fields, derived from
+  ## its spelling alone (``deriveNimVersion``: `2.2.4`, `2.2.4.1` and
+  ## `2.2.4-rc1` are 2.2.4); none when the spelling derives none (`devel`).
+  let d = deriveNimVersion(text)
+  if d.ok: some(d.value) else: none(NimVersionValue)
 
 proc solverRequirement(e: RequirementEntry;
                        exclusions: var seq[Exclusion];
@@ -1249,30 +1251,92 @@ proc featureNimGated*(c: NimbleCandidate; feature: string):
   for (fname, freqs) in c.features:
     if fname == feature: result.add gated(freqs)
 
+proc nimGateCandidate*(spelling: string;
+                       nimReported: Table[string, string]):
+    NimVersionDerivation =
+  ## The fields a Nim gate evaluates conditions with at the `nim` toolchain
+  ## candidate spelled ``spelling``: ``deriveNimVersion`` over the spelling
+  ## and the version ``nimReported`` records that compiler reporting.
+  deriveNimVersion(spelling, nimReported.getOrDefault(spelling))
+
+proc nimGateRefusals*(nimVersions: seq[string];
+                      nimReported: Table[string, string]): seq[string] =
+  ## One line per `nim` toolchain candidate no Nim gate offers, because its
+  ## fields cannot be derived (``nimGateCandidate``); each names the
+  ## spelling.
+  for n in nimVersions:
+    let d = nimGateCandidate(n, nimReported)
+    if not d.ok:
+      result.add d.reason & "; no Nimble candidate whose requirements or " &
+        "`nim` range depend on the Nim version can be chosen with it"
+
+proc nimRangeAdmits*(rangeText, spelling: string;
+                     nimReported: Table[string, string]): bool =
+  ## Whether a record's `nim` range admits the `nim` toolchain candidate
+  ## spelled ``spelling``: in Nimble's order, against the version its
+  ## compiler reports (`<NimMajor>.<NimMinor>.<NimPatch>`,
+  ## ``nimGateCandidate``), which is what Nimble checks a `nim` requirement
+  ## against. A candidate whose fields cannot be derived is admitted by no
+  ## range. A range Nimble's order cannot read (a pre-release literal,
+  ## `>= 2.0.0-rc1`) is read as the semver range it was validated as, as
+  ## before.
+  let d = nimGateCandidate(spelling, nimReported)
+  if not d.ok:
+    return false
+  let reports = nimVersionText(d.value)
+  try:
+    discard parseNimbleRange(rangeText)
+  except ESemverParse:
+    return rangeAdmits(rangeText, reports)
+  nimbleRangeAdmits(rangeText, reports)
+
+proc nimRangeOverToolchain*(rangeText: string; nimVersions: seq[string];
+                            nimReported = initTable[string, string]()):
+    string =
+  ## A record's `nim` range as the range of its edge to the `nim` toolchain
+  ## package, whose candidates are ``nimVersions``: the range itself when
+  ## the toolchain package's own (semver) reading admits exactly the
+  ## candidates ``nimRangeAdmits`` admits -- so a toolchain of
+  ## `<major>.<minor>.<patch>` candidates is encoded as before -- and
+  ## otherwise the exact spellings it admits
+  ## (``ExactSpellingRangePrefix``): `2.2.4.1`, `2.3.1-rc1` or a `devel`
+  ## build is then admitted as the version its compiler reports.
+  var admitted: seq[string]
+  var same = true
+  for n in nimVersions:
+    let ours = nimRangeAdmits(rangeText, n, nimReported)
+    if ours: admitted.add n
+    if ours != rangeAdmits(rangeText, n): same = false
+  if same: rangeText
+  else: ExactSpellingRangePrefix & admitted.join($ExactSpellingSeparator)
+
 proc nimGateVersionDependencies*(input: NimbleSolverInput;
                                  reqs, nimRanges: seq[SolverRequirement];
                                  toolchainNim: string;
-                                 nimVersions: seq[string]):
+                                 nimVersions: seq[string];
+                                 nimReported = initTable[string, string]()):
     seq[(string, seq[DependencyDecl])] =
   ## The versions of one Nim gate (``nimGateIdentity``) and the dependencies
-  ## of each: for every candidate version ``n`` of the `nim` toolchain
-  ## package, `nim` at exactly ``n``, then every requirement of ``reqs``
+  ## of each: for every candidate ``n`` of the `nim` toolchain package, of
+  ## any spelling, `nim` at exactly the candidate spelled ``n``
+  ## (``ExactSpellingRangePrefix``), then every requirement of ``reqs``
   ## whose condition holds at Nim ``n`` (evaluated as Nim evaluates it,
-  ## ``conditions.evaluateNim``). A version at which a ``nimRanges`` range
-  ## whose condition holds does not admit ``n`` is left out: the candidate
-  ## cannot be chosen with that Nim. So is a `nim` version that does not
-  ## read as `<major>.<minor>.<patch>`, whose conditions cannot be
-  ## evaluated.
+  ## ``conditions.evaluateNim``, over the fields ``nimGateCandidate``
+  ## derives). A version at which a ``nimRanges`` range whose condition
+  ## holds does not admit ``n`` (``nimRangeAdmits``) is left out: the
+  ## candidate cannot be chosen with that Nim. So is a candidate whose
+  ## fields cannot be derived (``nimGateRefusals`` says why).
   for n in nimVersions:
-    let v = nimVersionValueOf(n)
-    if v.isNone:
+    let d = nimGateCandidate(n, nimReported)
+    if not d.ok:
       continue
+    let v = d.value
     var admitted = true
     for r in nimRanges:
       if evaluate(conditionOf(r.entry.condition), input.platform.targetOs,
           input.platform.targetCpu, input.platform.hostOs,
-          input.platform.hostCpu, v.get) and r.range.len > 0 and
-          not rangeAdmits(r.range, n):
+          input.platform.hostCpu, v) and r.range.len > 0 and
+          not nimRangeAdmits(r.range, n, nimReported):
         admitted = false
     if not admitted:
       continue
@@ -1280,7 +1344,7 @@ proc nimGateVersionDependencies*(input: NimbleSolverInput;
     for r in reqs:
       if evaluate(conditionOf(r.entry.condition), input.platform.targetOs,
           input.platform.targetCpu, input.platform.hostOs,
-          input.platform.hostCpu, v.get):
+          input.platform.hostCpu, v):
         active.add r
-    result.add (n, @[newDependency(toolchainNim, "=" & n)] &
-      lowered(input, active))
+    result.add (n, @[newDependency(toolchainNim,
+      ExactSpellingRangePrefix & n)] & lowered(input, active))

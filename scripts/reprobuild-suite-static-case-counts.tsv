@@ -284,6 +284,7 @@ libs/repro_build_engine/tests/t_whole_graph_prefix_refuses_free_before_statting.
 libs/repro_build_engine/tests/t_whole_graph_prefix_warm_state_reaches_the_scheduler.nim	nim	2
 libs/repro_build_engine/tests/t_whole_graph_shortcut_matches_per_edge_verdict.nim	nim	2
 libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim	nim	2
+libs/repro_build_engine/tests/t_withheld_source_roots_reach_no_action_empty.nim	nim	4
 libs/repro_build_engine/tests/t_workspace_declaring_nothing_unchanged.nim	nim	7
 libs/repro_build_engine/tests/t_zero_evidence_edge_is_not_cacheable.nim	nim	33
 libs/repro_build_engine/tests/t_zero_output_edge_is_cacheable.nim	nim	5
@@ -990,6 +991,8 @@ libs/repro_nimble_index/tests/test_npc_m11_shard_and_root_decoder_fuzz.nim	nim	1
 libs/repro_nimble_index/tests/test_npc_m14_nim_condition_without_nim_is_excluded.nim	nim	4
 libs/repro_nimble_index/tests/test_npc_m14_nim_version_condition_decided_by_solver.nim	nim	6
 libs/repro_nimble_index/tests/test_npc_m14_old_reader_refuses_new_condition_kinds.nim	nim	6
+libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim	nim	6
+libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim	nim	3
 libs/repro_nimble_index/tests/test_npc_m3_reads_only_needed_shards.nim	nim	4
 libs/repro_nimble_index/tests/test_npc_m3_shard_decoder_is_bounded_and_fail_closed.nim	nim	9
 libs/repro_nimble_index/tests/test_npc_m3_shard_hash_mismatch_refused.nim	nim	6
@@ -1727,7 +1730,7 @@ tests/e2e/dev-env/t_e2e_native_shell_hooks.nim	nim	5
 tests/e2e/dev-env/t_e2e_nf4_flake_dev_shell.nim	nim	6
 tests/e2e/dev-env/t_e2e_provider_dev_env_implicit_floor.nim	nim	3
 tests/e2e/dev-env/t_e2e_provider_dev_env_introspection.nim	nim	2
-tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim	nim	29
+tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim	nim	30
 tests/e2e/dev-env/t_e2e_repro_down_activity_discovery.nim	nim	7
 tests/e2e/dev-env/t_e2e_repro_exec_does_not_leak_engine_source_root.nim	nim	3
 tests/e2e/dev-env/t_e2e_repro_exec_installed_prefix_nim.nim	nim	4
@@ -2245,6 +2248,7 @@ tests/integration/t_declared_role_does_not_fall_back_when_ref_is_absent.nim	nim	
 tests/integration/t_default_projects_auto_layer_on_fresh_workspace.nim	nim	3
 tests/integration/t_default_target_floor_is_conservative.nim	nim	7
 tests/integration/t_delegated_build_outputs_restore.nim	nim	1
+tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim	nim	11
 tests/integration/t_dependency_lists_resolve_reprobuild_packages_interface.nim	nim	3
 tests/integration/t_dependency_report_and_converter_paths.nim	nim	1
 tests/integration/t_der_nesting_is_bounded_by_the_parent.nim	nim	9

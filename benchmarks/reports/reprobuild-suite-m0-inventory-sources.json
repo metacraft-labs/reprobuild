@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3487,
-    "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 879,
+    "nimTestBinaries": 3491,
+    "pureUnitConsolidationGroups": 103,
+    "pureUnitTests": 881,
     "staticallyDetectedRuntimeCompilerFlowTests": 170,
-    "testEntries": 3551
+    "testEntries": 3555
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -799,6 +799,35 @@
       "sources": [
         "libs/repro_nimble_index/tests/t_nimble_index_codec_and_view.nim",
         "libs/repro_nimble_index/tests/test_npc_m14_nim_condition_without_nim_is_excluded.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_nimble_index",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "sources": [
+        "libs/repro_nimble_index/tests/t_nimble_resolution_lowers_to_the_solver.nim",
+        "libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_nimble_index",
+        "repro_nimble_reader",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "sources": [
+        "libs/repro_nimble_index/tests/test_npc_every_tag_has_its_own_requires.nim",
+        "libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1943,9 +1972,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2003,
+      "integration": 2005,
       "platform/destructive": 214,
-      "pure unit": 879,
+      "pure unit": 881,
       "unclassified": 422
     },
     "graphOwnedTestArtifacts": [
@@ -2166,9 +2195,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3487,
+    "nimTestBinaryCount": 3491,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3551
+    "testEntryCount": 3555
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -14984,6 +15013,26 @@
       "source": "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_withheld_source_roots_reach_no_action_empty",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_runquota",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_withheld_source_roots_reach_no_action_empty.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -28344,6 +28393,43 @@
       "source": "libs/repro_nimble_index/tests/test_npc_m14_old_reader_refuses_new_condition_kinds.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m19_nim_gate_offers_every_nim_version_spelling",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_index",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m19_nimversion_compares_as_nim_strings",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_index",
+        "repro_nimble_reader",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -41713,7 +41799,7 @@
       "requiresReproBinary": true,
       "source": "tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 29,
+      "staticCaseCount": 30,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -51172,6 +51258,24 @@
       "source": "tests/integration/t_delegated_build_outputs_restore.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

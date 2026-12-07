@@ -985,17 +985,19 @@ proc recordedTreeHoldsKey(keyDir: string): string =
     text = readFile(extendedPath(path))
   except CatchableError as err:
     return "the process-tree record " & path & " cannot be read (" & err.msg &
-      "), so the tree a previous build launched is not proved gone"
+      "), so the tree an earlier holder of this key launched is not proved " &
+      "gone"
   let identity = decodeCanonicalWorkTree(text)
   if identity.isNone:
     return "the process-tree record " & path & " is not a complete record, " &
-      "so the tree a previous build launched is not proved gone; remove it " &
-      "once no process of that build is running"
+      "so the tree an earlier holder of this key launched is not proved " &
+      "gone; remove it once no process that holder started is running"
   if canonicalWorkTreeVerdict(identity.get()) == ctvRunning:
-    return "the process tree a previous build launched in " & keyDir /
-      "work" & " is still running, or cannot be proved gone from here (" &
-      describeCanonicalWorkTree(identity.get()) & ", recorded in " & path &
-      "); remove the record once no process of that build is running"
+    return "the process tree an earlier holder of this key launched in " &
+      keyDir / "work" & " is still running, or cannot be proved gone from " &
+      "here (" & describeCanonicalWorkTree(identity.get()) & ", recorded in " &
+      path & "); remove the record once no process that holder started is " &
+      "running"
   let removed = removeRecordFile(keyDir)
   if removed.len > 0:
     return removed

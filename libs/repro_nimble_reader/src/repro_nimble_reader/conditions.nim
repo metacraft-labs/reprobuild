@@ -274,6 +274,81 @@ proc parseNimVersionValue*(text: string; v: var NimVersionValue): bool =
   v = NimVersionValue(major: vals[0], minor: vals[1], patch: vals[2])
   true
 
+type
+  NimVersionDerivation* = object
+    ## The compiler's `NimMajor`, `NimMinor` and `NimPatch` for a `nim`
+    ## toolchain candidate of any spelling (``deriveNimVersion``).
+    ok*: bool
+    value*: NimVersionValue
+    fromReported*: bool
+      ## taken from the version the toolchain package records its compiler
+      ## reporting, not from the spelling
+    reason*: string ## why not ``ok``; it names the spelling
+
+proc nimVersionCore(spelling: string): string =
+  ## The numeric core of a version spelling: a leading `v` dropped, and a
+  ## pre-release (`-...`) or build (`+...`) suffix cut at whichever comes
+  ## first, as the semver grammar cuts them. "" when the suffix is empty.
+  var raw = spelling.strip()
+  if raw.len > 0 and raw[0] in {'v', 'V'}:
+    raw = raw[1 .. ^1]
+  var cut = -1
+  for i, c in raw:
+    if c in {'-', '+'}:
+      cut = i
+      break
+  if cut >= 0:
+    if cut == raw.len - 1:
+      return ""
+    raw = raw[0 ..< cut]
+  raw
+
+proc deriveNimVersion*(spelling: string; reported = ""): NimVersionDerivation =
+  ## `NimMajor`, `NimMinor` and `NimPatch` as the compiler a `nim` toolchain
+  ## candidate spelled ``spelling`` defines them (NPC-M19):
+  ##
+  ## * ``reported`` given -- the version the toolchain package records that
+  ##   compiler reporting (`<major>.<minor>.<patch>`) -- decides, whatever
+  ##   the spelling: it is what the compiler itself defines. One that does
+  ##   not read so derives nothing.
+  ## * otherwise the spelling: an optional leading `v`, then one or more
+  ##   dot-separated decimal components, then an optional pre-release
+  ##   (`-rc1`) or build (`+abc`) suffix. The fields are the first three
+  ##   components, a missing one 0 (`2.2` is 2.2.0); a fourth or later
+  ##   component is no field (`2.2.4.1` is 2.2.4), as the compiler has
+  ##   three; the suffix is no field (`2.3.1-rc1` is 2.3.1).
+  ## * anything else (`devel`, `#head`, a branch) derives nothing.
+  if reported.len > 0:
+    var v: NimVersionValue
+    if parseNimVersionValue(reported, v):
+      return NimVersionDerivation(ok: true, value: v, fromReported: true)
+    return NimVersionDerivation(reason: "nim " & spelling.escape() &
+      ": the version its toolchain package records the compiler reporting, " &
+      reported.escape() & ", does not read as <major>.<minor>.<patch>")
+  let core = nimVersionCore(spelling)
+  let parts = core.split('.')
+  var vals = [0'i64, 0, 0]
+  var readable = core.len > 0
+  if readable:
+    for i, p in parts:
+      if p.len == 0 or p.len > 18 or not p.allCharsInSet(Digits):
+        readable = false
+        break
+      if i < 3:
+        try:
+          vals[i] = parseBiggestInt(p)
+        except ValueError:
+          readable = false
+          break
+  if not readable:
+    return NimVersionDerivation(reason: "nim " & spelling.escape() &
+      ": NimMajor, NimMinor and NimPatch cannot be derived from the " &
+      "spelling (not <major>[.<minor>[.<patch>[...]]] with an optional " &
+      "-pre-release or +build suffix), and its toolchain package records " &
+      "no version the compiler reports")
+  NimVersionDerivation(ok: true,
+    value: NimVersionValue(major: vals[0], minor: vals[1], patch: vals[2]))
+
 proc compareWith(cmpResult: int; op: CompareOp): bool =
   case op
   of coEq: cmpResult == 0

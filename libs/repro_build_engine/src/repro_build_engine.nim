@@ -17879,20 +17879,35 @@ const
     ## the monitor process itself was started without it. The engine's own
     ## role-process flag, taken off the command line before the rest reaches
     ## io-mon's parser (``takeMonitorPayloadEnv``).
+  MonitorPayloadUnsetEnvFlag* = "--payload-unset-env="
+    ## ``repro internal io monitor --payload-unset-env=NAME ... -- <command>``
+    ## removes ``NAME`` from the environment ``<command>`` inherits. The
+    ## engine names every source root it withheld from the action
+    ## (``withheldSourceRootNames``): the monitor process is started without
+    ## them, but a packaged ``repro`` is entered through a wrapper that fills
+    ## an unset root back in with the engine's own tree before the monitor
+    ## runs, and the command would inherit that.
 
 proc takeMonitorPayloadEnv*(args: openArray[string]):
-    tuple[rest: seq[string], env: seq[(string, string)]] =
+    tuple[rest: seq[string], env: seq[(string, string)], unset: seq[string]] =
   ## Split ``repro internal io monitor``'s arguments into the
-  ## ``--payload-env=NAME=VALUE`` assignments that come before the command's
-  ## ``--`` and everything else, in order. An assignment without a name, or
-  ## without ``=``, is not one and stays in ``rest`` for io-mon to refuse.
-  ## Anything after the first ``--`` is the command's own and is never taken.
+  ## ``--payload-env=NAME=VALUE`` assignments and ``--payload-unset-env=NAME``
+  ## removals that come before the command's ``--`` and everything else, in
+  ## order. An assignment without a name, or without ``=``, is not one and
+  ## stays in ``rest`` for io-mon to refuse; so does a removal without a
+  ## name. Anything after the first ``--`` is the command's own and is never
+  ## taken.
   result.rest = @[]
   result.env = @[]
+  result.unset = @[]
   var inCommand = false
   for arg in args:
     if not inCommand and arg == "--":
       inCommand = true
+    elif not inCommand and arg.startsWith(MonitorPayloadUnsetEnvFlag) and
+        arg.len > MonitorPayloadUnsetEnvFlag.len:
+      result.unset.add(arg[MonitorPayloadUnsetEnvFlag.len .. ^1])
+      continue
     elif not inCommand and arg.startsWith(MonitorPayloadEnvFlag):
       let assignment = arg[MonitorPayloadEnvFlag.len .. ^1]
       let eq = assignment.find('=')
@@ -17922,6 +17937,20 @@ proc wrapMonitoredPayloadWithRuntimeEnv(argv: openArray[string];
     result.add(argv[i])
   for (name, value) in vars:
     result.add(MonitorPayloadEnvFlag & name & "=" & value)
+  for i in payloadIndex - 1 ..< argv.len:
+    result.add(argv[i])
+
+proc wrapMonitoredPayloadWithUnsetEnv(argv: openArray[string];
+                                      payloadIndex: int;
+                                      names: openArray[string]): seq[string] =
+  ## ``argv`` with one ``--payload-unset-env=NAME`` per name placed just
+  ## before the monitor's own ``--`` (``argv[payloadIndex - 1]``), as
+  ## ``wrapMonitoredPayloadWithRuntimeEnv`` places its assignments.
+  result = newSeqOfCap[string](argv.len + names.len)
+  for i in 0 ..< payloadIndex - 1:
+    result.add(argv[i])
+  for name in names:
+    result.add(MonitorPayloadUnsetEnvFlag & name)
   for i in payloadIndex - 1 ..< argv.len:
     result.add(argv[i])
 
@@ -18532,13 +18561,33 @@ proc msvcInheritedSearchLists(action: BuildAction;
   else:
     discard
 
-proc withheldSeededSourceRoots*(): seq[string] =
-  ## ``NAME=`` for every source root this process seeded for its own nested
-  ## compiles (``repro_core/source_root.seededSourceRootNames``): an empty
-  ## value, because an action's environment is layered over this process's
-  ## and a layer can replace a variable but not remove it. Empty reads as
-  ## unset to every consumer, an inner ``repro`` included, which seeds its
-  ## own roots again.
+proc isWithheldSourceRootName(name: string): bool =
+  ## A name ``withheldSourceRootNames`` keeps out of an action when its value
+  ## is empty: a source root (``*_SRC``) or the record of seeded roots.
+  name.endsWith("_SRC") or name == SeededSourceEnvironmentVar
+
+proc withheldSourceRootNames*(env: openArray[string] = []): seq[string] =
+  ## The names an action launched with the declared entries ``env`` must
+  ## not have at all, removed from the environment it inherits
+  ## (``ReproCommandSpec.unsetEnv``):
+  ##
+  ##   * every source root this process seeded for its own nested compiles
+  ##     (``repro_core/source_root.seededSourceRootNames``, which ends with
+  ##     ``REPRO_BOOTSTRAP_SOURCE_ENV`` itself);
+  ##   * every inherited ``*_SRC`` that is set but empty, as an older engine
+  ##     above this one withheld it;
+  ##
+  ## unless ``env`` declares the name with a value: a value the action
+  ## declares reaches it.
+  ##
+  ## Removed, not blanked. They used to be handed to the action as ``NAME=``,
+  ## because a layer over the inherited environment can replace a variable
+  ## but not remove it, on the theory that empty reads as unset. It does
+  ## not: NimScript's ``getEnv(name, default)`` answers the default only for
+  ## an UNSET name, so io-mon's ``config.nims`` put an empty ``--path`` where
+  ## ``../nim-stackable-hooks/src`` belonged, and codetracer's ``ct-io-mon``
+  ## edge failed (measured 2026-12-07 with an engine built from reprobuild
+  ## d525c28bd5).
   ##
   ## WHY. An action inherited them, and to a project's ``config.nims`` a set
   ## ``IO_MON_SRC`` or ``CODETRACER_TRACE_FORMAT_NIM_SRC`` is a pinned tree
@@ -18548,9 +18597,34 @@ proc withheldSeededSourceRoots*(): seq[string] =
   ## unset (reprobuild-specs issue 2026-11-25-a-daemon-hosted-codetracer-
   ## build-compiles-print-trace-against-a-trace-format-copy-without-
   ## formarkerevent). A caller's own value is not a seed and still reaches
-  ## the action; a value the action declares is appended later and wins.
+  ## the action.
+  var declared: seq[string]
+  for entry in env:
+    let eq = entry.find('=')
+    if eq > 0 and eq + 1 < entry.len:
+      declared.add(entry[0 ..< eq])
   for name in seededSourceRootNames():
-    result.add(name & "=")
+    if name notin declared and name notin result:
+      result.add(name)
+  for name, value in envPairs():
+    if value.len == 0 and isWithheldSourceRootName(name) and
+        name notin declared and name notin result:
+      result.add(name)
+
+proc withholdSourceRoots(env: var seq[string]): seq[string] =
+  ## ``withheldSourceRootNames(env)``, with every entry of ``env`` that would
+  ## hand the action one of them EMPTY taken out of ``env`` as well.
+  result = withheldSourceRootNames(env)
+  var kept: seq[string]
+  for entry in env:
+    let eq = entry.find('=')
+    if eq > 0 and eq + 1 == entry.len and
+        isWithheldSourceRootName(entry[0 ..< eq]):
+      let name = entry[0 ..< eq]
+      if name notin result: result.add(name)
+      continue
+    kept.add(entry)
+  env = kept
 
 proc launchChildEnv(action: BuildAction;
                     config: BuildEngineConfig): seq[string] =
@@ -18585,9 +18659,9 @@ proc launchChildEnv(action: BuildAction;
   ## never invoke ``repro``. Any explicit ``action.env`` entry wins (appended
   ## after).
   result = @["REPROBUILD_NO_RUNQUOTA=1", "IO_MON_MUTE=1"]
-  # The engine's OWN source roots stay out of the action
-  # (``withheldSeededSourceRoots``).
-  result.add(withheldSeededSourceRoots())
+  # The engine's OWN source roots stay out of the action: they are removed
+  # from what it inherits at launch (``withheldSourceRootNames``,
+  # ``preparedRunQuotaCommand``), not set here.
   # In-Process-Monitor-Hosting P6 — **``PWD`` is the action's working
   # directory, on every launch path**, because otherwise the LAUNCHER's
   # working directory leaks into the ACTION's dependency evidence.
@@ -19322,7 +19396,17 @@ proc preparedRunQuotaCommand(action: BuildAction;
   let includePaths = partitionCompilerIncludePaths(auxPaths)
   let adjustedArgv = applyCompilerSystemIncludeArgs(nimAdjustedArgv,
     includePaths.systemDirs)
-  let deferred = deferRuntimeLibraryEnvForShell(adjustedArgv, threadedEnv)
+  var deferred = deferRuntimeLibraryEnvForShell(adjustedArgv, threadedEnv)
+  # The source roots the action must not have: removed from what it
+  # inherits, and, under the wrapped monitor, from what the monitor's
+  # command inherits too (``MonitorPayloadUnsetEnvFlag``).
+  # An isolated launch inherits nothing, but its monitor is still entered
+  # through the packaged wrapper, which fills an unset root back in.
+  let unset = withholdSourceRoots(deferred.env)
+  let payloadIndex = monitorPayloadArgIndex(deferred.argv)
+  if unset.len > 0 and payloadIndex > 0:
+    deferred.argv = wrapMonitoredPayloadWithUnsetEnv(deferred.argv,
+      payloadIndex, unset)
   ReproCommandSpec(
     argv: (if shellUmaskWrap: umaskWrappedArgv(deferred.argv)
            else: deferred.argv),
@@ -19330,7 +19414,8 @@ proc preparedRunQuotaCommand(action: BuildAction;
     env: deferred.env & cargoRustcWrapperEntries(action, deferred.env),
     stdoutLimit: config.stdoutLimit,
     stderrLimit: config.stderrLimit,
-    isolatedEnv: isolatedEnv)
+    isolatedEnv: isolatedEnv,
+    unsetEnv: unset)
 
 # ---------------------------------------------------------------------------
 # In-Process-Monitor-Hosting HM-4 — the engine hosts io-mon's consumer itself.
@@ -20342,6 +20427,9 @@ proc monitorHostRequest(action: BuildAction;
     passthroughChildStdout: true,
     passthroughChildStderr: true,
     isolateEnv: command.isolatedEnv,
+    # The source roots withheld from the action (``withheldSourceRootNames``),
+    # removed from what the hosted child inherits from this process.
+    unsetEnv: command.unsetEnv,
     # The build's inline site tables (`inline_site_tables`), the same memfd
     # the wrapped path names with `--inline-site-tables`: io-mon opens and
     # checks it itself and names its own descriptor to the tree.

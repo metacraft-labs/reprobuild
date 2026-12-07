@@ -406,7 +406,12 @@ when defined(posix):
       discard leader.waitForExit()
       leader.close()
       let member = parseInt(readFile(marker).strip())
-      defer: discard kill(Pid(member), SIGKILL)
+      # Until it is killed below, stop the member through its group, whose id
+      # stays in use while it runs; its own pid could be reused afterwards.
+      var memberKilled = false
+      defer:
+        if not memberKilled:
+          discard kill(Pid(-group), SIGKILL)
       discard first.lease.releaseCanonicalWork(removeTree = false)
       plantRecord(r.system / "k-member", identity)
       # The leader is gone; its member is not, so the tree is running.
@@ -414,6 +419,7 @@ when defined(posix):
       check tryAcquireCanonicalWork("k-member", r.system, r.user).status ==
         cwsBusy
       check kill(Pid(member), SIGKILL) == 0
+      memberKilled = true
       check waitGone(group)
       check canonicalWorkTreeVerdict(identity) == ctvGone
       var after = tryAcquireCanonicalWork("k-member", r.system, r.user)
@@ -436,12 +442,23 @@ when defined(posix):
       var root = ownGroupProcess("sleep 60 & echo $! > '" & marker &
         "'; while [ ! -e '" & go & "' ]; do sleep 0.05; done; exit 0")
       let group = processID(root)
+      # Until the member is killed below, a raising step must stop the whole
+      # group (root and member): it would outlive this binary. The group id
+      # stays in use while the member runs, so killing it names no other
+      # process.
+      var rootReaped, memberKilled = false
+      defer:
+        if not memberKilled:
+          discard kill(Pid(-group), SIGKILL)
+        if not rootReaped:
+          discard root.waitForExit()
+          root.close()
       check first.lease.recordCanonicalWorkTree(group) == ""
       writeFile(go, "")
       discard root.waitForExit()
       root.close()
+      rootReaped = true
       let member = parseInt(readFile(marker).strip())
-      defer: discard kill(Pid(member), SIGKILL)
       let why = first.lease.releaseCanonicalWork(removeTree = true)
       checkpoint(why)
       check "still has a running process" in why
@@ -453,6 +470,7 @@ when defined(posix):
       check held.status == cwsBusy
       check "still running" in held.reason
       check kill(Pid(member), SIGKILL) == 0
+      memberKilled = true
       check waitGone(group)
       var after = tryAcquireCanonicalWork("k-straggler", r.system, r.user)
       require after.status == cwsAcquired
@@ -472,10 +490,19 @@ when defined(posix):
       var root = ownGroupProcess("while [ ! -e '" & go &
         "' ]; do sleep 0.05; done; exit 0")
       let group = processID(root)
+      # A raising step below must not leave the loop (a group of its own)
+      # waiting for a go file that the cleanup deletes.
+      var rootReaped = false
+      defer:
+        if not rootReaped:
+          discard kill(Pid(-group), SIGKILL)
+          discard root.waitForExit()
+          root.close()
       check first.lease.recordCanonicalWorkTree(group) == ""
       writeFile(go, "")
       discard root.waitForExit()
       root.close()
+      rootReaped = true
       check waitGone(group)
       check first.lease.releaseCanonicalWork(removeTree = true) == ""
       check not fileExists(first.lease.keyDir / CanonicalWorkTreeRecordName)
@@ -653,16 +680,24 @@ when defined(posix):
         let go = r.base / "unknown.go"
         var root = ownGroupProcess("while [ ! -e '" & go &
           "' ]; do sleep 0.05; done; exit 0")
-        # Whatever happens below, the loop is told to end before the base
-        # directory (and the go file's place) is removed.
-        defer: (try: writeFile(go, "") except IOError: discard)
-        var identity = canonicalWorkTreeIdentityOf(processID(root))
+        let rootGroup = processID(root)
+        var rootReaped = false
+        # If a step below raises, stop and reap the loop's whole group: it is
+        # a group of its own and would outlive this binary, and the go file
+        # is deleted with the base directory before the loop can see it.
+        defer:
+          if not rootReaped:
+            discard kill(Pid(-rootGroup), SIGKILL)
+            discard root.waitForExit()
+            root.close()
+        var identity = canonicalWorkTreeIdentityOf(rootGroup)
         identity.pidNamespace = UnknownPidNamespace
         plantRecord(first.lease.keyDir, identity)
         check canonicalWorkTreeVerdict(identity) == ctvRunning
         writeFile(go, "")
         discard root.waitForExit()
         root.close()
+        rootReaped = true
         check waitGone(identity.processGroup)
         # Another reader still cannot prove it gone...
         check canonicalWorkTreeVerdict(identity) == ctvRunning

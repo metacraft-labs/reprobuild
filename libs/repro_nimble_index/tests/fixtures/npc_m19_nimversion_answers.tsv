@@ -1,0 +1,49 @@
+# NPC-M19: Nim's own answers to Nim-version conditions, recorded once with a
+# real compiler and read by test_npc_m19_nimversion_compares_as_nim_strings.
+#
+# Recorded 2026-12-07 with nixpkgs Nim 2.2.4 ("Nim Compiler Version 2.2.4
+# [Linux: amd64]", the x86_64-linux nim-wrapper-2.2.4 store path
+# 52j80135i3xw6ljl7jjbr0ybqqmgnn0q). For each version below, `nim e
+# --hints:off -d:NimMajor=<a> -d:NimMinor=<b> -d:NimPatch=<c> probe.nims`,
+# where probe.nims holds one line per condition:
+#
+#   echo NimVersion, "\t", <condition>
+#
+# NimMajor, NimMinor and NimPatch are intdefines and NimVersion is computed
+# from them, so the echoed NimVersion confirms the version each row ran at.
+# 1.9.0 and 1.10.0 are not Nim releases: they are where NimVersion, a
+# string, compares differently from the version order.
+#
+# Columns: version, condition, Nim's answer.
+1.9.0	NimVersion >= "1.9.0"	true
+1.9.0	(NimMajor, NimMinor) >= (1, 9)	true
+1.9.0	NimVersion < "1.9.0"	false
+1.9.0	NimVersion == "1.10.0"	false
+1.9.0	(NimMajor, NimMinor, NimPatch) >= (1, 9, 0)	true
+1.9.0	NimMinor >= 9	true
+1.9.0	NimVersion >= "1.10"	true
+1.9.0	"2.2.10" > NimVersion	true
+1.10.0	NimVersion >= "1.9.0"	false
+1.10.0	(NimMajor, NimMinor) >= (1, 9)	true
+1.10.0	NimVersion < "1.9.0"	true
+1.10.0	NimVersion == "1.10.0"	true
+1.10.0	(NimMajor, NimMinor, NimPatch) >= (1, 9, 0)	true
+1.10.0	NimMinor >= 9	true
+1.10.0	NimVersion >= "1.10"	true
+1.10.0	"2.2.10" > NimVersion	true
+2.2.4	NimVersion >= "1.9.0"	true
+2.2.4	(NimMajor, NimMinor) >= (1, 9)	true
+2.2.4	NimVersion < "1.9.0"	false
+2.2.4	NimVersion == "1.10.0"	false
+2.2.4	(NimMajor, NimMinor, NimPatch) >= (1, 9, 0)	true
+2.2.4	NimMinor >= 9	false
+2.2.4	NimVersion >= "1.10"	true
+2.2.4	"2.2.10" > NimVersion	false
+2.2.10	NimVersion >= "1.9.0"	true
+2.2.10	(NimMajor, NimMinor) >= (1, 9)	true
+2.2.10	NimVersion < "1.9.0"	false
+2.2.10	NimVersion == "1.10.0"	false
+2.2.10	(NimMajor, NimMinor, NimPatch) >= (1, 9, 0)	true
+2.2.10	NimMinor >= 9	false
+2.2.10	NimVersion >= "1.10"	true
+2.2.10	"2.2.10" > NimVersion	false

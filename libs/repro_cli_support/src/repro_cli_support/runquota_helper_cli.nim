@@ -50,6 +50,7 @@ proc runRunQuotaHelperOf*[T](c: T): int =
     stdoutLimit: c.stdoutLimit,
     stderrLimit: c.stderrLimit,
     isolatedEnv: c.isolatedEnv,
+    unsetEnv: c.unsetEnv,
     widthFlag: c.widthFlag)
   var memoryCap: ReproMemoryCapPolicy
   var problem = ""

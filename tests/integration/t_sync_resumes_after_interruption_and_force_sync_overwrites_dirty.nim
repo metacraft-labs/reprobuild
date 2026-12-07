@@ -5,15 +5,17 @@
 ##
 ## (a) RESUME. A multi-repo sync interrupted partway must be safely
 ##     re-runnable. We run a 3-repo clone sync, then simulate an
-##     interruption that left ONE repo incomplete (its checkout deleted /
-##     half-populated with no ``.git`` and no receipt) while the others
-##     finished. A re-run must:
+##     interruption that left ONE repo incomplete (no checkout and no
+##     receipt, only the clone's half-populated staging directory) while
+##     the others finished. A re-run must:
 ##       - NOT redo the completed repos (a sentinel dropped into a
 ##         finished checkout survives — the completed repos' clone
 ##         receipts persist and the planner classifies them as
 ##         clean-at-locked / noop rather than re-cloning), and
 ##       - finish the incomplete repo (re-clone it to the locked SHA,
-##         cleaning up a half-cloned non-git leftover dir), so the final
+##         deleting the interrupted clone's staging directory — the only
+##         thing a clone deletes, CLI/sync.md § "Automatic cloning of
+##         missing repositories"), so the final
 ##         state equals an uninterrupted sync (all repos at the locked
 ##         SHA).
 ##     Falsifiable: if resume redid the completed repos the sentinel
@@ -202,12 +204,14 @@ suite "RA-16 — resumable sync + --force-sync":
       let repo0InodeBefore = gitConfigInode(workspaceRoot / "repo0")
       let repo2InodeBefore = gitConfigInode(workspaceRoot / "repo2")
 
-      # Simulate the interruption: repo1 left HALF-CLONED — a directory
-      # with no ``.git`` and no receipt (a partial clone artifact). The
-      # re-run must clean it up and re-clone repo1, untouched-skip 0 and 2.
+      # Simulate the interruption: repo1 left HALF-CLONED — no checkout and
+      # no receipt, only the half-written staging directory the clone works
+      # in before renaming it into place. The re-run must delete that
+      # staging directory and re-clone repo1, untouched-skip 0 and 2.
+      let staging = workspaceRoot / ".repo1.repro-clone-staging"
       removeDir(workspaceRoot / "repo1")
-      createDir(workspaceRoot / "repo1")
-      writeFile(workspaceRoot / "repo1" / "partial.tmp", "half-written\n")
+      createDir(staging)
+      writeFile(staging / "partial.tmp", "half-written\n")
 
       # Re-run (resume): same workspace root → same engine cache root.
       block:
@@ -227,6 +231,7 @@ suite "RA-16 — resumable sync + --force-sync":
         # Incomplete repo finished: re-cloned, half-clone leftover gone.
         check dirExists(workspaceRoot / "repo1" / ".git")
         check not fileExists(workspaceRoot / "repo1" / "partial.tmp")
+        check not dirExists(staging)
         check headOf(gitBin, workspaceRoot / "repo1") == lockedShas[1]
 
         # The report shows the completed repos as clean noops on the

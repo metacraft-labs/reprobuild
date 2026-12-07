@@ -60,6 +60,9 @@ suite "Spec-Implementation M2d: variant-feature-flag fixture e2e":
 
   test "default variant value resolves to true":
     let sol = lastSolverSolution()
+    if sol.variants.getOrDefault("enableTLS") != "true":
+      checkpoint("REPRO_VARIANTS=[" & getEnv("REPRO_VARIANTS") &
+        "] solved variants: " & $sol.variants)
     check sol.variants["enableTLS"] == "true"
 
   test "TLS arm registered with the right gate":

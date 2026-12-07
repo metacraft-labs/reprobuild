@@ -22,7 +22,8 @@
 ##   (`engineSourceRootSeeds` then `seedSourcePackageEnvironment`), so the
 ##   value is recorded as the engine's own and a caller's value still wins.
 ## * The build engine withholds every seeded root from the actions it
-##   launches (`withheldSeededSourceRoots`), and never a caller's.
+##   launches (`withheldSourceRootNames`: removed, not blanked), and never a
+##   caller's.
 
 import std/[os, strutils, unittest]
 
@@ -85,15 +86,15 @@ suite "a packaged repro keeps project-visible source roots private":
     check "IO_MON_SRC" in seededSourcePackageEnvironmentNames()
     check "SHM_GSET_SRC" notin seededSourcePackageEnvironmentNames()
 
-    let withheld = withheldSeededSourceRoots()
+    let withheld = withheldSourceRootNames()
     checkpoint("withheld: " & withheld.join(" "))
-    check "IO_MON_SRC=" in withheld
-    check "SHM_GSET_SRC=" notin withheld
+    check "IO_MON_SRC" in withheld
+    check "SHM_GSET_SRC" notin withheld
     for entry in withheld:
-      check entry.endsWith("=")
+      check '=' notin entry
 
-    # An inner repro, started by an action with the root blanked, seeds its
-    # own again: empty counts as unset.
+    # An inner repro, started by an older engine's action with the root
+    # blanked, seeds its own again: empty counts as unset.
     putEnv("IO_MON_SRC", "")
     delEnv(SeededSourceEnvironmentVar)
     seedSourcePackageEnvironment(engineSourceRootSeeds())

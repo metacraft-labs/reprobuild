@@ -123,6 +123,15 @@ type
       ## action that declares its whole environment
       ## (``BuildAction.isolateHostEnvironment``). Carried through the helper's
       ## argv as ``--isolated-env``.
+    unsetEnv*: seq[string]
+      ## Names removed from the inherited environment before ``env`` is
+      ## layered over it, so the child does not have them at all. A layer
+      ## can only replace a variable; this is how the build engine keeps the
+      ## source roots it seeded for its own compiles out of an action
+      ## (``repro_build_engine.withheldSourceRootNames``) instead of handing
+      ## it an empty value, which `getEnv(name, default)` reads as set.
+      ## Ignored when ``isolatedEnv`` is on. Carried through the helper's
+      ## argv as ``--unset-env``.
     widthFlag*: string
       ## How the command takes a parallelism width, for a child that does not
       ## take jobserver tokens: ``--test-threads`` (Rust's libtest, nextest),
@@ -1122,7 +1131,16 @@ proc launchSpec(command: ReproCommandSpec): CommandSpec =
   ## layering: the declared entries still win, and what leaks through is only
   ## what the lookup would have seen anyway. Keys stay sound either way,
   ## because an action is keyed on the variables it was OBSERVED reading.
-  when compiles(commandSpec(["x"], inheritEnv = false)):
+  when compiles(commandSpec(["x"], inheritEnv = false, unsetEnv = ["x"])):
+    commandSpec(
+      command.argv,
+      cwd = command.cwd,
+      env = command.env,
+      stdoutLimit = command.stdoutLimit,
+      stderrLimit = command.stderrLimit,
+      inheritEnv = not command.isolatedEnv,
+      unsetEnv = command.unsetEnv)
+  elif compiles(commandSpec(["x"], inheritEnv = false)):
     commandSpec(
       command.argv,
       cwd = command.cwd,
@@ -1196,6 +1214,8 @@ proc helperCliArgs*(request: ReproResourceRequest;
     result.add(HelperFlags.memoryCap & "=" & capArg)
   for entry in command.env:
     result.add(HelperFlags.env & "=" & entry)
+  for name in command.unsetEnv:
+    result.add(HelperFlags.unsetEnv & "=" & name)
   result.add("--")
   result.add(command.argv)
 

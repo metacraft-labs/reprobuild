@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22874,
-      "suite": 5380
+      "case": 22899,
+      "suite": 5384
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27226,
+      "nim-unittest": 27255,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28254,
+    "itemsTotal": 28283,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22874,
-    "casesAddressableThroughTheSurface": 21552,
+    "caseItemsInCatalog": 22899,
+    "casesAddressableThroughTheSurface": 21577,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22845,
+    "distinctCaseIdentities": 22870,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3470,
-      "compared": 3479,
+      "agree": 3474,
+      "compared": 3483,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3479,
+    "sourcesAddressableThroughTheSurface": 3483,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3487,
-    "trackedStaticCaseCount": 21968
+    "trackedNimSuiteSources": 3491,
+    "trackedStaticCaseCount": 21993
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "49a5638c9c0506a562e7dfd08edb2445048b35adfc03162425a305264ed13838"
+    "sha256": "144226b620363b7a13c28acd85bd96459db7d19210d7abe32fce17f7ee3c91a8"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -778,6 +778,7 @@
     "libs/repro_build_engine/tests/t_whole_graph_prefix_warm_state_reaches_the_scheduler.nim",
     "libs/repro_build_engine/tests/t_whole_graph_shortcut_matches_per_edge_verdict.nim",
     "libs/repro_build_engine/tests/t_windows_level1_kill_before_flush_canary.nim",
+    "libs/repro_build_engine/tests/t_withheld_source_roots_reach_no_action_empty.nim",
     "libs/repro_build_engine/tests/t_workspace_declaring_nothing_unchanged.nim",
     "libs/repro_build_engine/tests/t_zero_evidence_edge_is_not_cacheable.nim",
     "libs/repro_build_engine/tests/t_zero_output_edge_is_cacheable.nim",
@@ -1484,6 +1485,8 @@
     "libs/repro_nimble_index/tests/test_npc_m14_nim_condition_without_nim_is_excluded.nim",
     "libs/repro_nimble_index/tests/test_npc_m14_nim_version_condition_decided_by_solver.nim",
     "libs/repro_nimble_index/tests/test_npc_m14_old_reader_refuses_new_condition_kinds.nim",
+    "libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim",
+    "libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim",
     "libs/repro_nimble_index/tests/test_npc_m3_reads_only_needed_shards.nim",
     "libs/repro_nimble_index/tests/test_npc_m3_shard_decoder_is_bounded_and_fail_closed.nim",
     "libs/repro_nimble_index/tests/test_npc_m3_shard_hash_mismatch_refused.nim",
@@ -2739,6 +2742,7 @@
     "tests/integration/t_default_projects_auto_layer_on_fresh_workspace.nim",
     "tests/integration/t_default_target_floor_is_conservative.nim",
     "tests/integration/t_delegated_build_outputs_restore.nim",
+    "tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim",
     "tests/integration/t_dependency_lists_resolve_reprobuild_packages_interface.nim",
     "tests/integration/t_dependency_report_and_converter_paths.nim",
     "tests/integration/t_der_nesting_is_bounded_by_the_parent.nim",
