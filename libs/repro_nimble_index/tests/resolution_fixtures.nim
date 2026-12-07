@@ -25,11 +25,15 @@ proc resolve*(packages: seq[PackageEnvelope];
               platform = LinuxAmd64;
               options = NimbleSolveOptions(excludeNewer: -1);
               nimVersions: seq[string] = @[];
-              preference = vpNone): Resolved =
+              preference = vpNone;
+              nimRange = ">=0.0.0";
+              nimReported = initTable[string, string]()): Resolved =
   ## Resolve ``roots`` (name, range) for a project package `app` against
   ## an index of ``packages``. With ``nimVersions``, the project also
   ## declares the `nim` toolchain package with those candidates (and the
-  ## solve is one that declares `nim`, ``NimbleSolveOptions.nimDeclared``).
+  ## solve is one that declares `nim`, ``NimbleSolveOptions.nimDeclared``),
+  ## required by `app` under ``nimRange``; ``nimReported`` is the version
+  ## each candidate's compiler reports, as the toolchain package records it.
   let built = buildIndex(buildInput(packages))
   var idx = openIndex(memorySource(objectTable(built)), built.rootId)
   var names: seq[string]
@@ -46,11 +50,11 @@ proc resolve*(packages: seq[PackageEnvelope];
   var decls = @[app]
   if nimVersions.len > 0:
     decls.add newPackage("nim", nimVersions)
-    app.depends.add newDependency("nim", ">=0.0.0")
+    app.depends.add newDependency("nim", nimRange)
     decls[0] = app
   decls.add lowerToSolver(result.input,
     toolchainNim = (if nimVersions.len > 0: "nim" else: ""),
-    nimVersions = nimVersions)
+    nimVersions = nimVersions, nimReported = nimReported)
   try:
     let sol = solve(NoVariants, decls, preference)
     for k, v in sol.packages:

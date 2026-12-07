@@ -332,14 +332,38 @@ const ExactVersionRangePrefix* = "#"
   ## such a string; it parses as no semver version, so no ordinary range
   ## admits it, and only a requirement that names it selects it.
 
+const ExactSpellingRangePrefix* = "#="
+  ## NPC-M19 — ``#=<text>`` admits exactly the candidate spelled ``<text>``,
+  ## whatever the package's scheme and whether or not ``<text>`` parses in
+  ## it (`2.2.4.1`, `2.3.1-rc1`, `devel` and `#head` alike);
+  ## ``#=<a>|<b>|...`` admits the candidates spelled as any of them, and
+  ## ``#=`` alone admits none. A Nim gate depends on the `nim` toolchain
+  ## package at exactly one of its candidate spellings this way, and a
+  ## record's `nim` range on the set of them it admits. No candidate is
+  ## spelled with a leading ``#=``, and none contains ``|``.
+
+const ExactSpellingSeparator* = '|'
+
+const AnySpellingRange* = "#*"
+  ## NPC-M19 — admits every candidate, whatever its spelling: the edge from
+  ## a Nimble candidate to its Nim gate, whose versions are the `nim`
+  ## toolchain package's spellings. No candidate is spelled ``#*``.
+
 proc rangeAdmits*(rangeText, version: string;
                   scheme = vsSemver): bool =
   ## Does the dependency range ``rangeText`` admit candidate ``version``?
-  ## An exact pseudo-version range (``#...``) admits the candidate spelled
-  ## the same; any other range is read in ``scheme``: a semver range, or
-  ## under ``vsNimble`` a range in Nimble's order (``nimble_versions``). A
-  ## candidate or range that does not parse is admitted by nothing (the
-  ## encoder's historical rule, kept).
+  ## ``#*`` admits every candidate and ``#=<a>|<b>`` those spelled ``<a>``
+  ## or ``<b>``; an exact pseudo-version range (``#...``) admits the
+  ## candidate spelled the same; any other range is read in ``scheme``: a
+  ## semver range, or under ``vsNimble`` a range in Nimble's order
+  ## (``nimble_versions``). A candidate or range that does not parse is
+  ## admitted by nothing (the encoder's historical rule, kept).
+  if rangeText == AnySpellingRange:
+    return true
+  if rangeText.startsWith(ExactSpellingRangePrefix):
+    let listed = rangeText[ExactSpellingRangePrefix.len .. ^1]
+    return listed.len > 0 and
+      version in listed.split(ExactSpellingSeparator)
   if rangeText.startsWith(ExactVersionRangePrefix):
     return version == rangeText
   if scheme == vsNimble:

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22878,
-      "suite": 5378
+      "case": 22887,
+      "suite": 5380
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27228,
+      "nim-unittest": 27239,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28256,
+    "itemsTotal": 28267,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,21 +484,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22878,
-    "casesAddressableThroughTheSurface": 21556,
+    "caseItemsInCatalog": 22887,
+    "casesAddressableThroughTheSurface": 21565,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22849,
+    "distinctCaseIdentities": 22858,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3471,
-      "compared": 3480,
+      "agree": 3473,
+      "compared": 3482,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3480,
+    "sourcesAddressableThroughTheSurface": 3482,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3488,
-    "trackedStaticCaseCount": 21972
+    "trackedNimSuiteSources": 3490,
+    "trackedStaticCaseCount": 21981
   },
   "schemaVersion": 2,
   "surface": {
@@ -1484,6 +1484,8 @@
     "libs/repro_nimble_index/tests/test_npc_m14_nim_condition_without_nim_is_excluded.nim",
     "libs/repro_nimble_index/tests/test_npc_m14_nim_version_condition_decided_by_solver.nim",
     "libs/repro_nimble_index/tests/test_npc_m14_old_reader_refuses_new_condition_kinds.nim",
+    "libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim",
+    "libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim",
     "libs/repro_nimble_index/tests/test_npc_m3_reads_only_needed_shards.nim",
     "libs/repro_nimble_index/tests/test_npc_m3_shard_decoder_is_bounded_and_fail_closed.nim",
     "libs/repro_nimble_index/tests/test_npc_m3_shard_hash_mismatch_refused.nim",

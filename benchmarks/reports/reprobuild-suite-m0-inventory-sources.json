@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3488,
-    "pureUnitConsolidationGroups": 101,
-    "pureUnitTests": 878,
+    "nimTestBinaries": 3490,
+    "pureUnitConsolidationGroups": 103,
+    "pureUnitTests": 880,
     "staticallyDetectedRuntimeCompilerFlowTests": 170,
-    "testEntries": 3552
+    "testEntries": 3554
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -798,6 +798,35 @@
       "sources": [
         "libs/repro_nimble_index/tests/t_nimble_index_codec_and_view.nim",
         "libs/repro_nimble_index/tests/test_npc_m14_nim_condition_without_nim_is_excluded.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_nimble_index",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "sources": [
+        "libs/repro_nimble_index/tests/t_nimble_resolution_lowers_to_the_solver.nim",
+        "libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_nimble_index",
+        "repro_nimble_reader",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "sources": [
+        "libs/repro_nimble_index/tests/test_npc_every_tag_has_its_own_requires.nim",
+        "libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1944,7 +1973,7 @@
       "graph-fixture": 33,
       "integration": 2005,
       "platform/destructive": 214,
-      "pure unit": 878,
+      "pure unit": 880,
       "unclassified": 422
     },
     "graphOwnedTestArtifacts": [
@@ -2165,9 +2194,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3488,
+    "nimTestBinaryCount": 3490,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3552
+    "testEntryCount": 3554
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -28345,6 +28374,43 @@
       "source": "libs/repro_nimble_index/tests/test_npc_m14_old_reader_refuses_new_condition_kinds.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m19_nim_gate_offers_every_nim_version_spelling",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_index",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m19_nimversion_compares_as_nim_strings",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_index",
+        "repro_nimble_reader",
+        "repro_solver"
+      ],
+      "owner": "libs/repro_nimble_index",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

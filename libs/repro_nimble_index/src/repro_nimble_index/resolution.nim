@@ -68,14 +68,19 @@ proc gateDecl(name: string; versions: seq[(string, seq[DependencyDecl])]):
     result.versionDepends.add newVersionDependencies(version, all)
 
 proc lowerToSolver*(input: NimbleSolverInput; toolchainNim = "";
-                    nimVersions: seq[string] = @[]): seq[PackageDecl] =
+                    nimVersions: seq[string] = @[];
+                    nimReported = initTable[string, string]()):
+    seq[PackageDecl] =
   ## The solver declarations of a Nimble closure (see the module header).
   ## ``toolchainNim`` names the project's `nim` toolchain package when the
   ## solve declares one, and ``nimVersions`` are its candidate versions:
   ## each candidate's `nim` ranges become per-version dependencies on it,
   ## so the chosen Nim satisfies every chosen record, and a candidate whose
   ## requirements or `nim` ranges depend on the Nim version also depends on
-  ## its Nim gate, which mirrors ``nimVersions``. Without one the ranges
+  ## its Nim gate, which mirrors ``nimVersions`` -- every spelling, its
+  ## fields derived by ``nimGateCandidate`` with ``nimReported`` (candidate
+  ## spelling -> the version that compiler reports, when the toolchain
+  ## package records one). Without one the ranges
   ## constrain nothing here (the toolchain is not solved in this lock), and
   ## ``solverInput`` has already excluded every candidate with a Nim-version
   ## condition (`nim-version-unknown`; ``NimbleSolveOptions.nimDeclared``).
@@ -102,16 +107,17 @@ proc lowerToSolver*(input: NimbleSolverInput; toolchainNim = "";
       if toolchainNim.len > 0:
         for r in nimOf.getOrDefault(version):
           if r.len > 0:
-            all.add newDependency(toolchainNim, r)
+            all.add newDependency(toolchainNim,
+              nimRangeOverToolchain(r, nimVersions, nimReported))
         for c in pkg.candidates:
           if c.offered and c.version == version and c.candidateNimGated:
             let gate = nimGateIdentity(pkg.identity, version)
-            all.add newDependency(gate, AnyVersionRange)
+            all.add newDependency(gate, AnySpellingRange)
             var reqs: seq[SolverRequirement]
             for r in c.requires:
               if r.nimGated: reqs.add r
             gates.add gateDecl(gate, nimGateVersionDependencies(input, reqs,
-              c.nimGatedNim, toolchainNim, nimVersions))
+              c.nimGatedNim, toolchainNim, nimVersions, nimReported))
             break
       if all.len > 0:
         decl.versionDepends.add newVersionDependencies(version, all)
@@ -137,9 +143,9 @@ proc lowerToSolver*(input: NimbleSolverInput; toolchainNim = "";
               let g = featureNimGated(c, f)
               if g.len > 0:
                 let gate = nimGateIdentity(decl.name, version)
-                all.add newDependency(gate, AnyVersionRange)
+                all.add newDependency(gate, AnySpellingRange)
                 gates.add gateDecl(gate, nimGateVersionDependencies(input, g,
-                  @[], toolchainNim, nimVersions))
+                  @[], toolchainNim, nimVersions, nimReported))
               break
         decl.versionDepends.add newVersionDependencies(version, all)
       result.add decl
@@ -190,9 +196,12 @@ type
       ## the identities of the chosen Nimble packages this version requires
 
 proc chosenNimblePackages*(input: NimbleSolverInput;
-                           chosen: Table[string, string]): seq[ChosenNimble] =
+                           chosen: Table[string, string];
+                           nimReported = initTable[string, string]()):
+    seq[ChosenNimble] =
   ## The record of every Nimble package ``chosen`` (a solution's
-  ## identity -> version table) assigns, sorted by name.
+  ## identity -> version table) assigns, sorted by name. ``nimReported`` is
+  ## the table ``lowerToSolver`` was given.
   for pkg in input.packages:
     if pkg.identity notin chosen: continue
     let v = chosen[pkg.identity]
@@ -221,11 +230,11 @@ proc chosenNimblePackages*(input: NimbleSolverInput;
           else:
             reqs = featureNimGated(c, owner[pkg.identity.len + 1 .. ^2])
           let n = chosen[gate]
-          let nv = nimVersionValueOf(n)
-          if nv.isNone: continue
+          let nv = nimGateCandidate(n, nimReported)
+          if not nv.ok: continue
           var active: seq[SolverRequirement]
           for r in reqs:
-            if activeOn(r.entry.condition, input.platform, nv):
+            if activeOn(r.entry.condition, input.platform, some(nv.value)):
               active.add r
           edges.add (v, lowered(input, active))
         for (version, ds) in edges:

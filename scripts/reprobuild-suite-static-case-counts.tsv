@@ -990,6 +990,8 @@ libs/repro_nimble_index/tests/test_npc_m11_shard_and_root_decoder_fuzz.nim	nim	1
 libs/repro_nimble_index/tests/test_npc_m14_nim_condition_without_nim_is_excluded.nim	nim	4
 libs/repro_nimble_index/tests/test_npc_m14_nim_version_condition_decided_by_solver.nim	nim	6
 libs/repro_nimble_index/tests/test_npc_m14_old_reader_refuses_new_condition_kinds.nim	nim	6
+libs/repro_nimble_index/tests/test_npc_m19_nim_gate_offers_every_nim_version_spelling.nim	nim	6
+libs/repro_nimble_index/tests/test_npc_m19_nimversion_compares_as_nim_strings.nim	nim	3
 libs/repro_nimble_index/tests/test_npc_m3_reads_only_needed_shards.nim	nim	4
 libs/repro_nimble_index/tests/test_npc_m3_shard_decoder_is_bounded_and_fail_closed.nim	nim	9
 libs/repro_nimble_index/tests/test_npc_m3_shard_hash_mismatch_refused.nim	nim	6

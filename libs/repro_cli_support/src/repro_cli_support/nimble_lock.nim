@@ -284,6 +284,11 @@ proc prepareNimbleSolve*(projectRoot: string; packages: var seq[PackageDecl];
         ", the origin the " & a.get.what & " at " & a.get.at & " accepts"
   let decls = lowerToSolver(result.input,
     toolchainNim = (if hasNim: "nim" else: ""), nimVersions = nimVersions)
+  # A `nim` candidate whose fields cannot be derived is offered by no Nim
+  # gate; when the solve has a gate, say which and why (NPC-M19).
+  if decls.anyIt(it.name.isNimGateIdentity):
+    result.notes.add nimGateRefusals(nimVersions,
+      initTable[string, string]())
   for p in packages.mitems:
     for d in p.depends.mitems:
       d = canonicalRequirement(result.input, d)
@@ -855,6 +860,11 @@ proc nimVersionRefusals*(report: NimbleSourcesReport; nimVersion: string):
       if decideOn(nodes, platform) != tUnknown:
         continue
       let cond = "`" & renderCondition(nodes) & "` (" & what & ")"
+      if solved.isNone and report.solvedNim.len > 0:
+        result.add who & ": " & cond & " depends on the Nim version, and " &
+          "the Nim the lock was solved for cannot be read: " &
+          deriveNimVersion(report.solvedNim).reason
+        continue
       if solved.isNone:
         result.add who & ": " & cond & " depends on the Nim version, and " &
           "the lock records no Nim it was solved for: declare `uses: nim` " &
