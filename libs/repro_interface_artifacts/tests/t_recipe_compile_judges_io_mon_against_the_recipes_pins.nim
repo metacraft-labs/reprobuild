@@ -432,6 +432,28 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     checkpoint("scoped refusal: " & scopedRefusal)
     check scopedRefusal == ""
     check ("--path:" & fx.wsSrc("io-mon")) in scoped.flags
+    # And through the build's own scope, as `repro build` sets it for every
+    # compile it runs in-process (`enterBuildProjectRoot`): the outermost
+    # build wins, so a producer's own sub-build keeps its consumer.
+    let outer = enterBuildProjectRoot(fx.project)
+    check outer == ""
+    let nested = enterBuildProjectRoot(fx.ws / "producer")
+    check buildProjectRoot() == fx.project
+    var inBuild: SiblingPackagePaths
+    var inBuildRefusal = ""
+    try:
+      inBuild = bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.ws,
+        fx.identity, recipeConfigurationWorkspaceRoots(producerRecipe),
+        recipeRepositoryRoot(producerRecipe))
+    except SiblingSourceUnavailableError as err:
+      inBuildRefusal = err.msg
+    finally:
+      leaveBuildProjectRoot(nested)
+      leaveBuildProjectRoot(outer)
+    checkpoint("in-build refusal: " & inBuildRefusal)
+    check inBuildRefusal == ""
+    check ("--path:" & fx.wsSrc("io-mon")) in inBuild.flags
+    check buildProjectRoot() == ""
 
   test "a producer and a consumer that pin nothing are judged against the engine's pins":
     fx = makeFixture()

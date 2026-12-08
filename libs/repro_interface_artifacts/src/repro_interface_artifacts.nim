@@ -6121,6 +6121,23 @@ var currentBuildProjectRoot {.threadvar.}: string
   ## (`repro build`'s project root, handed to the extraction helper as
   ## `--build-project-root`). "" otherwise.
 
+proc buildProjectRoot*(): string =
+  ## The project the running build is for (`currentBuildProjectRoot`), ""
+  ## outside a build.
+  currentBuildProjectRoot
+
+proc enterBuildProjectRoot*(root: string): string =
+  ## Marks ``root`` as the project the running build is for, unless an outer
+  ## build already set one (a producer's own sub-build keeps its consumer).
+  ## Answers the previous value, for `leaveBuildProjectRoot`.
+  result = currentBuildProjectRoot
+  if currentBuildProjectRoot.len == 0:
+    currentBuildProjectRoot = root
+
+proc leaveBuildProjectRoot*(previous: string) =
+  ## Restores what `enterBuildProjectRoot` answered.
+  currentBuildProjectRoot = previous
+
 template withBuildProjectRoot*(root: string; body: untyped) =
   ## Run ``body`` with ``root`` as the project the build is for
   ## (`currentBuildProjectRoot`), so the recipe compiles it runs judge a

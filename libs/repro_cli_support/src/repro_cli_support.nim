@@ -14786,6 +14786,15 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   let outDir = outputDirForTarget(parsedTarget, workRoot)
   result.modulePath = modulePath
   result.projectRoot = projectRootForModule(modulePath)
+  # The project this build is for, for every recipe compile the build runs
+  # in this process: a cross-repo producer's sibling its own repository does
+  # not pin is judged against this project's pin (`siblingPinAuthority`).
+  # The extraction edge computes its compile command here before its helper
+  # runs, so scoping only the helper left that resolution judging isonim's
+  # io-mon against the engine's pin (measured 2026-12-08, engine built from
+  # reprobuild 1d59429390). The outermost build wins.
+  let savedBuildProjectRoot = enterBuildProjectRoot(result.projectRoot)
+  defer: leaveBuildProjectRoot(savedBuildProjectRoot)
   result.outDir = outDir
   # Local copy: the failure-report closure below must not capture ``result``.
   let reportProjectRoot = result.projectRoot
@@ -16321,7 +16330,7 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
                 # The consumer: a sibling the producer's own repository does
                 # not pin is judged against the pin of the project this build
                 # is for (`withBuildProjectRoot`).
-                buildProjectRoot = result.projectRoot,
+                buildProjectRoot = buildProjectRoot(),
                 bypassRunQuota = bypassRunQuota,
                 fallbackToRunQuotaBypass = fallbackToRunQuotaBypass,
                 forceRebuild = forceRebuild,
