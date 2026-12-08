@@ -1482,6 +1482,12 @@
 ##                                            engine left root-owned is not
 ##                                            handed back to the shipping
 ##                                            user (A11 round 29)
+## ``legacy-left-read-by-path``               root reads the legacy-left mark by
+##                                            path, following a link and
+##                                            blocking on a FIFO (A11 round 30)
+## ``enrol-outbox-chmod-by-path``             the enrolment chmods the shipping
+##                                            outbox by path, through a link
+##                                            its owner planted (A11 round 30)
 ## ``egress-units-unhardened``                the egress units carry no MDWE or
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
@@ -2698,6 +2704,8 @@ const
                           "legacy-move-ignores-confined-lock",
                           "confined-lock-root-owned",
                           "ship-lock-repair-skipped",
+                          "legacy-left-read-by-path",
+                          "enrol-outbox-chmod-by-path",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
                           "egress-check-filter-without-network-io",

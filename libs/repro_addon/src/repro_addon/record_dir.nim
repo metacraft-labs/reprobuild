@@ -795,6 +795,81 @@ proc ensureDelegatedStateFile*(state, name: string; mode = 0o600) =
     if fchmod(fd, Mode(mode)) != 0:
       raiseOSError(osLastError(), "chmod " & state / name)
 
+type DelegatedCount* = object
+  ## A small count a root writer keeps under a dynamic user's state
+  ## directory (``readDelegatedCount``).
+  absent*: bool     ## the directory or the file is not there
+  value*: int       ## the count, when ``ok``
+  ok*: bool         ## a regular file holding a decimal count
+  why*: string      ## when neither ``absent`` nor ``ok``: what was there
+
+const DelegatedCountMaxBytes = 64
+  ## A count is a few digits and a newline; anything longer is not one.
+
+proc readDelegatedCount*(state, sub, name: string): DelegatedCount =
+  ## ``state/sub/name`` read as a decimal count, reached the way a root
+  ## writer reaches the delegated directories (``openDelegatedState``): the
+  ## state directory by ``O_NOFOLLOW`` from its root-owned parent, ``sub``
+  ## by ``O_NOFOLLOW|O_DIRECTORY`` from that, and the file
+  ## ``O_NOFOLLOW|O_NONBLOCK`` from that, required to be a regular file and
+  ## read up to ``DelegatedCountMaxBytes``. The directory's owner (the
+  ## shipping unit's dynamic user) can replace ``sub`` or plant anything
+  ## under ``name``; a FIFO must not block root, a link must not be
+  ## followed (to ``/dev/zero``: an unbounded read), and neither must read
+  ## as a count (A11 round 30, F1). Never raises: what is there is said in
+  ## the result, and the caller decides what anything but a count means.
+  try:
+    let sfd = openDelegatedState(state, create = false)
+    if sfd < 0: return DelegatedCount(absent: true)
+    defer: discard posix.close(sfd)
+    let dfd = openatC(sfd, sub.cstring, O_RDONLY or ODirectory or ONoFollow or
+                      O_CLOEXEC)
+    if dfd < 0:
+      if errno == ENOENT: return DelegatedCount(absent: true)
+      return DelegatedCount(why: state / sub & ": " & $strerror(errno))
+    defer: discard posix.close(dfd)
+    let fd = openatC(dfd, name.cstring, O_RDONLY or O_CLOEXEC or ONoFollow or
+                     ONonBlock)
+    if fd < 0:
+      if errno == ENOENT: return DelegatedCount(absent: true)
+      return DelegatedCount(why: state / sub / name & ": " & $strerror(errno))
+    defer: discard posix.close(fd)
+    var st: Stat
+    if fstat(fd, st) != 0 or not S_ISREG(st.st_mode):
+      return DelegatedCount(why: state / sub / name & " is not a regular file")
+    var buf = newString(DelegatedCountMaxBytes + 1)
+    var got = 0
+    while got < buf.len:
+      let n = posix.read(fd, addr buf[got], buf.len - got)
+      if n < 0:
+        if errno == EINTR: continue
+        return DelegatedCount(why: state / sub / name & ": " & $strerror(errno))
+      if n == 0: break
+      got += n
+    if got > DelegatedCountMaxBytes:
+      return DelegatedCount(why: state / sub / name & " is longer than a count")
+    buf.setLen(got)
+    try:
+      let v = parseInt(buf.strip())
+      if v < 0: return DelegatedCount(why: state / sub / name & " holds a negative count")
+      DelegatedCount(ok: true, value: v)
+    except ValueError:
+      DelegatedCount(why: state / sub / name & " holds no count")
+  except CatchableError as e:
+    DelegatedCount(why: state / sub / name & ": " & e.msg)
+
+proc ensureDelegatedDir*(state, name: string) =
+  ## ``state/name`` a directory, made 0700 when absent, reached without
+  ## following a link (``openDelegatedState``, then ``O_NOFOLLOW``): a name
+  ## the state directory's owner replaced with a link is refused, never
+  ## created through, and no mode is changed through it (A11 round 30: the
+  ## enrolment's ``chmod`` by path followed a link the shipping user could
+  ## plant at its outbox's place).
+  let sfd = openDelegatedState(state, create = true)
+  defer: discard posix.close(sfd)
+  let dfd = openOrMakeDirAt(sfd, name, state / name)
+  discard posix.close(dfd)
+
 proc delegatedStateFileExists*(state, name: string): bool =
   ## Whether ``state/name`` exists (as anything: judged without following a
   ## link), ``state`` reached as ``writeDelegatedStateFile`` reaches it.
