@@ -9,7 +9,9 @@
 ## nothing of the tool (it is installed through the tool's own, documented
 ## wrapper hook).
 
-import std/[algorithm, os, osproc, strutils]
+import std/[algorithm, json, os, osproc, strutils, tempfiles]
+
+import runquota_client
 
 import repro_test_support
 
@@ -17,6 +19,8 @@ type
   PrivateDaemon* = object
     process*: owned(Process)
     socket*: string
+    configDir*: string
+      ## The daemon's private host configuration (see `startPrivateDaemon`).
 
   Event = tuple[at: int64, delta: int]
 
@@ -26,6 +30,27 @@ proc pathPresent(path: string): bool =
     true
   except OSError:
     false
+
+proc stop*(daemon: var PrivateDaemon)
+
+type GrantPolicy = tuple[cpuLimitMilli: int, cpuPressureSource: string]
+
+proc grantPolicy(): GrantPolicy =
+  ## What, besides its budget, decides the width the daemon on
+  ## `RUNQUOTA_SOCKET` grants, from its `status` inspection: the most CPU it
+  ## will grant (`cpu_grant_limit_milli`: the budget raised by any admission
+  ## oversubscription in force) and the CPU pressure (PSI) file its pressure
+  ## gate reads (`admission_prediction.cpu_pressure.source`).
+  var client = connectDefault()
+  defer: client.close()
+  let status = parseJson(client.inspectionJson("status"))
+  let source = status{"admission_prediction", "cpu_pressure", "source"}
+  if not status.hasKey("cpu_grant_limit_milli") or source.isNil or
+      source.kind != JString:
+    raise newException(ValueError, "runquotad status names no " &
+      "cpu_grant_limit_milli or CPU pressure source: " & $status)
+  (cpuLimitMilli: status["cpu_grant_limit_milli"].getInt(),
+   cpuPressureSource: source.getStr())
 
 proc startPrivateDaemon*(repoRoot: string; cpuMilli: int;
                          observationDb = ""): PrivateDaemon =
@@ -37,14 +62,35 @@ proc startPrivateDaemon*(repoRoot: string; cpuMilli: int;
   ## `capture` measurement on, so that finished leases are recorded and the
   ## aggregate table is published (the daemon is otherwise run with
   ## `--no-write-stats`, off the host-wide store).
+  ##
+  ## The daemon reads a private host configuration that sets nothing, never
+  ## the host's own (`/etc/runquota/runquotad.toml` on Linux). That file
+  ## carries the host's admission policy, and an `admission.oversubscription`
+  ## in it lets the daemon grant more CPU than `cpuMilli`: with the
+  ## oversubscription of "1" a fleet host sets, a 2000 mCPU budget granted a
+  ## sized cargo edge `-j 4`.
+  ##
+  ## Its CPU pressure gate does not read the host's pressure either. While the
+  ## host's `/proc/pressure/cpu` average is above the gate's threshold, the
+  ## daemon grants a width range only its minimum, and on a busy host a sized
+  ## nextest edge was granted one slot of two and ran one test at a time.
+  ## The gate reads a private pressure file instead (`cpuPressure`).
+  ##
+  ## The case's budget must be the whole of what can be granted, so the
+  ## daemon is checked for both before it is returned.
   let daemonBin = requireRunQuotaDaemonBin(repoRoot)
   let socketPath = runquotaSocketEndpoint(
     "repro-m15-rq-" & $getCurrentProcessId())
   # The endpoint belongs to the user running the case, whatever account a
   # host's own RunQuota service runs as.
   putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
+  let configDir = createTempDir("repro-m15-rq-config-", "")
+  let hostConfig = configDir / "runquotad.toml"
+  let cpuPressure = configDir / "cpu-pressure"
   var daemonArgs = @[
     "--socket", socketPath,
+    "--host-config", hostConfig,
+    "--cpu-pressure-file", cpuPressure,
     "--cpu-milli", $cpuMilli,
     "--memory-bytes", "34359738368"]
   if observationDb.len > 0:
@@ -56,20 +102,62 @@ proc startPrivateDaemon*(repoRoot: string; cpuMilli: int;
   else:
     # A test daemon stays out of the host-wide observation store.
     daemonArgs.add "--no-write-stats"
-  let daemon = startProcess(daemonBin, args = daemonArgs,
-    options = {poUsePath, poStdErrToStdOut})
+  # Until a daemon exists to stop, a failure removes the private
+  # configuration here; afterwards `stop` does.
+  var daemon: owned(Process)
+  try:
+    writeFile(hostConfig, "schema = \"runquota.host-config.v1\"\n")
+    # A pressure file that reads as an idle host, in the kernel's PSI format
+    # (https://docs.kernel.org/accounting/psi.html), so the gate stays open.
+    writeFile(cpuPressure,
+      "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n" &
+      "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+    daemon = startProcess(daemonBin, args = daemonArgs,
+      options = {poUsePath, poStdErrToStdOut})
+  except CatchableError:
+    removeDir(configDir)
+    raise
   putEnv("RUNQUOTA_SOCKET", socketPath)
+  # The socket file appears when the daemon binds it, a moment before it
+  # listens, so a status request that fails is retried until the daemon
+  # answers, exits, or the wait runs out; the last failure is reported.
+  var lastFailure = "the socket did not appear"
   for _ in 0 ..< 1200:
     if pathPresent(socketPath):
-      return PrivateDaemon(process: daemon, socket: socketPath)
+      var policy: GrantPolicy = (cpuLimitMilli: -1, cpuPressureSource: "")
+      try:
+        policy = grantPolicy()
+      except CatchableError as error:
+        lastFailure = "status request failed: " & error.msg
+      if policy.cpuLimitMilli >= 0:
+        result = PrivateDaemon(process: daemon, socket: socketPath,
+          configDir: configDir)
+        # The cases measure a peak against this budget, so the budget must
+        # be the only thing that decides the grant. A ceiling above it (the
+        # host's admission oversubscription, say) lets a correctly sized
+        # edge run wider than the budget; a pressure gate that reads the
+        # host's CPU pressure grants a busy host's edge only its minimum.
+        # Either fails the case for a reason that is not the edge's.
+        if policy.cpuLimitMilli != cpuMilli:
+          result.stop()
+          raise newException(OSError, "runquotad on " & socketPath &
+            " grants up to " & $policy.cpuLimitMilli & " mCPU, not the " &
+            $cpuMilli & " mCPU budget it was started with")
+        if policy.cpuPressureSource != cpuPressure:
+          result.stop()
+          raise newException(OSError, "runquotad on " & socketPath &
+            " reads CPU pressure from " & policy.cpuPressureSource &
+            ", not the private " & cpuPressure & ", so a busy host " &
+            "narrows its grants below the " & $cpuMilli & " mCPU budget")
+        return
     if not daemon.running:
       break
     sleep(25)
-  daemon.terminate()
-  discard daemon.waitForExit()
-  daemon.close()
-  raise newException(OSError, "runquotad socket did not appear: " &
-    socketPath)
+  var failed = PrivateDaemon(process: daemon, socket: socketPath,
+    configDir: configDir)
+  failed.stop()
+  raise newException(OSError, "runquotad on " & socketPath &
+    " did not answer: " & lastFailure)
 
 proc stop*(daemon: var PrivateDaemon) =
   ## Ends the daemon this case started (its own process handle, never a
@@ -81,6 +169,8 @@ proc stop*(daemon: var PrivateDaemon) =
   delEnv("RUNQUOTA_ENDPOINT_SCOPE")
   if pathPresent(daemon.socket):
     removeFile(daemon.socket)
+  if daemon.configDir.len > 0:
+    removeDir(daemon.configDir)
 
 proc writeLoggingWrapper*(path, logPath, selector: string;
                           realTool: string; holdSeconds = "0.4") =
