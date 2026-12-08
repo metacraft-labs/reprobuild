@@ -18,7 +18,8 @@
 
 import repro_nimble_generator/[source_set, egress, origin_git, source_tree,
   submodules, registry, edge_objects, assemble, generator, verify, capture,
-  regeneration, probe]
+  regeneration, probe, probe_record, probe_edge]
 
 export source_set, egress, origin_git, source_tree, submodules, registry,
-  edge_objects, assemble, generator, verify, capture, regeneration, probe
+  edge_objects, assemble, generator, verify, capture, regeneration, probe,
+  probe_record, probe_edge

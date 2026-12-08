@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22928,
-      "suite": 5394
+      "case": 22933,
+      "suite": 5399
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27294,
+      "nim-unittest": 27304,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28322,
+    "itemsTotal": 28332,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22928,
-    "casesAddressableThroughTheSurface": 21606,
+    "caseItemsInCatalog": 22933,
+    "casesAddressableThroughTheSurface": 21611,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22896,
+    "distinctCaseIdentities": 22901,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3482,
-      "compared": 3491,
+      "agree": 3487,
+      "compared": 3496,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3491,
+    "sourcesAddressableThroughTheSurface": 3496,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3499,
-    "trackedStaticCaseCount": 22022
+    "trackedNimSuiteSources": 3504,
+    "trackedStaticCaseCount": 22027
   },
   "schemaVersion": 2,
   "surface": {
@@ -1516,6 +1516,11 @@
     "libs/repro_nimble_generator/tests/test_npc_m13_submodule_path_collision_refused.nim",
     "libs/repro_nimble_generator/tests/test_npc_m13_unobtainable_submodule_not_offered.nim",
     "libs/repro_nimble_generator/tests/test_npc_m15_full_history_check_sees_release_branch_force_push.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_cannot_stall_its_capture.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_failure_stays_unreadable_with_its_reason.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_reads_an_unreadable_version.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_runs_under_the_monitor.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_toolchain_is_pinned_by_the_source_set.nim",
     "libs/repro_nimble_generator/tests/test_npc_m4_ambiguous_commit_abbreviation_refused.nim",
     "libs/repro_nimble_generator/tests/test_npc_m4_cooldown_withholds_new_version.nim",
     "libs/repro_nimble_generator/tests/test_npc_m4_gitlink_urls_obey_origin_policy.nim",

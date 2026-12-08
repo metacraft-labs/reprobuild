@@ -157,7 +157,7 @@ proc navigateShard*(v: ByteView): ShardNavigator =
   let payload = checkFrameView(v, nokShard, schema)
   result.whole = v
   result.schema = schema
-  if schema == NimbleShardHistorySchema:
+  if schema in [NimbleShardHistorySchema, NimbleShardProbeSchema]:
     result.shardBits = fixedField(payload, ShardW5, "shardBits", "shard").data[0]
     let b = fixedField(payload, ShardW5, "bucket", "shard")
     result.bucket = uint32(u32At(b, 0, "shard.bucket"))
@@ -192,7 +192,7 @@ proc packageRegion(n: ShardNavigator; i: int): ByteView =
 proc packageNameAt*(n: ShardNavigator; i: int): string =
   ## The canonical name of package ``i``, reading only its name field.
   let name =
-    if n.schema == NimbleShardHistorySchema:
+    if n.schema in [NimbleShardHistorySchema, NimbleShardProbeSchema]:
       varField(packageRegion(n, i), PackageW5, "name",
         "shard.packages[" & $i & "]")
     elif n.schema in [NimbleShardConditionsSchema, NimbleShardSnapshotsSchema]:

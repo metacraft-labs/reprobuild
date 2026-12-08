@@ -376,6 +376,7 @@ COVERED_COMMANDS = [
     "internal",
     "internal shared-pool-upload-pack",
     "internal resolve-package",
+    "internal nimble-probe",
     "internal io",
     "internal io monitor",
     "internal io monitor run",

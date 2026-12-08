@@ -400,6 +400,23 @@ proc formatTime(t: int64): string =
   ## A Unix time as UTC ISO 8601, for diagnostics.
   fromUnix(t).utc.format("yyyy-MM-dd'T'HH:mm:ss'Z'")
 
+proc versionReadNotes*(pkg: PackageEnvelope): seq[string] =
+  ## What `repro info nimble:<name>` says of the versions whose `.nimble`
+  ## was not read for every platform (NPC-AREQ8): each `unreadable` one with
+  ## its reader class and, when a probe ran, the probe's reason (one of
+  ## ``ProbeFailureFlags``), and each one only a probe read, with the
+  ## platform it was read on.
+  for v in pkg.versions:
+    let label = if v.version.tag.len > 0: v.version.tag else: v.commit
+    if flUnreadable in v.flags:
+      let probe = probeFailureOf(v.flags)
+      result.add "  " & label & ": unreadable (" & $v.readerClass &
+        (if probe.len > 0: "; the probe could not read it: " & probe
+         else: "") & ")"
+    elif flPlatformLimited in v.flags:
+      result.add "  " & label & ": read by a probe on " & v.probePlatform &
+        " only (platform_limited)"
+
 proc candidate*(pkg: PackageEnvelope; r: VersionRecord;
                 p: NimblePlatform;
                 options = NimbleSolveOptions(excludeNewer: -1)):
@@ -412,9 +429,12 @@ proc candidate*(pkg: PackageEnvelope; r: VersionRecord;
       detail: "first seen " & formatTime(int64(r.firstSeen)) & ", after " &
         "the --exclude-newer bound " & formatTime(options.excludeNewer))
   if flUnreadable in r.flags:
+    let probe = probeFailureOf(r.flags)
     result.exclusions.add Exclusion(kind: exUnreadable,
       detail: "the `.nimble` of " & r.version.tag & " (" & $r.readerClass &
-        ") was not read statically and no override or probe supplied it")
+        ") was not read statically and no override or probe supplied it" &
+        (if probe.len > 0: "; the probe could not read it: " & probe
+         else: ""))
   if flPlatformLimited in r.flags and r.probePlatform != p.id:
     result.exclusions.add Exclusion(kind: exPlatformLimited,
       detail: "read by a probe on " & r.probePlatform & " only; this " &

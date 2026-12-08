@@ -2011,6 +2011,30 @@ proc resolvePackageParams(): NimNode {.compileTime.} =
     pos consumerDir is string, help = "The directory of the consuming recipe"
     pos name is string, help = "The package to resolve"
 
+proc nimbleProbeParams(): NimNode {.compileTime.} =
+  ## The Nimble catalog generator's probe edge (NPC-AREQ8 step 3): one
+  ## `nimble dump --json` in the probe's sandbox, its outcome written as
+  ## JSON. The engine runs it under the monitor.
+  quote do:
+    flag sandbox is string, required = true,
+      help = "The sandbox (bubblewrap), an absolute path"
+    flag nim is string, required = true,
+      help = "The pinned `nim`, an absolute path"
+    flag nimble is string, required = true,
+      help = "The pinned `nimble`, an absolute path"
+    flag nimbleFile is string, required = true,
+      help = "The `.nimble` to probe"
+    flag name is string, required = true,
+      help = "The file's name in the sandbox"
+    flag archive is string,
+      help = "The version's canonical archive, extracted beside the file"
+    flag scratch is string, required = true,
+      help = "The probe's scratch directory, its only writable place"
+    flag out is string, required = true,
+      help = "Write the outcome (JSON) to the path"
+    flag wallSeconds is int, default = 60,
+      help = "The wall-clock limit, in seconds"
+
 proc runquotaHelperParams(): NimNode {.compileTime.} =
   ## One command run under a RunQuota lease, its result written as JSON.
   quote do:
@@ -2267,6 +2291,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   # and as its hidden `__repro-<name>` spelling (`h...`).
   let iPoolUploadPack = sharedPoolUploadPackParams()
   let iResolvePackage = resolvePackageParams()
+  let iNimbleProbe = nimbleProbeParams()
   let iRunquotaHelper = runquotaHelperParams()
   let hRunquotaHelper = runquotaHelperParams()
   let iCompileProvider = compileProviderParams()
@@ -2613,6 +2638,12 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "Run the full history check now: report every recorded " &
             "commit no branch of its origin reaches (by default it runs " &
             "every history_check_days days)"
+        flag probeNim is string,
+          help = "Where this host realized the probe's pinned `nim` (a " &
+            "prefix holding bin/nim); needed when the source set probes"
+        flag probeNimble is string,
+          help = "Where this host realized the probe's pinned `nimble` (a " &
+            "prefix holding bin/nimble); needed when the source set probes"
       subcmd "verify",
           help = "Repeat the generation of a Nimble index from the inputs it " &
             "names and compare the roots":
@@ -2622,6 +2653,12 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "The previous generation's index, when the root names one"
         flag state is string,
           help = "This host's generator state for the repeat"
+        flag probeNim is string,
+          help = "Where this host realized the probe's pinned `nim` (a " &
+            "prefix holding bin/nim); needed when the source set probes"
+        flag probeNimble is string,
+          help = "Where this host realized the probe's pinned `nimble` (a " &
+            "prefix holding bin/nimble); needed when the source set probes"
         pos index is string,
           help = "The index repository, or its published-index/ directory"
       subcmd "publish",
@@ -4260,6 +4297,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       subcmd "resolve-package",
           help = "Print the checkout a declared package resolves to":
         `iResolvePackage`
+      subcmd "nimble-probe",
+          help = "Probe one `.nimble` in the Nimble generator's sandbox":
+        `iNimbleProbe`
       subcmd "io", help = "Filesystem monitoring":
         # The monitor's own command line (io-mon's, mounted; shared with
         # `repro debug io monitor`).

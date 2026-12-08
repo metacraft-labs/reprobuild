@@ -989,6 +989,13 @@ proc nimbleSourceInfo*(projectRoot: string; index: DiscoveredNimbleIndex;
     result.add "nimble:" & pkg.name & ": origins recorded by " &
       indexLabel(index) & ":"
     for o in recordedOrigins(pkg): result.add "  " & o
+    # The versions a solve does not offer for what their `.nimble` said,
+    # or offers on one platform only (NPC-AREQ8).
+    let notes = versionReadNotes(pkg)
+    if notes.len > 0:
+      result.add "nimble:" & pkg.name & ": versions read for one platform " &
+        "or not at all:"
+      result.add notes
     let a = options.acceptanceOf(pkg.name)
     var lockUrl = ""
     for d in lockRows:

@@ -300,6 +300,7 @@ from test_certificates/scopes as tcscopes import nil
 import repro_cli_support/provisioning_lock_selection
 import repro_cli_support/catalog_publication
 import repro_cli_support/catalog_generate
+from repro_nimble_generator/probe_edge import runProbeHelper
 import repro_cli_support/nimble_verify
 import repro_cli_support/nimble_lock
 import repro_cli_support/nimble_native
@@ -118394,6 +118395,14 @@ proc runInternalCommand(conf: ReproCommandLineInternal;
   of ReproCommandLineInternalCommand.resolvePackage:
     runResolvePackage(conf.resolvePackage.consumerDir,
       conf.resolvePackage.name)
+  of ReproCommandLineInternalCommand.nimbleProbe:
+    let c = conf.nimbleProbe
+    try:
+      runProbeHelper(c.sandbox, c.nim, c.nimble, c.nimbleFile, c.name,
+        c.scratch, c.out, c.wallSeconds, c.archive)
+    except CatchableError as err:
+      stderr.writeLine("repro internal nimble-probe: error: " & err.msg)
+      1
   of ReproCommandLineInternalCommand.io:
     case conf.io.command
     of ReproCommandLineInternalIoCommand.monitor:
@@ -118924,11 +118933,14 @@ proc runReproCommandLine(programName: string; args: seq[string];
     of ReproCommandLineCatalogCommand.generate:
       let r = conf.catalog.generate
       return runCatalogGenerateCommand(r.root, r.sourceSet, r.state,
-        r.generatedAt, fullHistory = r.fullHistory)
+        r.generatedAt, fullHistory = r.fullHistory,
+        probe = catalogProbeToolchain(r.probeNim, r.probeNimble,
+          publicCliPath))
     of ReproCommandLineCatalogCommand.verify:
       let r = conf.catalog.verify
       return runCatalogVerifyCommand(r.index, r.sourceSet, r.previous,
-        r.state)
+        r.state, probe = catalogProbeToolchain(r.probeNim, r.probeNimble,
+          publicCliPath))
   of ReproCommandLineCommand.tool:
     case conf.tool.command
     of ReproCommandLineToolCommand.realize:
@@ -119602,7 +119614,7 @@ proc runThinApp*(programName: string): int =
 const GraphHelperRoles* = [
     "compile-provider", "extract-interface", "compile-profile",
     "probe-profile-platforms", "dev-env-introspect", "render-dev-env-shell",
-    "cmake-regenerate", "nix-realise"]
+    "cmake-regenerate", "nix-realise", "nimble-probe"]
   ## The helper commands the BUILD GRAPH runs inside its own actions, and
   ## so the only commands the graph helper image (``reprobuild-helper``,
   ## `apps/reprobuild-helper`) answers. Each is spelt ``internal <role>``
