@@ -472,6 +472,14 @@ proc infraDriftFlags(): NimNode {.compileTime.} =
       help = "Replace drifted resources (at plan time, the same as " &
         "--accept-drift)"
 
+proc addonBootFlags(): NimNode {.compileTime.} =
+  ## An add-on host's switch while it is still booting (ReproOS Add-On
+  ## Mode §7.1, §13 decision 201). Refused on any other host.
+  quote do:
+    boolFlag acceptBooting is bool,
+      help = "On an add-on host: switch while it is still booting, " &
+        "recording a unit that is starting or queued to start as running"
+
 proc systemPlanFlags(): NimNode {.compileTime.} =
   ## The command line of the system-profile planner, which `repro infra
   ## plan` and `repro system plan` both run. One group spliced into both,
@@ -479,10 +487,12 @@ proc systemPlanFlags(): NimNode {.compileTime.} =
   let location = infraLocationFlags()
   let registry = infraRegistryFlags()
   let drift = infraDriftFlags()
+  let boot = addonBootFlags()
   quote do:
     `location`
     `registry`
     `drift`
+    `boot`
     boolFlag json is bool,
       help = "Print the plan as one JSON document (schema " &
         "reprobuild.system.plan.v1)"
@@ -494,10 +504,12 @@ proc systemApplyFlags(): NimNode {.compileTime.} =
   let location = infraLocationFlags()
   let registry = infraRegistryFlags()
   let drift = infraDriftFlags()
+  let boot = addonBootFlags()
   quote do:
     `location`
     `registry`
     `drift`
+    `boot`
     flag plan is string,
       help = "The plan id (on an add-on host, the add-on plan id)"
     boolFlag elevate is bool, negatable = true, default = true,
@@ -2371,6 +2383,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let systemRollbackLocation = infraLocationFlags()
   let systemRollbackRegistry = infraRegistryFlags()
   let systemRollbackDrift = infraDriftFlags()
+  let systemRollbackBoot = addonBootFlags()
   # `repro system plan|apply` and `repro infra plan|apply` run the same
   # planner and applier, and splice the same groups.
   let systemPlan = systemPlanFlags()
@@ -3876,6 +3889,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         `systemRollbackLocation`
         `systemRollbackRegistry`
         `systemRollbackDrift`
+        `systemRollbackBoot`
         flag generation is string,
           help = "The generation, as an alternative to the positional"
         boolFlag acceptFeatureDestroy is bool,

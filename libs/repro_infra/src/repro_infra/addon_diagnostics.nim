@@ -71,6 +71,14 @@ type
     adGuardTimer = "EAddOnGuardTimer"
       ## A network guard timer could not be armed (spec §4.5, §8.4).
       ## Specified; nothing raises it until the network guard lands.
+    adHostBooting = "EAddOnHostBooting"
+      ## A switch that would record a loaded base unit's state for the
+      ## first time was refused because the host is still booting
+      ## (`systemctl is-system-running` reports `initializing` or
+      ## `starting`): a unit still starting would be recorded as not
+      ## running, and a later hand-back would stop it. `--accept-booting`
+      ## applies anyway, recording a unit that is starting or has a queued
+      ## start job as running (spec §7.1; §13 decision 201).
     adSwitchPending = "EAddOnSwitchPending"
       ## An uninstall refused because a switch's pending marker exists
       ## (spec §6.4). Specified; nothing raises it yet.

@@ -98,6 +98,9 @@ proc addonGenerationFlags*(): NimNode {.compileTime.} =
     flag profile is string, help = "The system profile (required)"
     boolFlag reconcileDrift is bool, alias = "--accept-drift",
       help = "Replace drifted objects instead of refusing"
+    boolFlag acceptBooting is bool,
+      help = "Switch while the host is still booting, recording a unit " &
+        "that is starting or queued to start as running"
     `retention`
     flag plan is string,
       help = "The add-on plan-id `repro infra plan` printed; apply only " &
@@ -407,6 +410,9 @@ proc addonProgramDescription*(): NimNode {.compileTime.} =
           "switch (default: the previous one)":
         boolFlag reconcileDrift is bool,
           help = "Replace drifted objects instead of refusing"
+        boolFlag acceptBooting is bool,
+          help = "Switch while the host is still booting, recording a " &
+            "unit that is starting or queued to start as running"
         pos generation is string, required = false,
           help = "The generation to roll back to"
     subcmd "infra", help = "Plan and apply an add-on generation":

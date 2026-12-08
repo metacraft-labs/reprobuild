@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3505,
+    "nimTestBinaries": 3506,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 881,
+    "pureUnitTests": 882,
     "staticallyDetectedRuntimeCompilerFlowTests": 171,
-    "testEntries": 3569
+    "testEntries": 3570
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -37,7 +37,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 10,
+      "count": 11,
       "defines": [],
       "dependencyShape": [
         "repro_addon",
@@ -46,6 +46,7 @@
       "owner": "libs/repro_addon",
       "sources": [
         "libs/repro_addon/tests/t_addon_agent_repin.nim",
+        "libs/repro_addon/tests/t_addon_base_state_while_booting.nim",
         "libs/repro_addon/tests/t_addon_diagnostic_names_are_defined_once.nim",
         "libs/repro_addon/tests/t_addon_floor_boot_ordering_cycle.nim",
         "libs/repro_addon/tests/t_addon_floor_round13.nim",
@@ -1975,7 +1976,7 @@
       "graph-fixture": 33,
       "integration": 2016,
       "platform/destructive": 216,
-      "pure unit": 881,
+      "pure unit": 882,
       "unclassified": 423
     },
     "graphOwnedTestArtifacts": [
@@ -2196,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3505,
+    "nimTestBinaryCount": 3506,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3569
+    "testEntryCount": 3570
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10364,6 +10365,24 @@
       "source": "libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim",
       "sourceSuiteCount": 7,
       "staticCaseCount": 21,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_base_state_while_booting",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_infra"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_base_state_while_booting.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
