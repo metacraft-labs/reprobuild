@@ -1488,6 +1488,10 @@
 ## ``enrol-outbox-chmod-by-path``             the enrolment chmods the shipping
 ##                                            outbox by path, through a link
 ##                                            its owner planted (A11 round 30)
+## ``delegated-count-dir-needs-read``         the shipping run opens root's 0711
+##                                            harvest directory for reading, so
+##                                            the mark reads as unreadable and
+##                                            nothing ships (A11 round 30)
 ## ``contain-ships-before-stop``              contain ships its record before it
 ##                                            stops the agent's units (the order
 ##                                            before the operator's decision of
@@ -2711,6 +2715,7 @@ const
                           "legacy-left-read-by-path",
                           "enrol-outbox-chmod-by-path",
                           "contain-ships-before-stop",
+                          "delegated-count-dir-needs-read",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
                           "egress-check-filter-without-network-io",

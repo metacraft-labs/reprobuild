@@ -47,6 +47,7 @@ var AtSymlinkNoFollow {.importc: "AT_SYMLINK_NOFOLLOW", header: "<fcntl.h>".}: c
 var ODirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
 var ONoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
 var ONonBlock {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
+var OPath {.importc: "O_PATH", header: "<fcntl.h>".}: cint
 proc fdopendirC(fd: cint): ptr DIR {.importc: "fdopendir", header: "<dirent.h>".}
 proc c_syscall(n: clong): clong {.importc: "syscall", header: "<unistd.h>",
                                   varargs.}
@@ -822,8 +823,16 @@ proc readDelegatedCount*(state, sub, name: string): DelegatedCount =
     let sfd = openDelegatedState(state, create = false)
     if sfd < 0: return DelegatedCount(absent: true)
     defer: discard posix.close(sfd)
-    let dfd = openatC(sfd, sub.cstring, O_RDONLY or ODirectory or ONoFollow or
-                      O_CLOEXEC)
+    # O_PATH: the directory may be root's 0711 (``writeDelegatedEntry``
+    # makes it so when it hands entries to the state directory's owner),
+    # which that owner can pass through but not open for reading; a path
+    # descriptor needs only the search permission, and ``openat`` from it
+    # opens the file as reading it by path would (A11 round 30: without it
+    # the shipping run read the mark as unreadable, hence 1, and shipped
+    # nothing).
+    let dfd = openatC(sfd, sub.cstring,
+                      (when mutated("delegated-count-dir-needs-read"): O_RDONLY
+                       else: OPath) or ODirectory or ONoFollow or O_CLOEXEC)
     if dfd < 0:
       if errno == ENOENT: return DelegatedCount(absent: true)
       return DelegatedCount(why: state / sub & ": " & $strerror(errno))

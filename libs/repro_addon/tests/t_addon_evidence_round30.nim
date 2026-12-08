@@ -30,7 +30,11 @@
 ## true``), so a failure of the root half itself is never taken for a
 ## missing namespace (F3).
 ##
-## Falsifying builds: ``legacy-left-read-by-path`` (the FIFO case blocks
+## * The shipping run itself, uid 1000, reads a mark in the 0711 harvest
+##   directory root made (a directory it can pass through but not list).
+##
+## Falsifying builds: ``delegated-count-dir-needs-read`` (the shipping run
+## reads the mark as 1 and would ship nothing), ``legacy-left-read-by-path`` (the FIFO case blocks
 ## until the timeout), ``ship-lock-repair-skipped`` (``shipFor`` leaves the
 ## lock root's) and ``enrol-outbox-chmod-by-path`` (the link's target is
 ## chmod-ed 0700).
@@ -51,6 +55,14 @@ import repro_core/process_streams
 import repro_test_support/reasoned_skip
 
 const AsRootEnv = "REPRO_ADDON_ROUND30_AS_ROOT"
+const AsUserEnv = "REPRO_ADDON_ROUND30_AS_USER"
+  ## Set to a state directory, this binary is the shipping user's half: run
+  ## by the root half as uid 1000 (``setpriv``), it reads the mark as the
+  ## shipping run does and prints it.
+
+if existsEnv(AsUserEnv):
+  echo "USERLEFT=", legacyLeft(getEnv(AsUserEnv)), " euid=", geteuid()
+  quit(0)
 
 proc privateState(base: string; owner: int): string =
   ## A state directory owned by ``owner`` in a root-only parent, as
@@ -114,6 +126,31 @@ if existsEnv(AsRootEnv):
     said.add(" garbageLeft=" & $legacyLeft(st))
     writeFile(st / "harvest" / LegacyLeftName, repeat('1', 200) & "\n")
     said.add(" longLeft=" & $legacyLeft(st))
+  # 4b. The shipping run reads a mark root wrote in the harvest directory
+  # root made: 0711 and root's, which that user can pass through but not
+  # list (round 30: opening it for reading made the mark unreadable to the
+  # shipping run, so it shipped nothing).
+  block:
+    # Not under the root-only "private" parent: on a host the unit reaches
+    # its state through the mount systemd gives it; here uid 1000 must be
+    # able to pass through every parent, and to run a copy of this binary.
+    let st = base / "user" / "s"
+    createDir(st)
+    discard posix.chmod(cstring(base / "user"), Mode(0o755))
+    discard posix.chown(st.cstring, Uid(1000), Gid(1000))
+    writeDelegatedEntry(st / "harvest", LegacyLeftName, "0\n", mode = 0o644)
+    said.add(" harvestMode=" & ownerModeOf(st / "harvest"))
+    let half = base / "user" / "half"
+    copyFile(getAppFilename(), half)
+    discard posix.chmod(half.cstring, Mode(0o755))
+    let p = startProcess("setpriv", args = ["--reuid=1000", "--regid=1000",
+      "--clear-groups", half],
+      env = newStringTable({AsUserEnv: st, "PATH": getEnv("PATH")}),
+      options = {poUsePath, poStdErrToStdOut})
+    let o = drainStream(p.outputStream)
+    discard p.waitForExit()
+    p.close()
+    said.add(" " & o.strip().replace(' ', ','))
   # 5. shipFor hands back a root-owned lock before its confined run.
   block:
     let st = privateState(base / "shipfor", 1000)
@@ -198,6 +235,8 @@ suite "round 30: root reads nothing of the shipping user's state through a name 
       check " countLeft=3" in output
       check " garbageLeft=1" in output
       check " longLeft=1" in output
+      check " harvestMode=0,711" in output
+      check " USERLEFT=0,euid=1000" in output
       check " shipForLock=1000,600" in output
       check " enrolRefused=true enrolTarget=755" in output
 
