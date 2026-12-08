@@ -1288,6 +1288,27 @@ when defined(posix):
         named.add(u)
         result.units.add((unit: u, wasActive: false))
 
+when defined(posix):
+  proc dropInRefusalBeforeWrites*(p: SystemProfile; dir, root, stateDir: string;
+                                  holdDir = RuntimeUnitDir): seq[string] =
+    ## ``triggerDropInRefusal`` for a full apply, decided before it writes
+    ## anything, whenever its carried-state check will hold something: a
+    ## unit the generation reaches carried state with (``liveReachUnits``),
+    ## or what a full apply that died under its hold left held (its records
+    ## and its carried-check holds, which ``beginLiveCheck`` adopts through
+    ## ``deadApplyHeld``). A drop-in re-pointing triggers is refused in both
+    ## cases: an adopted unit's triggers are held as the generation's are
+    ## (§13 decision 177; A13 review round 17, optional finding). Read-only.
+    var holding = liveReachUnits(p, dir, root).len > 0
+    when ApplyMutation != "dead-apply-dropin-refusal-skipped":
+      # (Without this, round 16's gap: a generation judging nothing skips
+      # the refusal although the dead apply's units are adopted.)
+      if not holding:
+        holding = readLiveCheckUnits(stateDir).len > 0 or
+          readLiveCheckTriggers(stateDir).len > 0 or
+          staleHolds(CarriedCheckHoldName, holdDir).len > 0
+    if holding: triggerDropInRefusal(p) else: @[]
+
 proc startConfirmed*(host: LiveHost; unit: string; mustStayActive: bool):
     tuple[ok: bool; why: string] =
   ## Start ``unit`` and confirm through systemd that it really started (A13
@@ -1888,7 +1909,8 @@ when defined(posix):
       ## after this apply's check.
     stateDir: string
 
-  proc liveHost(): LiveHost =
+  proc liveHost*(): LiveHost =
+    ## The host's systemd, as the carried-state checks read it.
     LiveHost(
       isActive: proc (u: string): bool =
         runSystemctlArgs(["is-active", "--quiet", "--", u]).exitCode == 0,
@@ -2353,14 +2375,14 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
         essRoot == "/" and isProcessElevated():
       let essText = withCarriedRequirements(profileText, essDir, essRoot)
       let essProfile = parseSystemProfile(essText)
-      if liveReachUnits(essProfile, essDir, essRoot).len > 0:
-        let refused = triggerDropInRefusal(essProfile)
-        when ApplyMutation == "dropin-refusal-before-writes-skipped":
-          # FALSIFYING MUTATION: the refusal's only call site is skipped.
-          discard refused
-        else:
-          if refused.len > 0:
-            raise newException(ECarriedStatePending, refused.join("; "))
+      let refused = dropInRefusalBeforeWrites(essProfile, essDir, essRoot,
+                                              opts.stateDir)
+      when ApplyMutation == "dropin-refusal-before-writes-skipped":
+        # FALSIFYING MUTATION: the refusal's only call site is skipped.
+        discard refused
+      else:
+        if refused.len > 0:
+          raise newException(ECarriedStatePending, refused.join("; "))
       let ess = essentialRefusalBeforeWrites(essText, essDir, essRoot)
       if ess.len > 0: raise essentialRefusal(ess)
   # Before anything at all, too, while carried state is installed: an

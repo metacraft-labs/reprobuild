@@ -14,7 +14,8 @@
 ##   group, and its content (a file's SHA-256, a link's target). It never
 ##   follows a link. Timestamps are not part of it: a restore cannot keep a
 ##   directory's change time, and no service's correctness rests on them.
-##   A device, FIFO or socket refuses: none of them can be carried.
+##   A device, FIFO or socket refuses: none of them can be carried; so
+##   does an entry with an extended POSIX ACL (spec §11.1, "The digest").
 ## - ``backupStateSet`` runs on the add-on host before the conversion. It
 ##   refuses unless every unit of the set is confirmed stopped by its
 ##   control group (``unitAliveness``, which fails closed), holds each one
@@ -43,8 +44,9 @@
 ##
 ## What this does not establish: the manifest's own authenticity (it
 ## travels with the conversion's payload, whose digest the conversion
-## plan binds), and extended attributes or ACLs below a directory, which
-## neither the digest nor the archive covers.
+## plan binds), and extended attributes below a directory, which neither
+## the digest nor the archive covers. An extended POSIX ACL is not one of
+## them: the digest and the backup refuse it, naming the path.
 
 import std/[algorithm, json, os, posix, sequtils, sets, strutils, tables, times]
 
@@ -484,6 +486,10 @@ proc backupStateSet*(p: SystemProfile; outDir, host: string;
     if not dirExists(under(root, e.path)) or symlinkExists(under(root, e.path)):
       raise newException(StateSetError, e.path & " is not a directory " &
         "on this host")
+  # An extended POSIX ACL refuses before anything is written (spec §11.1,
+  # "The digest"; the digest below refuses it too).
+  for e in set:
+    refuseExtendedAcls(under(root, e.path))
   if dirExists(outDir):
     for _ in walkDir(outDir):
       raise newException(StateSetError, outDir & " is not empty")

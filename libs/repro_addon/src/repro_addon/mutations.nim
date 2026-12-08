@@ -674,6 +674,16 @@
 ##     an apply that gives an essential unit the restore requirement is not refused (round 15, decision 192)
 ## ``dropin-refusal-before-writes-skipped``
 ##     the refusal of a prefix or template drop-in that re-points triggers is not called before writes (round 15)
+## ``polkit-statement-in-expression-unread``
+##     a polkit statement ASI, a label or a method body puts inside an expression is never judged (round 17, decision 58)
+## ``acls-unchecked``
+##     a state directory entry with an extended POSIX ACL passes the digest and the backup (round 17, §11.1)
+## ``verify-skips-declared-attributes``
+##     ``addon verify`` compares a copy's bytes only, not its declared mode and group (round 17, §7.2)
+## ``addon-essential-requirement-allowed``
+##     the add-on switch gives an essential unit the restore requirement unrefused (round 17, decision 192)
+## ``dead-apply-dropin-refusal-skipped``
+##     a full apply that adopts a dead apply's units, judging none itself, skips the trigger drop-in refusal (round 17, decision 177)
 ## ``interrupted-apply-unrecorded``
 ##     an apply that raises between its hold and its release records nothing (round 14, the known gap closed)
 ## ``trigger-targets-by-name``
@@ -2415,6 +2425,12 @@ const
                           "restore-removes-filled-placeholder",
                           "restore-unbounded",
                           "essential-restore-requirement-allowed",
+                          # A13 review round 17.
+                          "polkit-statement-in-expression-unread",
+                          "acls-unchecked",
+                          "verify-skips-declared-attributes",
+                          "addon-essential-requirement-allowed",
+                          "dead-apply-dropin-refusal-skipped",
                           # A13 review round 14.
                           "interrupted-apply-unrecorded",
                           "trigger-targets-by-name",

@@ -24,6 +24,10 @@
 ##   silently.
 ## * `repro system addon import` carries a hand-configured file's mode and
 ##   group into the skeleton, so a `0640 root:<svc>` file round-trips.
+## * `addon verify` compares a copy's declared mode and group as well as
+##   its bytes (spec §7.2, A13 review round 17); an undeclared attribute is
+##   compared by nothing. Falsifier (`scripts/run_addon_unit_mutation.sh`):
+##   `verify-skips-declared-attributes`.
 ##
 ## * A link-to-copy switch survives step 3's flip: the previous
 ##   generation's own link (`/etc/X -> /etc/repro/static/X`) dangles once
@@ -54,7 +58,7 @@ import std/[options, os, posix, strutils, unittest]
 import repro_test_support/reasoned_skip
 import repro_infra
 import repro_addon/[addon_apply, addon_import, base_identity, collision,
-                    fingerprint, ledger, static_tree]
+                    fingerprint, ledger, static_tree, verify]
 
 const Prefix = "/etc/repro-t-private-copy/"
 
@@ -168,6 +172,78 @@ suite "a mode or group mismatch is an update, never a silent chmod":
     check "mode 0644 (declared 0640)" in dec.reason
     setFilePermissions(path, {fpUserRead, fpUserWrite, fpGroupRead})
     check decide(d, inp, path).decision.verdict == cvNoOp
+
+suite "addon verify compares a copy's declared mode and group (spec §7.2)":
+  # A13 review round 17, finding 2b: ``observeDrift`` compared only a copy's
+  # SHA-256, so ``chmod 0644`` of a declared ``0640 root:<service>`` copy
+  # passed ``verify`` (and the re-assert unit and the apt hook that run it).
+  # Falsifier: verify-skips-declared-attributes.
+  proc copyOf(dir, name, extra: string): (string, LedgerEntry) =
+    ## The file the apply wrote for a stanza declaring ``extra``, and the
+    ## ledger entry the apply records for it (``systemFileEntry``).
+    let p = parseSystemProfile(stanza(name, extra))
+    var r = p.resources[0]
+    let path = dir / name
+    r.sfPath = path
+    writeFile(path, name & "-bytes")
+    if "mode" in extra:
+      check chmod(path.cstring, Mode(parseOctInt(
+        extra.split('"')[1]))) == 0
+    (path, systemFileEntry(r))
+  proc verifyFindings(state: string; e: LedgerEntry): seq[string] =
+    writeLedger(ledgerCopyPath(state), Ledger(generation: "g1",
+                                               entries: @[e]))
+    let rep = runAddonVerify(state, state / "log")
+    for f in rep.findings:
+      if e.path in f: result.add(f)
+
+  test "a widened mode on a declared 0640 copy is verify drift":
+    let dir = scratch("verify-mode")
+    defer: removeDir(dir)
+    let (path, e) = copyOf(dir, "secret.env", "  mode = \"0640\"\n")
+    check e.form == "copy" and e.value == "mode" and e.mode == "0640"
+    check verifyFindings(dir, e).len == 0          # as applied: clean
+    check chmod(path.cstring, Mode(0o644)) == 0    # the bytes unchanged
+    let f = verifyFindings(dir, e)
+    checkpoint $f
+    check f.len == 1 and "mode 0644 (declared 0640)" in f[0]
+    # Removal compares content only (spec §7.2).
+    check observeDrift(e) == ""
+
+  test "another group on a declared-group copy is verify drift":
+    let dir = scratch("verify-group")
+    defer: removeDir(dir)
+    let (path, e0) = copyOf(dir, "by-group.env",
+                            "  group = \"" & ownGroupName() & "\"\n")
+    var e = e0
+    check e.value == "group"
+    check verifyFindings(dir, e).len == 0
+    # Another of this account's groups, when it has one: a real chgrp.
+    var groups: array[0 .. 255, Gid]
+    let n = getgroups(cint(groups.len), addr groups)
+    var other = -1
+    for i in 0 ..< max(n, 0):
+      if int(groups[i]) != int(getgid()): other = int(groups[i]); break
+    if other >= 0:
+      check chown(path.cstring, Uid(high(uint32)), Gid(other)) == 0
+    else:
+      # No second group to chgrp to: the ledger records the declared group
+      # as another gid, which is the same comparison.
+      e.owner = e.owner.split(':')[0] & ":" & $(int(getgid()) + 1)
+    let f = verifyFindings(dir, e)
+    checkpoint $f
+    check f.len == 1 and "group " in f[0] and "(declared " in f[0]
+
+  test "control: a chmod of a copy that declares no mode stays silent":
+    let dir = scratch("verify-undeclared")
+    defer: removeDir(dir)
+    let (path, e) = copyOf(dir, "no-link.conf", "  form = \"copy\"\n")
+    check e.form == "copy" and e.value == ""
+    check chmod(path.cstring, Mode(0o600)) == 0
+    check verifyFindings(dir, e).len == 0
+    # ... and the content is still compared, declared or not.
+    writeFile(path, "other bytes")
+    check verifyFindings(dir, e).len == 1
 
 suite "import carries a hand-configured file's mode and group":
   test "a 0640 file of the service's group round-trips":
