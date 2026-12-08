@@ -50,7 +50,12 @@
 ## (decision 79, each on its own case); 2026-11-14:
 ## ``reissue-skips-unit-state``, ``reissue-skips-timers``,
 ## ``refusal-holds-every-unit``, ``shared-hold-lifted-by-passed-instance`` and
-## ``trigger-fired-under-hold-not-started``.
+## ``trigger-fired-under-hold-not-started``; A13 review round 17:
+## ``polkit-statement-in-expression-unread`` (R17-1, a polkit statement ASI
+## or a label puts inside an expression), ``addon-essential-requirement-allowed``
+## (R17-4, decision 192 on the add-on switch) and
+## ``dead-apply-dropin-refusal-skipped`` (R17-5, decision 177's drop-in
+## refusal when only a dead apply's units are held).
 ##
 ## *Mocking.* The unit liveness (``AlivenessFn``), as in
 ## ``t_addon_state_sets``: a unit test has no systemd unit whose cgroup the
@@ -66,6 +71,7 @@ import repro_core/host_apply_lock
 import repro_infra
 import repro_infra/systemd_syntax
 import repro_infra/start_holds
+import repro_infra/privileged_daemons
 from repro_test_support import testCaseScratchSlug
 import repro_elevation
 from repro_elevation/posix_system_parse import systemdUnitNameError
@@ -3238,6 +3244,41 @@ Service=genalias.service
     check systemdUnitNameError("u", "socket").len > 0
     check systemdUnitNameError("u", "-.socket").len == 0
 
+  test "R17-5: a dead apply's adopted units make the refusal run when the generation judges none":
+    # §13 decision 177 (A13 review round 17, optional finding): a full apply
+    # adopts what a dead apply left held (``deadApplyHeld``) even when its
+    # own generation judges nothing; its trigger drop-ins are refused before
+    # writes then too. Falsifier: dead-apply-dropin-refusal-skipped.
+    let p = parseSystemProfile(Gen15 & di15("-.socket",
+                                            "[Socket]\nService=gen.service\n"))
+    let none = fresh("r17-dead-none")       # no carried state: judges nothing
+    let root = fresh("r17-dead-root")
+    check liveReachUnits(p, none, root).len == 0
+    proc refusedWith(setup: proc (state, holds: string)): seq[string] =
+      let state = fresh("r17-dead-state")
+      let holds = state / "run-systemd-system"
+      createDir(holds)
+      setup(state, holds)
+      result = dropInRefusalBeforeWrites(p, none, root, state, holds)
+      checkpoint $result
+    # control: no dead apply and nothing judged -- nothing is held, nothing
+    # to refuse
+    check refusedWith(proc (s, h: string) = discard).len == 0
+    # a dead apply's recorded units, its recorded triggers, or only its holds
+    check refusedWith(proc (s, h: string) =
+      recordLiveCheckUnits(s, [(unit: "svc.service", wasActive: true)])).len == 1
+    check refusedWith(proc (s, h: string) =
+      recordLiveCheckTriggers(s, ["svc.socket"])).len == 1
+    check refusedWith(proc (s, h: string) =
+      discard writeHolds(["old.service"], CarriedCheckHoldName, "x", h)).len == 1
+    # control: a dead apply, and no drop-in that re-points a trigger
+    let plain = parseSystemProfile(Gen15 & di15("-.socket",
+                                                "[Socket]\nBacklog=16\n"))
+    let state = fresh("r17-dead-plain")
+    recordLiveCheckUnits(state, [(unit: "svc.service", wasActive: true)])
+    check dropInRefusalBeforeWrites(plain, none, root, state,
+                                    state / "run-systemd-system").len == 0
+
   test "P9: a dashed prefix that keeps an instance (app-@x.socket) setting Service= is refused":
     check dropInApplies("app-@x.socket", "app-a@x.socket")
     let r = refusal15("app-@x.socket", "[Socket]\nService=gen.service\n")
@@ -3387,6 +3428,62 @@ suite "an essential unit never requires the restore (§13 decision 192)":
     check refusals192("systemd.systemDropIn {\n  unit = \"sshd.service\"\n" &
       "  name = \"harden\"\n  content = \"[Service]\nEnvironment=A=1\n\"\n}\n",
       root, d, none).len == 0
+
+suite "the add-on switch refuses an essential unit's restore requirement (§13 decision 192, A13 review round 17)":
+  # The add-on switch reaches ``runInfraApply`` with ``carriedStateChecked``
+  # set, which skips the full apply's decision-192 refusal, and composes the
+  # requirement drop-ins itself (``carriedRequirementText``). So
+  # ``applyGenerationUnrecorded`` decides it, before that composition and
+  # before anything is written. Falsifier: addon-essential-requirement-allowed.
+  proc switchRefusal(name, profile: string): (string, int) =
+    let (root, d) = installed15(name)
+    let state = fresh(name & "-state")
+    var why = ""
+    try:
+      discard runAddonApply(AddonApplyOptions(stateDir: state,
+        hostIdentity: "h", userProfileText: profile,
+        carriedStateDir: d, carriedStateRoot: root))
+    except AddonApplyError as e:
+      why = e.msg
+    except CatchableError as e:
+      why = "other: " & e.msg
+    checkpoint "refusal: " & why
+    var written = 0
+    for f in walkDirRec(state):
+      if f notin [state / "etc/passwd", state / "etc/group",
+                  state / "etc/nsswitch.conf"]:
+        checkpoint "written: " & f
+        inc written
+    (why, written)
+  const SshdDropIn = "systemd.systemDropIn {\n  unit = \"sshd.service\"\n" &
+    "  name = \"harden\"\n  content = \"[Service]\nEnvironment=A=1\n\"\n}\n"
+
+  test "R17-4: a drop-in over sshd.service is refused by the switch, nothing written":
+    let (why, written) = switchRefusal("r17-ess-sshd", SshdDropIn)
+    check "sshd.service is essential and would require the carried-state " &
+      "restore: a profile drop-in over it (harden)" in why
+    check "decision 192" in why
+    check written == 0
+
+  test "R17-4: a drop-in over ssh.service (Debian's name) is refused too":
+    let (why, written) = switchRefusal("r17-ess-ssh",
+      SshdDropIn.replace("sshd.service", "ssh.service"))
+    check "ssh.service is essential" in why
+    check written == 0
+
+  test "R17-4: an essential unit a profile unit starts is refused by the switch":
+    let (why, written) = switchRefusal("r17-ess-start",
+      "systemd.systemUnit {\n  name = \"st.service\"\n  content = " &
+      "\"[Unit]\nWants=sshd.service\n[Service]\nExecStart=/bin/true\n\"\n" &
+      "  floorExceptions = [\"NoExecPaths: the test runs /bin/true\"]\n}\n")
+    check "sshd.service is essential" in why and
+      "the profile's st.service starts it" in why
+    check written == 0
+
+  test "control: the switch with no essential unit is not refused for decision 192":
+    let (why, _) = switchRefusal("r17-ess-ctl",
+      unit("ok.service", "[Service]\nExecStart=/bin/true\n"))
+    check "is essential" notin why
 
 suite "a secret put is a switch for the carried-state check (§13 decision 190)":
   test "decision 190: a put judges the consumers it restarts, and refuses one loaded as root":
@@ -3791,3 +3888,86 @@ polkit.addRule(function(action, subject) {
         "subject.user == \"bob\" && action.id == \"x\", true"]:
       checkpoint cond
       check refusedUnder(confinedNnp("f2o.service", ""), guarded(cond))
+
+  test "R17-1: a grant ASI or a label puts inside an expression names the account":
+    # End to end: each of these grants every caller in polkit's JavaScript
+    # engine, and the carried-state check refuses the apply.
+    for body in [
+        "polkit.addRule(function(action, subject) {\n  var x = 1\n  return \"yes\"\n});\n",
+        "polkit.addRule(function(action, subject) {\n  action.id\n  return \"yes\"\n});\n",
+        "polkit.addRule(function(action, subject) {\n  L: return \"yes\";\n});\n",
+        "polkit.addRule(function(action, subject) {\n  if (subject.user == \"bob\") x = 1\n  return \"auth_self\"\n});\n"]:
+      checkpoint body
+      check refusedUnder(confinedNnp("r17.service", ""), body)
+    # control: the guarded grant to another account is still admitted
+    check not refusedUnder(confinedNnp("r17.service", ""),
+                           guarded("subject.user == \"bob\""))
+
+
+suite "a polkit statement the reader does not judge names the account (§13 decision 58, A13 review round 17)":
+  # Falsifier: polkit-statement-in-expression-unread. polkitRulesNames read
+  # an expression statement to its ``;`` or ``}``, so a ``return`` after a
+  # line break (JavaScript inserts the ``;``), behind a label or inside an
+  # object literal's method was never judged.
+  let app = AccountNames(user: "app", uid: 990, gids: @[990],
+    lookup: AccountLookup(
+      uidOf: proc (n: string): int = (if n == "app": 990 else: UnknownId),
+      gidOf: proc (n: string): int =
+        (case n
+         of "app": 990
+         of "wheel": 10
+         of "sudo": 27
+         else: UnknownId)))
+  proc rule(body: string): string =
+    "polkit.addRule(function(action, subject) {\n" & body & "\n});\n"
+
+  test "R17-1: the review's four counterexamples name the account":
+    for body in ["  var x = 1\n  return \"yes\"",
+                 "  action.id\n  return \"yes\"",
+                 "  L: return \"yes\";",
+                 "  if (subject.user == \"bob\") x = 1\n  return \"auth_self\""]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "R17-1: adjacent statement-level forms name the account":
+    for body in [
+        # ASI after other expression statements and after jumps
+        "  foo()\n  return polkit.Result.YES",
+        "  x = subject.local\n  return \"auth_self_keep\"",
+        "  throw x\n  return \"yes\"",
+        # labelled blocks and loops
+        "  L: { return \"yes\"; }",
+        "  L: if (subject.user == \"bob\") { x = 1 } return \"yes\"",
+        "  L: for (;;) { return \"yes\"; }",
+        # a label after ASI, inside an expression statement
+        "  x = 1\n  L: { y = 2 }",
+        # do-while, try/catch/finally, switch: the return is unguarded
+        "  do x = 1\n  return \"yes\"; while (false)",
+        "  do return \"yes\"; while (subject.user == \"bob\")",
+        "  try { x() } catch (e) { return \"yes\" }",
+        "  try { x() } finally { return \"auth_self\" }",
+        "  switch (subject.user) { case \"bob\": return \"yes\"; }",
+        # an else after a guarded expression statement
+        "  if (subject.user == \"bob\") x = 1\n  else return \"yes\"",
+        # a method body inside an object literal or a class
+        "  return ({ m() { return \"yes\" } }).m()",
+        "  var o = { m() { return \"yes\" } }",
+        "  class C { m() { return \"yes\" } }",
+        # a string or computed result after ASI behind a guard
+        "  if (subject.user == \"bob\") return \"no\"\n  return \"yes\"",
+        "  if (subject.user == \"bob\") return \"yes\"\n  return \"yes\""]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "control: the bob guard and wheel-or-sudo still do not name the account":
+    for body in [
+        "  if (subject.user == \"bob\") { return polkit.Result.YES; }",
+        "  if (subject.user == \"bob\") return \"yes\";",
+        "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  var id = action.id;\n  if (id == \"x\" && subject.user == \"bob\") {\n" &
+          "    return \"auth_self\";\n  }\n  return polkit.Result.NOT_HANDLED;",
+        "  for (var i = 0; i < 3; i++) { x = i ? 1 : 2; }\n  return \"no\";",
+        "  switch (action.id) { case \"x\": return \"no\"; default: return; }"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""

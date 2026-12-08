@@ -17,6 +17,8 @@
 ## tree's owners are not compared with the accounts the apply uses),
 ## ``apply-ignores-hold`` (an apply runs under a backup's hold),
 ## ``hardlinks-unchecked`` (a hard link passes the digest),
+## ``acls-unchecked`` (an extended POSIX ACL passes the digest and the
+## backup),
 ## ``restore-leaves-staging`` (a retried restore leaves the old staging
 ## directory), ``restore-writes-dense`` (a restored file is not sparse)
 ## and ``restore-requires-whole-set`` (a restore requires every unit of the
@@ -34,7 +36,7 @@
 ## The directories live under a temporary ``root`` instead of ``/``
 ## (the same parameter a conversion uses for a mounted target root).
 
-import std/[json, os, posix, strutils, unittest]
+import std/[json, os, osproc, posix, strutils, unittest]
 
 import repro_infra
 from repro_test_support import testCaseScratchSlug
@@ -435,6 +437,65 @@ suite "state sets":
     except StateSetError as e:
       why = e.msg
     check "hard links" in why
+
+  test "an extended POSIX ACL refuses at digest and backup, naming the path":
+    # Spec §11.1, "The digest" (A13 review round 17): the ACL denies the
+    # owning group and grants nobody, so the mode reads 0640 through the
+    # mask; restoring the mode alone would let the owning group read it.
+    proc withAcl(f: string) =
+      if findExe("setfacl").len > 0:
+        check execCmd("setfacl -m g::---,u:nobody:r--,m::r-- " &
+                      quoteShell(f)) == 0
+      else:
+        # The same ACL as the kernel stores it (linux/posix_acl_xattr.h):
+        # version 2, then (tag, perm, id) sorted by tag: user::rw-,
+        # user:nobody:r--, group::---, mask::r--, other::r--.
+        proc lsetxattr(path, name: cstring; value: pointer; size: csize_t;
+                       flags: cint): cint {.importc, header: "<sys/xattr.h>".}
+        var acl: seq[uint32] = @[2'u32]
+        for (tag, perm, id) in [(1, 6, -1), (2, 4, 65534), (4, 0, -1),
+                                (0x10, 4, -1), (0x20, 4, -1)]:
+          acl.add(uint32(tag) or (uint32(perm) shl 16))
+          acl.add(cast[uint32](int32(id)))
+        check lsetxattr(f.cstring, "system.posix_acl_access", addr acl[0],
+                        csize_t(acl.len * 4), 0) == 0
+      # The ACL is really there: the refusal below is not vacuous.
+      check extendedAclOf(f) == "system.posix_acl_access"
+    let src = fresh("acl-src")
+    populate(src)
+    let ctl = treeDigest(src / "var/lib/app")
+    let f = src / "var/lib/app/db/data.sqlite"
+    withAcl(f)
+    var why = ""
+    try: discard treeDigest(src / "var/lib/app")
+    except StateSetError as e: why = e.msg
+    checkpoint why
+    check f in why and "ACL" in why
+    why = ""
+    try:
+      discard backupStateSet(parseSystemProfile(Profile), src / "out",
+                             "h", stopped(), hold = false, root = src)
+    except StateSetError as e:
+      why = e.msg
+    checkpoint why
+    check f in why and "ACL" in why
+    check not dirExists(src / "out")        # refused before writing
+    # A default ACL on a directory refuses too, naming the directory.
+    if findExe("setfacl").len > 0:
+      let d = fresh("acl-default")
+      populate(d)
+      check execCmd("setfacl -d -m u:nobody:rx " &
+                    quoteShell(d / "var/lib/app/db")) == 0
+      why = ""
+      try: discard treeDigest(d / "var/lib/app")
+      except StateSetError as e: why = e.msg
+      check (d / "var/lib/app/db") in why and "posix_acl_default" in why
+    # control: the same tree without the ACL digests as before and backs up
+    let plain = fresh("acl-ctl")
+    populate(plain)
+    check treeDigest(plain / "var/lib/app") == ctl
+    check backupStateSet(parseSystemProfile(Profile), plain / "out", "h",
+                         stopped(), hold = false, root = plain).entries.len == 2
 
   test "a retried restore removes a dead restore's staging directory":
     let src = fresh("st-src")
