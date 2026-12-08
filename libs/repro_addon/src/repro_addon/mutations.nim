@@ -587,6 +587,12 @@
 ## ``polkit-subject-rebind-trusted``         a polkit rule that rebinds
 ##                                           ``subject`` is judged by its
 ##                                           ``subject`` guards (decision 58)
+## ``polkit-disjunction-unread``             a disjunction of excluding subject
+##                                           terms keeps nothing out (F2,
+##                                           decision 58 as amended 2026-12-02)
+## ``guard-loose-operators-split``           a polkit condition with ``||``,
+##                                           ``?:`` or ``,`` at its top level is
+##                                           split at ``&&`` anyway (F2 audit)
 ## ``template-live-by-name``                the live check reads a template
 ##                                           by its own name, which systemd
 ##                                           refuses (decision 135)
@@ -1467,6 +1473,15 @@
 ## ``legacy-move-ignores-confined-lock``      the move does not take this
 ##                                            engine's shipping lock (round
 ##                                            28, L3)
+## ``confined-lock-root-owned``               the legacy move makes this
+##                                            engine's shipping lock as root
+##                                            under the unit's umask, and
+##                                            nothing repairs it (round 28's
+##                                            engine; A11 round 29)
+## ``ship-lock-repair-skipped``               a shipping lock an earlier
+##                                            engine left root-owned is not
+##                                            handed back to the shipping
+##                                            user (A11 round 29)
 ## ``egress-units-unhardened``                the egress units carry no MDWE or
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
@@ -2353,6 +2368,8 @@ const
                           # A13 review round 7.
                           "boot-closure-reads-generation-dropins",
                           "polkit-subject-rebind-trusted",
+                          "polkit-disjunction-unread",
+                          "guard-loose-operators-split",
                           "narrowed-live-set",
                           # A13 review round 8, §13 decision 135.
                           "template-live-by-name",
@@ -2679,6 +2696,8 @@ const
                           "aside-dir-planted-file-kept",
                           "legacy-outbox-removed-when-empty",
                           "legacy-move-ignores-confined-lock",
+                          "confined-lock-root-owned",
+                          "ship-lock-repair-skipped",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
                           "egress-check-filter-without-network-io",
@@ -2729,7 +2748,18 @@ const
                           # drop-in over a unit the profile does not define
                           # (a package's, which may run as root) unattended
                           # (t_addon_agent_cannot_weaken_the_floor).
-                          "agent-may-change-package-dropins"]
+                          "agent-may-change-package-dropins",
+                          # A switch while the host is still booting is not
+                          # refused, so a base unit still starting is
+                          # recorded as not running and a hand-back stops it
+                          # (§13 decision 201; t_addon_base_state_while_booting).
+                          "booting-switch-not-refused",
+                          # Under --accept-booting a unit with a queued start
+                          # job, or one that is activating, is still recorded
+                          # as systemd reported it (inactive), so a hand-back
+                          # stops it (§13 decision 201;
+                          # t_addon_base_state_while_booting).
+                          "booting-queued-recorded-inactive"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

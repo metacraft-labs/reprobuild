@@ -113,3 +113,30 @@ suite "the sibling pin lookup reads flake.lock":
     check pinnedSiblingRevisionIn("", pins, siblingRepos, "gosti") == PinLock
     check pinnedSiblingRevisionIn("", [], siblingRepos, "io-mon") == "dev"
     check pinnedSiblingRevisionIn("", pins, "", "absent") == ""
+
+  test "a lock's self entry is the repository's own revision, never a pin":
+    # runquota's own `repro.lock` records runquota itself (`self = "true"` in
+    # v3, `path = "."` in v2) at the revision of its last landing. Read as a
+    # pin, an external runquota clone was judged against that revision and
+    # refused (runquota PR #54's source-built CI lanes, 2026-12-07).
+    let selfV3 = "{ name = \"runquota\", self = \"true\", coord_kind = " &
+      "\"vcs\", url = \"https://example.invalid/runquota\", revision = \"" &
+      PinLock & "\", depends = \"nim-shm-lease\" }"
+    let selfV2 = "{ name = \"runquota\", path = \".\", coord_kind = " &
+      "\"vcs\", url = \"https://example.invalid/runquota\", revision = \"" &
+      PinLock & "\", depends = \"\" }"
+    let ioMonDep = "{ name = \"io-mon\", coord_kind = \"vcs\", url = " &
+      "\"https://example.invalid/io-mon\", revision = \"" & PinIoMon & "\" }"
+    for selfEntry in [selfV3, selfV2]:
+      let lock = "[lock]\ndeps = [" & selfEntry & ", " & ioMonDep & "]\n"
+      checkpoint(selfEntry)
+      check pinnedSiblingRevisionIn(lock, [], "", "runquota") == ""
+      # The next record is asked instead, as for a lock that pins nothing.
+      check pinnedSiblingRevisionIn(lock, flakeLockDirectPins(fixture), "",
+        "runquota") == PinRunquota
+      check pinnedSiblingRevisionIn(lock, [], "runquota=agents\n",
+        "runquota") == "agents"
+      # A real dependency entry of the same lock is still its pin.
+      check pinnedSiblingRevisionIn(lock, [], "", "io-mon") == PinIoMon
+      check isSelfLockRecord(selfEntry)
+      check not isSelfLockRecord(ioMonDep)

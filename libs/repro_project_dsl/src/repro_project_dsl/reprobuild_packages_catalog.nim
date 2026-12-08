@@ -20,6 +20,11 @@
 ## (`checkoutHeadRevision`).
 
 import std/[json, os, strutils, tables]
+# By path, not by package name: this module is also compiled on its own
+# (helpers and probes import it by path, with no `--path` set), and it needs
+# only this one pure module of repro_core.
+from "../../../repro_core/src/repro_core/store_root" import
+  userStoreRootOrEmpty, storeSourceRealisationPath
 # Relative, not `repro_core/source_root`: several consumers compile this module
 # with no search path for `repro_core` (it was std-only until it needed the
 # run-time source root), and the relative spelling resolves to the same file,
@@ -28,6 +33,10 @@ from ../../../repro_core/src/repro_core/source_root import
   resolveReprobuildSourceRoot
 from ../../../repro_core/src/repro_core/workspace_root import
   SettingsFileName, StateFileName, WorkspaceConfigEnvVar
+# The self-record rule the sibling-pin reader applies too: one predicate, so
+# the two readers cannot disagree on which lock record is the lock's own.
+from ../../../repro_core/src/repro_core/sibling_source_policy import
+  isSelfLockRecord
 
 const ReprobuildPackagesRootEnv* = "REPROBUILD_PACKAGES_ROOT"
   ## Where the `reprobuild-packages` catalog checkout lives, when it is not a
@@ -95,8 +104,10 @@ type
       ## The lock pins the catalog at ``R``, and a checkout beside the
       ## consumer or an ancestor is at ``R``.
     eckLockPinned
-      ## The lock pins the catalog at ``R``: the materialized copy under
-      ## ``<lockDir>/.repro/cross-repo-producers/reprobuild-packages/<R>``.
+      ## The lock pins the catalog at ``R``: its store realisation,
+      ## ``<store root>/sources/reprobuild-packages/<R>``
+      ## (Cross-Repo-Source-Consumption.md §5.2.1), shared by every consumer
+      ## on the host that pins ``R``.
     eckAmbientSibling
       ## No lock pins the catalog: the nearest checkout beside the consumer
       ## or an ancestor outside the consumer's repository.
@@ -192,9 +203,7 @@ proc findLockedCatalogRevision*(lockContent: string): string =
     # catalog: read as one, a module inside a catalog checkout found its
     # "pin" in the catalog's own lock and never reached the lock of the
     # project that consumes it.
-    let isSelfRecord = "self = \"true\"" in slice or "self=\"true\"" in slice or
-      "path = \".\"" in slice or "path=\".\"" in slice
-    if not isSelfRecord and (
+    if not isSelfLockRecord(slice) and (
         ("name = \"" & ReprobuildPackagesRepositoryName & "\"") in slice or
         ("name=\"" & ReprobuildPackagesRepositoryName & "\"") in slice):
       var searchRegion = slice
@@ -866,9 +875,14 @@ proc findExternalCatalog(consumerSourceFile: string):
           " develop mode")
     # 4. The materialized pin.
     if result.kind == eckNone:
-      select(eckLockPinned, pin.consumerRoot / ".repro" /
-        "cross-repo-producers" / ReprobuildPackagesRepositoryName /
-        pin.revision, "locked at " & pin.revision)
+      # Absolute already in every ordinary case; `absolutePath` asks for the
+      # current directory, which a recipe's compile-time lookup (the Nim VM)
+      # cannot, so it is reached only for a relative `$REPRO_STORE_ROOT`.
+      let storeRoot = userStoreRootOrEmpty()
+      select(eckLockPinned, storeSourceRealisationPath(
+        (if storeRoot.isAbsolute: storeRoot else: absolutePath(storeRoot)),
+        ReprobuildPackagesRepositoryName, pin.revision),
+        "locked at " & pin.revision)
     let because = lockFile & " pins the catalog, and " & result.root &
       " was selected for it"
     for candidate in candidates:

@@ -295,7 +295,12 @@ when defined(reproProviderMode):
 const
   BuildActionPayloadMagic = [byte(ord('R')), byte(ord('B')), byte(ord('A')),
     byte(ord('P'))]
-  BuildActionPayloadVersion* = 41'u16
+  BuildActionPayloadVersion* = 42'u16
+    ## v42: ``stateDependentPeak`` -- one strict sentinel byte appended after
+    ## ``scratchEnv``: the action's tool keeps state that decides its peak,
+    ## so RunQuota is asked not to cap it from its history. v41-and-earlier
+    ## payloads decode with it false, which is how every action was capped
+    ## before it.
     ## v41: ``scratchEnv`` -- the scratch-directory environment variables
     ## (Edge-Derived-Identities.md §3.4, decision 20; ReproOS M17 deliverable
     ## 12), a string list appended after ``isolateHostEnvironment``.
@@ -2064,6 +2069,42 @@ else:
     discard dependency
     ""
 
+proc dependencyRoot*(name: string): string {.dynOrStatic.} =
+  ## The resolved root of the dependency ``name`` of this recipe's
+  ## repository (Cross-Repo-Source-Consumption.md §5.2.1, SC-AREQ2): the
+  ## develop checkout when the dependency is in develop mode, else the store
+  ## realisation of the revision the repository's own lock pins. It is the
+  ## directory `.repro/deps/<name>` names and `REPRO_DEP_<NAME>` holds, so a
+  ## recipe that needs a dependency's files as a value never writes
+  ## `"../<name>"`, which resolves only beside a sibling checkout.
+  ##
+  ## Read from `REPRO_DEP_<NAME>`, which the engine sets for the repository
+  ## whose recipe it evaluates; that variable is recorded as an input of the
+  ## graph, so a develop toggle or a moved pin re-evaluates it. Without the
+  ## variable (a recipe evaluated outside the engine), the link
+  ## `.repro/deps/<name>` beside the recipe or above it answers. Raises
+  ## ``ValueError`` when neither names it: the dependency is not a `uses:`
+  ## workspace project or lock-pinned VCS producer of this repository.
+  let envName = dependencyEnvVarName(name)
+  providerEnvironmentInput(envName)
+  let fromEnv = getEnv(envName)
+  if fromEnv.len > 0:
+    return fromEnv
+  var projectRoot = packageProjectRoot(currentOwningPackage())
+  if projectRoot.len == 0:
+    projectRoot = activeProviderProjectRoot()
+  if projectRoot.len == 0:
+    projectRoot = getCurrentDir()
+  let linked = dependencyRootFromLinks(projectRoot, name)
+  if linked.len > 0:
+    return linked
+  raise newException(ValueError, "dependencyRoot(\"" & name & "\"): " &
+    envName & " is not set and " & projectRoot / ".repro" / "deps" / name &
+    " is not a link: \"" & name & "\" is not a `uses:` dependency of this " &
+    "repository that resolves to a develop checkout or to a revision its " &
+    "repro.lock pins. Name it in `uses:` and pin it with `repro lock " &
+    "refresh` (or develop it with `repro develop`)")
+
 proc dirListing*(path: string): seq[string] {.dynOrStatic.} =
   if not dirExists(extendedPath(path)):
     return @[]
@@ -2371,8 +2412,17 @@ proc buildAction*(id: string; call: PublicCliCall;
                   canonicalWorkKey = "";
                   relocatable = false;
                   isolateHostEnvironment = false;
-                  scratchEnv: openArray[string] = []):
+                  scratchEnv: openArray[string] = [];
+                  stateDependentPeak = false):
     BuildActionDef {.dynOrStatic.} =
+  ## ``stateDependentPeak``: the command's tool keeps state between runs
+  ## that decides how much work a run does (an incremental build tool's
+  ## output directory), so RunQuota must not cap its memory from the
+  ## command's history; see the field in ``types.nim``. A typed call whose
+  ## tool is one (``sized_tools.stateDependentPeakFor``: cargo) is marked
+  ## whatever this says; a recipe sets it for a command that is not a typed
+  ## call.
+  ##
   ## ``sizedBy``: the width flag of a command that is not a typed call but
   ## runs a parallel tool (``sized_tools.sizedWidthByFlag``). The edge then
   ## asks for the same width range a typed call gets, and the engine writes the
@@ -2477,6 +2527,8 @@ proc buildAction*(id: string; call: PublicCliCall;
     call.subcommand, suppliedArguments)
   if width.flag.len == 0 and sizedBy.len > 0:
     width = sizedWidthByFlag(sizedBy)
+  let markedStateDependent = stateDependentPeak or stateDependentPeakFor(
+    call.packageName, call.executableName, call.subcommand, suppliedArguments)
   result = BuildActionDef(
     id: id,
     call: call,
@@ -2489,6 +2541,7 @@ proc buildAction*(id: string; call: PublicCliCall;
     cpuMinMilli: width.minMilli,
     cpuPreferredMilli: width.preferredMilli,
     widthFlag: width.flag,
+    stateDependentPeak: markedStateDependent,
     depfile: depfile,
     dynamicDepsFile: dynamicDepsFile,
     cacheable: cacheable,
@@ -3353,6 +3406,23 @@ proc setRegisteredActionTargetNames*(actionId: string;
   for i in 0 ..< buildActionRegistry.len:
     if buildActionRegistry[i].id == actionId:
       buildActionRegistry[i].targetNames = @names
+      return
+
+proc withStateDependentPeak*(action: BuildActionDef): BuildActionDef
+    {.discardable, dynOrStatic.} =
+  ## Mark an already-registered action as one whose tool keeps state that
+  ## decides its peak memory (``BuildActionDef.stateDependentPeak``), so
+  ## RunQuota never caps it from the command's history. For a recipe whose
+  ## edge comes from a typed call or constructor that has no parameter for
+  ## it, e.g. ``withStateDependentPeak(sh(command = "cargo build ..."))``.
+  ## The registry entry is updated in place and the marked action returned.
+  ## An action that is not registered is returned marked and nothing else
+  ## changes.
+  result = action
+  result.stateDependentPeak = true
+  for i in 0 ..< buildActionRegistry.len:
+    if buildActionRegistry[i].id == action.id:
+      buildActionRegistry[i].stateDependentPeak = true
       return
 
 proc appendRegisteredActionToolIdentityRefs*(actionId: string;
@@ -4932,6 +5002,9 @@ proc encodeBuildActionPayloadAtVersion*(action: BuildActionDef;
   # v41: the scratch-directory environment variables.
   if version >= 41'u16:
     payload.writeStringSeq(action.scratchEnv)
+  # v42: the action's peak depends on state outside the command.
+  if version >= 42'u16:
+    payload.writeByte(if action.stateDependentPeak: 1'u8 else: 0'u8)
 
   result.add(BuildActionPayloadMagic)
   result.writeU16Le(version)
@@ -5273,6 +5346,15 @@ proc decodeBuildActionPayload*(bytes: openArray[byte]): BuildActionDef {.dynOrSt
     # An older payload declares no scratch-directory variable: every
     # variable reaches the action as it always did.
     result.scratchEnv = @[]
+  if version >= 42'u16:
+    let stateByte = readByte(bytes, pos)
+    if stateByte > 1'u8:
+      raisePayload("invalid build action state-dependent-peak sentinel")
+    result.stateDependentPeak = stateByte == 1'u8
+  else:
+    # An older payload asks nothing of the memory cap: the action is capped
+    # as every action was before the field.
+    result.stateDependentPeak = false
   if pos != bytes.len:
     raisePayload("trailing build action payload bytes")
 

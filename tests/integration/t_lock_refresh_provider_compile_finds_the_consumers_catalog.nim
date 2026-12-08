@@ -18,6 +18,7 @@ import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
 
 import repro_lock
+import repro_core/dependency_links
 import repro_test_support/process_fixtures
 
 const ReprobuildRepoRoot = currentSourcePath().parentDir.parentDir.parentDir
@@ -67,6 +68,18 @@ proc childEnv(catalogRoot = ""; libsRoot = ""; actionCacheRoot = ""): StringTabl
   if actionCacheRoot.len > 0:
     result["REPROBUILD_ACTION_CACHE_ROOT"] = actionCacheRoot
   result["REPRO_DAEMON"] = "off"
+
+proc useStore(scratch: string): string =
+  ## Point ``REPRO_STORE_ROOT`` (inherited by every child, ``childEnv``) at a
+  ## store inside ``scratch`` and return it: the pinned catalog is realised
+  ## there, never in the user's store. Its realisations are read-only, so the
+  ## scratch is made writable again before it is removed (``releaseStore``).
+  result = scratch / "store"
+  putEnv("REPRO_STORE_ROOT", result)
+
+proc releaseStore(scratch: string) =
+  if dirExists(scratch):
+    makeTreeWritable(scratch)
 
 proc run(command: string; cwd = ""; catalogRoot = ""; libsRoot = ""; actionCacheRoot = ""): tuple[code: int; output: string] =
   let res = execCmdEx(command, options = {poStdErrToStdOut, poUsePath},
@@ -229,6 +242,8 @@ suite "provider compilation materializes the lock-pinned catalog":
   test "cold exec fetches the pinned catalog before compiling its recipe":
     let scratch = createTempDir("repro-exec-pinned-catalog-", "")
     defer: removeDir(scratch)
+    defer: releaseStore(scratch)
+    let store = useStore(scratch)
     let remote = scratch / "remote-catalog"
     let revision = commitCatalog(remote, "locked-catalog")
     let consumer = makeConsumer(scratch)
@@ -238,7 +253,7 @@ suite "provider compilation materializes the lock-pinned catalog":
     pinCatalog(consumer, remote, revision)
     let installedLibs = scratch / "installed/share/repro/source/libs"
     copyDir(ReprobuildRepoRoot / "libs", installedLibs)
-    let fetched = consumer / ".repro/cross-repo-producers/reprobuild-packages" / revision
+    let fetched = store / "sources" / "reprobuild-packages" / revision
     require not dirExists(fetched)
     let result = run(quoteShellCommand([reproBinary, "exec", consumer,
       "--", "sh", "-c", "test \"$PINNED_CATALOG_TEST\" = ready"]), libsRoot = installedLibs,
@@ -252,6 +267,8 @@ suite "provider compilation materializes the lock-pinned catalog":
   test "a direct provider helper fetches the pinned catalog and refuses wrong integrity":
     let scratch = createTempDir("repro-helper-pinned-catalog-", "")
     defer: removeDir(scratch)
+    defer: releaseStore(scratch)
+    let store = useStore(scratch)
     let remote = scratch / "remote-catalog"
     let revision = commitCatalog(remote, "helper-catalog")
     let consumer = makeConsumer(scratch)
@@ -265,7 +282,7 @@ suite "provider compilation materializes the lock-pinned catalog":
       catalogRoot = remote, libsRoot = installedLibs)
     checkpoint(extracted.output)
     require extracted.code == 0
-    let fetched = consumer / ".repro/cross-repo-producers/reprobuild-packages" / revision
+    let fetched = store / "sources" / "reprobuild-packages" / revision
     require not dirExists(fetched)
     let command = quoteShellCommand([reproBinary, "__repro-compile-provider",
       "--module", consumer / "repro.nim", "--out", scratch / "provider",
@@ -276,7 +293,9 @@ suite "provider compilation materializes the lock-pinned catalog":
     require compiled.code == 0
     check git(fetched, "rev-parse", "HEAD") == revision
     require fileExists(scratch / "provider")
+    makeTreeWritable(fetched)
     removeDir(fetched)
+    removeFile(fetched & ".realised")
     removeFile(scratch / "provider")
     pinCatalog(consumer, remote, revision,
       gitObjectMultihash("sha1", repeat('0', 40)))
@@ -309,6 +328,8 @@ suite "provider compilation materializes the lock-pinned catalog":
     require not dirExists(scratch)
     releaseDirAtProcessExit(scratch)
     createDir(scratch)
+    let store = useStore(scratch)
+    defer: releaseStore(scratch)
     let remote = scratch / "remote-catalog"
     discard commitCatalog(remote, "concurrent-catalog")
     discard git(remote, "config", "pack.threads", "2")
@@ -332,7 +353,7 @@ suite "provider compilation materializes the lock-pinned catalog":
     pinCatalog(consumer, remote, revision)
     let installedLibs = scratch / "installed/share/repro/source/libs"
     copyDir(ReprobuildRepoRoot / "libs", installedLibs)
-    let fetched = consumer / ".repro/cross-repo-producers/reprobuild-packages" / revision
+    let fetched = store / "sources" / "reprobuild-packages" / revision
     require not dirExists(fetched)
     let command = @["exec", consumer, "--", "sh", "-c",
       "test \"$PINNED_CATALOG_TEST\" = ready"]

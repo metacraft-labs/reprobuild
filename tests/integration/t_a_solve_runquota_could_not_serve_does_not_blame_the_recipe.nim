@@ -277,7 +277,11 @@ when defined(linux):
         check "make the recipe readable" notin evidence
         check "could not read the solve of" notin evidence
         check "re-push" in remedy
-        check "--no-runquota" in remedy
+        # The bypass a push can take: the variable (the gate has no flag).
+        check "REPROBUILD_NO_RUNQUOTA=1" in remedy
+        check "--no-runquota" notin remedy
+        # The explanation is given once, not once per layer that reports it.
+        check evidence.count("RunQuota could not serve") == 1
         check "make the recipe readable" notin remedy
         check "lock refresh" notin remedy
 

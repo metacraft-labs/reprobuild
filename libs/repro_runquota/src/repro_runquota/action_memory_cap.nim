@@ -3,7 +3,9 @@
 ##
 ## WHAT THE CAP IS. RunQuota grants each host lease a memory cap (a factor
 ## times the command's largest successful peak, a declared size, or the
-## memory that was free at the grant when no peak is recorded yet). The
+## memory that was free at the grant when no peak is recorded yet or the
+## action's tool keeps state that decides its peak, `BuildAction.
+## stateDependentPeak`, as a cargo edge does). The
 ## launcher decides what to do with it: the host file's `[enforcement]
 ## memoryCap` (`off`, `advisory`, `kill`; off when absent) and the per-run
 ## variable `RUNQUOTA_MEMORY_CAP` (`off`, `advisory`, `kill` or a size).

@@ -29,6 +29,7 @@ type
     hostIdentity*: string
     target*: string            ## "" = the generation before `current`
     reconcileDrift*: bool
+    acceptBooting*: bool       ## ``--accept-booting`` (§13 decision 201)
     driver*: CollisionDriver
 
   AddonRollbackResult* = object
@@ -77,7 +78,7 @@ proc runAddonRollback*(opts: AddonRollbackOptions): AddonRollbackResult =
   result.apply = runAddonApply(AddonApplyOptions(stateDir: stateDir,
     hostIdentity: opts.hostIdentity, ownProfileText: g.own,
     userProfileText: g.user, storedTarget: true,
-    reconcileDrift: opts.reconcileDrift,
+    reconcileDrift: opts.reconcileDrift, acceptBooting: opts.acceptBooting,
     driver: opts.driver, purpose: "rollback",
     # Its secrets come from the target generation's own envelope copy; a
     # copy that no longer opens refuses the rollback before anything is

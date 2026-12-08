@@ -141,6 +141,35 @@ suite "a range in the request":
     check seen == @["--cpu-min=1000", "--cpu-pref=8000",
       "--width-flag=--workers"]
 
+suite "a state-dependent peak in the request":
+  # An action whose tool keeps state that decides its peak (a cargo edge)
+  # asks RunQuota never to cap it from its history: an up-to-date run's peak
+  # is no bound on the next compile. Mutations: `toRunQuotaRequest` not
+  # calling `withStateDependentPeak`, or `helperCliArgs` not writing the
+  # flag, leave the bit off.
+  test "it reaches RunQuota's request; its absence does not":
+    let marked = ReproResourceRequest(label: "cargo", cpuMinMilli: 1000,
+      cpuPreferredMilli: 64000, stateDependentPeak: true).toRunQuotaRequest()
+    check marked.stateDependentPeak
+    # The width range is unchanged by it.
+    check marked.width.present
+    check marked.width.preferredMilli == 64000'u32
+    check not ReproResourceRequest(label: "nim").toRunQuotaRequest()
+      .stateDependentPeak
+
+  test "it crosses the helper's argv as a switch, only when set":
+    let command = ReproCommandSpec(argv: @["cargo", "build"], widthFlag: "-j")
+    let marked = helperCliArgs(ReproResourceRequest(label: "t",
+      stateDependentPeak: true), command, "/r.json")
+    check "--state-dependent-peak" in marked
+    # Before the `--` that starts the command, where the helper reads it.
+    check marked.find("--state-dependent-peak") < marked.find("--")
+    # An unmarked action's helper command line is the one it always was.
+    let plain = helperCliArgs(ReproResourceRequest(label: "t"), command,
+      "/r.json")
+    check "--state-dependent-peak" notin plain
+    check marked.len == plain.len + 1
+
 suite "the advertised frontier":
   test "starts at the configured parallelism, with a floor of two":
     let sizer = initFrontierSizer(8, 1000)

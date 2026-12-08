@@ -36,6 +36,7 @@ proc fullSpec(): CreatedActionSpec =
   result.cpuMinMilli = 500'u32
   result.cpuPreferredMilli = 1000'u32
   result.widthFlag = "-j"
+  result.stateDependentPeak = true
   result.commandStatsId = "rust.rustc-member"
   result.cacheable = true
   result.actionCachePolicy = ffpHybrid
@@ -72,6 +73,16 @@ suite "create-action records round-trip":
     check parsed.targetNames == spec.targetNames
     check parsed.isolateHostEnvironment
     check parsed.actionCachePolicy == ffpHybrid
+    # The cap request survives the record and reaches the engine's lease
+    # request, and it is not in the key (`weakFingerprint` above is the
+    # emitter's whichever way it is set).
+    check parsed.stateDependentPeak
+    check runQuotaRequest(parsed).stateDependentPeak
+    var unmarked = spec
+    unmarked.stateDependentPeak = false
+    let plain = createdAction(unmarked, lock)
+    check plain.weakFingerprint == emitted.weakFingerprint
+    check not runQuotaRequest(plain).stateDependentPeak
 
   test "the key moves with the lock the producer is governed by":
     # Named-Lock-Files §4.1: a created action is built under its producer's

@@ -20,6 +20,12 @@
 ##   ``if`` conditions they sit under: a top-level ``&&`` term
 ##   ``subject.user == "<name>"`` or ``subject.isInGroup("<name>")`` naming
 ##   another account excludes this one; one naming this account names it;
+##   a top-level ``&&`` term that is a disjunction (``||``) all of whose
+##   operands are such terms naming other accounts excludes it too, while a
+##   disjunction with any other operand keeps nothing out (§13 decision 58,
+##   a privileged daemon's polkit grant, amended 2026-12-02, F2). A
+##   condition with ``||``, ``?:`` or ``,`` at its top level is not a
+##   conjunction, and there only a whole-condition disjunction excludes;
 ## - an ``addAdminRule`` result, an array of ``"unix-user:<n>"`` and
 ##   ``"unix-group:<n>"`` identities, names an account it lists;
 ## - any other result expression, a ``polkit.Result`` used any other way,
@@ -273,6 +279,62 @@ proc subjectTerm(ts: seq[Tok]; name: var string): bool =
     return true
   false
 
+proc hasTopLevel(ts: seq[Tok]; ops: openArray[string]): bool =
+  ## Whether one of ``ops`` sits in ``ts`` outside every bracket.
+  var depth = 0
+  for k in ts:
+    if k.kind == tkPunct and k.text in ["(", "[", "{"]: inc depth
+    elif k.kind == tkPunct and k.text in [")", "]", "}"]: dec depth
+    elif depth == 0 and k.kind == tkPunct and k.text in ops: return true
+
+proc conjunctionTerms(cond: seq[Tok]): seq[seq[Tok]] =
+  ## The top-level ``&&`` terms of an ``if`` condition, each of which must
+  ## hold for the guarded result. A condition is a conjunction only when no
+  ## operator that binds more loosely than ``&&`` sits at its top level:
+  ## ``||``, ``?:`` (and ``??``, which this lexer splits into ``?``) and
+  ## ``,`` (https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Operator_precedence).
+  ## ``a && b || c`` is ``(a && b) || c``, true for every caller when ``c``
+  ## is, so splitting it at ``&&`` would let ``a`` exclude what ``c``
+  ## grants (A13 F2 audit). A condition that is one disjunction is a single
+  ## term, judged as a whole by ``excludingDisjunction``; any other such
+  ## condition has no term, and so excludes nothing.
+  let c = stripParens(cond)
+  when DaemonMutation != "guard-loose-operators-split":
+    if hasTopLevel(c, ["?", ","]): return
+    if hasTopLevel(c, ["||"]): return @[c]
+  splitTop(c, "&&")
+
+type DisjunctionVerdict = enum
+  dxNone      ## not an excluding disjunction: it keeps nothing out
+  dxExcludes  ## every operand names another account
+  dxNames     ## an operand names this account
+
+proc excludingDisjunction(a: AccountNames; term: seq[Tok];
+                          named: var string): DisjunctionVerdict =
+  ## A guard term that is a disjunction (``||``) of excluding subject terms
+  ## -- ``subject.user == "<other>"`` or ``subject.isInGroup("<other
+  ## group>")`` -- excludes the account: whichever operand holds, the
+  ## caller is another account, so the polkit grant does not reach this one
+  ## (§13 decision 58 as amended 2026-12-02, the owner's F2 answer; packagekit's rule on ubuntu-26.04 grants
+  ## ``(subject.isInGroup("wheel") || subject.isInGroup("sudo"))``). An
+  ## operand naming this account names it (``named``); any other operand,
+  ## a nested disjunction among them, keeps nothing out (fail closed).
+  let d = splitTop(stripParens(term), "||")
+  if d.len < 2: return dxNone
+  when DaemonMutation == "polkit-disjunction-unread":
+    # FALSIFYING MUTATION: the reading before F2 -- only a top-level
+    # ``&&`` term excludes, so a disjunction keeps nothing out.
+    return dxNone
+  var others = 0
+  for op in d:
+    var n: string
+    if not subjectTerm(op, n): continue
+    if identityNames(a, n):
+      named = n
+      return dxNames
+    inc others
+  if others == d.len: dxExcludes else: dxNone
+
 proc judgeReturn(r: var JsReader; expr: seq[Tok]; guards: seq[seq[Tok]]) =
   let e = stripParens(expr)
   if e.len == 0: return
@@ -303,13 +365,20 @@ proc judgeReturn(r: var JsReader; expr: seq[Tok]; guards: seq[seq[Tok]]) =
     return
   # A grant: excluded only by a guard term naming another account.
   for g in guards:
-    for term in splitTop(stripParens(g), "&&"):
+    for term in conjunctionTerms(g):
       var n: string
       if subjectTerm(term, n):
         if identityNames(r.a, n):
           r.fail("a rule grants " & n)
           return
         return                     # this grant is another account's
+      var named: string
+      case excludingDisjunction(r.a, term, named)
+      of dxExcludes: return        # every operand is another account
+      of dxNames:
+        r.fail("a rule grants " & named)
+        return
+      of dxNone: discard
   r.fail("a rule grants a result its conditions do not keep from this account")
 
 proc statement(r: var JsReader; guards: seq[seq[Tok]])

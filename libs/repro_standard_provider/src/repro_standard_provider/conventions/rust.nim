@@ -2971,7 +2971,11 @@ proc rustCrudeFallback(projectRoot: string;
       outputFiles = [productsFile],
       widthFlag = "-j",
       testArgv = testArgv,
-      testStampPath = testStampFile)
+      testStampPath = testStampFile,
+      # cargo's `target` decides whether a run compiles every crate or
+      # none, so an up-to-date run's peak is no bound on the next one: no
+      # learned memory cap for either edge.
+      stateDependentPeak = true)
 
 type
   RustModeKind* = enum
@@ -3180,7 +3184,8 @@ proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
     registerCrudeTestTarget(packageName, projectRoot,
       rustModeBTestArgv(tools.cargo),
       rustModeBTestStamp(projectRoot, packageName),
-      collectCrudeInputs(projectRoot, ["target"], ["**/*"]), "-j")
+      collectCrudeInputs(projectRoot, ["target"], ["**/*"]), "-j",
+      stateDependentPeak = true)
   buildPackageFragment(pkgDef, request, registerAll, includeDefault = false)
 
 proc rustEmitFragment(projectRoot: string;

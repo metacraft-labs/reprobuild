@@ -7,11 +7,14 @@
 ## that may not run an edge unleased (`fallbackToRunQuotaBypass` false, for
 ## example `tarball`), an engine that cannot open a RunQuota session refuses
 ## with "runquota daemon unreachable and bypass is disabled"
-## (`repro_runquota.runQuotaSessionUnreachableMessage`). The recipe is
+## (`repro_runquota.runQuotaSessionUnreachableMessage`), and before that,
+## under any mode, `repro`'s auto-start refuses an endpoint that exists but
+## cannot be used (`EACCES` for a session that lacks the endpoint's group)
+## rather than replace it. The recipe is
 ## readable; the daemon did not serve this process's connection, so neither
 ## the gate nor the refresh may say "make the recipe readable" or "could not
 ## read the solve of <recipe>" (Unified-Locking-And-Hooks.md §13.5, "A solve
-## RunQuota could not serve", amended 2026-12-04).
+## RunQuota could not serve", amended 2026-12-04 and 2026-12-07).
 ##
 ## This module is that rule's one implementation of the format, so the
 ## writer (the engine, whose refusal may reach the reader through a child
@@ -105,10 +108,10 @@ proc runQuotaSessionUnavailableSentence*(recipe: string): string =
   ## What happened, for a derivation of `recipe`'s solve: RunQuota could not
   ## serve it, and the recipe is not at fault. The gate's evidence and the
   ## refresh's report lead with it, so a reader is not sent to the recipe.
-  "RunQuota could not serve the solve of " & recipe & ": the engine must " &
-    "hold a RunQuota lease to compile the recipe's provider and run its " &
-    "interface extraction under this provisioning mode, and no RunQuota " &
-    "daemon served its session, so the recipe is not at fault"
+  "RunQuota could not serve the solve of " & recipe & ": compiling the " &
+    "recipe's provider and running its interface extraction need the " &
+    "RunQuota daemon this process selected, and it did not serve this " &
+    "process, so the recipe is not at fault"
 
 proc runQuotaSessionUnavailableFields*(u: RunQuotaSessionUnavailable):
     string =

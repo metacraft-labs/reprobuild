@@ -6,7 +6,8 @@
 ## generation policy. It is read as a CLOSED subset of TOML, the discipline
 ## `repro-catalogs.toml` is read with: UTF-8, comments, blank lines, the
 ## top-level `schema`, the tables `[[registry]]`, `[[root]]`, `[[extra]]`,
-## `[[override]]`, `[[mirror]]` and `[policy]`, and `key = value` lines whose value is a
+## `[[override]]`, `[[mirror]]`, `[[native]]`, `[[probe_tool]]` and
+## `[policy]`, and `key = value` lines whose value is a
 ## basic "string", a non-negative decimal integer, or a one-line array of
 ## basic strings. An unknown key, a duplicate key, a table outside that list
 ## or any other construct is a refusal that names its line; every refusal is
@@ -95,6 +96,24 @@ type
       ## `bin` needs an install hook becomes buildable (NPC-AREQ23)
     line*: int
 
+  ProbeToolPackage* = enum
+    ## The two tools the probe runs (NPC-AREQ8 step 3): `nimble dump --json`
+    ## evaluates the `.nimble` with `nim`.
+    ptNim = "nim"
+    ptNimble = "nimble"
+
+  ProbeToolPin* = object
+    ## `[[probe_tool]]`: one tool of the probe's toolchain, pinned by its
+    ## package name, exact version and the digest of its realized tree
+    ## (`blake3:<64 hex>`, the canonical tree digest of the realization's
+    ## prefix: every file with its path, content and executable bit, every
+    ## link with its target). Part of the identity: a record the probe read
+    ## depends on the tools that read it.
+    package*: ProbeToolPackage
+    version*: string
+    digest*: string
+    line*: int
+
   MirrorRole* = enum
     mrRequired = "required"
       ## publishing is complete only when every source object is on it
@@ -127,6 +146,9 @@ type
     policy*: SourcePolicy
     mirrors*: seq[MirrorDecl]        ## in declaration order: the search order
     natives*: seq[NativeOverride]    ## sorted by (name key, versions)
+    probeTools*: seq[ProbeToolPin]
+      ## sorted by package; with `probe = "sandboxed"` exactly one `nim`
+      ## and one `nimble`, otherwise none
 
   SourceSetError* = object of ValueError
     ## The source set cannot be read; the message names every cause.
@@ -175,7 +197,7 @@ proc parseSourceSet*(text, path: string): SourceSet =
     false
 
   type Section = enum sTop, sRegistry, sRoot, sExtra, sOverride, sPolicy,
-    sMirror, sNative
+    sMirror, sNative, sProbeTool
   var section = sTop
   var tables: seq[(Section, int, seq[(string, Value, int)])]
   var top: seq[(string, Value, int)]
@@ -234,6 +256,7 @@ proc parseSourceSet*(text, path: string): SourceSet =
       of "[[override]]": section = sOverride
       of "[[mirror]]": section = sMirror
       of "[[native]]": section = sNative
+      of "[[probe_tool]]": section = sProbeTool
       of "[policy]":
         if sawPolicy:
           fail(lineNo, "duplicate table [policy]")
@@ -242,7 +265,7 @@ proc parseSourceSet*(text, path: string): SourceSet =
       else:
         fail(lineNo, "unsupported table header " & header.escape() &
           " (read: [[registry]], [[root]], [[extra]], [[override]], " &
-          "[[mirror]], [[native]], [policy])")
+          "[[mirror]], [[native]], [[probe_tool]], [policy])")
         section = sTop
         continue
       tables.add((section, lineNo, newSeq[(string, Value, int)]()))
@@ -395,6 +418,8 @@ proc parseSourceSet*(text, path: string): SourceSet =
   var overrides: seq[OverrideRecord]
   var mirrors: seq[MirrorDecl]
   var natives: seq[NativeOverride]
+  var probeTools: seq[ProbeToolPin]
+  var policyLine = 0
   var policy = SourcePolicy(unlisted: upRefuse, probe: ppOff,
     historyCheckDays: DefaultHistoryCheckDays)
 
@@ -545,7 +570,42 @@ proc parseSourceSet*(text, path: string): SourceSet =
       if not supplies:
         fail(at, "[[native]] " & n.package.escape() & " supplies nothing")
       natives.add n
+    of sProbeTool:
+      let e = keysOf(raw, ["package", "version", "digest"], "[[probe_tool]]")
+      var hasPackage, hasVersion, hasDigest: bool
+      let package = str(e, "package", hasPackage, "[[probe_tool]]")
+      let version = str(e, "version", hasVersion, "[[probe_tool]]")
+      let digest = str(e, "digest", hasDigest, "[[probe_tool]]")
+      var t = ProbeToolPin(version: version, digest: digest, line: at)
+      if not hasPackage:
+        fail(at, "[[probe_tool]] is missing `package` (\"nim\" or " &
+          "\"nimble\")")
+      elif package == "nim": t.package = ptNim
+      elif package == "nimble": t.package = ptNimble
+      else:
+        fail(at, "[[probe_tool]] package " & package.escape() & " is not " &
+          "one the probe runs (\"nim\" or \"nimble\")")
+      if not hasVersion:
+        fail(at, "[[probe_tool]] " & package.escape() & " is missing " &
+          "`version` (an exact version)")
+      else:
+        var comps: seq[uint64]
+        if version.len == 0 or version[0] notin {'0'..'9'} or
+            not parseTagVersion(version, comps):
+          fail(at, "version " & version.escape() & " of [[probe_tool]] is " &
+            "not an exact version (dot-separated decimals)")
+      if not hasDigest:
+        fail(at, "[[probe_tool]] " & package.escape() & " is missing " &
+          "`digest` (the realized tree's `blake3:<64 hex>`)")
+      elif not (digest.startsWith("blake3:") and
+          isHex(digest["blake3:".len .. ^1], 64) and
+          digest == digest.toLowerAscii()):
+        fail(at, "digest " & digest.escape() & " of [[probe_tool]] is not " &
+          "`blake3:` and 64 lower-case hex digits")
+      if hasPackage and package in ["nim", "nimble"]:
+        probeTools.add t
     of sPolicy:
+      policyLine = at
       let e = keysOf(raw, ["unlisted", "probe", "cooldown_days", "track_head",
         "history_check_days"], "[policy]")
       for (k, v, kat) in e:
@@ -615,6 +675,23 @@ proc parseSourceSet*(text, path: string): SourceSet =
       fail(n.line, "a second [[native]] of " & n.package.escape() &
         " for versions " & n.versions.escape())
     seenNatives.incl k
+  var seenTools: set[ProbeToolPackage]
+  for t in probeTools:
+    if t.package in seenTools:
+      fail(t.line, "a second [[probe_tool]] for " & ($t.package).escape())
+    seenTools.incl t.package
+  if policy.probe == ppSandboxed:
+    # The probe's tools are inputs of every record it reads: without both
+    # pinned the probe would run whatever a host has, and two operators'
+    # indexes would differ.
+    for want in ProbeToolPackage:
+      if want notin seenTools:
+        fail(policyLine, "probe = \"sandboxed\" needs the probe's `" &
+          $want & "` pinned: a [[probe_tool]] with package = \"" & $want &
+          "\", `version` and `digest`")
+  elif probeTools.len > 0:
+    fail(probeTools[0].line, "[[probe_tool]] pins a tool of the probe, " &
+      "which is off: set probe = \"sandboxed\" in [policy] or remove it")
   var seenMirrors = initHashSet[string]()
   for m in mirrors:
     if m.url in seenMirrors:
@@ -650,6 +727,16 @@ proc parseSourceSet*(text, path: string): SourceSet =
     result = cmp(nameKey(a.package), nameKey(b.package))
     if result == 0: result = cmp(a.versions.strip(), b.versions.strip()))
   result.natives = natives
+  probeTools.sort(proc (a, b: ProbeToolPin): int = cmp(ord(a.package),
+    ord(b.package)))
+  result.probeTools = probeTools
+
+proc probeToolPin*(s: SourceSet; package: ProbeToolPackage): ProbeToolPin =
+  ## The pin of one of the probe's tools; a source set that probes has both.
+  for t in s.probeTools:
+    if t.package == package: return t
+  raise newException(SourceSetError, "the source set pins no probe `" &
+    $package & "`")
 
 proc canonicalText*(s: SourceSet): string =
   ## The source set's content in one canonical spelling: what its identity
@@ -684,6 +771,12 @@ proc canonicalText*(s: SourceSet): string =
       list(n.nativeBuildDeps) & " runtime_deps=" & list(n.runtimeDeps) &
       " defines=" & list(n.defines) & " pass_c=" & list(n.passC) &
       " pass_l=" & list(n.passL) & " binaries=" & list(n.binaries)
+  # The probe's tools read the records the probe yields, so they are part of
+  # what the index says. A source set that does not probe keeps its identity
+  # byte for byte.
+  for t in s.probeTools:
+    lines.add "probe_tool " & $t.package & " version=" & t.version.escape() &
+      " digest=" & t.digest
   var heads: seq[string]
   for h in s.policy.trackHead: heads.add h.escape()
   lines.add "policy unlisted=" & $s.policy.unlisted & " probe=" &

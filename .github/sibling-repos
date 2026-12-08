@@ -322,7 +322,11 @@ reprobuild-packages
 # flake.nix and flake.lock: a statically linked ASan program no longer aborts
 # with "attempting double-free" under the preloaded Linux shim. 0e76510 is an
 # ancestor.
-io-mon=82e4ce5cfde42763f9e3d8ee7e3122ed6ce7fc85
+# Moved to 5693a90 (2026-12-07), io-mon's `agents` tip, with `io-mon-src` in
+# flake.nix and flake.lock: a capture's byte budget on both transports, the
+# macOS writer's once-per-thread observations, and the release of a
+# terminated host's tree and scratch directory. 82e4ce5 is an ancestor.
+io-mon=5693a90f732af6b9fb7b42802f57747efebfa2df
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
@@ -402,7 +406,12 @@ nim-stackable-hooks
 # It also carries nested run/acquire sub-leases, a resizable lease's holder
 # narrowing itself (RQSP minor 21) and `--expect-mem` (minor 20). Its
 # flake.lock moves nim-shm-lease to 9e1cd2b (below).
-runquota=db54aaff872118a0829fb140f23a76d23c950e05
+# Moved to 810c791 (2026-12-07), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: a lease request may say its command's peak depends on state
+# outside the command (RQSP minor 24), and the daemon then caps it as a
+# command with no recorded maximum. Cargo edges send it, so an up-to-date
+# cargo run no longer teaches a cap that kills the next compile.
+runquota=810c7910f85524cc9c2943df83137fce2917ce72
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the
@@ -411,7 +420,11 @@ runquota=db54aaff872118a0829fb140f23a76d23c950e05
 # `nim-shm-gset-src` in flake.nix and flake.lock: a producer can read a policy
 # control word, which io-mon 3171885 uses for the blessing pin. 803a4fa is an
 # ancestor.
-nim-shm-gset=fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7
+# Moved to d0bef92 (2026-12-07), nim-shm-gset's `agents` tip, with
+# `nim-shm-gset-src` in flake.nix and flake.lock and with io-mon 5693a90: a
+# chain byte budget, and a pool that retires a chain that grew. fbb5cf9 is an
+# ancestor.
+nim-shm-gset=d0bef92147533b0767246dc37f0340c358c91e0d
 # clispec, the `cli:` language and typed CLI model repro_project_dsl builds
 # on. Cloned at repro.lock's revision.
 # Moved to 4b25b3f (2026-11-26), nim-cli-spec's `agents` tip, with

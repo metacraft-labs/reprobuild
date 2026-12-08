@@ -32,6 +32,7 @@ import blake3
 import repro_core
 
 from repro_core/link_target import readSymlinkTarget
+from repro_core/store_root import userStoreRootOrEmpty
 import ./portable_fingerprint
 import ./prefix_paths
 import ./realization_hash
@@ -266,38 +267,23 @@ const
 # ---------------------------------------------------------------------------
 
 proc defaultUserStoreRoot*(): string =
-  ## OS-XDG style per-user store root.
-  let explicit = getEnv(StoreRootEnvVar)
-  if explicit.len > 0:
-    return explicit
-  when defined(windows):
-    let local = getEnv("LOCALAPPDATA")
-    if local.len > 0:
-      return local / "repro" / "store"
-    let home = getEnv("USERPROFILE")
-    if home.len > 0:
-      return home / "AppData" / "Local" / "repro" / "store"
-    raise newException(StoreError,
-      "neither LOCALAPPDATA nor USERPROFILE is set; cannot resolve a " &
-      "per-user store root on Windows")
-  elif defined(macosx):
-    let home = getEnv("HOME")
-    if home.len == 0:
+  ## OS-XDG style per-user store root: `$REPRO_STORE_ROOT`, else the per-OS
+  ## default. The resolution itself is ``repro_core/store_root``'s, shared
+  ## with every other reader of the store root (the engine's producer store,
+  ## the recipe DSL's catalog lookup) so they cannot disagree.
+  result = userStoreRootOrEmpty()
+  if result.len == 0:
+    when defined(windows):
+      raise newException(StoreError,
+        "neither LOCALAPPDATA nor USERPROFILE is set; cannot resolve a " &
+        "per-user store root on Windows")
+    elif defined(macosx):
       raise newException(StoreError,
         "HOME is not set; cannot resolve a per-user store root on macOS")
-    home / "Library" / "Caches" / "repro" / "store"
-  else:
-    let xdg = getEnv("XDG_CACHE_HOME")
-    let base =
-      if xdg.len > 0: xdg
-      else:
-        let home = getEnv("HOME")
-        if home.len == 0:
-          raise newException(StoreError,
-            "neither XDG_CACHE_HOME nor HOME is set; cannot resolve a " &
-            "per-user store root")
-        home / ".cache"
-    base / "repro" / "store"
+    else:
+      raise newException(StoreError,
+        "neither XDG_CACHE_HOME nor HOME is set; cannot resolve a " &
+        "per-user store root")
 
 proc resolveStoreRoot*(explicit = ""): string =
   ## Returns the store root with the documented precedence:

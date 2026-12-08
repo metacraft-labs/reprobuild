@@ -37,15 +37,20 @@
 ## guest: it carries ``NoExecPaths=/``, ``ExecPaths=<the probe's prefix>``
 ## and ``MemoryDenyWriteExecute=yes``.
 ##
-## Falsifying mutations (``REPRO_ADDON_MUTATION=``): ``floor-private-mounts-exec``
-## (no second ``NoExecPaths=``: the copies run), ``floor-allows-sysv-shm``
+## Falsifying mutations (``REPRO_ADDON_MUTATION=``): ``floor-allows-sysv-shm``
 ## (the shm code runs), ``floor-proc-writable`` (the patch runs);
-## ``floor-without-noexec``
-## renders the floor without ``NoExecPaths=`` / ``ExecPaths=`` and the exec
-## of ``/usr/bin/id`` succeeds; ``floor-without-mdwe`` renders it without
+## ``floor-without-mdwe`` renders the floor without
 ## ``MemoryDenyWriteExecute=`` and the ``mprotect`` succeeds;
 ## ``floor-allows-memfd`` renders it without ``memfd_create`` in the deny
-## line and the memfd copy runs. Each is red.
+## line and the memfd copy runs. Each is red on that step.
+## ``floor-private-mounts-exec`` (no second ``NoExecPaths=``) and
+## ``floor-without-noexec`` (no ``NoExecPaths=`` / ``ExecPaths=``) are red
+## one step earlier: the switch's check of the effective floor refuses the
+## probe's generation (``EAddOnFloorNotEffective``, a writable place not in
+## ``NoExecPaths=``), so it rolls back and the probe never runs to show
+## the copies or ``/usr/bin/id`` executing. That refusal is the floor
+## holding, and the gate's step "the probe's generation applies" shows it
+## (measured at d091870843).
 ##
 ## Needs a static C toolchain on the test host: the gate builds the probe
 ## for the guest's architecture with this flake's static (musl) gcc for it,

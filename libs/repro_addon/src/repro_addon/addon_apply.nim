@@ -174,6 +174,13 @@ type
       ## ``--reconcile-drift``: replace a differing unowned (or changed
       ## owned) object, preserving its current bytes; remove a changed
       ## object that left the profile.
+    acceptBooting*: bool
+      ## ``--accept-booting``: switch even though the host is still booting
+      ## (``systemctl is-system-running`` reports ``initializing`` or
+      ## ``starting``), recording a base unit that is starting or has a
+      ## queued start job as running (§13 decision 201). Without it such a
+      ## switch is refused with ``EAddOnHostBooting`` when it would record
+      ## a loaded base unit's state for the first time.
     adoptAddresses*: seq[string]
       ## ``repro system adopt <address>``: claim these resources' targets
       ## as they are, writing nothing.
@@ -289,6 +296,10 @@ type
     ledger*: Ledger
     previousLedger*: Ledger
     removed*: seq[string]          ## resource addresses removed
+    countedRunning*: seq[string]
+      ## Base units this switch recorded as running though systemd did not
+      ## report them ``active``: ``<unit> (<what it reported>)`` (§13
+      ## decision 201: starting, or queued to start, while the host boots).
     infra*: ApplyResult
     collisions*: seq[CollisionLine]  ## the collision report (spec §7.1)
     ledgerDiff*: seq[string]       ## ``<verb>\t<path>\t<address>`` lines
@@ -1380,6 +1391,13 @@ type
                                 ## package's own enablement): never ledgered
     baseUnitState: string
     baseActiveState: string
+    baseLoaded: bool
+      ## systemd had the unit loaded when its base state was observed
+      ## (``LoadState=loaded``): a recorded base state a hand-back acts on.
+    baseObserved: string
+      ## What systemd reported, when ``baseActiveState`` records something
+      ## else (a unit the boot is starting, counted as running): its
+      ## ActiveState, and whether a start job was queued. "" otherwise.
     observation: string
     collision: string           ## the ledger's `collision` value
     preserved: string
@@ -3795,7 +3813,12 @@ proc retargetedAddresses*(previous, wanted: openArray[SystemResource]):
     if r.address in before and before[r.address] != now:
       result.add((r.address, before[r.address], now))
 
-proc preObserve(p: var ResourcePlan; driver: CollisionDriver) =
+proc preObserve(p: var ResourcePlan; driver: CollisionDriver;
+                boot: HostBootState; countStarting: bool) =
+  ## Observe ``p``'s target before the decision table runs. A unit's base
+  ## state (``baseUnitState`` / ``baseActiveState``) is what a later
+  ## hand-back re-asserts; ``countStarting`` records a unit the boot is
+  ## starting as running (``recordedBaseActiveState``, §13 decision 201).
   case p.r.kind
   of srkFsSystemFile:
     p.targetPath = p.r.sfPath
@@ -3825,7 +3848,12 @@ proc preObserve(p: var ResourcePlan; driver: CollisionDriver) =
   of srkSystemdUnitState:
     let u = driver.unitProvision(p.r.usName)
     p.baseUnitState = u.unitFileState
-    p.baseActiveState = u.activeState
+    p.baseActiveState = recordedBaseActiveState(u,
+      p.r.usName in boot.startQueued, countStarting)
+    p.baseLoaded = u.loadState == "loaded"
+    if p.baseActiveState != u.activeState:
+      p.baseObserved = u.activeState &
+        (if p.r.usName in boot.startQueued: ", start job queued" else: "")
   of srkPasswdUser, srkPasswdGroup:
     p.accountKey = accountKeyOf(p.r)
     p.accountBefore = accountFingerprintValue(
@@ -3842,7 +3870,12 @@ proc preObserve(p: var ResourcePlan; driver: CollisionDriver) =
           p.preLinks.add(l.link)
     let u = driver.unitProvision(p.r.suName)
     p.baseUnitState = u.unitFileState
-    p.baseActiveState = u.activeState
+    p.baseActiveState = recordedBaseActiveState(u,
+      p.r.suName in boot.startQueued, countStarting)
+    p.baseLoaded = u.loadState == "loaded"
+    if p.baseActiveState != u.activeState:
+      p.baseObserved = u.activeState &
+        (if p.r.suName in boot.startQueued: ", start job queued" else: "")
   of srkLinuxDpkgDiversion:
     p.targetPath = p.r.ddPath
     p.replaced = baseValue(p.r.ddPath)
@@ -4654,6 +4687,60 @@ proc quietHandBack*(preservedSha, ledgerSha: string;
   preservedSha.len > 0 and preservedSha == ledgerSha and
     not dropInsChanged and not dependenciesChanged
 
+type BaseUnitObservation* = object
+  ## A unit whose base state a switch observed (``preObserve``).
+  address*: string     ## the resource's address
+  unit*: string
+  loaded*: bool        ## systemd had it loaded
+
+proc firstBaseRecords*(observed: openArray[BaseUnitObservation];
+                       known: HashSet[string]): seq[string] =
+  ## The units of ``observed`` whose base state this switch records for the
+  ## first time: loaded (a recorded base state a hand-back acts on) and not
+  ## already recorded by the previous ledger (``known``: its resource
+  ## addresses), whose record the switch keeps.
+  for o in observed:
+    if o.loaded and o.address notin known and o.unit notin result:
+      result.add(o.unit)
+
+proc bootingRefusal*(boot: HostBootState; acceptBooting, exempt: bool;
+                     firstRecords: openArray[string]): string =
+  ## Why a switch is refused while the host boots (§7.1, §13 decision 201),
+  ## or "". Refused: systemd's boot transaction still runs
+  ## (``isBooting``), the switch would record the base state of
+  ## ``firstRecords`` for the first time, the operator did not pass
+  ## ``--accept-booting``, and the switch is not a replay, a revert or a
+  ## record-only replay (``exempt``: they finish a switch already under way,
+  ## and the boot-time re-assertion runs them during the boot by design).
+  when mutated("booting-switch-not-refused"):
+    return ""
+  if not boot.isBooting or acceptBooting or exempt or firstRecords.len == 0:
+    return ""
+  "the host is still booting (systemctl is-system-running: " &
+    boot.systemState & "), and this switch would record the base state of " &
+    firstRecords.join(", ") & " for the first time; a unit the boot has " &
+    "not started yet would be recorded as not running, and handing it " &
+    "back later would stop it. Wait until `systemctl is-system-running " &
+    "--wait` returns, or pass --accept-booting to switch now, recording a " &
+    "unit that is starting or has a queued start job as running (§13 " &
+    "decision 201)"
+
+proc unitHandBackAction*(baseActiveState, nowLoadState, nowActiveState: string;
+                         quiet: bool): string =
+  ## What a hand-back does to a unit's activity (``restoreUnitState``):
+  ## ``restart`` a unit the base had running (from the base's file), unless
+  ## the hand-back is quiet and it runs; ``stop`` one the base did not have
+  ## running that runs now; "" otherwise. ``baseActiveState`` is the
+  ## ledger's record: a unit the boot was starting when the switch
+  ## recorded it is ``active`` there only under ``--accept-booting``
+  ## (``recordedBaseActiveState``, §13 decision 201); recorded as
+  ## ``inactive`` it would be stopped here.
+  if baseActiveState == "active" and nowLoadState == "loaded":
+    if quiet and nowActiveState == "active": "" else: "restart"
+  elif baseActiveState != "active" and nowActiveState == "active":
+    "stop"
+  else: ""
+
 proc restoreUnitState*(e: LedgerEntry; driver: CollisionDriver;
                        othersChanged = true) =
   ## After the add-on's unit file left (restored or removed), put the unit
@@ -4684,15 +4771,15 @@ proc restoreUnitState*(e: LedgerEntry; driver: CollisionDriver;
                              else: e.sha256),
                             dropInsChanged = othersChanged,
                             dependenciesChanged = othersChanged)
-  if e.baseActiveState == "active" and now.loadState == "loaded":
-    if quiet and now.activeState == "active":
-      discard
-    else:
-      # The running instance is the add-on's definition; restart it from
-      # the base's file.
-      systemctlOrRaise(["restart", "--", e.unit])
-  elif e.baseActiveState != "active" and now.activeState == "active":
+  case unitHandBackAction(e.baseActiveState, now.loadState, now.activeState,
+                          quiet)
+  of "restart":
+    # The running instance is the add-on's definition; restart it from
+    # the base's file.
+    systemctlOrRaise(["restart", "--", e.unit])
+  of "stop":
     systemctlOrRaise(["stop", "--", e.unit])
+  else: discard
 
 proc inlineSafeOrRefuse(what, text: string) =
   ## The canonical profile text cannot carry a double quote inside a
@@ -6217,6 +6304,22 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # re-observation before each write still sees a package installed since
   # the plan, without re-reading every file list for every operation.
   let driver = if opts.driver != nil: opts.driver else: detectCollisionDriver()
+  # --- The boot (§7.1, §13 decision 201): a unit the boot has not started
+  # yet reads ``inactive`` (a queued start job) or ``activating``, and a
+  # base state recorded that way is one a later hand-back stops. A switch
+  # that would record a loaded base unit's state for the first time while
+  # systemd's boot transaction still runs is refused below, before
+  # anything is written, unless ``--accept-booting`` counts such a unit as
+  # running. A replay, a revert or a record-only replay finishes a switch
+  # already under way (the boot-time re-assertion runs them during the
+  # boot by design): never refused, and a unit the boot is starting is
+  # counted as running.
+  let bootExempt = replaying or opts.recordOnly or
+                   purpose in ["revert", "replay"]
+  let boot = if driver.bootState != nil: driver.bootState()
+             else: HostBootState()
+  let booting = boot.isBooting
+  let countStarting = booting and (opts.acceptBooting or bootExempt)
   # --- The base (A10; spec §7.4, §7.9): observed at plan time, recorded
   # with the generation, and gated by the supported matrix. The gate runs
   # after the base itself and the previous ledger were read (they are what
@@ -6415,7 +6518,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   for oi in 0 ..< own.resources.len:
     var r = own.resources[oi]
     var p = ResourcePlan(r: r, own: true, form: "copy")
-    preObserve(p, driver)
+    preObserve(p, driver, boot, countStarting)
     let saved = if replaying: replayPlan.savedPlanFor(r.address)
                 else: (found: false, plan: SavedPlan())
     if saved.found: overlaySaved(p, saved.plan)
@@ -6488,7 +6591,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         let c = addOnToolCarrierOf(r)
         if c in addOnTools: c else: ""
       var p = ResourcePlan(r: r)
-      preObserve(p, driver)
+      preObserve(p, driver, boot, countStarting)
       let saved = if replaying: replayPlan.savedPlanFor(r.address)
                   else: (found: false, plan: SavedPlan())
       if saved.found: overlaySaved(p, saved.plan)
@@ -6825,6 +6928,29 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         addOnToolLauncherPath() & " (install the reprobuild bundle or " &
         "add-on artefact that carries both)"))
       break
+
+  for p in plans:
+    if p.baseObserved.len > 0:
+      result.countedRunning.add((if p.r.kind == srkSystemdSystemUnit:
+        p.r.suName else: p.r.usName) & " (" & p.baseObserved & ")")
+  # §13 decision 201: no first record of a loaded base unit's state while
+  # the host boots. A unit the previous ledger already records keeps the
+  # base state recorded then (``ledgerEntriesFor``: ``known``), so only a
+  # first touch can record a moment of the boot.
+  block:
+    var known = initHashSet[string]()
+    for e in previous.entries: known.incl(e.resource)
+    var observedUnits: seq[BaseUnitObservation]
+    for p in plans:
+      if p.r.kind in {srkSystemdSystemUnit, srkSystemdUnitState}:
+        observedUnits.add(BaseUnitObservation(address: p.r.address,
+          unit: (if p.r.kind == srkSystemdSystemUnit: p.r.suName
+                 else: p.r.usName),
+          loaded: p.baseLoaded))
+    let why = bootingRefusal(boot, opts.acceptBooting, bootExempt,
+                             firstBaseRecords(observedUnits, known))
+    if why.len > 0:
+      refusals.insert(newAddOnError(adHostBooting, why), 0)
 
   if refusals.len > 0:
     # The first refusal keeps its type (its typed diagnostic and exit
@@ -7231,7 +7357,12 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     # A unit an interrupted or failed switch had running is planned as
     # running, so its replay or revert starts it again (step 2 may have
     # stopped it; a restart applies only to an active unit).
-    f.active = f.activeState == "active" or
+    # ``reloading`` is a running unit re-reading its configuration
+    # (systemd's UNIT_RELOADING is an active state): planned as running,
+    # so a change restarts it rather than issuing a start that leaves the
+    # old definition running (found by the audit of where the base state
+    # is recorded and read, §13 decision 201).
+    f.active = f.activeState in ["active", "reloading"] or
       (not f.removed and f.unit in assumeActive)
     f.alive = if f.exclusive: unitAliveness(f.unit) else: uaEmpty
   for r in removedUnits:

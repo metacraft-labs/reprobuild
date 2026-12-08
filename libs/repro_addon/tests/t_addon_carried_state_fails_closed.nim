@@ -3711,3 +3711,83 @@ suite "a unit that is itself a link is read as the unit it loads (F1b)":
     check requiresRestore(starter, "lnk8.service", d, root)
     check requiresRestore(starter, "dist8.service", d, root)
 
+
+suite "a polkit grant to a disjunction of other accounts does not reach the account (§13 decision 58, F2)":
+  # The owner's F2 answer of 2026-12-02 ("widen the reader"): a top-level
+  # ``&&`` term that is a disjunction whose every operand is an excluding
+  # subject term excludes the account. ubuntu-26.04's packagekit rule is
+  # the case that made every service of that host reach everything.
+  # Falsifiers: polkit-disjunction-unread (F2) and guard-loose-operators-split
+  # (a condition with ||, ?: or , at its top level is not a conjunction).
+  # Each case has carried state of its own: by this suite the shared backup
+  # ``pendingRefused`` restores from has been consumed, and every apply
+  # would be admitted whatever the rule says.
+  var serial = 0
+  proc refusedUnder(text, body: string): bool =
+    inc serial
+    let name = "f2-" & $serial
+    let src = fresh(name & "-src")
+    createDir(src / "var/lib/ethereum/validator")
+    writeFile(src / "var/lib/ethereum/validator/validator.db", "history\n")
+    let d = src / "carried"
+    discard backupStateSet(parseSystemProfile(Validator), d, "h", stopped(),
+                           hold = false, root = src)
+    let root = fresh(name)
+    hostFile(root, "/etc/polkit-1/rules.d/50-x.rules", body)
+    let why = carriedStateRefusal(parseSystemProfile(text), d, root)
+    checkpoint "refusal: " & why
+    why.len > 0
+  proc guarded(cond: string): string =
+    "polkit.addRule(function(action, subject) {\n" &
+      "  if (" & cond & ") { return polkit.Result.YES; }\n});\n"
+  const PackageKit = """
+// Allows users belonging to privileged groups to trigger system updates
+// without a password prompt.
+
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.packagekit.system-update" ||
+         action.id == "org.freedesktop.packagekit.trigger-offline-update" ||
+         action.id == "org.freedesktop.packagekit.trigger-offline-upgrade") &&
+         subject.active == true && subject.local == true &&
+         (subject.isInGroup("wheel") || subject.isInGroup("sudo"))) {
+            return polkit.Result.YES;
+    }
+});
+"""
+
+  test "F2: packagekit's rule (wheel or sudo) does not name the account":
+    check not refusedUnder(confinedNnp("f2pk.service", ""), PackageKit)
+    # control: the same account in the group list is named
+    check refusedUnder(confinedNnp("f2pk.service", ""), PackageKit.replace(
+      "subject.isInGroup(\"sudo\")", "subject.user == \"app\""))
+
+  test "F2: a whole condition that is a disjunction of other accounts":
+    check not refusedUnder(confinedNnp("f2w.service", ""), guarded(
+      "subject.user == \"bob\" || subject.isInGroup(\"wheel\")"))
+
+  test "control: a disjunction with any other operand still names the account":
+    check refusedUnder(confinedNnp("f2m.service", ""), guarded(
+      "action.id == \"x\" && (subject.isInGroup(\"wheel\") || action.id == \"y\")"))
+    check refusedUnder(confinedNnp("f2m.service", ""), guarded(
+      "(subject.isInGroup(\"wheel\") || subject.local == true)"))
+
+  test "control: a disjunction naming this account names it":
+    check refusedUnder(confinedNnp("f2a.service", ""), guarded(
+      "(subject.isInGroup(\"wheel\") || subject.user == \"app\")"))
+
+  test "control: nested and other shapes stay fail-closed":
+    for cond in [
+        "((subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) || subject.isInGroup(\"adm\"))",
+        "!(subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\"))",
+        "(subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\") && subject.local)",
+        "(subject.user != \"bob\" || subject.isInGroup(\"sudo\"))"]:
+      checkpoint cond
+      check refusedUnder(confinedNnp("f2n.service", ""), guarded(cond))
+
+  test "F2 audit: ||, ?: or , at a condition's top level keeps nothing out":
+    for cond in [
+        "subject.user == \"bob\" && action.id == \"x\" || true",
+        "subject.user == \"bob\" && action.id == \"x\" ? true : true",
+        "subject.user == \"bob\" && action.id == \"x\", true"]:
+      checkpoint cond
+      check refusedUnder(confinedNnp("f2o.service", ""), guarded(cond))

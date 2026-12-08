@@ -754,6 +754,47 @@ proc ensureDelegatedState*(state: string) =
   let fd = openDelegatedState(state, create = true)
   discard posix.close(fd)
 
+proc ensureDelegatedStateFile*(state, name: string; mode = 0o600) =
+  ## Make ``state/name`` a regular file its state directory's owner can open
+  ## for writing (a lock file the dynamic user takes, ``ship.lock``), when
+  ## run as root: created ``O_NOFOLLOW`` through ``openDelegatedState``'s
+  ## descriptor, then handed to the directory's owner (``fchown``) and set
+  ## to ``mode`` on its own descriptor. One root already made (an engine
+  ## from A11 round 28 created ``ship.lock`` root-owned, 0644 under the
+  ## unit's umask, systemd's default 0022, and the dynamic user could never
+  ## lock it again)
+  ## is repaired the same way. Run as that user, nothing: the file it makes
+  ## is its own. In a state directory that is still root's (made by a root
+  ## writer before systemd handed it over), the file stays root's: systemd
+  ## hands the directory over, contents included, at the unit's next start.
+  ##
+  ## Refuses (``OSError``) anything but a regular file with one link: a name
+  ## the directory's owner planted (a FIFO, a device, a hard link to another
+  ## file) is never opened for writing as root further than the ``open``
+  ## itself, and never handed over.
+  if geteuid() != 0: return
+  let sfd = openDelegatedState(state, create = true)
+  defer: discard posix.close(sfd)
+  var sst: Stat
+  if fstat(sfd, sst) != 0: raiseOSError(osLastError(), "stat " & state)
+  # O_NONBLOCK: a FIFO planted under the name must not block the open; it
+  # is refused as not a regular file below.
+  let fd = openatC(sfd, name.cstring, O_RDWR or O_CREAT or O_CLOEXEC or
+                   ONoFollow or ONonBlock, Mode(mode))
+  if fd < 0: raiseOSError(osLastError(), "open " & state / name)
+  defer: discard posix.close(fd)
+  var st: Stat
+  if fstat(fd, st) != 0: raiseOSError(osLastError(), "stat " & state / name)
+  if not S_ISREG(st.st_mode) or st.st_nlink != 1:
+    raise newException(OSError, state / name &
+      " is not a regular file with one link; refusing to hand it over")
+  if sst.st_uid != 0 and (st.st_uid != sst.st_uid or st.st_gid != sst.st_gid):
+    if fchown(fd, sst.st_uid, sst.st_gid) != 0:
+      raiseOSError(osLastError(), "chown " & state / name)
+  if (int(st.st_mode) and 0o7777) != mode:
+    if fchmod(fd, Mode(mode)) != 0:
+      raiseOSError(osLastError(), "chmod " & state / name)
+
 proc delegatedStateFileExists*(state, name: string): bool =
   ## Whether ``state/name`` exists (as anything: judged without following a
   ## link), ``state`` reached as ``writeDelegatedStateFile`` reaches it.

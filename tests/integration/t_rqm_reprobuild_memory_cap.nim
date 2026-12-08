@@ -353,10 +353,13 @@ suite "the memory cap on Reprobuild's actions: rules":
       factorMilli: 2000'u32, budgetBytes: 16384'u64 * MiB)
     let killedBlock = FinishMemoryCap(present: true, capBytes: 2048'u64 * MiB,
       basis: mcbLearned, treePeakBytes: 2048'u64 * MiB, peakSource: mpsCgroup)
+    # The grant carries no provenance for its maximum (an older daemon's
+    # grant, or one built here), so RunQuota says "(not recorded)" after it.
     check actionMemoryCapReport("compile foo", "cc:foo", learned, killedBlock,
       killed = true) ==
       "action compile foo exceeded its memory cap (command id cc:foo):\n" &
-      "  cap 2.0 GiB = 2 × the largest successful peak, 1.0 GiB; peak " &
+      "  cap 2.0 GiB = 2 × the largest successful peak, 1.0 GiB " &
+        "(not recorded); peak " &
         "2.0 GiB; killed\n" &
       "  If this growth is expected:\n" &
       "    for one run:     RUNQUOTA_MEMORY_CAP=off   (or " &

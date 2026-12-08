@@ -1289,7 +1289,7 @@ suite "a declared checkout path cannot escape the workspace root":
     ## `name`, and NOT of `coordinates.revision` — the next segment of the
     ## same expression, out of the same lock, reaching the same delete:
     ##
-    ##   lockPinnedProducerCacheRoot(ws) / dep.name / revision
+    ##   lockPinnedProducerCacheRoot() / dep.name / revision
     ##     → removeDir(extendedPath(checkoutRoot))
     ##
     ## Which is the whole lesson of this file restated: a guard is not a
@@ -1331,10 +1331,10 @@ suite "a declared checkout path cannot escape the workspace root":
       discard requireGit(gitBin, "init --quiet -b main " & q(workspaceRoot))
       writeFile(workspaceRoot / "PRECIOUS.txt", "must survive\n")
 
-      # The directory the traversing revision below actually resolves to.
-      # `<ws>/.repro/cross-repo-producers/dep/../../../../victim` pops `dep`,
-      # `cross-repo-producers`, `.repro` and `workspace` — landing beside the
-      # workspace, on a directory this run has no business touching.
+      # A directory beside the workspace this run has no business touching:
+      # the traversing revision below must be refused before any path is
+      # built from it (the producer store, `<store root>/sources/dep/<rev>`,
+      # is where it would have been joined).
       let victim = scratch / "victim"
       createDir(victim)
       writeFile(victim / "not-ours.txt", "leave me\n")

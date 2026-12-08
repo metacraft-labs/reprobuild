@@ -84,6 +84,7 @@ suite "lowered graph cache action round trip":
       cpuMinMilli: 1000,
       cpuPreferredMilli: 16000,
       widthFlag: "--test-threads",
+      stateDependentPeak: true,
       contentKeyedToolCaches: @["/recipe/zlib/.repro/build/go/cache"],
       canonicalWorkKey: "node-build-0123456789abcdef",
       relocatable: true,
@@ -136,6 +137,9 @@ suite "lowered graph cache action round trip":
     check roundTrip.cpuMinMilli == 1000'u32
     check roundTrip.cpuPreferredMilli == 16000'u32
     check roundTrip.widthFlag == "--test-threads"
+    # A warm build that lost it would cap a cargo edge from its history,
+    # and kill a compile at a cap learned from up-to-date runs.
+    check roundTrip.stateDependentPeak
     # A warm build that lost them would make an edge that reads a shared
     # content-keyed tool cache `weak` again, and offer its records to other
     # hosts (Tool-Owned-Caches.md "Trust Boundary").
@@ -222,7 +226,7 @@ suite "lowered graph cache action round trip":
       id: "codec-version-test")
     var encoded = loweredGraphCacheBytesForTest(@[action])
     let versionOffset = loweredGraphCacheVersionOffsetForTest()
-    check encoded[versionOffset] == 22'u8
+    check encoded[versionOffset] == 24'u8
     check encoded[versionOffset + 1] == 0'u8
     # An older version could not carry the newer per-action fields (v5:
     # `envPassthrough`; v6: the dependency-policy event-interest opt-ins;
@@ -238,7 +242,9 @@ suite "lowered graph cache action round trip":
     # that; v18: the content-keyed tool caches after those; v19: the
     # canonical work key after them; v20: the relocatable flag and
     # anchors after that; v21: the host-environment isolation flag after
-    # the anchors; v22: the scratch environment list after that flag).
+    # the anchors; v22: the scratch environment list after that flag; v23:
+    # the provision argv, entropy-blessed images and configuration roots
+    # after it; v24: the state-dependent-peak flag after those).
     # Decoding such a record under
     # the current layout would silently return defaults for every action rather
     # than failing, so the rejection below is what makes a field's absence
@@ -253,7 +259,7 @@ suite "lowered graph cache action round trip":
     # what that value now spells. Poking an ancient version instead would leave
     # the one skew that can silently mis-restore a warm edge's capture unasserted
     # by anything.
-    encoded[versionOffset] = 21'u8
+    encoded[versionOffset] = 23'u8
     var rejected = false
     try:
       discard loweredGraphCacheActionsForTest(encoded)

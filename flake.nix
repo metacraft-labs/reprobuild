@@ -495,7 +495,14 @@
       # handler's uc_sigmask, and 32-bit ARM's time64 waits strip the trap
       # signal. io-mon's nim-cli-spec, nim-shm-gset and nim-stackable-hooks
       # pins equal this flake's.
-      url = "github:metacraft-labs/io-mon/82e4ce5cfde42763f9e3d8ee7e3122ed6ce7fc85";
+      # Bumped 82e4ce5 -> 5693a90 (2026-12-07, io-mon `agents`): a capture
+      # has a byte budget (8 GiB unless raised) on both transports, past
+      # which it stops writing and the edge is incomplete; the macOS
+      # fragment writer writes a repeated observation once per thread and
+      # never records the monitor's own transport as evidence; and a
+      # terminated host releases its tree and its scratch directory.
+      # io-mon's nim-shm-gset pin moves with it, to d0bef92.
+      url = "github:metacraft-labs/io-mon/5693a90f732af6b9fb7b42802f57747efebfa2df";
       flake = false;
     };
     nim-shm-gset-src = {
@@ -537,7 +544,11 @@
       # Bumped 803a4fa -> fbb5cf9 (2026-12-02, `agents`) with io-mon-src
       # 3171885: a producer can read a policy control word, which io-mon uses
       # to carry the blessing pin.
-      url = "github:metacraft-labs/nim-shm-gset/fbb5cf93abbb4f51fc10d9f1d5f67fd3c02bddf7";
+      # Bumped fbb5cf9 -> d0bef92 (2026-12-07, `agents`) with io-mon-src
+      # 5693a90: a chain can carry a byte budget, enforced wherever it grows
+      # (io-mon's capture budget on the Linux set), and a pool retires a
+      # chain that grew on release instead of keeping it idle.
+      url = "github:metacraft-labs/nim-shm-gset/d0bef92147533b0767246dc37f0340c358c91e0d";
       flake = false;
     };
     nim-cli-spec-src = {

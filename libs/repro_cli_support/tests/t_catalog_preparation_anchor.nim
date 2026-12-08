@@ -12,6 +12,7 @@
 
 import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
 import repro_cli_support
+import repro_core/dependency_links
 import repro_test_support
 import repro_test_support/process_fixtures
 
@@ -29,9 +30,17 @@ template withFixture(body: untyped) =
     writeFile(emptyConfig, "")
     putEnv("GIT_CONFIG_GLOBAL", emptyConfig)
     putEnv("GIT_CONFIG_NOSYSTEM", "1")
+    # A lock-pinned catalog is realised in the store; this fixture's own.
+    let savedStore = getEnv("REPRO_STORE_ROOT")
+    let store {.inject.} = root / "store"
+    putEnv("REPRO_STORE_ROOT", store)
     try:
       body
     finally:
+      if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+      else: delEnv("REPRO_STORE_ROOT")
+      # Realisations are read-only.
+      makeTreeWritable(root)
       setCurrentDir(previousDir)
       var selectedKeys: seq[string] = @[]
       for key, _ in envPairs():
@@ -114,6 +123,7 @@ suite "catalog preparation anchors":
         checkpoint(module)
         check ensureLockPinnedCatalog(module, consumer) == ""
         check not dirExists(consumer / ".repro" / "cross-repo-producers")
+        check not dirExists(store / "sources")
 
   test "a sibling at another commit does not stand in for the pin":
     withFixture:
@@ -139,6 +149,7 @@ suite "catalog preparation anchors":
       setCurrentDir(root)
       check ensureLockPinnedCatalog("", "consumer" / "nested") == ""
       check not dirExists(consumer / ".repro" / "cross-repo-producers")
+      check not dirExists(store / "sources")
 
   test "lock-only local Git materialization and integrity refusal stay intact":
     withFixture:
@@ -159,7 +170,7 @@ suite "catalog preparation anchors":
       let consumer = root / "consumer"
       writeLock(consumer, fileUrl(remote), revision)
       setCurrentDir(consumer)
-      let expected = consumer / ".repro" / "cross-repo-producers" / "reprobuild-packages" / revision
+      let expected = store / "sources" / "reprobuild-packages" / revision
       check ensureLockPinnedCatalog("repro.nim", consumer) == expected
       check git(expected, "rev-parse", "HEAD") == revision
       check readFile(expected / "repro.nim") == "discard\n"
@@ -179,8 +190,7 @@ suite "catalog preparation anchors":
       let consumer = root / "consumer"
       writeLock(consumer, fileUrl(remote), revision)
       setCurrentDir(consumer)
-      let expected = consumer / ".repro" / "cross-repo-producers" /
-        "reprobuild-packages" / revision
+      let expected = store / "sources" / "reprobuild-packages" / revision
       # The state an interrupted materialization leaves: a repository with
       # objects fetched but nothing checked out (HEAD on an unborn branch, no
       # worktree files), and the empty lock file kept beside it.
@@ -191,8 +201,12 @@ suite "catalog preparation anchors":
       check ensureLockPinnedCatalog("repro.nim", consumer) == expected
       check git(expected, "rev-parse", "HEAD") == revision
       check readFile(expected / "repro.nim") == "discard\n"
-      # A completed checkout whose HEAD was moved is still refused: only a
-      # checkout that never reached any commit counts as unfinished.
+      check fileExists(expected & ".realised")
+      # A completed realisation whose HEAD was moved is still refused: only
+      # one that never wrote its completion marker counts as unfinished. A
+      # realisation is read-only, so the move first takes write permission
+      # back, as only a deliberate edit could.
+      makeTreeWritable(expected)
       discard git(expected, "-c", "user.name=Moved", "-c",
         "user.email=moved@example.invalid", "commit", "--quiet",
         "--allow-empty", "-m", "move the cached HEAD")
@@ -215,8 +229,7 @@ suite "catalog preparation anchors":
       let consumer = root / "consumer"
       writeLock(consumer, fileUrl(remote), revision)
       setCurrentDir(consumer)
-      let expected = consumer / ".repro" / "cross-repo-producers" /
-        "reprobuild-packages" / revision
+      let expected = store / "sources" / "reprobuild-packages" / revision
       check ensureLockPinnedCatalog("repro.nim", consumer) == expected
       check git(expected, "rev-parse", "HEAD") == revision
       check readFile(expected / "repro.nim") == "agents\n"
@@ -230,8 +243,7 @@ suite "catalog preparation anchors":
       let consumer = root / "consumer"
       writeLock(consumer, fileUrl(remote), revision)
       setCurrentDir(consumer)
-      let expected = consumer / ".repro" / "cross-repo-producers" /
-        "reprobuild-packages" / revision
+      let expected = store / "sources" / "reprobuild-packages" / revision
       for attempt in 1 .. 2:
         checkpoint("attempt " & $attempt)
         var diagnostic = ""
@@ -252,3 +264,4 @@ suite "catalog preparation anchors":
       setCurrentDir(consumer)
       check ensureLockPinnedCatalog("repro.nim", consumer) == ""
       check not dirExists(consumer / ".repro" / "cross-repo-producers")
+      check not dirExists(store / "sources")

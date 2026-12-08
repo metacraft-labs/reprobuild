@@ -31,6 +31,12 @@
 ## putting `--end-of-options` back before the revision in either `checkout`
 ## makes the older-git case fail.
 ##
+## Each leg realises into a store of its own under the case's scratch root
+## (``REPRO_STORE_ROOT``), never the user's. The fetch leg and the `--locked`
+## leg get separate stores: they pin the same revision, and a shared store
+## would let the `--locked` leg reuse the fetch leg's realisation instead of
+## running its own checkout with the git under test.
+##
 ## No mock: real git repositories, real git binaries and the production
 ## fetch and materialization.
 
@@ -57,6 +63,21 @@ proc makeOrigin(root: string): tuple[path, head: string] =
     "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x"])
   (origin, git(["-C", origin, "rev-parse", "HEAD"]))
 
+template withStore(store: string; body: untyped) =
+  ## Run ``body`` with ``REPRO_STORE_ROOT`` naming ``store``, restored after.
+  let savedStore = getEnv("REPRO_STORE_ROOT")
+  putEnv("REPRO_STORE_ROOT", store)
+  try:
+    body
+  finally:
+    if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+    else: delEnv("REPRO_STORE_ROOT")
+
+proc removeScratch(root: string) =
+  ## Store realisations are read-only; restore write permission first.
+  discard execCmdEx("chmod -R u+w " & quoteShell(root))
+  removeDir(root)
+
 template withGitFirstOnPath(gitBin: string; body: untyped) =
   ## Both production paths resolve ``git`` through ``PATH``; restore it after,
   ## so no other case sees this one's git.
@@ -71,7 +92,7 @@ proc checkMaterializesWith(gitBin: string) =
   ## The pinned revision is fetched and checked out detached, by both the
   ## fetch path and the `--locked` materialization from a placed checkout.
   let root = createTempDir("lock-pinned-checkout-", "")
-  defer: removeDir(root)
+  defer: removeScratch(root)
   let (origin, head) = makeOrigin(root)
   let dep = LockedDep(name: "lib", coordinates: Coordinates(kind: ckVcs,
     url: origin, revision: head))
@@ -81,11 +102,13 @@ proc checkMaterializesWith(gitBin: string) =
     let wsFetch = root / "ws-fetch"
     createDir(wsFetch)
     var fetched = ""
-    try:
-      fetched = fetchLockPinnedProducer(dep, wsFetch)
-    except CatchableError as e:
-      checkpoint "fetchLockPinnedProducer: " & e.msg
+    withStore(root / "store-fetch"):
+      try:
+        fetched = fetchLockPinnedProducer(dep, wsFetch)
+      except CatchableError as e:
+        checkpoint "fetchLockPinnedProducer: " & e.msg
     check fetched.len > 0
+    check fetched == root / "store-fetch" / "sources" / "lib" / head
     if fetched.len > 0:
       check git(["-C", fetched, "rev-parse", "HEAD"]) == head
       check fileExists(fetched / "lib.nim")
@@ -93,11 +116,13 @@ proc checkMaterializesWith(gitBin: string) =
     let wsLocked = root / "ws-locked"
     createDir(wsLocked)
     var materialized = ""
-    try:
-      materialized = materializeLockedRevision(dep, wsLocked, origin)
-    except CatchableError as e:
-      checkpoint "materializeLockedRevision: " & e.msg
+    withStore(root / "store-locked"):
+      try:
+        materialized = materializeLockedRevision(dep, wsLocked, origin)
+      except CatchableError as e:
+        checkpoint "materializeLockedRevision: " & e.msg
     check materialized.len > 0
+    check materialized == root / "store-locked" / "sources" / "lib" / head
     if materialized.len > 0:
       check git(["-C", materialized, "rev-parse", "HEAD"]) == head
       check fileExists(materialized / "lib.nim")
@@ -105,7 +130,9 @@ proc checkMaterializesWith(gitBin: string) =
 suite "a lock-pinned producer fetch reads no lock value as an option":
   test "an --upload-pack or --output revision or url runs nothing":
     let root = createTempDir("lock-pinned-fetch-", "")
-    defer: removeDir(root)
+    defer: removeScratch(root)
+    putEnv("REPRO_STORE_ROOT", root / "store")
+    defer: delEnv("REPRO_STORE_ROOT")
     let (origin, head) = makeOrigin(root)
     let marker = root / "ran-upload-pack"
     let injected = "--upload-pack=touch " & quoteShell(marker) &

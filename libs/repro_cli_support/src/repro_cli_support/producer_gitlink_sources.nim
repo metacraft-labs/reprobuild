@@ -411,9 +411,14 @@ proc resolveGitlink(git: GitRunner; selector, library, producerRoot,
   result.view = gvAcquired
   let acquiredRoot =
     try:
-      acquire(".gitlink-sources/" & url.multiReplace(
-        ("://", "_"), ("/", "_"), (":", "_"), ("@", "_")),
-        url, committed.sha)
+      # One path component, not starting with `.` or `-`: the name is the
+      # store directory the acquired source is realised under
+      # (`<store root>/sources/<name>/<commit>`), and a lock-plane name must
+      # be a single safe component (``pathComponentRejection``).
+      var key = "gitlink-source-"
+      for ch in url:
+        key.add(if ch.isAlphaNumeric or ch in {'-', '_'}: ch else: '_')
+      acquire(key, url, committed.sha)
     except CatchableError as err:
       refuse(selector, library, "'" & path & "' could not be acquired at " &
         "commit " & committed.sha & " from " & url & ": " & err.msg)

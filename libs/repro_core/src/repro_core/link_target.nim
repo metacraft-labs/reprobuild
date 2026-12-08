@@ -285,3 +285,17 @@ proc resolvedSymlinkTarget*(linkPath: string): string =
     raw
   else:
     normalizedPath(parentDir(stripNtObjectPrefix(linkPath)) / raw)
+
+proc isMountPointReparse*(path: string): bool =
+  ## Is ``path`` a Windows directory junction (an `IO_REPARSE_TAG_MOUNT_POINT`
+  ## reparse point)? Read without following it. False for anything else, for
+  ## a path that cannot be opened, and on every other OS.
+  when defined(windows):
+    try:
+      let parsed = parseReparseDataBuffer(readReparseBuffer(path))
+      parsed.ok and parsed.kind == rlkMountPoint
+    except OSError:
+      false
+  else:
+    discard path
+    false

@@ -55,7 +55,8 @@
 ##      a clone whose lock pins only the `reprobuild-packages` catalog, with
 ##      no catalog checked out beside it, passes. The catalog pin is not a
 ##      sibling the derivation needs: the recipe compile materializes the
-##      pinned revision under `.repro/cross-repo-producers/`
+##      pinned revision in the store (`<store root>/sources/`; the fixture
+##      points `REPRO_STORE_ROOT` at its own scratch)
 ##      (Provisioning-Contributions.md §"Lookup"), so refusing here would turn
 ##      a push that derives its set truthfully into "needs a workspace".
 ##
@@ -79,7 +80,7 @@
 ##
 ## Skip rule: `git` missing on PATH.
 
-import std/[json, os, strutils, tempfiles, unittest]
+import std/[json, os, osproc, strutils, tempfiles, unittest]
 
 import repro_test_support
 import repro_test_support/[reasoned_skip, recipe_dependencies]
@@ -181,6 +182,8 @@ proc buildCatalogFixture(): Fixture =
   result.gitBin = findExe("git")
   result.reproBin = reproBinary()
   result.scratch = createTempDir("repro-pre-push-catalog-pin-", "")
+  # The pinned catalog is realised in a store this fixture owns.
+  putEnv("REPRO_STORE_ROOT", result.scratch / "store")
   result.siblings = result.scratch / "siblings"
   result.alone = result.scratch / "alone"
   createDir(result.siblings)
@@ -309,6 +312,8 @@ suite "a pre-push gate outside a workspace asks for one":
     else:
       let fx = buildCatalogFixture()
       defer: removeDir(fx.scratch)
+      # Store realisations are read-only; restore write permission first.
+      defer: discard execCmdEx("chmod -R u+w " & quoteShell(fx.scratch))
       let clone = fx.alone / "tool-user"
       check "reprobuild-packages" in readFile(clone / "repro.lock")
       check not dirExists(fx.alone / "reprobuild-packages")

@@ -101,6 +101,12 @@ type
       ## for exactly ``cpuMilli``; a zero minimum with a preferred width means
       ## one slot. A daemon too old to grant ranges is asked for the
       ## preferred width, capped to its budget (``runquota_client``).
+    stateDependentPeak*: bool
+      ## The command's peak memory depends on state it does not name (an
+      ## incremental tool's kept output: cargo's target directory), so the
+      ## daemon is asked never to cap it from the command's history
+      ## (``runquota_client.withStateDependentPeak``). A daemon too old to
+      ## read it is not sent it and caps as it always did.
 
   ReproCommandSpec* = object
     argv*: seq[string]
@@ -258,6 +264,9 @@ proc toRunQuotaRequest*(request: ReproResourceRequest): ResourceRequest =
   if range.pref > 0'u32:
     # Not resizable: the width reaches the child once, as a flag.
     result = result.withWidthRange(milliCpu(range.min), milliCpu(range.pref))
+  if request.stateDependentPeak:
+    # The client library drops it for a daemon that predates it.
+    result = result.withStateDependentPeak()
 
 proc diagnosticText(diagnostic: Diagnostic): string =
   if diagnostic.detail.len > 0:
@@ -1194,6 +1203,10 @@ proc helperCliArgs*(request: ReproResourceRequest;
   ]
   if command.isolatedEnv:
     result.add(HelperFlags.isolatedEnv)
+  # Only when set, so the helper command line of every other action is the
+  # one it was before the flag existed.
+  if request.stateDependentPeak:
+    result.add(HelperFlags.stateDependentPeak)
   # The build's memory-cap policy, only when it is active: an inactive one
   # adds nothing, and the helper then applies no cap.
   let capArg = encodePolicyArg(memoryCap)

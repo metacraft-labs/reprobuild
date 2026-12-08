@@ -64,6 +64,10 @@ type
     read*: Option[VersionRecord]
       ## the record as the `read` edge read it from the `.nimble`; none when
       ## the tree has no single `.nimble`
+    probe*: Option[VersionRecord]
+      ## the record the probe yielded from the same `.nimble` (NPC-AREQ8
+      ## step 3): probed (`uses_probe`, `platform_limited`) or `unreadable`
+      ## with the probe's reason; none when no probe ran
 
   ExpansionKind* = enum
     exFull, exAmbiguous, exNone, exUnavailable
@@ -258,6 +262,17 @@ proc buildRecord*(input: PackageInput; params: GenerationParams;
       diagnostics.add label & ": the tree has " & $f.nimbleCandidates.len &
         " `.nimble` files: " & f.nimbleCandidates.join(", ")
     of nlFound: discard
+  var linkOut = false
+  for l in f.links:
+    if l.verdict == lvOutside: linkOut = true
+  # NPC-AREQ8 step 3: the probe's record of a `.nimble` the static reader
+  # could not read, unless an override supplies the version (step 2 first)
+  # or a link leaves the tree (neither makes such a version readable).
+  let staticallyReadable = result.readerClass in {rrcPlain, rrcClosedWhen,
+    rrcFeature} and result.nimbleFile.isSome
+  if not staticallyReadable and not linkOut and b.probe.isSome and
+      overrideFor(input, s.version.tag).isNone:
+    result = b.probe.get
   result.version = s.version
   result.commit = s.commit
   discard hexToId(f.treeDigest, result.tree)
@@ -274,10 +289,8 @@ proc buildRecord*(input: PackageInput; params: GenerationParams;
       $MaxModules & "); the version is unreadable"
     result.layout.modules = @[]
     result.flags.incl flUnreadable
-  var linkOut = false
   for l in f.links:
     if l.verdict == lvOutside:
-      linkOut = true
       diagnostics.add label & ": symbolic link " & l.path.escape() &
         " points outside the tree (" & l.target.escape() & "); stored as a " &
         "link, never followed, and the version is unreadable"

@@ -287,8 +287,13 @@ proc runImageAssembly*(payload: string; spec: AssemblySpec;
   step("apply"):
     # What `repro infra apply --profile` runs on an add-on host
     # (`cli.runAddonGeneration`), in process.
+    # The assembly runs as a oneshot unit of the image's one boot, so the
+    # boot is never over while it runs: it counts a unit the boot is
+    # starting as running (§13 decision 201), as an operator's
+    # `--accept-booting` does.
     let r = runAddonApply(AddonApplyOptions(stateDir: DefaultStateDir,
-      hostIdentity: readHostname(), userProfileText: profileText))
+      hostIdentity: readHostname(), userProfileText: profileText,
+      acceptBooting: true))
     if r.drift.len > 0:
       raise newException(CatchableError, "the apply left drift: " &
         r.drift.join(", "))
@@ -296,7 +301,7 @@ proc runImageAssembly*(payload: string; spec: AssemblySpec;
     # What `repro infra plan --profile` runs: it must predict nothing.
     let r = runAddonApply(AddonApplyOptions(stateDir: DefaultStateDir,
       hostIdentity: readHostname(), userProfileText: profileText,
-      planOnly: true))
+      planOnly: true, acceptBooting: true))
     let why = planIsClean(r)
     if why.len > 0: raise newException(CatchableError, why)
   step("record"):
