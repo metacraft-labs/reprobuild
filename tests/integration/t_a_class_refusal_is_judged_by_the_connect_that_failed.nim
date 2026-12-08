@@ -65,9 +65,10 @@
 ## still refuses the namespace (`user.max_user_namespaces=0`, an AppArmor
 ## or seccomp policy) skips every case naming the refusal, instead of
 ## failing each scenario for a reason that has nothing to do with class
-## refusals. Only the kernel's refusal skips: a probe that fails any other
-## way fails the case, and so does a scenario whose own command fails after
-## the probe succeeded. The probe is NOT the scenarios' command, so a
+## refusals. The probe runs in the C locale, so the refusal is recognised
+## whatever locale the suite runs under. Only the kernel's refusal skips: a
+## probe that fails any other way fails the case, and so does a scenario
+## whose own command fails after the probe succeeded. The probe is NOT the scenarios' command, so a
 ## defect of that command (a missing `sg`, which it needs when this
 ## process's real gid is not its account's primary group) fails the cases
 ## instead of skipping them.
@@ -413,13 +414,26 @@ var namespaceProbe: tuple[done: bool, refused: string]
 
 const KernelRefusals = [
   ## What `unshare(1)` prints when the KERNEL refuses this user a user
-  ## namespace, and nothing else: `unshare(2)` failing with `EPERM`
-  ## (unprivileged user namespaces switched off, a seccomp policy) or
-  ## `ENOSPC` (`user.max_user_namespaces` reached, or 0), or the namespace
-  ## given without the capability to write its own id map (Ubuntu's
-  ## `kernel.apparmor_restrict_unprivileged_userns=1`).
+  ## namespace, and nothing else, in the C locale the probe runs it in.
+  ## util-linux reports a failing `unshare(2)` as `err(EXIT_FAILURE,
+  ## _("unshare failed"))`, an id-map write as `_("write failed %s")` and
+  ## the setgroups open as `_("cannot open %s")`, each followed by
+  ## `strerror(errno)` (sys-utils/unshare.c,
+  ## https://github.com/util-linux/util-linux/blob/master/sys-utils/unshare.c);
+  ## it has no message of its own for any errno, so the errno's C-locale
+  ## text is what tells them apart. `unshare(2)` refuses a user namespace
+  ## with `EPERM` (unprivileged user namespaces switched off, a seccomp
+  ## policy), `ENOSPC` (`user.max_user_namespaces` reached, or 0), `EINVAL`
+  ## (a kernel built without `CONFIG_USER_NS`) or `EUSERS` (the nesting
+  ## limit of 32 user namespaces reached)
+  ## (https://man7.org/linux/man-pages/man2/unshare.2.html); and a
+  ## namespace given without the capability to write its own id map
+  ## (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns=1`) fails the
+  ## writes.
   "unshare failed: Operation not permitted",
   "unshare failed: No space left on device",
+  "unshare failed: Invalid argument",
+  "unshare failed: Too many users",
   "write failed /proc/self/uid_map: Operation not permitted",
   "write failed /proc/self/gid_map: Operation not permitted",
   "write failed /proc/self/setgroups: Operation not permitted",
@@ -446,7 +460,16 @@ proc namespaceRefused(): string =
   # multi-call binary, which run by its own name is not `true`.
   let command = @[findExe("unshare"), "--user", "--map-root-user",
     findExe("true", followSymlinks = false)]
-  let process = startProcess(command[0], args = command[1 .. ^1],
+  # IN THE C LOCALE: `KernelRefusals` are util-linux's untranslated texts,
+  # and under another locale (`LC_ALL=de_DE.UTF-8`: "unshare fehlgeschlagen:
+  # Auf dem Gerät ist kein Speicherplatz mehr verfügbar") the kernel's
+  # refusal matched none of them and failed every case instead of skipping
+  # it. `LANGUAGE` is dropped too, though GNU gettext ignores it under C.
+  let env = inheritedEnvTable()
+  for key in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]:
+    env.del(key)
+  env["LC_ALL"] = "C"
+  let process = startProcess(command[0], args = command[1 .. ^1], env = env,
     options = {poStdErrToStdOut})
   let output = drainStream(process.outputStream).strip()
   let code = process.waitForExit()

@@ -66,14 +66,23 @@
 ##   behind it. It also sets `RUNQUOTA_CLASS` and
 ##   `RUNQUOTA_PARENT_MEMORY_BYTES` as an enclosing runner would and checks
 ##   the scrub removes them; a class the private daemon does not declare
-##   would refuse every bridge here.
+##   would refuse every bridge here. Whether the group was empty is read
+##   before its leader is reaped (`BoundedRun.survivors`).
+## * an_ignored_sigchld_does_not_break_the_bound (POSIX): with `SIGCHLD`
+##   ignored, as a runner can leave it, a command that ends on its own
+##   still reads as ended, with its status. Mutation: the fixture without
+##   `reapChildrenByDefault`, whose `waitid` then answers `ECHILD` and
+##   raises.
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon,
 ## and `/bin/sh` scripts standing in for the build step the bridge runs.
 
 import std/[json, os, strutils, tempfiles, unittest]
+when defined(posix):
+  from std/posix import signal, SIGCHLD, SIG_IGN
 
 import repro_test_support
+import repro_test_support/reasoned_skip
 import nested_engine_fixture
 
 const BoundSeconds = 600
@@ -366,12 +375,14 @@ echo "build-done"
     check short.timedOut
     # Its daemon's lease ledger is gone with its socket.
     check not fileExists(first.socket & ".leases")
-    # Nothing the outer command started is still running.
-    # (A look, not a signal: the group's leader is reaped by now.)
-    check short.group > 1
-    checkpoint "still running in the group: " &
-      $livingGroupMembers(short.group)
-    check not groupHasMembers(short.group)
+    # Nothing the outer command started was still running when the case
+    # ended. Read by `runBounded` before it reaped the group's leader, so
+    # the group id was still the command's (after the reap it may name
+    # somebody else's group). Process groups are POSIX's.
+    when defined(posix):
+      check short.group > 1
+      checkpoint "still running in the group: " & $short.survivors
+      check short.survivors.len == 0
     # The next case: a daemon of its own, in a directory of its own, and a
     # bridge that is the only host lease there is.
     let second = startLoggedDaemon(repoRoot, 8000)
@@ -390,3 +401,26 @@ echo "build-done"
     check "bridge-width=8" in run.output
     check "build-done" in run.output
     check "after width=8 parallelBuild=8" in run.output
+
+  test "an_ignored_sigchld_does_not_break_the_bound":
+    # A runner that ignores SIGCHLD passes that on through `exec`. The
+    # kernel then reaps every child as it exits, and a command that simply
+    # finished read as a leader this process had already reaped (an
+    # `AssertionDefect` from `leaderExited`). Set here as a runner would
+    # leave it; the fixture puts the default back before it starts a child.
+    when defined(posix):
+      discard signal(SIGCHLD, SIG_IGN)
+      let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+      let daemon = startLoggedDaemon(repoRoot, 8000)
+      defer: daemon.stop()
+      let s = setUp("m26-sigchld-", "#!/bin/sh\nmkdir -p out\n")
+      defer: removeDir(s.scratch)
+      let run = daemon.runBounded(s.runquotaCli,
+        @["/bin/sh", "-c", "echo ended-on-its-own"], s.project, BoundSeconds)
+      report(run)
+      check not run.timedOut
+      check run.code == 0
+      check "ended-on-its-own" in run.output
+      check run.survivors.len == 0
+    else:
+      skip("SIGCHLD and process groups are POSIX's; this platform has neither")

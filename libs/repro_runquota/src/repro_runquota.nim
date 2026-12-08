@@ -3332,7 +3332,21 @@ proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
     # address: shorten the endpoint's directory, never start a daemon) and
     # `crcUnsupportedEndpoint` (an endpoint kind with no class sockets).
     # The `case` has no `else`, so moving the pin fails to compile here
-    # until those arms are written, mirroring `failureHint` there.
+    # until those arms are written, mirroring `failureHint` there. The
+    # move needs, in this file:
+    #
+    # * here: delete the `crcOther` arm; add a `crcPathTooLong` arm
+    #   (shorten the endpoint's directory, never start a daemon) and a
+    #   `crcUnsupportedEndpoint` arm (no RunQuota endpoint on this
+    #   platform); trim `crcInvalidClass` to "name a valid class", without
+    #   its "shorter endpoint directory" clause, which is
+    #   `crcPathTooLong`'s now;
+    # * `classifyRunQuotaFailure`: map `EndpointPathTooLongError` (an
+    #   `OSError` carrying `ENAMETOOLONG`, or 206 for a pipe name) to a
+    #   path-too-long class refusal, as runquota's `asClassRefusal` does,
+    #   not to "no answer";
+    # * `runQuotaOsErrorName`: name Windows' 206
+    #   (`ERROR_FILENAME_EXCED_RANGE`).
     let path =
       if failure.endpoint.len > 0: failure.endpoint else: "the class socket"
     let remedy =

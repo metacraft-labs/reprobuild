@@ -66,6 +66,20 @@
 ##   (it was sixty). A case that runs out of its bound has failed already
 ##   (or, as `a_case_out_of_time_leaves_nothing_for_the_next`, wanted to),
 ##   so nothing waits on what the command does in that time.
+##
+## `SIGCHLD` IS PUT BACK TO ITS DEFAULT before every child the fixture
+## starts (`reapChildrenByDefault`): a runner that ignores it passes that on
+## through `exec`, and the kernel would then reap the shell before
+## `leaderExited` could look at it.
+##
+## TWO KERNEL BEHAVIOURS THIS RELIES ON, as measured by a C probe of the
+## same calls (2026-12-08, Linux 6.12 and macOS 26.5 / XNU 12377 on arm64):
+## `waitid(P_PID, ..., WEXITED | WNOHANG | WNOWAIT)` answers 0 with
+## `si_pid` 0 for a running child, and reports an exited one without
+## reaping it (a later `waitpid` still collects it) on both; `getpgid` of a
+## zombie answers its group on Linux but `-1`/`ESRCH` on macOS, which
+## `runBounded` accepts for a shell that has already exited. The fixture
+## itself has run on Linux only.
 
 import std/[json, monotimes, os, osproc, strutils, times]
 when defined(posix):
@@ -169,9 +183,11 @@ when defined(posix):
     ## does not signal anything.
     livingGroupMembers(group).len > 0
 
-  proc killGroup(leader: Process) =
+  proc killGroup(leader: Process): seq[int] =
     ## SIGKILL every member of the process group `leader` leads, then wait
-    ## (up to five seconds) until none is running.
+    ## (up to five seconds) until none is running. Answers the members still
+    ## running after that wait (`livingGroupMembers`), looked at while the
+    ## leader is still unreaped, so they are certainly the group's.
     ##
     ## ONLY WHILE THE LEADER IS UNREAPED. A group id is the leader's pid,
     ## and the kernel issues neither again while the leader exists, even as
@@ -187,8 +203,18 @@ when defined(posix):
     discard posix.kill(Pid(-group), SIGKILL)
     for _ in 0 ..< 100:
       if not groupHasMembers(group):
-        break
+        return
       sleep(50)
+    livingGroupMembers(group)
+
+  proc reapChildrenByDefault() =
+    ## Puts `SIGCHLD` back to its default disposition. `SIG_IGN` is
+    ## inherited across `exec`, so a runner that ignores it hands that to
+    ## this process, and the kernel then reaps every child the moment it
+    ## exits: `leaderExited`'s `waitid` answers `ECHILD` for a leader that
+    ## simply ended, and `waitForExit` has no status to read. Called before
+    ## every child the fixture starts and waits for.
+    discard signal(SIGCHLD, SIG_DFL)
 
 type
   LoggedDaemon* = ref object
@@ -279,6 +305,8 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
   let args = logged(@[daemonBin, "--socket", socketPath,
     "--cpu-milli", $cpuMilli, "--memory-bytes", "34359738368",
     "--no-write-stats"] & @extraArgs, logPath)
+  when defined(posix):
+    reapChildrenByDefault()
   let daemon = startProcess(args[0], args = args[1 .. ^1], options = {})
   putEnv("RUNQUOTA_SOCKET", socketPath)
   for _ in 0 ..< 1200:
@@ -324,6 +352,11 @@ type
       ## The process group the outer command ran in (its leader's pid), or 0
       ## where there are no process groups. Every member was killed before
       ## `runBounded` returned.
+    survivors*: seq[int]
+      ## The members of `group` still running when the kill's wait ran out
+      ## (`killGroup`), read before the leader was reaped, while `group`
+      ## could only be the command's. Empty when the kill ended them all,
+      ## and where there are no process groups.
 
 proc leasesNow*(runquotaCli: string): JsonNode =
   ## One `runquota leases --json` answer, or nil when there was none.
@@ -395,6 +428,8 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
   let outputPath = cwd / ".." / "outer-output.log"
   writeFile(outputPath, "")
   let argv = groupLogged(args, outputPath)
+  when defined(posix):
+    reapChildrenByDefault()
   # `poDaemon`: on POSIX the child is started as the leader of a new process
   # group (`posix_spawnattr_setpgroup(attr, 0)`, or `setpgid(0, 0)` in the
   # child on the fork path that `std/osproc` takes on Linux).
@@ -411,8 +446,18 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
     # fork path sets the group in the child before `exec`, and the parent
     # learns of the start only after the child has exec'd (its error pipe
     # closes on `exec`), so it is already in place.
+    #
+    # A SHELL THAT HAS ALREADY EXITED cannot be asked on every kernel: Linux
+    # answers `getpgid` for a zombie, but XNU (macOS) answers `ESRCH` for
+    # one (measured: see the header), which read as "not a group leader" would raise for a
+    # command that merely finished first. Its pid is still unreaped
+    # (`leaderExited` does not reap), so the group id cannot have been
+    # reissued, and whatever the shell started is killed with the group
+    # below, or found by nobody if there was no group: so it passes.
     let pgid = int(getpgid(Pid(result.group)))
-    if pgid != result.group:
+    let askedTooLate = pgid == -1 and errno == ESRCH and
+      leaderExited(result.group)
+    if pgid != result.group and not askedTooLate:
       let why = "runBounded: the outer command's shell (pid " &
         $result.group & ") is not the leader of a process group of its " &
         "own (its group is " & $pgid & ", this process's is " &
@@ -454,7 +499,7 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
   # exited can have left its children running, and they are this case's.
   # The leader is unreaped here either way, so the group id is still its.
   when defined(posix):
-    killGroup(process)
+    result.survivors = killGroup(process)
   else:
     if process.running:
       try:
