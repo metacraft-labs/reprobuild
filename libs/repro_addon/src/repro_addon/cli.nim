@@ -54,6 +54,8 @@ import ./egress_observer
 import ./store_custody
 import ./store_verify
 import ./fingerprint
+import ./agent_enrol
+import ./handback_reannotate
 import ./generation0
 import ./ledger
 import ./linux_fs
@@ -206,30 +208,75 @@ proc runFingerprintCommand*(root: string; live: bool; outPath: string): int =
     1
 
 proc runFingerprintDiff*(before, after: string; exceptRules: seq[string];
-                         expectPath: string): int =
+                         expectPath: string; normaliseExclusions = false;
+                         strict = false): int =
   ## ``repro system addon fingerprint diff <before> <after> [--except
-  ## C:GLOB]... [--expect F]``: exit 0 when the diff is empty (or equals the
-  ## expectation), 1 otherwise, 2 for a malformed rule.
+  ## C:GLOB]... [--expect F] [--normalise-exclusions [--strict]]``: exit 0
+  ## when the diff is empty (or equals the expectation), 1 otherwise, 2 for
+  ## a malformed rule or a refusal.
+  ##
+  ## Two fingerprints are compared only when both name the same exclusion
+  ## set on line 2 (spec §13 decision 205); otherwise the diff refuses
+  ## (exit 2) unless ``--normalise-exclusions`` is given. That applies the
+  ## union of both sides' sets to both, prints every record it dropped or
+  ## changed (``excluded <side>:`` / ``normalised <side>:`` lines, before
+  ## the diff), and compares what is left; with ``--strict`` any such
+  ## record makes the exit 1 even when what is left is equal.
   var rules: seq[ExceptionRule]
   try:
     for r in exceptRules: rules.add(parseExceptionRule(r))
   except ValueError as e:
     stderr.write("repro-addon-fingerprint: " & e.msg & "\n")
     return 2
+  if strict and not normaliseExclusions:
+    stderr.write("repro-addon-fingerprint: --strict goes with " &
+      "--normalise-exclusions\n")
+    return 2
   try:
-    let d = applyExceptions(
-      diff(parseFingerprint(readFile(before)),
-           parseFingerprint(readFile(after))), rules)
+    var a, b: Fingerprint
+    try:
+      a = parseFingerprint(readFile(before))
+      b = parseFingerprint(readFile(after))
+    except FingerprintError as e:
+      stderr.write("repro-addon-fingerprint: refusing to compare: " & e.msg &
+        "\n")
+      return 2
+    var excludedCount = 0
+    let refusal = exclusionDigestRefusal(a, b)
+    if refusal.len > 0:
+      if not normaliseExclusions:
+        stderr.write("repro-addon-fingerprint: refusing to compare: " &
+          refusal & "\n")
+        return 2
+      let n = try: normaliseExclusionSets(a, b)
+              except FingerprintError as e:
+                stderr.write("repro-addon-fingerprint: refusing to " &
+                  "normalise: " & e.msg & "\n")
+                return 2
+      stdout.write("exclusions normalised: before " &
+        digestLabel(a.exclusionsDigest) & ", after " &
+        digestLabel(b.exclusionsDigest) & "; the union sha256:" &
+        n.unionDigest & " applied to both sides\n")
+      for note in n.notes: stdout.write("note: " & note & "\n")
+      stdout.write(renderExcluded("before", n.excludedBefore))
+      stdout.write(renderExcluded("after", n.excludedAfter))
+      excludedCount = n.excludedBefore.len + n.excludedAfter.len
+      stdout.write("records dropped or changed by the normalisation: " &
+        $excludedCount & "\n")
+      a = n.before
+      b = n.after
+    let strictFail = strict and excludedCount > 0
+    let d = applyExceptions(diff(a, b), rules)
     if expectPath.len > 0:
       let report = matchExpectations(d, parseExpectations(readFile(expectPath)))
       if report.ok:
         stdout.write("fingerprint diff equals the expectation (" &
                      $d.len & " records)\n")
-        return 0
+        return (if strictFail: 1 else: 0)
       stdout.write(renderExpectationReport(report))
       return 1
     stdout.write(renderDiff(d))
-    (if d.len == 0: 0 else: 1)
+    (if d.len == 0 and not strictFail: 0 else: 1)
   except CatchableError as e:
     stderr.write("repro-addon-fingerprint: " & e.msg & "\n")
     1
@@ -253,7 +300,8 @@ proc runFingerprintToolArgs*(argv: seq[string]): int =
       conf.call.outPath)
   of ReproAddonFingerprintToolCommand.diff:
     runFingerprintDiff(conf.diff.before, conf.diff.after,
-      conf.diff.exceptRule, conf.diff.expect)
+      conf.diff.exceptRule, conf.diff.expect,
+      conf.diff.normaliseExclusions, conf.diff.strict)
 
 proc previousGenerationOf*(stateDir, current: string): string =
   ## The generation `current` succeeded (its envelope's predecessor), ""
@@ -445,7 +493,8 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
           f.call.outPath)
       of ReproAddonCommandLineSystemAddonFingerprintCommand.diff:
         return runFingerprintDiff(f.diff.before, f.diff.after,
-          f.diff.exceptRule, f.diff.expect)
+          f.diff.exceptRule, f.diff.expect, f.diff.normaliseExclusions,
+          f.diff.strict)
     of AddonVerb.`import`:
       return runAddonImport(c.`import`.unit)
     of AddonVerb.state:
@@ -664,6 +713,18 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
         release = true)
     of AddonVerb.agentRepin:
       return runAgentRepin(c.agentRepin.apply)
+    of AddonVerb.agentEnrol:
+      let a = c.agentEnrol
+      return runAgentEnrolCommand(AgentEnrolOptions(
+        stateDir: hostAddonStateDir(), target: a.target, sources: a.manifest,
+        profileCompiler: a.profileCompiler,
+        pollIntervalSec: a.pollInterval.get(0), cacheUrl: a.cacheUrl,
+        engineAgentState: a.agentState))
+    of AddonVerb.handbackReannotate:
+      let h = c.handbackReannotate
+      return runHandbackReannotateCommand(
+        (if h.stateDir.len > 0: h.stateDir else: hostAddonStateDir()),
+        h.preBootstrapFingerprint, h.dryRun)
     of AddonVerb.migrationPlan:
       let m = c.migrationPlan
       return runMigrationPlanCommand(m.stateDir, m.agentState, m.target,
@@ -811,6 +872,11 @@ proc renderAddonSections*(r: AddonApplyResult): string =
     result.add("closure members (reuse an older realiser's prefix of the " &
       "same archive, cached archive, or download):\n")
     for l in r.closureSources: result.add("  " & l & "\n")
+  if r.handback.len > 0:
+    result.add("pre-bootstrap hand-back (decision 203):\n")
+    for l in r.handback: result.add("  " & l & "\n")
+  if r.launcherLink.len > 0:
+    result.add("addOnTool launcher link: " & r.launcherLink & "\n")
   if r.planId.len > 0:
     result.add("add-on plan-id: " & r.planId & "\n")
   if r.staticTree.len > 0:

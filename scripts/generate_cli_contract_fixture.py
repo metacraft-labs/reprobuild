@@ -329,6 +329,8 @@ COVERED_COMMANDS = [
     "system addon agent-tick",
     "system addon agent-fetch",
     "system addon agent-apply",
+    "system addon agent-enrol",
+    "system addon handback-reannotate",
     "system addon migration-plan",
     "system addon resume",
     "system addon migrate",

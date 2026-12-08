@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22955,
-      "suite": 5404
+      "case": 23012,
+      "suite": 5415
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27331,
+      "nim-unittest": 27399,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28359,
+    "itemsTotal": 28427,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -528,29 +528,29 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22955,
-    "casesAddressableThroughTheSurface": 21633,
+    "caseCoveragePercent": 98.12,
+    "caseItemsInCatalog": 23012,
+    "casesAddressableThroughTheSurface": 21690,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22923,
+    "distinctCaseIdentities": 22980,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3489,
-      "compared": 3498,
+      "agree": 3493,
+      "compared": 3502,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3498,
+    "sourcesAddressableThroughTheSurface": 3502,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3506,
-    "trackedStaticCaseCount": 22049
+    "trackedNimSuiteSources": 3510,
+    "trackedStaticCaseCount": 22106
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "environment",
-    "sha256": "49a5638c9c0506a562e7dfd08edb2445048b35adfc03162425a305264ed13838"
+    "resolvedBy": "PATH:ct-test",
+    "sha256": "1adca3d22f471bc15212f9a3f3cca3cbccd5dbcd7cce9a8f083ae4fefef32ded"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -572,6 +572,7 @@
     "libs/ct_test_unittest_parallel/tests/t_test_binary_run_one_writes_result_file.nim",
     "libs/repro_addon/tests/t_addon_agent_applies_through_the_switch.nim",
     "libs/repro_addon/tests/t_addon_agent_cannot_weaken_the_floor.nim",
+    "libs/repro_addon/tests/t_addon_agent_enrol.nim",
     "libs/repro_addon/tests/t_addon_agent_install_staged_outputs.nim",
     "libs/repro_addon/tests/t_addon_agent_refuses_a_pin_not_for_addon.nim",
     "libs/repro_addon/tests/t_addon_agent_repin.nim",
@@ -609,6 +610,7 @@
     "libs/repro_addon/tests/t_addon_evidence_ships_off_host.nim",
     "libs/repro_addon/tests/t_addon_evidence_units_and_tick_records.nim",
     "libs/repro_addon/tests/t_addon_fingerprint.nim",
+    "libs/repro_addon/tests/t_addon_fingerprint_exclusion_digest.nim",
     "libs/repro_addon/tests/t_addon_floor_boot_ordering_cycle.nim",
     "libs/repro_addon/tests/t_addon_floor_round10.nim",
     "libs/repro_addon/tests/t_addon_floor_round11.nim",
@@ -642,6 +644,7 @@
     "libs/repro_addon/tests/t_addon_ledger_and_plan.nim",
     "libs/repro_addon/tests/t_addon_legacy_apt_closure_adoption.nim",
     "libs/repro_addon/tests/t_addon_legacy_move_round27.nim",
+    "libs/repro_addon/tests/t_addon_migration_prebootstrap_handback.nim",
     "libs/repro_addon/tests/t_addon_plan_json_has_no_rendered_sections.nim",
     "libs/repro_addon/tests/t_addon_preflight_needs_a_c_compiler.nim",
     "libs/repro_addon/tests/t_addon_preflight_pre_bootstrap_inputs.nim",
@@ -670,6 +673,7 @@
     "libs/repro_addon/tests/t_addon_switch_planning.nim",
     "libs/repro_addon/tests/t_addon_system_file_with_mode_or_group_is_a_private_copy.nim",
     "libs/repro_addon/tests/t_addon_tmpfiles_scope.nim",
+    "libs/repro_addon/tests/t_addon_tool_launcher_unlink_on_empty.nim",
     "libs/repro_addon/tests/t_addon_trace_attribution.nim",
     "libs/repro_addon/tests/t_addon_uninstall_keeps_pre_bootstrap_inputs.nim",
     "libs/repro_addon/tests/t_addon_uninstall_refuses_pending_switch.nim",

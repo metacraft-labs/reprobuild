@@ -106,6 +106,7 @@ import ./health
 import ./ledger
 import ./mutations
 import ./pending_plan
+import ./prebootstrap_handback
 import ./seams
 import ./static_tree
 import ./store_custody
@@ -200,6 +201,12 @@ type
       ## (``planIdOf``). The apply recomputes it from what it observes now
       ## and refuses with ``EPlanStale`` before anything is written when
       ## the two differ (spec §7.1). Empty: no pin.
+    preBootstrapBase*: string
+      ## A migration's switch (spec §9 "Migration", §13 decision 203): the
+      ## text of generation 0's pre-bootstrap fingerprint. Every object the
+      ## switch adopts that was not in the previous ledger is checked
+      ## against it (``prebootstrap_handback``) before the ledger is
+      ## written. "" for every other switch.
     purpose*: string
       ## ``apply`` (default), ``rollback``, ``revert`` (the switch's own
       ## undo of a failed attempt) or ``replay`` (recovery of an
@@ -322,6 +329,14 @@ type
     egressConverged*: seq[string]  ## what the apply did about a missing
                                    ## egress table (§13 decision 187,
                                    ## ``egress_converge``)
+    handback*: seq[string]         ## what a migration's switch recorded
+                                   ## differently because the object was
+                                   ## absent before bootstrap (decision 203)
+    launcherLink*: string          ## what the committed switch did about
+                                   ## the ``linux.addOnTool`` launcher link
+                                   ## (§13 decision 204,
+                                   ## ``convergeLauncherLink``); "" for
+                                   ## nothing
     planId*: string                ## the add-on plan id (spec §7.1): the
                                    ## digest of everything the plan was
                                    ## computed from (``planIdOf``)
@@ -4517,6 +4532,56 @@ proc addOnToolCarrierOf*(r: SystemResource): string =
       return r.address[0 ..< r.address.len - sfx.len]
   ""
 
+proc ledgerHoldsAddOnTool*(l: Ledger): bool =
+  ## Whether ``l`` (a committed generation's ledger) records a file under
+  ## ``AddOnToolDir``: a ``linux.addOnTool``'s wrapper or launcher manifest,
+  ## declared by the generation or left in place as drift. Each wrapper
+  ## execs the launcher through ``AddOnToolLauncherLink``, so the link is
+  ## needed exactly while one of them is the add-on's.
+  for e in l.entries:
+    if e.class in FileClasses and parentDir(e.path) == AddOnToolDir:
+      return true
+  false
+
+proc liveHandbackProbe*(): HostProbe =
+  ## ``prebootstrap_handback.HostProbe`` on this host's file system.
+  HostProbe(
+    unitText: proc (path: string): string =
+      try: (if fileExists(path): readFile(path) else: "")
+      except CatchableError: "",
+    installLinks: proc (unit, text: string): seq[string] =
+      for l in installLinkPaths(unit, text): result.add(l.link),
+    linkTarget: proc (path: string): string =
+      try: (if symlinkExists(path): expandSymlink(path) else: "")
+      except CatchableError: "",
+    dirStat: proc (path: string): tuple[ok: bool; mode, owner: string] =
+      if symlinkExists(path) or not dirExists(path): return (false, "", "")
+      let st = statOwner(path)
+      (st.ok, st.mode, st.owner))
+
+proc convergeLauncherLink*(l: Ledger; linkPath = AddOnToolLauncherLink):
+    string =
+  ## After a switch commits ``l`` (an apply, a rollback -- to generation 0
+  ## too -- or any other switch): when the generation declares no
+  ## ``linux.addOnTool``, the launcher link goes (spec §4.1, §13 decision
+  ## 204). Only a symbolic link is removed, never followed; anything else
+  ## at the path is refused and left in place, and the refusal is returned
+  ## for the caller to report. The link is in no ledger and no digest, so
+  ## neither changes. "" when nothing was done.
+  if ledgerHoldsAddOnTool(l): return ""
+  when mutated("launcher-link-kept-without-tools"):
+    # FALSIFYING MUTATION: the link outlives the last tool (the code at
+    # d6f04a2843).
+    return ""
+  try:
+    case unlinkAddOnToolLauncherLink(linkPath)
+    of llrAbsent: ""
+    of llrUnlinked:
+      "removed " & linkPath & ": generation " & l.generation &
+        " declares no linux.addOnTool"
+  except LauncherLinkRefused as e:
+    "refused: " & e.msg
+
 proc addOnToolCarriers*(r: SystemResource): seq[SystemResource] =
   ## The two ``etcFile``s a ``linux.addOnTool`` writes (spec §4.1): the
   ## wrapper ``/etc/repro/bin/<command>`` and its launcher manifest, with
@@ -6051,6 +6116,10 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # by every switch (A11 review findings 2 and 8: a host bootstrapped
   # before a fix gets it with its next switch; ``own_profile``). A replay
   # applies exactly what the interrupted switch planned.
+  # A migration's pre-bootstrap fingerprint (decision 203): the replay of
+  # an interrupted migration annotates as the migration would have.
+  let preBootstrapBase =
+    if replaying: replayPlan.preBootstrapBase else: opts.preBootstrapBase
   let previous =
     if replaying: parseLedger(replayPlan.fromLedgerText)
     elif fileExists(ledgerCopyPath(stateDir)): readLedger(ledgerCopyPath(stateDir))
@@ -7855,7 +7924,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       fromOwnText: previousOwnText,
       fromLedgerText: previous.render(), reconcileDrift: reconcileDrift,
       adopt: adoptAddresses, activeUnits: activeAtPlan, plans: saved,
-      storedTarget: storedTarget, storedTargetRecorded: true))
+      storedTarget: storedTarget, storedTargetRecorded: true,
+      preBootstrapBase: preBootstrapBase))
   var secretsFailure = ""
   var heldAtRevert: seq[string]   # spec §10.1: what a revert keeps on hold
   var revertStoppedPlanned = false  # step 7 starts what a revert stopped
@@ -7973,6 +8043,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # The ledger of this generation is built after the writes, inside the
   # commit; these are filled by the after-hook and read back below.
   var newLedger = Ledger()
+  var handbackLines: seq[string]
   var hookRestored: seq[string]
   var hookKept = initHashSet[string]()   # addresses left in place at write time
   var hookRefused = initHashSet[string]()
@@ -9004,6 +9075,14 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           removeFile(Trigger)
           raise newException(AddonApplyError, "injected failure before " &
             "the ledger was written (" & Trigger & ")")
+      # §13 decision 203: a migration's adoptions are checked against
+      # generation 0's pre-bootstrap fingerprint, so a hand-back deletes
+      # what the legacy agent created.
+      if preBootstrapBase.len > 0:
+        let a = annotatePreBootstrap(l, migrationCandidates(l, previous),
+          parseFingerprint(preBootstrapBase), liveHandbackProbe())
+        l = a.ledger
+        handbackLines = a.changed & a.keptPresent
       newLedger = l
       if generationId.len > 0 and generationId != previous.generation:
         createDir(parentDir(generationLedgerPath(stateDir, generationId)))
@@ -9115,6 +9194,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   result.generationId = hookGeneration
   result.liveJudged = hookLiveJudged
   result.ledger = newLedger
+  result.handback = handbackLines
   if keptAsDrift.len > 0 and not mutated("apply-prints-reviewed-plan"):
     # What steps 2 and 7 executed, not the reviewed plan: the re-check
     # kept removed units, the rest was planned again without them.
@@ -9531,6 +9611,30 @@ proc recordApplyEvidence(opts: AddonApplyOptions; stateDir: string;
     stderr.write("repro-addon: cannot write the apply's evidence record: " &
       e.msg & "\n")
 
+proc launcherLinkAfterCommit(stateDir: string): string =
+  ## §13 decision 204, after a switch committed (an apply, a rollback --
+  ## to generation 0 included -- an agent tick, or the revert of a failed
+  ## switch): a generation without a ``linux.addOnTool`` leaves no launcher
+  ## link. Under the host apply lock, so the ledger read is the last
+  ## committed one and no concurrent switch is between creating the link
+  ## and committing its tool. Only for the host's own state directory: the
+  ## link is the host's, and a switch into another directory (a test's
+  ## copy) has no say over it. A refusal, or a failure to check, is written
+  ## to stderr as well, so every caller reports it.
+  let own = normalizedPath(absolutePath(stateDir))
+  let pointer = readAddonStateDirPointer()
+  if own != normalizedPath(DefaultStateDir) and
+      (pointer.len == 0 or own != normalizedPath(absolutePath(pointer))):
+    return ""
+  try:
+    var lock = acquireHostApplyLock("the addOnTool launcher link")
+    defer: lock.release()
+    result = convergeLauncherLink(readLedger(ledgerCopyPath(stateDir)))
+  except CatchableError as e:
+    result = "the launcher link was not checked: " & e.msg
+  if result.startsWith("refused") or result.startsWith("the launcher link"):
+    stderr.write("addOnTool launcher link: " & result & "\n")
+
 proc runAddonApply*(opts: AddonApplyOptions): AddonApplyResult =
   ## ``applyGenerationUnrecorded`` with its evidence record (spec §10.4):
   ## every apply that commits, and every operator apply that refuses or is
@@ -9553,6 +9657,10 @@ proc runAddonApply*(opts: AddonApplyOptions): AddonApplyResult =
     result = applyGenerationUnrecorded(opts)
   except CatchableError as e:
     recordApplyEvidence(opts, stateDir, AddonApplyResult(), e)
+    # A switch reverted after its write phase committed the generation it
+    # went back to: that one may declare no tool either (decision 204).
+    if e of AddonRolledBack:
+      discard launcherLinkAfterCommit(stateDir)
     raise
   recordApplyEvidence(opts, stateDir, result, nil)
   # §13 decision 187: an apply converges a live lcNftTable "missing" drift
@@ -9564,3 +9672,4 @@ proc runAddonApply*(opts: AddonApplyOptions): AddonApplyResult =
         convergeEgressTable(readLedger(ledgerCopyPath(stateDir)))
     except CatchableError as e:
       result.egressConverged.add("the egress table was not checked: " & e.msg)
+  result.launcherLink = launcherLinkAfterCommit(stateDir)

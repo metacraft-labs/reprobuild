@@ -1587,6 +1587,22 @@
 ## ``check-ignores-controls``                 the off-host check never
 ##                                            judges a positive control
 ##                                            (DET-4)
+## ``fingerprint-diff-ignores-exclusions``    `fingerprint diff` compares
+##                                            fingerprints whose exclusion
+##                                            sets differ (decision 205)
+## ``normalise-exclusions-one-side``          --normalise-exclusions applies
+##                                            one side's set to one side
+## ``exclusion-digest-omits-sysctl-keys``     the exclusion digest leaves out
+##                                            the volatile sysctl keys
+## ``launcher-link-kept-without-tools``      a switch to a generation with
+##                                            no linux.addOnTool leaves the
+##                                            launcher link (decision 204)
+## ``handback-keeps-legacy-first-touch``     a migration's adoptions keep
+##                                            the legacy agent's writes as
+##                                            first touch (decision 203)
+## ``agent-enrol-accepts-downgrade``          agent-enrol inherits a floor
+##                                            below a committed sequence
+##                                            (decision 210)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -2759,7 +2775,35 @@ const
                           # as systemd reported it (inactive), so a hand-back
                           # stops it (§13 decision 201;
                           # t_addon_base_state_while_booting).
-                          "booting-queued-recorded-inactive"]
+                          "booting-queued-recorded-inactive",
+                          # `fingerprint diff` compares two fingerprints
+                          # whose exclusion-set digests differ or are
+                          # missing, without refusing (§13 decision 205;
+                          # t_addon_fingerprint_exclusion_digest).
+                          "fingerprint-diff-ignores-exclusions",
+                          # --normalise-exclusions applies only the before
+                          # side's own set, to the before side alone, not
+                          # the union to both (decision 205).
+                          "normalise-exclusions-one-side",
+                          # The exclusion-set digest leaves the volatile
+                          # sysctl keys out, so adding one does not change
+                          # it (decision 205).
+                          "exclusion-digest-omits-sysctl-keys",
+                          # A committed generation without a
+                          # linux.addOnTool keeps the launcher link, as
+                          # d6f04a2843 did (decision 204;
+                          # t_addon_tool_launcher_unlink_on_empty).
+                          "launcher-link-kept-without-tools",
+                          # The migration's adoptions keep the legacy
+                          # agent's bytes and unit states as their first
+                          # touch, so a hand-back restores them (decision
+                          # 203; t_addon_migration_prebootstrap_handback).
+                          "handback-keeps-legacy-first-touch",
+                          # agent-enrol inherits a floor below a sequence
+                          # an add-on generation committed, or below the
+                          # add-on agent's own (decision 210;
+                          # t_addon_agent_enrol).
+                          "agent-enrol-accepts-downgrade"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

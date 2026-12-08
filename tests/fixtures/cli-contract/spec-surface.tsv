@@ -2253,6 +2253,17 @@ flag	repro system addon agent-tick	--source
 flag	repro system addon agent-tick	--target
 command	repro system addon agent-fetch
 command	repro system addon agent-apply
+command	repro system addon agent-enrol
+flag	repro system addon agent-enrol	--agent-state
+flag	repro system addon agent-enrol	--cache-url
+flag	repro system addon agent-enrol	--manifest
+flag	repro system addon agent-enrol	--poll-interval
+flag	repro system addon agent-enrol	--profile-compiler
+flag	repro system addon agent-enrol	--target
+command	repro system addon handback-reannotate
+flag	repro system addon handback-reannotate	--dry-run
+flag	repro system addon handback-reannotate	--pre-bootstrap-fingerprint
+flag	repro system addon handback-reannotate	--state-dir
 command	repro system addon migration-plan
 flag	repro system addon migration-plan	--agent-state
 flag	repro system addon migration-plan	--legacy-secrets-dir
@@ -2273,6 +2284,8 @@ flag	repro system addon fingerprint	--root
 command	repro system addon fingerprint diff
 flag	repro system addon fingerprint diff	--except
 flag	repro system addon fingerprint diff	--expect
+flag	repro system addon fingerprint diff	--normalise-exclusions
+flag	repro system addon fingerprint diff	--strict
 command	repro system addon expected-delta
 command	repro system addon ledger
 command	repro system addon import

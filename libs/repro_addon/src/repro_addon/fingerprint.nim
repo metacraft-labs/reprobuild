@@ -51,6 +51,7 @@ import nimcrypto/[hash, sha2]
 import ./host_exec
 import ./nft_tables
 import ./linux_fs
+import ./mutations
 
 type
   FingerprintComponent* = enum
@@ -78,6 +79,12 @@ type
   Fingerprint* = object
     ## Sorted by ``(component, key)``; keys are unique per component.
     records*: seq[FingerprintRecord]
+    exclusionsDigest*: string
+      ## The digest of the exclusion set the collector applied
+      ## (``exclusionSetDigest``), written as the file's second header line
+      ## (``# exclusions sha256:<digest>``; spec §13 decision 205). "" for
+      ## a file written before the line existed (a v1 file without it),
+      ## which stays readable.
 
   DiffOp* = enum
     doAdded = "+"
@@ -125,6 +132,11 @@ type
 
 const
   FingerprintHeader* = "# repro-addon-fingerprint v1"
+  ExclusionsHeaderPrefix* = "# exclusions sha256:"
+    ## The second header line: the SHA-256 of the canonical text of every
+    ## exclusion list the collector applied (``exclusionSetText``). Two
+    ## fingerprints compare record by record only when it is the same
+    ## (spec §13 decision 205); ``fingerprint diff`` refuses otherwise.
 
   AddonRootPaths* = ["/repro", "/var/lib/repro", "/run/repro"]
     ## The add-on's own roots outside ``/etc`` (``/etc/repro`` is covered
@@ -335,9 +347,16 @@ proc normalise*(fp: var Fingerprint) =
         "duplicate fingerprint key " & $fp.records[i].component & " " &
         fp.records[i].key)
 
+proc isDigestHex(s: string): bool =
+  s.len == 64 and s.allCharsInSet({'0' .. '9', 'a' .. 'f'})
+
 proc render*(fp: Fingerprint): string =
-  ## The canonical text form. Byte-identical for equal fingerprints.
+  ## The canonical text form. Byte-identical for equal fingerprints. A
+  ## fingerprint that records its exclusion set carries it as the second
+  ## header line.
   result = FingerprintHeader & "\n"
+  if fp.exclusionsDigest.len > 0:
+    result.add(ExclusionsHeaderPrefix & fp.exclusionsDigest & "\n")
   for r in fp.records:
     result.add($r.component)
     result.add('\t')
@@ -354,7 +373,19 @@ proc parseFingerprint*(text: string): Fingerprint =
     raise newException(FingerprintError,
       "not a repro-addon fingerprint (expected header '" &
       FingerprintHeader & "')")
-  for i in 1 ..< lines.len:
+  var first = 1
+  if lines.len > 1 and lines[1].startsWith("# exclusions"):
+    # The exclusion-set line (decision 205). A v1 file written before it
+    # existed has none and is read as before.
+    let d = if lines[1].startsWith(ExclusionsHeaderPrefix):
+              lines[1][ExclusionsHeaderPrefix.len .. ^1] else: ""
+    if not isDigestHex(d):
+      raise newException(FingerprintError,
+        "malformed fingerprint line 2: expected '" & ExclusionsHeaderPrefix &
+        "<64 hex digits>'")
+    result.exclusionsDigest = d
+    first = 2
+  for i in first ..< lines.len:
     let line = lines[i]
     if line.len == 0:
       continue
@@ -764,6 +795,390 @@ proc isVolatileSysctl*(key: string): bool =
   false
 
 # ---------------------------------------------------------------------------
+# The exclusion set (spec §12.2; §13 decision 205).
+# ---------------------------------------------------------------------------
+
+type
+  ExclusionSet* = object
+    ## Every list the collector excludes or normalises a record by, as data,
+    ## so a fingerprint can name the set that produced it (its digest) and
+    ## ``fingerprint diff --normalise-exclusions`` can re-apply a set to a
+    ## fingerprint that was collected under another one.
+    sysctlKeys*: seq[string]          ## ``VolatileSysctlKeys``
+    sysctlPrefixes*: seq[string]      ## ``VolatileSysctlPrefixes``
+    memoryDerived*: seq[tuple[key: string; fields: seq[int]]]
+      ## ``MemoryDerivedSysctlFields``
+    mountPrefixes*: seq[string]       ## ``VolatileMountPrefixes``
+    defaultSizedMounts*: seq[string]  ## ``DefaultSizedMounts``' mount points
+    unitSuffixes*: seq[string]        ## ``VolatileUnitSuffixes``
+    activeUnits*: seq[string]         ## ``VolatileActiveUnits``
+    unitPrefixes*: seq[string]        ## ``VolatileUnitPrefixes``
+    rules*: seq[string]
+      ## The value-level normalisations that are code rather than a list,
+      ## by name (``ExclusionRules``). Renaming or changing one changes the
+      ## digest; a set that names a rule this build does not know cannot be
+      ## re-applied.
+
+const ExclusionRules* = [
+  # A tmpfs ``size=`` equal to the half-RAM rendering of an odd page count
+  # is dropped (``tmpfsHalfRamSizeOption``).
+  "tmpfs-half-ram-size-v1",
+  # An unconnected UDP socket bound inside the ephemeral port range is not a
+  # listener (``parseProcNet``).
+  "udp-ephemeral-unconnected-v1",
+  # ``size=`` and ``nr_inodes=`` of a ``DefaultSizedMounts`` mount the host
+  # does not configure are dropped (``withoutDefaultLimits``).
+  "default-sized-mount-limits-v1"]
+
+proc currentExclusionSet*(): ExclusionSet =
+  ## The set this build's collector applies.
+  for k in VolatileSysctlKeys: result.sysctlKeys.add(k)
+  for p in VolatileSysctlPrefixes: result.sysctlPrefixes.add(p)
+  for m in MemoryDerivedSysctlFields:
+    result.memoryDerived.add((key: m.key, fields: m.fields))
+  for p in VolatileMountPrefixes: result.mountPrefixes.add(p)
+  for (mp, _) in DefaultSizedMounts: result.defaultSizedMounts.add(mp)
+  for s in VolatileUnitSuffixes: result.unitSuffixes.add(s)
+  for u in VolatileActiveUnits: result.activeUnits.add(u)
+  for p in VolatileUnitPrefixes: result.unitPrefixes.add(p)
+  for r in ExclusionRules: result.rules.add(r)
+
+proc exclusionSetText*(s: ExclusionSet): string =
+  ## The canonical text the digest covers: one ``<list>\t<entry>`` line per
+  ## entry, each list's entries sorted and deduplicated, the lists in a
+  ## fixed order. Independent of the order the source declares them in.
+  result = "# repro-addon-fingerprint exclusions v1\n"
+  proc section(res: var string; name: string; entries: seq[string]) =
+    var e = entries
+    e.sort()
+    var last = ""
+    for i, x in e:
+      if i > 0 and x == last: continue
+      res.add(name & "\t" & escapeField(x) & "\n")
+      last = x
+  when mutated("exclusion-digest-omits-sysctl-keys"):
+    # FALSIFYING MUTATION: the digest does not cover the volatile sysctl
+    # keys, so adding one (as c869cb6dd3 did) leaves it unchanged.
+    discard
+  else:
+    section(result, "sysctl-key", s.sysctlKeys)
+  section(result, "sysctl-prefix", s.sysctlPrefixes)
+  var md: seq[string]
+  for m in s.memoryDerived:
+    var fs = m.fields
+    fs.sort()
+    var f: seq[string]
+    for i in fs: f.add($i)
+    md.add(m.key & "\t" & (if f.len == 0: "*" else: f.join(",")))
+  section(result, "sysctl-memory-derived", md)
+  section(result, "mount-prefix", s.mountPrefixes)
+  section(result, "default-sized-mount", s.defaultSizedMounts)
+  section(result, "unit-suffix", s.unitSuffixes)
+  section(result, "active-unit", s.activeUnits)
+  section(result, "unit-prefix", s.unitPrefixes)
+  section(result, "rule", s.rules)
+
+proc exclusionSetDigest*(s: ExclusionSet): string =
+  sha256Hex(exclusionSetText(s))
+
+proc currentExclusionsDigest*(): string =
+  ## The digest a fingerprint this build collects carries on line 2.
+  exclusionSetDigest(currentExclusionSet())
+
+const
+  ExclusionSetDigestPin* =
+    "b83e5f707ef77c3e7fcc8378d62c7e9daaf8d9e3dc40a3338a13265641540638"
+    ## The digest of ``currentExclusionSet()``, pinned so that a change to any
+    ## list fails ``t_addon_fingerprint_exclusion_digest`` until it is
+    ## recorded: the change moves this pin, appends the set it replaces to
+    ## ``PreviousExclusionSets`` (its ``exclusionSetText``), and adds the
+    ## entry to spec §12.2 in the same commit. Fingerprints the earlier set
+    ## produced then stay comparable under ``--normalise-exclusions``.
+  PreviousExclusionSets*: seq[string] = @[]
+    ## The canonical text of every earlier set that recorded a digest (none
+    ## yet: decision 205's is the first).
+
+proc parseExclusionSetText*(text: string): ExclusionSet =
+  ## Inverse of ``exclusionSetText``.
+  let lines = text.splitLines()
+  if lines.len == 0 or lines[0] != "# repro-addon-fingerprint exclusions v1":
+    raise newException(FingerprintError, "not an exclusion-set text")
+  for i in 1 ..< lines.len:
+    if lines[i].len == 0: continue
+    let f = lines[i].split('\t')
+    if f.len < 2:
+      raise newException(FingerprintError, "malformed exclusion-set line " &
+        $(i + 1))
+    let v = unescapeField(f[1])
+    case f[0]
+    of "sysctl-key": result.sysctlKeys.add(v)
+    of "sysctl-prefix": result.sysctlPrefixes.add(v)
+    of "sysctl-memory-derived":
+      # ``<key>\t<fields>``, escaped as one field by ``exclusionSetText``.
+      let kv = v.split('\t')
+      if kv.len != 2:
+        raise newException(FingerprintError, "malformed exclusion-set line " &
+          $(i + 1))
+      var fields: seq[int]
+      if kv[1] != "*":
+        for x in kv[1].split(','): fields.add(parseInt(x))
+      result.memoryDerived.add((key: kv[0], fields: fields))
+    of "mount-prefix": result.mountPrefixes.add(v)
+    of "default-sized-mount": result.defaultSizedMounts.add(v)
+    of "unit-suffix": result.unitSuffixes.add(v)
+    of "active-unit": result.activeUnits.add(v)
+    of "unit-prefix": result.unitPrefixes.add(v)
+    of "rule": result.rules.add(v)
+    else:
+      raise newException(FingerprintError, "unknown exclusion list " & f[0])
+
+proc knownExclusionSet*(digest: string): tuple[known: bool; set: ExclusionSet] =
+  ## The exclusion set a digest names, when this build knows it: its own,
+  ## or one of ``PreviousExclusionSets``. A file without the line
+  ## (``digest`` empty) was written before decision 205. No entry has ever
+  ## been removed from the lists (``git log -p`` of this file), so this
+  ## build's set is taken as the union of the two; the value rules that
+  ## cannot be re-applied after the fact are reported separately
+  ## (``normaliseExclusionSets``). Any other digest is unknown.
+  let cur = currentExclusionSet()
+  if digest.len == 0 or digest == exclusionSetDigest(cur):
+    return (true, cur)
+  for t in PreviousExclusionSets:
+    if sha256Hex(t) == digest:
+      return (true, parseExclusionSetText(t))
+  (false, ExclusionSet())
+
+proc unionOf*(a, b: ExclusionSet): ExclusionSet =
+  ## Every entry of either set; a memory-derived key both name drops the
+  ## union of their fields (a whole-value drop wins).
+  result = a
+  for x in b.sysctlKeys:
+    if x notin result.sysctlKeys: result.sysctlKeys.add(x)
+  for x in b.sysctlPrefixes:
+    if x notin result.sysctlPrefixes: result.sysctlPrefixes.add(x)
+  for m in b.memoryDerived:
+    var found = false
+    for i in 0 ..< result.memoryDerived.len:
+      if result.memoryDerived[i].key != m.key: continue
+      found = true
+      if result.memoryDerived[i].fields.len == 0 or m.fields.len == 0:
+        result.memoryDerived[i].fields = @[]
+      else:
+        for f in m.fields:
+          if f notin result.memoryDerived[i].fields:
+            result.memoryDerived[i].fields.add(f)
+    if not found: result.memoryDerived.add(m)
+  for x in b.mountPrefixes:
+    if x notin result.mountPrefixes: result.mountPrefixes.add(x)
+  for x in b.defaultSizedMounts:
+    if x notin result.defaultSizedMounts: result.defaultSizedMounts.add(x)
+  for x in b.unitSuffixes:
+    if x notin result.unitSuffixes: result.unitSuffixes.add(x)
+  for x in b.activeUnits:
+    if x notin result.activeUnits: result.activeUnits.add(x)
+  for x in b.unitPrefixes:
+    if x notin result.unitPrefixes: result.unitPrefixes.add(x)
+  for x in b.rules:
+    if x notin result.rules: result.rules.add(x)
+
+type
+  ExcludedRecord* = object
+    ## One record ``applyExclusionSet`` dropped (``after`` empty) or
+    ## normalised (``after`` the value it now has).
+    record*: FingerprintRecord
+    after*: string
+
+proc mountPointOfKey(key: string): string =
+  ## A ``mounts`` key without the ``#<n>`` of a stacked mount.
+  let h = key.rfind('#')
+  if h > 0 and h + 1 < key.len and key[h + 1 .. ^1].allCharsInSet({'0' .. '9'}):
+    key[0 ..< h]
+  else: key
+
+proc excludedValue(s: ExclusionSet; r: FingerprintRecord):
+    tuple[keep: bool; value: string] =
+  ## What ``s`` makes of ``r``: dropped, kept as it is, or kept with a value
+  ## the set normalises (memory-derived fields). The
+  ## same predicates the collector applies, read from ``s`` instead of the
+  ## constants.
+  result = (true, r.value)
+  case r.component
+  of fcSysctl:
+    if r.key in s.sysctlKeys: return (false, "")
+    for p in s.sysctlPrefixes:
+      if r.key == p or r.key.startsWith(p & "."): return (false, "")
+    for m in s.memoryDerived:
+      if m.key != r.key: continue
+      if m.fields.len == 0: return (false, "")
+      var f = r.value.splitWhitespace()
+      for i in m.fields:
+        if i >= 1 and i <= f.len: f[i - 1] = "-"
+      return (true, f.join(" "))
+  of fcMounts:
+    let mp = mountPointOfKey(r.key)
+    for p in s.mountPrefixes:
+      if mp == p.strip(leading = false, chars = {'/'}) or mp.startsWith(p):
+        return (false, "")
+  of fcUnitFiles, fcActiveUnits:
+    for x in s.unitSuffixes:
+      if r.key.endsWith(x): return (false, "")
+    for x in s.unitPrefixes:
+      if r.key.startsWith(x): return (false, "")
+    if r.component == fcActiveUnits and r.key in s.activeUnits:
+      return (false, "")
+  else: discard
+
+proc applyExclusionSet*(fp: Fingerprint; s: ExclusionSet):
+    tuple[fp: Fingerprint; excluded: seq[ExcludedRecord]] =
+  ## ``fp`` with ``s`` applied to every record, and each record that set
+  ## dropped or changed. The result carries ``s``'s digest.
+  result.fp.exclusionsDigest = exclusionSetDigest(s)
+  # The ephemeral-UDP rule, from the side's own record of the range.
+  var ephLo, ephHi = 0
+  if "udp-ephemeral-unconnected-v1" in s.rules:
+    for r in fp.records:
+      if r.component == fcSysctl and r.key == "net.ipv4.ip_local_port_range":
+        let f = r.value.splitWhitespace()
+        if f.len == 2:
+          try:
+            ephLo = parseInt(f[0])
+            ephHi = parseInt(f[1])
+          except ValueError: discard
+  for r in fp.records:
+    if ephHi > 0 and r.component == fcListeners and
+        (r.key.startsWith("udp ") or r.key.startsWith("udp6 ")):
+      let c = r.key.rfind(':')
+      var port = -1
+      try: port = parseInt(r.key[c + 1 .. ^1])
+      except ValueError: discard
+      if port >= ephLo and port <= ephHi:
+        result.excluded.add(ExcludedRecord(record: r))
+        continue
+    let (keep, value) = excludedValue(s, r)
+    if not keep:
+      result.excluded.add(ExcludedRecord(record: r))
+    else:
+      if value != r.value:
+        result.excluded.add(ExcludedRecord(record: r, after: value))
+      result.fp.records.add(FingerprintRecord(component: r.component,
+                                              key: r.key, value: value))
+
+type
+  NormalisedPair* = object
+    ## Two fingerprints made comparable (``normaliseExclusionSets``).
+    before*, after*: Fingerprint
+    excludedBefore*, excludedAfter*: seq[ExcludedRecord]
+    unionDigest*: string
+    notes*: seq[string]
+      ## What the normalisation could not do, for the operator.
+
+proc limitsOf(value: string): tuple[ok: bool; head, opts: string] =
+  ## A tmpfs/devtmpfs ``mounts`` value split before its superblock options.
+  let sp = value.find(' ')
+  let last = value.rfind(' ')
+  if sp > 0 and last > sp and value[0 ..< sp] in ["tmpfs", "devtmpfs"]:
+    (true, value[0 .. last], value[last + 1 .. ^1])
+  else: (false, "", "")
+
+proc hasLimits(opts: string): bool =
+  for o in opts.split(','):
+    if o.startsWith("size=") or o.startsWith("nr_inodes="): return true
+  false
+
+proc digestLabel*(d: string): string =
+  if d.len == 0: "missing (a v1 file without line 2)" else: "sha256:" & d
+
+proc exclusionDigestRefusal*(before, after: Fingerprint): string =
+  ## Why the two cannot be compared record by record, or "": both name the
+  ## same exclusion set (spec §13 decision 205). A missing line on either
+  ## side refuses too, since nothing then says which set produced that side.
+  if before.exclusionsDigest.len > 0 and
+      before.exclusionsDigest == after.exclusionsDigest:
+    return ""
+  when mutated("fingerprint-diff-ignores-exclusions"):
+    return ""
+  "the two fingerprints were collected under different or unrecorded " &
+    "exclusion sets (before: " & digestLabel(before.exclusionsDigest) &
+    "; after: " & digestLabel(after.exclusionsDigest) & "); a record one " &
+    "side excludes would read as a host change, or hide one. Pass " &
+    "--normalise-exclusions to apply the union of both sets to both sides"
+
+proc normaliseExclusionSets*(before, after: Fingerprint): NormalisedPair =
+  ## Apply the union of both sides' exclusion sets to both sides. Raises
+  ## ``FingerprintError`` when a side names a set this build does not know:
+  ## its lists cannot be re-applied, so no union can be formed.
+  let a = knownExclusionSet(before.exclusionsDigest)
+  let b = knownExclusionSet(after.exclusionsDigest)
+  for (side, k, d) in [("before", a.known, before.exclusionsDigest),
+                       ("after", b.known, after.exclusionsDigest)]:
+    if not k:
+      raise newException(FingerprintError, "the " & side & " fingerprint " &
+        "names the exclusion set sha256:" & d & ", which this build does " &
+        "not carry (it knows sha256:" & currentExclusionsDigest() & "); " &
+        "compare the two with the build that collected it")
+  var u = unionOf(a.set, b.set)
+  when mutated("normalise-exclusions-one-side"):
+    # FALSIFYING MUTATION: only the before side's own set is applied, and
+    # only to the before side.
+    u = a.set
+  result.unionDigest = exclusionSetDigest(u)
+  let x = applyExclusionSet(before, u)
+  result.before = x.fp
+  result.excludedBefore = x.excluded
+  when mutated("normalise-exclusions-one-side"):
+    result.after = after
+  else:
+    let y = applyExclusionSet(after, u)
+    result.after = y.fp
+    result.excludedAfter = y.excluded
+    # The default limits of a memory-backed mount the host does not
+    # configure (``DefaultSizedMounts``): the collector's condition is the
+    # host's configuration, which a fingerprint does not record. Where both
+    # sides record limits, both collectors judged the mount configured, and
+    # the limits are compared as they are. Where exactly one side records
+    # them, one collector dropped them: they are dropped from both, and
+    # reported.
+    if "default-sized-mount-limits-v1" in u.rules:
+      var ai = initTable[string, int]()
+      for i, r in result.before.records:
+        if r.component == fcMounts: ai[r.key] = i
+      for j, r in result.after.records:
+        if r.component != fcMounts or r.key notin ai: continue
+        if mountPointOfKey(r.key) notin u.defaultSizedMounts: continue
+        let i = ai[r.key]
+        let a = limitsOf(result.before.records[i].value)
+        let b = limitsOf(r.value)
+        if not a.ok or not b.ok or hasLimits(a.opts) == hasLimits(b.opts):
+          continue
+        let na = a.head & withoutDefaultLimits(a.opts)
+        let nb = b.head & withoutDefaultLimits(b.opts)
+        if na != result.before.records[i].value:
+          result.excludedBefore.add(ExcludedRecord(
+            record: result.before.records[i], after: na))
+          result.before.records[i].value = na
+        if nb != r.value:
+          result.excludedAfter.add(ExcludedRecord(record: r, after: nb))
+          result.after.records[j].value = nb
+  if before.exclusionsDigest.len == 0 or after.exclusionsDigest.len == 0:
+    result.notes.add("a file without line 2 may predate the value rule " &
+      "tmpfs-half-ram-size-v1 (2026-11-05), which cannot be re-applied: a " &
+      "fingerprint records no MemTotal. A tmpfs size= that differs only by " &
+      "that rendering stays in the diff")
+
+proc renderExcluded*(side: string; xs: seq[ExcludedRecord]): string =
+  ## One line per record the normalisation dropped or changed.
+  for x in xs:
+    if x.after.len == 0:
+      result.add("excluded " & side & ": " & $x.record.component & "\t" &
+                 escapeField(x.record.key) & "\t" &
+                 escapeField(x.record.value) & "\n")
+    else:
+      result.add("normalised " & side & ": " & $x.record.component & "\t" &
+                 escapeField(x.record.key) & "\t" &
+                 escapeField(x.record.value) & " => " & escapeField(x.after) &
+                 "\n")
+
+# ---------------------------------------------------------------------------
 # Collection.
 # ---------------------------------------------------------------------------
 
@@ -924,6 +1339,7 @@ proc collectFingerprint*(opts = CollectOptions(root: "/", live: true)):
       if fileExists(p):
         collectFileComponent(result, fcListeners,
                              parseProcNet(readFile(p), proto, ephLo, ephHi))
+  result.exclusionsDigest = currentExclusionsDigest()
   result.normalise()
 
 # ---------------------------------------------------------------------------

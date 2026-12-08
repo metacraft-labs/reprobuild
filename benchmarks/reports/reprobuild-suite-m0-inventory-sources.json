@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3506,
+    "nimTestBinaries": 3510,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 882,
+    "pureUnitTests": 884,
     "staticallyDetectedRuntimeCompilerFlowTests": 171,
-    "testEntries": 3570
+    "testEntries": 3574
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -76,7 +76,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 11,
+      "count": 12,
       "defines": [],
       "dependencyShape": [
         "repro_addon"
@@ -88,6 +88,7 @@
         "libs/repro_addon/tests/t_addon_cross_prefix_needs_the_sysroot_glibc.nim",
         "libs/repro_addon/tests/t_addon_evidence_docs_commands_parse.nim",
         "libs/repro_addon/tests/t_addon_evidence_enrol_never_adopts_keys.nim",
+        "libs/repro_addon/tests/t_addon_fingerprint_exclusion_digest.nim",
         "libs/repro_addon/tests/t_addon_floor_round15.nim",
         "libs/repro_addon/tests/t_addon_floor_round22.nim",
         "libs/repro_addon/tests/t_addon_image_assembly_cleanup.nim",
@@ -1976,8 +1977,8 @@
       "graph-fixture": 33,
       "integration": 2016,
       "platform/destructive": 216,
-      "pure unit": 882,
-      "unclassified": 423
+      "pure unit": 884,
+      "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2198,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3506,
+    "nimTestBinaryCount": 3510,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3570
+    "testEntryCount": 3574
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10258,6 +10259,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_addon_agent_enrol",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_deploy_agent"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_agent_enrol.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_addon_agent_install_staged_outputs",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -10931,6 +10950,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_addon_fingerprint_exclusion_digest",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_fingerprint_exclusion_digest.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 16,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_addon_floor_boot_ordering_cycle",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -11538,6 +11574,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_addon_migration_prebootstrap_handback",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_infra"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_migration_prebootstrap_handback.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 18,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_addon_plan_json_has_no_rendered_sections",
       "class": "unclassified",
       "classificationReason": "imports `base_identity`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
@@ -12057,6 +12111,24 @@
       "source": "libs/repro_addon/tests/t_addon_tmpfiles_scope.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_tool_launcher_unlink_on_empty",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_elevation"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_tool_launcher_unlink_on_empty.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -292,6 +292,29 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
     subcmd "agent-apply":
       help "The apply unit: copy the staging area, " &
           "verify everything again, apply"
+    subcmd "agent-enrol", help = "Give a host without the deploy agent's " &
+        "units its agent.conf, split units and timer, inheriting the " &
+        "engine agent's sequence floor":
+      flag target is string, help = "The deploy agent's target"
+      flag manifest is seq[string],
+        help = "A manifest the deploy agent polls; repeat it for several"
+      flag profileCompiler is string,
+        help = "The profile compiler the deploy agent's fetch unit runs"
+      flag pollInterval is Option[int],
+        help = "The deploy agent's poll interval, in seconds"
+      flag cacheUrl is string,
+        help = "The binary cache the fetch unit reaches (default: the " &
+          "host's caches.conf)"
+      flag agentState is string,
+        help = "The engine agent's state directory, whose sequence floor " &
+          "is inherited (default: the host's)"
+    subcmd "handback-reannotate", help = "Re-annotate a migrated host's " &
+        "ledger once, so a hand-back deletes what the legacy agent created":
+      flag preBootstrapFingerprint is string,
+        help = "Generation 0's pre-bootstrap fingerprint (required)"
+      flag stateDir is string,
+        help = "The add-on state directory (default: the host's)"
+      boolFlag dryRun is bool, help = "Print what would change; write nothing"
     subcmd "migration-plan", help = "Plan, writing nothing, the migration " &
         "of an agent that applied outside the switch":
       flag stateDir is string,
@@ -329,6 +352,13 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
             "for several"
         flag expect is string,
           help = "Compare the diff with this expectation file instead"
+        boolFlag normaliseExclusions is bool,
+          help = "Compare two fingerprints collected under different " &
+            "exclusion sets: apply the union of both to both sides and " &
+            "print every record that drops"
+        boolFlag strict is bool,
+          help = "With --normalise-exclusions, exit 1 when any record " &
+            "was dropped or changed"
         pos before is string, help = "The earlier fingerprint"
         pos after is string, help = "The later fingerprint"
     subcmd "expected-delta", help = "The fingerprint diff an apply between " &
@@ -379,6 +409,13 @@ proc fingerprintToolDescription*(): NimNode {.compileTime.} =
           "several"
       flag expect is string,
         help = "Compare the diff with this expectation file instead"
+      boolFlag normaliseExclusions is bool,
+        help = "Compare two fingerprints collected under different " &
+          "exclusion sets: apply the union of both to both sides and " &
+          "print every record that drops"
+      boolFlag strict is bool,
+        help = "With --normalise-exclusions, exit 1 when any record was " &
+          "dropped or changed"
       pos before is string, help = "The earlier fingerprint"
       pos after is string, help = "The later fingerprint"
 
