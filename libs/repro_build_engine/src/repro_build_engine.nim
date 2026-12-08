@@ -9082,14 +9082,15 @@ proc isInternetPeerAddress(path: string): bool =
   not isThisHostAddress(peer.address, own)
 
 const BuiltinEdgeProxyVariables* = ["http_proxy", "https_proxy",
-  "HTTP_PROXY", "HTTPS_PROXY"]
+  "HTTPS_PROXY"]
   ## The variables whose proxy a built-in Nix edge's connection may reach as
-  ## an internet peer (operator decision, 2026-12-07, a follow-up). Not
-  ## `all_proxy` / `ALL_PROXY`: the decision names these four. Residual,
-  ## recorded in the spec: libcurl, Nix's fetcher, never reads upper-case
-  ## `HTTP_PROXY` (https://curl.se/libcurl/c/CURLOPT_PROXY.html), so the
-  ## address it names may be a peer Nix reached directly; the decision
-  ## names it, so it counts.
+  ## an internet peer: the three the operator's decisions name (2026-12-07,
+  ## follow-ups), each one libcurl, Nix's fetcher, reads. Not upper-case
+  ## `HTTP_PROXY`: libcurl never reads it (its CGI "httpoxy" mitigation,
+  ## https://curl.se/libcurl/c/CURLOPT_PROXY.html), so a local peer named
+  ## only there is one Nix reached directly, and stays level 2. Not
+  ## `all_proxy` / `ALL_PROXY` either, which libcurl does read: the
+  ## decisions do not name them.
 
 proc parseNamedProxy(variable, value: string):
     tuple[ok: bool, proxy: NamedProxy] =

@@ -161,6 +161,9 @@ type ServedFile = object
   answered: int
     ## How many requests asked for a URL ending in `/served.tar.gz`: the
     ## fetches, as opposed to the pokes that unblock the thread.
+  answeredDirect: int
+    ## Of those, how many were origin-form (`GET /…`): a client that came
+    ## to this server directly, not through it as a proxy (`GET http://…`).
 
 proc serveFile(served: ptr ServedFile) {.thread.} =
   ## A minimal HTTP/1.0 server on loopback, for `requests` requests: it
@@ -179,6 +182,8 @@ proc serveFile(served: ptr ServedFile) {.thread.} =
           let words = line.split(' ')
           if words.len >= 2 and words[1].endsWith("/served.tar.gz"):
             atomicInc(served.answered)
+            if words[1].startsWith("/"):
+              atomicInc(served.answeredDirect)
         first = false
         if line.len == 0 or line == "\r\L" or line == "\c\L": break
       client.send("HTTP/1.0 200 OK\r\LContent-Type: application/gzip\r\L" &
@@ -553,8 +558,28 @@ suite "the built-in Nix edges are monitored":
       let local = gradedLevels(unnamed)
       check local.session
       check not local.edge
+      # 3. The same address reached directly while the edge's own `env`
+      # names it only in upper-case `HTTP_PROXY`, which libcurl never reads
+      # (operator decision, 2026-12-07, a second follow-up): a local peer
+      # Nix reached directly, so still level 2. A file name of its own, so
+      # Nix cannot reuse case 2's download and must connect.
+      var upper = expressionEdges("upper",
+        fetching("upper", "http://127.0.0.1:" & $port & "/u/served.tar.gz"))
+      upper.actions[^1].env.add("HTTP_PROXY=http://127.0.0.1:" & $port)
+      let uid = upper.actions[^1].id
+      let beforeUpper = served.answered
+      let beforeUpperDirect = served.answeredDirect
+      let viaUpper = runWith(upper.actions, root / "cache-upper").resultOf(uid)
+      explain(viaUpper)
+      check viaUpper.status == asSucceeded
+      check served.answered > beforeUpper
+      # The premise: Nix ignored `HTTP_PROXY` and came directly.
+      check served.answeredDirect > beforeUpperDirect
+      let upperGraded = gradedLevels(viaUpper)
+      check upperGraded.session
+      check not upperGraded.edge
 
-  test "a named proxy is an exact address in one of four variables":
+  test "a named proxy is an exact address in one of three variables":
     # Unit cases of the parser (no Nix): only an IP literal with an
     # explicit port names an exact address.
     proc one(value: string): seq[NamedProxy] =
@@ -580,14 +605,14 @@ suite "the built-in Nix edges are monitored":
     check isNamedProxyPeer("127.0.0.2:3128", p).len == 0
     check isNamedProxyPeer("[::1]:8080", one("http://[::1]:8080")).len > 0
     check isNamedProxyPeer("/tmp/127.0.0.1:3128", p).len == 0
-    # Only the four variables count; `all_proxy` names nothing here.
-    for variable in ["http_proxy", "https_proxy", "HTTP_PROXY",
-                     "HTTPS_PROXY"]:
+    # Only the three variables libcurl honours count; `all_proxy` and
+    # upper-case `HTTP_PROXY` (which libcurl never reads) name nothing here.
+    for variable in ["http_proxy", "https_proxy", "HTTPS_PROXY"]:
       check builtinEdgeNamedProxies(BuildAction(id: "u",
         kind: bakForeignProvision, provisionArgv: @["nix"],
         governingLockIdentity: lockIdentityOutsideSolvedGraph(),
         env: @[variable & "=http://127.0.0.1:1"])).len == 1
-    for variable in ["all_proxy", "ALL_PROXY", "ftp_proxy"]:
+    for variable in ["HTTP_PROXY", "all_proxy", "ALL_PROXY", "ftp_proxy"]:
       check builtinEdgeNamedProxies(BuildAction(id: "u",
         kind: bakForeignProvision, provisionArgv: @["nix"],
         governingLockIdentity: lockIdentityOutsideSolvedGraph(),
