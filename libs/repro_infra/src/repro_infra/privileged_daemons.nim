@@ -30,6 +30,13 @@
 ##   ``"unix-group:<n>"`` identities, names an account it lists;
 ## - any other result expression, a ``polkit.Result`` used any other way,
 ##   a template string, and anything this reader cannot parse, names it;
+## - so does a file this lexer cannot read: a template literal (its
+##   ``${...}`` holds code), and a ``/`` whose role -- division or the
+##   start of a regular expression literal -- it cannot tell from the token
+##   before it (after ``}``, ``++``, ``--``, a ``do``'s ``while (...)`` or
+##   a contextual word such as ``of``). A literal is read whole, classes
+##   and escapes included, so a quote or ``/*`` inside one starts no string
+##   or comment (A13 review round 17, F6);
 ## - so does a statement this reader would not judge: a statement keyword
 ##   (``return``, ``if``, ``else``, ``var``, ...) past the first token of
 ##   an expression or of a ``return``'s value, and a label. JavaScript
@@ -146,14 +153,71 @@ proc literalNames(a: AccountNames; lit: string): bool =
 # --- polkit JavaScript rules ------------------------------------------------
 
 type
-  TokKind = enum tkIdent, tkString, tkTemplate, tkNumber, tkPunct
+  TokKind = enum tkIdent, tkString, tkTemplate, tkNumber, tkPunct, tkRegex
   Tok = object
     kind: TokKind
     text: string
 
+const
+  RegexAfterWords = ["return", "typeof", "instanceof", "in", "new",
+    "delete", "void", "throw", "case", "do", "else"]
+    ## Words after which a ``/`` begins a regular expression literal
+    ## (ECMA-262 §12.9.5 and the "InputElementRegExp" goal symbol, §12).
+  AmbiguousSlashWords = ["of", "yield", "await", "let", "async", "get",
+    "set", "static"]
+    ## Contextual words: whether a ``/`` after one divides or begins a
+    ## literal depends on how the word is parsed, which this lexer does not
+    ## do, so such a ``/`` makes the file unreadable (fail closed).
+  ControlHeaderWords = ["if", "for", "with"]
+    ## A ``)`` that closes the parenthesised header of one of these ends an
+    ## expression and begins a statement: a ``/`` after it is a literal.
+    ## After ``while (...)`` it is one only when the ``while`` begins a loop,
+    ## not when it ends a ``do``, which this lexer does not tell apart.
+
+type
+  SlashRole = enum srDivide, srRegex, srUnknown
+  ParenKind = enum pkGroup, pkHeader, pkWhile
+    ## What an open ``(`` is: a group or call, a control header, or
+    ## ``while``'s header (a loop's, or a ``do``'s end).
+
+proc slashRole(prev: seq[Tok]; closes: ParenKind): SlashRole =
+  ## What a ``/`` (not ``//`` or ``/*``) after the tokens ``prev`` is
+  ## (A13 review round 17, F6). Read as division where JavaScript reads a
+  ## literal, a quote or a comment opener inside the literal starts a
+  ## string or a comment this lexer then reads, and a ``return`` behind it
+  ## is never seen; read as a literal where JavaScript divides, the code up
+  ## to the next ``/`` is swallowed. So a ``/`` whose role this lexer cannot
+  ## tell is neither: ``srUnknown`` makes the file unreadable.
+  if prev.len == 0: return srRegex
+  let t = prev[^1]
+  case t.kind
+  of tkString, tkTemplate, tkNumber, tkRegex: srDivide
+  of tkIdent:
+    if t.text in RegexAfterWords: srRegex
+    elif t.text in AmbiguousSlashWords: srUnknown
+    else: srDivide
+  of tkPunct:
+    case t.text
+    of ")":
+      case closes
+      of pkGroup: srDivide
+      of pkHeader: srRegex
+      of pkWhile: srUnknown
+    of "]": srDivide
+    of "}": srUnknown       # a block (literal follows) or an object (divides)
+    of "+", "-":
+      # ``a++ / b`` divides, ``a + /x/`` does not: a doubled sign is a
+      # postfix (or prefix) increment this lexer does not tell apart.
+      if prev.len >= 2 and prev[^2].kind == tkPunct and
+          prev[^2].text == t.text: srUnknown
+      else: srRegex
+    else: srRegex
+
 proc lexJs(src: string; ok: var bool): seq[Tok] =
   ok = true
   var i = 0
+  var parens: seq[ParenKind]  ## what each open ``(`` is
+  var closed = pkGroup        ## what the last token closed, when a ``)``
   while i < src.len:
     let c = src[i]
     if c in Whitespace: inc i; continue
@@ -165,6 +229,47 @@ proc lexJs(src: string; ok: var bool): seq[Tok] =
       if e < 0: ok = false; return
       i = e + 2
       continue
+    let wasClosed = closed
+    closed = pkGroup
+    when DaemonMutation != "polkit-regex-hides-return":
+      if c == '/':
+        case slashRole(result, wasClosed)
+        of srUnknown:
+          ok = false
+          return
+        of srRegex:
+          # A regular expression literal (ECMA-262 §12.9.5): up to the
+          # first ``/`` outside a class and not escaped, then its flags. A
+          # line break inside it is a syntax error.
+          var s = ""
+          var inClass = false
+          inc i
+          while true:
+            if i >= src.len or src[i] in {'\n', '\r'}: ok = false; return
+            let x = src[i]
+            if x == '\\':
+              if i + 1 >= src.len or src[i + 1] in {'\n', '\r'}:
+                ok = false
+                return
+              s.add(src[i .. i + 1])
+              i += 2
+              continue
+            if x == '[': inClass = true
+            elif x == ']': inClass = false
+            elif x == '/' and not inClass: break
+            s.add(x)
+            inc i
+          inc i
+          while i < src.len and src[i] in IdentChars: inc i   # flags
+          result.add(Tok(kind: tkRegex, text: s))
+          continue
+        of srDivide: discard
+      if c == '`':
+        # A template literal: its ``${...}`` substitutions hold code, and
+        # strings and templates nest inside them, which this lexer does not
+        # follow; the file is unreadable (fail closed).
+        ok = false
+        return
     if c in {'"', '\''}:
       var s = ""
       inc i
@@ -204,6 +309,14 @@ proc lexJs(src: string; ok: var bool): seq[Tok] =
       if src.continuesWith(cand, i):
         op = cand
         break
+    if op == "(":
+      let w = if result.len > 0 and result[^1].kind == tkIdent:
+                result[^1].text else: ""
+      parens.add(if w in ControlHeaderWords: pkHeader
+                 elif w == "while": pkWhile
+                 else: pkGroup)
+    elif op == ")":
+      if parens.len > 0: closed = parens.pop()
     result.add(Tok(kind: tkPunct, text: op))
     i += op.len
 
