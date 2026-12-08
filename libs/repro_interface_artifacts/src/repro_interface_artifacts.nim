@@ -6141,6 +6141,28 @@ proc packageCheckoutOf(packageRoot: string): string =
   if packageRoot.extractFilename() == "src": packageRoot.parentDir()
   else: packageRoot
 
+proc recipeOwnPackageRoot(sdkRoot, recipeRoot, marker: string): string =
+  ## The package root (``marker``'s directory, at the repository's top or
+  ## under its `src`) inside the recipe's OWN repository ``recipeRoot``, when
+  ## that repository IS the package: runquota's recipe, compiled in
+  ## runquota's checkout, has runquota there. "" otherwise, and for the
+  ## engine's own recipe (``sdkRoot``, or any reprobuild tree), whose
+  ## packages are siblings.
+  ##
+  ## That tree is the package's source for the compile, ahead of every other
+  ## candidate and judged against no pin: it is the checkout under test.
+  ## Ranked behind a checkout beside the engine's source tree, runquota's own
+  ## CI compiled setup-reprobuild's runquota clone (Reprobuild's pin, depth 1,
+  ## there because the engine build needs it) instead of the checkout, and
+  ## once that clone was judged against runquota's own lock it was refused
+  ## (runquota PR #54, 2026-12-07, engine pin f4029128).
+  if recipeRoot.len == 0 or
+      cmpPaths(os.normalizedPath(absolutePath(recipeRoot)),
+        os.normalizedPath(absolutePath(sdkRoot))) == 0 or
+      workDirIsReprobuildTree(recipeRoot):
+    return ""
+  markedPackageRoot(recipeRoot, marker)
+
 proc siblingGitQuery(checkout: string; args: openArray[string]):
     tuple[output: string; code: int] =
   ## `git -C <checkout> <args>` with the hook's repository-selecting
@@ -6428,8 +6450,15 @@ proc pinCheckedSiblingRoot(identity: EngineSourceIdentity; sdkRoot,
   ## `envPinPresent` reads it). `REPRO_SIBLING_POLICY=sibling` compiles the
   ## checkout as it is; `=pin` treats a sibling not AT the pin as stale, as
   ## it does for a sibling-first package with no pinned tree named.
+  ##
+  ## The recipe's own tree (`recipeOwnPackageRoot`) is never judged: it is
+  ## the package itself, not a sibling of the recipe.
   result = resolved
   if resolved.len == 0:
+    return
+  let ownRoot = recipeOwnPackageRoot(sdkRoot, recipeRoot, marker)
+  if ownRoot.len > 0 and cmpPaths(os.normalizedPath(absolutePath(resolved)),
+      os.normalizedPath(absolutePath(ownRoot))) == 0:
     return
   let checkout = packageCheckoutOf(resolved)
   if not isWorkspaceSiblingCheckout(checkout, sdkRoot, workspaceRoots):
@@ -6485,10 +6514,16 @@ proc resolveCtIncrementalAdapterPath(anchorRoot: string): string =
       return candidate
   ""
 
-proc resolveRunquotaRoot(anchorRoot, consumerParent: string): string =
+proc resolveRunquotaRoot(anchorRoot, consumerParent: string;
+    ownRoot = ""): string =
+  ## runquota's checkout root for a recipe compile: ``ownRoot`` first -- the
+  ## recipe's own repository when that is runquota (`recipeOwnPackageRoot`)
+  ## -- then the caller's `$RUNQUOTA_SRC`, the checkout beside the engine's
+  ## source tree, the consumer's, and the seeded engine snapshot last (see
+  ## ``explicitSourceEnv``).
   let marker = "libs" / "runquota_core" / "src" / "runquota_core.nim"
-  # Seeded engine snapshot last (see ``explicitSourceEnv``).
-  for candidate in [explicitSourceEnv("RUNQUOTA_SRC"),
+  for candidate in [ownRoot,
+                    explicitSourceEnv("RUNQUOTA_SRC"),
                     anchorRoot.parentDir / "runquota",
                     consumerParent / "runquota",
                     getEnv("RUNQUOTA_SRC")]:
@@ -6926,9 +6961,18 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
     # (`resolveSiblingFirstPackagePath`), judged against the pins of the
     # reprobuild tree the recipe compiles against; the rest keep the plain
     # replay of `addPackagePath`, and the root that replay chose is judged
-    # against the same pins (`pinCheckedSiblingRoot`).
+    # against the same pins (`pinCheckedSiblingRoot`). A recipe in the
+    # package's own repository takes that tree, unjudged, before either
+    # (`recipeOwnPackageRoot`).
+    let ownRoot = recipeOwnPackageRoot(reprobuildRoot, recipeRoot,
+      spec.marker)
+    let candidates =
+      if ownRoot.len > 0: @[recipeRoot] & spec.candidates
+      else: spec.candidates
     var resolved = ""
-    if spec.envName in SiblingFirstPackageEnvNames:
+    if ownRoot.len > 0:
+      resolved = ownRoot
+    elif spec.envName in SiblingFirstPackageEnvNames:
       try:
         resolved = resolveSiblingFirstPackagePath(reprobuildRoot,
           spec.envName, spec.candidates, spec.marker,
@@ -6955,9 +6999,9 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
         if pkg.envName == spec.envName: known = true
       if not known:
         resolvedPackages.add(ResolvedBootstrapPackage(envName: spec.envName,
-          marker: spec.marker, root: resolved, candidates: spec.candidates,
+          marker: spec.marker, root: resolved, candidates: candidates,
           engineCopy: resolvedFromEngineCopy(spec.envName, spec.marker,
-            resolved, spec.candidates),
+            resolved, candidates),
           sameAsEngine: rootIsEngines(identity, spec.envName, spec.marker,
             resolved)))
   # The CodeTracer seams are NOT judged against a pin: `config.nims` ranks
@@ -6970,10 +7014,12 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       result.flags.add("--path:" & adapterPath)
 
   var runquotaRoot = ""
+  let ownRunquota = recipeOwnPackageRoot(reprobuildRoot, recipeRoot,
+    "libs" / "runquota_core" / "src" / "runquota_core.nim")
   try:
     runquotaRoot = pinCheckedSiblingRoot(identity, reprobuildRoot,
       "RUNQUOTA_SRC", "libs" / "runquota_core" / "src" / "runquota_core.nim",
-      resolveRunquotaRoot(reprobuildRoot, consumerParent),
+      resolveRunquotaRoot(reprobuildRoot, consumerParent, ownRunquota),
       [reprobuildParent, consumerParent], notices, recipeRoot)
   except SiblingSourceUnavailableError as err:
     refuse(err.msg)

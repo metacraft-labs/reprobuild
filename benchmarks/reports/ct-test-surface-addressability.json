@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22915,
-      "suite": 5391
+      "case": 22927,
+      "suite": 5393
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27278,
+      "nim-unittest": 27292,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28306,
+    "itemsTotal": 28320,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -484,28 +484,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22915,
-    "casesAddressableThroughTheSurface": 21593,
+    "caseItemsInCatalog": 22927,
+    "casesAddressableThroughTheSurface": 21605,
     "collidingIdentities": 27,
-    "distinctCaseIdentities": 22886,
+    "distinctCaseIdentities": 22898,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3481,
-      "compared": 3490,
+      "agree": 3482,
+      "compared": 3491,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3490,
+    "sourcesAddressableThroughTheSurface": 3491,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3498,
-    "trackedStaticCaseCount": 22009
+    "trackedNimSuiteSources": 3499,
+    "trackedStaticCaseCount": 22021
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "1a309e45cbfa54b4eb8f5161c374f9e9efc81159b343e0490fb4e6f5ae546183"
+    "sha256": "1adca3d22f471bc15212f9a3f3cca3cbccd5dbcd7cce9a8f083ae4fefef32ded"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1308,6 +1308,7 @@
     "libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_compile_sources_follow_the_sibling_policy.nim",
+    "libs/repro_interface_artifacts/tests/t_recipe_compile_takes_its_own_tree_over_an_external_sibling.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_configuration_above_the_recipe_must_be_trusted.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_configuration_trust_decision.nim",
     "libs/repro_interface_artifacts/tests/t_recipe_relative_artifact_rebases_nix_expression_files.nim",

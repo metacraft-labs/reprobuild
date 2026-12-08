@@ -395,6 +395,16 @@ proc flakeNodeRepositoryName(node: FlakeLockNode): string =
   else:
     return ""
 
+proc isSelfLockRecord*(entry: string): bool =
+  ## Whether ``entry``, the text of one `deps` record of a `repro.lock`, is
+  ## the lock's OWN record: the repository itself (`self = "true"` in v3,
+  ## `path = "."` in v2) at its last landing. That is the repository's own
+  ## revision, not a pin of anything, and no reader may take it for one: the
+  ## sibling pins (`pinnedSiblingRevisionIn`) and the catalog pin
+  ## (`findLockedCatalogRevision`) both skip it.
+  "self = \"true\"" in entry or "self=\"true\"" in entry or
+    "path = \".\"" in entry or "path=\".\"" in entry
+
 type FlakeLockPin* = tuple[repository, revision: string]
   ## One repository a `flake.lock` pins through a direct input of its root.
 
@@ -485,6 +495,14 @@ proc pinnedSiblingRevisionIn*(lockText: string;
     var at = lockText.find(key)
     while at >= 0:
       let stop = lockText.find('}', at)
+      if stop > at and isSelfLockRecord(lockText[at .. stop]):
+        # The lock's own record (`isSelfLockRecord`): this repository at its
+        # last landing, which pins nothing. Read as a pin, runquota's lock
+        # pinned runquota at its own last landing, and a runquota checkout
+        # beside the engine was judged against that revision and refused
+        # (runquota PR #54, 2026-12-07).
+        at = lockText.find(key, at + key.len)
+        continue
       let revAt = lockText.find(field, at)
       if stop > at and revAt > at and revAt < stop:
         let start = revAt + field.len

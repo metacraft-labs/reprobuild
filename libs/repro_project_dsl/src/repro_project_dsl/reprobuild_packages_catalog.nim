@@ -33,6 +33,10 @@ from ../../../repro_core/src/repro_core/source_root import
   resolveReprobuildSourceRoot
 from ../../../repro_core/src/repro_core/workspace_root import
   SettingsFileName, StateFileName, WorkspaceConfigEnvVar
+# The self-record rule the sibling-pin reader applies too: one predicate, so
+# the two readers cannot disagree on which lock record is the lock's own.
+from ../../../repro_core/src/repro_core/sibling_source_policy import
+  isSelfLockRecord
 
 const ReprobuildPackagesRootEnv* = "REPROBUILD_PACKAGES_ROOT"
   ## Where the `reprobuild-packages` catalog checkout lives, when it is not a
@@ -199,9 +203,7 @@ proc findLockedCatalogRevision*(lockContent: string): string =
     # catalog: read as one, a module inside a catalog checkout found its
     # "pin" in the catalog's own lock and never reached the lock of the
     # project that consumes it.
-    let isSelfRecord = "self = \"true\"" in slice or "self=\"true\"" in slice or
-      "path = \".\"" in slice or "path=\".\"" in slice
-    if not isSelfRecord and (
+    if not isSelfLockRecord(slice) and (
         ("name = \"" & ReprobuildPackagesRepositoryName & "\"") in slice or
         ("name=\"" & ReprobuildPackagesRepositoryName & "\"") in slice):
       var searchRegion = slice
