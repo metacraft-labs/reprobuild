@@ -14,7 +14,9 @@
 ## its record leaves a marker naming none, and running it again finishes
 ## the containment instead of reporting it done.
 ##
-## Falsifying builds: ``contain-ships-before-stop`` (the ship before the
+## Falsifying builds: ``contain-rerecord-never`` (a contain on a host
+## whose containment record is still queued answers "already contained":
+## the re-record cases go red), ``contain-ships-before-stop`` (the ship before the
 ## stop: a blocking ship holds the agent running, and the order cases go
 ## red), ``contain-records-before-quiesce`` (the record is made
 ## while the tick still runs, so the heartbeat follows it),
@@ -48,6 +50,10 @@ type Bed = ref object
   log: seq[string]          ## the effects, in order
   tickPolls: int            ## the tick runs for this many busy polls
   blocked: bool
+  queue: seq[string]        ## containment entries in the outbox
+  sinkDown: bool            ## the ship acknowledges nothing
+  records: int
+  supersedes: seq[string]   ## what the last record said it replaces
 
 proc ops(b: Bed): ContainOps =
   ContainOps(
@@ -64,14 +70,25 @@ proc ops(b: Bed): ContainOps =
           return @["repro-agent-apply.service"]
       @[],
     sleepMs: proc(ms: int) = discard,
-    record: proc(): string =
+    record: proc(supersedes: seq[string]): string =
       b.log.add("record")
-      "/var/lib/repro/system/addon/evidence/x-contained.json",
+      inc b.records
+      b.supersedes = supersedes
+      b.queue.add("0000000000000000000" & $b.records & "-1-contained.evr")
+      "/var/lib/repro/system/addon/evidence/x" & $b.records & "-contained.json",
     ship: proc(): tuple[shipped: bool; error: string] =
       b.log.add("ship")
+      if b.sinkDown: return (false, "the sink did not answer")
+      b.queue.setLen(0)
       (true, ""),
     stop: proc(): seq[string] =
-      b.log.add("stop"))
+      b.log.add("stop"),
+    queuedContainments: proc(): seq[string] = b.queue,
+    dropQueued: proc(names: seq[string]): seq[string] =
+      b.log.add("drop")
+      for n in names:
+        let i = b.queue.find(n)
+        if i >= 0: b.queue.delete(i))
 
 suite "contain lets a running tick finish before it records":
   test "a tick running at contain writes its heartbeat before the record":
@@ -181,6 +198,49 @@ suite "an operator's containment stops the agent first, then ships (decision 51,
     check b.log == @["block", "record", "stop", "ship"]
     check "systemctl refused" in msg
     check "the record reached the sink" in msg
+
+suite "an operator's containment is recorded again while its record is queued (decision 51, 2026-12-08)":
+  test "a record still queued (the sink was down) is recorded again and replaced":
+    let st = newState("rerecord")
+    let b = Bed(tickPolls: 0, sinkDown: true)
+    let r1 = runContainWith(ops(b), "drill", "reason", st)
+    check not r1.shipped
+    check b.queue.len == 1
+    let first = b.queue[0]
+    # The sink is back: the operator runs contain again.
+    b.sinkDown = false
+    b.log.setLen(0)
+    let r2 = runContainWith(ops(b), "drill", "reason again", st)
+    check not r2.already
+    check r2.rerecorded
+    check r2.superseded == @[first]
+    check b.supersedes == @[first]
+    check b.log == @["block", "record", "drop", "stop", "ship"]
+    check r2.shipped
+    check b.queue.len == 0
+    check r2.record != r1.record
+    check "record=" & r2.record in readFile(containedMarkerPath(st))
+    check isContained(st)     # release's precondition still holds
+
+  test "re-records do not pile up: one containment record queued at most":
+    let st = newState("pileup")
+    let b = Bed(tickPolls: 0, sinkDown: true)
+    for i in 0 ..< 4:
+      discard runContainWith(ops(b), "drill", "reason " & $i, st)
+      check b.queue.len == 1
+    check b.records == 4
+
+  test "a record the sink acknowledged is not recorded again":
+    let st = newState("acked")
+    let b = Bed(tickPolls: 0)
+    discard runContainWith(ops(b), "drill", "reason", st)
+    check b.queue.len == 0
+    b.log.setLen(0)
+    let r = runContainWith(ops(b), "drill", "again", st)
+    check r.already
+    check not r.rerecorded
+    check b.log.len == 0
+    check b.records == 1
 
 suite "contain's wait counts a unit it cannot read as running":
   test "an unreadable unit is waited for, an inactive or absent one is not":

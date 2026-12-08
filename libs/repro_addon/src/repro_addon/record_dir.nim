@@ -645,6 +645,30 @@ proc openDelegatedState(state: string; create: bool): cint =
     result = posix.open(state.cstring, O_RDONLY or ODirectory or O_CLOEXEC)
     if result < 0: raiseOSError(osLastError(), "open " & state)
 
+proc removeDelegatedEntry*(dir, name: string): string =
+  ## Remove the entry ``name`` of the delegated directory ``dir`` (the
+  ## outbox), reached as ``listDelegatedEntries`` reaches it: by descriptor,
+  ## no link followed; the entry itself is unlinked, never followed. "" when
+  ## it is gone (or was already), otherwise why not. ``name`` must be a
+  ## plain entry name.
+  if name.len == 0 or '/' in name or name in [".", ".."]:
+    return "not an entry name: " & name
+  try:
+    let sfd = openDelegatedState(parentDir(dir), create = false)
+    if sfd < 0: return ""
+    defer: discard posix.close(sfd)
+    let dfd = openatC(sfd, extractFilename(dir).cstring,
+                      O_RDONLY or ODirectory or ONoFollow or O_CLOEXEC)
+    if dfd < 0:
+      if errno == ENOENT: return ""
+      return dir & ": " & $strerror(errno)
+    defer: discard posix.close(dfd)
+    if unlinkatC(dfd, name.cstring, 0) != 0 and errno != ENOENT:
+      return dir / name & ": " & $strerror(errno)
+    ""
+  except CatchableError as e:
+    dir / name & ": " & e.msg
+
 proc listDelegatedEntries*(dir: string): seq[tuple[name: string; regular: bool]] =
   ## The entries of a delegated directory (the outbox), listed the way a
   ## root writer reaches it (``writeDelegatedEntry``): the state directory

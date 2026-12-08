@@ -218,7 +218,13 @@ did:
    ships the record to the sink. A sink that does not answer therefore
    never keeps the agent running: the record stays queued on the host and
    is shipped as soon as the sink takes it, and `contain` says so. Until it
-   arrives, the sink's detectors read the agent as silent. While the
+   arrives, the sink's detectors read the agent as silent. Once the sink is
+   back, run `contain` again: while its earlier record has still not left
+   the host, it records the containment again and replaces the queued
+   record, so the sink receives a fresh one; the sink refuses a
+   containment record made more than ten minutes before it arrives. If the
+   earlier record has already reached the sink, `contain` only says the
+   host is already contained. While the
    containment lasts the units do not start again, not after a reboot
    either. If a run is still going when
    the wait ends, `contain` says so; any record that run writes later
