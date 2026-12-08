@@ -379,6 +379,18 @@ python3 tests/unit/test_flake_lock_derived_fields.py
 python3 scripts/check_flake_lock_derived_fields.py
 
 # =============================================================================
+# flake.nix/flake.lock: the oldest Nix we support evaluates them
+#
+# Consumers' dev shells evaluate this flake (through `builtins.getFlake`) with
+# the stdlib's `package nix`, which is older than the fleet's Nix. An input
+# override two inputs deep passed every check here under Nix 2.34 and broke
+# runquota's CI under the stdlib's 2.28.5. The script says how it resolves
+# that Nix.
+# =============================================================================
+echo "== flake evaluates with the stdlib's Nix =="
+bash scripts/check_flake_evaluates_with_oldest_nix.sh
+
+# =============================================================================
 # GATE 3 -- explicit sibling pins agree with locks and named refs EXIST.
 #
 # WHY THIS EXISTS

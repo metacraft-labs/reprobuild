@@ -1278,7 +1278,9 @@
           "nixos-modules",
           "nixpkgs"
         ],
-        "spectrum": []
+        "spectrum": [
+          "nixos-modules"
+        ]
       },
       "locked": {
         "lastModified": 1778369133,

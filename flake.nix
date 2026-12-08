@@ -12,15 +12,13 @@
     # the module and Nixpkgs revisions remain independently pinned.
     nixos-modules.inputs.reprobuild.follows = "";
     # microvm.nix, reached through this module input, locks `spectrum` from
-    # spectrum-os.org. microvm reads it only in its `cloud-hypervisor-graphics`
-    # overlay, which nothing here evaluates. While that host is down, every
-    # consumer that fetches all locked inputs (`nix flake archive`) fails.
-    # devops-modules drops the input from its own `microvm` and from its pin
-    # of this flake for that reason, and its
-    # `scripts/ci/check_flake_lock_sources.py` denies the host. A consumer
-    # that reaches this flake through `builtins.getFlake` uses this lock as is
-    # and cannot override the input, so it is dropped here too.
-    nixos-modules.inputs.microvm.inputs.spectrum.follows = "";
+    # spectrum-os.org, which stopped answering. devops-modules drops it in its
+    # own `microvm` (`spectrum.follows = ""`), and this lock inherits that as
+    # `spectrum: ["nixos-modules"]`, so no override is declared here. Do not
+    # restate it as `nixos-modules.inputs.microvm.inputs.spectrum.follows`:
+    # the stdlib's Nix (2.28.5) cannot evaluate an override two inputs deep,
+    # and consumers evaluate this flake with it
+    # (scripts/check_flake_evaluates_with_oldest_nix.sh).
     nixpkgs.follows = "nixos-modules/nixpkgs-unstable";
     flake-parts.follows = "nixos-modules/flake-parts";
     git-hooks.follows = "nixos-modules/git-hooks-nix";
