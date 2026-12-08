@@ -57942,7 +57942,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_nested_client_inside_a_bridge_joins_it.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

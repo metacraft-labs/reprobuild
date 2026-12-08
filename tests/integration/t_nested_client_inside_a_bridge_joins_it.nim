@@ -52,6 +52,21 @@
 ##   Mutations: the engine not reporting, or reporting under the action's
 ##   id instead of its stats id (the recipe makes the two differ): no
 ##   sub-lease carries the action's stats id.
+## * a_case_out_of_time_leaves_nothing_for_the_next: the first case, bounded
+##   at three seconds so that it runs out of time with its build still
+##   running, and then the first case again at the full bound, which must
+##   pass: its bridge is the only host lease. Between them, the first
+##   daemon's lease ledger (`<socket>.leases`) is gone, the outer command's
+##   process group is empty, and the second daemon's socket is in another
+##   directory. Mutations, each the fixture before this case: every daemon
+##   of the file in one directory named after the test process, `stop`
+##   leaving the ledger, and the bound killing only the outer command --
+##   the second daemon then reloads the ledger and recharges the first
+##   bridge's lease, whose build still runs, and the second bridge queues
+##   behind it. It also sets `RUNQUOTA_CLASS` and
+##   `RUNQUOTA_PARENT_MEMORY_BYTES` as an enclosing runner would and checks
+##   the scrub removes them; a class the private daemon does not declare
+##   would refuse every bridge here.
 ##
 ## NO MOCKS: real `repro`, real `runquota` and `runquotad`, a private daemon,
 ## and `/bin/sh` scripts standing in for the build step the bridge runs.
@@ -65,6 +80,10 @@ const BoundSeconds = 600
   ## Far above a cold `repro build` of a small recipe on a loaded host. A
   ## build that waits behind the bridge never finishes; the bound turns that
   ## into a failure.
+
+const ShortBoundSeconds = 3
+  ## Far below any cold `repro build`: the bound of the case that must run
+  ## out of time (`a_case_out_of_time_leaves_nothing_for_the_next`).
 
 type Setup = object
   repoRoot, reproBin, runquotaCli, scratch, project: string
@@ -315,3 +334,56 @@ echo "build-done"
     checkpoint "host ledger before " & $before & ", during " & $during
     check before.cpu > 0
     check during == before
+
+  test "a_case_out_of_time_leaves_nothing_for_the_next":
+    # An enclosing runner's class and parent memory are scrubbed with the
+    # rest: under them every case here would measure its runner (a class
+    # the private daemon does not declare refuses the bridge outright).
+    putEnv("RUNQUOTA_CLASS", "m26-runner-class")
+    putEnv("RUNQUOTA_PARENT_MEMORY_BYTES", "1048576")
+    scrubInheritedSupervisor()
+    check not existsEnv("RUNQUOTA_CLASS")
+    check not existsEnv("RUNQUOTA_PARENT_MEMORY_BYTES")
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    const quick = "#!/bin/sh\nmkdir -p out\necho ran > out/$1.done\n"
+    const body = """
+echo "bridge-width=$RUNQUOTA_RUN_WIDTH"
+eval "$REPRO_BUILD" || exit 1
+echo "build-done"
+"$RQ" run --width 1:8 -- "$NIM" c after
+"""
+    # The first case of this file, bounded at a few seconds: the build is
+    # still running under the bridge when the bound ends the case.
+    let first = startLoggedDaemon(repoRoot, 8000)
+    let s1 = setUp("m26-short-", quick)
+    defer: removeDir(s1.scratch)
+    let short = first.runBounded(s1.runquotaCli,
+      @[s1.runquotaCli, "jobserver", "--width", "1:8", "--stats-key",
+        "bridge", "--", s1.bridgeScript(body)], s1.project,
+      ShortBoundSeconds)
+    first.stop()
+    report(short)
+    check short.timedOut
+    # Its daemon's lease ledger is gone with its socket.
+    check not fileExists(first.socket & ".leases")
+    # Nothing the outer command started is still running.
+    when compiles(groupHasMembers(short.group)):
+      check not groupHasMembers(short.group)
+    # The next case: a daemon of its own, in a directory of its own, and a
+    # bridge that is the only host lease there is.
+    let second = startLoggedDaemon(repoRoot, 8000)
+    defer: second.stop()
+    check second.socket.parentDir != first.socket.parentDir
+    let s2 = setUp("m26-next-", quick)
+    defer: removeDir(s2.scratch)
+    let run = second.runBounded(s2.runquotaCli,
+      @[s2.runquotaCli, "jobserver", "--width", "1:8", "--stats-key",
+        "bridge", "--", s2.bridgeScript(body)], s2.project, BoundSeconds,
+      maxHostLeases = 1)
+    report(run)
+    check not run.sawExtraHostLease
+    check not run.timedOut
+    check run.code == 0
+    check "bridge-width=8" in run.output
+    check "build-done" in run.output
+    check "after width=8 parallelBuild=8" in run.output

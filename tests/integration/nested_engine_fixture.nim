@@ -27,13 +27,34 @@
 ## reach the clients under test is removed from this process first
 ## (`scrubInheritedSupervisor`). The suite is normally run under
 ## `runquota run`, so without that the cases would measure their runner.
+##
+## AND ONE CASE CANNOT REACH THE NEXT. A case that runs out of its bound
+## leaves a build half done, and a nested client of that build would hold
+## or recharge leases in the next case's daemon. So:
+##
+## * each daemon gets a socket directory of its own (`startLoggedDaemon`),
+##   never one named after the test process alone, which every case of the
+##   file shared: a daemon reloads the lease ledger it finds beside its
+##   socket (`<socket>.leases`) and recharges the leases whose holders
+##   still run;
+## * `stop` removes that ledger with the socket;
+## * the outer command runs as the leader of a process group of its own
+##   (`runBounded`), and the whole group is killed when the case ends, so
+##   nothing the command started outlives it. (The engine gives each
+##   external action a group of its own; those are the engine's to end.)
 
 import std/[json, monotimes, os, osproc, strutils, times]
+when defined(posix):
+  import std/posix
 
 import repro_test_support
 import rqe_m15_width_fixture
 
 export rqe_m15_width_fixture.peakConcurrency
+
+const LeaseLedgerSuffix* = ".leases"
+  ## The daemon's lease ledger lives at `<socket><suffix>`: runquota's
+  ## `runquota_ipc.leaseFileSuffix`.
 
 proc logged(args: openArray[string]; logPath: string): seq[string] =
   ## `args` run through `/bin/sh` with stdout and stderr appended to
@@ -42,6 +63,35 @@ proc logged(args: openArray[string]; logPath: string): seq[string] =
   ## connection the poller makes, and the build would both block on it.
   @["/bin/sh", "-c", "exec \"$0\" \"$@\" >> " & quoteShell(logPath) &
     " 2>&1"] & @args
+
+proc groupLogged(args: openArray[string]; logPath: string): seq[string] =
+  ## `args` run by a `/bin/sh` that WAITS for them, with stdout and stderr
+  ## appended to `logPath`, and exits with their status. Unlike `logged`,
+  ## the shell is not replaced: started as a group leader, it keeps that
+  ## role, and the program it runs is an ordinary member of the group, as
+  ## it is when a script runs it. (`; exit $?` after the command keeps a
+  ## shell from `exec`ing its last command.)
+  @["/bin/sh", "-c", "\"$0\" \"$@\" >> " & quoteShell(logPath) &
+    " 2>&1; exit $?"] & @args
+
+when defined(posix):
+  proc killGroup*(group: int) =
+    ## SIGKILL every member of process group `group`, then wait (up to five
+    ## seconds) for it to empty. The group is signalled only while
+    ## `kill(-group, 0)` says it has members: a group id is not reissued
+    ## while any member lives (as `owned_processes.stopRecordedSessions`).
+    if group <= 1 or group == int(getpgrp()):
+      return
+    if posix.kill(Pid(-group), 0) == 0:
+      discard posix.kill(Pid(-group), SIGKILL)
+    for _ in 0 ..< 100:
+      if posix.kill(Pid(-group), 0) != 0:
+        break
+      sleep(50)
+
+  proc groupHasMembers*(group: int): bool =
+    ## Whether any process is still in process group `group`.
+    group > 1 and posix.kill(Pid(-group), 0) == 0
 
 type
   LoggedDaemon* = ref object
@@ -75,10 +125,25 @@ proc stop*(daemon: LoggedDaemon) =
   daemon.process.close()
   delEnv("RUNQUOTA_SOCKET")
   delEnv("RUNQUOTA_ENDPOINT_SCOPE")
-  try:
-    removeFile(daemon.socket)
-  except OSError:
-    discard
+  # The socket AND the lease ledger beside it: a later daemon on this path
+  # would reload the ledger and recharge every lease whose holder still
+  # runs. The directory is this daemon's alone (`startLoggedDaemon`), so it
+  # goes too.
+  for path in [daemon.socket, daemon.socket & LeaseLedgerSuffix]:
+    try:
+      removeFile(path)
+    except OSError:
+      discard
+  when defined(posix):
+    # (A Windows endpoint is a pipe name, whose "directory" is the pipe
+    # namespace itself.)
+    try:
+      removeDir(daemon.socket.parentDir)
+    except OSError:
+      discard
+
+var daemonSerial = 0
+  ## How many daemons this process has started: part of each one's name.
 
 proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
                         extraArgs: openArray[string] = []): LoggedDaemon =
@@ -87,13 +152,17 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
   ## output in a log file under the temporary directory instead of a pipe
   ## this process would never drain. `extraArgs` go to `runquotad` after
   ## those flags (a case's own `--host-config`, for example).
+  ##
+  ## Each call gets a socket directory of its own, named after this process
+  ## AND a serial: the cases of one file run in one process, and a shared
+  ## directory let a case's daemon reload the previous case's lease ledger.
   let daemonBin = requireRunQuotaDaemonBin(repoRoot)
-  let socketPath = runquotaSocketEndpoint(
-    "repro-m26-rq-" & $getCurrentProcessId())
+  inc daemonSerial
+  let name = "repro-m26-rq-" & $getCurrentProcessId() & "-" & $daemonSerial
+  let socketPath = runquotaSocketEndpoint(name)
   # Not beside the socket: the daemon creates that directory itself, after
   # the shell has opened the log.
-  let logPath = getTempDir() / ("repro-m26-rq-" & $getCurrentProcessId() &
-    ".log")
+  let logPath = getTempDir() / (name & ".log")
   putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
   let args = logged(@[daemonBin, "--socket", socketPath,
     "--cpu-milli", $cpuMilli, "--memory-bytes", "34359738368",
@@ -116,7 +185,8 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
     socketPath & "\n" & (try: readFile(logPath) except IOError: ""))
 
 const InheritedSupervisorKeys* = ["RUNQUOTA_PARENT_LEASE",
-  "RUNQUOTA_PARENT_CPU_MILLI", "RUNQUOTA_BRIDGE_LEASE",
+  "RUNQUOTA_PARENT_CPU_MILLI", "RUNQUOTA_PARENT_MEMORY_BYTES",
+  "RUNQUOTA_CLASS", "RUNQUOTA_BRIDGE_LEASE",
   "RUNQUOTA_JOBSERVER_FIFO", "RUNQUOTA_JOBSERVER_TREE", "RUNQUOTA_RUN_WIDTH",
   "RUNQUOTA_RUN_STATS_KEY", "MAKEFLAGS", "MFLAGS", "CARGO_MAKEFLAGS",
   "REPROBUILD_NO_RUNQUOTA", "REPROBUILD_MAX_PARALLELISM", "RUNQUOTA_STRICT"]
@@ -138,6 +208,10 @@ type
     elapsedMillis*: int64
     snapshots*: seq[JsonNode]
       ## Every `runquota leases --json` answer the poller read.
+    group*: int
+      ## The process group the outer command ran in (its leader's pid), or 0
+      ## where there are no process groups. Every member was killed before
+      ## `runBounded` returned.
 
 proc leasesNow*(runquotaCli: string): JsonNode =
   ## One `runquota leases --json` answer, or nil when there was none.
@@ -192,12 +266,25 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
   ## ends the run the same way at once (`sawExtraHostLease`): the case has
   ## already failed, and a client queued behind its parent would only wait
   ## out the bound.
+  ##
+  ## THE COMMAND RUNS IN A PROCESS GROUP OF ITS OWN, and every member of it
+  ## is killed before this returns (`killGroup`), so nothing it started --
+  ## a bridge's command, the build under it, a nested client holding a
+  ## lease -- outlives the case. The group's leader is a `/bin/sh` that
+  ## waits for the command (`groupLogged`), not the command itself: a
+  ## `runquota jobserver` that leads its own group does job control and
+  ## gives its command another group, which is not what a bridge started
+  ## from a script does, and what these cases test.
   let started = getMonoTime()
   let outputPath = cwd / ".." / "outer-output.log"
   writeFile(outputPath, "")
-  let argv = logged(args, outputPath)
+  let argv = groupLogged(args, outputPath)
+  # `poDaemon`: on POSIX the child is started as the leader of a new process
+  # group (`posix_spawnattr_setpgroup(attr, 0)` in `std/osproc`).
   var process = startProcess(argv[0], workingDir = cwd,
-    args = argv[1 .. ^1], options = {})
+    args = argv[1 .. ^1], options = {poDaemon})
+  when defined(posix):
+    result.group = processID(process)
   let deadline = started + initDuration(seconds = seconds)
   while process.running and getMonoTime() < deadline:
     let snapshot = leasesNow(runquotaCli)
@@ -212,10 +299,15 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
     daemon.stop()
   # A client whose daemon is gone ends on its own; one that does not is
   # ended here, so the case reports instead of hanging.
-  for _ in 0 ..< 1200:
+  for _ in 0 ..< 200:
     if not process.running:
       break
     sleep(50)
+  # The whole group, whether the leader is still there or not: a command
+  # that exited can have left its children running, and they are this
+  # case's. The leader is still unreaped here when it is still running.
+  when defined(posix):
+    killGroup(result.group)
   if process.running:
     try:
       process.kill()

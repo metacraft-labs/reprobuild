@@ -58,7 +58,13 @@
 ## real credentials, and the engine's real code in the client.
 ##
 ## LINUX ONLY, and only where unprivileged user namespaces with subordinate
-## ids are available; elsewhere every case is SKIPPED, saying why.
+## ids are available; elsewhere every case is SKIPPED, saying why. Whether
+## they are is asked of the kernel once (`namespaceRefused`: the scenarios'
+## own `unshare` command running `true`), not read from the tools and the
+## subordinate ids alone: a host that has both and still refuses the
+## namespace (`user.max_user_namespaces=0`, an AppArmor or seccomp policy)
+## skips every case naming the refusal, instead of failing each scenario
+## for a reason that has nothing to do with class refusals.
 
 import std/[os, osproc, posix, streams, strtabs, strutils, tempfiles, unittest]
 
@@ -369,11 +375,67 @@ proc subordinateStart(file, user: string; id: int): tuple[start, count: int] =
       except ValueError:
         discard
 
+proc namespaceCommand(payload: openArray[string]): seq[string] =
+  ## The command that runs `payload` as the root of a user and mount
+  ## namespace with this user's subordinate ids mapped: what every scenario
+  ## enters, and what the availability probe tries once with `true`.
+  let entry = getpwuid(getuid())
+  let user = $entry.pw_name
+  let uids = subordinateStart("/etc/subuid", user, int(getuid()))
+  let gids = subordinateStart("/etc/subgid", user, int(getgid()))
+  let count = min(min(uids.count, gids.count), 65536) - 1
+  result = @[findExe("unshare"), "--user", "--map-root-user",
+    "--map-users=1:" & $uids.start & ":" & $count,
+    "--map-groups=1:" & $gids.start & ":" & $count,
+    "--setgroups=allow", "--mount", "--fork", "--"]
+  result.add payload
+  # `newuidmap(1)` refuses a caller whose real gid is not its account's
+  # primary group (a shell under `sg`): start `unshare` under `sg <primary>`.
+  if getgid() != entry.pw_gid:
+    let primary = getgrgid(entry.pw_gid)
+    result = @[findExe("sg"), $primary.gr_name, "-c",
+      "exec " & quoteShellCommand(result)]
+
+var namespaceProbe: tuple[done: bool, refused: string]
+  ## The one-shot probe's answer (`namespaceRefused`).
+
+proc namespaceRefused(): string =
+  ## "" when this host lets this user enter the namespace the scenarios
+  ## use, else why not. ONE real attempt, made once per process: the
+  ## scenarios' own command with `true` as the payload. The tools and the
+  ## subordinate ids being present does not mean the kernel allows it: a
+  ## host can refuse unprivileged user namespaces outright
+  ## (`user.max_user_namespaces=0`, a container's seccomp policy) or give
+  ## one without the capabilities to write its id maps (Ubuntu's
+  ## `kernel.apparmor_restrict_unprivileged_userns=1`).
+  if namespaceProbe.done:
+    return namespaceProbe.refused
+  namespaceProbe.done = true
+  # Not resolved through its symlink: coreutils' `true` is a link to the
+  # multi-call binary, which run by its own name is not `true`.
+  let command = namespaceCommand([findExe("true", followSymlinks = false)])
+  var output = ""
+  var code = -1
+  try:
+    let process = startProcess(command[0], args = command[1 .. ^1],
+      options = {poStdErrToStdOut})
+    output = drainStream(process.outputStream).strip()
+    code = process.waitForExit()
+    process.close()
+  except OSError as error:
+    output = error.msg
+  if code != 0:
+    namespaceProbe.refused = "this host does not let this user enter a " &
+      "user namespace with its subordinate ids mapped (" &
+      quoteShellCommand(command) & " exited " & $code & ": " &
+      output.replace('\n', ' ') & ")"
+  namespaceProbe.refused
+
 proc accountsUnavailable(): string =
   when not defined(linux):
     return "the accounts are arranged with Linux user namespaces"
   else:
-    for tool in ["unshare", "setpriv", "newuidmap", "newgidmap"]:
+    for tool in ["unshare", "setpriv", "newuidmap", "newgidmap", "true"]:
       if findExe(tool).len == 0:
         return tool & " is not installed"
     let entry = getpwuid(getuid())
@@ -383,7 +445,7 @@ proc accountsUnavailable(): string =
     if subordinateStart("/etc/subuid", user, int(getuid())).count < 3000 or
         subordinateStart("/etc/subgid", user, int(getgid())).count < 3000:
       return "this user has no subordinate id range of at least 3000 ids"
-    ""
+    namespaceRefused()
 
 type Scenario = object
   code: int
@@ -406,25 +468,11 @@ proc requireRunQuotaDaemonBinary(): string =
   doAssert result.len > 0, "no runquotad: set RUNQUOTAD_BIN"
 
 proc runScenario(name: string): Scenario =
-  let entry = getpwuid(getuid())
-  let user = $entry.pw_name
-  let uids = subordinateStart("/etc/subuid", user, int(getuid()))
-  let gids = subordinateStart("/etc/subgid", user, int(getgid()))
-  let count = min(min(uids.count, gids.count), 65536) - 1
   let runquotad = requireRunQuotaDaemonBinary()
   var env = inheritedEnvTable()
   env[InsideEnvVar] = name
   env[BinEnvVar] = runquotad
-  var command = @[findExe("unshare"), "--user", "--map-root-user",
-    "--map-users=1:" & $uids.start & ":" & $count,
-    "--map-groups=1:" & $gids.start & ":" & $count,
-    "--setgroups=allow", "--mount", "--fork", "--", getAppFilename()]
-  # `newuidmap(1)` refuses a caller whose real gid is not its account's
-  # primary group (a shell under `sg`): start `unshare` under `sg <primary>`.
-  if getgid() != entry.pw_gid:
-    let primary = getgrgid(entry.pw_gid)
-    command = @[findExe("sg"), $primary.gr_name, "-c",
-      "exec " & quoteShellCommand(command)]
+  let command = namespaceCommand([getAppFilename()])
   let process = startProcess(command[0], args = command[1 .. ^1], env = env,
     options = {poStdErrToStdOut})
   result.output = drainStream(process.outputStream)
