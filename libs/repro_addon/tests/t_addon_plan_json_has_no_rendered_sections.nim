@@ -31,7 +31,7 @@ import repro_addon/[addon_apply, base_identity, cli, collision, ledger,
 const DocumentedKeys = ["planId", "ledgerDiff", "unlisted", "drift",
   "collisions", "transitions", "floorIntroduced", "floorWeakened",
   "floorExceptions", "liveJudged", "base", "storeSpace", "closureSources",
-  "staticTree", "sysctlObserved"]
+  "staticTree", "sysctlObserved", "countedRunning"]
 
 proc checkNoRenderedText(j: JsonNode) =
   ## Exactly the documented keys, and none of them a whole rendered section.

@@ -39,6 +39,7 @@ libs/repro_addon/tests/t_addon_agent_repin.nim	nim	3
 libs/repro_addon/tests/t_addon_agent_split.nim	nim	25
 libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim	nim	4
 libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim	nim	21
+libs/repro_addon/tests/t_addon_base_state_while_booting.nim	nim	9
 libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim	nim	23
 libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	220
 libs/repro_addon/tests/t_addon_collision.nim	nim	38
@@ -68,7 +69,7 @@ libs/repro_addon/tests/t_addon_evidence_round28.nim	nim	11
 libs/repro_addon/tests/t_addon_evidence_ship_confinement.nim	nim	16
 libs/repro_addon/tests/t_addon_evidence_ships_off_host.nim	nim	7
 libs/repro_addon/tests/t_addon_evidence_units_and_tick_records.nim	nim	8
-libs/repro_addon/tests/t_addon_fingerprint.nim	nim	20
+libs/repro_addon/tests/t_addon_fingerprint.nim	nim	24
 libs/repro_addon/tests/t_addon_floor_boot_ordering_cycle.nim	nim	21
 libs/repro_addon/tests/t_addon_floor_round10.nim	nim	33
 libs/repro_addon/tests/t_addon_floor_round11.nim	nim	16
@@ -978,6 +979,11 @@ libs/repro_nimble_generator/tests/test_npc_m13_submodule_nesting_bounded.nim	nim
 libs/repro_nimble_generator/tests/test_npc_m13_submodule_path_collision_refused.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m13_unobtainable_submodule_not_offered.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m15_full_history_check_sees_release_branch_force_push.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_m20_probe_cannot_stall_its_capture.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_m20_probe_failure_stays_unreadable_with_its_reason.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_m20_probe_reads_an_unreadable_version.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_m20_probe_runs_under_the_monitor.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_m20_probe_toolchain_is_pinned_by_the_source_set.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m4_ambiguous_commit_abbreviation_refused.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m4_cooldown_withholds_new_version.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m4_gitlink_urls_obey_origin_policy.nim	nim	1
@@ -2030,6 +2036,7 @@ tests/integration/t_a_pushed_sibling_is_still_recorded.nim	nim	1
 tests/integration/t_a_read_outside_the_logical_roots_stays_local.nim	nim	2
 tests/integration/t_a_recipe_sdk_older_than_the_gate_engine_says_so.nim	nim	1
 tests/integration/t_a_refreshed_flake_pin_carries_what_nix_would_write.nim	nim	2
+tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim	nim	6
 tests/integration/t_a_refused_volatile_root_is_never_certified.nim	nim	2
 tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim	nim	4
 tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim	nim	1
@@ -2728,6 +2735,7 @@ tests/integration/t_pre_push_public_only_writes_no_manifest_lock.nim	nim	1
 tests/integration/t_pre_push_publishes_only_when_publish_locks_opted_in.nim	nim	1
 tests/integration/t_pre_push_publishes_verified_range_drafts.nim	nim	6
 tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim	nim	2
+tests/integration/t_pre_push_refuses_a_self_pin_the_push_does_not_publish.nim	nim	9
 tests/integration/t_pre_push_refuses_on_unreachable_team_backend.nim	nim	1
 tests/integration/t_pre_push_refuses_stale_committed_sibling_pin.nim	nim	1
 tests/integration/t_pre_push_refuses_when_lock_publish_fails.nim	nim	1

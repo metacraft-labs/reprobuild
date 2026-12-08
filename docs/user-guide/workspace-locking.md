@@ -1001,6 +1001,51 @@ Both point to "your organisation's dependency guidelines". Set
 `REPRO_DEPENDENCY_GUIDELINES_URL` to make them name your guidelines' address
 instead.
 
+### `committed_lock_self_pin_not_ancestor` (a self pin this push does not publish)
+
+The entry of `repro.lock` marked `self = "true"` names the commit the lock
+was refreshed on. The pre-push gate reads `repro.lock` from each commit the
+push sets a ref to (from `HEAD` when the check runs without Git's pre-push
+records), and refuses (exit 2) when that revision is not an ancestor of the
+commit, or is not a full commit id. It asks `git merge-base --is-ancestor` in
+your clone and makes no network call. The evidence ends with
+`[self=<rev> pushed=<commit> relation=<relation>]`, where the relation is
+`not-ancestor`, `absent` (your clone does not have the revision), `malformed`,
+or `unknown` (git could not answer; its message is in the evidence).
+
+The usual cause is a rebase or amend after `repro lock refresh`: the commit
+the refresh recorded was replaced, so the push would publish a lock that names
+a commit nobody else can fetch. Re-pin and push again **without rebasing**:
+
+1. integrate upstream first (for example `git rebase origin/<branch>` after a
+   fetch);
+2. run `repro lock refresh <repo>` on the commit you are pushing (it records
+   `HEAD` as the self entry);
+3. commit `repro.lock` and push.
+
+Where the refresh cannot run, set the self entry's `revision` and its
+`git-sha1:` (or `git-sha256:`) integrity by hand to a published ancestor of
+the pushed commit, such as `git rev-parse origin/<branch>`, and commit.
+
+A revision that a shallow clone does not have is not judged by this check:
+the gate reports it as `locked-integrity-mismatch` with
+`cause=shallow-checkout` (below).
+
+A pushed commit that is already published is not judged either, because
+this push does not introduce its lock: pushing a new tag or branch at old
+history is not refused over a lock that history already carries. "Already
+published" means a remote-tracking ref of the remote you push to
+(`refs/remotes/<remote>/…`) reaches the commit, asked locally with no fetch.
+Such a commit is reported as a notice ending in
+`[self=<rev> pushed=<commit> relation=already-published
+tracking-ref=refs/remotes/<remote>/<branch> would-be=<relation>]`. This
+applies only when you push to a configured remote by name. A push to a URL
+has no remote-tracking refs that say what that destination holds, so every
+pushed commit is judged, as is the commit `repro check` judges when you run
+it by hand. A stale remote-tracking ref only shifts the answer between
+"judged" and "skipped" for a commit that remote did have; a commit no
+tracking ref reaches is always judged.
+
 ### `locked-integrity-mismatch` (a lock that no longer verifies)
 
 This **refuses (exit 2)** for every tier, including personal (a

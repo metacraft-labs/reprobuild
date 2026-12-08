@@ -72,9 +72,24 @@ type
       ## ``no`` counts as stale, because the one consumer (an adopted unit's
       ## restart decision) must restart when it cannot tell.
 
+  HostBootState* = object
+    ## What systemd says about the boot, read once per switch (spec §7.1,
+    ## §13 decision 201).
+    systemState*: string
+      ## ``systemctl is-system-running``'s answer: ``initializing`` and
+      ## ``starting`` mean the boot transaction still has jobs to run
+      ## (systemctl(1), "is-system-running"); anything else is not a boot.
+    startQueued*: HashSet[string]
+      ## Units with a queued job that will start them (``systemctl
+      ## list-jobs``: types ``start``, ``restart``, ``reload-or-start``).
+
   CollisionDriver* = ref object
     ## The per-distribution observations (spec §4.3, §4.3.1).
     name*: string
+    bootState*: proc(): HostBootState {.gcsafe.}
+      ## The live host's boot state; ``nil`` for a driver over a fixture
+      ## tree or an image, where no boot is observed and no switch is
+      ## refused for one.
     packageOwner*: proc(path: string): PackageOwnership {.gcsafe.}
     diversion*: proc(path: string): DiversionRecord {.gcsafe.}
     unitProvision*: proc(unit: string): UnitProvision {.gcsafe.}
@@ -327,6 +342,72 @@ proc unitProvisionFromShow*(text: string): UnitProvision =
   result.activeState = kv.getOrDefault("ActiveState")
   result.needDaemonReload = kv.getOrDefault("NeedDaemonReload") != "no"
 
+proc isBooting*(b: HostBootState): bool =
+  ## The host is still booting: systemd's boot transaction has jobs left
+  ## (``initializing``: before the default target's transaction is queued;
+  ## ``starting``: while its jobs run). §13 decision 201.
+  b.systemState in ["initializing", "starting"]
+
+proc startQueuedFromListJobs*(text: string): HashSet[string] =
+  ## The units ``systemctl list-jobs --no-legend --plain --full`` lists
+  ## with a job that will start them. Each line is ``JOB UNIT TYPE
+  ## STATE``; the job types are systemd's ``job_type_to_string`` names
+  ## (``start``, ``verify-active``, ``stop``, ``reload``,
+  ## ``reload-or-start``, ``restart``, ``try-restart``, ``try-reload``,
+  ## ``nop``). A ``restart`` of an inactive unit starts it; ``try-*`` and
+  ## ``verify-active`` never start anything.
+  for line in text.splitLines():
+    let f = line.splitWhitespace()
+    if f.len < 4: continue
+    if f[2] in ["start", "restart", "reload-or-start"]:
+      result.incl(f[1])
+
+proc readHostBootState*(): HostBootState =
+  ## The live host's ``HostBootState``. Fails closed: if systemd cannot be
+  ## asked, the switch cannot tell a boot from a settled host, and the
+  ## observation of every unit would fail the same way
+  ## (``readUnitProvision``).
+  var r: HostToolResult
+  try:
+    # is-system-running exits non-zero for every state but ``running``;
+    # its answer is the first line either way.
+    r = runSystemctl(["is-system-running"])
+  except HostToolMissing as e:
+    raise newAddonCollisionError("cannot ask systemd whether the host is " &
+      "still booting: " & e.msg)
+  result.systemState = r.output.strip().splitLines()[0].strip()
+  if result.systemState.len == 0:
+    raise newAddonCollisionError("cannot ask systemd whether the host is " &
+      "still booting: systemctl is-system-running printed nothing (exit " &
+      $r.exitCode & ")")
+  if result.isBooting:
+    let j = runSystemctl(["list-jobs", "--no-legend", "--plain", "--full"])
+    if j.exitCode != 0:
+      raise newAddonCollisionError("cannot list systemd's queued jobs: " &
+        "systemctl list-jobs exited " & $j.exitCode & ": " & j.output.strip())
+    result.startQueued = startQueuedFromListJobs(j.output)
+
+proc recordedBaseActiveState*(u: UnitProvision; startQueued, counting: bool):
+    string =
+  ## The ``ActiveState`` a switch records as the base's (``baseActiveState``,
+  ## spec §4.2), which a hand-back re-asserts: it restarts a unit recorded
+  ## ``active`` and stops one recorded otherwise that is running then
+  ## (``restoreUnitState``).
+  ##
+  ## - ``reloading`` is a running unit reloading its configuration: it is
+  ##   recorded ``active`` (systemd's ``UNIT_RELOADING`` is an active
+  ##   state, ``UNIT_IS_ACTIVE_OR_RELOADING``).
+  ## - With ``counting`` (``--accept-booting``, or a recovery while the
+  ##   host boots), a unit that is starting (``activating``) or has a queued
+  ##   start job (``startQueued``) is recorded ``active``: the boot is about
+  ##   to run it, so a hand-back must not stop it (§13 decision 201).
+  ## - Anything else as systemd reported it.
+  if u.activeState == "reloading": return "active"
+  when not mutated("booting-queued-recorded-inactive"):
+    if counting and (u.activeState == "activating" or startQueued):
+      return "active"
+  u.activeState
+
 const TemplateProbeInstance* = TemplateObservationInstance
   ## The instance a template is observed through (``readUnitProvision``).
 
@@ -403,6 +484,9 @@ proc newDpkgDriver*(root = "/"; unitProvision: proc(unit: string):
   else:
     result.unitProvision = proc(unit: string): UnitProvision =
       readUnitProvision(unit)
+    # Only the live host boots: a fixture tree's driver observes no boot.
+    if rootDir == "/":
+      result.bootState = proc(): HostBootState = readHostBootState()
   when mutated("observer-never-package-owned"):
     # FALSIFYING MUTATION: no package provenance at all -- a unit a package
     # provides is reported as provided by nobody.

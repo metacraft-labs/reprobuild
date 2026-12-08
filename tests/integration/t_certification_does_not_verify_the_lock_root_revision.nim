@@ -24,9 +24,11 @@
 ##      ``git fetch --unshallow`` instead of "GONE".
 ##   2. A FULL clone whose lock names a root revision that origin never had (a
 ##      lock refreshed on an unpublished commit, then committed on top of the
-##      published one): the pre-push gate keeps the existing
-##      ``locked-revision-unreachable`` cause and its "GONE" remedy, and
-##      certification still issues, because it does not verify the root pin.
+##      published one): the pre-push gate refuses it as a self pin the push
+##      does not publish (``committed_lock_self_pin_not_ancestor``,
+##      ``relation=absent``; Unified-Locking-And-Hooks.md §13.5), before the
+##      integrity stage, and certification still issues, because it does not
+##      verify the root pin.
 ##   3. ``verifyLockedIntegrityAtCoordinates`` on a SIBLING entry whose
 ##      revision is absent: in a shallow clone the cause is
 ##      ``licShallowCheckout``; in a full clone it stays
@@ -212,7 +214,7 @@ suite "certification does not verify the lock's root revision":
       check "git fetch --unshallow" in gate.output
       check "GONE" notin gate.output
 
-  test "in a full clone a missing root revision is still GONE to pre-push, and certification still issues":
+  test "in a full clone a missing root revision is refused by pre-push as unpublished, and certification still issues":
     if toolsMissing():
       skip("git or ssh-keygen not on PATH; this test signs a certificate " &
         "in real repositories")
@@ -246,9 +248,9 @@ suite "certification does not verify the lock's root revision":
       let gate = fx.prePush(clone)
       checkpoint("pre-push:\n" & gate.output)
       check gate.code != 0
-      check "locked-integrity-mismatch" in gate.output
-      check "cause=locked-revision-unreachable" in gate.output
-      check "GONE" in gate.output
+      check "committed_lock_self_pin_not_ancestor" in gate.output
+      check ("self=" & unpublished) in gate.output
+      check "relation=absent" in gate.output
       check "fetch-depth" notin gate.output
 
       let content = fx.contentOf(clone)

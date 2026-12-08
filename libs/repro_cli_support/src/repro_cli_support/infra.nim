@@ -320,6 +320,10 @@ type
     acceptFeatureDestroy: bool
     acceptPasswdDestroy: bool
     reconcileDrift: bool                  ## also set by `--accept-drift`
+    acceptBooting: bool
+      ## `--accept-booting`: an add-on host's switch while it is still
+      ## booting (ReproOS Add-On Mode §13 decision 201); refused on any
+      ## other host, where it means nothing.
     forceUnlock: bool
       ## `--force-unlock`: the operator escape hatch for a wedged apply
       ## lock. Takes `<state-dir>/locks/apply.lock` regardless of who
@@ -427,6 +431,7 @@ proc infraFlagsOf[T](c: T): InfraCliFlags =
   when compiles(c.acceptPasswdDestroy):
     result.acceptPasswdDestroy = c.acceptPasswdDestroy
   when compiles(c.forceUnlock): result.forceUnlock = c.forceUnlock
+  when compiles(c.acceptBooting): result.acceptBooting = c.acceptBooting
   when compiles(c.json): result.json = c.json
   when compiles(c.reconcileDrift):
     # At plan time `--reconcile-drift` and `--accept-drift` are one switch
@@ -533,6 +538,14 @@ proc runInfraPlan(flags: InfraCliFlags; namespace = "infra"): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if flags.acceptBooting:
+    var addOnHost = false
+    when defined(linux):
+      addOnHost = addon_apply.isAddonHost(stateDir)
+    if not addOnHost:
+      stderr.writeLine(command & ": --accept-booting is an add-on host's " &
+        "switch while it is still booting; this host is not an add-on host")
+      return 2
   let profilePath = resolveProfilePath(flags, stateDir)
   if not fileExists(profilePath):
     stderr.writeLine(command & ": no system profile at " & profilePath)
@@ -569,7 +582,8 @@ proc runInfraPlan(flags: InfraCliFlags; namespace = "infra"): int =
       try:
         let r = addon_apply.runAddonApply(addon_apply.AddonApplyOptions(
           stateDir: stateDir, hostIdentity: host, userProfileText: profileText,
-          reconcileDrift: flags.reconcileDrift, planOnly: true))
+          reconcileDrift: flags.reconcileDrift,
+          acceptBooting: flags.acceptBooting, planOnly: true))
         if flags.json:
           # Every add-on section as structured keys, never the text the
           # plain report prints (CLI-UX-AREQ4).
@@ -1008,6 +1022,14 @@ proc runInfraApply(flags: InfraCliFlags; positional: seq[string];
         "--keep-days set an add-on host's generation retention; this host " &
         "is not an add-on host")
       return 2
+  if flags.acceptBooting:
+    var addOnHost = false
+    when defined(linux):
+      addOnHost = addon_apply.isAddonHost(stateDir)
+    if not addOnHost:
+      stderr.writeLine(command & ": --accept-booting is an add-on host's " &
+        "switch while it is still booting; this host is not an add-on host")
+      return 2
   let profilePath = resolveProfilePath(flags, stateDir)
   if not fileExists(profilePath):
     stderr.writeLine(command & ": no system profile at " &
@@ -1088,7 +1110,7 @@ proc runInfraApply(flags: InfraCliFlags; positional: seq[string];
         let r = addon_apply.runAddonApply(addon_apply.AddonApplyOptions(
           stateDir: stateDir, hostIdentity: host, userProfileText: profileText,
           reconcileDrift: flags.reconcileDrift, planId: planId,
-          retention: retention))
+          acceptBooting: flags.acceptBooting, retention: retention))
         stdout.write(addon_cli.renderAddonSections(r))
         echo command & " (add-on): generation " & r.generationId &
           " (previous " & r.previousGenerationId & "), applied " &
@@ -2085,14 +2107,14 @@ proc runSystemCommand*(conf: ReproCommandLineSystem;
           # it, so they are refused rather than ignored.
           let addonFlags = ReproCommandLineSystemRollback(target: c.target,
             generation: c.generation, reconcileDrift: c.reconcileDrift,
-            acceptDrift: c.acceptDrift)
+            acceptDrift: c.acceptDrift, acceptBooting: c.acceptBooting)
           if c != addonFlags:
             stderr.writeLine("repro system rollback: on an add-on host only " &
-              "a generation and --reconcile-drift apply")
+              "a generation, --reconcile-drift and --accept-booting apply")
             return 2
           return addon_cli.runAddonRollbackCommand(
             (if c.generation.len > 0: c.generation else: c.target),
-            c.reconcileDrift or c.acceptDrift)
+            c.reconcileDrift or c.acceptDrift, c.acceptBooting)
       return runSystemRollbackCmd(infraFlagsOf(c),
         (if c.target.len > 0: @[c.target] else: @[]))
     of ReproCommandLineSystemCommand.audit:

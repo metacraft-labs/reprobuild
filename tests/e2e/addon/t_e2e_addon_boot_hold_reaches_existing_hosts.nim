@@ -157,8 +157,16 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     record["artefactSha256"] = %sha
     discard g.run("useradd -r -M -s /usr/sbin/nologin a9e")
     # The base after a clean reboot, so the fingerprint below compares like
-    # with like (a first boot runs units a later one does not).
+    # with like (a first boot runs units a later one does not), and once
+    # that boot has finished: taken while it was still starting units, the
+    # fingerprint recorded a moment of the boot, not the base. On
+    # ubuntu-26.04-amd64 at d091870843 it was taken with cloud-init still
+    # running (``cloud-init-main.service`` active, ``multi-user.target`` not
+    # yet), and the final comparison, taken long after, read the difference
+    # as the add-on's.
     g.rebootGuest()
+    discard g.exec("systemctl is-system-running --wait >/dev/null 2>&1; true",
+                   timeoutSec = 600)
     let f0 = g.takeFingerprint(repro)
     if not g.bootstrapAddon(prev, step): return fails
     step("the previous engine's generation 0 has no boot-hold unit",

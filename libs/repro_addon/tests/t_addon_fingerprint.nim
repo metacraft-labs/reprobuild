@@ -173,33 +173,107 @@ session-4.scope loaded active running Session 4 of User root
               "rw,size=1002092k,nr_inodes=250523,mode=755,inode64"
     let d4g = d2g.replace("size=1002092k,nr_inodes=250523",
                           "size=1999588k,nr_inodes=499897")
-    check parseMountinfo(d2g, devConfigured = false) ==
+    check parseMountinfo(d2g, defaultLimits = ["/dev"]) ==
       @[(key: "/dev", value: "devtmpfs udev rw,nosuid,relatime rw,mode=755,inode64")]
-    check parseMountinfo(d2g, devConfigured = false) ==
-      parseMountinfo(d4g, devConfigured = false)
-    check withoutDevtmpfsDefaults("rw,size=987968k,nr_inodes=246992,mode=755,inode64") ==
-      withoutDevtmpfsDefaults("rw,size=987964k,nr_inodes=246991,mode=755,inode64")
+    check parseMountinfo(d2g, defaultLimits = ["/dev"]) ==
+      parseMountinfo(d4g, defaultLimits = ["/dev"])
+    check withoutDefaultLimits("rw,size=987968k,nr_inodes=246992,mode=755,inode64") ==
+      withoutDefaultLimits("rw,size=987964k,nr_inodes=246991,mode=755,inode64")
     # Configured (an fstab line or a dev.mount unit): every option counts.
-    check "size=1002092k" in parseMountinfo(d2g, devConfigured = true)[0].value
-    check parseMountinfo(d2g, devConfigured = true) !=
-      parseMountinfo(d4g, devConfigured = true)
-    # Only /dev's devtmpfs is affected.
+    check "size=1002092k" in parseMountinfo(d2g)[0].value
+    check parseMountinfo(d2g) != parseMountinfo(d4g)
+    # Only the named mount point is affected.
     let other = d2g.replace(" /dev ", " /mnt/d ")
-    check "size=1002092k" in parseMountinfo(other, devConfigured = false)[0].value
-  test "an fstab entry for /dev is recognised, a comment or another mount is not":
-    check fstabMountsDev("devtmpfs /dev devtmpfs size=4m,mode=755 0 0\n")
-    check not fstabMountsDev("# devtmpfs /dev devtmpfs size=4m 0 0\n" &
-                             "UUID=x / ext4 defaults 0 1\n")
-    check not fstabMountsDev("tmpfs /dev/shm tmpfs defaults 0 0\n")
-    # A fixture tree with neither: not configured; with a dev.mount drop-in
-    # or an fstab line: configured.
-    let root = createTempDir("fp-dev-", "")
+    check "size=1002092k" in parseMountinfo(other, defaultLimits = ["/dev"])[0].value
+  test "/run's tmpfs limits count only when the host configures them":
+    # Measured on ubuntu-26.04-amd64 in the egress-observer gate at
+    # reprobuild d091870843: /run read size=401904k before the bootstrap
+    # and size=401908k a boot later, same memory (systemd mounts /run with
+    # size=20%; MemTotal itself moved between 2009520 and 2009528 kB on two
+    # boots of a stock guest).
+    let r1 = "25 22 0:24 / /run rw,nosuid,nodev,noexec,relatime shared:5 - " &
+             "tmpfs tmpfs rw,size=401904k,nr_inodes=819200,mode=755,inode64"
+    let r2 = r1.replace("size=401904k", "size=401908k")
+    check parseMountinfo(r1, 2009520, 4096, ["/run"]) ==
+      parseMountinfo(r2, 2009528, 4096, ["/run"])
+    check parseMountinfo(r1, defaultLimits = ["/run"])[0].value ==
+      "tmpfs tmpfs rw,nosuid,nodev,noexec,relatime rw,mode=755,inode64"
+    # A /run the host configures keeps its limits, and so their change.
+    check parseMountinfo(r1) != parseMountinfo(r2)
+    # A tmpfs elsewhere keeps an explicit size= whatever the list says.
+    let elsewhere = r1.replace(" /run ", " /srv/cache ")
+    check "size=401904k" in parseMountinfo(elsewhere, defaultLimits = ["/run"])[0].value
+  test "the stock bases' /run, /dev/shm, /run/lock and /tmp limits, as measured":
+    # Measured 2026-12-07 on stock guests (no add-on, no fstab entry, no
+    # administrator's mount unit) at 2 GiB and 4 GiB of memory
+    # (experiment probe, never landed; reprobuild a642e06105's test bed):
+    # /run follows memory on every base; /tmp (Debian 13's and Ubuntu
+    # 26.04's vendor tmp.mount, size=50%) prints its size only on an odd
+    # page count; /run/lock is the vendor's fixed 5 MiB.
+    proc ln(mp, opts: string): string =
+      "25 22 0:24 / " & mp & " rw,nosuid,nodev shared:5 - tmpfs tmpfs " & opts
+    let pairs = [
+      ("/run", "rw,size=202704k,mode=755,inode64", "rw,size=402204k,mode=755,inode64"),         # debian-12
+      ("/run", "rw,size=202156k,mode=755,inode64", "rw,size=401656k,mode=755,inode64"),         # debian-13
+      ("/run", "rw,size=201484k,mode=755,inode64", "rw,size=400984k,mode=755,inode64"),         # ubuntu-24.04
+      ("/run", "rw,size=401908k,nr_inodes=819200,mode=755,inode64",
+               "rw,size=800908k,nr_inodes=819200,mode=755,inode64"),                            # ubuntu-26.04
+      ("/tmp", "rw,nr_inodes=1048576,inode64",
+               "rw,size=2008276k,nr_inodes=1048576,inode64"),                                   # debian-13
+      ("/tmp", "rw,nr_inodes=1048576,inode64,usrquota",
+               "rw,size=2002268k,nr_inodes=1048576,inode64,usrquota"),                          # ubuntu-26.04
+      ("/dev/shm", "rw,inode64", "rw,inode64"),
+      ("/run/lock", "rw,size=5120k,inode64", "rw,size=5120k,inode64")]
+    let all = ["/dev", "/run", "/dev/shm", "/run/lock", "/tmp"]
+    for (mp, at2, at4) in pairs:
+      let a = parseMountinfo(ln(mp, at2), defaultLimits = all)
+      let b = parseMountinfo(ln(mp, at4), defaultLimits = all)
+      check a == b
+      check "size=" notin a[0].value and "nr_inodes=" notin a[0].value
+    # The same lines from a host that configures them keep what moved.
+    check parseMountinfo(ln("/run", pairs[0][1])) != parseMountinfo(ln("/run", pairs[0][2]))
+  test "every default-sized mount point is listed with its unit":
+    var points: seq[string]
+    for (mp, unit) in DefaultSizedMounts:
+      points.add(mp)
+      # systemd.mount(5): the unit is named after the escaped path.
+      check unit == (if mp == "/": "-" else: mp[1 .. ^1].replace("/", "-")) & ".mount"
+    check points == @["/dev", "/run", "/dev/shm", "/run/lock", "/tmp"]
+  test "an fstab entry or a mount-extra for the point is recognised, a comment or another mount is not":
+    check fstabMounts("devtmpfs /dev devtmpfs size=4m,mode=755 0 0\n", "/dev")
+    check not fstabMounts("# devtmpfs /dev devtmpfs size=4m 0 0\n" &
+                          "UUID=x / ext4 defaults 0 1\n", "/dev")
+    check not fstabMounts("tmpfs /dev/shm tmpfs defaults 0 0\n", "/dev")
+    check fstabMounts("tmpfs /dev/shm tmpfs defaults 0 0\n", "/dev/shm")
+    check fstabMounts("tmpfs  /tmp  tmpfs  size=2g  0 0\n", "/tmp")
+    check cmdlineMounts("BOOT_IMAGE=/vmlinuz ro systemd.mount-extra=tmpfs:/tmp:tmpfs:size=1g quiet", "/tmp")
+    check not cmdlineMounts("ro systemd.mount-extra=tmpfs:/tmp:tmpfs:size=1g", "/run")
+    check not cmdlineMounts("ro quiet devtmpfs.mount=1", "/dev")
+  test "only an administrator's unit, drop-in, fstab line or command line configures a mount":
+    let root = createTempDir("fp-mnt-", "")
     defer: removeDir(root)
     createDir(root / "etc")
+    createDir(root / "proc")
     writeFile(root / "etc/fstab", "UUID=x / ext4 defaults 0 1\n")
-    check not devMountConfigured(root)
+    writeFile(root / "proc/cmdline", "ro quiet\n")
+    check unconfiguredDefaultMounts(root) == @["/dev", "/run", "/dev/shm", "/run/lock", "/tmp"]
+    # The distribution's own unit is the default, not configuration
+    # (Debian 13 ships tmp.mount with size=50%).
+    createDir(root / "usr/lib/systemd/system")
+    writeFile(root / "usr/lib/systemd/system/tmp.mount", "[Mount]\nOptions=size=50%\n")
+    check not mountConfigured("/tmp", "tmp.mount", root)
+    # An administrator's drop-in, unit or fstab line is.
     createDir(root / "etc/systemd/system/dev.mount.d")
-    check devMountConfigured(root)
+    check mountConfigured("/dev", "dev.mount", root)
+    createDir(root / "run/systemd/system")
+    writeFile(root / "run/systemd/system/run-lock.mount", "[Mount]\n")
+    check mountConfigured("/run/lock", "run-lock.mount", root)
+    writeFile(root / "etc/fstab", "UUID=x / ext4 defaults 0 1\ntmpfs /dev/shm tmpfs size=1g 0 0\n")
+    writeFile(root / "proc/cmdline", "ro systemd.mount-extra=tmpfs:/tmp:tmpfs:size=1g\n")
+    check unconfiguredDefaultMounts(root) == @["/run"]
+    # Unreadable counts as configured: nothing is dropped on a guess.
+    removeFile(root / "proc/cmdline")
+    check mountConfigured("/run", "run.mount", root)
 
 suite "canonical text, diff and expectations":
   proc sample(): Fingerprint =

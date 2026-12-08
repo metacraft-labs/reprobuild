@@ -83,7 +83,8 @@ from repro_interface_artifacts/engine_sdk_mismatch import EngineSdkMismatch,
   parseEngineSdkMismatch, engineSdkMismatchSentence
 from repro_runquota/session_unavailable import
   parseRunQuotaSessionUnavailable, runQuotaSessionUnavailableSentence,
-  runQuotaSessionUnavailableFields
+  runQuotaSessionUnavailableFields, RunQuotaSessionUnavailable,
+  runQuotaSessionUnavailableRecord
 from repro_project_dsl/completion_files import
   CompletionFilesProducerName, producerArgv
 import repro_core/tool_input_check_policies
@@ -266,6 +267,7 @@ import repro_cli_support/dev_session
 import repro_cli_support/dev_session_access
 from repro_cli_support/session_process_owner import sessionProcessAlive
 import repro_cli_support/push_hook_protocol
+import repro_cli_support/committed_lock_self_pin
 when not defined(windows):
   from repro_core/descriptor_inheritance import
     markInheritableDescriptorsCloseOnExec, restoreInheritableDescriptors
@@ -299,6 +301,7 @@ from test_certificates/scopes as tcscopes import nil
 import repro_cli_support/provisioning_lock_selection
 import repro_cli_support/catalog_publication
 import repro_cli_support/catalog_generate
+from repro_nimble_generator/probe_edge import runProbeHelper
 import repro_cli_support/nimble_verify
 import repro_cli_support/nimble_lock
 import repro_cli_support/nimble_native
@@ -31760,6 +31763,37 @@ when not defined(windows):
     if getEnv("RUNQUOTA_ENDPOINT_SCOPE") == "private":
       error.msg.add(PrivateScopeSelectionRemedy)
 
+  proc refuseUnservedEndpoint(error: ref Exception; endpoint: string;
+                              underlying: string) =
+    ## End an auto-start refusal of an endpoint that exists but cannot be
+    ## used (or a selected endpoint that is absent) the way the engine ends
+    ## its own "could not open a session" refusal: the explicit bypass, then
+    ## the `[runquota-session-unavailable v1 ...]` record on a line of its
+    ## own (`repro_runquota/session_unavailable`).
+    ##
+    ## THE RECORD IS WHAT THE GATE READS. Every dependency-set derivation
+    ## runs this auto-start before it compiles the recipe's provider, so a
+    ## refusal here is the derivation's error. Without the record the
+    ## pre-push gate refused with `committed_lock_dependency_set_unverified`
+    ## and "make the recipe readable ... then commit repro.lock", and
+    ## `repro lock refresh` said "could not read the solve of <recipe>",
+    ## for a readable recipe whose process merely lacked the endpoint's
+    ## group (Unified-Locking-And-Hooks.md §13.5, "A solve RunQuota could
+    ## not serve", amended 2026-12-07). `underlying` is the classified
+    ## reason; the hint stays in the text above the record.
+    ## The bypass is named by its variable first: `lock refresh` and the
+    ## pre-push gate, which run this auto-start, take no `--no-runquota`.
+    ## The absent-endpoint refusals end without a full stop and carry no
+    ## remedy of their own, so the bypass is its own sentence, not an
+    ## "otherwise" to a remedy that may not precede it.
+    if not error.msg.endsWith('.'):
+      error.msg.add('.')
+    error.msg.add(" To run without RunQuota instead, bypass it explicitly " &
+      "with `REPROBUILD_NO_RUNQUOTA=1` (or a build's `" & RunQuotaBypassFlag &
+      "`).\n" &
+      runQuotaSessionUnavailableRecord(RunQuotaSessionUnavailable(
+        endpoint: endpoint, underlying: underlying)))
+
 proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
   ## Make sure a `runquotad` serves this invocation: adopt one, or start one.
   ## Returns the daemon when THIS call started it, `nil` when it adopted one
@@ -31871,8 +31905,11 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
         # fails this `stat` with `EACCES`, whose text is only "Permission
         # denied" and the path. It is classified and given the same hint as
         # the build's warning, which names the group and the remedy.
+        let underlying = runQuotaFailureReason(classifyRunQuotaFailure(
+          configuredEndpoint.path, error))
         error.msg = runQuotaEndpointErrorText(configuredEndpoint.path,
           error, fromVariable & "; refusing per-user auto-start")
+        refuseUnservedEndpoint(error, configuredEndpoint.path, underlying)
         raise
     if endpointExists:
       var client =
@@ -31889,19 +31926,26 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
           # (`EACCES (Permission denied)`, ...) and carries the hint the
           # build's warning gives, so a refused endpoint names the group the
           # process lacks and the new-login / `sg` remedy.
+          let underlying = runQuotaFailureReason(classifyRunQuotaFailure(
+            configuredEndpoint.path, error))
           error.msg = runQuotaEndpointErrorText(configuredEndpoint.path,
             error, "; refusing per-user auto-start",
             lead = "RunQuota endpoint " & configuredEndpoint.path &
               fromVariable & " exists but cannot be used: ")
           addPrivateScopeRemedy(error)
+          refuseUnservedEndpoint(error, configuredEndpoint.path, underlying)
           raise
       client.close()
       warnRunQuotaMemoryOverrideNotApplied()
       return nil
     if explicitSocket.len > 0 and directoryResolvesWithin(
         selectedDirectory, hostWideEndpointDir):
-      raise newException(OSError, "configured RunQuota host endpoint is unavailable at " &
+      let error = newException(OSError,
+        "configured RunQuota host endpoint is unavailable at " &
         configuredEndpoint.path & "; refusing per-user auto-start")
+      refuseUnservedEndpoint(error, configuredEndpoint.path,
+        "the host endpoint " & configuredEndpoint.path & " is absent")
+      raise error
     let declarations =
       try: loadDeclaredDaemons()
       except CatchableError: @[] # Trust-file syntax remains non-fatal.
@@ -31917,9 +31961,13 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
             selectedDirectory) and
           directoryResolvesWithin(selectedDirectory,
             declaration.endpoint[0 .. declaredSlash]):
-        raise newException(OSError,
-          "declared RunQuota endpoint is unavailable at " & configuredEndpoint.path &
-          "; refusing per-user auto-start")
+        let error = newException(OSError,
+          "declared RunQuota endpoint is unavailable at " &
+          configuredEndpoint.path & "; refusing per-user auto-start")
+        refuseUnservedEndpoint(error, configuredEndpoint.path,
+          "the machine-declared endpoint " & configuredEndpoint.path &
+          " is absent")
+        raise error
     if explicitSocket.len == 0:
       requireTrustedEndpointDir(configuredEndpoint)
     return adoptOrStartUserRunQuota(runquotad)
@@ -81837,6 +81885,52 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # one push where it says something else. The verdict is still in the
     # report's structured form for anyone who asks.
 
+  # ---- 3c0. the committed repro.lock's self pin is published by this push --
+  #
+  # Unified-Locking-And-Hooks.md §13.5 (``committed_lock_self_pin.nim``): the
+  # self entry of the lock each pushed commit carries must name an ancestor
+  # of that commit. Asked before stage 4's integrity check, which otherwise
+  # reports such a lock only to the NEXT pusher, as a revision that is gone.
+  # Not asked at certificate issuance, which does not verify the root entry
+  # (§13.7.5). A pushed commit a remote-tracking ref of the push remote
+  # already reaches is reported as a notice, not refused: this push does not
+  # introduce its lock. Only for a remote NAME: a push by URL has no tracking
+  # namespace that says what that destination holds, so it is judged in full.
+  if not parsed.issuingForCurrentHead:
+    var tips: seq[string]
+    if parsed.pushedRefsPath.len > 0:
+      for update in outgoing.updates:
+        if update.localOid.len > 0 and not isZeroOid(update.localOid):
+          tips.add(update.localOid)
+    else:
+      tips.add("HEAD")
+    let pushedCommits = pushedCommitsToJudge(identity.binaryPath,
+      protocolRepoRoot, tips)
+    # The remote-tracking branch the remedy names. A push by URL hands the
+    # hook a URL, not a remote name, and that names no tracking ref.
+    let remote =
+      if parsed.hookRemoteName.len > 0 and
+          parsed.hookRemoteName.allIt(it notin {'/', ':', '\\'}):
+        parsed.hookRemoteName
+      else: "origin"
+    let branch =
+      if result.pushedBranch.len > 0 and result.pushedBranch != "HEAD":
+        result.pushedBranch
+      else: "<branch>"
+    let selfPin = verifyCommittedLockSelfPins(identity.binaryPath,
+      protocolRepoRoot, pushedCommits, remote & "/" & branch,
+      parsed.hookRemoteName, parsed.hookRemoteLocation)
+    for row in selfPin.skipped:
+      result.notices.add(CommittedSelfPinProperty & ": not judged: " & row)
+    if selfPin.refused:
+      result.failures.add(CheckFailure(
+        repo: currentRepoPath,
+        property: CommittedSelfPinProperty,
+        remediation: selfPin.remediation,
+        evidence: selfPin.evidence,
+        source: protocolRepoRoot / CommittedLockFileName))
+      result.exitCode = 2
+
   # ---- 3c. the committed repro.lock's sibling pins are VERIFIED ----------
   #
   # Unified-Locking-And-Hooks.md §13.5, "The `repro.lock` stage". CI builds
@@ -106101,15 +106195,25 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
     let unavailable = parseRunQuotaSessionUnavailable(derived.diagnostic)
     if unavailable.found:
       result.runQuotaUnavailable = true
-      result.evidence = runQuotaSessionUnavailableSentence(root /
-        CanonicalProjectFileName) & " [" &
-        runQuotaSessionUnavailableFields(unavailable.unavailable) & "]: " &
-        derived.diagnostic
+      # The derivation's error is the refresh's report, which already LEADS
+      # with this sentence and the fields (`unreadableRecipeLockRefusal`);
+      # leading with them again printed the explanation twice. Only an error
+      # that does not carry them gets them prepended.
+      let sentence = runQuotaSessionUnavailableSentence(root /
+        CanonicalProjectFileName)
+      result.evidence =
+        if derived.diagnostic.startsWith(sentence): derived.diagnostic
+        else:
+          sentence & " [" &
+            runQuotaSessionUnavailableFields(unavailable.unavailable) &
+            "]: " & derived.diagnostic
+      # The bypass a push can take is the variable: `git push` passes no
+      # `--no-runquota` to the gate, so the flag is not named here.
       result.remediation = "this gate cannot verify " & root /
         CanonicalProjectFileName & " until RunQuota serves this process; " &
         "make it serve by one of the remedies the engine's error in the " &
-        "evidence gives (among them the explicit bypass, `--no-runquota` " &
-        "or `REPROBUILD_NO_RUNQUOTA=1`), then re-push"
+        "evidence gives, or bypass RunQuota explicitly with " &
+        "`REPROBUILD_NO_RUNQUOTA=1` in the push's environment, then re-push"
       return
     result.evidence = "the dependency set " & root / CanonicalProjectFileName &
       " derives could not be computed: " & derived.diagnostic
@@ -118338,6 +118442,14 @@ proc runInternalCommand(conf: ReproCommandLineInternal;
   of ReproCommandLineInternalCommand.resolvePackage:
     runResolvePackage(conf.resolvePackage.consumerDir,
       conf.resolvePackage.name)
+  of ReproCommandLineInternalCommand.nimbleProbe:
+    let c = conf.nimbleProbe
+    try:
+      runProbeHelper(c.sandbox, c.nim, c.nimble, c.nimbleFile, c.name,
+        c.scratch, c.out, c.wallSeconds, c.archive)
+    except CatchableError as err:
+      stderr.writeLine("repro internal nimble-probe: error: " & err.msg)
+      1
   of ReproCommandLineInternalCommand.io:
     case conf.io.command
     of ReproCommandLineInternalIoCommand.monitor:
@@ -118868,11 +118980,14 @@ proc runReproCommandLine(programName: string; args: seq[string];
     of ReproCommandLineCatalogCommand.generate:
       let r = conf.catalog.generate
       return runCatalogGenerateCommand(r.root, r.sourceSet, r.state,
-        r.generatedAt, fullHistory = r.fullHistory)
+        r.generatedAt, fullHistory = r.fullHistory,
+        probe = catalogProbeToolchain(r.probeNim, r.probeNimble,
+          publicCliPath))
     of ReproCommandLineCatalogCommand.verify:
       let r = conf.catalog.verify
       return runCatalogVerifyCommand(r.index, r.sourceSet, r.previous,
-        r.state)
+        r.state, probe = catalogProbeToolchain(r.probeNim, r.probeNimble,
+          publicCliPath))
   of ReproCommandLineCommand.tool:
     case conf.tool.command
     of ReproCommandLineToolCommand.realize:
@@ -119546,7 +119661,7 @@ proc runThinApp*(programName: string): int =
 const GraphHelperRoles* = [
     "compile-provider", "extract-interface", "compile-profile",
     "probe-profile-platforms", "dev-env-introspect", "render-dev-env-shell",
-    "cmake-regenerate", "nix-realise"]
+    "cmake-regenerate", "nix-realise", "nimble-probe"]
   ## The helper commands the BUILD GRAPH runs inside its own actions, and
   ## so the only commands the graph helper image (``reprobuild-helper``,
   ## `apps/reprobuild-helper`) answers. Each is spelt ``internal <role>``

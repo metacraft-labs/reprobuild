@@ -472,6 +472,14 @@ proc infraDriftFlags(): NimNode {.compileTime.} =
       help = "Replace drifted resources (at plan time, the same as " &
         "--accept-drift)"
 
+proc addonBootFlags(): NimNode {.compileTime.} =
+  ## An add-on host's switch while it is still booting (ReproOS Add-On
+  ## Mode §7.1, §13 decision 201). Refused on any other host.
+  quote do:
+    boolFlag acceptBooting is bool,
+      help = "On an add-on host: switch while it is still booting, " &
+        "recording a unit that is starting or queued to start as running"
+
 proc systemPlanFlags(): NimNode {.compileTime.} =
   ## The command line of the system-profile planner, which `repro infra
   ## plan` and `repro system plan` both run. One group spliced into both,
@@ -479,10 +487,12 @@ proc systemPlanFlags(): NimNode {.compileTime.} =
   let location = infraLocationFlags()
   let registry = infraRegistryFlags()
   let drift = infraDriftFlags()
+  let boot = addonBootFlags()
   quote do:
     `location`
     `registry`
     `drift`
+    `boot`
     boolFlag json is bool,
       help = "Print the plan as one JSON document (schema " &
         "reprobuild.system.plan.v1)"
@@ -494,10 +504,12 @@ proc systemApplyFlags(): NimNode {.compileTime.} =
   let location = infraLocationFlags()
   let registry = infraRegistryFlags()
   let drift = infraDriftFlags()
+  let boot = addonBootFlags()
   quote do:
     `location`
     `registry`
     `drift`
+    `boot`
     flag plan is string,
       help = "The plan id (on an add-on host, the add-on plan id)"
     boolFlag elevate is bool, negatable = true, default = true,
@@ -2011,6 +2023,30 @@ proc resolvePackageParams(): NimNode {.compileTime.} =
     pos consumerDir is string, help = "The directory of the consuming recipe"
     pos name is string, help = "The package to resolve"
 
+proc nimbleProbeParams(): NimNode {.compileTime.} =
+  ## The Nimble catalog generator's probe edge (NPC-AREQ8 step 3): one
+  ## `nimble dump --json` in the probe's sandbox, its outcome written as
+  ## JSON. The engine runs it under the monitor.
+  quote do:
+    flag sandbox is string, required = true,
+      help = "The sandbox (bubblewrap), an absolute path"
+    flag nim is string, required = true,
+      help = "The pinned `nim`, an absolute path"
+    flag nimble is string, required = true,
+      help = "The pinned `nimble`, an absolute path"
+    flag nimbleFile is string, required = true,
+      help = "The `.nimble` to probe"
+    flag name is string, required = true,
+      help = "The file's name in the sandbox"
+    flag archive is string,
+      help = "The version's canonical archive, extracted beside the file"
+    flag scratch is string, required = true,
+      help = "The probe's scratch directory, its only writable place"
+    flag out is string, required = true,
+      help = "Write the outcome (JSON) to the path"
+    flag wallSeconds is int, default = 60,
+      help = "The wall-clock limit, in seconds"
+
 proc runquotaHelperParams(): NimNode {.compileTime.} =
   ## One command run under a RunQuota lease, its result written as JSON.
   quote do:
@@ -2267,6 +2303,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   # and as its hidden `__repro-<name>` spelling (`h...`).
   let iPoolUploadPack = sharedPoolUploadPackParams()
   let iResolvePackage = resolvePackageParams()
+  let iNimbleProbe = nimbleProbeParams()
   let iRunquotaHelper = runquotaHelperParams()
   let hRunquotaHelper = runquotaHelperParams()
   let iCompileProvider = compileProviderParams()
@@ -2346,6 +2383,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
   let systemRollbackLocation = infraLocationFlags()
   let systemRollbackRegistry = infraRegistryFlags()
   let systemRollbackDrift = infraDriftFlags()
+  let systemRollbackBoot = addonBootFlags()
   # `repro system plan|apply` and `repro infra plan|apply` run the same
   # planner and applier, and splice the same groups.
   let systemPlan = systemPlanFlags()
@@ -2613,6 +2651,12 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "Run the full history check now: report every recorded " &
             "commit no branch of its origin reaches (by default it runs " &
             "every history_check_days days)"
+        flag probeNim is string,
+          help = "Where this host realized the probe's pinned `nim` (a " &
+            "prefix holding bin/nim); needed when the source set probes"
+        flag probeNimble is string,
+          help = "Where this host realized the probe's pinned `nimble` (a " &
+            "prefix holding bin/nimble); needed when the source set probes"
       subcmd "verify",
           help = "Repeat the generation of a Nimble index from the inputs it " &
             "names and compare the roots":
@@ -2622,6 +2666,12 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "The previous generation's index, when the root names one"
         flag state is string,
           help = "This host's generator state for the repeat"
+        flag probeNim is string,
+          help = "Where this host realized the probe's pinned `nim` (a " &
+            "prefix holding bin/nim); needed when the source set probes"
+        flag probeNimble is string,
+          help = "Where this host realized the probe's pinned `nimble` (a " &
+            "prefix holding bin/nimble); needed when the source set probes"
         pos index is string,
           help = "The index repository, or its published-index/ directory"
       subcmd "publish",
@@ -3839,6 +3889,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         `systemRollbackLocation`
         `systemRollbackRegistry`
         `systemRollbackDrift`
+        `systemRollbackBoot`
         flag generation is string,
           help = "The generation, as an alternative to the positional"
         boolFlag acceptFeatureDestroy is bool,
@@ -4260,6 +4311,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       subcmd "resolve-package",
           help = "Print the checkout a declared package resolves to":
         `iResolvePackage`
+      subcmd "nimble-probe",
+          help = "Probe one `.nimble` in the Nimble generator's sandbox":
+        `iNimbleProbe`
       subcmd "io", help = "Filesystem monitoring":
         # The monitor's own command line (io-mon's, mounted; shared with
         # `repro debug io monitor`).

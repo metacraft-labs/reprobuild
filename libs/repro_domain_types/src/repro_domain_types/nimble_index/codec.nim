@@ -54,6 +54,14 @@
 ## schema 5 for a shard without either is non-canonical. A reader of
 ## schemas 1 to 4 refuses a schema-5 shard (``nrUnknownSchema``).
 ##
+## A shard in which any version record carries a probe's reason for being
+## `unreadable` (one of ``ProbeFailureFlags``, NPC-AREQ8 step 3) is schema 6
+## (``NimbleShardProbeSchema``): schema 5's layout, whose record flags may
+## then hold such a bit. Schema 6 is chosen by the value before the others,
+## and schema 6 for a shard without such a record is non-canonical. A reader
+## of schemas 1 to 5 refuses a schema-6 shard (``nrUnknownSchema``); such a
+## flag in a shard of a lower schema is refused as an unknown vocabulary.
+##
 ## ## Root, name map and events schemas
 ##
 ## A root whose ``lastFullCheck`` is not 0 is root schema 2 (``RootW2``),
@@ -504,6 +512,14 @@ proc validateRecord*(r: VersionRecord; originCount: int; field: string) =
   if flPlatformLimited in r.flags and flUsesProbe notin r.flags:
     refuse(nrInconsistent, field & ": only a probe limits a record to a " &
       "platform")
+  let failures = r.flags * ProbeFailureFlags
+  if failures.len > 1:
+    refuse(nrInconsistent, field & ": a record carries at most one probe " &
+      "reason, not " & $failures)
+  if failures.len > 0 and (flUnreadable notin r.flags or
+      flUsesProbe in r.flags):
+    refuse(nrInconsistent, field & ": a probe's reason is carried only by " &
+      "an unreadable record the probe did not read")
   let staticallyReadable = r.readerClass in {rrcPlain, rrcClosedWhen,
     rrcFeature}
   if not staticallyReadable and flUnreadable notin r.flags and
@@ -1228,12 +1244,27 @@ proc hasHistoryFields*(s: NimbleShard): bool =
     if o.reported.len > 0: return true
   false
 
+proc hasProbeFailures*(p: PackageEnvelope): bool =
+  for v in p.versions:
+    if (v.flags * ProbeFailureFlags) != {}: return true
+  false
+
+proc hasProbeFailures*(s: NimbleShard): bool =
+  ## Whether a record of ``s`` carries a probe's reason (one of
+  ## ``ProbeFailureFlags``): what makes a shard schema
+  ## ``NimbleShardProbeSchema``.
+  for p in s.packages:
+    if p.hasProbeFailures: return true
+  false
+
 proc shardSchemaOf*(s: NimbleShard): uint16 =
-  ## The one schema ``s`` is encoded in (see the module docstring): 5 when
-  ## an origin is a revival or an observation lists a reported commit, else
-  ## 4 when it holds a snapshot, else 3 when a condition needs it, else 2
-  ## when a record has submodules, else 1.
-  if s.hasHistoryFields: NimbleShardHistorySchema
+  ## The one schema ``s`` is encoded in (see the module docstring): 6 when a
+  ## record carries a probe's reason, else 5 when an origin is a revival or
+  ## an observation lists a reported commit, else 4 when it holds a
+  ## snapshot, else 3 when a condition needs it, else 2 when a record has
+  ## submodules, else 1.
+  if s.hasProbeFailures: NimbleShardProbeSchema
+  elif s.hasHistoryFields: NimbleShardHistorySchema
   elif s.hasSnapshots: NimbleShardSnapshotsSchema
   elif s.hasConditionTerms: NimbleShardConditionsSchema
   elif s.hasSubmoduleLists: NimbleShardSubmodulesSchema
@@ -1289,8 +1320,8 @@ proc toW*(s: NimbleShard): ShardW =
     observations: toL(os, List[ObservationW, MaxPackagesPerShard],
       "shard.observations"))
 
-proc toW5*(s: NimbleShard): ShardW5 =
-  ## ``s`` as a schema-5 shard.
+proc toW5*(s: NimbleShard; schema = NimbleShardHistorySchema): ShardW5 =
+  ## ``s`` as a schema-5 shard, or in schema 6's identical layout.
   var ps: seq[PackageW5]
   for i, p in s.packages:
     ps.add toW5(p, "shard.packages[" & $i & "]")
@@ -1301,7 +1332,7 @@ proc toW5*(s: NimbleShard): ShardW5 =
   var os: seq[ObservationW5]
   for i, o in s.observations:
     os.add toW5(o, "shard.observations[" & $i & "]")
-  ShardW5(schema: NimbleShardHistorySchema, shardBits: s.shardBits,
+  ShardW5(schema: schema, shardBits: s.shardBits,
     bucket: s.bucket,
     packages: toL(ps, List[PackageW5, MaxPackagesPerShard], "shard.packages"),
     aliases: toL(al, List[AliasW, MaxAliasesPerShard], "shard.aliases"),
@@ -1509,7 +1540,8 @@ proc acceptsSchema*(kind: NimbleObjectKind; schema: uint16): bool =
     (kind == nokShard and schema in [NimbleShardSubmodulesSchema,
                                      NimbleShardConditionsSchema,
                                      NimbleShardSnapshotsSchema,
-                                     NimbleShardHistorySchema]) or
+                                     NimbleShardHistorySchema,
+                                     NimbleShardProbeSchema]) or
     (kind == nokRoot and schema == NimbleRootHistorySchema) or
     (kind == nokNameMap and schema == NimbleNameMapCandidatesSchema) or
     (kind == nokEvents and schema == NimbleEventsRevivalSchema)
@@ -1534,7 +1566,8 @@ proc checkFrame(bytes: openArray[byte]; kind: NimbleObjectKind): uint16 =
       (case kind
        of nokShard: ", " & $NimbleShardSubmodulesSchema & ", " &
          $NimbleShardConditionsSchema & ", " & $NimbleShardSnapshotsSchema &
-         " and " & $NimbleShardHistorySchema
+         ", " & $NimbleShardHistorySchema & " and " &
+         $NimbleShardProbeSchema
        of nokRoot: " and " & $NimbleRootHistorySchema
        of nokNameMap: " and " & $NimbleNameMapCandidatesSchema
        of nokEvents: " and " & $NimbleEventsRevivalSchema) &
@@ -1568,6 +1601,8 @@ proc encodeShard*(s: NimbleShard): seq[byte] =
   ## ``s`` in the one schema its value has (``shardSchemaOf``).
   validateShard(s)
   case shardSchemaOf(s)
+  of NimbleShardProbeSchema:
+    frame(nokShard, SSZ.encode(toW5(s, NimbleShardProbeSchema)))
   of NimbleShardHistorySchema: frame(nokShard, SSZ.encode(toW5(s)))
   of NimbleShardSnapshotsSchema:
     frame(nokShard, SSZ.encode(toW3(s, NimbleShardSnapshotsSchema)))
@@ -1580,7 +1615,7 @@ proc decodeShard*(bytes: openArray[byte]): NimbleShard =
   ## module docstring for the order of the checks.
   let schema = checkFrame(bytes, nokShard)
   vocabularyFailure = ""
-  if schema == NimbleShardHistorySchema:
+  if schema in [NimbleShardHistorySchema, NimbleShardProbeSchema]:
     let w = decodeWire(bytes, ShardW5, "shard")
     result = fromW(w)
   elif schema in [NimbleShardConditionsSchema, NimbleShardSnapshotsSchema]:
@@ -1595,11 +1630,15 @@ proc decodeShard*(bytes: openArray[byte]): NimbleShard =
   if schema < NimbleShardSnapshotsSchema and result.hasSnapshots:
     vocabulary("shard", "holds a version of kind snapshot, which only a " &
       "shard of schema " & $NimbleShardSnapshotsSchema & " carries")
+  if schema < NimbleShardProbeSchema and result.hasProbeFailures:
+    vocabulary("shard", "holds a record flagged with a probe's reason, " &
+      "which only a shard of schema " & $NimbleShardProbeSchema & " carries")
   checkVocabulary()
   validateShard(result)
   if schema != shardSchemaOf(result):
     refuse(nrNonCanonical, "shard of schema " & $schema & " holds " &
-      (if result.hasHistoryFields: "a revival origin or reported commits"
+      (if result.hasProbeFailures: "a record flagged with a probe's reason"
+       elif result.hasHistoryFields: "a revival origin or reported commits"
        elif result.hasSnapshots: "a snapshot version"
        elif result.hasConditionTerms: "a nim-version or os-family condition"
        elif result.hasSubmoduleLists: "records with submodule lists"
@@ -1707,7 +1746,7 @@ proc decodePackageSlice*(payload: openArray[byte]; field: string;
   ## Decode ONE package envelope from its SSZ slice inside a shard of
   ## ``schema`` (the navigator's partial access), with the same validation
   ## and canonical-form check a whole-shard decode applies to it.
-  if schema == NimbleShardHistorySchema:
+  if schema in [NimbleShardHistorySchema, NimbleShardProbeSchema]:
     result = decodePackageAs(payload, field, PackageW5)
   elif schema in [NimbleShardConditionsSchema, NimbleShardSnapshotsSchema]:
     result = decodePackageAs(payload, field, PackageW3)
@@ -1719,6 +1758,10 @@ proc decodePackageSlice*(payload: openArray[byte]; field: string;
     refuse(nrUnknownVocabulary, field & " holds a version of kind " &
       "snapshot, which only a shard of schema " &
       $NimbleShardSnapshotsSchema & " carries")
+  if schema < NimbleShardProbeSchema and result.hasProbeFailures:
+    refuse(nrUnknownVocabulary, field & " holds a record flagged with a " &
+      "probe's reason, which only a shard of schema " &
+      $NimbleShardProbeSchema & " carries")
   validatePackage(result, field)
   if shardBucket(nameKey(result.name), int(shardBits)) != bucket:
     refuse(nrWrongShard, field & " " & result.name.escape() & " belongs to " &
@@ -1727,7 +1770,7 @@ proc decodePackageSlice*(payload: openArray[byte]; field: string;
     refuse(nrInconsistent, field & " names a revival origin, which only a " &
       "shard of schema " & $NimbleShardHistorySchema & " carries")
   let again =
-    if schema == NimbleShardHistorySchema:
+    if schema in [NimbleShardHistorySchema, NimbleShardProbeSchema]:
       SSZ.encode(toW5(result, field))
     elif schema in [NimbleShardConditionsSchema, NimbleShardSnapshotsSchema]:
       SSZ.encode(toW(result, field, PackageW3))

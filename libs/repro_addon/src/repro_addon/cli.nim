@@ -767,6 +767,11 @@ proc renderAddonSections*(r: AddonApplyResult): string =
     result.add("generation 0 migrated by this engine (every switch " &
       "carries it):\n")
     for u in r.ownMigrated: result.add("  " & u & "\n")
+  if r.countedRunning.len > 0:
+    result.add("base units recorded as running though systemd did not " &
+      "report them active (starting while the host boots, with " &
+      "--accept-booting, or reloading; §13 decision 201):\n")
+    for u in r.countedRunning: result.add("  " & u & "\n")
   if r.floorIntroduced.len > 0:
     # Units installed without the floor that it now changes (§10.1): each
     # is in the transition list as a restart too.
@@ -864,7 +869,7 @@ proc addonSectionsJson*(r: AddonApplyResult): JsonNode =
     "floorWeakened": r.floorWeakened, "floorExceptions": r.floorExceptions,
     "liveJudged": r.liveJudged, "base": base, "storeSpace": r.storeSpace,
     "closureSources": r.closureSources, "staticTree": r.staticTree,
-    "sysctlObserved": sysctl}
+    "sysctlObserved": sysctl, "countedRunning": r.countedRunning}
 
 proc runAddonStoreCommand*(c: ReproAddonCommandLineStore): int =
   ## ``repro store gc | recover | roots | list`` on the add-on's
@@ -987,7 +992,8 @@ proc runAddonGeneration[T](verb: string; c: T; planOnly: bool;
     let profileText = readFile(c.profile)
     let r = runAddonApply(AddonApplyOptions(stateDir: DefaultStateDir,
       hostIdentity: readHostname(), userProfileText: profileText,
-      reconcileDrift: c.reconcileDrift, adoptAddresses: adopt,
+      reconcileDrift: c.reconcileDrift, acceptBooting: c.acceptBooting,
+      adoptAddresses: adopt,
       planOnly: planOnly, retention: retention, planId: c.plan))
     stdout.write(renderAddonSections(r))
     if planOnly:
@@ -1101,19 +1107,23 @@ proc runAddonInfraCommand*(c: ReproAddonCommandLineInfra): int =
   of ReproAddonCommandLineInfraCommand.apply:
     runAddonGeneration("repro infra apply", c.apply, planOnly = false)
 
-proc runAddonRollbackCommand*(target: string; reconcileDrift: bool): int
+proc runAddonRollbackCommand*(target: string; reconcileDrift: bool;
+                              acceptBooting = false): int
 
-proc runAddonRollbackCommand*(target: string; reconcileDrift: bool): int =
+proc runAddonRollbackCommand*(target: string; reconcileDrift: bool;
+                              acceptBooting = false): int =
   ## Re-apply the retained generation ``target`` (default: the previous
   ## one) through the add-on switch; ``reconcileDrift`` replaces drifted
-  ## objects. The command a full engine's ``repro system rollback`` runs on
-  ## an add-on host, with its command line already read.
+  ## objects; ``acceptBooting`` switches while the host is still booting
+  ## (§13 decision 201). The command a full engine's ``repro system
+  ## rollback`` runs on an add-on host, with its command line already read.
   let nr = noSwapIfSecrets()
   if nr >= 0: return nr
   var opts = AddonRollbackOptions(stateDir: DefaultStateDir,
                                   hostIdentity: readHostname(),
                                   target: target,
-                                  reconcileDrift: reconcileDrift)
+                                  reconcileDrift: reconcileDrift,
+                                  acceptBooting: acceptBooting)
   try:
     let r = runAddonRollback(opts)
     stdout.write("rolled back from " & r.fromGeneration & " to " &
@@ -1180,7 +1190,7 @@ proc runAddonCommandLine*(conf: ReproAddonCommandLine;
       return runAddonAdoptCommand(s.adopt)
     of ReproAddonCommandLineSystemCommand.rollback:
       return runAddonRollbackCommand(s.rollback.generation,
-        s.rollback.reconcileDrift)
+        s.rollback.reconcileDrift, s.rollback.acceptBooting)
   of ReproAddonCommandLineCommand.infra:
     return runAddonInfraCommand(conf.infra)
   of ReproAddonCommandLineCommand.store:

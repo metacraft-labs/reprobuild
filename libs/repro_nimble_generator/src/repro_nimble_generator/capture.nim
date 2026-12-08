@@ -16,6 +16,7 @@
 ## | `unreadable-symlink` | the generator's `source` edge: a link out of its tree (G4) | the link's target | the source object's digest | the origin and commit |
 ## | `worker-output-refused` | the publisher's admission of a worker's output (G36) | | the BLAKE3 of the refused bytes | the edge |
 ## | `probe-violation` | a probe that failed in its sandbox (G6, `probe`) | the source object's digest | the exit status | the origin and commit |
+## | `probe-violation` | the generator: a probe that did not read its `.nimble` (NPC-AREQ8 step 3) | `blake3:` of the `.nimble` | the probe's reason (`probe_error`, ...) | the file and the version's tree; the detail names the monitor's records of refused accesses |
 ##
 ## The log is append-only: a file opened for appending (`O_APPEND`), one
 ## line per record written by one `write`, so records appended at once by
@@ -208,6 +209,17 @@ proc capturesOfGeneration*(g: GenerationResult; at: uint64):
       expected: l.target, observed: l.tree,
       source: withoutCredentials(l.origin) & "@" & l.commit,
       detail: "symbolic link " & l.path & " points outside the tree", at: at)
+  # Every probe that could not read its `.nimble` (NPC-AREQ8 step 3), with
+  # the monitor's records of its code reaching outside the sandbox (G6):
+  # the evidence is kept with the generation.
+  for p in g.probes:
+    if p.outcome == $flUsesProbe and p.evidence.len == 0: continue
+    result.add CaptureRecord(class: ccProbeViolation, package: p.package,
+      expected: "blake3:" & p.nimbleFile, observed: p.outcome,
+      source: "probe " & p.name & " in tree blake3:" & p.tree,
+      detail: bounded((if p.evidence.len > 0:
+          "monitor: " & p.evidence.join("; ") & "; " else: "") & p.detail),
+      at: at)
   let origins = originsOf(g)
   for e in g.events:
     if e.kind == oeRepointed:

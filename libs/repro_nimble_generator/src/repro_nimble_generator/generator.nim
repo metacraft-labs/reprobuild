@@ -12,6 +12,7 @@
 ## | `submodule <url>@<commit>` | `bakMetadataFetch` | `netFetch` | URL identity, commit, git identity, limits | one submodule commit's whole tree: entries, blobs, its own `.gitmodules` |
 ## | `source-compose <package>@<commit>` | `bakCatalogIndex` | `netDenied` | the hashes of the `source` output and of every `submodule` output it uses | the composed source object: facts, `.nimble`, canonical archive, the `submodules` list (or the submodule that could not be obtained) |
 ## | `read <blake3 of .nimble>` | `bakCatalogIndex` | `netDenied` | the `.nimble` bytes' hash, the reader version | the record as the static reader reads it |
+## | `probe <tree digest>` | `bakProcess`, monitored | none: the sandbox has no network | the version's tree digest and the `.nimble` bytes' hash, the reader version, the pinned `nim` and `nimble` digests, the sandbox's binary and identity, the time limit, the platform | the outcome of `nimble dump --json` in the probe's sandbox (only with `probe = "sandboxed"`, only for a `.nimble` the static reader cannot read) |
 ## | `shard <bucket>` | `bakCatalogIndex` | `netDenied` | the hashes of every input object, the generation parameters | the shard and its events |
 ## | `root` | `bakCatalogIndex` | `netDenied` | the hashes of the shards and events, the generation parameters | the root and name map |
 ##
@@ -37,12 +38,13 @@
 ## the environment or the host into an output. `repro catalog verify`
 ## repeats a generation from the same inputs and compares the roots.
 
-import std/[algorithm, net, options, os, sets, strutils, tables, times]
+import std/[algorithm, json, net, options, os, sets, strutils, tables, times]
 
 import blake3
 import nimcrypto/sha2
 
 import repro_build_engine
+import repro_core/dependency_gathering
 import repro_lock/identity
 import repro_domain_types/nimble_index
 import repro_nimble_index
@@ -50,12 +52,16 @@ import repro_nimble_reader except nameKey
 import git_tool
 
 import repro_nimble_fetch/mirror
+import io_mon
 
 import ./assemble
 import ./edge_objects
 import ./egress
 import ./fetch_work
 import ./origin_git
+import ./probe
+import ./probe_edge
+import ./probe_record
 import ./registry
 import ./source_set
 import ./source_tree
@@ -66,8 +72,8 @@ const
     ## /2: `revived` and `alias-retargeted` events, the full history check
     ## The root's `generator`: the generator's own version, never the host's
     ## tools, so two operators with different git builds agree.
-  ReaderIdentity = "repro_nimble_reader/4"
-    ## in the `read` edge's key: the reader's version and its options.
+  ReaderIdentity* = "repro_nimble_reader/4"
+    ## in the `read` and `probe` edges' keys: the reader's version and its options.
     ## Version 2 reads the Nim-version comparisons and
     ## `defined(posix|unix|bsd)` into the closed condition set (NPC-AREQ7,
     ## A3), so a version-1 reading of a file that uses them (needs-override)
@@ -98,6 +104,7 @@ type
     efSubmodule = "submodule"
     efCompose = "source-compose"
     efRead = "read"
+    efProbe = "probe"
     efShard = "shard"
     efRoot = "root"
 
@@ -162,6 +169,9 @@ type
       ## the full history check by the source set's schedule (the default),
       ## or forced one way: on demand, or by a repeat of a generation whose
       ## root says which mode it ran
+    probeToolchain*: ProbeToolchain
+      ## where this host realized the probe's pinned tools, and the sandbox
+      ## and monitor that run it; read only with `probe = "sandboxed"`
 
   Execution* = object
     family*: EdgeFamily
@@ -195,6 +205,22 @@ type
     path*: string
     target*: string
 
+  ProbeEvidence* = object
+    ## One probe this generation ran or reused (NPC-AREQ8 step 3, G6): the
+    ## `.nimble` it read, what became of it, and the monitor's records of
+    ## its code reaching outside the sandbox.
+    nimbleFile*: string ## BLAKE3 (hex) of the `.nimble`
+    tree*: string       ## the version's tree digest (hex)
+    package*: string    ## the package whose version it is
+    name*: string       ## the file's name
+    outcome*: string
+      ## `uses_probe` when it read the file, else its reason (one of
+      ## ``ProbeFailureFlags``)
+    detail*: string
+    evidence*: seq[string]
+      ## the monitor's records of refused accesses, `<kind> <path>`
+    ran*: bool          ## run by this generation (else reused)
+
   WaveTiming* = object
     ## How long one wave of the generation took (wall time), for the
     ## operator; never part of an output.
@@ -227,6 +253,8 @@ type
     events*: seq[OriginEvent]
     actions*: seq[BuildAction] ## every edge of the generation
     waves*: seq[WaveTiming]    ## every wave, in order
+    probes*: seq[ProbeEvidence]
+      ## every probe the generation used, by tree digest
     fullHistory*: bool
       ## the generation ran the full history check (NPC-AREQ4)
 
@@ -280,6 +308,13 @@ type
     subPath: Table[string, string]
       ## `<URL identity>@<commit>` -> the `submodule` output
     readPath: Table[string, string]     ## nimble hash -> read output
+    probePath: Table[string, string]
+      ## the version's tree digest -> the record the probe yielded (a
+      ## `read`-shaped record, probed or failed), written by the generator
+      ## from the probe edge's outcome and capture
+    probeEvidence: Table[string, ProbeEvidence]
+    probeIdentity: string
+      ## the probe edge's key material: both tools' digests, the sandbox
     sightings: Table[string, seq[Sighting]]
     expansions: Table[string, Expansion]
     aliasTarget: Table[string, string]
@@ -468,6 +503,13 @@ proc execFetch(run: Run; job: Job; outPath: string; observe = true) =
 
 const ReadPlaceholderCommit = "0000000000000000000000000000000000000000"
 
+proc framedRecord*(r: VersionRecord): seq[byte] =
+  ## A record as the one record of a placeholder shard: how the `read` and
+  ## `probe` edges' records are kept.
+  encodeShard(NimbleShard(shardBits: 0, bucket: 0, packages: @[
+    PackageEnvelope(name: "read", origins: @[PackageOrigin(
+      url: "https://read.invalid/", vcs: ovGit)], versions: @[r])]))
+
 proc readRecordBytes*(nimbleBytes, fileName: string): seq[byte] =
   ## The `read` edge: the record the static reader reads from a `.nimble`,
   ## encoded with the index codec as the one record of a placeholder shard
@@ -476,10 +518,7 @@ proc readRecordBytes*(nimbleBytes, fileName: string): seq[byte] =
   var facts = VersionFacts(tag: "read", commit: ReadPlaceholderCommit,
     nimbleFile: some(IndexObjectId(blake3.digest(nimbleBytes))))
   let rec = recordFromNimbleFile(f, facts)
-  proc framed(r: VersionRecord): seq[byte] =
-    encodeShard(NimbleShard(shardBits: 0, bucket: 0, packages: @[
-      PackageEnvelope(name: "read", origins: @[PackageOrigin(
-        url: "https://read.invalid/", vcs: ovGit)], versions: @[r])]))
+  proc framed(r: VersionRecord): seq[byte] = framedRecord(r)
   try:
     framed(rec)
   except NimbleIndexError:
@@ -612,6 +651,9 @@ proc packageInput(run: Run; t: Target): PackageInput =
       if h in run.readPath:
         b.read = some(decodeReadRecord(toBytes(
           run.readObject(run.readPath[h]))))
+      if src.facts.treeDigest in run.probePath:
+        b.probe = some(decodeReadRecord(toBytes(
+          run.readObject(run.probePath[src.facts.treeDigest]))))
     result.builds[s.commit] = b
   for o in run.cfg.sourceSet.overrides:
     if nameKey(o.package) == k and o.hasRequires:
@@ -711,6 +753,9 @@ proc execute(run: Run; action: BuildAction): ActionResult =
     of efRead:
       writeFile(outPath, toStr(readRecordBytes(readFile(job.inputs[0]),
         job.subject)))
+    of efProbe:
+      # A process edge: the engine runs it, never this executor.
+      raise newException(GeneratorError, "the probe edge is a process")
     of efShard: run.execShard(job, outPath)
     of efRoot: run.execRoot(job, outPath)
   except CatchableError as e:
@@ -898,7 +943,8 @@ proc fetchParallelism(run: Run): int =
   if run.cfg.fetchParallelism > 0: run.cfg.fetchParallelism
   else: DefaultFetchParallelism
 
-proc runWave(run: Run; actions: seq[BuildAction]; all: var seq[BuildAction]) =
+proc runWave(run: Run; actions: seq[BuildAction]; all: var seq[BuildAction];
+             monitored = false) =
   if actions.len == 0: return
   all.add actions
   let g = graph(actions)
@@ -926,6 +972,12 @@ proc runWave(run: Run; actions: seq[BuildAction]; all: var seq[BuildAction]) =
     cfg.maxParallelism = uint32(run.fetchParallelism)
     cfg.bypassRunQuota = true
     cfg.deferLocalOutputBlobs = false
+    if monitored:
+      # The probe wave: its process edges run under the monitor
+      # (`monitoredAction`), whose capture ``probeVerdict`` reads.
+      cfg.monitorCliPath = run.cfg.probeToolchain.monitorCliPath
+      cfg.monitorCliArgs = run.cfg.probeToolchain.monitorCliArgs
+      cfg.maxParallelism = 1
     let outcome = runBuild(g, cfg)
     for res in outcome.results:
       if res.status == asFailed:
@@ -1173,19 +1225,141 @@ proc unlistedName(url, subdir: string): string =
   ## by the same function (``repro_nimble_index.unlistedSourceName``).
   unlistedSourceName(url, subdir)
 
+const ProbeReadable = {rrcPlain, rrcClosedWhen, rrcFeature}
+
+proc probeAction(run: Run; h, sourcePath, nimbleName: string;
+                 key: string): BuildAction =
+  ## The probe edge of one `.nimble` (see ``probe_edge``): a process edge
+  ## the engine runs under the monitor. Not cacheable by the engine: the
+  ## sandbox runs its processes in their own PID namespace, whose pids the
+  ## monitor's descendant guard cannot check, so the capture is graded
+  ## incomplete and publishes no cache entry; the generator keeps the
+  ## edge's result under its key instead (``probeRecordPath``).
+  let t = run.cfg.probeToolchain
+  let id = "npc-probe-" & key
+  run.jobs[id] = Job(family: efProbe, subject: nimbleName)
+  let base = run.edgePath(efProbe, key)
+  let scratch = base & ".scratch"
+  createDir(scratch)
+  let tmp = base & ".tmp"
+  createDir(tmp)
+  let wall = if t.wallSeconds > 0: t.wallSeconds else: DefaultProbeWallSeconds
+  let argv = @[t.helper, "internal", "nimble-probe",
+    "--sandbox=" & t.sandboxBin,
+    "--nim=" & toolBin(t.nimPrefix, "nim"),
+    "--nimble=" & toolBin(t.nimblePrefix, "nimble"),
+    "--nimble-file=" & sourcePath & ".nimble", "--name=" & nimbleName,
+    "--archive=" & sourcePath & ".tar",
+    "--scratch=" & scratch, "--out=" & base & ".outcome",
+    "--wall-seconds=" & $wall]
+  action(id, argv, cwd = scratch,
+    inputs = @[sourcePath & ".nimble", sourcePath & ".tar"],
+    outputs = @[base & ".outcome"],
+    governingLockIdentity = lockIdentityOutsideSolvedGraph(),
+    cacheable = false,
+    weakFingerprint = weakFingerprintFromText("probe\0" & h & "\0" &
+      run.probeIdentity),
+    env = @["TMPDIR=" & tmp, "REPRO_MONITOR_DEP_SHM_DISABLE=1"],
+    dependencyPolicy = automaticMonitorGatheringPolicy(@[scratch, tmp]))
+
+proc probeCapturePath(run: Run; key: string): string =
+  ## Where the engine publishes the monitor's capture of a probe edge
+  ## (`<cache>/monitor-depfiles/<action id>.iomon`; the id is already in
+  ## the engine's file-name alphabet).
+  run.cfg.stateDir / "engine-cache" / "monitor-depfiles" /
+    ("npc-probe-" & key & ".iomon")
+
+proc settleProbe(run: Run; h, tree, key, package, nimbleName: string;
+                 staticRead: VersionRecord): ProbeEvidence =
+  ## Read a probe edge's outcome and capture into its record and evidence
+  ## (``probeVerdict``) and keep both under the edge's key.
+  let base = run.edgePath(efProbe, key)
+  if not fileExists(base & ".outcome"):
+    fail("the probe of " & nimbleName & " wrote no outcome")
+  let o = decodeOutcome(readFile(base & ".outcome"))
+  if o.refusedToStart.len > 0:
+    fail("the probe of " & nimbleName & " did not start: " & o.refusedToStart)
+  let capturePath = run.probeCapturePath(key)
+  if not fileExists(capturePath):
+    fail("the probe of " & nimbleName & " ran without the monitor's " &
+      "capture (" & capturePath & "); its records are not used")
+  let capture = readMonitorDepFile(capturePath)
+  let v = probeVerdict(o, capture, staticRead, run.cfg.probeToolchain.platform)
+  result = ProbeEvidence(nimbleFile: h, tree: tree, package: package,
+    name: nimbleName, outcome: (if v.failed: $v.failure else: $flUsesProbe),
+    detail: v.detail, evidence: v.evidence, ran: true)
+  if result.detail.len > MaxProbeDiagnosticBytes:
+    result.detail = result.detail[0 ..< MaxProbeDiagnosticBytes]
+  writeFile(base & ".evidence", $(%*{"outcome": result.outcome,
+    "detail": result.detail, "evidence": result.evidence}))
+  writeFile(base, toStr(framedRecord(v.record)))
+
+proc reusedProbe(run: Run; h, tree, key, package, nimbleName: string):
+    ProbeEvidence =
+  let j = parseJson(readFile(run.edgePath(efProbe, key) & ".evidence"))
+  result = ProbeEvidence(nimbleFile: h, tree: tree, package: package,
+    name: nimbleName,
+    outcome: j{"outcome"}.getStr, detail: j{"detail"}.getStr)
+  for e in j{"evidence"}.getElems: result.evidence.add e.getStr
+
+proc probeEdgeKey*(tree, nimbleHash, readerIdentity,
+                   probeIdentity: string): string =
+  ## The probe edge's key: the version's tree, the `.nimble` bytes, the
+  ## static reader's identity and the probe's (``probeIdentityOf``). The
+  ## record the edge keeps is the static reading of the same file with what
+  ## the dump evaluated (``probe_record.probedRecord``), read through the
+  ## reader's requirement grammar, so a new reader must not reuse a record
+  ## an older one made.
+  keyOf("probe", tree, nimbleHash, readerIdentity, probeIdentity)
+
+proc probeIdentityOf*(ss: SourceSet; t: ProbeToolchain): string =
+  ## Check the host's probe toolchain against the source set's pins and
+  ## return the probe edge's key material; refuses (``GeneratorError``)
+  ## before anything runs when a tool is missing, is not the pinned one,
+  ## or the probe would run without the monitor.
+  for (package, prefix, flag) in [(ptNim, t.nimPrefix, "nim"),
+                                  (ptNimble, t.nimblePrefix, "nimble")]:
+    let pin = ss.probeToolPin(package)
+    if prefix.len == 0 or not fileExists(toolBin(prefix, flag)):
+      fail("probe = \"sandboxed\": the probe's `" & flag & "` pinned by " &
+        "[[probe_tool]] package = \"" & flag & "\" (version " &
+        pin.version & ", " & pin.digest & ") is not realized on this " &
+        "host: name its prefix (holding bin/" & flag & ")")
+    let got = try: toolTreeDigest(prefix)
+              except CatchableError as e:
+                fail("the probe's `" & flag & "` at " & prefix &
+                  " cannot be read: " & e.msg)
+    if got != pin.digest:
+      fail("probe = \"sandboxed\": the `" & flag & "` at " & prefix &
+        " is " & got & ", not the " & pin.digest & " that [[probe_tool]] " &
+        "package = \"" & flag & "\" pins (version " & pin.version & ")")
+  if t.sandboxBin.len == 0 or not t.sandboxBin.isAbsolute or
+      not fileExists(t.sandboxBin):
+    fail("probe = \"sandboxed\": no sandbox (bubblewrap) to run it in")
+  if t.helper.len == 0 or not fileExists(t.helper):
+    fail("probe = \"sandboxed\": no `repro` to run the probe's edge")
+  if t.monitorCliPath.len == 0:
+    fail("probe = \"sandboxed\" runs the probe only under the monitor, " &
+      "and no monitor driver is configured")
+  if t.platform.len == 0:
+    fail("probe = \"sandboxed\": the probe's platform pair is not named")
+  let wall = if t.wallSeconds > 0: t.wallSeconds else: DefaultProbeWallSeconds
+  let nim = ss.probeToolPin(ptNim)
+  let nimble = ss.probeToolPin(ptNimble)
+  @[ProbeSandboxIdentity, "nim " & nim.version & " " & nim.digest,
+    "nimble " & nimble.version & " " & nimble.digest,
+    sandboxDigest(t.sandboxBin), $wall, t.platform].join("\0")
+
 proc generate*(config: GeneratorConfig): GenerationResult =
   ## One generation (see the module docstring).
   let ss = config.sourceSet
-  if ss.policy.probe == ppSandboxed:
-    fail("probe = \"sandboxed\" is refused: the probe runs `nimble dump` on " &
-      "package code and needs a confinement this build cannot provide yet " &
-      "(no network, an empty NIMBLE_DIR, writes to scratch only, under the " &
-      "monitor). It refuses rather than run unconfined; milestone NPC-M10 " &
-      "completes the confinement. Use probe = \"off\" and [[override]] " &
-      "records for the versions the static reader cannot read.")
   if config.stateDir.len == 0:
     fail("a generation needs a state directory")
-  let run = Run(cfg: config, shardBits: config.shardBits)
+  var probeIdentity = ""
+  if ss.policy.probe == ppSandboxed:
+    probeIdentity = probeIdentityOf(ss, config.probeToolchain)
+  let run = Run(cfg: config, shardBits: config.shardBits,
+    probeIdentity: probeIdentity)
   createDir(config.stateDir)
   if run.cfg.policy.limits.maxBytes == 0:
     run.cfg.policy.limits = DefaultLimits
@@ -1457,15 +1631,71 @@ proc generate*(config: GeneratorConfig): GenerationResult =
       run.readPath[h] = run.edgePath(efRead, key)
     run.runWave(readWave, all)
 
+    # Probes (NPC-AREQ8 step 3): only with `probe = "sandboxed"`, only for a
+    # `.nimble` the static reader cannot read, never for a tree with a link
+    # out of it (no probe makes such a version readable), and never for a
+    # package an override supplies requirements for (step 2 comes first).
+    if ss.policy.probe == ppSandboxed:
+      var probeWave: seq[BuildAction]
+      var pending: seq[(string, string, string, string, string)]
+        ## (nimble hash, tree digest, key, package, name)
+      for sk in sourceKeys:
+        let path = run.sourcePath[sk]
+        let src = decodeSource(run.workerText(path))
+        if src.state != anOk or src.facts.nimble != nlFound: continue
+        var linkOut = false
+        for l in src.facts.links:
+          if l.verdict == lvOutside: linkOut = true
+        if linkOut: continue
+        let job = run.sourceJobs.getOrDefault(sk)
+        var overridden = false
+        for o in ss.overrides:
+          # An override for every version of the package; one for a tag
+          # leaves the package's other versions to the probe.
+          if o.hasRequires and o.tag.len == 0 and
+              nameKey(o.package) == nameKey(job.package):
+            overridden = true
+        if overridden: continue
+        let nb = readFile(path & ".nimble")
+        let h = hex(nb)
+        let tree = src.facts.treeDigest
+        if tree in run.probePath or h notin run.readPath: continue
+        let rec = decodeReadRecord(toBytes(readFile(run.readPath[h])))
+        if rec.readerClass in ProbeReadable: continue
+        let name = src.facts.nimblePath.extractFilename()
+        # The probe evaluates the `.nimble` in the version's tree (what it
+        # `include`s, `import`s or reads is the version's own), so it is
+        # keyed by the tree's digest as well as the file's.
+        let key = probeEdgeKey(tree, h, ReaderIdentity, run.probeIdentity)
+        let base = run.edgePath(efProbe, key)
+        run.probePath[tree] = base
+        if fileExists(base) and fileExists(base & ".evidence"):
+          # Probed by an earlier generation on this host, with this probe.
+          run.probeEvidence[tree] = run.reusedProbe(h, tree, key,
+            job.package, name)
+          continue
+        changed = true
+        run.executed.add Execution(family: efProbe, subject: name)
+        probeWave.add run.probeAction(h, path, name, key)
+        pending.add (h, tree, key, job.package, name)
+      run.runWave(probeWave, all, monitored = true)
+      for (h, tree, key, package, name) in pending:
+        let rec = decodeReadRecord(toBytes(readFile(run.readPath[h])))
+        run.probeEvidence[tree] = run.settleProbe(h, tree, key, package,
+          name, rec)
+
     # What the reads require: the closure under roots, unlisted sources,
     # commits to expand and to index.
+    # A probed record's requirements are what the probe read, so they are
+    # scanned too.
     var readKeys: seq[string]
-    for h in run.readPath.keys: readKeys.add h
+    for h in run.readPath.keys: readKeys.add run.readPath[h]
+    for t in run.probePath.keys: readKeys.add run.probePath[t]
     readKeys.sort()
-    for h in readKeys:
-      if h in scannedReads: continue
-      scannedReads.incl h
-      let rec = decodeReadRecord(toBytes(readFile(run.readPath[h])))
+    for recordPath in readKeys:
+      if recordPath in scannedReads: continue
+      scannedReads.incl recordPath
+      let rec = decodeReadRecord(toBytes(readFile(recordPath)))
       var entries = rec.requires
       for f in rec.features:
         if not f.rootOnly: entries.add f.requires
@@ -1608,6 +1838,12 @@ proc generate*(config: GeneratorConfig): GenerationResult =
               inputs.add rp
               run.objectHashes[rp] = hex(readFile(rp))
               fp.add run.objectHashes[rp]
+            let tree = decodeSource(run.workerText(sp)).facts.treeDigest
+            if nb.len > 0 and tree in run.probePath:
+              let pp = run.probePath[tree]
+              inputs.add pp
+              run.objectHashes[pp] = hex(readFile(pp))
+              fp.add "probe " & run.objectHashes[pp]
     var al = bucketAliases.getOrDefault(b)
     al.sort(proc (x, y: PackageAlias): int = cmp(nameKey(x.alias),
       nameKey(y.alias)))
@@ -1692,6 +1928,10 @@ proc generate*(config: GeneratorConfig): GenerationResult =
     if placed: result.events.add run.aliasEvents[k]
   result.actions = all
   result.waves = run.waves
+  var probed: seq[string]
+  for h in run.probeEvidence.keys: probed.add h
+  probed.sort()
+  for h in probed: result.probes.add run.probeEvidence[h]
   result.fullHistory = run.fullHistory
   result.events = sortedEvents(result.events)
 

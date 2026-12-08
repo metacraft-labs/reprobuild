@@ -2748,7 +2748,18 @@ const
                           # drop-in over a unit the profile does not define
                           # (a package's, which may run as root) unattended
                           # (t_addon_agent_cannot_weaken_the_floor).
-                          "agent-may-change-package-dropins"]
+                          "agent-may-change-package-dropins",
+                          # A switch while the host is still booting is not
+                          # refused, so a base unit still starting is
+                          # recorded as not running and a hand-back stops it
+                          # (§13 decision 201; t_addon_base_state_while_booting).
+                          "booting-switch-not-refused",
+                          # Under --accept-booting a unit with a queued start
+                          # job, or one that is activating, is still recorded
+                          # as systemd reported it (inactive), so a hand-back
+                          # stops it (§13 decision 201;
+                          # t_addon_base_state_while_booting).
+                          "booting-queued-recorded-inactive"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

@@ -50,6 +50,14 @@ const
     ## of its observations lists a reported commit, so a reader from before
     ## revivals refuses it as an unknown schema instead of offering a
     ## revived origin's records as the origin's own.
+  NimbleShardProbeSchema* = 6'u16
+    ## The shard schema whose version records may carry the reason a probe
+    ## could not read their `.nimble` (NPC-AREQ8 step 3; spec § 4.2, the
+    ## NPC-M20 amendment): one of the ``ProbeFailureFlags``. Its layout is
+    ## schema 5's: the reason is a bit of the record's existing flags. A
+    ## shard is written in this schema exactly when one of its records
+    ## carries such a reason, so a reader from before the probe refuses it
+    ## as an unknown schema instead of reading a flag it does not know.
   NimbleRootHistorySchema* = 2'u16
     ## The root schema that records the history-check mode of the
     ## generation (``fullHistory``) and when the last full history check
@@ -309,6 +317,19 @@ type
     flUnlisted = "unlisted"
       ## the source is outside the registry and the source set's own
       ## declarations (a URL requirement), indexed under `unlisted = "allow"`
+    flProbeError = "probe_error"
+      ## the probe ran and `nimble dump` failed (its NimScript raised, or
+      ## Nimble refused the file); the record is `unreadable`
+    flProbeTimeout = "probe_timeout"
+      ## the probe was killed at its wall-clock limit; `unreadable`
+    flProbeRefusedAccess = "probe_refused_access"
+      ## the monitor recorded the probe's code reaching outside the
+      ## sandbox's view (a file the sandbox does not show, a write outside
+      ## scratch, a network connection); `unreadable` whatever it printed
+    flProbeBadOutput = "probe_bad_output"
+      ## `nimble dump` exited 0 but its output is not a dump this reader
+      ## takes (not JSON, an unknown or ill-typed field, a requirement the
+      ## reader refuses, over a record's bounds); `unreadable`
 
   RecordReaderClass* = enum
     ## The static reader's class of the `.nimble` the record was read from.
@@ -523,6 +544,19 @@ type
 
   NimbleEvents* = object
     events*: seq[OriginEvent]
+
+const
+  ProbeFailureFlags* = {flProbeError, flProbeTimeout, flProbeRefusedAccess,
+    flProbeBadOutput}
+    ## The closed set of reasons a probe could not read a version (spec
+    ## § 4.3 step 3, the NPC-M20 amendment): a record carries at most one,
+    ## and only with `unreadable` and without `uses_probe`
+
+proc probeFailureOf*(flags: set[RecordFlag]): string =
+  ## The probe's reason a record is `unreadable` (``$flag``), or "".
+  for f in ProbeFailureFlags:
+    if f in flags: return $f
+  ""
 
 proc refuse*(reason: NimbleIndexRefusal; detail: string) {.noreturn.} =
   var e = newException(NimbleIndexError, $reason & ": " & detail)

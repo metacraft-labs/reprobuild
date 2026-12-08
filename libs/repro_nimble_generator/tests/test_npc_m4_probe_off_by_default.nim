@@ -9,9 +9,9 @@
 ## reads them as needs-probe or needs-override, records them `unreadable`,
 ## and starts no `nimble`. A `.nimble` in the old INI format is read as
 ## data (NPC-AREQ8 step 1, since NPC-M10), so it is no longer a probe's
-## input; it too starts no `nimble`. A source set that turns the probe on is
-## refused: this build has no confinement to run it under, and it does not
-## run it without one.
+## input; it too starts no `nimble`. A source set that turns the probe on
+## without pinning the probe's `nim` and `nimble` (`[[probe_tool]]`,
+## NPC-M20) is refused before anything runs.
 
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
@@ -85,15 +85,16 @@ suite "NPC-M4: the probe is off by default":
         check flUnreadable in v.flags
         check v.readerClass in {rrcNeedsProbe, rrcNeedsOverride}
 
-    # Turning the probe on is refused before anything runs.
-    let probing = parseSourceSet(sourceSetText(regUrl, regCommit,
-      "\n[policy]\nprobe = \"sandboxed\"\n"), "s.toml")
+    # Turning the probe on without pinning its tools is refused before
+    # anything runs (since NPC-M20 the probe runs only with the `nim` and
+    # `nimble` the source set pins; NPC-M20's own tests run it).
     var refused = ""
     try:
-      discard generate(f.genConfig(probing, 1_790_000_000, work / "state2"))
-    except GeneratorError as err:
+      discard parseSourceSet(sourceSetText(regUrl, regCommit,
+        "\n[policy]\nprobe = \"sandboxed\"\n"), "s.toml")
+    except SourceSetError as err:
       refused = err.msg
-    check "probe = \"sandboxed\" is refused" in refused
-    check "NPC-M10" in refused
+    check "probe = \"sandboxed\" needs the probe's `nimble` pinned" in refused
+    check "[[probe_tool]]" in refused
     check not fileExists(canary)
     check not dirExists(work / "state2")

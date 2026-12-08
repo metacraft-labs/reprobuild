@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22927,
-      "suite": 5393
+      "case": 22960,
+      "suite": 5405
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27292,
+      "nim-unittest": 27337,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28320,
+    "itemsTotal": 28365,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -273,6 +273,51 @@
     },
     {
       "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim::a-refused-runquota-endpoint-does-not-blame-the-recipe::connect:-the-endpoint's-socket-refuses-a-connection",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 382
+        },
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 407
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim::a-refused-runquota-endpoint-does-not-blame-the-recipe::group:-a-directory-only-a-group-this-process-lacks-may-search",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 390
+        },
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 409
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim::a-refused-runquota-endpoint-does-not-blame-the-recipe::stat:-the-endpoint's-directory-refuses-a-search",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 374
+        },
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 405
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
       "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim::a-solve-runquota-could-not-serve-does-not-blame-the-recipe::the-gate-and-the-refresh-say-runquota-could-not-serve-the-solve",
       "occurrences": 2,
       "sites": [
@@ -282,7 +327,7 @@
         },
         {
           "file": "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
-          "startLine": 315
+          "startLine": 319
         }
       ]
     },
@@ -484,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22927,
-    "casesAddressableThroughTheSurface": 21605,
-    "collidingIdentities": 27,
-    "distinctCaseIdentities": 22898,
+    "caseItemsInCatalog": 22960,
+    "casesAddressableThroughTheSurface": 21638,
+    "collidingIdentities": 30,
+    "distinctCaseIdentities": 22928,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3482,
-      "compared": 3491,
+      "agree": 3490,
+      "compared": 3499,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3491,
+    "sourcesAddressableThroughTheSurface": 3499,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3499,
-    "trackedStaticCaseCount": 22021
+    "trackedNimSuiteSources": 3507,
+    "trackedStaticCaseCount": 22054
   },
   "schemaVersion": 2,
   "surface": {
@@ -533,6 +578,7 @@
     "libs/repro_addon/tests/t_addon_agent_split.nim",
     "libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim",
     "libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim",
+    "libs/repro_addon/tests/t_addon_base_state_while_booting.nim",
     "libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim",
     "libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim",
     "libs/repro_addon/tests/t_addon_collision.nim",
@@ -1472,6 +1518,11 @@
     "libs/repro_nimble_generator/tests/test_npc_m13_submodule_path_collision_refused.nim",
     "libs/repro_nimble_generator/tests/test_npc_m13_unobtainable_submodule_not_offered.nim",
     "libs/repro_nimble_generator/tests/test_npc_m15_full_history_check_sees_release_branch_force_push.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_cannot_stall_its_capture.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_failure_stays_unreadable_with_its_reason.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_reads_an_unreadable_version.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_runs_under_the_monitor.nim",
+    "libs/repro_nimble_generator/tests/test_npc_m20_probe_toolchain_is_pinned_by_the_source_set.nim",
     "libs/repro_nimble_generator/tests/test_npc_m4_ambiguous_commit_abbreviation_refused.nim",
     "libs/repro_nimble_generator/tests/test_npc_m4_cooldown_withholds_new_version.nim",
     "libs/repro_nimble_generator/tests/test_npc_m4_gitlink_urls_obey_origin_policy.nim",
@@ -2524,6 +2575,7 @@
     "tests/integration/t_a_read_outside_the_logical_roots_stays_local.nim",
     "tests/integration/t_a_recipe_sdk_older_than_the_gate_engine_says_so.nim",
     "tests/integration/t_a_refreshed_flake_pin_carries_what_nix_would_write.nim",
+    "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
     "tests/integration/t_a_refused_volatile_root_is_never_certified.nim",
     "tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim",
     "tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim",
@@ -3222,6 +3274,7 @@
     "tests/integration/t_pre_push_publishes_only_when_publish_locks_opted_in.nim",
     "tests/integration/t_pre_push_publishes_verified_range_drafts.nim",
     "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
+    "tests/integration/t_pre_push_refuses_a_self_pin_the_push_does_not_publish.nim",
     "tests/integration/t_pre_push_refuses_on_unreachable_team_backend.nim",
     "tests/integration/t_pre_push_refuses_stale_committed_sibling_pin.nim",
     "tests/integration/t_pre_push_refuses_when_lock_publish_fails.nim",
