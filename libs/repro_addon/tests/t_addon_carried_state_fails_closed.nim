@@ -55,7 +55,9 @@
 ## or a label puts inside an expression), ``addon-essential-requirement-allowed``
 ## (R17-4, decision 192 on the add-on switch) and
 ## ``dead-apply-dropin-refusal-skipped`` (R17-5, decision 177's drop-in
-## refusal when only a dead apply's units are held).
+## refusal when only a dead apply's units are held);
+## ``polkit-regex-hides-return`` (F6, a regex literal's quote, comment
+## opener or slash read as the start of a string or a comment).
 ##
 ## *Mocking.* The unit liveness (``AlivenessFn``), as in
 ## ``t_addon_state_sets``: a unit test has no systemd unit whose cgroup the
@@ -3958,6 +3960,45 @@ suite "a polkit statement the reader does not judge names the account (§13 deci
         "  if (subject.user == \"bob\") return \"yes\"\n  return \"yes\""]:
       checkpoint body
       check polkitRulesNames(rule(body), app).len > 0
+
+  test "F6: a quote, a comment opener or a slash in a regex literal hides no return":
+    # A13 review round 17, F6 (each grants every caller in Duktape and
+    # QuickJS). Falsifier: polkit-regex-hides-return.
+    for body in ["  var r = /\"/; return \"yes\"; var s = /\"/;",
+                 "  var r = /'/; return 'yes'; var s = /'/;",
+                 "  var r = /[/*]/; return \"auth_self\"; var s = /[*/]/;",
+                 "  var r = /\\//; return \"yes\";"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F6: a template literal, and a slash this lexer cannot classify, fail closed":
+    for body in [
+        "  var t = `${\"`\"}`; return \"yes\";",
+        "  return `yes`;",
+        "  var t = `a`; if (subject.user == \"bob\") { return \"yes\"; }",
+        # after ``}``: a block (a literal follows) or an object (divides)
+        "  if (x) {} /\"/; return \"yes\"; /\"/",
+        # after ``++``: postfix or prefix
+        "  x++ /\"/; return \"yes\"; /\"/",
+        # after a ``while (...)`` that may end a ``do``
+        "  do {} while (x) /\"/; return \"yes\"; /\"/",
+        # a line break inside a literal
+        "  var r = /\"\n/; return \"yes\";"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F6 control: regex literals and division in a rule that grants another account":
+    for body in [
+        "  if (/^org\\.freedesktop\\./.test(action.id) && subject.user == \"bob\") {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  var n = action.id.length / 2 / 3;\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }",
+        "  if (action.id.match(/[\"'/*]x\\//i)) { return \"no\"; }\n" &
+          "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  if (x) /\"/.test(action.id);\n  return polkit.Result.NOT_HANDLED;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""
 
   test "control: the bob guard and wheel-or-sudo still do not name the account":
     for body in [

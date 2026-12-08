@@ -676,6 +676,8 @@
 ##     the refusal of a prefix or template drop-in that re-points triggers is not called before writes (round 15)
 ## ``polkit-statement-in-expression-unread``
 ##     a polkit statement ASI, a label or a method body puts inside an expression is never judged (round 17, decision 58)
+## ``polkit-regex-hides-return``
+##     the polkit lexer reads a regular expression literal's ``/`` as division and a template literal as one token (round 17, F6)
 ## ``acls-unchecked``
 ##     a state directory entry with an extended POSIX ACL passes the digest and the backup (round 17, §11.1)
 ## ``verify-skips-declared-attributes``
@@ -2427,6 +2429,7 @@ const
                           "essential-restore-requirement-allowed",
                           # A13 review round 17.
                           "polkit-statement-in-expression-unread",
+                          "polkit-regex-hides-return",
                           "acls-unchecked",
                           "verify-skips-declared-attributes",
                           "addon-essential-requirement-allowed",
