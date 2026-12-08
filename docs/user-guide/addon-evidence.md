@@ -214,9 +214,13 @@ did:
 
    It first stops the deploy agent's fetch and apply units from starting,
    and waits up to three minutes for a run already in progress to finish.
-   Then it records the containment and ships the record to the sink. Only
-   then does it stop the units. While the containment lasts they do not
-   start again, not after a reboot either. If a run is still going when
+   Then it records the containment, stops the units at once, and only then
+   ships the record to the sink. A sink that does not answer therefore
+   never keeps the agent running: the record stays queued on the host and
+   is shipped as soon as the sink takes it, and `contain` says so. Until it
+   arrives, the sink's detectors read the agent as silent. While the
+   containment lasts the units do not start again, not after a reboot
+   either. If a run is still going when
    the wait ends, `contain` says so; any record that run writes later
    reaches the sink as `ticked-while-contained`. If `contain` is
    interrupted before it records, run it again. The host stays on its current

@@ -1488,6 +1488,10 @@
 ## ``enrol-outbox-chmod-by-path``             the enrolment chmods the shipping
 ##                                            outbox by path, through a link
 ##                                            its owner planted (A11 round 30)
+## ``contain-ships-before-stop``              contain ships its record before it
+##                                            stops the agent's units (the order
+##                                            before the operator's decision of
+##                                            2026-12-08; A11 round 30)
 ## ``egress-units-unhardened``                the egress units carry no MDWE or
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
@@ -2706,6 +2710,7 @@ const
                           "ship-lock-repair-skipped",
                           "legacy-left-read-by-path",
                           "enrol-outbox-chmod-by-path",
+                          "contain-ships-before-stop",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
                           "egress-check-filter-without-network-io",

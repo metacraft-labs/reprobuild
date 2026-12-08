@@ -6,12 +6,17 @@
 ## containment did not hold. So no heartbeat of the agent's own may follow
 ## the record. ``contain`` therefore first makes the agent's units
 ## unstartable (the marker and the runtime drop-ins; nothing stops), then
-## waits until a tick already running has exited, and only then records
-## and ships, before it stops anything. A ``contain`` that stopped before
+## waits until a tick already running has exited, and only then records.
+## It then stops the agent's units at once and ships the record after (the
+## operator's decision of 2026-12-08, "Stop first, then ship"; A11 round
+## 30): a ship that blocks or fails never keeps the agent running, and is
+## never reported as a failed containment. A ``contain`` that stopped before
 ## its record leaves a marker naming none, and running it again finishes
 ## the containment instead of reporting it done.
 ##
-## Falsifying builds: ``contain-records-before-quiesce`` (the record is made
+## Falsifying builds: ``contain-ships-before-stop`` (the ship before the
+## stop: a blocking ship holds the agent running, and the order cases go
+## red), ``contain-records-before-quiesce`` (the record is made
 ## while the tick still runs, so the heartbeat follows it),
 ## ``contain-resume-reports-already`` (a marker naming no record reads as a
 ## containment made, so the interrupted contain is never finished: the
@@ -73,24 +78,24 @@ suite "contain lets a running tick finish before it records":
     let st = newState("running")
     let b = Bed(tickPolls: 3)
     let r = runContainWith(ops(b), "drill", "compromised compiler", st)
-    check b.log == @["block", "heartbeat", "record", "ship", "stop"]
+    check b.log == @["block", "heartbeat", "record", "stop", "ship"]
     check b.blocked           # the marker existed when the starts were blocked
     check r.busyAtRecord.len == 0
     check r.shipped
     check containmentRecorded(st)
 
-  test "an idle agent: blocked, recorded, shipped, then stopped":
+  test "an idle agent: blocked, recorded, stopped, then shipped":
     let st = newState("idle")
     let b = Bed(tickPolls: 0)
     discard runContainWith(ops(b), "drill", "reason", st)
-    check b.log == @["block", "record", "ship", "stop"]
+    check b.log == @["block", "record", "stop", "ship"]
 
   test "a tick that outlives the wait is named, and stopped after the record":
     let st = newState("hung")
     let b = Bed(tickPolls: 1_000_000)
     let r = runContainWith(ops(b), "drill", "reason", st, quiesceMs = 1000)
     check r.busyAtRecord == @["repro-agent-apply.service"]
-    check b.log == @["block", "record", "ship", "stop"]
+    check b.log == @["block", "record", "stop", "ship"]
 
   test "a contain that stopped before its record is finished by the next":
     let st = newState("resumed")
@@ -114,6 +119,68 @@ suite "contain lets a running tick finish before it records":
     let r = runContainWith(ops(b2), "drill", "again", st)
     check r.already
     check b2.log.len == 0
+
+suite "contain stops the agent first, then ships (decision 51, 2026-12-08)":
+  test "a ship that blocks does not keep the agent running":
+    # The ship blocks until the units have been stopped: it only returns
+    # once ``stop`` has run. With the ship first it would wait for ever; the
+    # bound below stands in for the confined run's timeout and reports it.
+    let st = newState("blocking-ship")
+    let b = Bed(tickPolls: 0)
+    var o = ops(b)
+    var stopped = false
+    o.stop = proc(): seq[string] =
+      stopped = true
+      b.log.add("stop")
+    o.ship = proc(): tuple[shipped: bool; error: string] =
+      b.log.add("ship")
+      if not stopped:
+        return (false, "the ship would block: the agent still runs")
+      (false, "the sink did not answer within the bound")
+    let r = runContainWith(o, "drill", "reason", st)
+    check stopped
+    check b.log == @["block", "record", "stop", "ship"]
+    check r.stopped
+    check not r.shipped
+    check r.shipError == "the sink did not answer within the bound"
+    check containmentRecorded(st)
+
+  test "a failed ship is not a failed containment":
+    let st = newState("failed-ship")
+    let b = Bed(tickPolls: 0)
+    var o = ops(b)
+    o.ship = proc(): tuple[shipped: bool; error: string] =
+      b.log.add("ship")
+      raise newException(IOError, "the ship raised")
+    var raised = ""
+    var r: ContainResult
+    try:
+      r = runContainWith(o, "drill", "reason", st)
+    except IOError as e:
+      raised = e.msg
+    check "stop" in b.log
+    check b.log.find("stop") < b.log.find("ship")
+    # The ship's own failure propagates as itself (the real ship catches
+    # everything and returns an error), never as ContainmentError, and only
+    # after the units stopped.
+    check raised == "the ship raised"
+    check containmentRecorded(st)
+
+  test "a refused stop is reported, and the record still ships after it":
+    let st = newState("refused-stop")
+    let b = Bed(tickPolls: 0)
+    var o = ops(b)
+    o.stop = proc(): seq[string] =
+      b.log.add("stop")
+      @["systemctl refused"]
+    var msg = ""
+    try:
+      discard runContainWith(o, "drill", "reason", st)
+    except ContainmentError as e:
+      msg = e.msg
+    check b.log == @["block", "record", "stop", "ship"]
+    check "systemctl refused" in msg
+    check "the record reached the sink" in msg
 
 suite "contain's wait counts a unit it cannot read as running":
   test "an unreadable unit is waited for, an inactive or absent one is not":

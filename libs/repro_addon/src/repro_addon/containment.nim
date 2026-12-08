@@ -10,18 +10,26 @@
 ##       2. waits, for at most ``ContainQuiesceMs``, until a tick already
 ##          running has finished and written its heartbeat;
 ##       3. records ``addon-containment`` / ``operator-contained`` (attested
-##          by the host's key, naming the operator and the reason) and ships
-##          it to the sink BEFORE anything stops, so the off-host check can
-##          tell the deploy agent's silence that follows from an attacker's
-##          (it then reports the agent ``contained``, not ``silent``). After
-##          steps 1 and 2 no tick heartbeat can follow the record, and the
-##          check reads one that does as ``ticked-while-contained``;
+##          by the host's key, naming the operator and the reason), written
+##          durably into the outbox. After steps 1 and 2 no tick heartbeat
+##          can follow the record, and the check reads one that does as
+##          ``ticked-while-contained``;
 ##       4. names the record in the marker, stops the fetch side, so no
 ##          network-fed input is fetched, then, under the host apply lock (a
 ##          switch in progress finishes first), the apply unit, and clears
 ##          the agent units' failed state, so the host reads as it was
 ##          before the compromise;
-##       5. at every boot while the marker exists, the re-assert unit writes
+##       5. only then ships the record to the sink, so the off-host check
+##          can tell the deploy agent's silence that follows from an
+##          attacker's (it then reports the agent ``contained``, not
+##          ``silent``). The operator's decision of 2026-12-08 ("Stop first,
+##          then ship"; spec §13 decision 51 as amended): a ship that blocks
+##          or fails (a sink that does not answer, a compromised shipping
+##          unit, bounded at the confined run's timeout) no longer keeps the
+##          agent running. A record that did not reach the sink stays
+##          queued; the shipping unit's path unit and timer ship it later,
+##          and until then the check reads the agent as silent;
+##       6. at every boot while the marker exists, the re-assert unit writes
 ##          the drop-ins again, and the apply unit refuses to run.
 ##   repro system addon release --operator NAME --reason TEXT
 ##       records ``operator-released`` and ships it, removes the marker and
@@ -57,6 +65,7 @@ type
     shipped*: bool            ## the sink acknowledged it
     shipError*: string
     already*: bool
+    stopped*: bool            ## the agent's units were stopped (contain)
     busyAtRecord*: seq[string]
       ## The agent's units still running when ``contain`` recorded (its
       ## wait timed out); empty when none was.
@@ -329,9 +338,6 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
     # FALSIFYING BUILD: the record first, while a tick can still start or
     # finish and write its heartbeat after it.
     result.record = ops.record()
-    let s0 = ops.ship()
-    result.shipped = s0.shipped
-    result.shipError = s0.error
     writeMarker(stateDir, operator, reason, result.record)
     problems.add(ops.blockStarts(marker))
   else:
@@ -339,17 +345,33 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
     writeMarker(stateDir, operator, reason, "")
     problems.add(ops.blockStarts(marker))
     result.busyAtRecord = quiesce(ops, quiesceMs)
-    # 3. The record leaves the host before anything stops.
+    # 3. The record, durable in the outbox; the marker names it.
     result.record = ops.record()
+    writeMarker(stateDir, operator, reason, result.record)
+  when mutated("contain-ships-before-stop"):
+    # FALSIFYING BUILD: the order before the operator's decision of
+    # 2026-12-08, the ship before the stop: a ship that blocks keeps the
+    # agent running.
+    let early = ops.ship()
+    result.shipped = early.shipped
+    result.shipError = early.error
+  # 4. The units stop, at once ("Stop first, then ship").
+  let stopProblems = ops.stop()
+  result.stopped = stopProblems.len == 0
+  problems.add(stopProblems)
+  when not mutated("contain-ships-before-stop"):
+    # 5. Then the record leaves the host. A ship that fails or times out
+    # leaves it queued for the shipping unit; it is never reported as a
+    # failed containment.
     let s = ops.ship()
     result.shipped = s.shipped
     result.shipError = s.error
-    # 4. The marker names it; the units stop.
-    writeMarker(stateDir, operator, reason, result.record)
-  problems.add(ops.stop())
   if problems.len > 0:
     raise newException(ContainmentError, "the record was written and the " &
-      "marker set, but systemctl refused: " & problems.join("; "))
+      "marker set, but systemctl refused: " & problems.join("; ") &
+      (if result.shipped: "; the record reached the sink"
+       else: "; the record did not reach the sink (" & result.shipError &
+             "), it stays queued"))
 
 proc runContain*(operator, reason: string; stateDir = "/var/lib/repro/system";
                  site = defaultSite()): ContainResult =
@@ -408,6 +430,8 @@ proc runContainCommand*(operator, reason: string; release = false): int =
       return 0
     stdout.write((if release: "released" else: "contained") & "; record " &
       r.record & "\n")
+    if not release and r.stopped:
+      stdout.write("the agent's units are stopped\n")
     if r.busyAtRecord.len > 0:
       stdout.write("warning: " & r.busyAtRecord.join(", ") & " still ran " &
         "when the record was made, and was stopped after it; a heartbeat it " &
@@ -416,8 +440,9 @@ proc runContainCommand*(operator, reason: string; release = false): int =
       stdout.write("the record reached the sink\n")
     else:
       stdout.write("the record did NOT reach the sink (" & r.shipError &
-        "); it stays queued, and until it arrives the off-host check reads " &
-        "the agent as silent\n")
+        "); it stays queued and the shipping unit sends it later; until it " &
+        "arrives the off-host check reads the agent as silent" &
+        (if release: "" else: ". The containment itself is in place") & "\n")
     0
   except CatchableError as e:
     stderr.write("repro system addon " & verb & ": " & e.msg & "\n")
