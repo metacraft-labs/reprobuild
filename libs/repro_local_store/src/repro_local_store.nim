@@ -3689,7 +3689,20 @@ proc recordComputationDir*(record: ActionResultRecord): string =
     elif result != found:
       return ""
 
-const RecipeCompilesDirName* = "recipe-compiles"
+const
+  RecipeCompilesDirName* = "recipe-compiles"
+  ProviderRecipeCompileKind* = "provider"
+    ## `<kind>` of the provider compile's directories under `recipe-compiles/`.
+  InterfaceRecipeCompileKind* = "interface"
+    ## `<kind>` of the interface extraction's directories.
+  RecipeCompileKinds* = [InterfaceRecipeCompileKind, ProviderRecipeCompileKind]
+    ## The only children of `recipe-compiles/` that hold
+    ## `<identity>/<computation>/` directories. Anything else there is not a
+    ## computation's output and no record owns it, so the record cleanup and
+    ## the orphan sweep leave it alone.
+  RecipeCompileCacheHomeDirName* = "cache-home"
+    ## The provider compile's cache base (its nimcache), shared by every
+    ## recipe compiled against the action cache. Not a `<kind>`.
 
 proc recipeCompilesRootOf*(cache: ActionCache): string =
   ## `<R>/recipe-compiles` for the cache opened at `<R>/action-cache`: the one
@@ -3701,7 +3714,8 @@ proc ownedComputationDir*(record: ActionResultRecord;
                           recipeCompilesRoot: string): string =
   ## `recordComputationDir`, confined to where a computation directory can
   ## be: a direct child of `<recipeCompilesRoot>/<kind>/<identity>/` other than
-  ## `staging/`. "" for anything else.
+  ## `staging/`, with `<kind>` one of `RecipeCompileKinds`. "" for anything
+  ## else.
   ##
   ## A record's output paths are whatever its writer put there, and a record
   ## can arrive from elsewhere (a store bundle carries `.rec` files that import
@@ -3720,7 +3734,8 @@ proc ownedComputationDir*(record: ActionResultRecord;
       dir[root.len] notin {DirSep, AltSep}:
     return ""
   let parts = dir[root.len + 1 .. ^1].split({DirSep, AltSep})
-  if parts.len != 3 or parts[2] == ComputationStagingDirName:
+  if parts.len != 3 or parts[0] notin RecipeCompileKinds or
+      parts[2] == ComputationStagingDirName:
     return ""
   for part in parts:
     if part.len == 0 or part == "." or part == "..":
@@ -7912,6 +7927,10 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
   ## (the store's `gc/pending-deletion/`, whose own sweep unlinks it after the
   ## grace period). Removed in place when it cannot be moved there. `staging/`
   ## is never touched: it belongs to whichever run holds the identity lock.
+  ## Only the `RecipeCompileKinds` children of `recipe-compiles/` are read:
+  ## anything else there, such as the provider compile's shared nimcache under
+  ## `cache-home/`, is not a computation directory, so a record that does not
+  ## name it says nothing about whether it is garbage.
   let recipeRoot = os.normalizedPath(absolutePath(
     actionCacheRoot / RecipeCompilesDirName))
   if not dirExists(extendedPath(recipeRoot)):
@@ -7945,7 +7964,7 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
   let now = if nowUnix != 0: nowUnix else: toUnix(getTime())
   var serial = 0
   for kindKind, kindDir in walkDir(extendedPath(recipeRoot)):
-    if kindKind != pcDir:
+    if kindKind != pcDir or extractFilename(kindDir) notin RecipeCompileKinds:
       continue
     for identityKind, identityDir in walkDir(kindDir):
       if identityKind != pcDir:

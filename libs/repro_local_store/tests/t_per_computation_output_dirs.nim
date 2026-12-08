@@ -242,6 +242,33 @@ suite "per-computation output directories (cache layer)":
     let hit = fx.lookupInPlace(weak, "kept")
     check hit.status in {aclHit, aclHybridCutoff}
 
+  test "the orphan sweep leaves the shared provider nimcache alone":
+    ## The provider compile keeps its nimcache at
+    ## `<R>/recipe-compiles/cache-home`, shared by every recipe compiled
+    ## against the cache. It is three levels deep like a computation
+    ## directory and no record names it, so a sweep that read every child of
+    ## `recipe-compiles/` as a `<kind>` quarantined it as an orphan, and every
+    ## `repro store gc` threw away every recipe's warm nimcache.
+    var fx = newFixture("percomp-cachehome-")
+    defer: fx.close()
+    let weak = weakOf("edge-cachehome")
+    discard fx.runComputation(weak, "kept", "binary-kept")
+    let nimcache = fx.root / RecipeCompilesDirName /
+      RecipeCompileCacheHomeDirName / "repro-nimcache-provider" /
+      "3c1ef52943e62ab2"
+    createDir(nimcache)
+    writeFile(nimcache / "@mproject_provider.nim.c", "/* warm */")
+    # The orphan the sweep must still find, so the case cannot pass by the
+    # sweep collecting nothing at all.
+    createDir(fx.identityDir / "work")
+    let pending = fx.root / "gc" / "pending-deletion"
+    let sweep = sweepOrphanComputationDirs(fx.root, pending, 60,
+      nowUnix = toUnix(getTime()) + 3600)
+    check sweep.refused == ""
+    check sweep.orphaned == @[fx.identityDir / "work"]
+    check sweep.skippedYoung == 0
+    check fileExists(nimcache / "@mproject_provider.nim.c")
+
 suite "a record cannot have a directory outside recipe-compiles deleted":
   ## reprobuild-pm issue
   ## 2026-11-17-carried-action-records-may-name-output-paths-outside-the-bundle-roots.md:
@@ -263,6 +290,11 @@ suite "a record cannot have a directory outside recipe-compiles deleted":
       recipeRoot) == ""
     check ownedComputationDir(fx.craftedOutside(x,
       fx.identityDir / "nested"), recipeRoot) == ""
+    # At the entry level, but under a child of recipe-compiles that is not a
+    # `<kind>`: the shared nimcache is no record's to delete.
+    check ownedComputationDir(fx.craftedOutside(x, recipeRoot /
+      RecipeCompileCacheHomeDirName / "repro-nimcache-provider"),
+      recipeRoot) == ""
 
   test "evicting a crafted record leaves the directory it names alone":
     var fx = newFixture("percomp-evict-outside-")

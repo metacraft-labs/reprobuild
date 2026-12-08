@@ -868,7 +868,7 @@ libs/repro_local_store/tests/t_nix_store_resolver.nim	nim	6
 libs/repro_local_store/tests/t_observed_execution_mark_is_local_only.nim	nim	2
 libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim	nim	4
 libs/repro_local_store/tests/t_pattern_scoped_enumeration_names.nim	nim	7
-libs/repro_local_store/tests/t_per_computation_output_dirs.nim	nim	8
+libs/repro_local_store/tests/t_per_computation_output_dirs.nim	nim	9
 libs/repro_local_store/tests/t_portable_fingerprint.nim	nim	20
 libs/repro_local_store/tests/t_portable_memo.nim	nim	8
 libs/repro_local_store/tests/t_portable_nix_store_root.nim	nim	14

@@ -13678,7 +13678,8 @@ proc recipeCompileOutputDir(kind, identity: string): string =
   ## Each edge holds the identity's lock (`acquireRecipeCompileIdentityLock`)
   ## from before execution until the CLI has copied the outputs to the
   ## caller's own paths.
-  absolutePath(currentActionCacheRoot() / "recipe-compiles" / kind / identity)
+  absolutePath(currentActionCacheRoot() / RecipeCompilesDirName / kind /
+    identity)
 
 const ActionCacheRootLabel* = "action-cache"
   ## The logical root that names reprobuild's own action-cache root in a
@@ -13692,7 +13693,8 @@ proc recipeCompileCacheHome(): string =
   ## (Edge-Derived-Identities.md §3.2 and §3.4, decision 24). Shared by
   ## every recipe compiled against this action cache, as the user-cache
   ## nimcache was shared by every recipe of the user.
-  absolutePath(currentActionCacheRoot() / "recipe-compiles" / "cache-home")
+  absolutePath(currentActionCacheRoot() / RecipeCompilesDirName /
+    RecipeCompileCacheHomeDirName)
 
 proc recipeCompileKeyName(): ProviderKeyNamer =
   ## The host-independent spelling of reprobuild's own per-user roots in the
@@ -13972,7 +13974,7 @@ proc planRecipeRelativeProviderCompile(callerPlan: ProviderCompilePlan;
   # §3.2 and §7.2 step 2, decision 24).
   let named = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
     callerPlan.outputBinaryPath, result.anchors, recipeCompileKeyName())
-  result.identityDir = recipeCompileOutputDir("provider",
+  result.identityDir = recipeCompileOutputDir(ProviderRecipeCompileKind,
     toHex(named.providerCompileActionKey.bytes).toLowerAscii)
   result.stagingDir = recipeCompileStagingDir(result.identityDir)
   result.edgePlan = recipeRelativeProviderCompilePlan(callerPlan, modulePath,
@@ -14469,7 +14471,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
       "\x00" & anchors.join("\x00") & keySuffix & "\x00recipe\x00" &
       digestHex(blake3DomainDigest(readFile(extendedPath(modulePath)).bytesOf(),
         hdActionFingerprint))).bytes).toLowerAscii
-    identityDir = recipeCompileOutputDir("interface", identity)
+    identityDir = recipeCompileOutputDir(InterfaceRecipeCompileKind, identity)
     stagingDir = recipeCompileStagingDir(identityDir)
     let edgeDir = stagingDir
     edgeArtifact = edgeDir / "project-interface.rbsz"
