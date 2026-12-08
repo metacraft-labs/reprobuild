@@ -338,6 +338,20 @@ suite "the agent's apply goes through the add-on switch":
     let res = failing(manifest(1, "d", Canonical))
     check not res.ok and "pending" in res.message
 
+proc withPreBootstrapFingerprint(addonState: string): string =
+  ## Generation 0 and its pre-bootstrap fingerprint, which a migration
+  ## checks its adoptions against (spec §13 decision 203); without it the
+  ## migration refuses before the switch. Returns the fingerprint's text.
+  let gen0 = Ledger(generation: "gen0")
+  writeGenerationEnvelope(pointerPath(addonState, "gen0"),
+    GenerationEnvelope(schemaVersion: 2, generationId: "gen0",
+      hostIdentity: "rpi2"))
+  writeLedger(generationLedgerPath(addonState, "gen0"), gen0)
+  writeLedger(ledgerCopyPath(addonState), gen0)
+  result = FingerprintHeader & "\netc\t/etc\td 0755 0:0\n"
+  createDir(addonState / "addon")
+  writeFile(addonState / "addon" / "pre-bootstrap.fingerprint", result)
+
 suite "migration of an agent that applied outside the switch":
   test "it runs once, switches the profile that agent last applied, and records it":
     let tmp = createTempDir("addon-agent-migrate-", "")
@@ -361,6 +375,15 @@ suite "migration of an agent that applied outside the switch":
       $(%*{"sequence": 3, "deploymentId": "hms-1-be4958"}))
     check needsLegacyMigration(addonState, legacy)
     check not needsLegacyMigration(addonState, addonState)
+    # Generation 0 and its pre-bootstrap fingerprint, which the migration
+    # checks its adoptions against (spec §13 decision 203); without it the
+    # migration refuses before the switch.
+    let r0 = Recorder()
+    expect AddonApplyError:
+      discard migrateLegacyAgentState(addonState, legacy, "rpi2", "rpi2",
+        apply = recorder(r0))
+    check r0.calls.len == 0
+    let fpText = withPreBootstrapFingerprint(addonState)
     let r = Recorder()
     discard migrateLegacyAgentState(addonState, legacy, "rpi2", "rpi2",
       apply = recorder(r))
@@ -372,6 +395,7 @@ suite "migration of an agent that applied outside the switch":
     check o.agentRecord == AgentRecord(deploymentId: "hms-1-be4958",
       sequence: 3, migratedFrom: "66ac8b48")
     check o.agentSequence == 3 and not o.planOnly
+    check o.preBootstrapBase == fpText
     # `repro system addon migration-plan`: the same switch, plan only.
     discard planLegacyMigration(addonState, legacy, "rpi2", "rpi2",
       apply = recorder(r))
@@ -399,13 +423,22 @@ suite "migration of an agent that applied outside the switch":
         hostIdentity: "rpi2", profileText: "systemd.systemUnit {}\n"))
     writeCurrentGenerationId(legacy, "66ac8b48")
     check needsLegacyMigration(addonState, legacy)
+    # With the pre-bootstrap fingerprint in place, so the refusal below is
+    # the lost floor's and not decision 203's.
+    discard withPreBootstrapFingerprint(addonState)
     let r = Recorder()
-    expect AddonApplyError:
-      discard migrateLegacyAgentState(addonState, legacy, "rpi2", "rpi2",
-        apply = recorder(r))
-    expect AddonApplyError:
-      discard planLegacyMigration(addonState, legacy, "rpi2", "rpi2",
-        apply = recorder(r))
+    for plan in [false, true]:
+      var msg = ""
+      try:
+        if plan:
+          discard planLegacyMigration(addonState, legacy, "rpi2", "rpi2",
+            apply = recorder(r))
+        else:
+          discard migrateLegacyAgentState(addonState, legacy, "rpi2", "rpi2",
+            apply = recorder(r))
+      except AddonApplyError as e:
+        msg = e.msg
+      check "sequence floor" in msg and "is missing" in msg
     check r.calls.len == 0
     # Re-established, the migration records what the floor says.
     writeLastAppliedSequence(AgentConfig(target: "rpi2", stateDir: legacy), 4)

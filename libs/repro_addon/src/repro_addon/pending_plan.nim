@@ -96,6 +96,10 @@ type
     storedTargetRecorded*: bool
       ## The plan records ``storedTarget`` (an older build's plan does not;
       ## a replay of one falls back to the switch's purpose).
+    preBootstrapBase*: string
+      ## A migration's pre-bootstrap fingerprint (``pre-bootstrap.fingerprint``
+      ## in the plan; spec §13 decision 203), so its replay annotates the
+      ## adoptions as the migration would have. "" for every other switch.
 
 const
   PendingPlanHeader* = "# repro-addon-pending-plan v1"
@@ -187,6 +191,11 @@ proc writePendingPlan*(stateDir: string; p: PendingPlan) =
   writeFileNoFollow(dir / "from-user.profile", p.fromUserText, 0o600)
   writeFileNoFollow(dir / "from-own.profile", p.fromOwnText, 0o600)
   writeFileNoFollow(dir / "from-ledger", p.fromLedgerText, 0o600)
+  if p.preBootstrapBase.len > 0:
+    writeFileNoFollow(dir / "pre-bootstrap.fingerprint", p.preBootstrapBase,
+                      0o600)
+  else:
+    discard removeLeafNoFollow(dir / "pre-bootstrap.fingerprint")
   writeFileNoFollow(dir / "plan", renderPlanFile(p), 0o600)
 
 proc readPendingPlan*(stateDir: string): PendingPlan =
@@ -202,6 +211,8 @@ proc readPendingPlan*(stateDir: string): PendingPlan =
   if fileExists(dir / "from-own.profile"):
     result.fromOwnText = readFile(dir / "from-own.profile")
   result.fromLedgerText = readFile(dir / "from-ledger")
+  if fileExists(dir / "pre-bootstrap.fingerprint"):
+    result.preBootstrapBase = readFile(dir / "pre-bootstrap.fingerprint")
   parsePlanFile(readFile(dir / "plan"), result)
 
 proc pendingFromProfiles*(stateDir: string):
@@ -299,6 +310,7 @@ proc clearPendingPlan*(stateDir: string) =
   let dir = pendingPlanDir(stateDir)
   for f in ["plan", "target-own.profile", "target-user.profile",
             "from-user.profile", "from-own.profile", "from-ledger",
-            RefusedAtWriteFile, ConversionIntentFile]:
+            RefusedAtWriteFile, ConversionIntentFile,
+            "pre-bootstrap.fingerprint"]:
     discard removeLeafNoFollow(dir / f)
   discard removeEmptyDirNoFollow(dir)

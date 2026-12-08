@@ -2115,6 +2115,35 @@ proc egressObjects*(inp: Gen0Inputs): seq[OwnObject] =
 proc evidenceObjects*(inp: Gen0Inputs): seq[OwnObject]
   ## Below.
 
+proc agentObjects*(inp: Gen0Inputs;
+                   homeReadOnly = inp.omarchyHome.len > 0): seq[OwnObject] =
+  ## The deploy agent's objects (A8), in apply order: ``agent.conf``, its
+  ## hosts file, the apply unit, the egress observer when ``inp.egress``
+  ## names an ``nft``, the fetch unit and its timer. Bootstrap's and
+  ## ``agent-enrol``'s (§13 decision 210), from one renderer.
+  ## ``homeReadOnly``: an Omarchy base's apply unit reads the home (AR6);
+  ## ``agent-enrol``, which has no preflight, reads it from generation 0's
+  ## re-assert unit.
+  result.add(OwnObject(kind: ookEtcFile, path: AgentConfPath,
+                       content: renderAgentConf(inp.agent)))
+  if inp.agent.hosts.len > 0:
+    result.add(OwnObject(kind: ookEtcFile, path: AgentHostsPath,
+                         content: renderAgentHosts(inp.agent)))
+  result.add(OwnObject(kind: ookUnit, unit: AgentApplyUnit,
+    path: unitPath(AgentApplyUnit), content: agentApplyUnit(inp.reproExe,
+      homeReadOnly = homeReadOnly),
+    enabled: false))
+  let observed = inp.egress.nft.len > 0
+  if observed:
+    result.add(egressObjects(inp))
+  result.add(OwnObject(kind: ookUnit, unit: AgentFetchUnit,
+    path: unitPath(AgentFetchUnit),
+    content: agentFetchUnit(inp.reproExe, inp.agent, observed),
+    enabled: false))
+  result.add(OwnObject(kind: ookUnit, unit: AgentFetchTimer,
+    path: unitPath(AgentFetchTimer), content: agentFetchTimer(inp.agent),
+    enabled: true))
+
 proc generation0Objects*(inp: Gen0Inputs): seq[OwnObject] =
   ## The add-on's own objects, in apply order: the target first (the other
   ## units are wanted by it), the mount before the unit that is ordered
@@ -2165,25 +2194,7 @@ proc generation0Objects*(inp: Gen0Inputs): seq[OwnObject] =
     # The deploy agent's units (A8): present only on a host bootstrapped
     # with a target and manifest sources, so a host without them keeps the
     # generation 0 it had.
-    result.add(OwnObject(kind: ookEtcFile, path: AgentConfPath,
-                         content: renderAgentConf(inp.agent)))
-    if inp.agent.hosts.len > 0:
-      result.add(OwnObject(kind: ookEtcFile, path: AgentHostsPath,
-                           content: renderAgentHosts(inp.agent)))
-    result.add(OwnObject(kind: ookUnit, unit: AgentApplyUnit,
-      path: unitPath(AgentApplyUnit), content: agentApplyUnit(inp.reproExe,
-        homeReadOnly = inp.omarchyHome.len > 0),
-      enabled: false))
-    let observed = inp.egress.nft.len > 0
-    if observed:
-      result.add(egressObjects(inp))
-    result.add(OwnObject(kind: ookUnit, unit: AgentFetchUnit,
-      path: unitPath(AgentFetchUnit),
-      content: agentFetchUnit(inp.reproExe, inp.agent, observed),
-      enabled: false))
-    result.add(OwnObject(kind: ookUnit, unit: AgentFetchTimer,
-      path: unitPath(AgentFetchTimer), content: agentFetchTimer(inp.agent),
-      enabled: true))
+    result.add(agentObjects(inp))
   if inp.evidence.sinkAddress.len > 0:
     # The Evidence sink (A11): present only on a host bootstrapped with
     # one, so a host without it keeps the generation 0 it had.

@@ -380,8 +380,14 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     g.prepareBase()
     let (repro, sha) = g.installArtefact()
     record["artefactSha256"] = %sha
+    # Generation 0's pre-bootstrap fingerprint, which the migration checks
+    # every object it adopts against (§9, §13 decision 203): taken before
+    # bootstrap, put where the migration reads it.
+    writeFile(g.runDir / "pre-bootstrap.fingerprint", g.takeFingerprint(repro))
     let (ok, anchors) = g.bootstrapAddonWithAnchors(repro, step)
     if not ok: return fails
+    g.copyTo(g.runDir / "pre-bootstrap.fingerprint",
+             "/var/lib/repro/system/addon/pre-bootstrap.fingerprint")
     let signer = anchors.deploySignerKeys[0]
     let gen0 = g.currentGeneration()
     let caches0 = g.run("cat " & CachesConf)

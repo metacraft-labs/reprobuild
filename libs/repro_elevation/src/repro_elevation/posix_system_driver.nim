@@ -65,6 +65,7 @@ when defined(linux) or defined(macosx):
   import std/[os, osproc, streams]
   from std/posix import geteuid, getgrnam, getgrgid, lstat, Stat, Gid,
     S_ISLNK
+  import std/posix as posix
 elif defined(windows):
   import std/[os, osproc]
   # Windows-System-Resources Phase D: re-observe the live NTFS ACL
@@ -294,6 +295,64 @@ proc addOnToolLauncherLinkValid*(): bool =
       fileExists(expandSymlink(AddOnToolLauncherLink))
   else:
     false
+
+type
+  LauncherLinkRemoval* = enum
+    llrAbsent    ## nothing was at the path
+    llrUnlinked  ## a symbolic link was there (dangling or not) and is gone
+  LauncherLinkRefused* = object of CatchableError
+    ## Something other than a symbolic link occupies the launcher link's
+    ## path: not what the add-on writes there, so it is left in place.
+
+when defined(linux) or defined(macosx):
+  proc cRename(oldPath, newPath: cstring): cint {.importc: "rename",
+    header: "<stdio.h>".}
+    ## rename(2): atomic within a directory, never follows a link.
+
+proc unlinkAddOnToolLauncherLink*(path = AddOnToolLauncherLink):
+    LauncherLinkRemoval =
+  ## Remove the launcher link when the last ``linux.addOnTool`` leaves
+  ## (spec §4.1, §13 decision 204): only a symbolic link is removed, by
+  ## ``unlink(2)`` on the path itself, which never follows it -- its target
+  ## (the launcher beside an engine install, or nothing at all) is never
+  ## touched. A regular file, a directory or any other inode at the path is
+  ## refused (``LauncherLinkRefused``) and left as it is. The link is in no
+  ## ledger and no digest, before or after.
+  when defined(linux) or defined(macosx):
+    # The link is first renamed aside, then judged, then unlinked: what is
+    # unlinked is exactly the inode that was judged, whatever appears at the
+    # path meanwhile. A refused inode is renamed back.
+    var st: posix.Stat
+    if posix.lstat(path.cstring, st) != 0:
+      let err = osLastError()
+      if err.int32 == posix.ENOENT: return llrAbsent
+      raise newException(OSError, "lstat " & path & ": " & osErrorMsg(err))
+    let aside = parentDir(path) / (".repro-launcher-unlink." &
+                                   $getCurrentProcessId())
+    if cRename(path.cstring, aside.cstring) != 0:
+      let err = osLastError()
+      if err.int32 == posix.ENOENT: return llrAbsent
+      raise newException(OSError, "rename " & path & ": " & osErrorMsg(err))
+    if posix.lstat(aside.cstring, st) != 0:
+      raise newException(OSError, "lstat " & aside & ": " &
+        osErrorMsg(osLastError()))
+    if not posix.S_ISLNK(st.st_mode):
+      let what = if posix.S_ISDIR(st.st_mode): "a directory"
+                 elif posix.S_ISREG(st.st_mode): "a regular file"
+                 else: "not a symbolic link"
+      if cRename(aside.cstring, path.cstring) != 0:
+        raise newException(OSError, path & " is " & what & "; it was moved " &
+          "aside to " & aside & " and could not be moved back: " &
+          osErrorMsg(osLastError()))
+      raise newException(LauncherLinkRefused, path & " is " & what &
+        ", not the launcher link the add-on writes there; refusing to " &
+        "remove it (left in place)")
+    if posix.unlink(aside.cstring) != 0:
+      raise newException(OSError, "unlink " & aside & ": " &
+        osErrorMsg(osLastError()))
+    llrUnlinked
+  else:
+    raiseNotImplementedPlatform("linux.addOnTool launcher link removal")
 
 proc addOnToolDesiredDigestText*(op: PrivilegedOperation): string =
   doAssert op.kind == pokLinuxAddOnTool

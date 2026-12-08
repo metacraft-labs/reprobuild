@@ -33,6 +33,9 @@ import ./agent_checks
 import ./agent_record
 import ./attestation
 import ./mutations
+import ./fingerprint
+import ./handback_reannotate
+import ./prebootstrap_handback
 import ./static_tree
 from ./generation0 import StoreRoot
 
@@ -373,9 +376,28 @@ proc migrationOptions(stateDir, legacyStateDir, target,
   if gen.len == 0:
     raise newException(AddonApplyError, legacyStateDir & " holds no " &
       "current agent generation: nothing to migrate")
+  # §13 decision 203: the switch checks every object it adopts against
+  # generation 0's pre-bootstrap fingerprint, so it needs one that really
+  # is pre-bootstrap. Refused before anything is written otherwise.
+  let fpPath = preBootstrapFingerprintPath(stateDir)
+  if not fileExists(fpPath):
+    raise newException(AddonApplyError, "the migration needs generation " &
+      "0's pre-bootstrap fingerprint at " & fpPath & " (copy it there " &
+      "from the preflight evidence: `repro system addon fingerprint` " &
+      "taken before bootstrap) so that a hand-back deletes what the " &
+      "legacy agent created (spec §9, decision 203); nothing was written")
+  let fpText = readFile(fpPath)
+  let why = try:
+      preBootstrapMismatch(parseFingerprint(fpText),
+                           generation0LedgerOf(stateDir))
+    except CatchableError as e: e.msg
+  if why.len > 0:
+    raise newException(AddonApplyError, fpPath & " is not generation 0's " &
+      "pre-bootstrap fingerprint: " & why & "; nothing was written")
   let env = readGenerationEnvelope(pointerPath(legacyStateDir, gen))
   let last = legacyLastDeployment(legacyStateDir, target)
   AddonApplyOptions(stateDir: stateDir, hostIdentity: hostIdentity,
+    preBootstrapBase: fpText,
     userProfileText: env.profileText,
     agentSequence: last.sequence,
     agentRecord: AgentRecord(deploymentId: last.deploymentId,
@@ -394,10 +416,14 @@ proc migrateLegacyAgentState*(stateDir, legacyStateDir, target,
   ## that differs refuses the switch with nothing written, and the migration
   ## is retried by the next tick.
   let run = if apply != nil: apply else: defaultAddonApply()
+  # The options first: their refusals (no legacy generation, no or a
+  # post-bootstrap pre-bootstrap fingerprint) leave nothing written, the
+  # registry included.
+  let o = migrationOptions(stateDir, legacyStateDir, target, hostIdentity,
+                           legacySecretsDir)
   if legacySecretsDir.len > 0:
     registerLegacySecretsDir(stateDir, legacySecretsDir)
-  run(migrationOptions(stateDir, legacyStateDir, target, hostIdentity,
-                       legacySecretsDir))
+  run(o)
 
 proc planLegacyMigration*(stateDir, legacyStateDir, target,
                           hostIdentity: string;
