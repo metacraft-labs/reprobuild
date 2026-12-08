@@ -14197,7 +14197,13 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
   ## `REPROBUILD_PACKAGES_ROOT`, and (`operatorHomeAnchors`) per-user tool
   ## configuration. Inputs and source locations under them stay absolute;
   ## everything else is named relative to the recipe. Sorted, so the list is
-  ## a stable part of the edge's argv.
+  ## a stable part of the edge's argv, by the host-independent spelling of
+  ## each anchor (`recipeCompileKeyName`): sorted by physical path, the
+  ## action-cache root and the store root swapped places between two hosts
+  ## whose paths compare the other way, and the edge's portable key and its
+  ## identity directory differed for that alone (Edge-Derived-Identities.md
+  ## §7.2 step 2). Relocation matches an anchor in any order
+  ## (`relocatableName`), so the order is only the key's.
   var roots = @["/nix", "/etc", "/usr", "/proc", "/sys", "/dev", "/run",
     "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]
   if workDir.len > 0:
@@ -14247,7 +14253,11 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
     let normalized = os.normalizedPath(root)
     if normalized notin result:
       result.add(normalized)
-  result.sort()
+  let spelled = recipeCompileKeyName()
+  result.sort(proc (a, b: string): int =
+    result = cmp(spelled(a), spelled(b))
+    if result == 0:
+      result = cmp(a, b))
 
 proc publishIfChanged(path, content: string) =
   ## Write `content` to `path` unless it already holds exactly that, so a

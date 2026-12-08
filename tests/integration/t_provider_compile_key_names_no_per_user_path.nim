@@ -22,14 +22,19 @@
 ## never served across them.
 ##
 ## The property. A producer builds at ``<tmp>/a/proj`` with home
-## ``<tmp>/home-a`` and action cache ``<tmp>/ac-a``; a consumer builds a
-## byte-identical copy at ``<tmp>/b/deeper/still/proj`` with home
-## ``<tmp>/home-b/x`` and action cache ``<tmp>/elsewhere/ac-b``. Every path
+## ``<tmp>/home-a``, action cache ``<tmp>/ac-a`` and store root
+## ``<tmp>/st-a``; a consumer builds a byte-identical copy at
+## ``<tmp>/b/deeper/still/proj`` with home ``<tmp>/home-b/x``, action cache
+## ``<tmp>/elsewhere/ac-b`` and store root ``<tmp>/b-store/root``. Every path
 ## differs, and each differs in depth too, so a key that merely strips a
 ## prefix of the right length cannot pass. The recipe-relative edge's
-## ``portable-miss: weak=`` digest must be equal on both sides. Both builds
-## share this host's store root: a store-rooted tool whose bytes depend on
-## that root is a separate question, not this one.
+## ``portable-miss: weak=`` digest must be equal on both sides.
+##
+## The store roots are chosen so the two roots compare the other way on
+## each side: the producer's action cache sorts before its store root, the
+## consumer's after. The compile's relocation anchors were sorted by
+## physical path, so the two roots swapped places in its argv, and in the
+## identity directory named from it, on two such hosts.
 ##
 ## Positive control: editing the recipe on a third copy DOES change the
 ## weak digest, so equality is not a probe that cannot see the key move.
@@ -70,13 +75,15 @@ proc recipeRelativeWeak(output: string): string =
       return stripped[WeakPrefix.len .. ^1]
   ""
 
-proc buildAs(reproBin, projectRoot, home, actionCacheRoot: string):
+proc buildAs(reproBin, projectRoot, home, actionCacheRoot, storeRoot: string):
     tuple[output: string; exitCode: int] =
   createDir(home)
   createDir(actionCacheRoot)
+  createDir(storeRoot)
   let env = inheritedEnvTable()
   env["HOME"] = home
   env["REPRO_PORTABLE_CACHE"] = "1"
+  env["REPRO_STORE_ROOT"] = storeRoot
   let p = startProcess(reproBin,
     args = ["build", "--daemon=off", "--tool-provisioning=path",
       "--action-cache-root=" & actionCacheRoot, "--progress=quiet",
@@ -113,7 +120,7 @@ suite "the provider compile's portable key names no per-user path":
 
         let producer = buildAs(reproBin,
           project(tempRoot / "a" / "proj", RecipeSource),
-          tempRoot / "home-a", tempRoot / "ac-a")
+          tempRoot / "home-a", tempRoot / "ac-a", tempRoot / "st-a")
         let producerWeak = recipeRelativeWeak(producer.output)
         checkpoint("producer weak=" & producerWeak)
         if producer.exitCode != 0 or producerWeak.len == 0:
@@ -123,7 +130,8 @@ suite "the provider compile's portable key names no per-user path":
 
         let consumer = buildAs(reproBin,
           project(tempRoot / "b" / "deeper" / "still" / "proj", RecipeSource),
-          tempRoot / "home-b" / "x", tempRoot / "elsewhere" / "ac-b")
+          tempRoot / "home-b" / "x", tempRoot / "elsewhere" / "ac-b",
+          tempRoot / "b-store" / "root")
         let consumerWeak = recipeRelativeWeak(consumer.output)
         checkpoint("consumer weak=" & consumerWeak)
         if consumer.exitCode != 0 or consumerWeak != producerWeak:
@@ -134,7 +142,7 @@ suite "the provider compile's portable key names no per-user path":
         # Positive control: a different recipe is a different key.
         let edited = buildAs(reproBin,
           project(tempRoot / "c" / "proj", RecipeSource & "\n# control\n"),
-          tempRoot / "home-a", tempRoot / "ac-c")
+          tempRoot / "home-a", tempRoot / "ac-c", tempRoot / "st-a")
         let editedWeak = recipeRelativeWeak(edited.output)
         checkpoint("edited weak=" & editedWeak)
         check edited.exitCode == 0
