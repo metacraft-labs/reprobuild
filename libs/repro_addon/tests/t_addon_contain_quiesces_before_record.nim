@@ -120,7 +120,7 @@ suite "contain lets a running tick finish before it records":
     check r.already
     check b2.log.len == 0
 
-suite "contain stops the agent first, then ships (decision 51, 2026-12-08)":
+suite "an operator's containment stops the agent first, then ships (decision 51, 2026-12-08)":
   test "a ship that blocks does not keep the agent running":
     # The ship blocks until the units have been stopped: it only returns
     # once ``stop`` has run. With the ship first it would wait for ever; the
