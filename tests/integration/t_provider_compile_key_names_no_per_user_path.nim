@@ -36,6 +36,11 @@
 ## physical path, so the two roots swapped places in its argv, and in the
 ## identity directory named from it, on two such hosts.
 ##
+## The provider binary the producer's compile wrote must not contain the
+## producer's checkout path, nor the reprobuild checkout it was built
+## against: a binary that embeds either cannot be served to another
+## checkout (Caching-Architecture D4).
+##
 ## Positive control: editing the recipe on a third copy DOES change the
 ## weak digest, so equality is not a probe that cannot see the key move.
 
@@ -127,6 +132,24 @@ suite "the provider compile's portable key names no per-user path":
           checkpoint(producer.output)
         require producer.exitCode == 0
         require producerWeak.len > 0
+
+        # The compiled provider names no checkout either: with full stack
+        # trace paths it held the recipe's absolute path as line
+        # information, so the edge's output embedded the checkout and its
+        # record could not cross checkouts (Caching-Architecture D4).
+        var producerBinary = ""
+        for path in walkDirRec(tempRoot / "ac-a"):
+          if path.extractFilename == "project-provider":
+            producerBinary = path
+            break
+        checkpoint("producer binary: " & producerBinary)
+        require producerBinary.len > 0
+        let binaryBytes = readFile(producerBinary)
+        check (tempRoot / "a" / "proj") notin binaryBytes
+        # Nor the reprobuild checkout the compile builds against: its C
+        # sources' `__FILE__` held it until the compile mapped it away
+        # (`-ffile-prefix-map`).
+        check (repoRoot & "/") notin binaryBytes
 
         let consumer = buildAs(reproBin,
           project(tempRoot / "b" / "deeper" / "still" / "proj", RecipeSource),

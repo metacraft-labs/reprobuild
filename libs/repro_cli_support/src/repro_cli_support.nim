@@ -14063,7 +14063,10 @@ proc recipeCompileKeyName(): ProviderKeyNamer =
       var i = result.find(root)
       while i >= 0:
         let after = i + root.len
-        if after == result.len or result[after] in {'/', ':', ' ', '"'}:
+        # `=` ends the root in `-ffile-prefix-map=<root>=.`
+        # (`recipeRelativeProviderDefines`), `'` where `quoteShell` quoted it.
+        if after == result.len or
+            result[after] in {'/', ':', ' ', '"', '=', '\''}:
           result = result[0 ..< i] & label & result[after .. ^1]
           i = result.find(root, i + label.len)
         else:

@@ -12780,8 +12780,37 @@ proc recipeRelativeProviderDefines*(anchors: openArray[string]):
   ## (``repro_core/relocation.recipeSourceName``), outside ``anchors``.
   ## Hermetic-Builds-And-Path-Independence.md §"Engine-internal recipe
   ## compiles"; Provider-Runtime-Protocol-v1.md, "Paths in responses".
-  @["--define:reproRecipeRelative",
-    "--define:reproRecipeAnchors=" & anchors.join(":")]
+  ##
+  ## And `--excessiveStackTrace:off`: Nim then names a stack-trace frame by
+  ## the source file's name instead of its absolute path. With it on, the
+  ## binary held the absolute path of the recipe and of every module it
+  ## compiled, so the edge's output embedded the checkout and the library
+  ## roots, and Caching-Architecture D4 kept its record from crossing
+  ## checkouts (Edge-Derived-Identities.md §7.2 step 2). Only diagnostics
+  ## change: a frame reads `repro.nim(12) f` instead of
+  ## `/home/u/proj/repro.nim(12) f`.
+  ##
+  ## And a `-ffile-prefix-map=<anchor>=.` for each anchor that is not a host
+  ## system directory (the reprobuild checkout, the library directories,
+  ## the action-cache and store roots): the C sources compiled into the
+  ## provider (a vendored `blake3.c`, say) otherwise put their absolute
+  ## path into the binary through `__FILE__` in every `assert`, which D4
+  ## reads as an embedded root. Caching-Architecture D4 names this flag as
+  ## the route to a path-free C output. The system directories are left
+  ## alone: a store path there is bound by its NAR hash, not by D4.
+  result = @["--define:reproRecipeRelative",
+    "--define:reproRecipeAnchors=" & anchors.join(":"),
+    "--excessiveStackTrace:off"]
+  const systemRoots = ["/nix", "/etc", "/usr", "/proc", "/sys", "/dev",
+    "/run", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]
+  for anchor in anchors:
+    var system = false
+    for root in systemRoots:
+      if anchor == root or anchor.startsWith(root & "/"):
+        system = true
+        break
+    if not system and anchor.isAbsolute and anchor.len > 1:
+      result.add("--passC:" & quoteShell("-ffile-prefix-map=" & anchor & "=."))
 
 proc recipeRelativeCompileArgs*(command: openArray[string];
                                 modulePath: string): seq[string] =
@@ -13422,15 +13451,26 @@ proc compileProviderBinary*(modulePath, outputBinaryPath: string;
         extendedPath(plan.outputBinaryPath)))),
     executionResult: execution)
   if recipeRelative:
-    let recipeDir = parentDir(absolutePath(modulePath))
-    let absoluteModulePath = absolutePath(modulePath)
-    let anchors = @relocationAnchors
-    for source in result.inputSources.mitems:
-      source = relocatableName(source, recipeDir, anchors)
-    for input in result.compileEdge.declaredInputs.mitems:
-      input = relocatableName(input, recipeDir, anchors)
-    result.compilerCommand = recipeRelativeCompileArgs(
-      result.compilerCommand, absoluteModulePath)
+    # The edge's artifact is one of its declared outputs, shared with every
+    # copy of the recipe and, through the published-trace transport, with
+    # other hosts (Edge-Derived-Identities.md §7.2 step 2). It records no
+    # path of this host: the caller composes its own artifact from ITS plan
+    # (`publishRecipeRelativeProviderCompile`) and reads only the binary's
+    # fingerprint and the execution's status from this one, and lock
+    # refresh's durable check reads only the fingerprint. The compiler
+    # command, the sources, the edge and a successful compile's console
+    # text all named the action cache, the recipe and the library checkouts,
+    # so Caching-Architecture D4 kept the edge's record from crossing hosts.
+    # The binary is named relative to the edge's output directory.
+    result.outputBinaryPath = "provider" / extractFilename(plan.outputBinaryPath)
+    result.inputSources = @[]
+    result.compilerCommand = @[]
+    # A well-formed edge with nothing host-specific in it: the decoder
+    # rebuilds the edge from the recorded working directory, which must be a
+    # path (`.`, the edge's output directory).
+    result.compileEdge = providerCompileEdge([], result.outputBinaryPath, [],
+      interfaceFingerprint, plan.providerFingerprint, workDir = ".")
+    result.executionResult.output = ""
     if artifactPath.len > 0:
       writeProviderCompileArtifact(artifactPath, result)
     return
