@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22973,
-      "suite": 5406
+      "case": 22980,
+      "suite": 5407
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27351,
+      "nim-unittest": 27359,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28379,
+    "itemsTotal": 28387,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -528,29 +528,29 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22973,
-    "casesAddressableThroughTheSurface": 21651,
+    "caseCoveragePercent": 98.12,
+    "caseItemsInCatalog": 22980,
+    "casesAddressableThroughTheSurface": 21658,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22941,
+    "distinctCaseIdentities": 22948,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3491,
-      "compared": 3500,
+      "agree": 3492,
+      "compared": 3501,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3500,
+    "sourcesAddressableThroughTheSurface": 3501,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3508,
-    "trackedStaticCaseCount": 22067
+    "trackedNimSuiteSources": 3509,
+    "trackedStaticCaseCount": 22074
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "1adca3d22f471bc15212f9a3f3cca3cbccd5dbcd7cce9a8f083ae4fefef32ded"
+    "sha256": "34270cb068cf0f795a1646f27af42cb4334a9de088a791e25a1f824cc5cf4ca6"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3834,6 +3834,7 @@
     "tests/unit/t_env_tables_keep_one_path_on_windows.nim",
     "tests/unit/t_every_tool_profile_is_sealed.nim",
     "tests/unit/t_export_plan_carries_tool_ops.nim",
+    "tests/unit/t_extension_ladders_compose_the_sql_tables.nim",
     "tests/unit/t_failed_action_headline.nim",
     "tests/unit/t_false_declares_absence.nim",
     "tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim",

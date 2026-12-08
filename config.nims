@@ -184,6 +184,7 @@ let runquotaRoot = block:
 
 for libName in [
   "runquota_core",
+  "runquota_ladder",
   "runquota_codec",
   "runquota_protocol",
   "runquota_ipc",

@@ -565,8 +565,10 @@ jobs:
       # .github/sibling-repos, and scripts/run_tests.sh builds ../runquota.
       # Local clones let CI pick up sibling changes without waiting for a
       # flake.lock bump.
-      # The revision is read from .github/sibling-repos, the one record of it
-      # that flake.lock and repro.lock are held equal to. It is NOT a branch:
+      # The revision is read from repro.lock's ``runquota`` dep, which
+      # .github/sibling-repos lists bare (clone-siblings resolves a bare name
+      # from repro.lock) and which the recipe/lock consistency rules hold
+      # equal to flake.lock's ``runquota-src``. It is NOT a branch:
       # runquota develops on ``agents`` and reaches ``dev`` only by promotion,
       # so ``dev`` lags the pin and lacks modules this tree imports
       # (``runquota_core/measurement``), which fails every interface
@@ -575,9 +577,9 @@ jobs:
         id: runquota_pin
         timeout-minutes: 2
         run: |
-          rev="$(sed -n 's/^runquota=\([0-9a-f]\{40\}\)$/\1/p' .github/sibling-repos)"
-          if [ -z "$rev" ]; then
-            echo "::error::.github/sibling-repos has no 'runquota=<40-hex revision>' line" >&2
+          rev="$(sed -n 's/^ *{ name = "runquota", .* revision = "\([0-9a-f]\{40\}\)".*/\1/p' repro.lock)"
+          if [ "$(printf '%s\n' "$rev" | grep -c .)" != 1 ]; then
+            echo "::error::repro.lock has no single 'runquota' dep with a 40-hex revision" >&2
             exit 1
           fi
           echo "rev=$rev" >> "$GITHUB_OUTPUT"

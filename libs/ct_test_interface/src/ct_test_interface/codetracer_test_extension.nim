@@ -47,9 +47,16 @@
 ## complete generic row, and a runner that declares it may leave every
 ## column empty.
 ##
-## **NO RUNQUOTA DEPENDENCY**, for the same reason
-## ``test_execution_extension`` has none: pure identifiers, DDL text
-## and column names.
+## **NO RUNQUOTA CLIENT DEPENDENCY**, for the same reason
+## ``test_execution_extension`` has none: pure identifiers, the table's
+## ladder (RunQuota's import-free ``runquota_ladder`` data) and column
+## names.
+
+import runquota_ladder
+export runquota_ladder
+  # The ladder's types and their ``==`` are part of this module's API: a
+  # declarer that compares or inspects the ladder must not need to know
+  # which package defines them.
 
 const
   CodetracerTestExtensionId* = "codetracer_test"
@@ -69,30 +76,30 @@ proc registeredCodetracerTestName*(): string =
   ## columns that actually store it.
   CodetracerTestExtensionOwner & ".test.v" & $CodetracerTestSchemaVersion
 
-const codetracerTestCreateTable* = """
-create table ext_codetracer_test (
-  host_id text not null,
-  execution_id text not null,
-  recording_path text,
-  trace_id text,
-  trace_format_version text,
-  recorder text,
-  replay_ok integer,
-  protocol_aware integer,
-  run_name text,
-  body_hash text,
-  checkpoint_count integer,
-  status_disagreement text,
-  harness_error text,
-  primary key (host_id, execution_id),
-  foreign key (host_id, execution_id)
-    references executions (host_id, execution_id)
-);
-"""
-  ## Step 1 of the forward-only ladder: version 0 → version 1.
-
-proc codetracerTestMigrations*(): seq[string] =
-  @[codetracerTestCreateTable]
+proc codetracerTestMigrations*(): seq[LadderStep] =
+  ## The ladder, as data RunQuota composes into DDL (§"Domain Extensions"
+  ## → "Declarations are data"). ``[i]`` takes the table from version
+  ## ``i`` to ``i + 1``; the spine keys, the primary key and the foreign
+  ## key to ``executions`` are RunQuota's.
+  ##
+  ## Step 1 of the forward-only ladder: version 0 → version 1. Its
+  ## columns are the ones the SQL ladder created, type for type, so a
+  ## store that table already exists in records this ladder for it
+  ## (§"A table an older ladder created";
+  ## ``tests/unit/t_extension_ladders_compose_the_sql_tables.nim``).
+  ## Every column is nullable: see the module comment.
+  @[@[createTable([
+    ladderColumn("recording_path", lctText),
+    ladderColumn("trace_id", lctText),
+    ladderColumn("trace_format_version", lctText),
+    ladderColumn("recorder", lctText),
+    ladderColumn("replay_ok", lctInteger),
+    ladderColumn("protocol_aware", lctInteger),
+    ladderColumn("run_name", lctText),
+    ladderColumn("body_hash", lctText),
+    ladderColumn("checkpoint_count", lctInteger),
+    ladderColumn("status_disagreement", lctText),
+    ladderColumn("harness_error", lctText)])]]
 
 proc codetracerTestColumns*(): seq[string] =
   @["recording_path", "trace_id", "trace_format_version", "recorder",

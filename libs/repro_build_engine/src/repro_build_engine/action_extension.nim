@@ -31,6 +31,7 @@ import std/[algorithm, os, strutils]
 
 import repro_hash
 import repro_hash/blake3_policy
+import runquota_ladder
 
 const
   ReproActionExtensionId* = "repro_action"
@@ -100,46 +101,46 @@ proc registeredExtensionName*(): string =
   ReproActionExtensionOwner & "." & ReproActionExtensionId.replace("repro_", "") &
     ".v" & $ReproActionSchemaVersion
 
-const reproActionCreateTable* = """
-create table ext_repro_action (
-  host_id text not null,
-  execution_id text not null,
-  action_id text not null,
-  action_kind text not null,
-  compatibility_key text not null,
-  cache_outcome text not null,
-  cache_miss_reason text,
-  weak_fingerprint text not null,
-  strong_fingerprint text,
-  pool text,
-  pool_units integer not null,
-  output_bytes integer not null,
-  substituted integer not null,
-  tool_kind text,
-  tool_identity text,
-  declared_inputs integer not null,
-  declared_outputs integer not null,
-  depfile_inputs integer not null,
-  monitor_reads integer not null,
-  monitor_writes integer not null,
-  monitor_probes integer not null,
-  primary key (host_id, execution_id),
-  foreign key (host_id, execution_id)
-    references executions (host_id, execution_id)
-);
-"""
-  ## Step 1 of the forward-only ladder: version 0 → version 1.
+proc reproActionMigrations*(): seq[LadderStep] =
+  ## The ladder, as data RunQuota composes into DDL (§"Domain Extensions"
+  ## → "Declarations are data"): a product never writes the SQL for its
+  ## table. ``[i]`` takes the table from version ``i`` to ``i + 1``, so the
+  ## sequence length IS the highest version this client can ask for; a
+  ## declaration naming a version with no step for it is refused by
+  ## RunQuota rather than approximated.
   ##
-  ## Keyed on the two spine columns and carrying the foreign key to
-  ## ``executions``, which is the shape RunQuota's own gate checks inside
-  ## the same transaction as this statement.
-
-proc reproActionMigrations*(): seq[string] =
-  ## The ladder. ``[i]`` takes the table from version ``i`` to ``i + 1``,
-  ## so the sequence length IS the highest version this client can ask
-  ## for; a declaration naming a version with no step for it is refused
-  ## by RunQuota rather than approximated.
-  @[reproActionCreateTable]
+  ## Step 1 of the forward-only ladder: version 0 → version 1. The two
+  ## spine key columns (``host_id``, ``execution_id``), the primary key on
+  ## them and the foreign key to ``executions`` are RunQuota's and are
+  ## composed by it, so the shape RunQuota's own gate checks holds by
+  ## construction.
+  ##
+  ## THESE COLUMNS ARE THE ONES THE SQL LADDER CREATED, TYPE FOR TYPE AND
+  ## ``not null`` FOR ``not null``. Stores created before ladders were data
+  ## keep that table, and RunQuota records this ladder for it only when
+  ## the steps compose exactly the columns it has (§"A table an older
+  ## ladder created"); ``tests/unit/t_extension_ladders_compose_the_sql_tables.nim``
+  ## holds the old DDL and checks the composition against it.
+  @[@[createTable([
+    ladderColumn("action_id", lctText, required = true),
+    ladderColumn("action_kind", lctText, required = true),
+    ladderColumn("compatibility_key", lctText, required = true),
+    ladderColumn("cache_outcome", lctText, required = true),
+    ladderColumn("cache_miss_reason", lctText),
+    ladderColumn("weak_fingerprint", lctText, required = true),
+    ladderColumn("strong_fingerprint", lctText),
+    ladderColumn("pool", lctText),
+    ladderColumn("pool_units", lctInteger, required = true),
+    ladderColumn("output_bytes", lctInteger, required = true),
+    ladderColumn("substituted", lctInteger, required = true),
+    ladderColumn("tool_kind", lctText),
+    ladderColumn("tool_identity", lctText),
+    ladderColumn("declared_inputs", lctInteger, required = true),
+    ladderColumn("declared_outputs", lctInteger, required = true),
+    ladderColumn("depfile_inputs", lctInteger, required = true),
+    ladderColumn("monitor_reads", lctInteger, required = true),
+    ladderColumn("monitor_writes", lctInteger, required = true),
+    ladderColumn("monitor_probes", lctInteger, required = true)])]]
 
 proc reproActionColumns*(): seq[string] =
   @["action_id", "action_kind", "compatibility_key", "cache_outcome",

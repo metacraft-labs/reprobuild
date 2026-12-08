@@ -3298,6 +3298,7 @@ tests/unit/t_engine_built_actions_key_their_argv.nim	nim	10
 tests/unit/t_env_tables_keep_one_path_on_windows.nim	nim	13
 tests/unit/t_every_tool_profile_is_sealed.nim	nim	6
 tests/unit/t_export_plan_carries_tool_ops.nim	nim	4
+tests/unit/t_extension_ladders_compose_the_sql_tables.nim	nim	7
 tests/unit/t_failed_action_headline.nim	nim	3
 tests/unit/t_false_declares_absence.nim	nim	1
 tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim	nim	2

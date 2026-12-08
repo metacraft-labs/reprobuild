@@ -3304,9 +3304,13 @@ proc extReal*(value: float64): ExtensionCellWire = wireReal(value)
 proc declareRunQuotaExtension*(session: ReproRunQuotaSession;
                                extensionId, owner: string;
                                schemaVersion: int64;
-                               migrations: openArray[string]): string =
+                               migrations: openArray[LadderStep]): string =
   ## Registers the extension, returning "" on acceptance and the daemon's
   ## refusal otherwise.
+  ##
+  ## ``migrations`` is the table's ladder AS DATA (``runquota_ladder``):
+  ## RunQuota composes the DDL from it, and a product sends no SQL
+  ## (RunQuota-Observation-Store §"Declarations are data").
   ##
   ## A REFUSAL IS RETURNED, NOT RAISED. Capture must degrade rather than
   ## fail (OS-4): a daemon that will not store this schema is a reason to

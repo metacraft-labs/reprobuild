@@ -411,7 +411,18 @@ nim-stackable-hooks
 # outside the command (RQSP minor 24), and the daemon then caps it as a
 # command with no recorded maximum. Cargo edges send it, so an up-to-date
 # cargo run no longer teaches a cap that kills the next compile.
-runquota=810c7910f85524cc9c2943df83137fce2917ce72
+# Moved to f3ef47f (2026-12-07), runquota's `agents` tip, with `runquota-src`
+# in flake.lock: extension declarations are data (90ff8d0, `runquota_ladder`,
+# which f3ef47f lists in its libs/libraries.txt and config.nims now puts on
+# the path), so this repository's declarers send `LadderStep` ladders instead
+# of SQL; and a nested run/acquire/jobserver clamps --mem to its parent's
+# memory (RUNQUOTA_PARENT_MEMORY_BYTES) instead of being denied. Its
+# flake.lock moves nim-shm-lease to 41089ce (below).
+# Listed bare since f3ef47f: reprobuild-test-adapters 623455d declares
+# runquota as a sibling, so repro.lock now pins it (with nim-shm-lease and
+# nim-shm-queue) and the clone is taken at repro.lock's revision, which the
+# recipe/lock consistency rules hold equal to `runquota-src` in flake.lock.
+runquota
 # Moved to 803a4fa (2026-11-22), nim-shm-gset's `agents` tip, with
 # `nim-shm-gset-src` in flake.nix and flake.lock: a reader handle stops
 # probing a retired shard on every walk. fc0c744 (a flatten never drains the
@@ -458,8 +469,11 @@ nim-confutils=7ac80e942f9d63fd58097c356ef5c64fa2987109
 # Moved c0ba8f7 -> 61c1b3b (2026-12-01) with the runquota pin above;
 # c0ba8f7 is an ancestor. Moved 61c1b3b -> 9e1cd2b (2026-12-07) with the
 # runquota pin above (db54aaf); 61c1b3b is an ancestor. 19a616f's flake.lock
-# already named 6e771af, which this pin had not followed.
-nim-shm-lease=9e1cd2b45860806a149e04e21d7036314ce486c7
+# already named 6e771af, which this pin had not followed. Moved 9e1cd2b ->
+# 41089ce (2026-12-07) with the runquota pin above (f3ef47f); 9e1cd2b is an
+# ancestor. Listed bare since 41089ce, with runquota above: repro.lock pins
+# it, and the clone is taken at repro.lock's revision.
+nim-shm-lease
 
 # The shared-actions repo, declared here as an ordinary sibling (GitHub
 # materialises a `uses: metacraft-labs/metacraft-github-actions/...@dev`

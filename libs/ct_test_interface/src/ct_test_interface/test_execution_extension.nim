@@ -24,12 +24,16 @@
 ## milestone that makes that question expensive to get wrong is M20,
 ## which adds the second runner.
 ##
-## **NO RUNQUOTA DEPENDENCY.** This module is pure data: identifiers,
-## DDL text and column names. It is imported by the reporter that
-## speaks RQSP and, in M20, by a runner in another repository that
-## must declare the IDENTICAL triple. Keeping it free of the client
-## library is what lets a second runner reuse it without inheriting
-## reprobuild's transport.
+## **NO RUNQUOTA CLIENT DEPENDENCY.** This module is pure data:
+## identifiers, the table's ladder and column names. It is imported by
+## the reporter that speaks RQSP and, in M20, by a runner in another
+## repository that must declare the IDENTICAL triple. Keeping it free of
+## the client library is what lets a second runner reuse it without
+## inheriting reprobuild's transport. Its one import is
+## ``runquota_ladder``, RunQuota's import-free description of a ladder
+## as data (§"Declarations are data"), which depends on nothing but the
+## Nim standard library: a ladder is RunQuota's data type, so spelling it
+## here in a type of our own would be a second definition to drift.
 ##
 ## **THE REGISTERED ID IS DECOMPOSED, NOT SPELLED**, exactly as
 ## ``ext_repro_action``'s is: RunQuota's registry composes the table
@@ -37,6 +41,12 @@
 ## ``isStorableIdentifier`` admits ``[a-z][a-z0-9_]*`` only and a dotted
 ## rendering such as ``reprobuild.test-execution.v1`` cannot be an id.
 ## The three parts are the three columns the registry already has.
+
+import runquota_ladder
+export runquota_ladder
+  # The ladder's types and their ``==`` are part of this module's API: a
+  # declarer that compares or inspects the ladder must not need to know
+  # which package defines them.
 
 const
   TestExecutionExtensionId* = "test_execution"
@@ -59,8 +69,9 @@ const
   TestExecutionStatuses* = [
     "pass", "fail", "skip", "xfail", "xpass", "leak", "timeout"]
     ## The ``status`` vocabulary, verbatim from §"Generic test-execution
-    ## extension". Enforced in the DDL below by a ``check`` constraint,
-    ## so a runner that invents an eighth value is refused by the store
+    ## extension". Enforced by the table through the ``status`` column's
+    ## allowed values in the ladder below, which RunQuota composes into a
+    ## ``check`` constraint, so a runner that invents an eighth value is refused by the store
     ## rather than silently widening the vocabulary for everyone else.
 
 proc registeredTestExecutionName*(): string =
@@ -68,27 +79,31 @@ proc registeredTestExecutionName*(): string =
   ## columns that actually store it.
   TestExecutionExtensionOwner & ".test-execution.v" & $TestExecutionSchemaVersion
 
-const testExecutionCreateTable* = """
-create table ext_test_execution (
-  host_id text not null,
-  execution_id text not null,
-  test_id text not null,
-  suite text,
-  status text not null
-    check (status in
-      ('pass', 'fail', 'skip', 'xfail', 'xpass', 'leak', 'timeout')),
-  duration_ms integer,
-  attempt integer not null,
-  retry_of text,
-  error_message text,
-  skip_reason text,
-  stdout_len integer,
-  stderr_len integer,
-  primary key (host_id, execution_id),
-  foreign key (host_id, execution_id)
-    references executions (host_id, execution_id)
-);
-"""
+proc statusAllowedValues(): seq[LadderValue] =
+  ## The ``status`` column's allowed values, built from the shared
+  ## vocabulary so the constraint and ``TestExecutionStatuses`` are one
+  ## list rather than two that must agree.
+  for status in TestExecutionStatuses:
+    result.add(ladderText(status))
+
+proc testExecutionMigrations*(): seq[LadderStep] =
+  ## The ladder, as data RunQuota composes into DDL (§"Domain Extensions"
+  ## → "Declarations are data"): no runner writes the SQL for this table.
+  ## ``[i]`` takes the table from version ``i`` to ``i + 1``, so the
+  ## sequence length IS the highest version a client can ask for; a
+  ## declaration naming a version with no step for it is refused by
+  ## RunQuota rather than approximated. The two spine key columns, the
+  ## primary key on them and the foreign key to ``executions`` are
+  ## RunQuota's and are composed by it.
+  ##
+  ## THESE COLUMNS ARE THE ONES THE SQL LADDER CREATED, TYPE FOR TYPE,
+  ## ``not null`` FOR ``not null`` AND WITH THE SAME ``status`` CHECK.
+  ## Stores created before ladders were data keep that table, and RunQuota
+  ## records this ladder for it only when the steps compose exactly the
+  ## columns it has (§"A table an older ladder created");
+  ## ``tests/unit/t_extension_ladders_compose_the_sql_tables.nim`` holds
+  ## the old DDL and checks the composition against it.
+  ##
   ## Step 1 of the forward-only ladder: version 0 → version 1.
   ##
   ## ``suite`` IS NULLABLE because a suite-less case is a real case —
@@ -123,13 +138,18 @@ create table ext_test_execution (
   ## the split. Writing 0 into ``stderr_len`` there would state that the
   ## test wrote nothing to stderr, and no reader could tell that claim
   ## apart from a test that genuinely wrote nothing.
-
-proc testExecutionMigrations*(): seq[string] =
-  ## The ladder. ``[i]`` takes the table from version ``i`` to ``i + 1``,
-  ## so the sequence length IS the highest version a client can ask for;
-  ## a declaration naming a version with no step for it is refused by
-  ## RunQuota rather than approximated.
-  @[testExecutionCreateTable]
+  @[@[createTable([
+    ladderColumn("test_id", lctText, required = true),
+    ladderColumn("suite", lctText),
+    ladderColumn("status", lctText, required = true).withAllowed(
+      statusAllowedValues()),
+    ladderColumn("duration_ms", lctInteger),
+    ladderColumn("attempt", lctInteger, required = true),
+    ladderColumn("retry_of", lctText),
+    ladderColumn("error_message", lctText),
+    ladderColumn("skip_reason", lctText),
+    ladderColumn("stdout_len", lctInteger),
+    ladderColumn("stderr_len", lctInteger)])]]
 
 proc testExecutionColumns*(): seq[string] =
   ## Every column a row carries, in the order the row values are built.

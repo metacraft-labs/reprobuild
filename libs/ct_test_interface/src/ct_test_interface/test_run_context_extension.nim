@@ -52,8 +52,15 @@
 ## no history returns *unknown* rather than zero". The same rule applies
 ## one field down.
 ##
-## **NO RUNQUOTA DEPENDENCY**, for the reason its two neighbours have
-## none: identifiers, DDL text and column names only.
+## **NO RUNQUOTA CLIENT DEPENDENCY**, for the reason its two neighbours
+## have none: identifiers, the table's ladder (RunQuota's import-free
+## ``runquota_ladder`` data) and column names only.
+
+import runquota_ladder
+export runquota_ladder
+  # The ladder's types and their ``==`` are part of this module's API: a
+  # declarer that compares or inspects the ladder must not need to know
+  # which package defines them.
 
 const
   TestRunContextExtensionId* = "test_run_context"
@@ -67,26 +74,25 @@ proc registeredTestRunContextName*(): string =
   TestRunContextExtensionOwner & ".test-run-context.v" &
     $TestRunContextSchemaVersion
 
-const testRunContextCreateTable* = """
-create table ext_test_run_context (
-  host_id text not null,
-  execution_id text not null,
-  git_commit text,
-  git_branch text,
-  primary key (host_id, execution_id),
-  foreign key (host_id, execution_id)
-    references executions (host_id, execution_id)
-);
-"""
-  ## Step 1 of the forward-only ladder: version 0 → version 1.
+proc testRunContextMigrations*(): seq[LadderStep] =
+  ## The ladder, as data RunQuota composes into DDL (§"Domain Extensions"
+  ## → "Declarations are data"). ``[i]`` takes the table from version
+  ## ``i`` to ``i + 1``; the spine keys, the primary key and the foreign
+  ## key to ``executions`` are RunQuota's.
+  ##
+  ## Step 1 of the forward-only ladder: version 0 → version 1. Its
+  ## columns are the ones the SQL ladder created, type for type, so a
+  ## store that table already exists in records this ladder for it
+  ## (§"A table an older ladder created";
+  ## ``tests/unit/t_extension_ladders_compose_the_sql_tables.nim``).
   ##
   ## BOTH COLUMNS ARE NULLABLE. A detached HEAD has a commit and no
   ## branch; a source tree that is not a working copy at all has neither.
   ## Writing "" for either would be a claim ("the branch is named ''")
   ## that no reader could tell apart from a measurement.
-
-proc testRunContextMigrations*(): seq[string] =
-  @[testRunContextCreateTable]
+  @[@[createTable([
+    ladderColumn("git_commit", lctText),
+    ladderColumn("git_branch", lctText)])]]
 
 proc testRunContextColumns*(): seq[string] =
   ## Every column a row carries, in the order the row values are built.

@@ -25,13 +25,18 @@
 ## become the de facto generic one without ever being designed as such."
 ##
 ## NO MOCKS. The subjects are the schema modules themselves — the exact
-## constants and DDL that the reporter hands to ``runquotad``, not a copy
-## of them.
+## constants and ladders that the reporter hands to ``runquotad``, not a
+## copy of them — and the DDL RunQuota's own composer (``runquota_ladder``)
+## makes of those ladders, which is the text a store runs.
 
 import std/[sequtils, strutils, unittest]
 
+# ``runquota_ladder`` (the ladder types and RunQuota's composer) comes
+# through ``ct_test_interface``, which re-exports it.
 import ct_test_interface/test_execution_extension
 import ct_test_interface/codetracer_test_extension
+
+import ./extension_ddl_support
 
 const SpecifiedGenericColumns = [
   "test_id", "suite", "status", "duration_ms", "attempt", "retry_of",
@@ -51,21 +56,35 @@ const FrameworkSpecificTokens = [
   ## A generic column whose name contains any of them is a column some
   ## other runner cannot fill.
 
-proc notNullColumns(ddl: string): seq[string] =
-  ## The columns a ``create table`` marks ``not null``.
-  ##
-  ## Read out of the DDL TEXT rather than restated as a list, because the
-  ## DDL is what RunQuota executes: a list would let the two drift and
-  ## the test would then be asserting against its own copy.
-  for rawLine in ddl.splitLines():
-    let line = rawLine.strip()
-    if line.len == 0 or line.startsWith("create table") or
-        line.startsWith("primary key") or line.startsWith("foreign key") or
-        line.startsWith("references") or line.startsWith(")") or
-        line.startsWith("check ") or line.startsWith("('"):
-      continue
-    if "not null" in line:
-      result.add(line.split(' ')[0])
+proc composedDdl(extensionId: string; steps: openArray[LadderStep];
+                 version: int64): string =
+  ## The DDL RunQuota composes for the first ``version`` steps: the text a
+  ## store runs when it creates the table from nothing.
+  composeSteps(extensionId, steps, 0, int(version)).join("\n")
+
+let
+  testExecutionDdl = composedDdl(TestExecutionExtensionId,
+    testExecutionMigrations(), TestExecutionSchemaVersion)
+    ## The DDL RunQuota composes from the generic ladder. The ``not null``
+    ## columns and the ``status`` constraint are read out of this TEXT
+    ## rather than restated as a list, because it is what the store runs:
+    ## a list would let the two drift and the test would then be asserting
+    ## against its own copy.
+  codetracerTestDdl = composedDdl(CodetracerTestExtensionId,
+    codetracerTestMigrations(), CodetracerTestSchemaVersion)
+
+proc declaredColumn(steps: openArray[LadderStep]; name: string): LadderColumn =
+  ## The column ``name`` as the ladder declares it.
+  for step in steps:
+    for op in step:
+      case op.kind
+      of lokCreateTable:
+        for column in op.columns:
+          if column.name == name: return column
+      of lokAddColumn:
+        if op.column.name == name: return op.column
+      of lokCreateIndex: discard
+  raise newException(KeyError, "the ladder declares no column " & name)
 
 proc isStorableIdentifier(name: string): bool =
   ## RunQuota's own rule, restated: an extension id becomes a table name
@@ -116,14 +135,14 @@ suite "M19 generic test layer is framework-neutral":
     # ``not null`` in the generic table that is not one of the three
     # universal facts would make the generic layer demand something a
     # second runner may not have.
-    let genericRequired = notNullColumns(testExecutionCreateTable)
+    let genericRequired = notNullColumns(testExecutionDdl)
     check genericRequired == @["host_id", "execution_id", "test_id", "status",
       "attempt"]
     for name in testExecutionRequiredColumns():
       check name in genericRequired
       check name notin codetracerTestColumns()
 
-    let specificRequired = notNullColumns(codetracerTestCreateTable)
+    let specificRequired = notNullColumns(codetracerTestDdl)
     # Only the two spine key columns, which are RunQuota's and not
     # CodeTracer's. Every CodeTracer fact is optional.
     check specificRequired == @["host_id", "execution_id"]
@@ -131,19 +150,26 @@ suite "M19 generic test layer is framework-neutral":
       check name notin specificRequired
 
   test "the status vocabulary is the specification's seven and no more":
-    # Enforced in the DDL by a ``check`` constraint, so a runner that
-    # invents an eighth value is refused by the store rather than
-    # silently widening the vocabulary for every other runner.
-    for status in TestExecutionStatuses:
-      check ("'" & status & "'") in testExecutionCreateTable
+    # Enforced by the ``status`` column's allowed values, which RunQuota
+    # composes into a ``check`` constraint, so a runner that invents an
+    # eighth value is refused by the store rather than silently widening
+    # the vocabulary for every other runner.
     check TestExecutionStatuses.len == 7
-    # And nothing else got in: the constraint list has exactly seven
-    # quoted members.
-    let constraintStart = testExecutionCreateTable.find("status in")
+    let status = testExecutionMigrations().declaredColumn("status")
+    var allowed: seq[LadderValue] = @[]
+    for value in TestExecutionStatuses:
+      allowed.add(ladderText(value))
+    check status.allowed == allowed
+    check status.required
+    for value in TestExecutionStatuses:
+      check ("'" & value & "'") in testExecutionDdl
+    # And nothing else got in: the composed constraint list has exactly
+    # seven quoted members.
+    let constraintStart = testExecutionDdl.find("status in")
     check constraintStart >= 0
-    let constraintEnd = testExecutionCreateTable.find(")", constraintStart)
+    let constraintEnd = testExecutionDdl.find(")", constraintStart)
     check constraintEnd > constraintStart
-    let constraint = testExecutionCreateTable[constraintStart .. constraintEnd]
+    let constraint = testExecutionDdl[constraintStart .. constraintEnd]
     check constraint.count('\'') == TestExecutionStatuses.len * 2
 
   test "both tables have the shape RunQuota's own gate requires":
@@ -151,10 +177,20 @@ suite "M19 generic test layer is framework-neutral":
     # keyed on the two spine columns and carries a foreign key to
     # ``executions``. A table that fails it is REFUSED, which turns into
     # silent capture-off at run time; asserting it here names the table.
-    for ddl in [testExecutionCreateTable, codetracerTestCreateTable]:
-      check "primary key (host_id, execution_id)" in ddl
-      check "foreign key (host_id, execution_id)" in ddl
-      check "references executions (host_id, execution_id)" in ddl
+    # RunQuota composes the keys from any ladder, so this checks the text
+    # a store runs rather than anything the ladder could get wrong.
+    for ddl in [testExecutionDdl, codetracerTestDdl]:
+      checkpoint(ddl)
+      let items = tableDefinitions(ddl)
+      check "primary key(host_id, execution_id)" in items
+      check "foreign key(host_id, execution_id) references " &
+        "executions(host_id, execution_id)" in items
+    # And each ladder keeps every rule RunQuota checks before composing,
+    # without which it is refused ``refused-format`` and writes no row.
+    check ladderRefusal(TestExecutionExtensionId, testExecutionMigrations(),
+      int(TestExecutionSchemaVersion)) == ""
+    check ladderRefusal(CodetracerTestExtensionId, codetracerTestMigrations(),
+      int(CodetracerTestSchemaVersion)) == ""
 
   test "the registry triples are storable and distinct":
     check isStorableIdentifier(TestExecutionExtensionId)
@@ -182,19 +218,25 @@ suite "M19 generic test layer is framework-neutral":
     # highest storable version.
     check testExecutionMigrations().len == int(TestExecutionSchemaVersion)
     check codetracerTestMigrations().len == int(CodetracerTestSchemaVersion)
-    check testExecutionMigrations()[0] == testExecutionCreateTable
-    check codetracerTestMigrations()[0] == codetracerTestCreateTable
+    # Step 0 creates the table, and creates it once.
+    check testExecutionMigrations()[0][0].kind == lokCreateTable
+    check codetracerTestMigrations()[0][0].kind == lokCreateTable
 
   test "the DDL declares every column the row builder sends":
     # A column in the seq but not in the table is an insert that fails
     # silently — the row write is one buffered frame with no reply, so
     # nothing anywhere would say so.
+    let genericDeclared = columnDefinitions(testExecutionDdl).mapIt(
+      it.split(' ')[0])
+    let specificDeclared = columnDefinitions(codetracerTestDdl).mapIt(
+      it.split(' ')[0])
     for name in testExecutionColumns():
-      check ("\n  " & name & " ") in testExecutionCreateTable
+      check name in genericDeclared
     for name in codetracerTestColumns():
-      check ("\n  " & name & " ") in codetracerTestCreateTable
+      check name in specificDeclared
     # And the converse: no column in the table that the builder never
     # sends, which would be a column that is NULL in every row forever.
-    let declared = notNullColumns(testExecutionCreateTable)
-    check declared.allIt(it in (@["host_id", "execution_id"] &
+    check genericDeclared.allIt(it in (@["host_id", "execution_id"] &
       testExecutionColumns()))
+    check specificDeclared.allIt(it in (@["host_id", "execution_id"] &
+      codetracerTestColumns()))
