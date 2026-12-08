@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22915,
-      "suite": 5391
+      "case": 22928,
+      "suite": 5394
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27278,
+      "nim-unittest": 27294,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28306,
+    "itemsTotal": 28322,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -268,6 +268,51 @@
         {
           "file": "tests/e2e/m76/t_integration_stow_byte_identical_target_is_cache_hit.nim",
           "startLine": 242
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim::a-refused-runquota-endpoint-does-not-blame-the-recipe::connect:-the-endpoint's-socket-refuses-a-connection",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 377
+        },
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 402
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim::a-refused-runquota-endpoint-does-not-blame-the-recipe::group:-a-directory-only-a-group-this-process-lacks-may-search",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 385
+        },
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 404
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim::a-refused-runquota-endpoint-does-not-blame-the-recipe::stat:-the-endpoint's-directory-refuses-a-search",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 369
+        },
+        {
+          "file": "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
+          "startLine": 400
         }
       ]
     },
@@ -484,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 22915,
-    "casesAddressableThroughTheSurface": 21593,
-    "collidingIdentities": 27,
-    "distinctCaseIdentities": 22886,
+    "caseItemsInCatalog": 22928,
+    "casesAddressableThroughTheSurface": 21606,
+    "collidingIdentities": 30,
+    "distinctCaseIdentities": 22896,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3481,
-      "compared": 3490,
+      "agree": 3482,
+      "compared": 3491,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3490,
+    "sourcesAddressableThroughTheSurface": 3491,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3498,
-    "trackedStaticCaseCount": 22009
+    "trackedNimSuiteSources": 3499,
+    "trackedStaticCaseCount": 22022
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "1a309e45cbfa54b4eb8f5161c374f9e9efc81159b343e0490fb4e6f5ae546183"
+    "sha256": "1adca3d22f471bc15212f9a3f3cca3cbccd5dbcd7cce9a8f083ae4fefef32ded"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2523,6 +2568,7 @@
     "tests/integration/t_a_read_outside_the_logical_roots_stays_local.nim",
     "tests/integration/t_a_recipe_sdk_older_than_the_gate_engine_says_so.nim",
     "tests/integration/t_a_refreshed_flake_pin_carries_what_nix_would_write.nim",
+    "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
     "tests/integration/t_a_refused_volatile_root_is_never_certified.nim",
     "tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim",
     "tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim",
