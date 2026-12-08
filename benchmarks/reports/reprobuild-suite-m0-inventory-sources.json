@@ -47044,7 +47044,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_a_refused_class_socket_stops_the_build.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

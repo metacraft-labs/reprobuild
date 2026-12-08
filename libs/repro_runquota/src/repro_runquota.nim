@@ -2875,6 +2875,13 @@ type
       ## directory on its path), the one class refusal that depends on
       ## which process connects (`runQuotaRefusedByCredentials`). Never
       ## set for a path the client's own trust check refused.
+    classCause*: ClassRefusalCause
+      ## `refClassRefused` only: why the class could not be reached, as the
+      ## client read it from the connect that failed
+      ## (`ClassSocketRefusedError.cause`), or as `runQuotaFailureUnderClass`
+      ## reads it from a failure the client did not classify. The hint
+      ## follows it (`runQuotaFailureHint`), as RunQuota's own launchers'
+      ## does (`runquota_client.failureHint`).
 
   ReproRunQuotaConnectError* = object of ReproRunQuotaError
     ## ``openRunQuotaSession`` could not get a session; ``failure`` says why.
@@ -2922,7 +2929,8 @@ proc runQuotaClassNamed(): string =
   getEnv(RunQuotaClassEnvVar).strip()
 
 proc runQuotaFailureUnderClass*(failure: RunQuotaEndpointFailure;
-                                className = runQuotaClassNamed()):
+                                className = runQuotaClassNamed();
+                                daemonRefused = false):
     RunQuotaEndpointFailure =
   ## `failure` as it stands once `className` is named: a class refusal
   ## (`refClassRefused`), whatever the failure was, because work that asked
@@ -2932,13 +2940,39 @@ proc runQuotaFailureUnderClass*(failure: RunQuotaEndpointFailure;
   ## this process lacks and the per-user daemon still declines a request it
   ## cannot serve under its own credentials. Unchanged with no class, or
   ## when it already is a class refusal.
+  ##
+  ## Its cause (`classCause`) is read from the failure as the client reads
+  ## a connect's (`runquota_client.tryConnectDefault` does the same): the
+  ## kernel's refusal is `crcKernelDenied`, a failed trust check
+  ## `crcUntrusted`, a daemon that answered no (`daemonRefused`: an RQSP
+  ## `Error`, such as a registration refused for a class the host does not
+  ## declare) `crcDaemonRefused`, and everything else `crcNoAnswer`.
   if className.len == 0 or failure.kind in {refNone, refClassRefused}:
     return failure
+  let cause =
+    if daemonRefused: crcDaemonRefused
+    else:
+      case failure.kind
+      of refRefused: crcKernelDenied
+      of refUntrusted: crcUntrusted
+      of refAbsent, refNotListening, refOther, refNone, refClassRefused:
+        crcNoAnswer
   RunQuotaEndpointFailure(kind: refClassRefused,
     endpoint: failure.endpoint, errorName: "class " & className & " refused",
     detail: failure.errorName & (if failure.detail.len > 0:
       ": " & failure.detail else: ""),
-    byCredentials: failure.kind == refRefused)
+    byCredentials: failure.kind == refRefused, classCause: cause)
+
+proc runQuotaFailureAfterConnect*(error: ref CatchableError):
+    RunQuotaEndpointFailure =
+  ## A failure after the connect that the session open did not classify
+  ## (the declaration of the build's pools, say): `refOther`, or, with a
+  ## class named, a class refusal (`runQuotaFailureUnderClass`) whose cause
+  ## is `crcDaemonRefused` when a daemon answered no (an RQSP `Error`,
+  ## `RunQuotaRefusedError`) and `crcNoAnswer` otherwise.
+  runQuotaFailureUnderClass(RunQuotaEndpointFailure(kind: refOther,
+    errorName: "error", detail: error.msg),
+    daemonRefused = error of RunQuotaRefusedError)
 
 proc classifyRunQuotaFailure*(endpoint: string;
                               error: ref CatchableError):
@@ -2974,7 +3008,8 @@ proc classifyRunQuotaFailure*(endpoint: string;
     return RunQuotaEndpointFailure(kind: refClassRefused, endpoint: failedAt,
       errorName: "class " & refusal.className & " refused",
       detail: singleLine(error.msg),
-      byCredentials: refusal.cause == crcKernelDenied)
+      byCredentials: refusal.cause == crcKernelDenied,
+      classCause: refusal.cause)
   if error of EndpointTrustError:
     result = RunQuotaEndpointFailure(kind: refUntrusted, endpoint: endpoint,
       errorName: "trust check", detail: singleLine(error.msg))
@@ -2988,7 +3023,11 @@ proc classifyRunQuotaFailure*(endpoint: string;
   else:
     result = RunQuotaEndpointFailure(kind: refOther, endpoint: endpoint,
       errorName: "error", detail: singleLine(error.msg))
-  result = runQuotaFailureUnderClass(result)
+  # A daemon that answered with an RQSP `Error` (the registration of a class
+  # the host does not declare, on the shared socket) is serving: under a
+  # class that is a refusal by the daemon, not a daemon to start.
+  result = runQuotaFailureUnderClass(result,
+    daemonRefused = error of RunQuotaRefusedError)
 
 proc runQuotaRefusedByCredentials*(failure: RunQuotaEndpointFailure): bool =
   ## Whether ``failure`` is a refusal of THIS PROCESS'S credentials: the
@@ -3280,20 +3319,62 @@ proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
   of refAbsent:
     "No daemon is provisioned at that path."
   of refClassRefused:
-    # One hint for every class refusal, as RunQuota's launchers give it
-    # (`runquota_client.failureHint`): the refusal may be the host file's
-    # (who may claim the class) or no daemon at all. A refusal of this
-    # process's credentials names the group it lacks first, when the modes
-    # say which.
-    var lead = ""
-    if failure.byCredentials:
-      let missing = runQuotaMissingGroup(failure.endpoint)
-      if missing.found:
-        lead = runQuotaMissingGroupHint(missing) & " "
-    lead & "If no daemon is running, start it (`runquota daemon start` or " &
-      "the host service); otherwise the host file decides who may claim " &
-      "the class, so ask its operator. Or unset " & RunQuotaClassEnvVar &
-      " to run the work without the class."
+    # THE HINT FOLLOWS THE CAUSE (`classCause`), read from the connect that
+    # failed, at the path that failed (`endpoint`), as RunQuota's launchers
+    # give it (`runquota_client.failureHint`). One hint for every class
+    # refusal told a process that lacked a group to start a daemon that was
+    # running, and one whose daemon was down to ask the operator.
+    #
+    # NOTE FOR THE RUNQUOTA PIN MOVE: this `case` is written for the cause
+    # set of the pinned runquota (5538ff3f), which has `crcOther` and no
+    # `crcPathTooLong`. The runquota that follows it drops `crcOther` and
+    # adds `crcPathTooLong` (a path that does not fit the platform's socket
+    # address: shorten the endpoint's directory, never start a daemon) and
+    # `crcUnsupportedEndpoint` (an endpoint kind with no class sockets).
+    # The `case` has no `else`, so moving the pin fails to compile here
+    # until those arms are written, mirroring `failureHint` there.
+    let path =
+      if failure.endpoint.len > 0: failure.endpoint else: "the class socket"
+    let remedy =
+      case failure.classCause
+      of crcKernelDenied:
+        # The one cause that depends on which process connects: the group
+        # it lacks first, when the modes say which.
+        let missing = runQuotaMissingGroup(failure.endpoint)
+        if missing.found:
+          runQuotaMissingGroupHint(missing) & " If its user is not in " &
+            "that group, the host file decides who may claim the class, " &
+            "so ask its operator."
+        else:
+          "This process does not carry the group that may connect to " &
+            path & " (for example, its user was added to the group after " &
+            "the session started); start a new login session. If its " &
+            "user is not in that group, the host file decides who may " &
+            "claim the class, so ask its operator."
+      of crcNoAnswer:
+        "No daemon answered at " & path & ": start it (`runquota daemon " &
+          "start` or the host service), or wait for the one that is " &
+          "starting."
+      of crcDaemonRefused:
+        "The daemon at " & path & " answered and refused this client: the " &
+          "host file decides who may claim the class, so ask its operator."
+      of crcUntrusted:
+        "This client refused " & path & " before connecting: it is not " &
+          "the daemon's socket, or its owner, group or mode is not one the " &
+          "endpoint policy accepts. Ask the host's operator."
+      of crcWrongClass:
+        "The socket at " & path & " answers for another class, so it is " &
+          "not this class's socket; ask the host's operator."
+      of crcInvalidClass:
+        "Name a valid class in " & RunQuotaClassEnvVar & ", or use a " &
+          "shorter endpoint directory if the class socket's path is what " &
+          "does not fit."
+      of crcOther:
+        # Raised by nothing in the pinned client; kept only so the `case`
+        # is complete. Says what it can.
+        "The class could not be reached at " & path & "."
+    remedy & " Or unset " & RunQuotaClassEnvVar & " to run the work " &
+      "without the class."
   of refUntrusted, refOther, refNone:
     ""
 

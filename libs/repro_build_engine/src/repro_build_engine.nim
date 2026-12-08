@@ -26416,8 +26416,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           if err of ReproRunQuotaConnectError:
             (ref ReproRunQuotaConnectError)(err).failure
           else:
-            runQuotaFailureUnderClass(RunQuotaEndpointFailure(kind: refOther,
-              errorName: "error", detail: err.msg))
+            runQuotaFailureAfterConnect(err)
         noteUnleasedFallback(failure)
         result = false
       else:

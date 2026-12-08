@@ -424,6 +424,9 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
         discard
       discard process.waitForExit()
       process.close()
+      # The case's daemon goes too: the case stops here, before the code
+      # that would have stopped it.
+      daemon.stop()
       raise newException(AssertionDefect, why)
   template commandExited(): bool =
     when defined(posix): leaderExited(result.group)

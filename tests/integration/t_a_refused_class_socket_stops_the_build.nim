@@ -332,6 +332,54 @@ suite "a refused class socket stops the build":
         "connect under the class"
       fail()
 
+  test "the_hint_follows_the_cause_of_the_refusal":
+    # Each refusal is told what its own cause calls for, read from the
+    # connect that failed: a daemon that is running is never "start it",
+    # and a daemon that is not there is never "ask the operator". One hint
+    # for every class refusal, as the engine gave before, fails every line.
+    #
+    # The client's own trust check refused the class socket (mode 0000):
+    # nothing to start, ask the operator.
+    block:
+      let c = startRefusingClassDaemon("repro-class-hint-untrusted-")
+      defer: c.finish()
+      let probe = probeRunQuotaEndpoint()
+      let hint = runQuotaFailureHint(probe)
+      checkpoint "probe: " & $probe & "\nhint: " & hint
+      check "This client refused " & c.classSocket & " before connecting" in
+        hint
+      check "runquota daemon start" notin hint
+    # A class the host does not declare: no socket for it, and the daemon
+    # on the shared socket refuses the registration. It is serving, so the
+    # hint is the host file's operator, not starting a daemon.
+    block:
+      let c = startRefusingClassDaemon("repro-class-hint-undeclared-",
+        claim = "gpu", refuseClassSocket = false)
+      defer: c.finish()
+      let probe = probeRunQuotaEndpoint()
+      let hint = runQuotaFailureHint(probe)
+      checkpoint "probe: " & $probe & "\nhint: " & hint
+      check $probe.kind == "refClassRefused"
+      check "answered and refused this client" in hint
+      check "runquota daemon start" notin hint
+    # A daemon that crashed, its sockets left behind with nobody listening
+    # (`ECONNREFUSED`): the hint is starting the daemon, and nothing about
+    # the operator.
+    block:
+      let c = startRefusingClassDaemon("repro-class-hint-gone-",
+        refuseClassSocket = false)
+      defer: c.finish()
+      c.daemon.crash()
+      doAssert present(c.classSocket), "the crashed daemon's class socket"
+      let probe = probeRunQuotaEndpoint()
+      let hint = runQuotaFailureHint(probe)
+      checkpoint "probe: " & $probe & "\nhint: " & hint
+      check $probe.kind == "refClassRefused"
+      check probe.endpoint == c.classSocket
+      check "No daemon answered at " & c.classSocket in hint
+      check "runquota daemon start" in hint
+      check "ask its operator" notin hint
+
   test "with_no_class_the_same_daemon_builds":
     let c = startRefusingClassDaemon("repro-class-refused-control-")
     defer: c.finish()
