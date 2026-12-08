@@ -135,6 +135,43 @@ suite "per-computation output directories (cache layer)":
       check output.path.startsWith(expected & "/")
     check computationDirName(record.strongFingerprint).len == 32
 
+  test "a deferred publish leaves staging in place until the caller moves it":
+    ## The engine writes the record with `promoteStaging = false` so the
+    ## record's portable projection can name and read the declared staging
+    ## paths first (Edge-Derived-Identities.md §7.2 step 2), then moves the
+    ## directory itself. The record must already name the computation
+    ## directory, its output witnesses must be those of the files the run
+    ## wrote, and once moved it must hit in place like a promoted one.
+    ## Falsifier: observing the outputs at the computation paths before the
+    ## move fails the record (nothing is there yet).
+    var fx = newFixture("percomp-deferred-")
+    defer: fx.close()
+    let weak = weakOf("edge-deferred")
+    let input = fx.work / "sibling.nim"
+    fx.writeInput("X")
+    createDir(fx.staging / "provider")
+    writeFile(fx.staging / "provider" / "project-provider", "binary-x")
+    writeFile(fx.staging / "provider-compile.rbsz", "artifact:binary-x")
+    let record = fx.cache.recordActionResult(fx.cas, weak, ffpHybrid, [input],
+      fx.stagedOutputs(), outputRoot = fx.work, storeOutputBlobs = false,
+      computationStagingDir = fx.staging, promoteStaging = false)
+    let expected = fx.identityDir / computationDirName(record.strongFingerprint)
+    check recordComputationDir(record) == expected
+    for output in record.outputs:
+      check output.path.startsWith(expected & "/")
+      check output.metadata.kind == ffkRegular
+    check dirExists(fx.staging)
+    check not dirExists(expected)
+    check fileExists(fx.staging / "provider" / "project-provider")
+
+    promoteComputationStaging(fx.staging, expected)
+    check not dirExists(fx.staging)
+    check fileExists(expected / "provider" / "project-provider")
+    let hit = fx.lookupInPlace(weak, "X")
+    check hit.status in {aclHit, aclHybridCutoff}
+    for output in hit.record.outputs:
+      check output.path.startsWith(expected & "/")
+
   test "alternating computations each keep their outputs and hit in place":
     var fx = newFixture("percomp-alternate-")
     defer: fx.close()

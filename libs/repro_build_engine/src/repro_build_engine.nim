@@ -6137,6 +6137,20 @@ proc computationDirOf*(action: BuildAction;
     return ""
   ""
 
+proc promoteRecordedComputation(action: BuildAction;
+                                record: ActionResultRecord) =
+  ## Move a finished run's staging directory to the computation directory
+  ## `record` names. The record is written with `promoteStaging = false`, so
+  ## that its portable projection, which names and reads the declared
+  ## staging paths, runs first; the peer and binary-cache publishers that
+  ## follow read the record's own (computation) paths. A no-op for an action
+  ## without per-computation outputs, or once the staging directory is gone.
+  if action.hasComputationOutputs() and
+      dirExists(extendedPath(action.computationStagingDir)):
+    promoteComputationStaging(action.computationStagingDir,
+      computationDirFor(action.computationStagingDir,
+        record.strongFingerprint))
+
 proc outputsBoundTo(action: BuildAction;
                     record: ActionResultRecord): seq[string] =
   ## The action's declared outputs as `record` must name them: unchanged,
@@ -29815,15 +29829,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             credentialInputs = plan.action.recordedInputNames(
               credentialInputsOf(plan.action, keyed)),
             determinism = entryDeterminismFor(config, plan.action),
-            computationStagingDir = plan.action.computationStagingDir)
+            computationStagingDir = plan.action.computationStagingDir,
+            promoteStaging = false)
           capturedDigests = (plan.action.id, takePublishedDigestCapture())
           finishStat("repro cache record", recordStart)
           runResult.results[idx].computationOutputDir =
             recordComputationDir(record)
           writeActionResultRecordFile(
             dependencyEvidencePath(cacheRoot, plan.action.id), record)
-          recordPortableFingerprint(idx, plan.action, evidence.evidence,
-            record, evidenceLevelOf(evidence.monitorStatus), keyed)
+          try:
+            recordPortableFingerprint(idx, plan.action, evidence.evidence,
+              record, evidenceLevelOf(evidence.monitorStatus), keyed)
+          finally:
+            promoteRecordedComputation(plan.action, record)
           recordCapturedOutput(idx, record)
           publishPeerCacheBundle(peerCacheQueryOf(plan.action), record,
             evidenceLevelOf(evidence.monitorStatus), plan.action,
@@ -30940,15 +30958,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                   credentialInputs = action.recordedInputNames(
                     credentialInputsOf(action, keyed)),
                   determinism = entryDeterminismFor(config, action),
-                  computationStagingDir = action.computationStagingDir)
+                  computationStagingDir = action.computationStagingDir,
+                  promoteStaging = false)
                 capturedDigests = (action.id, takePublishedDigestCapture())
                 finishStat("repro cache record", recordStart)
                 runResult.results[idx].computationOutputDir =
                   recordComputationDir(record)
                 writeActionResultRecordFile(
                   dependencyEvidencePath(cacheRoot, action.id), record)
-                recordPortableFingerprint(idx, action, evidence.evidence, record,
-                  evidenceLevelOf(evidence.monitorStatus), keyed)
+                try:
+                  recordPortableFingerprint(idx, action, evidence.evidence,
+                    record, evidenceLevelOf(evidence.monitorStatus), keyed)
+                finally:
+                  promoteRecordedComputation(action, record)
                 recordCapturedOutput(idx, record)
                 publishPeerCacheBundle(peerCacheQueryOf(action), record,
                   evidenceLevelOf(evidence.monitorStatus), action,
@@ -32029,15 +32051,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               credentialInputs = action.recordedInputNames(
                 credentialInputsOf(action, keyed)),
               determinism = entryDeterminismFor(config, action),
-              computationStagingDir = action.computationStagingDir)
+              computationStagingDir = action.computationStagingDir,
+              promoteStaging = false)
             capturedDigests = (action.id, takePublishedDigestCapture())
             finishStat("repro cache record", recordStart)
             runResult.results[idx].computationOutputDir =
               recordComputationDir(record)
             writeActionResultRecordFile(
               dependencyEvidencePath(cacheRoot, action.id), record)
-            recordPortableFingerprint(idx, action, evidence.evidence, record,
-              evidenceLevelOf(evidence.monitorStatus), keyed)
+            try:
+              recordPortableFingerprint(idx, action, evidence.evidence, record,
+                evidenceLevelOf(evidence.monitorStatus), keyed)
+            finally:
+              promoteRecordedComputation(action, record)
             recordCapturedOutput(idx, record)
             publishPeerCacheBundle(peerCacheQueryOf(action), record,
               evidenceLevelOf(evidence.monitorStatus), action,

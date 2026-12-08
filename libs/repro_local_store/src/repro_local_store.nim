@@ -6827,8 +6827,15 @@ proc recordActionResult*(cache: var ActionCache; cas: LocalCas;
                          enumeratedDirectories: openArray[string] = [];
                          determinism = EntryDeterminism();
                          computationStagingDir = "";
-                         credentialInputs: openArray[string] = []):
+                         credentialInputs: openArray[string] = [];
+                         promoteStaging = true):
                          ActionResultRecord =
+  ## `promoteStaging = false`: the record still names the computation
+  ## directory of `computationStagingDir`, but the outputs are observed where
+  ## the run wrote them and the caller moves them
+  ## (`promoteComputationStaging`). The engine does so after the record's
+  ## portable projection, which names and reads the declared, staging paths
+  ## (Edge-Derived-Identities.md §7.2 step 2).
   result.weakFingerprint = weak
   result.policy = policy
   # §3's write column. Stamped here, at the one moment the wall clock means
@@ -6872,15 +6879,18 @@ proc recordActionResult*(cache: var ActionCache; cas: LocalCas;
   # fingerprint is known now, so the run's staging directory becomes the
   # computation directory this record names, before any output is observed.
   var boundOutputPaths = @outputPaths
+  var sourcePaths = @outputPaths
   if computationStagingDir.len > 0 and
       dirExists(extendedPath(computationStagingDir)):
     let computationDir = computationDirFor(computationStagingDir,
       result.strongFingerprint)
-    promoteComputationStaging(computationStagingDir, computationDir)
     boundOutputPaths = rebindComputationOutputs(outputPaths,
       computationStagingDir, computationDir)
-  for path in boundOutputPaths:
-    let source = materialPath(outputRoot, path)
+    if promoteStaging:
+      promoteComputationStaging(computationStagingDir, computationDir)
+      sourcePaths = boundOutputPaths
+  for i, path in boundOutputPaths:
+    let source = materialPath(outputRoot, sourcePaths[i])
     # Read straight from the inode we just wrote, not through
     # `metadataCache`: the engine invalidates that entry right after
     # execution anyway, and the witness is only meaningful fresh.
@@ -6927,8 +6937,15 @@ proc recordActionResult*(cache: var ActionCache; cas: var Store;
                          enumeratedDirectories: openArray[string] = [];
                          determinism = EntryDeterminism();
                          computationStagingDir = "";
-                         credentialInputs: openArray[string] = []):
+                         credentialInputs: openArray[string] = [];
+                         promoteStaging = true):
                          ActionResultRecord =
+  ## `promoteStaging = false`: the record still names the computation
+  ## directory of `computationStagingDir`, but the outputs are observed where
+  ## the run wrote them and the caller moves them
+  ## (`promoteComputationStaging`). The engine does so after the record's
+  ## portable projection, which names and reads the declared, staging paths
+  ## (Edge-Derived-Identities.md §7.2 step 2).
   result.weakFingerprint = weak
   result.policy = policy
   # §3's write column. Stamped here, at the one moment the wall clock means
@@ -6972,15 +6989,18 @@ proc recordActionResult*(cache: var ActionCache; cas: var Store;
   # fingerprint is known now, so the run's staging directory becomes the
   # computation directory this record names, before any output is observed.
   var boundOutputPaths = @outputPaths
+  var sourcePaths = @outputPaths
   if computationStagingDir.len > 0 and
       dirExists(extendedPath(computationStagingDir)):
     let computationDir = computationDirFor(computationStagingDir,
       result.strongFingerprint)
-    promoteComputationStaging(computationStagingDir, computationDir)
     boundOutputPaths = rebindComputationOutputs(outputPaths,
       computationStagingDir, computationDir)
-  for path in boundOutputPaths:
-    let source = materialPath(outputRoot, path)
+    if promoteStaging:
+      promoteComputationStaging(computationStagingDir, computationDir)
+      sourcePaths = boundOutputPaths
+  for i, path in boundOutputPaths:
+    let source = materialPath(outputRoot, sourcePaths[i])
     # Read straight from the inode we just wrote, not through
     # `metadataCache`: the engine invalidates that entry right after
     # execution anyway, and the witness is only meaningful fresh.

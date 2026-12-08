@@ -27320,7 +27320,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_per_computation_output_dirs.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 9,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
