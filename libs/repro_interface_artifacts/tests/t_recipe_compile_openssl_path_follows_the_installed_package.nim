@@ -108,3 +108,37 @@ suite "recipe compile OpenSSL path follows the installed package":
           check withoutPackage.len == 1
           check withoutPackage.len == 1 and
             withoutPackage[0].startsWith("/nix/store/")
+
+  test "with no OpenSSL variable, the OpenSSL of the shell that built repro":
+    ## The provider compile runs with an allowlisted environment, so none of
+    ## the caller's OpenSSL variables reaches it. The resolution then took
+    ## the first `*-openssl-*` of `/nix/store`: an answer that depends on the
+    ## host's store, and a listing of every store entry inside the edge,
+    ## which bound the edge's portable record to that host. The OpenSSL of
+    ## the shell that built `repro` is baked in (`BuiltLibraryPrefixes`) and
+    ## comes before the scan.
+    ##
+    ## Falsifying mutation: dropping the baked step names the store scan's
+    ## first match instead, which differs from the dev shell's OpenSSL on a
+    ## host whose store holds another OpenSSL that sorts first.
+    when defined(windows):
+      skip("the OpenSSL RPATH block is POSIX-only")
+    else:
+      const builtOpenssl = static(getEnv("OPENSSL_LIBDIR"))
+      if builtOpenssl.len == 0 or not fileExists(builtOpenssl / sslName):
+        skip("this test was not compiled in a shell that exports " &
+          "OPENSSL_LIBDIR; compile it in the flake dev shell")
+      else:
+        let saved = @[("OPENSSL_LIBDIR", getEnv("OPENSSL_LIBDIR")),
+          ("OPENSSL_PREFIX", getEnv("OPENSSL_PREFIX")),
+          ("NIX_LDFLAGS", getEnv("NIX_LDFLAGS")),
+          ("REPROBUILD_RUNTIME_LIBRARY_PATH",
+            getEnv("REPROBUILD_RUNTIME_LIBRARY_PATH"))]
+        defer:
+          for (k, v) in saved:
+            if v.len > 0: putEnv(k, v) else: delEnv(k)
+        for (k, _) in saved:
+          delEnv(k)
+        let named = sslRpathDirs(consumerCompilePathFlags())
+        checkpoint("named: " & $named & "; built with: " & builtOpenssl)
+        check named == @[builtOpenssl]

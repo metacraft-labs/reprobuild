@@ -242,6 +242,14 @@ const BuiltLibraryPrefixes = [
   # `repro` itself linked against, and therefore one the toolchain can link.
   # Both the flake dev shell and the package derivation export it.
   ("SQLITE_PREFIX", compileTimeSourceRoot("SQLITE_PREFIX")),
+  # OpenSSL's library directory (the flake dev shell exports it). Without
+  # it the provider compile, whose allowlisted environment carries none of
+  # the caller's OpenSSL variables, fell through to the `/nix/store` scan
+  # inside the edge: the scan's answer depends on the host's store, and the
+  # listing itself is an observation of every entry of `/nix/store`, so the
+  # edge's record was bound to that host's store and could never be shared
+  # (Edge-Derived-Identities.md §7.2 step 2, M17 deliverable 10).
+  ("OPENSSL_LIBDIR", compileTimeSourceRoot("OPENSSL_LIBDIR")),
 ]
 
 proc builtLibraryPrefix(envName: string): string =
@@ -9588,7 +9596,13 @@ proc externalHashFlags(workDir = ""): seq[string] =
   # say) keyed every provider compile and interface extraction differently
   # and rebuilt them. The package's own directory is the same on every host
   # that runs the package.
-  let opensslNames = ["libssl.dylib", "libssl.3.dylib", "libssl.so", "libssl.so.3"]
+  #
+  # Then the OpenSSL of the shell that built this `repro`
+  # (`BuiltLibraryPrefixes`), as for BLAKE3, xxHash, clingo and SQLite: the
+  # provider compile's allowlisted environment carries no OpenSSL variable,
+  # so a checkout-built engine otherwise reached the store scan inside the
+  # edge, whose listing of `/nix/store` bound the edge's record to the host.
+  let opensslNames =["libssl.dylib", "libssl.3.dylib", "libssl.so", "libssl.so.3"]
   let opensslLibDir = block:
     var dir = firstExistingLibDir(
       [getEnv("OPENSSL_LIBDIR"), getEnv("OPENSSL_PREFIX")], opensslNames)
@@ -9601,6 +9615,13 @@ proc externalHashFlags(workDir = ""): seq[string] =
             hostArchOnly = true)
           if dir.len > 0:
             break
+    if dir.len == 0:
+      # The OpenSSL of the shell that built this `repro` (`BuiltLibraryPrefixes`),
+      # after the installed package's own directory and before the Homebrew
+      # prefixes and the store scan. Checked for existence only, so a relocated
+      # binary whose baked store path is absent falls through.
+      dir = firstExistingLibDir([builtLibraryPrefix("OPENSSL_LIBDIR")],
+        opensslNames)
     if dir.len == 0:
       dir = firstExistingLibDir(
         ["/opt/homebrew/opt/openssl@3", "/opt/homebrew/opt/openssl",
