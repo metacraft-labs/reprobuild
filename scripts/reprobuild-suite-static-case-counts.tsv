@@ -3551,7 +3551,7 @@ tests/unit/t_runquota_grant_wait_wedged_connected.nim	nim	2
 tests/unit/t_runquota_queue_wait_is_loud_and_bounded.nim	nim	22
 tests/unit/t_runquota_width_flag_and_frontier.nim	nim	17
 tests/unit/t_rx_runquotad_forwards_custom_pools.nim	nim	6
-tests/unit/t_same_project_fragment_selectors.nim	nim	12
+tests/unit/t_same_project_fragment_selectors.nim	nim	18
 tests/unit/t_script_launcher.nim	nim	3
 tests/unit/t_settings_values_layers_and_role_reports.nim	nim	5
 tests/unit/t_several_recipe_modules_init_without_a_solve_each.nim	nim	3

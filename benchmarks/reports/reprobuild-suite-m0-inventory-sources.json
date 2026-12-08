@@ -75191,7 +75191,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_same_project_fragment_selectors.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 12,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

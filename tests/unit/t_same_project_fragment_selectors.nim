@@ -1,4 +1,4 @@
-import std/[os, tempfiles, unittest]
+import std/[os, strutils, tempfiles, unittest]
 
 import repro_cli_support
 
@@ -90,3 +90,59 @@ suite "same-project fragment selection":
     expect ValueError:
       discard parseAndResolveSelectors(
         [project / "legacy.nim" & "#alpha", ".#beta"], "repro build")
+
+  # CLI/build.md §"Target Selection". A bare action id containing `.` is a
+  # path by spelling. One such id was refused as a path naming nothing; two
+  # were compared as anchors first and refused as "different projects",
+  # advising separate invocations, which is false of the input. Every path
+  # selector is now checked before the anchors are compared, and a dotted
+  # bare word's refusal names the `.#<id>` spelling that selects the action.
+
+  proc refusal(selectors: openArray[string]): string =
+    try:
+      discard parseAndResolveSelectors(selectors, "repro build")
+    except ValueError as err:
+      return err.msg
+    "no refusal"
+
+  test "two dotted action ids are refused as the first missing path":
+    let message = refusal(["a.b", "c.d"])
+    checkpoint(message)
+    check "path selector 'a.b' names no file or directory" in message
+    check "write '.#a.b'" in message
+    check "same project" notin message
+
+  test "a missing second path is named, not blamed as another project":
+    let message = refusal([".#a.b", "c.d"])
+    checkpoint(message)
+    check "path selector 'c.d' names no file or directory" in message
+    check "write '.#c.d'" in message
+    check "same project" notin message
+
+  test "a missing path spelled with a separator gets no fragment hint":
+    let message = refusal(["./a.b", "./c.d"])
+    checkpoint(message)
+    check "path selector './a.b' names no file or directory" in message
+    check ".#" notin message
+    check "same project" notin message
+
+  test "a single dotted action id names the fragment spelling":
+    let message =
+      try:
+        discard buildLockProjectDir("a.b")
+        "no refusal"
+      except ValueError as err:
+        err.msg
+    checkpoint(message)
+    check "path selector 'a.b' names no file or directory" in message
+    check "write '.#a.b'" in message
+
+  test "dotted action ids spelled as fragments build their union":
+    let selected = parseAndResolveSelectors([".#a.b", ".#c.d"], "repro build")
+    check selected.target == ".#a.b"
+    check selected.extraNameSelectors == @["c.d"]
+
+  test "existing paths in different projects keep the same-project refusal":
+    let message = refusal([".#a.b", other & "#c.d"])
+    checkpoint(message)
+    check "same project" in message

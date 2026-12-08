@@ -1271,6 +1271,66 @@ proc testCollectionSelectors*(selectors: openArray[string]): seq[string] =
   for selector in selectors:
     result.add(testCollectionOfPath(selector))
 
+proc missingPathSelectorMessage(selector, base, abs: string): string =
+  ## The refusal of a path selector that names nothing ([CLI/build.md
+  ## §"Target Selection"]). ``selector`` is the argument as written, ``base``
+  ## its path with any ``#<fragment>`` dropped, and ``abs`` that path made
+  ## absolute.
+  ##
+  ## A selector with none of ``/``, ``\`` or ``#`` is a path only because it
+  ## contains ``.``: it is almost always a dotted action id
+  ## (``isonim-email.test_execute.<stem>``) typed bare. The refusal is where
+  ## an operator learns that such an id is selected as ``.#<id>``, so it says
+  ## so.
+  result = "path selector '" & base & "' names no file or directory (" &
+    abs & "); no project is read for it, and the current directory's lock " &
+    "is not read in its place"
+  if selector.len > 0 and selector.find({'/', '\\', '#'}) < 0:
+    result.add("; '" & selector & "' is read as a path because it " &
+      "contains '.'; to select the action '" & selector & "' of this " &
+      "project, write '.#" & selector & "'")
+
+proc buildLockProjectDir*(target: string): string =
+  ## The directory whose committed lock (and ``repro.solver`` sidecar) a
+  ## ``repro build`` pins, from the engine anchor ``parseAndResolveSelectors``
+  ## returned (``target``, ``"."`` when no selector was given). The build
+  ## (``lockConsumption``), ``--print-solved-graph`` and the package answer
+  ## of ``repro why`` all read the lock through this one rule, so the graph
+  ## printed or explained is the one the build pins.
+  ##
+  ## The ``#<fragment>`` is dropped first; what is left is the anchor's path:
+  ##
+  ## * empty (no selector): the current directory;
+  ## * an existing directory: that directory;
+  ## * an existing file: its directory;
+  ## * a project file that does not exist (``<dir>/repro.nim`` or
+  ##   ``<dir>/reprobuild.nim``) in a directory that does: that directory,
+  ##   the one the project file would be in ([CLI/build.md §"Target
+  ##   Selection"]). A bare name is anchored this way, and an explicit
+  ##   ``sub/repro.nim#x`` builds the project synthesised for ``sub/`` and
+  ##   must pin ``sub/``'s lock.
+  ##
+  ## Any other path names nothing, and raises ``ValueError`` with
+  ## ``missingPathSelectorMessage``. It is NEVER
+  ## replaced by the current directory: ``--print-solved-graph ./typo`` used
+  ## to exit 0 with the current directory's graph, and ``repro why <pkg>
+  ## ./sub#x`` (whose fragment was not dropped) answered from the current
+  ## directory's lock instead of ``./sub``'s (reprobuild-pm issue
+  ## 2026-11-18-repro-why-and-print-solved-graph-fall-back-to-the-current-directory-for-a-path-that-does-not-resolve).
+  let base = splitTarget(target).base
+  if base.len == 0:
+    return getCurrentDir()
+  let abs = absolutePath(base)
+  if dirExists(extendedPath(abs)):
+    return abs
+  if fileExists(extendedPath(abs)):
+    return parentDir(abs)
+  let name = extractFilename(abs)
+  if (name == CanonicalProjectFileName or name == LegacyProjectFileName) and
+      dirExists(extendedPath(parentDir(abs))):
+    return parentDir(abs)
+  raise newException(ValueError, missingPathSelectorMessage(target, base, abs))
+
 proc parseAndResolveSelectors*(positionalSelectors: openArray[string];
                                command: string;
                                currentDir = ""): ResolvedPositionalSelectors =
@@ -1318,6 +1378,18 @@ proc parseAndResolveSelectors*(positionalSelectors: openArray[string];
         result.target = sel
         anchorSet = true
       else:
+        # Both paths must name something before they are compared: a path
+        # that names nothing is refused as such, the refusal a lone path
+        # gets, never as an anchor in "a different project" ([CLI/build.md
+        # §"Target Selection"]). Comparing first refused ``repro build a.b
+        # c.d`` (two dotted action ids, each a path naming nothing) as two
+        # projects and advised separate invocations, which was false of the
+        # input and hid the ``.#<id>`` spelling. ``buildLockProjectDir`` is the
+        # rule the build applies to its anchor, so the two cannot disagree
+        # about what names something. The anchor is checked first, so the
+        # first argument that names nothing is the one reported.
+        discard buildLockProjectDir(result.target)
+        discard buildLockProjectDir(sel)
         let anchor = parseBuildTarget(result.target)
         let candidate = parseBuildTarget(sel)
         if anchor.fragmentKind == tfkActionSelection and
@@ -36809,48 +36881,6 @@ proc committedLockDerivedProject(workspaceRoot: string):
     repos: @[repo] & nestedDeps,
     projectFile: committedLockPath(root)))
 
-proc buildLockProjectDir*(target: string): string =
-  ## The directory whose committed lock (and ``repro.solver`` sidecar) a
-  ## ``repro build`` pins, from the engine anchor ``parseAndResolveSelectors``
-  ## returned (``target``, ``"."`` when no selector was given). The build
-  ## (``lockConsumption``), ``--print-solved-graph`` and the package answer
-  ## of ``repro why`` all read the lock through this one rule, so the graph
-  ## printed or explained is the one the build pins.
-  ##
-  ## The ``#<fragment>`` is dropped first; what is left is the anchor's path:
-  ##
-  ## * empty (no selector): the current directory;
-  ## * an existing directory: that directory;
-  ## * an existing file: its directory;
-  ## * a project file that does not exist (``<dir>/repro.nim`` or
-  ##   ``<dir>/reprobuild.nim``) in a directory that does: that directory,
-  ##   the one the project file would be in ([CLI/build.md §"Target
-  ##   Selection"]). A bare name is anchored this way, and an explicit
-  ##   ``sub/repro.nim#x`` builds the project synthesised for ``sub/`` and
-  ##   must pin ``sub/``'s lock.
-  ##
-  ## Any other path names nothing, and raises ``ValueError``. It is NEVER
-  ## replaced by the current directory: ``--print-solved-graph ./typo`` used
-  ## to exit 0 with the current directory's graph, and ``repro why <pkg>
-  ## ./sub#x`` (whose fragment was not dropped) answered from the current
-  ## directory's lock instead of ``./sub``'s (reprobuild-pm issue
-  ## 2026-11-18-repro-why-and-print-solved-graph-fall-back-to-the-current-directory-for-a-path-that-does-not-resolve).
-  let base = splitTarget(target).base
-  if base.len == 0:
-    return getCurrentDir()
-  let abs = absolutePath(base)
-  if dirExists(extendedPath(abs)):
-    return abs
-  if fileExists(extendedPath(abs)):
-    return parentDir(abs)
-  let name = extractFilename(abs)
-  if (name == CanonicalProjectFileName or name == LegacyProjectFileName) and
-      dirExists(extendedPath(parentDir(abs))):
-    return parentDir(abs)
-  raise newException(ValueError,
-    "path selector '" & base & "' names no file or directory (" & abs &
-      "); no project is read for it, and the current directory's lock is " &
-      "not read in its place")
 
 # Forward declarations — bodies live after ``parseExplainFixture`` (which
 # they consume to turn the sidecar solver-inputs text into the solver's
