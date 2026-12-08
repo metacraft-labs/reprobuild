@@ -106147,15 +106147,25 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
     let unavailable = parseRunQuotaSessionUnavailable(derived.diagnostic)
     if unavailable.found:
       result.runQuotaUnavailable = true
-      result.evidence = runQuotaSessionUnavailableSentence(root /
-        CanonicalProjectFileName) & " [" &
-        runQuotaSessionUnavailableFields(unavailable.unavailable) & "]: " &
-        derived.diagnostic
+      # The derivation's error is the refresh's report, which already LEADS
+      # with this sentence and the fields (`unreadableRecipeLockRefusal`);
+      # leading with them again printed the explanation twice. Only an error
+      # that does not carry them gets them prepended.
+      let sentence = runQuotaSessionUnavailableSentence(root /
+        CanonicalProjectFileName)
+      result.evidence =
+        if derived.diagnostic.startsWith(sentence): derived.diagnostic
+        else:
+          sentence & " [" &
+            runQuotaSessionUnavailableFields(unavailable.unavailable) &
+            "]: " & derived.diagnostic
+      # The bypass a push can take is the variable: `git push` passes no
+      # `--no-runquota` to the gate, so the flag is not named here.
       result.remediation = "this gate cannot verify " & root /
         CanonicalProjectFileName & " until RunQuota serves this process; " &
         "make it serve by one of the remedies the engine's error in the " &
-        "evidence gives (among them the explicit bypass, `--no-runquota` " &
-        "or `REPROBUILD_NO_RUNQUOTA=1`), then re-push"
+        "evidence gives, or bypass RunQuota explicitly with " &
+        "`REPROBUILD_NO_RUNQUOTA=1` in the push's environment, then re-push"
       return
     result.evidence = "the dependency set " & root / CanonicalProjectFileName &
       " derives could not be computed: " & derived.diagnostic

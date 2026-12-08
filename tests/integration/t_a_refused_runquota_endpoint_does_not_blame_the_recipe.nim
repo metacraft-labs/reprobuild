@@ -332,6 +332,11 @@ proc checkRefusalIsRunQuotas(fx: Fixture; socket: string; group = "") =
     check "commit repro.lock" notin text
   check "re-push" in remedy
   check "lock refresh" notin remedy
+  # The bypass a push can take: the variable (the gate has no flag).
+  check "REPROBUILD_NO_RUNQUOTA=1" in remedy
+  check "--no-runquota" notin remedy
+  # The explanation is given once, not once per layer that reports it.
+  check evidence.count("RunQuota could not serve") == 1
 
   # ---- (2) the refresh ------------------------------------------------
   let refresh = fx.runRepro(["lock", "refresh", fx.app], fx.ws, env)
