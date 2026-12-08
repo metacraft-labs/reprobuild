@@ -367,8 +367,11 @@ echo "build-done"
     # Its daemon's lease ledger is gone with its socket.
     check not fileExists(first.socket & ".leases")
     # Nothing the outer command started is still running.
-    when compiles(groupHasMembers(short.group)):
-      check not groupHasMembers(short.group)
+    # (A look, not a signal: the group's leader is reaped by now.)
+    check short.group > 1
+    checkpoint "still running in the group: " &
+      $livingGroupMembers(short.group)
+    check not groupHasMembers(short.group)
     # The next case: a daemon of its own, in a directory of its own, and a
     # bridge that is the only host lease there is.
     let second = startLoggedDaemon(repoRoot, 8000)

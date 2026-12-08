@@ -38,10 +38,34 @@
 ##   socket (`<socket>.leases`) and recharges the leases whose holders
 ##   still run;
 ## * `stop` removes that ledger with the socket;
-## * the outer command runs as the leader of a process group of its own
-##   (`runBounded`), and the whole group is killed when the case ends, so
-##   nothing the command started outlives it. (The engine gives each
-##   external action a group of its own; those are the engine's to end.)
+## * the outer command runs under a `/bin/sh` that leads a process group of
+##   its own (`runBounded`), and the whole group is killed when the case
+##   ends, so nothing the command started in that group outlives it.
+##   `runBounded` checks the shell really leads its group before anything
+##   else: a Nim whose `std/osproc` does not honour `poDaemon` on Linux's
+##   fork path leaves the shell in this process's group, and the kill then
+##   reached nobody but the shell. The group is killed while its leader is
+##   still unreaped, so the group id cannot have been reissued to anybody
+##   else (`killGroup`); after the leader is reaped the group is only ever
+##   looked at, never signalled (`groupHasMembers`).
+##
+##   The kill does not reach an action of the build. The engine moves each
+##   external action into a process group of its own
+##   (`assignProcessGroup`), and an engine killed with `SIGKILL` cannot end
+##   them either, so an action still running when the case ends runs to its
+##   own end. The cases' actions are short scripts that do.
+##
+## TWO CONSEQUENCES OF THE WAITING SHELL, which no check may depend on:
+##
+## * the outer command's status is the shell's, so a command killed by
+##   signal `n` reports `128 + n`, not the negative status `std/osproc`
+##   gives a process it reaped itself. The cases check only for 0, for 1
+##   (`repro build` refusing), for "not 0" and for `timedOut`.
+## * once the bound has run out and the daemon is stopped, the outer
+##   command gets ten seconds to end on its own before its group is killed
+##   (it was sixty). A case that runs out of its bound has failed already
+##   (or, as `a_case_out_of_time_leaves_nothing_for_the_next`, wanted to),
+##   so nothing waits on what the command does in that time.
 
 import std/[json, monotimes, os, osproc, strutils, times]
 when defined(posix):
@@ -75,23 +99,96 @@ proc groupLogged(args: openArray[string]; logPath: string): seq[string] =
     " 2>&1; exit $?"] & @args
 
 when defined(posix):
-  proc killGroup*(group: int) =
-    ## SIGKILL every member of process group `group`, then wait (up to five
-    ## seconds) for it to empty. The group is signalled only while
-    ## `kill(-group, 0)` says it has members: a group id is not reissued
-    ## while any member lives (as `owned_processes.stopRecordedSessions`).
-    if group <= 1 or group == int(getpgrp()):
+  var waitIdByPid {.importc: "P_PID", header: "<sys/wait.h>".}: cint
+    ## `waitid(2)`'s `idtype_t` for one process (`std/posix` declares it only
+    ## on some platforms).
+
+  proc leaderExited(leader: int): bool =
+    ## Whether this process's child `leader` has exited, WITHOUT reaping it
+    ## (`waitid` with `WNOWAIT`). `Process.running` reaps a child that has
+    ## exited, and a reaped leader's pid -- and so its group id -- may be
+    ## issued again, to a process this case never started.
+    var info: SigInfo
+    zeroMem(addr info, sizeof(info))
+    while true:
+      if waitid(waitIdByPid, Id(leader), info,
+          WEXITED or WNOHANG or WNOWAIT) == 0:
+        return info.si_pid == Pid(leader)
+      if errno != EINTR:
+        # ECHILD: not this process's unreaped child (any more). Nothing
+        # here reaps it before `killGroup`, so that is a defect.
+        raise newException(AssertionDefect, "process group leader " &
+          $leader & " is not an unreaped child of this process: " &
+          $strerror(errno))
+
+  proc livingGroupMembers*(group: int): seq[int] =
+    ## The processes in process group `group` that have not exited (zombies
+    ## are not counted: an exited process waits for its parent to reap it,
+    ## and a group's leader stays one until `runBounded` reaps it). It only
+    ## LOOKS: it never signals the group, so it is safe whoever holds the
+    ## group id now. Linux reads `/proc/<pid>/stat`; elsewhere `ps(1)`.
+    if group <= 1:
       return
-    if posix.kill(Pid(-group), 0) == 0:
-      discard posix.kill(Pid(-group), SIGKILL)
-    for _ in 0 ..< 100:
-      if posix.kill(Pid(-group), 0) != 0:
-        break
-      sleep(50)
+    when defined(linux):
+      for kind, path in walkDir("/proc"):
+        let name = path.extractFilename
+        if kind != pcDir or name.len == 0 or not name[0].isDigit:
+          continue
+        var stat = ""
+        try:
+          stat = readFile(path / "stat")
+        except IOError, OSError:
+          continue # exited while this looked
+        # `pid (comm) state ppid pgrp ...`; `comm` may hold spaces and `)`.
+        let close = stat.rfind(')')
+        if close < 0:
+          continue
+        let fields = stat[close + 1 .. ^1].splitWhitespace()
+        if fields.len < 3 or fields[0] == "Z":
+          continue
+        if fields[2] == $group:
+          try:
+            result.add parseInt(name)
+          except ValueError:
+            discard
+    else:
+      let (text, code) = execCmdEx("ps -A -o pid= -o pgid= -o state=")
+      doAssert code == 0, "ps -A failed: " & text
+      for line in text.splitLines():
+        let fields = line.splitWhitespace()
+        if fields.len >= 3 and fields[1] == $group and
+            not fields[2].startsWith("Z"):
+          try:
+            result.add parseInt(fields[0])
+          except ValueError:
+            discard
 
   proc groupHasMembers*(group: int): bool =
-    ## Whether any process is still in process group `group`.
-    group > 1 and posix.kill(Pid(-group), 0) == 0
+    ## Whether any process in process group `group` is still running
+    ## (`livingGroupMembers`). Safe to ask after the leader was reaped: it
+    ## does not signal anything.
+    livingGroupMembers(group).len > 0
+
+  proc killGroup(leader: Process) =
+    ## SIGKILL every member of the process group `leader` leads, then wait
+    ## (up to five seconds) until none is running.
+    ##
+    ## ONLY WHILE THE LEADER IS UNREAPED. A group id is the leader's pid,
+    ## and the kernel issues neither again while the leader exists, even as
+    ## a zombie. Once this process reaps the leader, the id may already
+    ## belong to a group this case never started, and `kill(-id, ...)`
+    ## would reach it. So this checks the leader is still this process's
+    ## unreaped child (`leaderExited` raises otherwise) before it signals,
+    ## and `runBounded` reaps the leader only afterwards.
+    let group = processID(leader)
+    doAssert group > 1 and group != int(getpgrp()),
+      "refusing to kill process group " & $group
+    discard leaderExited(group)
+    discard posix.kill(Pid(-group), SIGKILL)
+    for _ in 0 ..< 100:
+      if not groupHasMembers(group):
+        break
+      sleep(50)
 
 type
   LoggedDaemon* = ref object
@@ -108,10 +205,13 @@ proc stop*(daemon: LoggedDaemon) =
   if daemon.stopped:
     return
   daemon.stopped = true
-  try:
-    daemon.process.terminate()
-  except OSError:
-    discard
+  # Only a daemon still running is signalled: one `crash` already reaped has
+  # no pid of its own any more.
+  if daemon.process.running:
+    try:
+      daemon.process.terminate()
+    except OSError:
+      discard
   for _ in 0 ..< 100:
     if not daemon.process.running:
       break
@@ -141,6 +241,18 @@ proc stop*(daemon: LoggedDaemon) =
       removeDir(daemon.socket.parentDir)
     except OSError:
       discard
+
+proc crash*(daemon: LoggedDaemon) =
+  ## Ends the daemon with `SIGKILL`, as a crash would: it cannot unlink its
+  ## sockets, so they stay behind with nobody listening on them until
+  ## `stop`, which removes them with the rest.
+  if daemon.stopped or not daemon.process.running:
+    return
+  try:
+    daemon.process.kill()
+  except OSError:
+    discard
+  discard daemon.process.waitForExit()
 
 var daemonSerial = 0
   ## How many daemons this process has started: part of each one's name.
@@ -275,18 +387,49 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
   ## `runquota jobserver` that leads its own group does job control and
   ## gives its command another group, which is not what a bridge started
   ## from a script does, and what these cases test.
+  ##
+  ## THE LEADER IS REAPED LAST. Until the group is killed, whether the
+  ## leader has exited is asked without reaping it (`leaderExited`), so its
+  ## pid, which is the group id, cannot be issued again in between.
   let started = getMonoTime()
   let outputPath = cwd / ".." / "outer-output.log"
   writeFile(outputPath, "")
   let argv = groupLogged(args, outputPath)
   # `poDaemon`: on POSIX the child is started as the leader of a new process
-  # group (`posix_spawnattr_setpgroup(attr, 0)` in `std/osproc`).
+  # group (`posix_spawnattr_setpgroup(attr, 0)`, or `setpgid(0, 0)` in the
+  # child on the fork path that `std/osproc` takes on Linux).
   var process = startProcess(argv[0], workingDir = cwd,
     args = argv[1 .. ^1], options = {poDaemon})
   when defined(posix):
     result.group = processID(process)
+    # A NIM WHOSE `std/osproc` IGNORES `poDaemon` ON ITS FORK PATH (upstream
+    # Nim sets the group only on the `posix_spawn` path, which it does not
+    # use on Linux) starts the shell in THIS process's group. Nothing then
+    # fails: `killGroup` refuses this process's own group, and the bound
+    # ended only the shell, leaving the command and everything under it
+    # running into the next case. So it is checked here, and loudly. The
+    # fork path sets the group in the child before `exec`, and the parent
+    # learns of the start only after the child has exec'd (its error pipe
+    # closes on `exec`), so it is already in place.
+    let pgid = int(getpgid(Pid(result.group)))
+    if pgid != result.group:
+      let why = "runBounded: the outer command's shell (pid " &
+        $result.group & ") is not the leader of a process group of its " &
+        "own (its group is " & $pgid & ", this process's is " &
+        $int(getpgrp()) & "). This Nim's std/osproc did not honour " &
+        "poDaemon, so the case could not end what the command starts."
+      try:
+        process.kill()
+      except OSError:
+        discard
+      discard process.waitForExit()
+      process.close()
+      raise newException(AssertionDefect, why)
+  template commandExited(): bool =
+    when defined(posix): leaderExited(result.group)
+    else: not process.running
   let deadline = started + initDuration(seconds = seconds)
-  while process.running and getMonoTime() < deadline:
+  while not commandExited() and getMonoTime() < deadline:
     let snapshot = leasesNow(runquotaCli)
     if not snapshot.isNil:
       result.snapshots.add snapshot
@@ -294,25 +437,28 @@ proc runBounded*(daemon: LoggedDaemon; runquotaCli: string;
         result.sawExtraHostLease = true
         break
     sleep(100)
-  result.timedOut = process.running and not result.sawExtraHostLease
-  if process.running:
+  let stillRunning = not commandExited()
+  result.timedOut = stillRunning and not result.sawExtraHostLease
+  if stillRunning:
     daemon.stop()
   # A client whose daemon is gone ends on its own; one that does not is
   # ended here, so the case reports instead of hanging.
   for _ in 0 ..< 200:
-    if not process.running:
+    if commandExited():
       break
     sleep(50)
-  # The whole group, whether the leader is still there or not: a command
-  # that exited can have left its children running, and they are this
-  # case's. The leader is still unreaped here when it is still running.
+  # The whole group, whether the leader has exited or not: a command that
+  # exited can have left its children running, and they are this case's.
+  # The leader is unreaped here either way, so the group id is still its.
   when defined(posix):
-    killGroup(result.group)
-  if process.running:
-    try:
-      process.kill()
-    except OSError:
-      discard
+    killGroup(process)
+  else:
+    if process.running:
+      try:
+        process.kill()
+      except OSError:
+        discard
+  # Only now is the leader reaped.
   result.code = process.waitForExit()
   process.close()
   result.output = readFile(outputPath)

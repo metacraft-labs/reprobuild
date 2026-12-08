@@ -59,12 +59,18 @@
 ##
 ## LINUX ONLY, and only where unprivileged user namespaces with subordinate
 ## ids are available; elsewhere every case is SKIPPED, saying why. Whether
-## they are is asked of the kernel once (`namespaceRefused`: the scenarios'
-## own `unshare` command running `true`), not read from the tools and the
-## subordinate ids alone: a host that has both and still refuses the
-## namespace (`user.max_user_namespaces=0`, an AppArmor or seccomp policy)
-## skips every case naming the refusal, instead of failing each scenario
-## for a reason that has nothing to do with class refusals.
+## the kernel allows one is asked of it once, by a minimal probe of its own
+## (`namespaceRefused`: `unshare --user --map-root-user true`), not read
+## from the tools and the subordinate ids alone: a host that has both and
+## still refuses the namespace (`user.max_user_namespaces=0`, an AppArmor
+## or seccomp policy) skips every case naming the refusal, instead of
+## failing each scenario for a reason that has nothing to do with class
+## refusals. Only the kernel's refusal skips: a probe that fails any other
+## way fails the case, and so does a scenario whose own command fails after
+## the probe succeeded. The probe is NOT the scenarios' command, so a
+## defect of that command (a missing `sg`, which it needs when this
+## process's real gid is not its account's primary group) fails the cases
+## instead of skipping them.
 
 import std/[os, osproc, posix, streams, strtabs, strutils, tempfiles, unittest]
 
@@ -391,45 +397,74 @@ proc namespaceCommand(payload: openArray[string]): seq[string] =
   result.add payload
   # `newuidmap(1)` refuses a caller whose real gid is not its account's
   # primary group (a shell under `sg`): start `unshare` under `sg <primary>`.
+  # A missing `sg` is this test's own fault, never a reason to skip.
   if getgid() != entry.pw_gid:
     let primary = getgrgid(entry.pw_gid)
-    result = @[findExe("sg"), $primary.gr_name, "-c",
+    let sg = findExe("sg")
+    if sg.len == 0:
+      raise newException(OSError, "this process's real gid is not its " &
+        "account's primary group, and `sg` (to start `unshare` under the " &
+        "primary group, as `newuidmap(1)` requires) is not on PATH")
+    result = @[sg, $primary.gr_name, "-c",
       "exec " & quoteShellCommand(result)]
 
 var namespaceProbe: tuple[done: bool, refused: string]
   ## The one-shot probe's answer (`namespaceRefused`).
 
-proc namespaceRefused(): string =
-  ## "" when this host lets this user enter the namespace the scenarios
-  ## use, else why not. ONE real attempt, made once per process: the
-  ## scenarios' own command with `true` as the payload. The tools and the
-  ## subordinate ids being present does not mean the kernel allows it: a
-  ## host can refuse unprivileged user namespaces outright
-  ## (`user.max_user_namespaces=0`, a container's seccomp policy) or give
-  ## one without the capabilities to write its id maps (Ubuntu's
+const KernelRefusals = [
+  ## What `unshare(1)` prints when the KERNEL refuses this user a user
+  ## namespace, and nothing else: `unshare(2)` failing with `EPERM`
+  ## (unprivileged user namespaces switched off, a seccomp policy) or
+  ## `ENOSPC` (`user.max_user_namespaces` reached, or 0), or the namespace
+  ## given without the capability to write its own id map (Ubuntu's
   ## `kernel.apparmor_restrict_unprivileged_userns=1`).
+  "unshare failed: Operation not permitted",
+  "unshare failed: No space left on device",
+  "write failed /proc/self/uid_map: Operation not permitted",
+  "write failed /proc/self/gid_map: Operation not permitted",
+  "write failed /proc/self/setgroups: Operation not permitted",
+  "cannot open /proc/self/setgroups: Permission denied"]
+
+proc namespaceRefused(): string =
+  ## "" when this host's kernel lets this user have a user namespace, else
+  ## the kernel's refusal. ONE minimal attempt, made once per process,
+  ## independent of the scenarios' own command (`namespaceCommand`):
+  ## `unshare --user --map-root-user true`, the least any scenario needs.
+  ## The tools and the subordinate ids being present does not mean the
+  ## kernel allows it (`KernelRefusals` lists how it says no).
+  ##
+  ## ONLY THAT REFUSAL SKIPS. The probe answering anything else (it could
+  ## not start, it failed for another reason) raises, and the case fails:
+  ## a probe made of the scenarios' own command skipped every case whenever
+  ## that command was broken (a missing `sg`, a wrong id map), which is a
+  ## defect of this test, not of the host. And a probe that succeeds says
+  ## nothing about the scenario: a scenario whose command then fails fails
+  ## its case (`runScenario`'s exit status is checked).
   if namespaceProbe.done:
     return namespaceProbe.refused
-  namespaceProbe.done = true
   # Not resolved through its symlink: coreutils' `true` is a link to the
   # multi-call binary, which run by its own name is not `true`.
-  let command = namespaceCommand([findExe("true", followSymlinks = false)])
-  var output = ""
-  var code = -1
-  try:
-    let process = startProcess(command[0], args = command[1 .. ^1],
-      options = {poStdErrToStdOut})
-    output = drainStream(process.outputStream).strip()
-    code = process.waitForExit()
-    process.close()
-  except OSError as error:
-    output = error.msg
-  if code != 0:
-    namespaceProbe.refused = "this host does not let this user enter a " &
-      "user namespace with its subordinate ids mapped (" &
-      quoteShellCommand(command) & " exited " & $code & ": " &
-      output.replace('\n', ' ') & ")"
-  namespaceProbe.refused
+  let command = @[findExe("unshare"), "--user", "--map-root-user",
+    findExe("true", followSymlinks = false)]
+  let process = startProcess(command[0], args = command[1 .. ^1],
+    options = {poStdErrToStdOut})
+  let output = drainStream(process.outputStream).strip()
+  let code = process.waitForExit()
+  process.close()
+  if code == 0:
+    namespaceProbe = (done: true, refused: "")
+    return ""
+  for refusal in KernelRefusals:
+    if refusal in output:
+      namespaceProbe = (done: true, refused: "this host's kernel does " &
+        "not let this user have a user namespace (" &
+        quoteShellCommand(command) & " exited " & $code & ": " &
+        output.replace('\n', ' ') & ")")
+      return namespaceProbe.refused
+  # Not remembered: every case asks again, and fails for the same reason.
+  raise newException(OSError, "the user-namespace probe " &
+    quoteShellCommand(command) & " failed, but not with a refusal by the " &
+    "kernel (exit " & $code & "): " & output.replace('\n', ' '))
 
 proc accountsUnavailable(): string =
   when not defined(linux):
