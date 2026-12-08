@@ -7433,8 +7433,8 @@ proc runHostNix(nix: string; args, environment: openArray[string];
   finally:
     p.close()
 
-proc runProvisionProcess(action: BuildAction;
-                         workingDir = ""): tuple[output: string; exitCode: int] =
+proc runProvisionProcess(action: BuildAction; workingDir = ""):
+    tuple[output, errorOutput: string; exitCode: int] =
   ## Run a monitored built-in Nix edge's one process (Edge-Derived-Identities.md
   ## §5.3, the amendment "the built-in Nix edges, monitored", item 1): its
   ## `provisionArgv` as the engine hands it, wrapped in the engine's monitor
@@ -7444,6 +7444,12 @@ proc runProvisionProcess(action: BuildAction;
   ## Raises `ValueError`, running nothing, unless what follows the engine's
   ## driver (`provisionWrapperLen`) is exactly the process the edge's text
   ## describes (`nixBuiltinExpectedArgv`).
+  ##
+  ## `output` is Nix's stdout and `errorOutput` its stderr, read apart: the
+  ## process runs with `--log-format internal-json`
+  ## (`NixBuiltinLogFormatArgs`), so stderr is Nix's structured log, the one
+  ## source of the URLs it fetched (`nixFetchedUrls`), and nothing printed
+  ## on stdout can add a line to it.
   let expected = nixBuiltinExpectedArgv(action)
   if expected.len == 0:
     raise newException(ValueError, "the edge's text names no process this " &
@@ -7459,12 +7465,96 @@ proc runProvisionProcess(action: BuildAction;
     let eq = entry.find('=')
     env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
   var p = uncontrolledStartProcess(argv[0], args = argv[1 .. ^1], env = env,
-    workingDir = workingDir, options = {poStdErrToStdOut})
+    workingDir = workingDir, options = {})
   try:
-    let output = drainStream(p.outputStream)
-    result = (output: output, exitCode: p.waitForExit())
+    (result.output, result.errorOutput) = drainStdoutAndStderr(p)
+    result.exitCode = p.waitForExit()
   finally:
     p.close()
+
+const NixLogLinePrefix = "@nix "
+  ## The prefix of each line of Nix's `internal-json` log
+  ## (`nix/src/libutil/logging.cc`, `JSONLogger::write`).
+const NixActFileTransfer = 101
+  ## `ActivityType::actFileTransfer` (`nix/src/libutil/include/nix/util/logging.hh`):
+  ## one activity per transfer, whose one field is the URL, credentials
+  ## removed (`FileTransferRequest::displayUri`).
+
+proc nixLogEntries(log: string): seq[JsonNode] =
+  ## The JSON objects of Nix's `internal-json` log, one per `@nix ` line; a
+  ## line of any other shape is not one.
+  for line in log.splitLines():
+    if not line.startsWith(NixLogLinePrefix):
+      continue
+    try:
+      let node = parseJson(line[NixLogLinePrefix.len .. ^1])
+      if node.kind == JObject:
+        result.add(node)
+    except CatchableError:
+      discard
+
+proc nixFetchedUrls*(log: string): seq[string] =
+  ## The URL of every transfer Nix's `internal-json` log `log` reports: the
+  ## one field of each activity start of type `actFileTransfer`. A URL is
+  ## listed once, in the order first reported. Edge-Derived-Identities.md
+  ## §5.3, the amendment "the built-in Nix edges, monitored", item 4, the
+  ## decision of 2026-12-08.
+  var seen: HashSet[string]
+  for node in nixLogEntries(log):
+    if node{"action"}.getStr() != "start" or
+        node{"type"}.getInt(-1) != NixActFileTransfer:
+      continue
+    let fields = node{"fields"}
+    if fields.isNil or fields.kind != JArray or fields.len == 0 or
+        fields[0].kind != JString:
+      continue
+    let url = fields[0].getStr()
+    if url.len > 0 and url notin seen:
+      seen.incl(url)
+      result.add(url)
+
+proc stripAnsi(text: string): string =
+  ## `text` without its ANSI SGR escapes (`ESC [ … m`), which Nix puts in a
+  ## message to colour it.
+  var i = 0
+  while i < text.len:
+    if text[i] == '\e' and i + 1 < text.len and text[i + 1] == '[':
+      var j = i + 2
+      while j < text.len and text[j] in {'0' .. '9', ';'}:
+        inc j
+      if j < text.len and text[j] == 'm':
+        i = j + 1
+        continue
+    result.add(text[i])
+    inc i
+
+proc nixLogText*(log: string): string =
+  ## Nix's `internal-json` log `log` as the text its default logger would
+  ## have printed for an error report: each message, uncoloured, and each
+  ## line that is not a log entry as it is.
+  var lines: seq[string]
+  for line in log.splitLines():
+    if not line.startsWith(NixLogLinePrefix):
+      if line.strip().len > 0:
+        lines.add(line)
+      continue
+    try:
+      let node = parseJson(line[NixLogLinePrefix.len .. ^1])
+      if node.kind == JObject and node{"action"}.getStr() == "msg":
+        lines.add(stripAnsi(node{"msg"}.getStr()))
+    except CatchableError:
+      lines.add(line)
+  lines.join("\n")
+
+proc nixRunReport(run: tuple[output, errorOutput: string; exitCode: int]):
+    string =
+  ## What a failed built-in Nix edge reports: Nix's messages, then its
+  ## stdout.
+  let text = nixLogText(run.errorOutput)
+  let output = run.output.strip()
+  if text.len > 0 and output.len > 0: text & "\n" & output
+  elif text.len > 0: text
+  else: output
 
 proc resetEmptyDir(dir: string) =
   ## Make `dir` an empty directory: a built-in Nix edge's data directory is
@@ -7513,10 +7603,9 @@ proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
       if run.exitCode != 0:
         raise newException(OSError, "tool-resolution failed: nix flake " &
           "archive of " & flakeDir & " failed (exit " & $run.exitCode &
-          "): " & run.output.strip())
-      # Nix writes its progress to stderr, merged above. The result is the
-      # last line that has the result's shape; a progress line that merely
-      # starts with `{` does not parse as one.
+          "): " & nixRunReport(run))
+      # The result is on stdout, the last line that has the result's
+      # shape.
       var inputs: seq[string]
       var parsed = false
       for line in run.output.splitLines():
@@ -7529,11 +7618,12 @@ proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
       if not parsed:
         raise newException(OSError, "tool-resolution failed: nix flake " &
           "archive of " & flakeDir & " printed no result: " &
-          run.output.strip())
+          nixRunReport(run))
       # The edges this executor serves name absolute outputs
       # (`nixEvalEdges`).
       publishBuiltinFileOutput(action.outputs[0],
         inputs.join("\n") & (if inputs.len > 0: "\n" else: ""))
+      result.nixFetchedUrls = nixFetchedUrls(run.errorOutput)
       result.status = asSucceeded
       result.exitCode = 0
       result.evidence = PathSetEvidence(declaredInputs: action.inputs,
@@ -7545,7 +7635,7 @@ proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
     result.exitCode = 1
     result.stderr = err.msg
 
-proc evaluateNixSelector(action: BuildAction; spec: JsonNode) =
+proc evaluateNixSelector(action: BuildAction; spec: JsonNode): seq[string] =
   ## The selector half of `executeNixEvalEdge`: write the selector's
   ## derivation path, and the outputs its realisation takes, evaluated from
   ## the workspace it is resolved against (`nixSelectorEvalArgs`). The
@@ -7561,6 +7651,8 @@ proc evaluateNixSelector(action: BuildAction; spec: JsonNode) =
   ## this edge does too; its data directory is still its own and empty, and
   ## the settings that could undo a pure evaluation are pinned on the command
   ## line (`NixSelectorEvalPinnedOptions`).
+  ##
+  ## Returns the URLs Nix reported fetching (`nixFetchedUrls`).
   let selector = spec{"selector"}.getStr()
   let workspaceRoot = spec{"workspaceRoot"}.getStr()
   let outputsSpec = spec{"outputs"}.getStr()
@@ -7582,10 +7674,11 @@ proc evaluateNixSelector(action: BuildAction; spec: JsonNode) =
     except NixEvalError as err:
       raise newException(OSError, "tool-resolution failed: nix evaluation " &
         "of the selector " & selector & " (from " & workspaceRoot &
-        ") failed (" & err.msg & "): " & run.output.strip())
+        ") failed (" & err.msg & "): " & nixRunReport(run))
   publishBuiltinFileOutput(action.outputs[0], evaluated.drvPath)
   publishBuiltinFileOutput(action.outputs[1],
     if outputsSpec.len > 0: outputsSpec else: evaluated.outputs.join(","))
+  nixFetchedUrls(run.errorOutput)
 
 proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
   ## The `"nix-eval"` provisioner's executor: write the `drvPath` of a mode-2
@@ -7599,7 +7692,7 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
     {.cast(gcsafe).}:
       let spec = nixEdgeSpec(action)
       if spec{"selector"}.getStr().len > 0:
-        evaluateNixSelector(action, spec)
+        result.nixFetchedUrls = evaluateNixSelector(action, spec)
         result.status = asSucceeded
         result.exitCode = 0
         result.evidence = PathSetEvidence(declaredInputs: action.inputs,
@@ -7630,12 +7723,13 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
       if run.exitCode != 0 or not fileExists(output):
         raise newException(OSError, "tool-resolution failed: nix eval of " &
           expressionFile & " failed (exit " & $run.exitCode & "): " &
-          run.output.strip())
+          nixRunReport(run))
       let drv = readFile(output)
       if not (drv.startsWith(PortableNixStoreDir & "/") and
           drv.endsWith(".drv")):
         raise newException(OSError, "tool-resolution failed: nix eval of " &
           expressionFile & " wrote no derivation path: " & drv)
+      result.nixFetchedUrls = nixFetchedUrls(run.errorOutput)
       result.status = asSucceeded
       result.exitCode = 0
       result.evidence = PathSetEvidence(declaredInputs: action.inputs,

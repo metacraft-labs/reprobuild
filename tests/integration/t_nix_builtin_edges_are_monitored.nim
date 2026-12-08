@@ -39,6 +39,17 @@
 ##     names it, stays level 2. Falsifier: a check that takes a proxy from
 ##     any action's environment grades it level 1. The parser takes an
 ##     exact address only (unit cases, which need no Nix).
+##   * ONLY THE PROXY LIBCURL USES FOR A FETCHED URL (operator decision,
+##     2026-12-08): the edge's Nix reports each URL it fetched, and a named
+##     proxy counts only where libcurl would send one of them through it.
+##     Three fetches Nix makes directly from a local server its own `env`
+##     names as a proxy stay level 2, each level 1 before the change:
+##     `HTTPS_PROXY` names it while `https_proxy` names another address and
+##     the fetch is `http://`; `http_proxy` names it and the fetch is
+##     `https://` (a TLS server with a certificate minted here); `no_proxy`
+##     excludes the host. Falsifier: matching every named variable again
+##     grades each level 1. Unit cases pin libcurl's choice, `no_proxy`, the
+##     pairing rule and the log parsing.
 ##   * A PINNED FETCH IS KEPT once its path is in the store.
 ##   * THE ARCHIVE: its capture is its evidence, and its second run hits.
 ##   * ONLY ITS OWN PROCESS: an edge whose process argv is not the one its
@@ -53,7 +64,7 @@
 ## that fetch from the network skip, with the reason, where GitHub cannot be
 ## reached.
 
-import std/[net, os, osproc, strutils, tempfiles, unittest]
+import std/[net, os, osproc, streams, strutils, tempfiles, unittest]
 
 import repro_build_engine
 import repro_cli_support
@@ -645,6 +656,219 @@ suite "the built-in Nix edges are monitored":
       governingLockIdentity: lockIdentityOutsideSolvedGraph(),
       env: @["http_proxy=http://localhost:2"])).len == 0
     delEnv("http_proxy")
+
+  test "only the proxy libcurl uses for a fetched URL is an internet peer":
+    skipUnlessNix:
+      # Operator decision, 2026-12-08: the residual's three cases, each a
+      # local server Nix fetches from directly while the edge's own `env`
+      # names that server as a proxy. Each was level 1 before the engine
+      # read the fetched URL; each is level 2 now.
+      let proxies = clearProxies()
+      defer: restoreProxies(proxies)
+      let openssl = findExe("openssl")
+      if openssl.len == 0:
+        skip("[host N/A] no openssl on PATH; case 2 serves over TLS")
+      else:
+        let tree = root / "url-src" / "served"
+        createDir(tree)
+        writeFile(tree / "file", "directly\n")
+        let tarball = root / "url.tar.gz"
+        check execCmd(quoteShellCommand(["tar", "-C", root / "url-src",
+          "-czf", tarball, "served"])) == 0
+        let server = newSocket()
+        server.setSockOpt(OptReuseAddr, true)
+        server.bindAddr(Port(0), "127.0.0.1")
+        server.listen()
+        let port = server.getLocalAddr()[1]
+        var served = ServedFile(server: server, body: readFile(tarball),
+          requests: 8)
+        var thread: Thread[ptr ServedFile]
+        createThread(thread, serveFile, addr served)
+        defer: server.close()
+        # Runs first: the thread holds `addr served` until it is joined.
+        defer: stopServing(addr served, port, thread)
+        let proxyHere = "http://127.0.0.1:" & $port
+        proc fetching(name, url: string): string =
+          "let src = builtins.fetchTarball \"" & url & "\"; in derivation " &
+          "{ name = \"repro-t-" & name & "-\" + builtins.substring 0 3 " &
+          "(builtins.readFile (src + \"/file\")); " &
+          "system = builtins.currentSystem; builder = \"/bin/sh\"; }\n"
+        proc directLevels(name, url: string; env: seq[string];
+                          plain = true): ActionResult =
+          var edges = expressionEdges(name, fetching(name, url))
+          edges.actions[^1].env.add(env)
+          let id = edges.actions[^1].id
+          let before = served.answered
+          let beforeDirect = served.answeredDirect
+          result = runWith(edges.actions, root / ("cache-" & name)).
+            resultOf(id)
+          explain(result)
+          check result.status == asSucceeded
+          # The premise: Nix came to the server directly, not through it.
+          # Over TLS (`plain = false`) the fetch succeeding is the proof: a
+          # proxy request would be a plaintext `CONNECT` the TLS server
+          # cannot answer.
+          if plain:
+            check served.answered > before
+            check served.answeredDirect > beforeDirect
+          # Nix reported the URL, so the grading had it to read.
+          check url in result.nixFetchedUrls
+        # 1. `HTTPS_PROXY` names the server while `https_proxy` names
+        # another address, and the fetch is `http://`: libcurl takes neither
+        # for it (and would take `https_proxy` for an `https://` fetch).
+        let precedence = directLevels("precedence",
+          "http://127.0.0.1:" & $port & "/p/served.tar.gz",
+          @["HTTPS_PROXY=" & proxyHere, "https_proxy=http://127.0.0.1:1"])
+        check gradedLevels(precedence).session
+        check not gradedLevels(precedence).edge
+        # 3. `http_proxy` names the server and `no_proxy` excludes its host.
+        let excluded = directLevels("excluded",
+          "http://127.0.0.1:" & $port & "/n/served.tar.gz",
+          @["http_proxy=" & proxyHere, "no_proxy=127.0.0.1"])
+        check gradedLevels(excluded).session
+        check not gradedLevels(excluded).edge
+        # 2. `http_proxy` names the server and the fetch is `https://`:
+        # libcurl uses `http_proxy` for `http://` only. A TLS server on its
+        # own port, with a certificate minted for 127.0.0.1 and named in the
+        # edge's `NIX_SSL_CERT_FILE`.
+        let tls = root / "tls"
+        createDir(tls / "www")
+        copyFile(tarball, tls / "www" / "served.tar.gz")
+        check execCmd(quoteShellCommand([openssl, "req", "-x509", "-newkey",
+          "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+          "-keyout", tls / "key.pem", "-out", tls / "cert.pem", "-days", "2",
+          "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"]) &
+          " 2>/dev/null") == 0
+        let probe = newSocket()
+        probe.bindAddr(Port(0), "127.0.0.1")
+        let tlsPort = probe.getLocalAddr()[1]
+        probe.close()
+        let tlsServer = startProcess(openssl, workingDir = tls / "www",
+          args = ["s_server", "-quiet", "-accept", "127.0.0.1:" & $tlsPort,
+            "-cert", tls / "cert.pem", "-key", tls / "key.pem", "-WWW"],
+          options = {poStdErrToStdOut})
+        defer:
+          tlsServer.terminate()
+          discard tlsServer.waitForExit()
+          tlsServer.close()
+        var listening = false
+        for _ in 1 .. 100:
+          try:
+            dial("127.0.0.1", tlsPort).close()
+            listening = true
+            break
+          except CatchableError:
+            sleep(50)
+        check listening
+        if listening:
+          let tlsUrl = "https://127.0.0.1:" & $tlsPort & "/served.tar.gz"
+          let scheme = directLevels("scheme", tlsUrl,
+            @["http_proxy=http://127.0.0.1:" & $tlsPort,
+              "NIX_SSL_CERT_FILE=" & tls / "cert.pem"], plain = false)
+          check gradedLevels(scheme).session
+          check not gradedLevels(scheme).edge
+
+  test "libcurl's choice of proxy, no_proxy, and the pairing rule":
+    # Unit cases (no Nix) of the selection the grading reads
+    # (Edge-Derived-Identities.md §5.3, the amendment "the built-in Nix
+    # edges, monitored", item 4, the decision of 2026-12-08).
+    let env = @["http_proxy=http://127.0.0.1:1", "https_proxy=http://127.0.0.1:2",
+      "HTTPS_PROXY=http://127.0.0.1:3"]
+    check selectedProxyVariable("http://example.org/x", env) == "http_proxy"
+    # `https_proxy` wins over `HTTPS_PROXY`; alone, `HTTPS_PROXY` applies.
+    check selectedProxyVariable("https://example.org/x", env) == "https_proxy"
+    check selectedProxyVariable("https://example.org/x",
+      @["HTTPS_PROXY=http://127.0.0.1:3"]) == "HTTPS_PROXY"
+    # An empty `https_proxy` selects nothing and passes nothing on.
+    check selectedProxyVariable("https://example.org/x",
+      @["https_proxy=", "HTTPS_PROXY=http://127.0.0.1:3"]) == ""
+    # `http_proxy` serves `http://` only; other schemes take none.
+    check selectedProxyVariable("https://example.org/x",
+      @["http_proxy=http://127.0.0.1:1"]) == ""
+    check selectedProxyVariable("ftp://example.org/x", env) == ""
+    check selectedProxyVariable("not a url", env) == ""
+    check selectedProxyVariable("HTTP://Example.ORG/x", env) == "http_proxy"
+    # `no_proxy` and `NO_PROXY`.
+    proc via(url, noProxy: string; variable = "no_proxy"): string =
+      selectedProxyVariable(url, env & @[variable & "=" & noProxy])
+    check via("http://example.org/x", "*") == ""
+    check via("http://example.org/x", "example.org") == ""
+    check via("http://a.example.org/x", "example.org") == ""
+    check via("http://a.example.org/x", ".example.org") == ""
+    check via("http://a.example.org/x", "EXAMPLE.org") == ""
+    check via("http://example.org./x", "example.org") == ""
+    check via("http://notexample.org/x", "example.org") == "http_proxy"
+    check via("http://example.org/x", "other.org, example.org") == ""
+    check via("http://example.org/x", "other.org example.org") == ""
+    check via("http://example.org/x", "other.org") == "http_proxy"
+    check via("http://example.org/x", "example.org", "NO_PROXY") == ""
+    check via("http://127.0.0.1:8/x", "127.0.0.1") == ""
+    check via("http://[::1]:8/x", "::1") == ""
+    # IPv6 literals are compared as addresses, not as text, as libcurl does.
+    check via("http://[::1]:8/x", "0:0::1") == ""
+    check via("http://[0:0::1]:8/x", "::1") == ""
+    check via("http://127.0.0.2:8/x", "127.0.0.1") == "http_proxy"
+    # An entry it cannot read excludes every host.
+    check via("http://example.org/x", "10.0.0.0/8") == ""
+    check via("http://example.org/x", "example.org:80") == ""
+    check via("http://example.org/x", "[::1]") == ""
+    check via("http://example.org/x", ".") == ""
+    check via("http://example.org/x", "") == "http_proxy"
+    # A trailing dot is dropped from an entry, as libcurl does.
+    check via("http://localhost:8/x", "localhost.") == ""
+    # Spellings libcurl rewrites before it compares (review, 2026-12-08):
+    # a URL host so spelled selects nothing, and an entry so spelled
+    # excludes every host.
+    for host in ["127.1", "0x7f.1", "2130706433", "0177.0.0.1", "%6cocalhost",
+                 "l\xC3\xB6cal", "a..b", "under_score"]:
+      check selectedProxyVariable("http://" & host & ":8/x", env) == ""
+      check via("http://example.org/x", host) == ""
+    # The pairing rule.
+    let named = @[NamedProxy(variable: "http_proxy",
+        address: parseIpAddress("127.0.0.1"), port: 1),
+      NamedProxy(variable: "https_proxy",
+        address: parseIpAddress("127.0.0.1"), port: 2),
+      NamedProxy(variable: "HTTPS_PROXY",
+        address: parseIpAddress("127.0.0.1"), port: 3)]
+    proc graded(urls: seq[string]; extra: seq[string] = @[]): seq[string] =
+      for proxy in gradedNamedProxies(named, env & extra, urls):
+        result.add(proxy.variable)
+    check graded(@[]).len == 0
+    check graded(@["http://example.org/x"]) == @["http_proxy"]
+    check graded(@["https://example.org/x"]) == @["https_proxy"]
+    check graded(@["http://example.org/x", "https://example.org/y"]) ==
+      @["http_proxy", "https_proxy"]
+    check graded(@["https://example.org/x"], @["no_proxy=example.org"]).len == 0
+    # (b): a URL fetched directly by name could have reached any address.
+    check graded(@["http://example.org/x", "ftp://example.org/y"]).len == 0
+    # (b): one fetched directly from the proxy's own address and port.
+    check graded(@["http://example.org/x", "http://127.0.0.1:1/y"],
+      @["no_proxy=127.0.0.1"]).len == 0
+    check graded(@["http://example.org/x", "http://127.0.0.1:9/y"],
+      @["no_proxy=127.0.0.1"]) == @["http_proxy"]
+    # A host libcurl would rewrite to the proxy's address (`127.1`) counts
+    # as fetched directly from any address.
+    check graded(@["http://example.org/x", "http://127.1:1/y"],
+      @["no_proxy=127.0.0.1"]).len == 0
+    # Nix's structured log: the transfers' URLs, each once, and its
+    # messages as text.
+    let log = "@nix {\"action\":\"start\",\"fields\":[\"https://a.example/x\"]," &
+      "\"id\":1,\"level\":4,\"parent\":0,\"text\":\"downloading\",\"type\":101}\n" &
+      "@nix {\"action\":\"start\",\"fields\":[\"https://a.example/x\"]," &
+      "\"id\":2,\"level\":4,\"parent\":0,\"text\":\"downloading\",\"type\":101}\n" &
+      "@nix {\"action\":\"start\",\"fields\":[\"/nix/store/x\"]," &
+      "\"id\":3,\"level\":4,\"parent\":0,\"text\":\"copying\",\"type\":100}\n" &
+      "@nix {\"action\":\"msg\",\"level\":0,\"msg\":\"\\u001b[31;1merror:\\u001b[0m boom\"}\n" &
+      "plain line\n" &
+      "@nix {\"action\":\"start\",\"fields\":[\"http://b.example/y\"]," &
+      "\"id\":4,\"level\":4,\"parent\":0,\"text\":\"downloading\",\"type\":101}\n"
+    check nixFetchedUrls(log) == @["https://a.example/x", "http://b.example/y"]
+    check nixFetchedUrls("{\"action\":\"start\",\"type\":101," &
+      "\"fields\":[\"http://c.example/\"]}").len == 0
+    check nixLogText(log) == "error: boom\nplain line"
+    # The three edges run Nix with its structured log.
+    check NixBuiltinLogFormatArgs == ["--log-format", "internal-json"]
+    check nixFlakeArchiveArgv("nix", "/w", "").find("internal-json") > 0
 
   test "an edge runs only its own process":
     skipUnlessNix:

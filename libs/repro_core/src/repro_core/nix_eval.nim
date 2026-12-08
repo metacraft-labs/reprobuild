@@ -270,8 +270,8 @@ proc nixSelectorEvalArgs*(selector: string): seq[string] =
 proc nixSelectorEvalResult*(output: string):
     tuple[drvPath: string; outputs: seq[string]] =
   ## The result of `nixSelectorEvalArgs`'s command: the last line of
-  ## `output` that parses as its JSON object. Nix's progress lines may be
-  ## merged into `output` before it. Raises `NixEvalError` when no line is a
+  ## `output` that parses as its JSON object: Nix's stdout, which the
+  ## executor reads apart from its log. Raises `NixEvalError` when no line is a
   ## derivation path with a non-empty list of well-formed output names.
   for line in output.splitLines():
     let candidate = line.strip()
@@ -434,16 +434,26 @@ proc nixBuiltinExecPrefix*(isolator: string): seq[string] =
   else:
     @[]
 
+const NixBuiltinLogFormatArgs* = ["--log-format", "internal-json"]
+  ## What a monitored built-in Nix edge's Nix is told to log in: one JSON
+  ## object per line of stderr, every activity included, so the executor
+  ## reads the URL of each transfer Nix made (`actFileTransfer`) rather than
+  ## guessing it from progress text. Edge-Derived-Identities.md §5.3, the
+  ## amendment "the built-in Nix edges, monitored", item 4, the decision of
+  ## 2026-12-08.
+
 proc nixExpressionEvalArgv*(nix, expressionFile, outputPath,
                             isolator: string): seq[string] =
   ## The exact process argv of a mode-2 `nix-eval` edge
   ## (`nixBuiltinExecPrefix`, then the host's Nix evaluating the file).
-  nixBuiltinExecPrefix(isolator) & @[nix] & nixEvalArgs(NixEvalPlan(
-    mode: nemReEvaluated, expressionFile: expressionFile), outputPath)
+  nixBuiltinExecPrefix(isolator) & @[nix] & @NixBuiltinLogFormatArgs &
+    nixEvalArgs(NixEvalPlan(mode: nemReEvaluated,
+      expressionFile: expressionFile), outputPath)
 
 proc nixSelectorEvalArgv*(nix, selector, isolator: string): seq[string] =
   ## The exact process argv of a selector's `nix-eval` edge.
-  nixBuiltinExecPrefix(isolator) & @[nix] & nixSelectorEvalArgs(selector)
+  nixBuiltinExecPrefix(isolator) & @[nix] & @NixBuiltinLogFormatArgs &
+    nixSelectorEvalArgs(selector)
 
 proc nixPureFlakeEvalArgv*(nix, flakeDir, outputPath, isolator: string;
                            system = nixHostSystem()): seq[string] =
@@ -616,7 +626,8 @@ proc nixFlakeArchiveArgs*(flakeDir: string): seq[string] =
 
 proc nixFlakeArchiveArgv*(nix, flakeDir, isolator: string): seq[string] =
   ## The exact process argv of a mode-1 plan's `nix-flake-archive` edge.
-  nixBuiltinExecPrefix(isolator) & @[nix] & nixFlakeArchiveArgs(flakeDir)
+  nixBuiltinExecPrefix(isolator) & @[nix] & @NixBuiltinLogFormatArgs &
+    nixFlakeArchiveArgs(flakeDir)
 
 proc nixFlakeArchiveInputs*(output: string): seq[string] =
   ## The store path of every locked input in `nix flake archive --json`'s

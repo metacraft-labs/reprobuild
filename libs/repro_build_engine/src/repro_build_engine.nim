@@ -2338,6 +2338,12 @@ type
       ## The content-store blobs (hex digests) the lookup for this action
       ## found present and failing verification, and removed so the next
       ## tier can restore them (`aclRejectedCorruptPayload`).
+    nixFetchedUrls*: seq[string]
+      ## The URLs a built-in Nix edge's Nix reported fetching, one per
+      ## transfer, as its executor read them from Nix's structured log
+      ## (`repro_tool_profiles.nixFetchedUrls`). The grading of the edge's
+      ## named proxies takes them (`gradedNamedProxies`). Empty for every
+      ## other action.
     cachePublishSkipReason*: string
       ## WHY THIS ACTION PUBLISHED NO CACHE RECORD, although it is
       ## `cacheable`, ran and exited 0. Empty on every action that either
@@ -9130,25 +9136,252 @@ proc parseNamedProxy(variable, value: string):
 proc lookupEnv(env: openArray[string]; name: string):
     tuple[present: bool, value: string]
 
-proc builtinEdgeNamedProxies*(action: BuildAction): seq[NamedProxy] =
-  ## The proxies a built-in Nix edge's OWN environment names
-  ## (`BuiltinEdgeProxyVariables`), each at an exact address
-  ## (`parseNamedProxy`). The environment is the one its process runs with
+proc builtinEdgeEnvValue(action: BuildAction; name: string):
+    tuple[present: bool, value: string] =
+  ## `name` in the environment a built-in Nix edge's process runs with
   ## (`repro_tool_profiles.runProvisionProcess`): the engine's, overlaid
   ## with the edge's own `env`, the edge's entry winning. Another process's
   ## environment, another edge's `env` included, is never read.
+  result = lookupEnv(action.env, name)
+  if not result.present:
+    result = (existsEnv(name), getEnv(name))
+
+proc builtinEdgeNamedProxies*(action: BuildAction): seq[NamedProxy] =
+  ## The proxies a built-in Nix edge's OWN environment names
+  ## (`BuiltinEdgeProxyVariables`, `builtinEdgeEnvValue`), each at an exact
+  ## address (`parseNamedProxy`).
   ## Edge-Derived-Identities.md §5.3, the amendment "the built-in Nix edges,
   ## monitored", item 4.
   for variable in BuiltinEdgeProxyVariables:
-    var (present, value) = lookupEnv(action.env, variable)
-    if not present:
-      present = existsEnv(variable)
-      value = getEnv(variable)
+    let (present, value) = builtinEdgeEnvValue(action, variable)
     if not present:
       continue
     let parsed = parseNamedProxy(variable, value)
     if parsed.ok:
       result.add(parsed.proxy)
+
+const NoProxyVariables = ["no_proxy", "NO_PROXY"]
+  ## The variables whose host list sends a fetch past its proxy
+  ## (https://curl.se/libcurl/c/CURLOPT_NOPROXY.html). libcurl reads the
+  ## lower-case one, and the upper-case one only when that is absent; the
+  ## engine reads both (`noProxyExcludes`).
+
+proc builtinEdgeProxyEnvironment*(action: BuildAction): seq[string] =
+  ## The `NAME=value` entries a built-in Nix edge's process runs with for
+  ## the variables that decide its proxy (`BuiltinEdgeProxyVariables`,
+  ## `NoProxyVariables`), each present one listed once
+  ## (`builtinEdgeEnvValue`). What `gradedNamedProxies` reads.
+  for name in @BuiltinEdgeProxyVariables & @NoProxyVariables:
+    let (present, value) = builtinEdgeEnvValue(action, name)
+    if present:
+      result.add(name & "=" & value)
+
+type FetchedUrl = object
+  ## A URL Nix reported fetching, as far as the proxy decision needs it.
+  scheme: string    ## lower-case
+  host: string      ## lower-case, without brackets or a trailing dot
+  ip: IpAddress     ## the host, when `isIp`
+  isIp: bool
+  port: int         ## explicit, else the scheme's default; 0 when unknown
+
+proc canonicalHost(host: string): tuple[ok: bool, ip: IpAddress, isIp: bool] =
+  ## `host` (lower-case, without brackets or a trailing dot) when it is
+  ## spelled the one way libcurl would compare it: an IPv6 literal, an IPv4
+  ## literal in dotted-quad form exactly as it prints, or a name of letters,
+  ## digits and `-` in non-empty dot-separated labels whose last label is
+  ## not a number. libcurl rewrites other spellings before it consults
+  ## `no_proxy` (`127.1`, `0x7f.1` and `2130706433` are `127.0.0.1`; a
+  ## percent-encoded or non-ASCII name is decoded or converted), so the
+  ## engine cannot compare them as libcurl does, and treats them as unread.
+  if host.len == 0:
+    return
+  if ':' in host:
+    try:
+      let ip = parseIpAddress(host)
+      if ip.family == IpAddressFamily.IPv6:
+        return (true, ip, true)
+    except ValueError:
+      discard
+    return
+  if not host.allCharsInSet({'a' .. 'z', '0' .. '9', '-', '.'}):
+    return
+  let labels = host.split('.')
+  for label in labels:
+    if label.len == 0:
+      return
+  if labels[^1].allCharsInSet({'0' .. '9'}) or labels[^1].startsWith("0x"):
+    # A number: only the exact dotted quad is read as an address.
+    if labels.len != 4:
+      return
+    try:
+      let ip = parseIpAddress(host)
+      if ip.family == IpAddressFamily.IPv4 and $ip == host:
+        return (true, ip, true)
+    except ValueError:
+      discard
+    return
+  (true, IpAddress(), false)
+
+proc parseFetchedUrl(url: string): tuple[ok: bool, fetched: FetchedUrl] =
+  ## `scheme://[userinfo@]host[:port][/…]` (RFC 3986 §3), read only as far
+  ## as the scheme, the host and the port, the host in its canonical
+  ## spelling only (`canonicalHost`). A URL this cannot read is not ok, and
+  ## the caller treats it as the least it can rule out: a fetch that
+  ## selected no proxy, from a host that could be any address.
+  let sep = url.find("://")
+  if sep <= 0:
+    return
+  var fetched = FetchedUrl(scheme: url[0 ..< sep].toLowerAscii)
+  var authority = url[sep + 3 .. ^1]
+  for stop in ['/', '?', '#']:
+    let at = authority.find(stop)
+    if at >= 0:
+      authority = authority[0 ..< at]
+  let user = authority.rfind('@')
+  if user >= 0:
+    authority = authority[user + 1 .. ^1]
+  var portText = ""
+  if authority.startsWith("["):
+    let close = authority.find(']')
+    if close < 0:
+      return
+    fetched.host = authority[1 ..< close]
+    let after = authority[close + 1 .. ^1]
+    if after.len > 0:
+      if not after.startsWith(":"):
+        return
+      portText = after[1 .. ^1]
+  else:
+    let colon = authority.rfind(':')
+    if colon >= 0:
+      fetched.host = authority[0 ..< colon]
+      portText = authority[colon + 1 .. ^1]
+    else:
+      fetched.host = authority
+  fetched.host = fetched.host.toLowerAscii
+  if fetched.host.endsWith("."):
+    fetched.host.setLen(fetched.host.len - 1)
+  if fetched.host.len == 0:
+    return
+  if portText.len > 0:
+    if portText.len > 5 or not portText.allCharsInSet({'0' .. '9'}):
+      return
+    fetched.port = parseInt(portText)
+    if fetched.port < 1 or fetched.port > 65535:
+      return
+  else:
+    fetched.port =
+      case fetched.scheme
+      of "http": 80
+      of "https": 443
+      else: 0
+  let canonical = canonicalHost(fetched.host)
+  if not canonical.ok:
+    return
+  fetched.ip = canonical.ip
+  fetched.isIp = canonical.isIp
+  (true, fetched)
+
+proc noProxyExcludes(fetched: FetchedUrl; env: openArray[string]): bool =
+  ## Whether `no_proxy` or `NO_PROXY` in `env` sends a fetch of `fetched`
+  ## past its proxy. The entries are separated by commas or blanks. One
+  ## excludes the host when it is `*`, or when, after a leading and a
+  ## trailing `.` are dropped, the host equals it or ends with `.` and it
+  ## (compared without case), or when both are IP literals of one address.
+  ## An entry this cannot read (a CIDR range, a port, brackets, a lone `.`,
+  ## any spelling `canonicalHost` does not accept) excludes every host. Reading both variables, and an unreadable entry so, can only
+  ## send fewer fetches through a proxy than libcurl did
+  ## (https://curl.se/libcurl/c/CURLOPT_NOPROXY.html).
+  ## Edge-Derived-Identities.md §5.3, the amendment "the built-in Nix edges,
+  ## monitored", item 4, the decision of 2026-12-08.
+  for variable in NoProxyVariables:
+    let (present, value) = lookupEnv(env, variable)
+    if not present:
+      continue
+    for token in value.split({',', ' ', '\t'}):
+      if token.len == 0:
+        continue
+      if token == "*":
+        return true
+      var entry = (if token.startsWith("."): token[1 .. ^1] else: token).
+        toLowerAscii
+      if entry.endsWith("."):
+        entry.setLen(entry.len - 1)
+      let canonical = canonicalHost(entry)
+      if not canonical.ok:
+        return true
+      if canonical.isIp:
+        if fetched.isIp and canonical.ip == fetched.ip:
+          return true
+      elif fetched.host == entry or fetched.host.endsWith("." & entry):
+        return true
+  false
+
+proc selectedProxyVariable*(url: string; env: openArray[string]): string =
+  ## The variable whose proxy libcurl, Nix's fetcher, uses for `url` in
+  ## `env`, among `BuiltinEdgeProxyVariables`; "" when it uses none of
+  ## them. `http://` takes `http_proxy`; `https://` takes `https_proxy`, or
+  ## `HTTPS_PROXY` when `https_proxy` is absent; any other scheme none
+  ## (https://curl.se/libcurl/c/CURLOPT_PROXY.html). A variable present
+  ## with an empty value selects nothing and does not pass the choice on,
+  ## and an excluded host (`noProxyExcludes`) or a URL this cannot read
+  ## selects nothing: each departs from libcurl only towards fewer level 1
+  ## connections. Edge-Derived-Identities.md §5.3, the amendment "the
+  ## built-in Nix edges, monitored", item 4, the decision of 2026-12-08.
+  let (ok, fetched) = parseFetchedUrl(url)
+  if not ok or noProxyExcludes(fetched, env):
+    return ""
+  let candidates =
+    case fetched.scheme
+    of "http": @["http_proxy"]
+    of "https": @["https_proxy", "HTTPS_PROXY"]
+    else: @[]
+  for variable in candidates:
+    let (present, value) = lookupEnv(env, variable)
+    if present:
+      return (if value.len > 0: variable else: "")
+  ""
+
+proc gradedNamedProxies*(proxies: openArray[NamedProxy];
+                         env: openArray[string];
+                         fetchedUrls: openArray[string]): seq[NamedProxy] =
+  ## The named proxies (`builtinEdgeNamedProxies`) a connection to which is
+  ## graded as an internet peer, given the URLs the edge fetched and the
+  ## environment it ran with (`builtinEdgeProxyEnvironment`). The connect
+  ## record does not say which fetch it served, so a proxy qualifies only
+  ## when both hold: (a) some URL selects its variable
+  ## (`selectedProxyVariable`); and (b) no URL that selects no proxy could
+  ## have reached its address directly, that is, none has a host name (or
+  ## a URL this cannot read), or an IP literal of the proxy's address on its
+  ## port (or on an unknown port). No URL, no proxy.
+  ## Edge-Derived-Identities.md §5.3, the amendment "the built-in Nix edges,
+  ## monitored", item 4, the decision of 2026-12-08.
+  var selected: HashSet[string]
+  var directByName = false
+  var direct: seq[FetchedUrl]
+  for url in fetchedUrls:
+    let variable = selectedProxyVariable(url, env)
+    if variable.len > 0:
+      selected.incl(variable)
+      continue
+    let (ok, fetched) = parseFetchedUrl(url)
+    if not ok or not fetched.isIp:
+      directByName = true
+    else:
+      direct.add(fetched)
+  if directByName:
+    return
+  for proxy in proxies:
+    if proxy.variable notin selected:
+      continue
+    var reachedDirectly = false
+    for fetched in direct:
+      if fetched.ip == proxy.address and
+          (fetched.port == 0 or fetched.port == proxy.port):
+        reachedDirectly = true
+        break
+    if not reachedDirectly:
+      result.add(proxy)
 
 proc isNamedProxyPeer*(path: string; proxies: openArray[NamedProxy]): string =
   ## The variable that names `path`, io-mon's spelling of an internet peer,
@@ -12668,8 +12901,12 @@ proc nimCompileArgvBase*(argv: openArray[string]): int =
 proc collectEvidence(action: BuildAction; strict: bool;
                      hostedRecords: ptr seq[MonitorRecord] = nil;
                      config: ptr BuildEngineConfig = nil;
-                     sourceTreeSpellings: ptr seq[string] = nil):
+                     sourceTreeSpellings: ptr seq[string] = nil;
+                     nixFetchedUrls: seq[string] = @[]):
                      EvidenceCollection =
+  ## ``nixFetchedUrls`` are the URLs a built-in Nix edge reported fetching
+  ## (`ActionResult.nixFetchedUrls`); they decide which of its named proxies
+  ## a connection is graded against (`gradedNamedProxies`).
   ## ``hostedRecords`` (HM-5) is the in-memory record set for an action the
   ## engine hosted the monitor for. When it is non-nil the monitor evidence is
   ## folded from it and the ``.iomon`` is NOT read back — which is what lets the
@@ -12735,7 +12972,9 @@ proc collectEvidence(action: BuildAction; strict: bool;
       action.nixBuiltinEdgeEndpoints(evalMonitorCli))
   if action.nixMonitoredBuiltinEdge(evalMonitorCli) != nbeNone:
     attribution.internetPeerEdge = "the built-in Nix edge '" & action.id & "'"
-    attribution.namedProxies = builtinEdgeNamedProxies(action)
+    attribution.namedProxies = gradedNamedProxies(
+      builtinEdgeNamedProxies(action), builtinEdgeProxyEnvironment(action),
+      nixFetchedUrls)
   # DA-1i/DA-1j — what this build demands of a capture before it trusts one.
   # Shared by BOTH fold sites below for exactly the reason `attribution` is: an
   # edge that PRODUCES its own `.iomon` is the likeliest source of a capture
@@ -22969,6 +23208,9 @@ proc executeBuiltinAction*(action: BuildAction): ActionResult =
         result.reason = provRes.reason
         result.launched = provRes.launched
         result.evidence = provRes.evidence
+        # What a built-in Nix edge's Nix reported fetching: the grading of
+        # its named proxies reads it (`gradedNamedProxies`).
+        result.nixFetchedUrls = provRes.nixFetchedUrls
         result.runQuotaBackend = if provRes.runQuotaBackend.len > 0:
           provRes.runQuotaBackend else: "provision-" & provisionerName
         return
@@ -28585,7 +28827,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         evidenceAction.monitorDepfile = builtinCapture
       var evidence = collectEvidence(evidenceAction, strict = true,
         config = addr config,
-        sourceTreeSpellings = addr sourceTreeSpellings)
+        sourceTreeSpellings = addr sourceTreeSpellings,
+        nixFetchedUrls = finished.nixFetchedUrls)
       finishStat("repro evidence collect", evidenceStart)
       if builtinCapture.len > 0:
         enqueueMonitorFlush(MonitorFlushJob(actionId: id,
