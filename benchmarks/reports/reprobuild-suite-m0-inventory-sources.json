@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3516,
+    "nimTestBinaries": 3517,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 883,
+    "pureUnitTests": 884,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3581
+    "testEntries": 3582
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -300,7 +300,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 8,
+      "count": 9,
       "defines": [],
       "dependencyShape": [
         "repro_core"
@@ -314,6 +314,7 @@
         "libs/repro_core/tests/t_recipe_compiler_requirement.nim",
         "libs/repro_core/tests/t_recipe_source_names_cost_once_per_compile.nim",
         "libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim",
+        "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
         "libs/repro_core/tests/t_target_object_check.nim"
       ],
       "targetOs": "soAny"
@@ -1976,7 +1977,7 @@
       "graph-fixture": 33,
       "integration": 2024,
       "platform/destructive": 216,
-      "pure unit": 883,
+      "pure unit": 884,
       "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2198,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3516,
+    "nimTestBinaryCount": 3517,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3581
+    "testEntryCount": 3582
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -19806,6 +19807,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_sibling_repos_entries_read_like_clone_siblings",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_source_root_installed_layout",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -20940,6 +20958,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_test_support"
       ],
       "owner": "libs/repro_dsl_stdlib",
@@ -75393,7 +75412,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_sibling_lock_pins.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 16,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

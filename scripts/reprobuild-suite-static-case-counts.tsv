@@ -530,6 +530,7 @@ libs/repro_core/tests/t_recipe_source_names_cost_once_per_compile.nim	nim	2
 libs/repro_core/tests/t_relocatable_names_keep_dotdot_after_a_symlink.nim	nim	9
 libs/repro_core/tests/t_show_conventions_cli.nim	nim	7
 libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim	nim	7
+libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim	nim	7
 libs/repro_core/tests/t_source_root_installed_layout.nim	nim	9
 libs/repro_core/tests/t_target_object_check.nim	nim	32
 libs/repro_core/tests/t_volatile_runtime_input_by_file_type.nim	nim	6
@@ -3579,7 +3580,7 @@ tests/unit/test_release_smoke_dev_exec.py	python	21
 tests/unit/test_release_staged_data_files.py	python	12
 tests/unit/test_release_tag_names_build.py	python	11
 tests/unit/test_reprobuild_suite_inventory.py	python	122
-tests/unit/test_sibling_lock_pins.py	python	16
+tests/unit/test_sibling_lock_pins.py	python	18
 tests/unit/test_source_revision.py	python	18
 tests/unit/test_suite_drift_attribution.py	python	12
 tests/unit/test_test_group_fallback.py	python	6

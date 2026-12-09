@@ -6277,6 +6277,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_core_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
+    binary: "build/test-bin/t_sibling_repos_entries_read_like_clone_siblings",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_core_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_core/tests/t_source_root_installed_layout.nim",
     binary: "build/test-bin/t_source_root_installed_layout",
     defines: @[],

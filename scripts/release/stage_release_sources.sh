@@ -223,20 +223,27 @@ stage STACKABLE_HOOKS_SRC nim-stackable-hooks/src stackable_hooks.nim \
 # directory name, as config.nims's `pinnedSiblingRevision` keys it); empty
 # when nothing pins it.
 pinned_sibling_revision() { # pinned_sibling_revision <name>
-  local name=$1 line rev=""
+  local name=$1 line tok rev=""
+  local -a toks
   if [[ -f repro.lock ]]; then
     # One inline table per `deps` entry: `{ name = "<name>", ... revision = "<sha>" ... }`.
     rev=$(grep -o "{ name = \"$name\",[^}]*revision = \"[0-9a-f]*\"" repro.lock |
       head -n 1 | sed 's/.*revision = "\([0-9a-f]*\)"/\1/')
   fi
   if [[ -z "$rev" && -f .github/sibling-repos ]]; then
+    # Read as clone-siblings reads it (metacraft-github-actions
+    # clone-siblings/clone-siblings.sh): a `#` comment runs to the end of its
+    # line, and a line may hold several whitespace-separated entries.
     while IFS= read -r line; do
       line=${line%%#*}
-      line=${line//[[:space:]]/}
-      case "$line" in
-        "$name!="*) rev=${line#"$name!="}; break ;;
-        "$name="*) rev=${line#"$name="}; break ;;
-      esac
+      line=${line//$'\r'/}
+      read -ra toks <<<"$line"
+      for tok in "${toks[@]}"; do
+        case "$tok" in
+          "$name!="*) rev=${tok#"$name!="}; break 2 ;;
+          "$name="*) rev=${tok#"$name="}; break 2 ;;
+        esac
+      done
     done < .github/sibling-repos
   fi
   printf '%s' "$rev"

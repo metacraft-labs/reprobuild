@@ -509,7 +509,10 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     let fromRepos = pinnedSiblingRevisionCheckedIn("", [],
       "io-mon=-c core.pager=x\n", "io-mon")
     check fromRepos.pin == ""
-    check fromRepos.rejected == "-c core.pager=x"
+    # Entries split on whitespace, as clone-siblings splits them, so the
+    # value of `io-mon` is `-c` (and `core.pager=x` is an entry of its own).
+    check fromRepos.rejected == "-c"
+    check fromRepos.source == ".github/sibling-repos"
     # A rejected pin pins nothing: the project's `--version` for io-mon
     # leaves the engine's pin B, so the sibling at A is replaced by the
     # engine's copy and the mixed set is refused -- naming the engine's pin,
