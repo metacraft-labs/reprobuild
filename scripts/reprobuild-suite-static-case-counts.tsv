@@ -2223,7 +2223,7 @@ tests/integration/t_content_id_vectors_match_the_conformance_suite.nim	nim	2
 tests/integration/t_cose_rfc9052_vectors.nim	nim	21
 tests/integration/t_created_actions_portable_lookup.nim	nim	2
 tests/integration/t_cross_repo_nim_library_required_gitlink_source.nim	nim	1
-tests/integration/t_cross_repo_nim_library_src_threaded_onto_consumer_path.nim	nim	3
+tests/integration/t_cross_repo_nim_library_src_threaded_onto_consumer_path.nim	nim	4
 tests/integration/t_cross_targeting_axes_do_not_silently_disagree.nim	nim	5
 tests/integration/t_cross_tier_move_between_layers_errors_loudly.nim	nim	1
 tests/integration/t_cs_m6_build_family_command_lines.nim	nim	21

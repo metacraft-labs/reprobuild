@@ -76,6 +76,7 @@
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
 import std/[os, osproc, strutils, unittest]
+import repro_test_support/reasoned_skip
 
 import repro_lock
 
@@ -252,6 +253,31 @@ package greetlib:
 proc writeProducerSrcPooled(root, stamp: string) =
   createDir(root / "src")
   writeFile(root / "repro.nim", producerReproPooledTestTemplate)
+  writeFile(root / "src" / "greetlib.nim", producerModule(stamp))
+
+# ---- The library producer PLUS a second package in the same ``repro.nim``
+# that only provisions a tool: the nim-everywhere 21acc23 shape
+# (``package nimEverywhereNode``, a ``nixPackage`` and ``executable
+# nimEverywhereNode: name: "node"``). ``mergeProjectInterfaces`` lists that
+# executable among the producer's, and the admission gate used to read it as
+# a compiled artifact: an out-of-closure consumer then lost the library's
+# ``src/`` (``cannot open file: greetlib``) and its lock-pin check. Nothing
+# uses the tool package; declaring it was enough. ----
+const producerReproWithToolPackageTemplate = producerReproTemplate & """
+
+package greetlibTool:
+  provisioning:
+    nixPackage "nixpkgs#hello", executablePath = "bin/hello",
+      nixpkgsRev = "0000000000000000000000000000000000000000",
+      nixpkgsNarHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+  executable greetlibTool:
+    name: "greettool"
+"""
+
+proc writeProducerSrcWithToolPackage(root, stamp: string) =
+  createDir(root / "src")
+  writeFile(root / "repro.nim", producerReproWithToolPackageTemplate)
   writeFile(root / "src" / "greetlib.nim", producerModule(stamp))
 
 proc q(value: string): string = quoteShell(value)
@@ -648,6 +674,100 @@ created_at = "2026-07-04T00:00:00Z"
       check not fileExists(producerTestMarker)
       # No producer-pool lease denial leaked into the consumer build.
       check not output.contains("greetlib.pty-serial")
+
+  # A second, provisioning-only package with an executable in the producer's
+  # ``repro.nim`` must not cost an out-of-closure consumer the library's
+  # source channel (§4.2a.2, §4.2c): the consumer still compiles against the
+  # sibling's ``src/``, the producer is not built, and a lock-pinned
+  # producer checked out away from the pin is still refused.
+  #
+  # Falsifiability: restoring the old gate (``sourceChannelOnly`` only for a
+  # native library beside the source root) fails the develop build with
+  # ``cannot open file: greetlib`` and turns the mismatch refusal into the
+  # same compile error.
+  test "t_cross_repo_library_with_a_provisioned_tool_package_keeps_its_source_channel":
+    let gitBin = findExe("git")
+    if not fileExists(reproBinary):
+      skip("./build/bin/repro is unbuilt; this case drives the built binary")
+    elif gitBin.len == 0:
+      skip("git not on PATH; the lock-pinned half needs real repositories")
+    else:
+      let reproAbs = absolutePath(reproBinary)
+      let scratch = absolutePath(getTempDir() / ("sc11-toolpkg-" &
+        $getCurrentProcessId()))
+      removeDir(scratch)
+      createDir(scratch)
+      defer: removeDir(scratch)
+      defer: discard execCmdEx("chmod -R u+w " & quoteShell(scratch))
+      let savedStore = getEnv("REPRO_STORE_ROOT")
+      putEnv("REPRO_STORE_ROOT", scratch / "store")
+      defer:
+        if savedStore.len > 0: putEnv("REPRO_STORE_ROOT", savedStore)
+        else: delEnv("REPRO_STORE_ROOT")
+
+      block developMode:
+        let devRoot = scratch / "develop"
+        let siblingRoot = devRoot / "greetlib"
+        writeProducerSrcWithToolPackage(siblingRoot, greetStamp)
+        let consumerRoot = devRoot / "consumer"
+        writeConsumer(consumerRoot, consumerReproWithGreetlib)
+        createDir(consumerRoot / ".repro")
+        writeFile(consumerRoot / ".repro" / "develop-overrides.toml", """
+schema = "reprobuild.workspace.develop-overrides.v1"
+
+[[override]]
+package = "greetlib"
+local_path = "../greetlib"
+state = "editable"
+created_at = "2026-12-09T00:00:00Z"
+""")
+        let cacheRoot = scratch / "dev-cache"
+        createDir(cacheRoot)
+        let cmd = buildCommand(reproAbs, consumerRoot, cacheRoot)
+        checkpoint("develop build: " & cmd)
+        let (code, output) = run(cmd, ReprobuildRepoRoot)
+        checkpoint(output)
+        check code == 0
+        check not output.contains("cannot open file: greetlib")
+        let marker = consumerRoot / "build" / "app-out.txt"
+        check fileExists(marker)
+        if fileExists(marker):
+          check readFile(marker).strip() == greetStamp
+        # Out of the closure the producer is source-only: not built.
+        check not fileExists(siblingRoot / "build" / "greetlib.stamp")
+
+      block lockPinnedMismatch:
+        let sibling = scratch / "pinned" / "greetlib"
+        let consumer = scratch / "pinned" / "consumer"
+        writeProducerSrcWithToolPackage(sibling, "older revision")
+        gitInit(sibling, gitBin)
+        let older = gitHead(sibling, gitBin)
+        writeProducerSrcWithToolPackage(sibling, greetStamp)
+        gitCommitAll(sibling, gitBin, "newer library")
+        let selected = gitHead(sibling, gitBin)
+        writeConsumer(consumer, consumerReproWithGreetlib)
+        writeLock(consumer, sibling, selected)
+        let cacheRoot = scratch / "pinned-cache"
+        createDir(cacheRoot)
+        let cmd = buildCommand(reproAbs, consumer, cacheRoot)
+        let matching = run(cmd, ReprobuildRepoRoot)
+        checkpoint(matching.output)
+        check matching.code == 0
+        if fileExists(consumer / "build/app-out.txt"):
+          check readFile(consumer / "build/app-out.txt").strip() == greetStamp
+        else:
+          check fileExists(consumer / "build/app-out.txt")
+
+        # The pin check runs for the admitted source channel: a sibling
+        # moved off the pin is refused, not silently compiled against.
+        let checkout = run(q(gitBin) & " -C " & q(sibling) &
+          " checkout --quiet --detach " & q(older))
+        require checkout.code == 0
+        let mismatched = run(cmd, ReprobuildRepoRoot)
+        checkpoint(mismatched.output)
+        check mismatched.code != 0
+        check mismatched.output.contains("source revision mismatch")
+        check not mismatched.output.contains("cannot open file: greetlib")
 
   test "lock-pinned sibling source agrees with consumer pin before compilation":
     let gitBin = findExe("git")

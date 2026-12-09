@@ -50918,7 +50918,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_cross_repo_nim_library_src_threaded_onto_consumer_path.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

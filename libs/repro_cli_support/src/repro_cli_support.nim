@@ -16794,13 +16794,24 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
           if dirExists(extendedPath(producerRootAbs / exported)):
             producerExportsNimSourceRoot = true
             break
-        # §4.2c: a producer whose only compiled artifact is a native library
-        # beside its Nim source root keeps the source channel for every
-        # consumer; the build and the compiled splice need the selected
-        # closure to name it.
+        # §4.2c: the Nim source channel and the compiled channels are admitted
+        # separately. A producer that exports a Nim source root keeps the
+        # source channel for every consumer, whatever compiled artifacts it
+        # also declares; the build and the compiled splice need the selected
+        # closure to name it. The compiled artifact may be a native library
+        # beside the source root, or an executable of another package in the
+        # same `repro.nim` (`mergeProjectInterfaces` lists every package's
+        # executables, so nim-everywhere's provisioning-only
+        # `package nimEverywhereNode` made the whole producer read as
+        # compiled). Gating on that executable dropped the library's source
+        # root, and the pin check that guards it, for every consumer that
+        # only imports it.
         let sourceChannelOnly = not selectorInSelectedClosure and
-          not needsProducerBuild and producerHasNativeLibraryBesideSource
-        if not sourceChannelOnly and producerHasNativeLibraryBesideSource:
+          producerExportsNimSourceRoot and
+          (needsProducerBuild or producerHasNativeLibraryBesideSource)
+        if sourceChannelOnly:
+          needsProducerBuild = false
+        elif producerHasNativeLibraryBesideSource:
           needsProducerBuild = true
         if not selectorInSelectedClosure and not sourceChannelOnly and
             (needsProducerBuild or not producerExportsNimSourceRoot):
