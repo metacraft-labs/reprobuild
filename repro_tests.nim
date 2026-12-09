@@ -9586,8 +9586,8 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_libs_repro_interface_artifacts_tests_g01",
-    singleReason: ""),
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let scratch = createTempDir(\"repro-provider-stats-id-\", \"\")"),
   TestSpec(
     source: "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
     binary: "build/test-bin/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side",

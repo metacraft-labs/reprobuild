@@ -9438,6 +9438,28 @@ proc monitorDefectReport*(actionId, detail: string): string =
     "large is presumed to be a monitor defect, not the workload: please " &
     "report it, naming this action and its command."
 
+proc requiredMonitorDefectFailure*(actionId: string; monitorRequired: bool;
+                                   evidence: PathSetEvidence): seq[string] =
+  ## The diagnostics that fail an action whose capture saturated, or none.
+  ##
+  ## Only an action that requires monitoring fails, and "requires monitoring"
+  ## is the engine's existing ``provisionMonitorRequired``: the built-in Nix
+  ## provisioning edges, whose declared inputs do not name what they read, so
+  ## their monitored capture is their only record of it. Every other action
+  ## keeps the unknown-scope grading (it succeeds and is not cached) and the
+  ## scheduler's report line. No new declaration exists for this; the capture
+  ## budget's own declaration raises or lowers the budget and nothing more.
+  ##
+  ## Non-empty means fail: one report line per saturation, then one line
+  ## saying why this action fails rather than merely going uncached.
+  if not monitorRequired or evidence.monitorDefects.len == 0:
+    return
+  for detail in evidence.monitorDefects:
+    result.add(monitorDefectReport(actionId, detail))
+  result.add("action '" & actionId & "' requires monitoring: its declared " &
+    "inputs do not name what it reads, so its capture is the only record " &
+    "of them. A saturated capture is not that record, so the action fails.")
+
 proc classifyEventLossDetail*(detail: string): MonitorEvidenceStatus =
   ## M9.R.72.3 — spec-graded classification of io-mon eventLoss records.
   ##
@@ -13330,6 +13352,14 @@ proc collectEvidence(action: BuildAction; strict: bool;
             action.cwd, result.evidence, seen, attribution, scopeRequirement)
       applyMonitorEvidenceStatus(action, status, result)
       applyEntropyBlessingPolicy(action, result)
+      # A saturated capture of an action that requires monitoring fails it.
+      # Marked here, where the evidence is graded, so every launch path that
+      # already fails an action on unpublishable evidence fails this one.
+      let defectFailure = requiredMonitorDefectFailure(action.id,
+        action.provisionMonitorRequired, result.evidence)
+      if defectFailure.len > 0:
+        result.evidence.diagnostics.add(defectFailure)
+        result.publishable = false
     except MonitorDepFileReaderError as err:
       result.evidence.diagnostics.add("monitor depfile read failed: " & err.msg)
       # A decode error means the iomon file is corrupt — cannot classify the

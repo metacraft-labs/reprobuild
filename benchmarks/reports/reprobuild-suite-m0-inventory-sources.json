@@ -13269,7 +13269,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_build_engine/tests/t_capture_budget_hit_is_a_monitor_defect.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

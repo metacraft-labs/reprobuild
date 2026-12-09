@@ -17,6 +17,11 @@
 ## * Any other loss is not a monitor defect.
 ## * The report names the action and the loss, says the edge was not cached,
 ##   and asks for the defect to be reported.
+## * An action that requires monitoring (`provisionMonitorRequired`, the
+##   built-in Nix provisioning edges, whose capture is their only record of
+##   what they read) FAILS on a saturation, with the report as its diagnostic
+##   and a line saying why it failed. Every other action, and a required one
+##   on any other loss, does not.
 ##
 ## MOCKS: none. Monitor records are built in the exact shape io-mon writes
 ## (io-mon's fragment writer for the budget loss, its Linux host for the
@@ -75,3 +80,28 @@ suite "a capture budget hit is a monitor defect":
     check BudgetLoss in text
     check "not cached" in text
     check "report" in text
+
+  # Which actions FAIL on a saturation (the operator's decision): only those
+  # whose monitored capture is their only record of what they read, which the
+  # engine already marks `provisionMonitorRequired`. No new notion is added.
+  test "an action that requires monitoring fails on a saturated capture":
+    let g = grade(@[loss(BudgetLoss)])
+    let failure = requiredMonitorDefectFailure("nix#realise", true,
+      g.evidence)
+    checkpoint(failure.join("\n"))
+    check failure.len == 2
+    check failure[0] == monitorDefectReport("nix#realise", BudgetLoss)
+    check "'nix#realise'" in failure[1]
+    check "requires monitoring" in failure[1]
+    check "fails" in failure[1]
+
+  test "an action that does not require monitoring does not fail":
+    let g = grade(@[loss(GrowthLoss)])
+    check requiredMonitorDefectFailure("test#t_huge", false,
+      g.evidence).len == 0
+
+  test "a required action fails on no other loss":
+    let g = grade(@[loss(
+      "process killed with an un-flushed read batch (kill-before-flush)")])
+    check requiredMonitorDefectFailure("nix#realise", true,
+      g.evidence).len == 0
