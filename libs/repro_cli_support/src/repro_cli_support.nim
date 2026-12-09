@@ -13495,10 +13495,14 @@ type
 proc refreshRecipeProviderSnapshot(target: string;
                                    mode: ToolProvisioningMode;
                                    publicCliPath, workRoot: string;
-                                   bypassRunQuotaExplicit: bool):
+                                   bypassRunQuotaExplicit: bool;
+                                   observeEdge: proc (edge: string;
+                                     run: BuildRunResult) {.closure.} = nil):
     RecipeProviderSnapshotRefresh
   ## Forward declaration for focused tool provisioning. The implementation
   ## reuses metadata-only graph inspection and is defined below it.
+  ## `observeEdge` is a `ProviderCompileEdgeObserver`, spelled out because
+  ## that type is declared further down.
 
 proc selectedToolIdentitySelectors(snapshot: ProviderGraphSnapshot;
                                    projectRoot: string;
@@ -16590,8 +16594,14 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   if not materializedOnly and artifact.projectInterface.toolUses.len > 0 and
       shouldEnterBuildPipeline(effectiveMode) and
       moduleHasBuildBlock(modulePath):
+    # The provider compile this pass makes is logged like the build's own
+    # (`providerCompileEdgeLines`): with tool uses it is THIS pass that
+    # compiles or substitutes the provider.
     let focusedRefresh = refreshRecipeProviderSnapshot(target, effectiveMode,
-      publicCliPath, workRoot, bypassRunQuotaExplicit)
+      publicCliPath, workRoot, bypassRunQuotaExplicit,
+      observeEdge = proc (edge: string; run: BuildRunResult) =
+        for line in providerCompileEdgeLines(edge, run):
+          logAction(line))
     if focusedRefresh.snapshot.isSome:
       focusedSnapshotInvocations = focusedRefresh.providerInvocations
       let snapshot = focusedRefresh.snapshot.get()
@@ -39233,10 +39243,18 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
 proc refreshRecipeProviderSnapshot(target: string;
                                    mode: ToolProvisioningMode;
                                    publicCliPath, workRoot: string;
-                                   bypassRunQuotaExplicit: bool):
+                                   bypassRunQuotaExplicit: bool;
+                                   observeEdge: ProviderCompileEdgeObserver =
+                                     nil):
     RecipeProviderSnapshotRefresh =
   ## Produce the recipe's (extension-merged) provider-graph snapshot — the
   ## SNAPSHOT ONLY, with NO tool-identity resolution and NO graph lowering.
+  ##
+  ## `observeEdge` sees each engine run of the provider-compile edges this
+  ## pass makes. A build hands in its own logger: when the recipe declares
+  ## tool uses, this pass is the one that compiles or substitutes the
+  ## provider, and the build's own consultation that follows only finds its
+  ## outputs present.
   ##
   ## This is the seam the RX pool-forwarding path needs. A recipe's declared
   ## ``buildPool(...)`` calls execute at PROVIDER-EXECUTION time and land in
@@ -39328,15 +39346,18 @@ proc refreshRecipeProviderSnapshot(target: string;
     # `executeBuildTarget`.
     wirePortableCache(providerCompileConfig, projectRoot, outDir)
     wireProviderCompilePortableRoots(providerCompileConfig)
-    # This pass logs nothing of its own, and it is the pass that most
-    # often does the actual compiling. Record it so the ONE line that IS
-    # logged (in `executeBuildTarget`) can report the invocation rather
-    # than just its own last consultation.
+    # This pass is the one that most often does the actual compiling.
+    # Record it so the summary line logged in `executeBuildTarget` can
+    # report the invocation rather than just its own last consultation, and
+    # hand each edge run to the caller's `observeEdge`, so a build logs how
+    # THIS pass settled each edge (compiled, served from a record, found
+    # present) and not only the no-op consultation that follows it.
     let providerConsistency = runVerifiedProviderCompileEdge(providerPlan,
       modulePath, interfacePath, providerArtifactPath,
       graphHelperCliPath(publicCliPath, ProviderCompileActionId), compileWorkDir,
       compileScratchDir, projectRoot, providerCompileConfig,
-      proc (run: BuildRunResult) = noteProviderCompileConsultation(run)).
+      proc (run: BuildRunResult) = noteProviderCompileConsultation(run),
+      observeEdge = observeEdge).
       consistency
     if not providerConsistency.fresh:
       raise newException(IOError,
