@@ -33,10 +33,13 @@
 ## - so does a file this lexer cannot read: a template literal (its
 ##   ``${...}`` holds code), and a ``/`` whose role -- division or the
 ##   start of a regular expression literal -- it cannot tell from the token
-##   before it (after ``}``, ``++``, ``--``, a ``do``'s ``while (...)`` or
-##   a contextual word such as ``of``). A literal is read whole, classes
-##   and escapes included, so a quote or ``/*`` inside one starts no string
-##   or comment (A13 review round 17, F6);
+##   before it (after ``}``, ``++``, ``--``, a ``do``'s ``while (...)``,
+##   ``break``/``continue`` or a contextual word such as ``of``); a word
+##   after ``.`` is a property name, never a keyword (F7). A literal is
+##   read whole, classes and escapes included, so a quote or ``/*`` inside
+##   one starts no string or comment (A13 review round 17, F6); and so
+##   does a stray ``)`` or ``]`` in a block, or statements nested deeper
+##   than ``MaxStatementDepth`` (F8);
 ## - so does a statement this reader would not judge: a statement keyword
 ##   (``return``, ``if``, ``else``, ``var``, ...) past the first token of
 ##   an expression or of a ``return``'s value, and a label. JavaScript
@@ -174,6 +177,11 @@ const
     ## After ``while (...)`` it is one only when the ``while`` begins a loop,
     ## not when it ends a ``do``, which this lexer does not tell apart.
 
+proc isPropertyName(t: seq[Tok]; j: int): bool =
+  ## ``t[j]`` follows a ``.`` (a member access, optional chaining's ``?.``
+  ## included): a property name, never a keyword.
+  j > 0 and t[j - 1].kind == tkPunct and t[j - 1].text == "."
+
 type
   SlashRole = enum srDivide, srRegex, srUnknown
   ParenKind = enum pkGroup, pkHeader, pkWhile
@@ -193,6 +201,21 @@ proc slashRole(prev: seq[Tok]; closes: ParenKind): SlashRole =
   case t.kind
   of tkString, tkTemplate, tkNumber, tkRegex: srDivide
   of tkIdent:
+    when DaemonMutation != "polkit-property-name-as-keyword":
+      # A word after ``.`` (``o.do``, ``o?.return``) is a property name,
+      # never a keyword, and a value: a ``/`` after it divides (A13 review
+      # round 17, F7). Comments never reach the token stream, so one
+      # between the ``.`` and the word changes nothing here.
+      if isPropertyName(prev, prev.high): return srDivide
+      # ``break``/``continue``, and a label after one, end the statement
+      # at a line break (automatic semicolon insertion), after which a
+      # ``/`` begins a literal; without one it would divide a label. This
+      # lexer keeps no line breaks, so it cannot tell.
+      if t.text in ["break", "continue"] or (prev.len >= 2 and
+          prev[^2].kind == tkIdent and
+          prev[^2].text in ["break", "continue"] and
+          not isPropertyName(prev, prev.high - 1)):
+        return srUnknown
     if t.text in RegexAfterWords: srRegex
     elif t.text in AmbiguousSlashWords: srUnknown
     else: srDivide
@@ -310,7 +333,11 @@ proc lexJs(src: string; ok: var bool): seq[Tok] =
         op = cand
         break
     if op == "(":
-      let w = if result.len > 0 and result[^1].kind == tkIdent:
+      # ``o.if(1)`` calls a method named ``if``: a header only when the
+      # word is a keyword, not a property name (F7).
+      let w = if result.len > 0 and result[^1].kind == tkIdent and
+                 (DaemonMutation == "polkit-property-name-as-keyword" or
+                  not isPropertyName(result, result.high)):
                 result[^1].text else: ""
       parens.add(if w in ControlHeaderWords: pkHeader
                  elif w == "while": pkWhile
@@ -325,6 +352,12 @@ type JsReader = object
   i: int
   a: AccountNames
   why: string           ## set: the rules name the account (or uncertain)
+  depth: int            ## statements being read, one inside another
+
+const MaxStatementDepth = 200
+  ## Statements nested deeper than this are not read (the file names the
+  ## account): the reader recurses once per level, and a file of nothing
+  ## but ``{`` must not exhaust its stack.
 
 proc at(r: JsReader; s: string): bool =
   r.i < r.t.len and r.t[r.i].kind in {tkPunct, tkIdent} and r.t[r.i].text == s
@@ -507,7 +540,15 @@ proc block0(r: var JsReader; guards: seq[seq[Tok]]) =
   ## ``{`` statements ``}``.
   inc r.i
   while r.i < r.t.len and not r.at("}") and r.why.len == 0:
+    let before = r.i
     r.statement(guards)
+    when DaemonMutation != "polkit-block-no-progress":
+      if r.i == before and r.why.len == 0:
+        # A stray ``)`` or ``]``: no statement starts there, and reading
+        # it again would never end (A13 review round 17, F8).
+        r.fail("a rules file this check cannot parse")
+        return
+  if r.why.len > 0: return
   if r.i >= r.t.len:
     r.fail("unbalanced {}")
     return
@@ -605,6 +646,11 @@ proc expression(r: var JsReader; stops: openArray[string]) =
 
 proc statement(r: var JsReader; guards: seq[seq[Tok]]) =
   if r.i >= r.t.len: return
+  if r.depth >= MaxStatementDepth:
+    r.fail("statements nested deeper than this check reads")
+    return
+  inc r.depth
+  defer: dec r.depth
   let k = r.t[r.i]
   when DaemonMutation != "polkit-statement-in-expression-unread":
     if k.kind == tkIdent and k.text notin ["case", "default"] and

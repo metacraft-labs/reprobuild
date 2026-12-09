@@ -57,7 +57,9 @@
 ## ``dead-apply-dropin-refusal-skipped`` (R17-5, decision 177's drop-in
 ## refusal when only a dead apply's units are held);
 ## ``polkit-regex-hides-return`` (F6, a regex literal's quote, comment
-## opener or slash read as the start of a string or a comment).
+## opener or slash read as the start of a string or a comment),
+## ``polkit-property-name-as-keyword`` (F7, ``o.do / 2`` read as a literal)
+## and ``polkit-block-no-progress`` (F8, a stray ``)`` or ``]`` read forever).
 ##
 ## *Mocking.* The unit liveness (``AlivenessFn``), as in
 ## ``t_addon_state_sets``: a unit test has no systemd unit whose cgroup the
@@ -67,6 +69,8 @@
 ## held by a real second process (``flock``).
 
 import std/[json, os, osproc, sequtils, sets, strutils, tables, unittest]
+from std/posix import fork, waitpid, kill, SIGKILL, WNOHANG, WIFEXITED,
+  WEXITSTATUS, exitnow
 
 import repro_core/host_apply_lock
 
@@ -3997,6 +4001,70 @@ suite "a polkit statement the reader does not judge names the account (§13 deci
           "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
           "    return polkit.Result.YES;\n  }",
         "  if (x) /\"/.test(action.id);\n  return polkit.Result.NOT_HANDLED;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""
+
+  test "F7: a property named like a keyword divides, and o.if(...) is a call":
+    # A13 review round 17, F7 (each grants every caller in Duktape and
+    # QuickJS). Falsifier: polkit-property-name-as-keyword.
+    for body in [
+        "  var o = {}; var q = o.do / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; var q = o.return / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; var q = o.typeof / 2; return \"auth_self\"; var w = 1 / 2;",
+        "  var o = {}; o[\"if\"] = function () { return \"no\"; }; " &
+          "var q = o.if(1) / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; o[\"for\"] = function () { return \"no\"; }; " &
+          "var q = o.for(1) / 2; return \"yes\"; var w = 1 / 2;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F7: a comment between the dot and the word, and break/continue, are no way round":
+    for body in [
+        "  var o = {}; var q = o./* c */do / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; var q = o.\n  new / 2; return \"yes\"; var w = 1 / 2;",
+        "  var q = o?.delete / 2; return \"yes\"; var w = 1 / 2;",
+        "  for (;;) { break\n /\"/; }\n  return \"yes\"; /\"/",
+        "  L: for (;;) { continue L\n /\"/; }\n  return \"yes\"; /\"/"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F8: a stray ) or ] in a rule's body names the account, and returns":
+    # Falsifier: polkit-block-no-progress (the reader loops forever). The
+    # reader runs in a child with a deadline, so the falsifier turns this
+    # case red instead of hanging the suite.
+    for body in ["  var x = 1 ]", "  var x = 1 )", "  ]", "  )",
+                 "  if (subject.user == \"bob\") { x ) } return \"yes\";",
+                 repeat("{", 5000) & repeat("}", 5000)]:
+      checkpoint body
+      let pid = fork()
+      doAssert pid >= 0
+      if pid == 0:
+        exitnow(if polkitRulesNames(rule(body), app).len > 0: 0 else: 1)
+      var status: cint
+      var done = false
+      for _ in 0 ..< 100:
+        if waitpid(pid, status, WNOHANG) == pid:
+          done = true
+          break
+        sleep(50)
+      if not done:
+        discard kill(pid, SIGKILL)
+        discard waitpid(pid, status, 0)
+      check done
+      check done and WIFEXITED(status) and WEXITSTATUS(status) == 0
+
+  test "F7/F8 controls: rules with regexes and division still do not name the account":
+    for body in [
+        "  if (/^org\\.freedesktop\\.udisks2\\./.test(action.id) &&\n" &
+          "      subject.user == \"bob\") {\n    return polkit.Result.YES;\n  }",
+        "  if (action.id.match(/^org\\.freedesktop\\.(login1|udisks2)\\./) &&\n" &
+          "      subject.isInGroup(\"wheel\")) {\n    return \"auth_self_keep\";\n  }",
+        "  var parts = action.id.split(/[/\\]]+/g);\n" &
+          "  var half = parts.length / 2;\n" &
+          "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  var o = {}; var q = o.do / 2 / 3;\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }"]:
       checkpoint body
       check polkitRulesNames(rule(body), app) == ""
 
