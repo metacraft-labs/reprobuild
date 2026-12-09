@@ -89,7 +89,8 @@ from repro_project_dsl/completion_files import
   CompletionFilesProducerName, producerArgv
 import repro_core/tool_input_check_policies
 from repro_core/workspace_root import firstMembershipManifestPath,
-  SettingsFileName, ignoringConfiguredSettingsFile
+  SettingsFileName, ignoringConfiguredSettingsFile, settingsFileIn,
+  configuredSettingsFile
 # The self-spawn image guard. `{.all.}` is how `runThinApp` (below) reaches
 # the module-private ``markRunningImageAsReproCli``: no ordinary import can
 # name the setter, so no embedded caller can grant itself the mark. See
@@ -68161,6 +68162,13 @@ proc runPostCommitLockCommand*(currentRepo: string): int =
       if workspaceRoot.len == 0:
         "not a workspace; nothing to enforce (no workspace root found from " &
           "--current-repo=" & parsed.currentRepo & ")"
+      elif settingsFileIn(workspaceRoot).len > 0:
+        # Name the consequence: the pre-push gate refuses here, so a commit
+        # made in this state cannot be pushed until the manifests resolve.
+        "not a workspace; nothing to enforce (no resolved manifest " &
+          "checkout at " & examined & "). Its " & SettingsFileName &
+          " claims it as a workspace root, so the pre-push gate REFUSES " &
+          "pushes from here until its manifests are resolved"
       else:
         "not a workspace; nothing to enforce (no resolved manifest " &
           "checkout at " & examined & ")"
@@ -83237,14 +83245,22 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
         parsed.currentRepo else: getCurrentDir()):
       stderr.writeLine("repro check: record store is not a workspace; pre-push workspace gate is a no-op")
       return 0
-    # RA-10: no-op outside an initialized workspace. A managed pre-push
-    # hook may be installed under a half-bootstrapped or non-workspace
-    # parent (a plain git repo, or a bare ``.repo/`` with no resolved
-    # manifest checkout). In that case there is nothing to enforce — the
-    # gate must NOT block the push with a fatal error. Detect "not a
-    # workspace" via the canonical marker and exit 0 with a clear
-    # diagnostic instead of letting ``resolveCheckProject`` raise (which
-    # would surface as a blocking exit 1).
+    # RA-10: no-op outside any workspace. A managed pre-push hook may be
+    # installed in a repository that no workspace claims (a plain git repo,
+    # or a bare ``.repro/`` that a half-finished bootstrap left). There the
+    # gate has nothing to enforce, says that it did not run, and exits 0
+    # instead of letting ``resolveCheckProject`` raise (a blocking exit 1).
+    #
+    # A SETTINGS FILE IS A CLAIM, and there the gate fails CLOSED. A
+    # ``repro-workspace.toml`` (or ``REPRO_WORKSPACE_CONFIG``) makes its
+    # directory the workspace root, and the build anchors there; when that
+    # root has no resolved manifest checkout the gate cannot work out what to
+    # enforce. Treating that as "nothing to enforce" let a nested
+    # mini-workspace (a settings file and the lock's siblings cloned beside
+    # it, nothing else) push five commits to codetracer `agents` with none
+    # of the publication checks run (2026-12-09). The settings file is what makes
+    # builds there use the mini-workspace's checkouts, so it was also what
+    # made its pushes ungated. Refuse, name the root, and give the remedy.
     if not isInitializedWorkspace(parsed.workspaceRoot):
       # HL-11 §16.3 — except H1 and H2. They are rules for every repo that has
       # the locks, with no workspace exemption, and they need only the recipe
@@ -83275,9 +83291,23 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
               (if rule == crH1: H1Property else: H2Property) & "): " &
               renderConsistencyRefusal(vs).join(" "))
           return 2
+      let configured = configuredSettingsFile()
+      let claimingSettings =
+        if configured.path.len > 0 and
+            parentDir(configured.path) == parsed.workspaceRoot:
+          configured.path
+        else: settingsFileIn(parsed.workspaceRoot)
+      if claimingSettings.len > 0:
+        stderr.writeLine("repro check: push REFUSED: " & parsed.workspaceRoot &
+          " is a workspace root (" & claimingSettings & ") with no " &
+          "resolved manifest checkout, so the pre-push gate cannot tell " &
+          "what to enforce and ran none of its checks. Push from a " &
+          "workspace whose manifests are resolved (one where `repro " &
+          "workspace enable <project>` has been run), or run it here.")
+        return 2
       stderr.writeLine("repro check: not a workspace; nothing to enforce " &
         "(no resolved manifest checkout at " & parsed.workspaceRoot &
-        "); pre-push gate is a no-op")
+        "); the pre-push gate did not run")
       return 0
     # MO-1: non-gating advisory when the current repo carries a committed
     # solved-graph lock (the manifest-optional reproducibility artifact).
