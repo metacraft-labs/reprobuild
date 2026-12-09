@@ -118,7 +118,7 @@ keep.
 ## Working In A Reprobuild Repo
 
 - **[Idiomatic Reprobuild](../user-guide/idiomatic-reprobuild.md)**: how to use it *well*, and the mistakes that look exactly like correct use. §10 covers the most expensive one — building a prerequisite in a shell script instead of declaring an edge, which costs invalidation and evidence ownership, not just caching.
-- **[Test History and Timings](Test-History-And-Timings.md)**: durations, peak RSS, and how a process died live in the host-wide RunQuota observation store — the only durable record. Read this *before* concluding anything from an empty timing query: when the host is unprovisioned, capture is off and queries return empty rather than failing.
+- **[Test History and Timings](Test-History-And-Timings.md)**: durations, peak RSS, and how a process died live in the host-wide RunQuota observation store — the only durable record. It points to RunQuota's own guide for agents (how to query, and when an empty answer means the instrument is off) and lists the stats keys Reprobuild's actions and tests are recorded under.
 
 ## Replaced Systems
 

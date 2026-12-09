@@ -55,7 +55,7 @@ AGENT_TOPIC_GUIDES: list[tuple[str, str, str, str]] = [
         "docs/agents/Test-History-And-Timings.md",
         "/agents/test-history-and-timings.md",
         "Test History, Timings, and RunQuota Store",
-        "Querying test durations, peak RSS, and exit signals from the host-wide RunQuota observation store.",
+        "The stats keys Reprobuild records actions and tests under in the host-wide RunQuota observation store, and where RunQuota's own guide for querying it lives.",
     ),
     (
         "docs/agents/Profiling-For-Optimization.md",
