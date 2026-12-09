@@ -576,8 +576,11 @@ suite "a build script as edges":
     # previous one and the program path the wrapped monitor's `repro`
     # process leaves), and the switches that keep a nested build unmanaged
     # and the monitor quiet. The run edge itself declares none of them.
-    const EngineLaunch = ["HOME", "LANG", "USER", "LOGNAME", "PWD", "OLDPWD",
-      "_", "REPROBUILD_NO_RUNQUOTA", "IO_MON_MUTE"]
+    # `TZ` and `TERM` are pinned by a closed launch (`TZ=UTC`, `TERM=dumb`)
+    # since the engine stopped passing the host's, as are `HOME`, `USER`,
+    # `LOGNAME` and `LANG`.
+    const EngineLaunch = ["HOME", "LANG", "USER", "LOGNAME", "TZ", "TERM",
+      "PWD", "OLDPWD", "_", "REPROBUILD_NO_RUNQUOTA", "IO_MON_MUTE"]
     # The io monitor's own injection variables in the monitored tree.
     const MonitorInjection = ["LD_PRELOAD", "REPRO_MONITOR_SHIM_LIB",
       "REPRO_MONITOR_OUTPUT", "REPRO_MONITOR_FRAGMENT_DIR",
