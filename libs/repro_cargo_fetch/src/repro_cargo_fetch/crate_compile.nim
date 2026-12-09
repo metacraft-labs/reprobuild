@@ -76,12 +76,17 @@
 ## builds the same kind of edge. The caller-supplied form
 ## (`registryCrateEdge`) remains for a unit named without a plan.
 ##
-## **Refused, never half-built.** Build scripts and proc-macros are not
-## built as edges yet. A crate whose manifest names a build script, that
-## ships a `build.rs` beside its manifest, that declares `links`, or whose
-## library is a proc-macro is refused with `RegistryCrateRefusal` before any
-## action exists, naming the crate and the reason; a workspace that needs
-## such a crate is built by cargo as a whole.
+## **Refused, never half-built.** A crate whose manifest names a build
+## script, that ships a `build.rs` beside its manifest, that declares `links`,
+## or whose library is a proc-macro is refused with `RegistryCrateRefusal`
+## before any action exists, naming the crate and the reason; a workspace
+## that needs such a crate is built by cargo as a whole. A unit of cargo's
+## plan (`registryCrateUnitEdge`) is not refused for what the plan supplies:
+## a build script whose compile and run are the plan's edges (a fed unit),
+## and a proc-macro, which cargo recorded as a host unit writing the dynamic
+## library its dependents load. The caller-supplied form
+## (`registryCrateEdge`), which builds a target library itself, still
+## refuses both.
 
 import std/[algorithm, os, sets, strutils, tables]
 
@@ -147,7 +152,10 @@ type
     crateName*: string
     metadataHash*: string  ## `-C metadata=` and `-C extra-filename=-`
     outDir*: string
-    rmeta*, rlib*: string  ## the declared outputs
+    rmeta*, rlib*: string  ## the declared outputs of a library
+    dylib*: string
+      ## the declared output of a proc-macro unit of cargo's plan: the
+      ## dynamic library its dependents load ("" for a library)
     depInfo*: string       ## written by rustc, read by nobody, not an output
     cargoArgv*: seq[string]
       ## cargo's invocation for this unit (paths as this layout places them)
@@ -323,23 +331,26 @@ proc readCrateManifest*(row: CrateRow; prefix: string): CrateManifest =
         collectOptionalDeps(t.sub(key), result.features)
 
 proc refuseUnbuildable*(row: CrateRow; m: CrateManifest;
-                        buildScriptFed = false) =
+                        buildScriptFed = false; procMacroPlanned = false) =
   ## Raise `RegistryCrateRefusal` when ``m`` describes a crate whose compile
   ## needs what an edge cannot supply yet: a build script's output, a
   ## proc-macro (a host unit), `links` metadata, or a crate type other than
   ## a Rust library. ``buildScriptFed`` says the caller supplies the build
   ## script's output itself (a unit of cargo's plan whose build script is
   ## compiled and run as edges and whose slots a launcher fills), so a
-  ## build script is not refused.
+  ## build script is not refused. ``procMacroPlanned`` says the unit is a
+  ## proc-macro unit cargo recorded (a host unit writing a dynamic library),
+  ## so a proc-macro is not refused.
   let crate = row.label
   const whole = "; a workspace that needs it is built by cargo as a whole"
   if m.buildScript.len > 0 and not buildScriptFed:
     refuse(rcrBuildScript, crate, "registry crate " & crate &
       " has a build script (" & m.buildScript & "), and build scripts are " &
       "not built as edges yet" & whole)
-  if m.procMacro:
+  if m.procMacro and not procMacroPlanned:
     refuse(rcrProcMacro, crate, "registry crate " & crate & " is a " &
-      "proc-macro crate, and proc-macros are not built as edges yet" & whole)
+      "proc-macro crate, and a proc-macro is built as an edge only as the " &
+      "host unit of cargo's plan, crate type proc-macro alone" & whole)
   if m.links.len > 0:
     refuse(rcrLinks, crate, "registry crate " & crate & " declares links = " &
       m.links.escape() & ", and links metadata is not supplied by edges " &
@@ -431,7 +442,14 @@ proc rustcUnitSpec*(id: string; argv: openArray[string]; cwd: string;
   ## gathered by the automatic monitor (so nothing rests on the declared
   ## inputs, which only order it), in the `compile` pool. ``scratchDirs`` are
   ## emptied before each run and are never evidence (an
-  ## incremental-compilation directory).
+  ## incremental-compilation directory). Every declared output is removed
+  ## before each run (`removeBeforeRun`), so what a compile observes never
+  ## depends on what an earlier run of it left: Nix's linker wrapper adds a
+  ## run path for each library directory holding a shared library it is
+  ## asked to link, and a proc-macro's own output directory still holding
+  ## the previous run's library put that directory into the rebuilt
+  ## library's `RUNPATH`, so the second run's library differed from the
+  ## first and the engine's determinism probe refused to cache it.
   ##
   ## A spec, not an action, so the same value is both the edge
   ## (`rustcUnitAction`) and the `create-action` record a graph-production
@@ -450,6 +468,7 @@ proc rustcUnitSpec*(id: string; argv: openArray[string]; cwd: string;
   result.policyKind = CreatedActionAutomaticMonitor
   result.isolateHostEnvironment = isolateHostEnvironment
   result.scratchDirs = @scratchDirs
+  result.removeBeforeRun = @outputs
 
 proc rustcUnitAction*(spec: CreatedActionSpec;
                       governingLockIdentity: LockIdentity): BuildAction =
@@ -617,6 +636,8 @@ type
     prefix*: string          ## the crate's verified store prefix
     manifest*: CrateManifest
     rmeta*, rlib*, depInfo*: string
+    dylib*: string
+      ## a proc-macro unit's dynamic library ("" for a library unit)
     declared*: seq[string]   ## the outputs the edge declares
 
 proc unitCrateTypes(argv: openArray[string]): seq[string] =
@@ -639,13 +660,15 @@ proc checkRegistryCrateUnit*(row: CrateRow; storeRoot: string;
   ##
   ## Raises `RegistryCrateRefusal` for a crate the store at ``storeRoot``
   ## ("" = the user's store root) does not hold (`rcrNotFetched`); whose
-  ## manifest cannot be read; that needs a build script, a proc-macro,
-  ## `links` or a crate type other than a Rust library
-  ## (`refuseUnbuildable`); or for a unit that is not a compile of this
-  ## crate's library from its prefix (`rcrUnit`): run elsewhere than in the
-  ## prefix, under another crate name, with a `--crate-type` other than
-  ## `lib` or `rlib`, without the library's crate root, with a remap of its
-  ## own, or without both an rlib and an rmeta among its outputs.
+  ## manifest cannot be read; that needs a build script its plan does not
+  ## feed, `links` or a crate type other than a Rust library or a
+  ## proc-macro (`refuseUnbuildable`); or for a unit that is not a compile
+  ## of this crate's library from its prefix (`rcrUnit`): run elsewhere than
+  ## in the prefix, under another crate name, with a `--crate-type` other
+  ## than the manifest's (`lib` or `rlib` for a library, `proc-macro` alone
+  ## for a proc-macro crate), without the library's crate root, with a remap
+  ## of its own, or without the outputs its kind writes: both an rlib and an
+  ## rmeta for a library, one dynamic library for a proc-macro.
   validateRow(row)
   let crate = row.label
   let prefix = block:
@@ -658,7 +681,11 @@ proc checkRegistryCrateUnit*(row: CrateRow; storeRoot: string;
       row.cksum & ") is not in the store; its cargo.fetch edge must run " &
       "before its compile edge is built")
   let m = readCrateManifest(row, prefix)
-  refuseUnbuildable(row, m, unit.buildScriptFed)
+  let types = unitCrateTypes(unit.argv)
+  # A proc-macro crate's unit is a host unit cargo recorded; it is built
+  # only as the proc-macro its manifest declares (checked below).
+  refuseUnbuildable(row, m, unit.buildScriptFed,
+    procMacroPlanned = "proc-macro" in types)
   proc unitRefusal(why: string) {.noreturn.} =
     refuse(rcrUnit, crate, "registry crate " & crate & ": the planned unit " &
       unit.hash & " " & why)
@@ -674,13 +701,19 @@ proc checkRegistryCrateUnit*(row: CrateRow; storeRoot: string;
   if unit.crateName != m.libName:
     unitRefusal("compiles crate " & unit.crateName & ", not the library " &
       m.libName & " of the manifest")
-  let types = unitCrateTypes(unit.argv)
   if types.len == 0:
     unitRefusal("names no crate type")
-  for t in types:
-    if t notin ["lib", "rlib"]:
-      unitRefusal("has crate type " & t & "; only a Rust library (lib, " &
-        "rlib) is built as a registry crate's edge")
+  if m.procMacro:
+    if types != @["proc-macro"]:
+      unitRefusal("has crate type " & types.join(",") & ", and the " &
+        "manifest declares a proc-macro, which is built as crate type " &
+        "proc-macro alone")
+  else:
+    for t in types:
+      if t notin ["lib", "rlib"]:
+        unitRefusal("has crate type " & t & "; only a Rust library (lib, " &
+          "rlib) or the proc-macro its manifest declares is built as a " &
+          "registry crate's edge")
   var root = false
   for a in unit.argv[1 .. ^1]:
     if a.startsWith("--remap-path-prefix"):
@@ -690,13 +723,23 @@ proc checkRegistryCrateUnit*(row: CrateRow; storeRoot: string;
   if not root:
     unitRefusal("does not compile the crate root " & m.libPath)
   result = RegistryCrateUnitCheck(prefix: prefix, manifest: m)
+  var dylibs: seq[string]
   for o in unit.outputs:
     if o.endsWith(".d"): result.depInfo = o
     else:
       result.declared.add o
       if o.endsWith(".rmeta"): result.rmeta = o
       elif o.endsWith(".rlib"): result.rlib = o
-  if result.rmeta.len == 0 or result.rlib.len == 0:
+      elif o.endsWith(".so") or o.endsWith(".dylib") or o.endsWith(".dll"):
+        dylibs.add o
+  if m.procMacro:
+    # rustc writes a proc-macro as one dynamic library and nothing else
+    # its dependents read (The Rust Reference, "Linkage": proc-macro).
+    if dylibs.len != 1 or result.declared.len != 1:
+      unitRefusal("is a proc-macro and does not write exactly one " &
+        "dynamic library")
+    result.dylib = dylibs[0]
+  elif result.rmeta.len == 0 or result.rlib.len == 0:
     unitRefusal("does not write both an rlib and an rmeta")
 
 proc registryCrateUnitEdge*(row: CrateRow; storeRoot: string;
@@ -727,5 +770,5 @@ proc registryCrateUnitEdge*(row: CrateRow; storeRoot: string;
   let compile = rustcUnitAction(spec, unit.governingLockIdentity)
   RegistryCrateEdge(row: row, prefix: c.prefix, crateName: c.manifest.libName,
     metadataHash: unit.hash, outDir: unit.outDir, rmeta: c.rmeta,
-    rlib: c.rlib, depInfo: c.depInfo, cargoArgv: unit.argv,
+    rlib: c.rlib, dylib: c.dylib, depInfo: c.depInfo, cargoArgv: unit.argv,
     argvDifference: difference, spec: spec, action: compile)

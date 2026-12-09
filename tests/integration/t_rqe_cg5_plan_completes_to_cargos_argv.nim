@@ -25,9 +25,10 @@
 ## the certificate variables cargo's own process sets
 ## (`CargoProcessVariables`), which the plan drops. The same plan is then
 ## refused as a whole by the edge emitter (`plan_units.planUnitEdges`): it
-## holds build scripts, fed units and a proc-macro, which these edges do not
-## build yet, and a workspace is never built partly by them. The refusal
-## names exactly those, and no unit's directory is created.
+## holds build scripts and fed units, which these edges build only through a
+## launcher this case does not give, and a workspace is never built partly by
+## them. The refusal names exactly those, not the proc-macro (a host unit
+## these edges build), and no unit's directory is created.
 ##
 ## THE SECOND CASE, the edges. A workspace whose members declare features
 ## (`writeFeatureWorkspace`: default features, a feature another member
@@ -513,7 +514,7 @@ suite "the plan of a record run":
     var expected: seq[string]
     for r in plan.runs: expected.add r.id
     for u in plan.units:
-      if u.buildScriptCompile or u.isFed or u.crateName == "pm":
+      if u.buildScriptCompile or u.isFed:
         expected.add u.id
     expected.sort()
     check refused.mapIt(it[0]) == expected
@@ -521,10 +522,8 @@ suite "the plan of a record run":
       let u = plan.units.filterIt(it.id == id)
       if u.len == 1 and u[0].isFed and not u[0].buildScriptCompile:
         check "fed by a build script" in why
-      if u.len == 1 and u[0].crateName == "pm":
-        check "proc-macro" in why
     for u in plan.units:
-      if u.crateName in ["helper", "regleaf"]:
+      if u.crateName in ["helper", "regleaf", "pm"]:
         check u.id notin refused.mapIt(it[0])
     check not dirExists(outRoot)
 

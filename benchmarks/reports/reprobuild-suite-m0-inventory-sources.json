@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3510,
+    "nimTestBinaries": 3512,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
-    "staticallyDetectedRuntimeCompilerFlowTests": 171,
-    "testEntries": 3574
+    "staticallyDetectedRuntimeCompilerFlowTests": 172,
+    "testEntries": 3576
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1974,7 +1974,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2018,
+      "integration": 2020,
       "platform/destructive": 216,
       "pure unit": 883,
       "unclassified": 424
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3510,
+    "nimTestBinaryCount": 3512,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3574
+    "testEntryCount": 3576
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -8745,6 +8745,63 @@
       "class": "integration",
       "matches": [
         {
+          "assignedCommandVariable": "plan",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "bin",
+            "cargoSays",
+            "oracleTarget",
+            "t"
+          ],
+          "line": 197,
+          "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
+          "patterns": [
+            "rustc"
+          ],
+          "snippet": "let plan = recordCargoPlan(t.wrapper, t.cargo, t.rustc, ws, reg,"
+        },
+        {
+          "assignedCommandVariable": "sysroot",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "bin",
+            "cargoSays",
+            "oracleTarget",
+            "t"
+          ],
+          "line": 302,
+          "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
+          "patterns": [
+            "rustc"
+          ],
+          "snippet": "let sysroot = execProcess(t.rustc, args = [\"--print\", \"sysroot\"],"
+        },
+        {
+          "assignedCommandVariable": "plan",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "bin",
+            "cargoSays",
+            "oracleTarget",
+            "t"
+          ],
+          "line": 331,
+          "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
+          "patterns": [
+            "rustc"
+          ],
+          "snippet": "let plan = recordCargoPlan(t.wrapper, t.cargo, t.rustc, ws, reg,"
+        }
+      ],
+      "source": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
           "assignedCommandVariable": "",
           "callableReachable": true,
           "commandVariableExecuted": false,
@@ -13405,6 +13462,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_created_action_removal_is_exclusive",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_created_action_removal_is_exclusive.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_cross_checkout_sharing_refusal",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -15870,7 +15946,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_cargo_fetch/tests/test_registry_crate_unit_edge.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -63258,6 +63334,27 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_rqe_cg5_proc_macro_cross_target",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cargo_edge",
+        "repro_cargo_fetch",
+        "repro_lock",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {

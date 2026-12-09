@@ -29,6 +29,7 @@ proc fullSpec(): CreatedActionSpec =
   result.envPassthrough = @["TMPDIR"]
   result.isolateHostEnvironment = true
   result.scratchDirs = @["/out/demo/incremental"]
+  result.removeBeforeRun = @["/out/demo/libdemo.rlib"]
   result.targetNames = @["default"]
   result.pool = "compile"
   result.poolUnits = 2'u32
@@ -70,6 +71,7 @@ suite "create-action records round-trip":
     check parsed.argv == emitted.argv
     check parsed.env == emitted.env
     check parsed.scratchDirs == spec.scratchDirs
+    check parsed.removeBeforeRun == spec.removeBeforeRun
     check parsed.targetNames == spec.targetNames
     check parsed.isolateHostEnvironment
     check parsed.actionCachePolicy == ffpHybrid
@@ -101,3 +103,12 @@ suite "create-action records round-trip":
     spec.env = @["NOEQUALS"]
     expect ValueError:
       discard createActionRecord(spec)
+    # Only the action's own outputs may be removed before it runs.
+    spec.env = @[]
+    spec.outputs = @["/out/x"]
+    spec.removeBeforeRun = @["/out/y"]
+    expect ValueError:
+      discard createActionRecord(spec)
+    expect ValueError:
+      discard parseCreatedActionSpec("""{"id": "c", "argv": ["/bin/true"],
+        "outputs": ["/out/x"], "removeBeforeRun": ["/out/y"]}""")

@@ -357,6 +357,17 @@ const
     ## `regout`'s build script: it writes `gen.rs` into `OUT_DIR`, a
     ## function that can panic, so its compiled code carries the generated
     ## file's path as a source location.
+  RegmacLib* = "extern crate proc_macro;\n" &
+    "use proc_macro::TokenStream;\n" &
+    "/// Expands to `regmid::mid()` as the macro's own build of `regmid`\n" &
+    "/// computes it, when the macro runs.\n" &
+    "#[proc_macro]\n" &
+    "pub fn mid_at_expansion(_input: TokenStream) -> TokenStream {\n" &
+    "    format!(\"{}u32\", regmid::mid()).parse().unwrap()\n}\n"
+    ## `regmac`'s library: a proc-macro whose expansion is the value its own
+    ## build of `regmid` returns. Built for the host with `regmid`'s default
+    ## feature `fast` it expands to `51`; a dependent that takes `regmid`
+    ## without that feature computes `50` itself.
   OutDirCrateLib* = "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n" &
     "pub fn twice(i: usize) -> u32 { generated(i) * 2 }\n"
 
@@ -413,7 +424,7 @@ proc packRegistryCrates(work: string;
 
 proc setupRegistry*(work: string; mode: ScriptMode;
                     withRegmid = false; withRegout = false;
-                    store = ""): RegistrySetup =
+                    withRegmac = false; store = ""): RegistrySetup =
   ## Two crates.io crates in a fresh store root (`store`, else one under
   ## `work`): `regleaf`, a
   ## plain library, and `regbs`, which has a build script and depends on
@@ -424,7 +435,10 @@ proc setupRegistry*(work: string; mode: ScriptMode;
   ## that only cargo's resolution settles. With `withRegout`, `regout`: a
   ## library whose build script generates a source file into `OUT_DIR`,
   ## which the library `include!`s (`OutDirCrateLib`), as generated
-  ## bindings are.
+  ## bindings are. With `withRegmac` (which needs `withRegmid`), `regmac`: a
+  ## proc-macro crate that depends on `regmid` with its default features, so
+  ## a host unit has a registry dependency of its own (`RegmacLib`).
+  doAssert withRegmid or not withRegmac, "regmac depends on regmid"
   var packages = @[
     ("regleaf", "", @[("src/lib.rs", "pub fn leaf() -> u32 { 5 }\n")]),
     ("regbs", "\n[dependencies]\nregleaf = { path = \"../regleaf\", " &
@@ -438,6 +452,11 @@ proc setupRegistry*(work: string; mode: ScriptMode;
       @[("src/lib.rs", "pub fn mid() -> u32 {\n" &
         "    regleaf::leaf() * 10 + if cfg!(feature = \"fast\") { 1 } " &
         "else { 0 }\n}\n")])
+  if withRegmac:
+    packages.add ("regmac", "\n[lib]\nproc-macro = true\n\n" &
+        "[dependencies]\nregmid = { path = \"../regmid\", " &
+        "version = \"0.1.0\" }\n",
+      @[("src/lib.rs", RegmacLib)])
   if withRegout:
     packages.add ("regout", "build = \"build.rs\"\n",
       @[("src/lib.rs", OutDirCrateLib), ("build.rs", OutDirCrateBuild)])
@@ -446,6 +465,7 @@ proc setupRegistry*(work: string; mode: ScriptMode;
   var rows: seq[CrateRow]
   var names = @["regleaf", "regbs"]
   if withRegmid: names.add "regmid"
+  if withRegmac: names.add "regmac"
   if withRegout: names.add "regout"
   for name in names:
     let bytes = packed[name]

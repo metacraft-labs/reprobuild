@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22992,
-      "suite": 5408
+      "case": 22998,
+      "suite": 5410
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27372,
+      "nim-unittest": 27380,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28400,
+    "itemsTotal": 28408,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 22992,
-    "casesAddressableThroughTheSurface": 21670,
+    "caseItemsInCatalog": 22998,
+    "casesAddressableThroughTheSurface": 21676,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22960,
+    "distinctCaseIdentities": 22966,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3493,
-      "compared": 3502,
+      "agree": 3495,
+      "compared": 3504,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3502,
+    "sourcesAddressableThroughTheSurface": 3504,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3510,
-    "trackedStaticCaseCount": 22086
+    "trackedNimSuiteSources": 3512,
+    "trackedStaticCaseCount": 22092
   },
   "schemaVersion": 2,
   "surface": {
@@ -741,6 +741,7 @@
     "libs/repro_build_engine/tests/t_create_action_record_keys_its_argv.nim",
     "libs/repro_build_engine/tests/t_create_action_record_round_trips.nim",
     "libs/repro_build_engine/tests/t_created_action_joins_producer_targets.nim",
+    "libs/repro_build_engine/tests/t_created_action_removal_is_exclusive.nim",
     "libs/repro_build_engine/tests/t_cross_checkout_sharing_refusal.nim",
     "libs/repro_build_engine/tests/t_da1i_evidence_scope.nim",
     "libs/repro_build_engine/tests/t_da6_declared_interest_keeps_every_consumer.nim",
@@ -3445,6 +3446,7 @@
     "tests/integration/t_rqe_cg5_out_dir_outputs_pass_d4_scan.nim",
     "tests/integration/t_rqe_cg5_plan_completes_to_cargos_argv.nim",
     "tests/integration/t_rqe_cg5_plan_edges_lower_isolated.nim",
+    "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
     "tests/integration/t_rqe_cg5_record_mode_compiles_nothing.nim",
     "tests/integration/t_rqe_cg5_record_run_compiles_nothing.nim",
     "tests/integration/t_rqe_cg5_record_run_refusals.nim",

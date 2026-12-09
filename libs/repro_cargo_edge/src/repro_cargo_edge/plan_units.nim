@@ -71,6 +71,21 @@
 ## and runs are not built here: they are `build_script_edges`', which
 ## `build_script_edges.cargoPlanEdges` builds beside these.
 ##
+## HOST UNITS. A proc-macro (`--crate-type proc-macro`) and a build script,
+## with their dependencies, are compiled for the host, and they are exactly
+## the units cargo recorded as host units: under a foreign `--target` cargo
+## passes `--target` to target units only, and whether `RUSTFLAGS` reach a
+## host unit follows cargo's own configuration (`target-applies-to-host`).
+## Neither rule is reimplemented here; a unit's edge runs the command line
+## cargo gave it. A crate used both by a host unit and by a target unit is
+## two units of the plan, under two of cargo's hashes, so two edges, each
+## keyed by its own flags. A proc-macro's edge writes the dynamic library
+## its dependents' rustc loads through `--extern` (a declared output, named
+## by the `--extern` that orders each dependent), linked against the host
+## standard library of the rustc that compiles it. The macro's code then
+## runs inside each dependent's monitored, network-denied edge, so what it
+## reads is keyed like any other read of that edge.
+##
 ## ONE WORKSPACE, ONE BUILDER. A workspace is built either wholly by these
 ## edges or wholly by cargo, never a mix. So `planUnitEdges` returns an edge
 ## for every unit of the plan or raises `PlanUnitsRefusal`, which names every
@@ -83,20 +98,24 @@
 ## - a fed unit that writes no dep-info file (its `env-dep` names could not
 ##   be recorded), or that carries a slot where the launcher does not fill
 ##   one;
-## - a proc-macro, and any crate type other than `lib`, `rlib` and `bin`;
+## - a crate type other than `lib`, `rlib`, `bin` and `proc-macro`, and a
+##   `proc-macro` given with any other crate type;
 ## - a test target (`--test`);
 ## - a unit that writes split debug information (`-C split-debuginfo`
 ##   other than `off`, explicitly or as rustc's default for an Apple or a
 ##   Windows MSVC target with debug information on), whose side files
 ##   (`.dwo`, `.dwp`, `.dSYM`, `.pdb`) are not declared outputs yet;
-## - a unit passing `-C prefer-dynamic`;
+## - a unit other than a proc-macro passing `-C prefer-dynamic` (cargo
+##   passes it to every proc-macro, which links the host standard library
+##   dynamically);
 ## - a unit given a toolchain variable that cargo set or removed for it;
 ## - a registry crate the caller gives no lock row for, or one
 ##   `registryCrateUnitEdge` refuses (not fetched, a manifest that needs a
-##   build script and a unit its run does not feed, a proc-macro or
-##   `links`, a unit that does not compile the crate from its prefix).
+##   build script and a unit its run does not feed, `links`, a unit that
+##   does not compile the crate from its prefix, or as the crate type its
+##   manifest declares).
 
-import std/[algorithm, os, sets, strutils, tables]
+import std/[algorithm, os, sequtils, sets, strutils, tables]
 
 import repro_build_engine
 import repro_lock/identity
@@ -107,7 +126,7 @@ import ./[cargo_plan, directive_record, launcher, record_mode]
 const
   MemberUnitStatsId* = "rust.rustc-member"
     ## The statistics id of a workspace member's unit edge.
-  BuildableCrateTypes = ["lib", "rlib", "bin"]
+  BuildableCrateTypes = ["lib", "rlib", "bin", "proc-macro"]
   CargoWrapperVariables* = ["PATH", "SHLVL", "PWD", "OLDPWD", "_"]
     ## Variables a unit's recorded difference can carry that cargo does not
     ## set for a compile on Linux and macOS: the dev shell's `cargo` is a
@@ -276,9 +295,11 @@ proc staticRefusal(u: PlanUnit; launched: bool): string =
   let types = crateTypes(u.argv)
   if types.len == 0:
     return "names no crate type"
+  if "proc-macro" in types and types.len > 1:
+    return "compiles a proc-macro together with crate types " &
+      types.filterIt(it != "proc-macro").join(", ") & ", which rustc does " &
+      "not build in one compile"
   for t in types:
-    if t == "proc-macro":
-      return "is a proc-macro, and proc-macros are not built as edges yet"
     if t notin BuildableCrateTypes:
       return "has crate type " & t & ", and only " &
         BuildableCrateTypes.join(", ") & " units are built from the plan"
@@ -286,8 +307,13 @@ proc staticRefusal(u: PlanUnit; launched: bool): string =
   if split != "off":
     return "writes split debug information (-C split-debuginfo=" & split &
       "), whose side files are not declared outputs yet"
+  # Cargo passes `-C prefer-dynamic` to every proc-macro: the macro links
+  # the host standard library dynamically, from the sysroot of the rustc
+  # that compiles it, and runs inside a dependent's rustc, which has that
+  # library loaded already. Any other unit passing it is refused.
   let dynamic = codegenOption(u.argv, "prefer-dynamic")
-  if dynamic.found and dynamic.value notin ["no", "n", "off", "false"]:
+  if dynamic.found and dynamic.value notin ["no", "n", "off", "false"] and
+      types != @["proc-macro"]:
     return "passes -C prefer-dynamic, which links the standard library " &
       "dynamically from the toolchain, and is not built from the plan"
   ""
@@ -533,8 +559,10 @@ proc prepareUnit(u: PlanUnit; cfg: PlanUnitsConfig; ctx: PlanContext;
     if o.endsWith(".d"): p.depInfo = o
     else: p.declared.add o
   # Ordering: the files `--extern` names, and the matching file of every
-  # other unit of the closure.
-  let links = "bin" in crateTypes(u.argv)
+  # other unit of the closure. A binary and a proc-macro (a dynamic library)
+  # are linked, so they read their closure's rlibs; a library reads rmetas.
+  let types = crateTypes(u.argv)
+  let links = "bin" in types or "proc-macro" in types
   p.inputs = externPaths(p.argv)
   for c in u.closure:
     for o in ctx.byId[c].outputs:

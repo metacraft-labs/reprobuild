@@ -26,7 +26,7 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[os, sequtils, strutils, tempfiles, unittest]
+import std/[os, sequtils, strutils, tables, tempfiles, unittest]
 
 import repro_core/ambient_execution
 import repro_test_support/reasoned_skip
@@ -125,4 +125,102 @@ suite "a registry crate's edge from a planned unit":
         let msg = refusal(row, store, unit)
         checkpoint msg
         check expected in msg
+        check not dirExists(work / "out-refused")
+
+  test "a proc-macro crate's planned unit is built only as its proc-macro":
+    # Cargo records a proc-macro crate's unit as a host unit,
+    # `--crate-type proc-macro`, writing one dynamic library its dependents
+    # load. That unit is accepted, its one declared output the library; the
+    # same crate compiled as a library, a proc-macro unit with an rlib among
+    # its outputs, and a library crate compiled as a proc-macro are refused.
+    if not hasCargo:
+      skip("no cargo on PATH: the fixture crate is made by cargo package")
+    else:
+      let work = createTempDir("registry-unit-edge-pm-", "")
+      defer: removeTestTree(work)
+      let packed = packCrates(work, @[
+        FixturePackage(name: "rqpm", version: "0.1.0",
+          manifestExtra: "proc-macro = true\n",
+          files: @[("src/lib.rs", "extern crate proc_macro;\n")]),
+        FixturePackage(name: "rqu", version: "0.1.0",
+          files: @[("src/lib.rs", "pub fn u() {}\n")])])
+      let mirror = work / "mirror"
+      var rows: seq[CrateRow]
+      for name in ["rqpm", "rqu"]:
+        let row = CrateRow(name: name, version: "0.1.0",
+          cksum: sha256Hex(packed[name]))
+        rows.add row
+        createDir(parentDir(mirror / crateObjectPath(row.cksum)))
+        writeFile(mirror / crateObjectPath(row.cksum), packed[name])
+      let store = work / "store"
+      var cfg = defaultCrateFetchConfig(work / "state", @[parseMirror(mirror)])
+      cfg.storeRoot = store
+      cfg.originBase = ""
+      let fetched = fetchLockedCrates(rows, cfg)
+      require fetched.ok
+      var pmPrefix, libPrefix: string
+      for c in fetched.crates:
+        if c.row.name == "rqpm": pmPrefix = c.prefix
+        else: libPrefix = c.prefix
+
+      proc procMacroUnit(name, prefix, outDir: string): RegistryCrateUnit =
+        ## The unit cargo records for a proc-macro: crate type proc-macro,
+        ## `--emit=dep-info,link`, one dynamic library.
+        let h = "0123456789abcdef"
+        RegistryCrateUnit(
+          governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+          hash: h, crateName: name,
+          argv: @["rustc", "--crate-name", name, "--edition=2021",
+            prefix / "src" / "lib.rs", "--crate-type", "proc-macro",
+            "--emit=dep-info,link", "-C", "prefer-dynamic", "-C",
+            "metadata=" & h, "-C", "extra-filename=-" & h,
+            "--out-dir", outDir, "--extern", "proc_macro"],
+          cwd: prefix, env: @["CARGO_PKG_NAME=" & name], outDir: outDir,
+          outputs: @[outDir / ("lib" & name & "-" & h & ".so"),
+            outDir / (name & "-" & h & ".d")],
+          isolateHostEnvironment: true)
+
+      # The positive control: the proc-macro unit is accepted.
+      let good = procMacroUnit("rqpm", pmPrefix, work / "out-good")
+      let e = registryCrateUnitEdge(rows[0], store, good)
+      check e.dylib == good.outputs[0]
+      check e.rlib.len == 0 and e.rmeta.len == 0
+      check e.action.outputs == @[good.outputs[0]]
+      # A rebuild must not see the previous run's library (Nix's linker
+      # wrapper would put the output directory into its run path).
+      check e.spec.removeBeforeRun == e.action.outputs
+      check e.argvDifference == @["--remap-path-prefix=" & pmPrefix &
+        "=rqpm-0.1.0"]
+
+      var asLib = unitFor(pmPrefix, work / "out-refused")
+      asLib.crateName = "rqpm"
+      asLib.argv[2] = "rqpm"
+      var withRlib = procMacroUnit("rqpm", pmPrefix, work / "out-refused")
+      withRlib.outputs.add work / "out-refused" / "librqpm-x.rlib"
+      var mixed = procMacroUnit("rqpm", pmPrefix, work / "out-refused")
+      mixed.argv[6] = "proc-macro,lib"
+      var noLibrary = procMacroUnit("rqpm", pmPrefix, work / "out-refused")
+      noLibrary.outputs.delete(0)
+      let notAMacro = procMacroUnit("rqu", libPrefix, work / "out-refused")
+      let cases = [
+        ("the proc-macro crate compiled as a library", rows[0], asLib,
+          rcrProcMacro, "is a proc-macro crate"),
+        ("a proc-macro unit that also writes an rlib", rows[0], withRlib,
+          rcrUnit, "exactly one dynamic library"),
+        ("a proc-macro unit that writes no dynamic library", rows[0],
+          noLibrary, rcrUnit, "exactly one dynamic library"),
+        ("a proc-macro compiled with another crate type", rows[0], mixed,
+          rcrUnit, "proc-macro alone"),
+        ("a library crate compiled as a proc-macro", rows[1], notAMacro,
+          rcrUnit, "has crate type proc-macro")]
+      for (what, row, unit, reason, expected) in cases:
+        checkpoint what
+        try:
+          discard registryCrateUnitEdge(row, store, unit)
+          checkpoint "accepted"
+          check false
+        except RegistryCrateRefusal as err:
+          checkpoint err.msg
+          check err.reason == reason
+          check expected in err.msg
         check not dirExists(work / "out-refused")

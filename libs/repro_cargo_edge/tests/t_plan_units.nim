@@ -202,9 +202,15 @@ suite "the edges of a plan's units":
     fed.outDirRun = run.id
     let reg = libUnit("r", "0000000000000006",
       cwd = "${store}/prefixes/r/1.0.0-x")
-    let plan = CargoPlan(units: @[cdy, fed, ok, pm, reg, tst], runs: @[run])
+    # A proc-macro compiled with another crate type in one compile, which
+    # rustc does not do, is refused.
+    let pmlib = libUnit("pl", "0000000000000007", types = "proc-macro,lib")
+    let plan = CargoPlan(units: @[cdy, fed, ok, pmlib, pm, reg, tst],
+      runs: @[run])
+    # A proc-macro is a host unit these edges build: it is
+    # not refused, and neither is the ordinary library.
     check refusedIds(plan, config(work)) == @[cdy.id, fed.id,
-      run.id, pm.id, reg.id, tst.id]
+      run.id, pmlib.id, reg.id, tst.id]
     check not dirExists(work / "out")
 
   test "a plan naming a root this host lacks is an error, not a refusal":

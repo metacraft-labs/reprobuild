@@ -131,11 +131,11 @@ suite "a unit created from the units edge's record has planUnitEdges' key":
     let o = options(work)
     let modeB = writeModeB(o)
     let plan = CargoPlan(units: @[libUnit("a", "0000000000000001",
-      types = "proc-macro")])
+      types = "cdylib")])
     writeCargoPlan(o.planFile, plan)
     let (text, outcome) = unitsFragment(o)
     check outcome.modeB
-    check "proc-macro" in outcome.reason
+    check "cdylib" in outcome.reason
     check records(text) == @[modeB]
     check deps(text) == @["dep\t" & o.collector & "\t" & modeB.id]
 

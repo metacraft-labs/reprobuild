@@ -1,0 +1,394 @@
+## Proc-macros and build scripts are host units: built from the plan as the
+## units cargo recorded, run inside each dependent's monitored compile, and
+## never connecting out.
+##
+## THE FIXTURE. Three crates.io crates fetched into a private store root
+## (`setupRegistry` with `withRegmid` and `withRegmac`): `regleaf`, a plain
+## library; `regmid`, a library whose default feature `fast` changes what
+## `mid()` returns (51 with it, 50 without); and `regmac`, a proc-macro crate
+## that depends on `regmid` with its default features and expands
+## `mid_at_expansion!()` to the value its own build of `regmid` returns. The
+## workspace's one member `app` takes `regmac` and takes `regmid` without its
+## default features, and prints the macro's expansion and its own
+## `regmid::mid()`. Cargo (resolver 2) resolves a proc-macro's dependencies
+## apart from the target's, so `regmid` is two units: the host unit the
+## macro links, with `fast`, and the target unit `app` links, without it.
+##
+## THE ORACLE. A real `cargo build` of the same workspace, with the same
+## closed environment and compiler; its binary prints `51 50`.
+##
+## WHAT IS CHECKED.
+##
+## 1. The plan (`recordCargoPlan`, the record-only edge's own run) holds the
+##    proc-macro unit (`--crate-type proc-macro`, writing a dynamic library)
+##    and `regmid` twice, under two of cargo's unit hashes, one with the
+##    `fast` feature and one without; the proc-macro unit consumes the first
+##    and `app` the second.
+## 2. Every unit of the plan is an edge (`cargoPlanEdges`, nothing refused):
+##    the proc-macro is a registry crate's edge compiled from its store
+##    prefix, its one declared output the dynamic library; `app`'s edge
+##    depends on it and names that library in its `--extern`; each `regmid`
+##    unit is an edge of its own. Each edge equals the action the engine
+##    creates from its `create-action` record, written and read back (same
+##    key and outputs), and removes its outputs before it runs.
+## 3. Built through the real engine and monitor, every edge succeeds, and the
+##    binary `app`'s edge linked prints what cargo's prints, `51 50`: the
+##    macro ran inside `app`'s compile with the host unit of `regmid`.
+## 4. Built again, nothing runs: every edge is a cache hit or up to date.
+## 5. Under a foreign `--target` (`wasm32-unknown-unknown`, whose standard
+##    library the dev shell's rustc carries; the case is skipped, naming why,
+##    for a rustc without it): cargo passes `--target` to the target units
+##    only, so the proc-macro and the host `regmid` carry none and the target
+##    `regmid` and `app` carry it, and `regleaf`, which both sides use, is
+##    two units. Built through the engine, every edge succeeds; the host
+##    units' outputs are ELF, the target units' hold WebAssembly modules;
+##    cargo builds the same workspace for the target; and a rebuild is all
+##    cache hits.
+## A proc-macro that connects out is not a case of this file. The design
+## makes it a build error of its consumer's edge, and the engine does not
+## deny the network at run time yet, so that test,
+## `test_rqe_cg5_proc_macro_connect_fails_its_consumer`, is held until the
+## runtime enforcement of Sandbox-And-Monitoring's network dimension lands
+## (the operator's decision of 2026-12-09); today the consumer's edge is
+## kept out of the cache (`monitor-loss`).
+##
+## The cross-target half against the `rust-std` target sysroot (Rust.md
+## § "Cross-compiling", fetched and merged for a target the toolchain lacks)
+## is added by the change that wires that sysroot into these edges.
+##
+## Falsifying mutations (each applied, the first case observed to fail,
+## reverted; see the change's report): refusing a proc-macro crate type in
+## `plan_units` again (the plan is refused); not removing a unit edge's
+## outputs before it runs (`crate_compile.rustcUnitSpec`: the rebuilt
+## proc-macro's `RUNPATH` names its own output directory, the determinism
+## probe refuses it, check 4); refusing `-C prefer-dynamic` for a proc-macro
+## too (the plan is refused); a unit's edge id without cargo's hash (the two
+## `regmid` units collide); not declaring a planned proc-macro's dynamic
+## library as its edge's output (`crate_compile.checkRegistryCrateUnit`).
+##
+## NO MOCKS: real cargo and rustc, the real record wrapper and launcher, the
+## production fetch and store, the real engine and monitor, a real loopback
+## socket.
+
+import std/[os, osproc, sequtils, strutils, tempfiles, unittest]
+
+import repro_build_engine
+import repro_cargo_edge/[build_script_edges, cargo_plan, plan_units]
+import repro_cargo_fetch/crate_rows
+import repro_lock/identity
+import repro_test_support
+import repro_test_support/reasoned_skip
+
+import ./rqe_cg5_plan_fixture
+
+const
+  Foreign = "wasm32-unknown-unknown"
+    ## A target whose code cannot be mistaken for the host's.
+  HostMagic = (when defined(macosx): "\xcf\xfa\xed\xfe" else: "\x7fELF")
+  WasmMagic = "\0asm"
+    ## The first bytes of a 64-bit Mach-O or an ELF file (the host's
+    ## objects and libraries) and of a WebAssembly module; an rlib is an
+    ## `ar` archive holding its objects, so the magic is found inside.
+
+proc targetOf(argv: openArray[string]): string =
+  ## The `--target` a rustc command line names, "" for none (the host).
+  for i, a in argv:
+    if a == "--target" and i + 1 < argv.len: return argv[i + 1]
+    if a.startsWith("--target="): return a["--target=".len .. ^1]
+
+proc unitsOf(plan: CargoPlan; package: string): seq[PlanUnit] =
+  for u in plan.units:
+    if u.package == package and not u.buildScriptCompile: result.add u
+
+proc hasFeature(u: PlanUnit; feature: string): bool =
+  ## Cargo passes each enabled feature as `--cfg feature="<name>"`.
+  let cfg = "feature=\"" & feature & "\""
+  for i, a in u.argv:
+    if a == cfg and i > 0 and u.argv[i - 1] == "--cfg": return true
+  false
+
+proc engineConfig(tools: MonitorTools; cacheRoot: string): BuildEngineConfig =
+  BuildEngineConfig(cacheRoot: cacheRoot,
+    runQuotaCliPath: tools.monitorCliPath,
+    monitorCliPath: tools.monitorCliPath,
+    monitorCliArgs: tools.monitorCliArgs,
+    maxParallelism: 1'u32, stdoutLimit: 1024 * 1024,
+    stderrLimit: 1024 * 1024, bypassRunQuota: true)
+
+proc report(run: BuildRunResult; what: string) =
+  ## Each action's outcome, and the engine's cache and probe events, for the
+  ## failure report.
+  for r in run.results:
+    checkpoint what & " " & r.id & ": " & $r.status & " " &
+      $r.cacheDecision & " " & r.reason &
+      (if r.stderr.len > 0: "\nstderr: " & r.stderr else: "")
+  for t in run.trace:
+    if "cache" in t.event or "probe" in t.event or "ineligib" in t.event or
+        "evidence" in t.event or "network" in t.event or
+        "violation" in t.event:
+      checkpoint what & " trace " & t.actionId & " " & t.event & " " &
+        t.detail[0 ..< min(t.detail.len, 600)]
+
+proc binaryOf(e: PlanUnitEdge): string =
+  ## The linked binary among an edge's declared outputs.
+  for o in e.action.outputs:
+    if not (o.endsWith(".rlib") or o.endsWith(".rmeta") or
+        o.endsWith(".d") or o.endsWith(".rbsz")):
+      return o
+
+type Tools = object
+  wrapper, launcher, cargo, rustc, cc, cxx, ar: string
+
+proc findTools(repoRoot: string): Tools =
+  result.wrapper = requireBinary(
+    reproBinaryPath(repoRoot, "repro-rustc-wrapper"),
+    "reprobuild.apps.repro-rustc-wrapper")
+  result.launcher = requireBinary(
+    reproBinaryPath(repoRoot, "repro-rustc-launcher"),
+    "reprobuild.apps.repro-rustc-launcher")
+  result.cargo = findExe("cargo")
+  result.rustc = findExe("rustc")
+  result.cc = findExe("cc")
+  result.cxx = findExe("c++")
+  result.ar = findExe("ar")
+
+proc edgesConfig(t: Tools; ws, store, outRoot, tcBin: string;
+                 rows: seq[CrateRow];
+                 devEnv: seq[(string, string)]): BuildScriptEdgesConfig =
+  BuildScriptEdgesConfig(
+    units: PlanUnitsConfig(governingLockIdentity:
+      lockIdentityOutsideSolvedGraph(), projectRoot: ws,
+      storeRoot: store, outRoot: outRoot, registryCrates: rows,
+      toolchainEnv: @["PATH=" & tcBin & ":" & storeOnlyPath()],
+      launcher: t.launcher),
+    devEnv: devEnv.mapIt(it[0] & "=" & it[1]), rustc: t.rustc,
+    cToolchain: CToolchain(cc: t.cc, cxx: t.cxx, ar: t.ar, binDir: tcBin),
+    interpreter: t.wrapper)
+
+proc toolchainBin(work: string; t: Tools): string =
+  ## A directory holding only the C compiler, which links a binary unit.
+  result = work / "toolchain-bin"
+  createDir(result)
+  createSymlink(t.cc, result / "cc")
+
+suite "proc-macros and build scripts as host units":
+
+  test "test_rqe_cg5_proc_macro_cross_target: a proc-macro is a host " &
+      "unit, built from the plan with its own host dependencies":
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let t = findTools(repoRoot)
+    require t.cargo.len > 0 and t.rustc.len > 0
+    require t.cc.len > 0 and t.cxx.len > 0 and t.ar.len > 0
+    let work = createTempDir("cg5-proc-macro-", "")
+    defer: removeTestTree(work)   # the store's prefixes are read-only
+    let ws = work / "ws"
+    writeFileIn(ws, "Cargo.toml",
+      "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n" &
+      "\n[dependencies]\nregmac = \"0.1.0\"\n" &
+      "regmid = { version = \"0.1.0\", default-features = false }\n")
+    writeFileIn(ws, "src/main.rs",
+      "fn main() {\n" &
+      "    println!(\"{} {}\", regmac::mid_at_expansion!(), " &
+      "regmid::mid());\n}\n")
+    let reg = setupRegistry(work, smReal, withRegmid = true,
+      withRegmac = true)
+    let devEnv = @[("PATH", storeOnlyPath()),
+      ("TMPDIR", getEnv("TMPDIR", work))]
+    let plan = recordCargoPlan(t.wrapper, t.cargo, t.rustc, ws, reg,
+      reg.crates.filterIt(it.name in ["regleaf", "regmid", "regmac"]),
+      devEnv, work)
+
+    # 1. The plan: the proc-macro, and regmid as a host and a target unit.
+    let macs = plan.unitsOf("regmac")
+    require macs.len == 1
+    let mac = macs[0]
+    check crateTypes(mac.argv) == @["proc-macro"]
+    check "--target" notin mac.argv
+    check mac.outputs.anyIt(it.endsWith(".so") or it.endsWith(".dylib") or
+      it.endsWith(".dll"))
+    let mids = plan.unitsOf("regmid")
+    check mids.len == 2
+    var hostMid, targetMid: PlanUnit
+    for u in mids:
+      if u.hasFeature("fast"): hostMid = u
+      else: targetMid = u
+    require hostMid.id.len > 0 and targetMid.id.len > 0
+    check hostMid.id != targetMid.id
+    check hostMid.id in mac.consumes
+    let apps = plan.unitsOf("app")
+    require apps.len == 1
+    let appUnit = apps[0]
+    check targetMid.id in appUnit.consumes
+    check hostMid.id notin appUnit.consumes
+    check mac.id in appUnit.consumes
+
+    # The oracle: a real cargo build, and what its binary prints.
+    let oracleTarget = work / "oracle-target"
+    let real = runClosed(@[t.cargo] & reg.sourceArgs &
+      @["--config", "build.rustc=\"" & t.rustc & "\"", "build",
+        "--offline", "--locked", "-j", "1", "--target-dir", oracleTarget],
+      ws, devEnv & cargoHomeEnv(work / "oracle"))
+    checkpoint real.output
+    require real.code == 0
+    let cargoSays = execProcess(oracleTarget / "debug" / "app",
+      options = {}).strip()
+    check cargoSays == "51 50"
+
+    # 2. Every unit is an edge.
+    let outRoot = work / "edges-out"
+    let tcBin = toolchainBin(work, t)
+    let cfg = edgesConfig(t, ws, reg.store, outRoot, tcBin, reg.rows, devEnv)
+    let edges = cargoPlanEdges(plan, cfg)
+    check edges.scripts.len == 0
+    # Indices, not values: the edge type has no default value.
+    var macAt, appAt = -1
+    var midEdges: seq[string]
+    for i, e in edges.units:
+      checkpoint "edge " & e.action.id
+      # The action the engine creates from the edge's record, written and
+      # read back as a units edge's fragment carries it.
+      let created = createdAction(parseCreatedActionSpec(
+        createActionRecord(e.spec)), cfg.units.governingLockIdentity)
+      check created.weakFingerprint == e.action.weakFingerprint
+      check created.outputs == e.action.outputs
+      check created.removeBeforeRun == e.action.outputs
+      check e.action.removeBeforeRun == e.action.outputs
+      if e.unit.id == mac.id: macAt = i
+      elif e.unit.id == appUnit.id: appAt = i
+      elif e.unit.package == "regmid": midEdges.add e.action.id
+    require macAt >= 0 and appAt >= 0
+    let macEdge = edges.units[macAt]
+    let appEdge = edges.units[appAt]
+    check midEdges.len == 2 and midEdges[0] != midEdges[1]
+    check macEdge.registry
+    check macEdge.action.outputs.len == 1
+    let macLib = if macEdge.action.outputs.len > 0:
+      macEdge.action.outputs[0] else: ""
+    check macLib.endsWith(".so") or macLib.endsWith(".dylib") or
+      macLib.endsWith(".dll")
+    check macEdge.action.id in appEdge.action.deps
+    check externPaths(appEdge.rustcArgv).anyIt(it == macLib)
+
+    # 3. Built through the engine: the binary prints what cargo's prints.
+    let tools = prepareMonitorTools(repoRoot, work / "monitor",
+      "cg5-proc-macro")
+    putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
+    let config = engineConfig(tools, work / "engine-cache")
+    var actions: seq[BuildAction]
+    for e in edges.units: actions.add e.action
+    let first = runBuild(graph(actions), config)
+    report(first, "first")
+    for r in first.results:
+      check r.status in {asSucceeded, asCacheHit}
+    let bin = binaryOf(appEdge)
+    require bin.len > 0 and fileExists(bin)
+    check execProcess(bin, options = {}).strip() == cargoSays
+
+    # 4. Built again (the engine's determinism probe, then settled), nothing
+    # runs, and the binary is the same.
+    discard runBuild(graph(actions), config)
+    let settled = runBuild(graph(actions), config)
+    report(settled, "settled")
+    for r in settled.results:
+      check r.status in {asCacheHit, asUpToDate}
+    check execProcess(bin, options = {}).strip() == cargoSays
+
+  test "test_rqe_cg5_proc_macro_cross_target: under a foreign --target " &
+      "the proc-macro and its dependencies stay host units":
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let t = findTools(repoRoot)
+    require t.cargo.len > 0 and t.rustc.len > 0
+    require t.cc.len > 0 and t.cxx.len > 0 and t.ar.len > 0
+    let sysroot = execProcess(t.rustc, args = ["--print", "sysroot"],
+      options = {poUsePath}).strip()
+    if not dirExists(sysroot / "lib" / "rustlib" / Foreign / "lib"):
+      skip("the rustc on PATH has no standard library for " & Foreign &
+        "; deliverable 4e supplies it as the rust-std target sysroot")
+    else:
+      let work = createTempDir("cg5-proc-macro-cross-", "")
+      defer: removeTestTree(work)
+      let ws = work / "ws"
+      writeFileIn(ws, "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n" &
+        "edition = \"2021\"\n\n[dependencies]\nregmac = \"0.1.0\"\n" &
+        "regmid = { version = \"0.1.0\", default-features = false }\n" &
+        # Under incremental compilation (the dev profile's default for a
+        # member) rustc names the rlib's object with a suffix that differs
+        # on every run (measured with rustc 1.94: two compiles of one
+        # library into an emptied directory give two rlibs with
+        # `-C incremental=`, one without), so a member library's edge is
+        # never cached; that is a gap of the member edges, not of host
+        # units. Off here, so this case tests the host and target units it
+        # is about.
+        "\n[profile.dev]\nincremental = false\n")
+      writeFileIn(ws, "src/lib.rs",
+        "pub fn both() -> (u32, u32) {\n" &
+        "    (regmac::mid_at_expansion!(), regmid::mid())\n}\n")
+      let reg = setupRegistry(work, smReal, withRegmid = true,
+        withRegmac = true)
+      let devEnv = @[("PATH", storeOnlyPath()),
+        ("TMPDIR", getEnv("TMPDIR", work))]
+      let plan = recordCargoPlan(t.wrapper, t.cargo, t.rustc, ws, reg,
+        reg.crates.filterIt(it.name in ["regleaf", "regmid", "regmac"]),
+        devEnv, work, cargoArgs = @["--target", Foreign])
+
+      # Cargo's answer: --target on the target units only.
+      let macs = plan.unitsOf("regmac")
+      require macs.len == 1
+      check "--target" notin macs[0].argv
+      var hostMid, targetMid: PlanUnit
+      for u in plan.unitsOf("regmid"):
+        if u.hasFeature("fast"): hostMid = u
+        else: targetMid = u
+      require hostMid.id.len > 0 and targetMid.id.len > 0
+      check "--target" notin hostMid.argv
+      check targetOf(targetMid.argv) == Foreign
+      let apps = plan.unitsOf("app")
+      require apps.len == 1
+      check targetOf(apps[0].argv) == Foreign
+      for u in plan.unitsOf("regleaf"):
+        # Used by both sides: one unit per side, each with its own target.
+        checkpoint "regleaf " & u.id & " " & targetOf(u.argv)
+      check plan.unitsOf("regleaf").len == 2
+
+      # Every unit is an edge, built through the engine.
+      let outRoot = work / "edges-out"
+      let tcBin = toolchainBin(work, t)
+      let cfg = edgesConfig(t, ws, reg.store, outRoot, tcBin, reg.rows,
+        devEnv)
+      let edges = cargoPlanEdges(plan, cfg)
+      let tools = prepareMonitorTools(repoRoot, work / "monitor",
+        "cg5-proc-macro-cross")
+      putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
+      let config = engineConfig(tools, work / "engine-cache")
+      var actions: seq[BuildAction]
+      for e in edges.units: actions.add e.action
+      let first = runBuild(graph(actions), config)
+      report(first, "cross")
+      for r in first.results:
+        check r.status in {asSucceeded, asCacheHit}
+      # The host units hold host code, the target units wasm code.
+      for e in edges.units:
+        checkpoint "outputs of " & e.action.id
+        let foreign = targetOf(e.unit.argv) == Foreign
+        for o in e.action.outputs:
+          if o.endsWith(".rmeta"): continue
+          let bytes = readFile(o)
+          if foreign:
+            check WasmMagic in bytes
+          else:
+            check HostMagic in bytes
+            check WasmMagic notin bytes
+      # And the oracle: cargo builds the same workspace for the target.
+      let real = runClosed(@[t.cargo] & reg.sourceArgs &
+        @["--config", "build.rustc=\"" & t.rustc & "\"", "build",
+          "--offline", "--locked", "-j", "1", "--target", Foreign,
+          "--target-dir", work / "oracle-target"],
+        ws, devEnv & cargoHomeEnv(work / "oracle"))
+      checkpoint real.output
+      check real.code == 0
+      discard runBuild(graph(actions), config)
+      let settled = runBuild(graph(actions), config)
+      report(settled, "cross settled")
+      for r in settled.results:
+        check r.status in {asCacheHit, asUpToDate}

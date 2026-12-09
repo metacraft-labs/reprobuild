@@ -5311,6 +5311,98 @@ proc scratchEnvProblem*(action: BuildAction): string =
         "declare it in one place only"
   ""
 
+type RemovalRoot = tuple[actionId, raw, root: string]
+
+proc removalRootsOf(action: BuildAction): seq[RemovalRoot] =
+  ## The outputs ``action`` removes before it runs, each with the location
+  ## removed. An entry that is not one of the action's own outputs is left
+  ## to `removeBeforeRunProblem`, which fails that action at launch without
+  ## removing anything; only a removal that WILL happen is returned.
+  if action.removeBeforeRun.len == 0:
+    return
+  var owned = initHashSet[string]()
+  for output in action.outputs & action.optionalOutputs &
+      action.declaredOutputs:
+    if output.len > 0:
+      owned.incl(outputRemovalLocation(action.cwd, output))
+  for raw in action.removeBeforeRun:
+    if raw.len == 0:
+      continue
+    let root = outputRemovalLocation(action.cwd, raw)
+    if root in owned:
+      result.add((actionId: action.id, raw: raw, root: root))
+
+proc checkOwnRemovals(action: BuildAction; roots: openArray[RemovalRoot]) =
+  ## A removal may not contain its own action's working directory or
+  ## declared inputs.
+  if roots.len == 0:
+    return
+  let cwdRoot = cwdRemovalRoot(action)
+  let cwdEntries = cwdSpellingEntries(action.cwd)
+  for removal in roots:
+    if removalTakesCwd(removal.root, cwdRoot, cwdEntries):
+      raiseEngine("output removed before run contains the action's cwd: " &
+        removal.raw & " for " & action.id)
+    for input in action.inputs:
+      let inputRoot = outputRemovalLocation(action.cwd, input)
+      if removalTakesEntry(removal.root, inputRoot):
+        raiseEngine("output removed before run contains a declared input: " &
+          removal.raw & " contains " & input & " for " & action.id)
+
+proc checkNothingUnder(action: BuildAction; roots: openArray[RemovalRoot]) =
+  ## Nothing ``action`` declares may lie at or under another action's
+  ## removal.
+  if roots.len == 0:
+    return
+  for raw in action.outputs & action.optionalOutputs &
+      action.declaredOutputs & action.removeBeforeRun:
+    if raw.len == 0:
+      continue
+    let key = outputRemovalLocation(action.cwd, raw)
+    for removal in roots:
+      if removal.actionId == action.id:
+        continue
+      if removalTakesEntry(removal.root, key):
+        raiseEngine("'" & raw & "', an output of '" & action.id &
+          "', lies in '" & removal.raw & "', which '" & removal.actionId &
+          "' removes before it runs: an opaque output directory belongs " &
+          "to one action. Spec: Build-Engine-And-Scheduler.md " &
+          "§\"Opaque output directories\".")
+
+proc checkRemovalExclusivity(actions: openArray[BuildAction]) =
+  ## Outputs removed before their action runs -- opaque output directories
+  ## and any other ``removeBeforeRun`` entry -- are deleted recursively, so
+  ## each is EXCLUSIVE to its action: nothing another action declares may
+  ## lie at or under it, whatever the dependency order (a removal before
+  ## every run would destroy it), and it may not contain its own action's
+  ## working directory or declared inputs. BuildXL's exclusive opaque
+  ## directory has the same rule ("Only one process can write to a single
+  ## OD", Documentation/Wiki/Advanced-Features/Sealed-Directories/
+  ## Opaque-Sealed-Directories.md). Build-Engine-And-Scheduler.md §"Opaque
+  ## output directories". Raises naming the clash.
+  var all: seq[RemovalRoot] = @[]
+  for action in actions:
+    let roots = removalRootsOf(action)
+    checkOwnRemovals(action, roots)
+    all.add(roots)
+  for action in actions:
+    checkNothingUnder(action, all)
+
+proc checkCreatedRemovals(newAction: BuildAction;
+                          existing: Table[string, BuildAction]) =
+  ## `checkRemovalExclusivity` for an action a ``create-action`` record adds
+  ## to a graph already checked: only the pairs the new action takes part
+  ## in. Checking the whole graph again per created action would be
+  ## quadratic, and the cargo plan's unit edges, which each remove their
+  ## outputs before they run, are created by the hundred.
+  let own = removalRootsOf(newAction)
+  checkOwnRemovals(newAction, own)
+  var others: seq[RemovalRoot] = @[]
+  for action in existing.values:
+    others.add(removalRootsOf(action))
+    checkNothingUnder(action, own)
+  checkNothingUnder(newAction, others)
+
 proc validateGraph(g: BuildGraph) =
   # Named-Lock-Files §7.2 — the second half of the structural check, and the
   # release gate. `{.requiresInit.}` on `BuildAction.governingLockIdentity` is
@@ -5500,59 +5592,7 @@ proc validateGraph(g: BuildGraph) =
       for raw in action.outputs:
         indexRoot(raw, ordinary = true)
 
-  # Outputs removed before their action runs -- opaque output directories
-  # and any other ``removeBeforeRun`` entry -- are deleted recursively, so
-  # each is EXCLUSIVE to its action: nothing another action declares may lie
-  # at or under it, whatever the dependency order (a removal before every
-  # run would destroy it), and it may not contain its own action's working
-  # directory or declared inputs. BuildXL's exclusive opaque directory has
-  # the same rule ("Only one process can write to a single OD", Documentation/
-  # Wiki/Advanced-Features/Sealed-Directories/Opaque-Sealed-Directories.md).
-  # Build-Engine-And-Scheduler.md §"Opaque output directories".
-  # An entry that is not one of the action's own outputs is left to
-  # `removeBeforeRunProblem`, which fails that action at launch without
-  # removing anything; only a removal that WILL happen is checked here.
-  var removalRoots: seq[tuple[actionId, raw, root: string]] = @[]
-  for action in g.actions:
-    if action.removeBeforeRun.len == 0:
-      continue
-    let cwdRoot = cwdRemovalRoot(action)
-    var owned = initHashSet[string]()
-    for output in action.outputs & action.optionalOutputs &
-        action.declaredOutputs:
-      if output.len > 0:
-        owned.incl(outputRemovalLocation(action.cwd, output))
-    for raw in action.removeBeforeRun:
-      if raw.len == 0:
-        continue
-      let root = outputRemovalLocation(action.cwd, raw)
-      if root notin owned:
-        continue
-      if removalTakesCwd(root, cwdRoot, cwdEntriesOf(action.cwd)):
-        raiseEngine("output removed before run contains the action's cwd: " &
-          raw & " for " & action.id)
-      for input in action.inputs:
-        let inputRoot = outputRemovalLocation(action.cwd, input)
-        if removalTakesEntry(root, inputRoot):
-          raiseEngine("output removed before run contains a declared input: " &
-            raw & " contains " & input & " for " & action.id)
-      removalRoots.add((actionId: action.id, raw: raw, root: root))
-  if removalRoots.len > 0:
-    for action in g.actions:
-      for raw in action.outputs & action.optionalOutputs &
-          action.declaredOutputs & action.removeBeforeRun:
-        if raw.len == 0:
-          continue
-        let key = outputRemovalLocation(action.cwd, raw)
-        for removal in removalRoots:
-          if removal.actionId == action.id:
-            continue
-          if removalTakesEntry(removal.root, key):
-            raiseEngine("'" & raw & "', an output of '" & action.id &
-              "', lies in '" & removal.raw & "', which '" & removal.actionId &
-              "' removes before it runs: an opaque output directory belongs " &
-              "to one action. Spec: Build-Engine-And-Scheduler.md " &
-              "§\"Opaque output directories\".")
+  checkRemovalExclusivity(g.actions)
   for i in 0 ..< declaredIndex.len:
     for j in (i + 1) ..< declaredIndex.len:
       if declaredIndex[i].actionId == declaredIndex[j].actionId:
@@ -6474,6 +6514,14 @@ type
       ## Emptied before every run and never evidence (`BuildAction.
       ## scratchDirs`); the engine refuses one that is or holds the cwd, an
       ## input or an output.
+    removeBeforeRun*: seq[string]
+      ## Declared outputs the engine removes before every run
+      ## (`BuildAction.removeBeforeRun`), each one of `outputs`, so what the
+      ## action observes does not depend on what an earlier run left there.
+      ## Not in the local key, as for a lowered edge (every run sees them
+      ## absent); like a lowered edge's, it is in the portable description
+      ## (`portableStaticFields`). Held to the exclusivity of a removal
+      ## (`checkCreatedRemovals`) when the record is read.
     targetNames*: seq[string]
       ## Named targets the action belongs to. Each must be a target the
       ## PRODUCER (the action whose `dynamicDepsFile` the record is in)
@@ -6522,6 +6570,10 @@ proc createdActionSpecProblem*(spec: CreatedActionSpec): string =
   for dir in spec.scratchDirs:
     if dir.len == 0:
       return "field 'scratchDirs' must contain only non-empty paths"
+  for path in spec.removeBeforeRun:
+    if path notin spec.outputs:
+      return "field 'removeBeforeRun' names '" & path & "', which is not " &
+        "one of the action's 'outputs'"
   for name in spec.targetNames:
     if name.len == 0:
       return "field 'targetNames' must contain only non-empty names"
@@ -6603,6 +6655,7 @@ proc createdAction*(spec: CreatedActionSpec;
     dependencyPolicy = dependencyPolicy,
     governingLockIdentity = governingLockIdentity)
   result.scratchDirs = spec.scratchDirs
+  result.removeBeforeRun = spec.removeBeforeRun
   result.targetNames = spec.targetNames
 
 proc createActionRecord*(spec: CreatedActionSpec): string =
@@ -6627,6 +6680,7 @@ proc createActionRecord*(spec: CreatedActionSpec): string =
   seqField("env", spec.env)
   seqField("envPassthrough", spec.envPassthrough)
   seqField("scratchDirs", spec.scratchDirs)
+  seqField("removeBeforeRun", spec.removeBeforeRun)
   seqField("targetNames", spec.targetNames)
   if spec.isolateHostEnvironment: node["isolateHostEnvironment"] = %true
   if spec.pool.len > 0: node["pool"] = %spec.pool
@@ -6651,7 +6705,7 @@ proc createActionRecord*(spec: CreatedActionSpec): string =
 
 const CreatedActionFields = ["id", "argv", "cwd", "inputs", "outputs",
   "optionalOutputs", "deps", "env", "envPassthrough", "scratchDirs",
-  "targetNames", "isolateHostEnvironment", "pool", "poolUnits", "cpuMilli",
+  "removeBeforeRun", "targetNames", "isolateHostEnvironment", "pool", "poolUnits", "cpuMilli",
   "cpuMinMilli", "cpuPreferredMilli", "widthFlag", "stateDependentPeak",
   "commandStatsId", "cacheable", "actionCachePolicy", "dependencyPolicy"]
   ## Every member a record may have. Any other is refused, not ignored: a
@@ -6722,6 +6776,7 @@ proc parseCreatedActionSpec*(payload: string): CreatedActionSpec =
   result.env = stringSeqField("env")
   result.envPassthrough = stringSeqField("envPassthrough")
   result.scratchDirs = stringSeqField("scratchDirs")
+  result.removeBeforeRun = stringSeqField("removeBeforeRun")
   result.targetNames = stringSeqField("targetNames")
   result.isolateHostEnvironment = boolField("isolateHostEnvironment")
   result.pool = stringField("pool")
@@ -28562,8 +28617,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           ": action " & newAction.id & " depends on unknown action " & dep)
 
     var conditionalOwnership = newAction.optionalOutputs.len > 0
+    var anyRemovesBeforeRun = false
     for existing in actionsById.values:
       conditionalOwnership = conditionalOwnership or existing.optionalOutputs.len > 0
+      anyRemovesBeforeRun = anyRemovesBeforeRun or
+        existing.removeBeforeRun.len > 0
+    if not conditionalOwnership and (newAction.removeBeforeRun.len > 0 or
+        anyRemovesBeforeRun):
+      # What `validateGraph` checks of a removal, for the pairs the new
+      # action takes part in (the rest of the graph was checked already).
+      checkCreatedRemovals(newAction, actionsById)
     if conditionalOwnership:
       var expanded = buildGraph
       expanded.actions = @[]
