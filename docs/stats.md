@@ -320,6 +320,27 @@ one:
 - `repro graph --view=critical-path --run=last`: the query interface does not
   expose the `runs` table, so there is no last run id to resolve.
 
+## `repro stats --fleet` reads the fleet store, through RunQuota
+
+Hosts that ship their observation stores to a fleet hub can be read
+together. `repro stats --fleet ARGS` runs `runquota stats --fleet ARGS` and
+adds nothing of its own. The verbs are `top`, `export` and `summary`. The
+filters are `--host`, `--hardware`, `--repository`, `--pool` and `--limit`.
+The answers, statuses and exit codes are all RunQuota's.
+
+```sh
+repro stats --fleet top --json
+repro stats --fleet summary KEY --host build-1
+```
+
+`--fleet` may stand anywhere after `stats`, and every other argument is
+passed on in order. `repro` finds `runquota` as `RUNQUOTA_BIN`, then on
+`PATH`, then in a sibling checkout's `runquota/build/bin`. When there is
+none, it says so on stderr and exits 4: the fleet store has no other
+reader, so this is a missing instrument, not an empty answer. Where the hub
+is, how to get a reader token, and what each verb answers are described in
+RunQuota's usage guide, in the chapter on reading the history.
+
 ## The project-local store holds derived rollups only
 
 `.repro/stats/observations.jsonl` and `.repro/stats/summary.json` are retired,

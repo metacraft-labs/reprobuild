@@ -2803,6 +2803,10 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       flag format is string,
         help = "The output format: `text` (the default) or `json`"
       boolFlag json is bool, help = "Shortcut for `--format=json`"
+      boolFlag fleet is bool,
+        help = "Read the fleet store instead: `repro stats --fleet ARGS` " &
+          "runs `runquota stats --fleet ARGS` (its verbs: top, export, " &
+          "summary)"
       `graphInspection`
       pos view is string, default = "overview",
         values = ["status", "overview", "rank", "show", "snapshot", "compare"],

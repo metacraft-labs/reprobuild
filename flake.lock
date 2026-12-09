@@ -2600,17 +2600,17 @@
     "runquota-package-catalog": {
       "flake": false,
       "locked": {
-        "lastModified": 1796051192,
-        "narHash": "sha256-jI+zFujAH+rYa12lJIyDvclmCuHPTxKMhTz+Eo+nU0s=",
+        "lastModified": 1796571976,
+        "narHash": "sha256-UPLFYeXb3szA77wi+9HCh8bGe4hkacapNhGyVRS7IF0=",
         "owner": "metacraft-labs",
         "repo": "reprobuild-packages",
-        "rev": "28243245d7c7cfe7f52d3bfc3d8e5a586f144b8e",
+        "rev": "2b0f2d99b2ec4b17f232cadf2df88bf86596c63a",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "reprobuild-packages",
-        "rev": "28243245d7c7cfe7f52d3bfc3d8e5a586f144b8e",
+        "rev": "2b0f2d99b2ec4b17f232cadf2df88bf86596c63a",
         "type": "github"
       }
     },
@@ -2643,11 +2643,11 @@
         "runquota-package-catalog": "runquota-package-catalog"
       },
       "locked": {
-        "lastModified": 1796678976,
-        "narHash": "sha256-q7z0PnAz2RtMPMVO21nUDiqAZNQUEI1B3CtZlxR6P/U=",
+        "lastModified": 1796843401,
+        "narHash": "sha256-rMc6Sym6+046GV0yqsJMX1XoHCEBpucu4gyLQsdAHkI=",
         "owner": "metacraft-labs",
         "repo": "runquota",
-        "rev": "f3ef47f9844c9cbb78c96c319b6d80de5da0ef07",
+        "rev": "29032bc8210d4d137b90159414c77b9acb1aadb8",
         "type": "github"
       },
       "original": {

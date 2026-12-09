@@ -35941,6 +35941,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g16",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_stats_fleet_passes_through_to_runquota.nim",
+    binary: "build/test-bin/t_stats_fleet_passes_through_to_runquota",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g16",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_stats_reads_shared_store.nim",
     binary: "build/test-bin/t_stats_reads_shared_store",
     defines: @[],

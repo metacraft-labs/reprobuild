@@ -30631,6 +30631,54 @@ proc autoRunQuotaMemoryBytes*(): Option[uint64] =
 # hook interpreter has to be resolved before `hooks ensure` writes a body, and
 # that is thousands of lines above this point.
 
+proc siblingRunQuotaExecutable(name: string): string =
+  ## A RunQuota tool (`runquotad`, `runquota`) built in a sibling checkout,
+  ## or "". The reprobuild source root is the dir that contains
+  ## ``repro.nim`` + ``apps/`` — we find it by walking upward from
+  ## ``getAppDir()`` (the dir of ``repro.exe``) until we hit a path whose
+  ## parent contains a sibling ``runquota/`` directory with the built tool.
+  ## A candidate that exists but is not executable raises ``OSError``.
+  let exeName = addFileExt(name, ExeExt)
+  var dir = getAppDir()
+  for _ in 0 .. 8:
+    if dir.len == 0:
+      break
+    let candidate = dir.parentDir / "runquota" / "build" / "bin" / exeName
+    if fileExists(candidate) and not executableFile(candidate):
+      raise newException(OSError,
+        "sibling " & name & " exists but is not executable: " & candidate)
+    if executableFile(candidate):
+      return candidate
+    let parent = dir.parentDir
+    if parent == dir:
+      break
+    dir = parent
+  # Last resort — the current working directory's sibling. Covers
+  # ``cd D:/metacraft/reprobuild; ./build/bin/repro.exe build ...``
+  # where ``getAppDir()`` already pointed at the right ancestor but the
+  # walk above terminated early.
+  let cwdSibling = getCurrentDir().parentDir / "runquota" / "build" / "bin" /
+    exeName
+  if fileExists(cwdSibling) and not executableFile(cwdSibling):
+    raise newException(OSError,
+      "current-workdir sibling " & name & " exists but is not executable: " &
+      cwdSibling)
+  if executableFile(cwdSibling):
+    return cwdSibling
+  ""
+
+proc findRunQuotaCliBin*(): string =
+  ## The ``runquota`` CLI, for the commands that hand a question to it
+  ## (``repro stats --fleet``): ``$RUNQUOTA_BIN``, else ``runquota`` on
+  ## ``PATH``, else a sibling checkout's build; "" when none is found.
+  result = getEnv("RUNQUOTA_BIN", "")
+  if result.len > 0 and executableFile(result):
+    return
+  result = findExe("runquota")
+  if result.len > 0:
+    return
+  result = siblingRunQuotaExecutable("runquota")
+
 proc findRunQuotaDaemonBin*(): string =
   ## M9.R.11 — deterministic discovery of the ``runquotad`` binary.
   ##
@@ -30672,39 +30720,7 @@ proc findRunQuotaDaemonBin*(): string =
   result = findExe("runquotad")
   if result.len > 0:
     return
-  # Sibling-repo fall-through. The reprobuild source root is the dir that
-  # contains ``repro.nim`` + ``apps/`` — we find it by walking upward
-  # from ``getAppDir()`` (the dir of ``repro.exe``) until we hit a path
-  # whose parent contains a sibling ``runquota/`` directory with the
-  # built ``runquotad`` binary.
-  let exeName = when defined(windows): "runquotad.exe" else: "runquotad"
-  var dir = getAppDir()
-  for _ in 0 .. 8:
-    if dir.len == 0:
-      break
-    let candidate = dir.parentDir / "runquota" / "build" / "bin" / exeName
-    if fileExists(candidate) and not executableFile(candidate):
-      raise newException(OSError,
-        "sibling runquotad exists but is not executable: " & candidate)
-    if executableFile(candidate):
-      return candidate
-    let parent = dir.parentDir
-    if parent == dir:
-      break
-    dir = parent
-  # Last resort — the current working directory's sibling. Covers
-  # ``cd D:/metacraft/reprobuild; ./build/bin/repro.exe build ...``
-  # where ``getAppDir()`` already pointed at the right ancestor but the
-  # walk above terminated early.
-  let cwdSibling = getCurrentDir().parentDir / "runquota" / "build" / "bin" /
-    exeName
-  if fileExists(cwdSibling) and not executableFile(cwdSibling):
-    raise newException(OSError,
-      "current-workdir sibling runquotad exists but is not executable: " &
-      cwdSibling)
-  if executableFile(cwdSibling):
-    return cwdSibling
-  result = ""
+  result = siblingRunQuotaExecutable("runquotad")
 
 var invocationRunQuotaDaemonBin {.threadvar.}: string
   ## The last `runquotad` this process's auto-start found (see
@@ -119701,6 +119717,41 @@ proc monitorsAnAction(args: openArray[string]): bool =
   args.len >= internalIoMonitorArgs.len and
     args[0 ..< internalIoMonitorArgs.len] == internalIoMonitorArgs
 
+proc isFleetStats*(args: openArray[string]): bool =
+  ## ``repro stats … --fleet …``: the fleet store's reads, which are
+  ## RunQuota's (``runStatsFleet``).
+  args.len > 0 and args[0] == "stats" and "--fleet" in args[1 .. ^1]
+
+proc runStatsFleet*(args: seq[string]): int =
+  ## ``repro stats --fleet ARGS…``: runs ``runquota stats ARGS…`` with this
+  ## process's streams and exits with its code. The fleet store's verbs,
+  ## filters and answers are RunQuota's own, so repro adds nothing to them:
+  ## a fleet figure means what RunQuota says it means. ``args`` are what
+  ## followed ``stats``, ``--fleet`` among them, passed unchanged.
+  ##
+  ## NO ``runquota`` IS NOT AN EMPTY ANSWER: it is said on stderr and is
+  ## exit 4, as ``runquota`` itself reports an absent instrument.
+  var exe = ""
+  try:
+    exe = findRunQuotaCliBin()
+  except OSError as error:
+    stderr.writeLine("repro stats --fleet: " & error.msg)
+    return 4
+  if exe.len == 0:
+    stderr.writeLine("repro stats --fleet: no runquota CLI was found: set " &
+      "RUNQUOTA_BIN, put runquota on PATH, or build a sibling runquota " &
+      "checkout. The fleet store is read only through it.")
+    return 4
+  try:
+    var process = startProcess(exe, args = @["stats"] & args,
+      options = {poParentStreams})
+    defer: process.close()
+    process.waitForExit()
+  except OSError as error:
+    stderr.writeLine("repro stats --fleet: " & exe & " could not be run: " &
+      error.msg)
+    4
+
 proc runThinAppDispatch(programName: string; monitoringAnAction: bool): int =
   ## ``monitoringAnAction``: ``monitorsAnAction`` of this process's command
   ## line, computed once by the entry that calls this.
@@ -119766,6 +119817,10 @@ proc runThinAppDispatch(programName: string; monitoringAnAction: bool): int =
       args[0] == BrokerModeFlag:
     return runPrivilegedBrokerMode(args)
   if programName == "repro":
+    # Before the command line is parsed: everything after `stats --fleet`
+    # is runquota's, whose flags repro's description does not list.
+    if isFleetStats(args):
+      return runStatsFleet(args[1 .. ^1])
     if args.len > 0 and args[0] in ["test", "build"]:
       # Both run the RunQuota auto-start twice (dev-env preparation, then the
       # build's session); one hold must cover both, or a retiring daemon this
