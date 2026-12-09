@@ -9577,6 +9577,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: var root, savedDir: string"),
   TestSpec(
+    source: "libs/repro_interface_artifacts/tests/t_provider_compile_stats_id_names_the_project.nim",
+    binary: "build/test-bin/t_provider_compile_stats_id_names_the_project",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_interface_artifacts_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
     binary: "build/test-bin/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side",
     defines: @[],

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22983,
-      "suite": 5407
+      "case": 22989,
+      "suite": 5408
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27362,
+      "nim-unittest": 27369,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28390,
+    "itemsTotal": 28397,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -368,11 +368,11 @@
       "sites": [
         {
           "file": "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
-          "startLine": 255
+          "startLine": 268
         },
         {
           "file": "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
-          "startLine": 346
+          "startLine": 373
         }
       ]
     },
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 22983,
-    "casesAddressableThroughTheSurface": 21661,
+    "caseItemsInCatalog": 22989,
+    "casesAddressableThroughTheSurface": 21667,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22951,
+    "distinctCaseIdentities": 22957,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3492,
-      "compared": 3501,
+      "agree": 3493,
+      "compared": 3502,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3501,
+    "sourcesAddressableThroughTheSurface": 3502,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3509,
-    "trackedStaticCaseCount": 22077
+    "trackedNimSuiteSources": 3510,
+    "trackedStaticCaseCount": 22083
   },
   "schemaVersion": 2,
   "surface": {
@@ -1344,6 +1344,7 @@
     "libs/repro_interface_artifacts/tests/t_one_root_per_package_in_a_recipe_compile.nim",
     "libs/repro_interface_artifacts/tests/t_pinned_siblings_codec.nim",
     "libs/repro_interface_artifacts/tests/t_provider_compile_environment_selects_the_resolved_root.nim",
+    "libs/repro_interface_artifacts/tests/t_provider_compile_stats_id_names_the_project.nim",
     "libs/repro_interface_artifacts/tests/t_provider_compile_takes_io_mon_and_its_libraries_from_one_side.nim",
     "libs/repro_interface_artifacts/tests/t_provider_link_flags_bake_no_host_rpath.nim",
     "libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_value_from_line_information.nim",

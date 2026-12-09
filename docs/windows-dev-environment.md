@@ -150,7 +150,7 @@ binaries and puts them on `PATH` first. Without that, the build reaches a
 differently-configured quota authority and every action is denied:
 
 ```
-runquota.denied repro provider compile edge attempt=N backoffMs=5000 \
+runquota.denied repro provider compile edge@<project> attempt=N backoffMs=5000 \
   reason=lease request exceeds machine memory budget: local
 ```
 

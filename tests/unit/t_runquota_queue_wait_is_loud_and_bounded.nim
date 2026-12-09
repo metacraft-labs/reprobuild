@@ -119,7 +119,7 @@ suite "who holds the RunQuota budget":
      "peak_memory_bytes":0,"process_count":0,
      "diagnostic":{"code":"diagOk","message":"ok","detail":""}},
     {"id":201,"session_id":170,"candidate_id":1,"label":"__repro_provider_compile",
-     "command_stats_id":"repro provider compile edge","state":"queued","purpose":"work",
+     "command_stats_id":"repro provider compile edge@app","state":"queued","purpose":"work",
      "resources":{"machine_id":"local","cpu_milli":1000,"memory_bytes":134217728,
        "hard_memory_limit_bytes":0,"io_class":"ioNormal","process_count":1,
        "named_pools":[]},

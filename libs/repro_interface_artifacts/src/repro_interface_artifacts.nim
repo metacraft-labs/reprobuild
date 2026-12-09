@@ -131,7 +131,9 @@ import repro_domain_types
 import repro_hash
 import repro_project_dsl
 import repro_interface_artifacts/nim_search_path_script
+import repro_interface_artifacts/provider_compile_stats_id
 export nim_search_path_script
+export provider_compile_stats_id
 import repro_interface_artifacts/engine_sdk_mismatch
 from repro_project_dsl/engine_recipe_skew import reprobuildSourceTreeVersion
 from repro_project_dsl/reprobuild_packages_catalog import checkoutHeadRevision
@@ -10833,7 +10835,8 @@ const RecipeCompileMemoryReservationBytes* = 1'u64 shl 30
   ## passed as the action's `memoryBytes` (a reservation, not a client
   ## estimate) by every constructor of the two recipe-compile edges, the
   ## interface extraction (`repro interface extract edge`) and the provider
-  ## compile (`repro provider compile edge`). Every path that reads a recipe
+  ## compile (`repro provider compile edge@<project>`,
+  ## `providerCompileStatsId`). Every path that reads a recipe
   ## builds them through those constructors: `repro build`, `repro lock
   ## refresh`, dev-env activation and the pre-push gate's dependency-set
   ## stage, which on a cold cache compiles every recipe in the pushed repo's

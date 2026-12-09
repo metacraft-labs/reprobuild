@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3509,
+    "nimTestBinaries": 3510,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 171,
-    "testEntries": 3573
+    "testEntries": 3574
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1977,7 +1977,7 @@
       "integration": 2018,
       "platform/destructive": 216,
       "pure unit": 883,
-      "unclassified": 423
+      "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3509,
+    "nimTestBinaryCount": 3510,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3573
+    "testEntryCount": 3574
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -24883,6 +24883,23 @@
       "source": "libs/repro_interface_artifacts/tests/t_provider_compile_environment_selects_the_resolved_root.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_provider_compile_stats_id_names_the_project",
+      "class": "unclassified",
+      "classificationReason": "mutates the process working directory",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_provider_compile_stats_id_names_the_project.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -60175,6 +60192,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_interface_artifacts",
         "repro_runquota",
         "repro_test_support"
       ],

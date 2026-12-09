@@ -7,7 +7,8 @@
 ## THE DEFECT. `repro check --mode=pre-push` derives the pushed repo's
 ## dependency set by compiling its recipe and every sibling recipe the
 ## recipe reaches: an interface extraction (`repro interface extract edge`)
-## and a provider compile (`repro provider compile edge`) per recipe, each
+## and a provider compile (`repro provider compile edge@<project>`) per
+## recipe, each
 ## a Nim compile that peaks at 0.5-1.0 GiB. Both took a RunQuota lease but
 ## declared no memory, so the client sent its 128 MiB default. RunQuota
 ## consults the host's available memory only for a request at or above the
@@ -19,7 +20,9 @@
 ## available memory does not cover 1 GiB plus the floor (default 2 GiB) the
 ## gate's first recipe compile waits in RunQuota's queue with "waiting on
 ## host memory", and the gate does not finish; once memory frees up, the
-## compile is granted and the same gate completes and passes.
+## compile is granted and the same gate completes and passes. Each
+## provider compile's lease names its project (`...@app`, `...@lib-b`), so
+## RunQuota learns each project's compile peak on its own.
 ##
 ## WHAT THIS RUNS (built `./build/bin/repro`, black-box). A manifest
 ## workspace whose pushed repo `app` has a `repro.nim` that `uses:` the
@@ -56,6 +59,7 @@
 
 import std/[json, os, osproc, strtabs, strutils, tempfiles, times, unittest]
 
+import repro_interface_artifacts/provider_compile_stats_id
 import repro_runquota
 import repro_test_support
 import repro_test_support/[process_fixtures, recipe_dependencies]
@@ -65,8 +69,11 @@ import runquota_client
 const
   KiB = 1024'u64
   GiB = 1024'u64 * 1024'u64 * 1024'u64
-  RecipeCompileStatsIds = ["repro interface extract edge",
-    "repro provider compile edge"]
+  InterfaceExtractStatsId = "repro interface extract edge"
+  ProviderCompileStatsIds = [ProviderCompileStatsIdBase & "@app",
+    ProviderCompileStatsIdBase & "@lib-b"]
+    ## One per project: the provider compile's id names the recipe's
+    ## directory.
   ShortAvailable = 5'u64 * GiB div 2
     ## 2.5 GiB: short of a 1 GiB compile plus the 2 GiB floor.
   PlentyAvailable = 7'u64 * GiB
@@ -229,12 +236,18 @@ proc startGate(fx: Fixture; outputPath: string): Process =
 
 proc compileLeases(): seq[JsonNode] =
   ## The daemon's leases (queued ones included) of the two recipe-compile
-  ## edges.
+  ## edges. A provider compile is recognised by its id's shared part, so a
+  ## lease under an unexpected project name is still seen, and reported.
   var client = connectDefault()
   defer: client.close()
   for lease in parseJson(client.inspectionJson("leases"))["leases"]:
-    if lease["command_stats_id"].getStr() in RecipeCompileStatsIds:
+    let id = lease["command_stats_id"].getStr()
+    if id == InterfaceExtractStatsId or
+        id.startsWith(ProviderCompileStatsIdBase):
       result.add(lease)
+
+proc isProviderCompile(lease: JsonNode): bool =
+  lease["command_stats_id"].getStr().startsWith(ProviderCompileStatsIdBase)
 
 proc heldOnHostMemory(lease: JsonNode): bool =
   lease["state"].getStr() == "queued" and
@@ -333,7 +346,21 @@ when defined(linux):
         # Memory frees up outside RunQuota: the compile is granted at the
         # next admission pass and the gate completes, and passes.
         writeMeminfo(procRoot, HostTotal, PlentyAvailable)
-        let code = gate.waitForExit(30 * 60 * 1000)
+        # While the gate finishes, collect the provider compiles' ids: one
+        # per project, each naming its recipe's directory.
+        var providerIds: seq[string]
+        let finishBy = epochTime() + 30.0 * 60.0
+        while gate.running and epochTime() < finishBy:
+          for lease in compileLeases():
+            if lease.isProviderCompile:
+              let id = lease["command_stats_id"].getStr()
+              if id notin providerIds: providerIds.add(id)
+          sleep(200)
+        let code = gate.waitForExit(10_000)
+        checkpoint "provider-compile ids seen: " & providerIds.join(", ")
+        require providerIds.len > 0
+        for id in providerIds:
+          check id in ProviderCompileStatsIds
         let output = readOutput(outputPath)
         checkpoint "gate exited " & $code & ":\n" & output
         check code == 0

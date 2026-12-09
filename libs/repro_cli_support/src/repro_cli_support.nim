@@ -8936,7 +8936,7 @@ proc providerCompileBuildAction(plan: ProviderCompilePlan;
     cwd = compilerCwd,
     inputs = inputs,
     outputs = providerCompileOutputs(artifactPath, plan.outputBinaryPath),
-    commandStatsId = "repro provider compile edge",
+    commandStatsId = providerCompileStatsId(modulePath),
     memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = providerCompileCacheable(plan),
     # `actionFingerprint` covers the inner `nim c`; the helper's own command
@@ -14033,7 +14033,7 @@ proc recipeRelativeProviderCompileAction(edge: RecipeRelativeProviderCompile;
     # the recipe (`providerLocationEmbedding`); it travels with the binary.
     outputs = @[edge.edgePlan.outputBinaryPath, edge.edgeArtifactPath,
       recipeRelativeProviderVerdictPath(edge.edgeArtifactPath)],
-    commandStatsId = "repro provider compile edge",
+    commandStatsId = providerCompileStatsId(modulePath),
     memoryBytes = RecipeCompileMemoryReservationBytes,
     cacheable = true,
     weakFingerprint = keyedOnArgv(edge.edgePlan.providerCompileActionKey,
