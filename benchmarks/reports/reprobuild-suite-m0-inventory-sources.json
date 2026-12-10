@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3517,
+    "nimTestBinaries": 3518,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 884,
+    "pureUnitTests": 885,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3582
+    "testEntries": 3583
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1976,7 +1976,7 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 884,
+      "pure unit": 885,
       "unclassified": 426
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3517,
+    "nimTestBinaryCount": 3518,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3582
+    "testEntryCount": 3583
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -12332,6 +12332,25 @@
       "source": "libs/repro_agent_backend/tests/t_agent_record_and_workspace.nim",
       "sourceSuiteCount": 3,
       "staticCaseCount": 16,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_agent_stage_overlay",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_agent_backend",
+        "repro_peer_cache",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_agent_backend",
+      "requiresReproBinary": false,
+      "source": "libs/repro_agent_backend/tests/t_agent_stage_overlay.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -1633,6 +1633,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let tmp = createTempDir(\"agent-tree-\", \"\")"),
   TestSpec(
+    source: "libs/repro_agent_backend/tests/t_agent_stage_overlay.nim",
+    binary: "build/test-bin/t_agent_stage_overlay",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let tmp = createTempDir(\"agent-stage-\", \"\")"),
+  TestSpec(
     source: "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
     binary: "build/test-bin/t_agent_harbor_reproos_permission_protocol",
     defines: @[],
