@@ -344,6 +344,28 @@ suite "canonical text, diff and expectations":
     check globMatch("*", "")
     check globMatch("a?c", "abc")
 
+  test "every exclusion feeds the exclusion set the header names":
+    let t = exclusionSetText()
+    for k in VolatileSysctlKeys: check ("VolatileSysctlKeys\t" & k & "\n") in t
+    for p in VolatileSysctlPrefixes:
+      check ("VolatileSysctlPrefixes\t" & p & "\n") in t
+    for p in VolatileMountPrefixes:
+      check ("VolatileMountPrefixes\t" & p & "\n") in t
+    for s in VolatileUnitSuffixes: check ("VolatileUnitSuffixes\t" & s & "\n") in t
+    for u in VolatileActiveUnits: check ("VolatileActiveUnits\t" & u & "\n") in t
+    for p in VolatileUnitPrefixes: check ("VolatileUnitPrefixes\t" & p & "\n") in t
+    for m in MemoryDerivedSysctlFields:
+      check ("MemoryDerivedSysctlFields\t" & m.key & " ") in t
+    for (mp, unit) in DefaultSizedMounts:
+      check ("DefaultSizedMounts\t" & mp & " " & unit & "\n") in t
+    for d in OperatorUnitDirs: check ("OperatorUnitDirs\t" & d & "\n") in t
+    for r in ExclusionRules: check ("ExclusionRules\t" & r & "\n") in t
+    check "MemoryDerivedSysctlFields\tnet.ipv4.tcp_rmem 3\n" in t
+    check "MemoryDerivedSysctlFields\tnet.ipv4.tcp_mem *\n" in t
+    check ExclusionSetId == "sha256:" & sha256Hex(t)
+    check FingerprintHeader ==
+      "# repro-addon-fingerprint v2 exclusions=" & ExclusionSetId
+
 suite "collection from a fixture tree":
   test "file-backed components, deterministic":
     let root = getTempDir() / ("t_addon_fp_" & $getCurrentProcessId())

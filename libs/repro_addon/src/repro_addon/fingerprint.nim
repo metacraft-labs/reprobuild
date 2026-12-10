@@ -40,6 +40,13 @@
 ## differ, which the gates check first, so an incomplete list is a loud
 ## test-bed failure rather than a silently weakened comparison.
 ##
+## *The exclusion set is recorded.* The lists change from one release to
+## the next, so the header names the set that produced the records
+## (``ExclusionSetId``, a digest of ``exclusionSetText``), and ``diff``
+## refuses two fingerprints taken under different sets, or one whose
+## header (``v1``) does not name its set: a value one set excludes and the
+## other records would otherwise read as a host change, or hide one.
+##
 ## *Read-only.* Collecting a fingerprint writes nothing: it reads files and
 ## ``/proc``, and runs ``systemctl list-unit-files`` / ``list-units``, both
 ## of which only query PID 1.
@@ -78,6 +85,11 @@ type
   Fingerprint* = object
     ## Sorted by ``(component, key)``; keys are unique per component.
     records*: seq[FingerprintRecord]
+    exclusionSet*: string
+      ## The exclusion set the fingerprint was taken under, as its header
+      ## names it (``ExclusionSetId`` of the build that took it), or
+      ## ``UnrecordedExclusionSet`` for a ``v1`` file. "" for one built in
+      ## memory, which is this build's set (``exclusionSetOf``).
 
   DiffOp* = enum
     doAdded = "+"
@@ -124,7 +136,14 @@ type
     live*: bool
 
 const
-  FingerprintHeader* = "# repro-addon-fingerprint v1"
+  FingerprintMagic* = "# repro-addon-fingerprint"
+    ## The start of every fingerprint's header line. The rest names the
+    ## format and the exclusion set (``FingerprintHeader``).
+
+  UnrecordedExclusionSet* = "unrecorded"
+    ## The exclusion set of a file whose header is ``v1``. Those headers did
+    ## not name the set, and the set changed while they stayed the same, so
+    ## two ``v1`` files may have been taken under different sets.
 
   AddonRootPaths* = ["/repro", "/var/lib/repro", "/run/repro"]
     ## The add-on's own roots outside ``/etc`` (``/etc/repro`` is covered
@@ -272,6 +291,18 @@ const
     "proc-sys-fs-binfmt_misc",
   ]
 
+  ExclusionRules* = [
+    # The exclusions that are code rather than a list entry, one line each.
+    # Changing what one of them leaves out changes its line here, so the
+    # exclusion set's identity (``ExclusionSetId``) changes with it.
+    "mounts: a tmpfs size= equal to tmpfsHalfRamSizeOption(MemTotal)",
+    "mounts: size= and nr_inodes= of a DefaultSizedMounts point no " &
+      "OperatorUnitDirs unit, fstab line or systemd.mount-extra= configures",
+    "listeners: an unconnected UDP socket bound inside " &
+      "net.ipv4.ip_local_port_range",
+    "active-units: units neither active nor failed",
+  ]
+
 # ---------------------------------------------------------------------------
 # Escaping: one record per line, three tab-separated fields.
 # ---------------------------------------------------------------------------
@@ -334,37 +365,6 @@ proc normalise*(fp: var Fingerprint) =
       raise newException(FingerprintError,
         "duplicate fingerprint key " & $fp.records[i].component & " " &
         fp.records[i].key)
-
-proc render*(fp: Fingerprint): string =
-  ## The canonical text form. Byte-identical for equal fingerprints.
-  result = FingerprintHeader & "\n"
-  for r in fp.records:
-    result.add($r.component)
-    result.add('\t')
-    result.add(escapeField(r.key))
-    result.add('\t')
-    result.add(escapeField(r.value))
-    result.add('\n')
-
-proc parseFingerprint*(text: string): Fingerprint =
-  ## Inverse of ``render``. Strict: a wrong header, a malformed line or a
-  ## duplicate key is an error, never a silently dropped record.
-  let lines = text.splitLines()
-  if lines.len == 0 or lines[0] != FingerprintHeader:
-    raise newException(FingerprintError,
-      "not a repro-addon fingerprint (expected header '" &
-      FingerprintHeader & "')")
-  for i in 1 ..< lines.len:
-    let line = lines[i]
-    if line.len == 0:
-      continue
-    let parts = line.split('\t')
-    if parts.len != 3:
-      raise newException(FingerprintError,
-        "malformed fingerprint line " & $(i + 1) & ": expected 3 fields")
-    result.add(componentFromString(parts[0]), unescapeField(parts[1]),
-               unescapeField(parts[2]))
-  result.normalise()
 
 proc sha256Hex*(data: string): string =
   toLowerAscii($sha256.digest(data))
@@ -537,6 +537,118 @@ const OperatorUnitDirs* = ["/etc/systemd/system", "/run/systemd/system"]
   ## hold the distribution's defaults, which is what ``DefaultSizedMounts``
   ## drops; an fstab line is read from ``/etc/fstab`` itself
   ## (``fstabMounts``), not from the generator's output.
+
+# ---------------------------------------------------------------------------
+# The exclusion set, and the canonical text that names it.
+# ---------------------------------------------------------------------------
+
+proc exclusionSetText*(): string =
+  ## Every exclusion the fingerprint applies, one ``<list>\t<entry>`` line
+  ## each, sorted: the lists above and the code rules ``ExclusionRules``
+  ## names. Two builds whose text is equal leave out the same values; any
+  ## change to a list changes the text, and with it ``ExclusionSetId``.
+  var lines: seq[string]
+  for k in VolatileSysctlKeys: lines.add("VolatileSysctlKeys\t" & k)
+  for m in MemoryDerivedSysctlFields:
+    var fields: seq[string]
+    for f in m.fields: fields.add($f)
+    lines.add("MemoryDerivedSysctlFields\t" & m.key & " " &
+              (if fields.len == 0: "*" else: fields.join(",")))
+  for p in VolatileSysctlPrefixes: lines.add("VolatileSysctlPrefixes\t" & p)
+  for p in VolatileMountPrefixes: lines.add("VolatileMountPrefixes\t" & p)
+  for s in VolatileUnitSuffixes: lines.add("VolatileUnitSuffixes\t" & s)
+  for u in VolatileActiveUnits: lines.add("VolatileActiveUnits\t" & u)
+  for p in VolatileUnitPrefixes: lines.add("VolatileUnitPrefixes\t" & p)
+  for (mp, unit) in DefaultSizedMounts:
+    lines.add("DefaultSizedMounts\t" & mp & " " & unit)
+  for d in OperatorUnitDirs: lines.add("OperatorUnitDirs\t" & d)
+  for r in ExclusionRules: lines.add("ExclusionRules\t" & r)
+  lines.sort()
+  lines.join("\n") & "\n"
+
+const
+  ExclusionSetId* = "sha256:" & toLowerAscii($sha256.digest(exclusionSetText()))
+    ## The identity of this build's exclusion set: the SHA-256 of
+    ## ``exclusionSetText``. A fingerprint's header carries it, so a
+    ## comparison can tell whether two fingerprints left out the same
+    ## values; a value one build excludes and another records would
+    ## otherwise read as a host change, or hide one.
+
+  V2HeaderPrefix = FingerprintMagic & " v2 exclusions="
+
+  FingerprintHeader* = V2HeaderPrefix & ExclusionSetId
+    ## The header line this build writes.
+
+  UnrecordedHeader = FingerprintMagic & " v1"
+    ## The header of a fingerprint that does not name its exclusion set.
+
+proc exclusionSetOf*(fp: Fingerprint): string =
+  ## The exclusion set ``fp`` was taken under.
+  if fp.exclusionSet.len == 0: ExclusionSetId else: fp.exclusionSet
+
+proc requireSameExclusionSet*(before, after: Fingerprint) =
+  ## Refuse to compare two fingerprints that may leave out different
+  ## values: one that does not name its set, or two that name different
+  ## ones. A record one set excludes and the other keeps would be reported
+  ## as a host change (or a real change hidden), and nothing in the diff
+  ## would say so.
+  let a = exclusionSetOf(before)
+  let b = exclusionSetOf(after)
+  for (side, s) in [("before", a), ("after", b)]:
+    if s == UnrecordedExclusionSet:
+      raise newException(FingerprintError,
+        "the " & side & " fingerprint does not name the exclusion set it " &
+        "was taken under (header '" & UnrecordedHeader & "'), so its " &
+        "excluded values cannot be told from host changes; take both " &
+        "fingerprints again with one build")
+  if a != b:
+    raise newException(FingerprintError,
+      "the fingerprints were taken under different exclusion sets (before " &
+      a & ", after " & b & "): a value one set excludes would read as a " &
+      "host change, or hide one; take both fingerprints with one build")
+
+proc render*(fp: Fingerprint): string =
+  ## The canonical text form. Byte-identical for equal fingerprints. The
+  ## header names the exclusion set the records were taken under.
+  let s = exclusionSetOf(fp)
+  result = (if s == UnrecordedExclusionSet: UnrecordedHeader
+            else: V2HeaderPrefix & s) & "\n"
+  for r in fp.records:
+    result.add($r.component)
+    result.add('\t')
+    result.add(escapeField(r.key))
+    result.add('\t')
+    result.add(escapeField(r.value))
+    result.add('\n')
+
+proc parseFingerprint*(text: string): Fingerprint =
+  ## Inverse of ``render``. Strict: a wrong header, a malformed line or a
+  ## duplicate key is an error, never a silently dropped record. A ``v1``
+  ## header parses, as a fingerprint whose exclusion set is
+  ## ``UnrecordedExclusionSet``; ``diff`` refuses it.
+  let lines = text.splitLines()
+  let header = if lines.len == 0: "" else: lines[0]
+  const V2 = V2HeaderPrefix & "sha256:"
+  if header == UnrecordedHeader:
+    result.exclusionSet = UnrecordedExclusionSet
+  elif header.startsWith(V2) and header.len == V2.len + 64 and
+      header[V2.len .. ^1].allCharsInSet({'0'..'9', 'a'..'f'}):
+    result.exclusionSet = header[V2HeaderPrefix.len .. ^1]
+  else:
+    raise newException(FingerprintError,
+      "not a repro-addon fingerprint (expected header '" &
+      FingerprintHeader & "')")
+  for i in 1 ..< lines.len:
+    let line = lines[i]
+    if line.len == 0:
+      continue
+    let parts = line.split('\t')
+    if parts.len != 3:
+      raise newException(FingerprintError,
+        "malformed fingerprint line " & $(i + 1) & ": expected 3 fields")
+    result.add(componentFromString(parts[0]), unescapeField(parts[1]),
+               unescapeField(parts[2]))
+  result.normalise()
 
 proc fstabMounts*(fstab, mountPoint: string): bool =
   ## Whether an ``/etc/fstab`` text has an entry for ``mountPoint``
@@ -932,6 +1044,9 @@ proc collectFingerprint*(opts = CollectOptions(root: "/", live: true)):
 
 proc diff*(before, after: Fingerprint): seq[DiffEntry] =
   ## Every record added, removed or changed, sorted by component and key.
+  ## Raises ``FingerprintError`` when the two were not taken under one
+  ## exclusion set (``requireSameExclusionSet``).
+  requireSameExclusionSet(before, after)
   var a = initTable[(FingerprintComponent, string), string]()
   var b = initTable[(FingerprintComponent, string), string]()
   for r in before.records: a[(r.component, r.key)] = r.value
