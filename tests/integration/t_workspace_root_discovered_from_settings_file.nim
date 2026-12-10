@@ -13,11 +13,12 @@
 ##   * the pre-push hook's resolution — `repro check --mode=pre-push
 ##     --current-repo=<member>`, exactly the call the managed hook makes,
 ##     which walks up from the member and names the root it found in its
-##     verdict. The fixture root has no state yet, so the gate's verdict is
-##     the documented no-op ("not a workspace; nothing to enforce (no
-##     resolved manifest checkout at <root>)") — FINDING a root and the root
-##     being INITIALIZED are separate questions, and the message names the
-##     root that was found.
+##     verdict. The fixture root has no state yet, so the gate REFUSES the
+##     push (exit 2), naming the root and its settings file: a settings file
+##     claims the directory as a workspace, and a gate that cannot resolve
+##     what to enforce there fails closed (it used to no-op and let a push
+##     through). FINDING a root and the root being INITIALIZED are separate
+##     questions, and the refusal names the root that was found.
 ##
 ## The member repo is made deliberately tempting: it carries its own build
 ## `.repro/` directory and a committed `repro.lock` — the MO-2 marker that,
@@ -132,7 +133,9 @@ proc gateVerdict(member, scratch: string; config = ""): string =
     "--current-repo=" & member, "--pushed-refs=" & refs], scratch, config)
   checkpoint("pre-push from " & member & " -> " & $run.code & "\nstderr: " &
     run.stderr)
-  check run.code == 0
+  check run.code == 2
+  check "push REFUSED" in run.stderr
+  check "nothing to enforce" notin run.stderr
   run.stderr
 
 suite "workspace root discovery keys on the settings file":
@@ -166,8 +169,9 @@ suite "workspace root discovery keys on the settings file":
 
       # Leg 3 — the pre-push hook's resolution names the root.
       let verdict = gateVerdict(member, scratch)
-      check ("no resolved manifest checkout at " & root & ")") in verdict
-      check ("at " & member & ")") notin verdict
+      check ("REFUSED: " & root & " is a workspace root (" &
+        root / "repro-workspace.toml" & ")") in verdict
+      check (member & " is a workspace root") notin verdict
 
       # Leg 4 — REPRO_WORKSPACE_CONFIG names another workspace's file.
       let other = scratch / "other"
@@ -177,7 +181,8 @@ suite "workspace root discovery keys on the settings file":
       let overridden = reposList(member, other / "repro-workspace.toml")
       check overridden.code == 0
       check overridden.listing.startsWith("elsewhere\telsewhere\t")
-      check ("no resolved manifest checkout at " & other & ")") in
+      check ("REFUSED: " & other & " is a workspace root (" &
+        other / "repro-workspace.toml" & ")") in
         gateVerdict(member, scratch, other / "repro-workspace.toml")
       putEnv("REPRO_WORKSPACE_CONFIG", other / "repro-workspace.toml")
       check discoverWorkspaceRoot(member).root == other

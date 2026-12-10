@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 22999,
-      "suite": 5410
+      "case": 23001,
+      "suite": 5411
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27381,
+      "nim-unittest": 27384,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28409,
+    "itemsTotal": 28412,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 22999,
-    "casesAddressableThroughTheSurface": 21677,
+    "caseItemsInCatalog": 23001,
+    "casesAddressableThroughTheSurface": 21679,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22967,
+    "distinctCaseIdentities": 22969,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3495,
-      "compared": 3504,
+      "agree": 3496,
+      "compared": 3505,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3504,
+    "sourcesAddressableThroughTheSurface": 3505,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3512,
-    "trackedStaticCaseCount": 22093
+    "trackedNimSuiteSources": 3513,
+    "trackedStaticCaseCount": 22095
   },
   "schemaVersion": 2,
   "surface": {
@@ -3262,6 +3262,7 @@
     "tests/integration/t_pre_push_dependency_closure_comes_from_repro_nim.nim",
     "tests/integration/t_pre_push_gate_checks_only_pushed_repo_dependency_closure.nim",
     "tests/integration/t_pre_push_gate_enforces_inside_a_linked_worktree.nim",
+    "tests/integration/t_pre_push_gate_fails_closed_in_a_settings_only_mini_workspace.nim",
     "tests/integration/t_pre_push_gate_judges_a_large_reference_tree.nim",
     "tests/integration/t_pre_push_identity_of_a_linked_worktree_beside_a_redirected_checkout.nim",
     "tests/integration/t_pre_push_identity_of_a_nested_submodule_checkout.nim",
