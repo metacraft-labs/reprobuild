@@ -1,4 +1,4 @@
-import std/[streams, unittest]
+import std/[os, sequtils, streams, strutils, unittest]
 
 import repro_hcr_agent
 import repro_hcr_test
@@ -237,3 +237,213 @@ suite "HCR agent endpoint":
     expect ValueError:
       endpoint.withSourceReload(nil)
     check not endpoint.advertisesSourceReload()
+
+# ---------------------------------------------------------------------------
+# Endpoint negotiation rules and reply shapes that the cases above leave
+# unasserted.
+# ---------------------------------------------------------------------------
+
+proc sourceChangedMessage(): HcrAgentMessage =
+  let content = bytesOfString("extends Node\n\nfunc tick() -> int:\n\treturn 2\n")
+  HcrAgentMessage(
+    schemaId: HcrAgentProtocolSchemaId,
+    transportScope: HcrAgentTransportScope,
+    protocolVersion: HcrAgentProtocolVersionSourceReload,
+    messageId: "coordinator-source-changed-1",
+    kind: hmkSourceChanged,
+    sourceChanged: HcrSourceChanged(
+      reloadId: "r-0002",
+      language: "gdscript",
+      changedFiles: @[sourceChangedFile("res://probe.gd", 2'u32, content)]))
+
+proc negotiatedEndpoint(target: var FakeTarget): HcrAgentEndpoint =
+  result = initHcrAgentEndpoint(
+    SupportProfile, runtimeOps(target), agentPid = 1234)
+  discard result.handleCoordinatorMessage(coordinatorHelloAck())
+
+suite "HCR agent endpoint negotiation rules":
+  test "the hello names this process and the default capabilities":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = initHcrAgentEndpoint(
+      SupportProfile, runtimeOps(target), agentPid = 4321)
+    let hello = endpoint.agentHelloMessage()
+    check hello.kind == hmkHello
+    check hello.hello.agentPid == 4321
+    check hello.hello.supportProfile == SupportProfile
+    check hello.hello.capabilities == @DefaultAgentCapabilities
+
+  test "a helloAck for another support profile is refused and does not negotiate":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = initHcrAgentEndpoint(
+      SupportProfile, runtimeOps(target), agentPid = 1234)
+    var ack = coordinatorHelloAck()
+    ack.hello.supportProfile = HcrLinuxX86_64DirectSupportProfile
+    expect ValueError:
+      discard endpoint.handleCoordinatorMessage(ack)
+    check not endpoint.negotiated
+
+  test "a patch request before helloAck is refused and the target is untouched":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = initHcrAgentEndpoint(
+      SupportProfile, runtimeOps(target), agentPid = 1234)
+    expect ValueError:
+      discard endpoint.handleCoordinatorMessage(
+        patchRequest(aarch64ReturnImmediateBytes(77)))
+    check target.callOriginalPointer(FunctionName) == 11
+
+  test "a patch request for another support profile is refused and the target is untouched":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = negotiatedEndpoint(target)
+    var request = patchRequest(aarch64ReturnImmediateBytes(77))
+    request.patchRequest.supportProfile = HcrLinuxX86_64DirectSupportProfile
+    expect ValueError:
+      discard endpoint.handleCoordinatorMessage(request)
+    check target.callOriginalPointer(FunctionName) == 11
+
+  test "a sourceChanged before helloAck is refused":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = initHcrAgentEndpoint(
+      SupportProfile, runtimeOps(target), agentPid = 1234)
+    expect ValueError:
+      discard endpoint.handleCoordinatorMessage(sourceChangedMessage())
+
+  test "a message only an agent sends is refused by name":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = negotiatedEndpoint(target)
+    try:
+      discard endpoint.handleCoordinatorMessage(endpoint.agentHelloMessage())
+      check false
+    except ValueError as err:
+      check "cannot handle coordinator message kind hello" in err.msg
+
+  test "lifecycle events are numbered in the order they were sent":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = negotiatedEndpoint(target)
+    let responses = endpoint.handleCoordinatorMessage(
+      patchRequest(aarch64ReturnImmediateBytes(77)))
+    check responses.len == 3
+    check responses[0].lifecycleEvent.sequence > 0'u64
+    check responses[1].lifecycleEvent.sequence >
+      responses[0].lifecycleEvent.sequence
+    # Every message id the endpoint issues is distinct.
+    check responses[0].messageId != responses[1].messageId
+    check responses[1].messageId != responses[2].messageId
+
+  test "registering source-reload on a host that already lists it lists it once":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = initHcrAgentEndpoint(
+      SupportProfile, runtimeOps(target), agentPid = 1234,
+      capabilities = ["hcr-agent-protocol", HcrSourceReloadCapability])
+    let handler = proc(changed: HcrSourceChanged): HcrSourceReloadResult {.
+        gcsafe, raises: [CatchableError].} =
+      HcrSourceReloadResult(reloadId: changed.reloadId, outcome: hsroRefused,
+        reason: HcrReloadReasonWriterRefused)
+    endpoint.withSourceReload(handler)
+    endpoint.withSourceReload(handler)
+    check endpoint.capabilities.count(HcrSourceReloadCapability) == 1
+
+  test "a handler set on a host that did not advertise source-reload is not run":
+    # The refusal is about what the hello said, not about whether a handler
+    # happens to be installed: a coordinator that sent the notification anyway
+    # must be told the capability was never negotiated.
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = negotiatedEndpoint(target)
+    var ran = false
+    endpoint.sourceReload = proc(changed: HcrSourceChanged):
+        HcrSourceReloadResult {.gcsafe, raises: [CatchableError].} =
+      {.cast(gcsafe).}:
+        ran = true
+      HcrSourceReloadResult(reloadId: changed.reloadId, outcome: hsroApplied)
+    check not endpoint.advertisesSourceReload()
+    let responses = endpoint.handleCoordinatorMessage(sourceChangedMessage())
+    check not ran
+    check responses[0].sourceReloadResult.outcome == hsroFailed
+    check responses[0].sourceReloadResult.reason ==
+      HcrReloadReasonCapabilityNotNegotiated
+
+  test "a handler that raises is reported as a parse-error refusal carrying its message":
+    var target = initFakeTarget(
+      FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+    var endpoint = initHcrAgentEndpoint(
+      SupportProfile, runtimeOps(target), agentPid = 1234)
+    endpoint.withSourceReload(proc(changed: HcrSourceChanged):
+        HcrSourceReloadResult {.gcsafe, raises: [CatchableError].} =
+      raise newException(ValueError, "probe.gd:3: unexpected indent"))
+    discard endpoint.handleCoordinatorMessage(coordinatorHelloAck())
+    let responses = endpoint.handleCoordinatorMessage(sourceChangedMessage())
+    check responses.len == 1
+    let res = responses[0].sourceReloadResult
+    check res.reloadId == "r-0002"
+    check res.outcome == hsroFailed
+    check res.reason == HcrReloadReasonParseError
+    check res.refusedFiles.len == 1
+    check res.refusedFiles[0].sourcePath == "res://probe.gd"
+    check res.refusedFiles[0].reason == HcrReloadReasonParseError
+    check res.refusedFiles[0].detail == "probe.gd:3: unexpected indent"
+
+  test "a socket session stops after maxMessages even when more are waiting":
+    when defined(posix):
+      var target = initFakeTarget(
+        FunctionName, aarch64PatchableReturnBytes(11, sledNops = 4))
+      var endpoint = initHcrAgentEndpoint(
+        SupportProfile, runtimeOps(target), agentPid = 1234)
+      let socketPath = getTempDir() /
+        ("repro-hcr-agent-endpoint-" & $getCurrentProcessId() & ".sock")
+      var listener = listenHcrAgentUnixSocket(socketPath)
+      defer: listener.close()
+      var coordinatorConnection = connectHcrAgentUnixSocket(socketPath)
+      defer: coordinatorConnection.close()
+      var agentConnection = listener.acceptHcrAgentConnection()
+      defer: agentConnection.close()
+
+      # Three messages are already waiting; the session may consume two.
+      for _ in 1 .. 3:
+        discard coordinatorConnection.writeAgentMessage(coordinatorHelloAck())
+      check endpoint.runAgentEndpointSession(
+        agentConnection, maxMessages = 2) == 2
+      # The third is still unread, and it is the next one the peer sees.
+      check agentConnection.readAgentMessage().kind == hmkHelloAck
+    else:
+      skip()
+
+# ---------------------------------------------------------------------------
+# Windows direct-versus-DLL delivery selection (`windows_debugger`). The
+# selector is pure, so the rule is asserted on every platform; only the
+# debugger detection itself needs Windows.
+# ---------------------------------------------------------------------------
+
+suite "HCR Windows patch delivery selection":
+  test "automatic mode delivers direct only when no native debugger is attached":
+    let undebugged = selectWindowsPatchDelivery(hwpmAutomatic, hwdNone)
+    check undebugged.accepted
+    check undebugged.delivery == hwpdDirect
+    for debugger in [hwdWinDbg, hwdVisualStudio, hwdUnknownNative]:
+      let selection = selectWindowsPatchDelivery(hwpmAutomatic, debugger)
+      checkpoint(debugger.debuggerName)
+      check selection.accepted
+      check selection.delivery == hwpdSharedLibrary
+      check debugger.debuggerName in selection.detail
+
+  test "explicit direct mode under any native debugger is refused by name":
+    check selectWindowsPatchDelivery(hwpmDirect, hwdNone).accepted
+    for debugger in [hwdWinDbg, hwdVisualStudio, hwdUnknownNative]:
+      let selection = selectWindowsPatchDelivery(hwpmDirect, debugger)
+      checkpoint(debugger.debuggerName)
+      check not selection.accepted
+      check selection.refusalReason == HcrWindowsDirectDebuggerRefusal
+
+  test "explicit shared-library mode always delivers the DLL":
+    for debugger in HcrWindowsDebuggerKind:
+      let selection = selectWindowsPatchDelivery(hwpmSharedLibrary, debugger)
+      checkpoint(debugger.debuggerName)
+      check selection.accepted
+      check selection.delivery == hwpdSharedLibrary
