@@ -655,3 +655,254 @@ suite "B3 contract: switchGeneration":
     ao.stateDir = state
     ao.bootDir = state / "boot"
     check not bootFailureAutoRollback(ao).triggered
+
+
+proc droppedNumbers(res: GcResult): seq[int] =
+  for e in res.entries:
+    if e.dropped: result.add e.number
+
+proc entryFor(res: GcResult; n: int): GcEntry =
+  for e in res.entries:
+    if e.number == n: return e
+  raise newException(KeyError, "no gc entry for generation " & $n)
+
+suite "B3 contract: rollbackGeneration":
+
+  proc threeGenerations(label: string): string =
+    result = freshStateDir(label)
+    discard applyConfirmed(result, "", 1_700_000_000)
+    discard applyConfirmed(result, ServiceOnlyConfigBody, 1_700_001_000)
+    discard applyConfirmed(result, "", 1_700_002_000)
+
+  test "--steps=2 goes back two generations":
+    let state = threeGenerations("c-rollback-steps2")
+    var ro: RollbackOptions
+    ro.stateDir = state
+    ro.bootDir = state / "boot"
+    ro.skipUnitRestart = true
+    ro.steps = 2
+    let outcome = rollbackGeneration(ro)
+    check outcome.switch.fromGeneration == 3
+    check outcome.switch.toGeneration == 1
+    check readCurrentGeneration(state) == 1
+
+  test "steps beyond the recorded history stop at the oldest generation":
+    for steps in [3, 10]:
+      let state = threeGenerations("c-rollback-clamp-" & $steps)
+      var ro: RollbackOptions
+      ro.stateDir = state
+      ro.bootDir = state / "boot"
+      ro.skipUnitRestart = true
+      ro.steps = steps
+      let outcome = rollbackGeneration(ro)
+      check outcome.switch.toGeneration == 1
+      check readCurrentGeneration(state) == 1
+
+  test "rolling back from the oldest generation is refused":
+    let state = freshStateDir("c-rollback-oldest")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfirmed(state, ServiceOnlyConfigBody, 1_700_001_000)
+    discard switchGeneration(1, switchOpts(state, state / "boot"))
+    var ro: RollbackOptions
+    ro.stateDir = state
+    ro.bootDir = state / "boot"
+    ro.skipUnitRestart = true
+    expect ENoGenerationAvailable:
+      discard rollbackGeneration(ro)
+    check readCurrentGeneration(state) == 1
+
+  test "a dry-run rollback reports the target and moves nothing":
+    let state = threeGenerations("c-rollback-dry")
+    var ro: RollbackOptions
+    ro.stateDir = state
+    ro.bootDir = state / "boot-dry"
+    ro.skipUnitRestart = true
+    ro.dryRun = true
+    let outcome = rollbackGeneration(ro)
+    check outcome.switch.toGeneration == 2
+    check readCurrentGeneration(state) == 3
+    check not fileExists(state / "boot-dry" / "grub" / "grub.cfg")
+
+  test "rollback writes the GRUB menu into the bootDir it was given":
+    let state = threeGenerations("c-rollback-bootdir")
+    var ro: RollbackOptions
+    ro.stateDir = state
+    ro.bootDir = state / "boot-elsewhere"
+    ro.skipUnitRestart = true
+    let outcome = rollbackGeneration(ro)
+    check outcome.switch.toGeneration == 2
+    check grubDefault(state / "boot-elsewhere") ==
+      "set default=\"reproos-gen-2\""
+
+suite "B3 contract: listGenerations":
+
+  test "a summary carries what the generation's manifest records":
+    let state = freshStateDir("c-list-fields")
+    let cfgPath = writeTmpConfig(state / "cfg", KernelChangedConfigBody)
+    var opts: ApplyOptions
+    opts.stateDir = state
+    opts.bootDir = state / "boot"
+    opts.runtimeDir = state / "run"
+    opts.activationTimestamp = 1_700_000_000
+    discard planApplyRecord(parseSystemConfigFile(cfgPath), opts)
+    let manifestPath = state / "generations" / "1" / "manifest.txt"
+    let m = parseManifest(readFile(manifestPath))
+    let summaries = listGenerations(state)
+    check summaries.len == 1
+    let s = summaries[0]
+    check s.number == 1
+    check s.activationTimestamp == 1_700_000_000
+    check s.activationTimeIso == "2023-11-14T22:13:20Z"
+    check s.kernelName.len > 0
+    check s.kernelName == m.kernel.name
+    check s.cmdlineParts == @["console=ttyS0,115200n8", "init=/sbin/init", "rw"]
+    check s.packageCount == 4
+    check s.userCount == 2
+    check s.serviceCount == 3
+    check s.mountCount == 2
+    check s.sourceConfigPath.len > 0
+    check s.sourceConfigPath == m.sourceConfigPath
+
+  test "generations are listed in ascending numeric order past nine":
+    let state = freshStateDir("c-list-order")
+    for i in 0 ..< 12:
+      discard applyConfirmed(state,
+        (if i mod 2 == 0: "" else: ServiceOnlyConfigBody),
+        1_700_000_000 + int64(i) * 1000)
+    var numbers: seq[int]
+    for s in listGenerations(state): numbers.add s.number
+    check numbers == @[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+  test "a generation whose manifest is malformed is not listed":
+    let state = freshStateDir("c-list-malformed")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    createDir(state / "generations" / "5")
+    writeFile(state / "generations" / "5" / "manifest.txt", "not a manifest\n")
+    let summaries = listGenerations(state)
+    check summaries.len == 1
+    check summaries[0].number == 1
+
+suite "B3 contract: gcGenerations":
+
+  test "gc over an empty state directory decides nothing":
+    let state = freshStateDir("c-gc-empty")
+    var go: GcOptions
+    go.stateDir = state
+    let res = gcGenerations(go)
+    check res.entries.len == 0
+    check res.droppedCount == 0
+    check res.keptCount == 0
+
+  test "gc keeps current and the newest generation, and says why for each":
+    let state = freshStateDir("c-gc-reasons")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfirmed(state, ServiceOnlyConfigBody, 1_700_001_000)
+    discard applyConfirmed(state, "", 1_700_002_000)
+    discard switchGeneration(1, switchOpts(state, state / "boot"))
+    var go: GcOptions
+    go.stateDir = state
+    go.olderThan = initDuration(seconds = 0)
+    let res = gcGenerations(go)
+    check res.entries.len == 3
+    check res.droppedCount == 1
+    check res.keptCount == 2
+    check entryFor(res, 1).reason == gdrKeptCurrent
+    check entryFor(res, 2).reason == gdrOlderThanCutoff
+    check entryFor(res, 2).dropped
+    check entryFor(res, 2).path == generationDirFor(state, 2)
+    check entryFor(res, 3).reason == gdrKeptMostRecent
+    check droppedNumbers(res) == @[2]
+    check dirExists(state / "generations" / "1")
+    check not dirExists(state / "generations" / "2")
+    check dirExists(state / "generations" / "3")
+
+  test "gc keeps a staged generation that is not the newest":
+    let state = freshStateDir("c-gc-staged-middle")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfirmed(state, ServiceOnlyConfigBody, 1_700_001_000)
+    discard applyConfirmed(state, "", 1_700_002_000)
+    var so = switchOpts(state, state / "boot")
+    so.forceReboot = true
+    discard switchGeneration(2, so)
+    var go: GcOptions
+    go.stateDir = state
+    go.olderThan = initDuration(seconds = 0)
+    let res = gcGenerations(go)
+    check entryFor(res, 1).reason == gdrOlderThanCutoff
+    check entryFor(res, 2).reason == gdrKeptStaged
+    check entryFor(res, 3).reason == gdrKeptCurrent
+    check droppedNumbers(res) == @[1]
+    check dirExists(state / "generations" / "2")
+
+  test "gc keeps generations activated inside the cutoff":
+    let state = freshStateDir("c-gc-cutoff")
+    let now = getTime().toUnix
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfirmed(state, ServiceOnlyConfigBody, now - 120)
+    discard applyConfirmed(state, "", now - 60)
+    discard switchGeneration(1, switchOpts(state, state / "boot"))
+    var go: GcOptions
+    go.stateDir = state
+    go.olderThan = initDuration(hours = 1)
+    let res = gcGenerations(go)
+    check entryFor(res, 2).reason == gdrKeptInsideCutoff
+    check not entryFor(res, 2).dropped
+    check droppedNumbers(res).len == 0
+    check dirExists(state / "generations" / "2")
+
+  test "a dry-run gc reports the drops and deletes nothing":
+    let state = freshStateDir("c-gc-dry")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfirmed(state, ServiceOnlyConfigBody, 1_700_001_000)
+    discard applyConfirmed(state, "", 1_700_002_000)
+    var go: GcOptions
+    go.stateDir = state
+    go.olderThan = initDuration(seconds = 0)
+    go.dryRun = true
+    let res = gcGenerations(go)
+    check droppedNumbers(res) == @[1, 2]
+    check res.droppedCount == 2
+    check dirExists(state / "generations" / "1")
+    check dirExists(state / "generations" / "2")
+
+suite "B3 contract: bootFailureAutoRollback":
+
+  test "with nothing staged the watchdog changes nothing":
+    let state = freshStateDir("c-watchdog-idle")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfirmed(state, ServiceOnlyConfigBody, 1_700_001_000)
+    var ao: AutoRollbackOptions
+    ao.stateDir = state
+    ao.bootDir = state / "boot-watchdog"
+    let outcome = bootFailureAutoRollback(ao)
+    check not outcome.triggered
+    check not fileExists(state / "boot-watchdog" / "grub" / "grub.cfg")
+    check readCurrentGeneration(state) == 2
+
+  test "a dry-run watchdog reports the rollback and keeps staged-next":
+    let state = freshStateDir("c-watchdog-dry")
+    discard applyConfirmed(state, "", 1_700_000_000)
+    discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
+    var ao: AutoRollbackOptions
+    ao.stateDir = state
+    ao.bootDir = state / "boot-watchdog"
+    ao.dryRun = true
+    let outcome = bootFailureAutoRollback(ao)
+    check outcome.triggered
+    check outcome.fromGeneration == 2
+    check outcome.toGeneration == 1
+    check readFile(stagedNextPathFor(state)).strip == "2"
+    check not fileExists(state / "boot-watchdog" / "grub" / "grub.cfg")
+
+  test "with no confirmed generation the GRUB default stays on a recorded one":
+    let state = freshStateDir("c-watchdog-unconfirmed")
+    discard applyConfig(state, "", 1_700_000_000)
+    check readCurrentGeneration(state) == 0
+    var ao: AutoRollbackOptions
+    ao.stateDir = state
+    ao.bootDir = state / "boot-watchdog"
+    let outcome = bootFailureAutoRollback(ao)
+    check outcome.triggered
+    check not fileExists(stagedNextPathFor(state))
+    check grubDefault(state / "boot-watchdog") ==
+      "set default=\"reproos-gen-1\""
