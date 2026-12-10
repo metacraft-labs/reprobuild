@@ -314,10 +314,16 @@ proc formatProfileCompileError*(commandName, profilePath,
   ## across `repro home` and `repro infra` callers so operators see the
   ## same surface no matter which subcommand surfaced the failure.
   ##
-  ## The message points at the Phase F migration recipe, shows the Nim
-  ## compilation diagnostic verbatim, and suggests running the matching
-  ## `plan` subcommand to triage whether the issue is profile syntax or
-  ## an apply-side problem.
+  ## The message shows the Nim compilation diagnostic verbatim and says
+  ## what to do in words of its own. It names no document: this is the
+  ## output of a public tool, and a pointer its reader cannot open -- or one
+  ## that only concerns profiles being migrated -- helps no one.
+  ##
+  ## It suggests the matching `plan` command (`planCommand`, else
+  ## "<commandName> plan") to triage whether the issue is profile syntax or
+  ## an apply-side problem, except when the failing command IS that plan
+  ## command: telling the reader of `repro home plan` to run `repro home
+  ## plan` repeats the command they just ran.
   let plan =
     if planCommand.len > 0: planCommand
     else: commandName & " plan"
@@ -326,21 +332,26 @@ proc formatProfileCompileError*(commandName, profilePath,
       "\n" &
     "  diagnostic:\n" &
     "    " & compileError.strip().replace("\n", "\n    ") & "\n" &
-    "  hint: see Profile-Migration-Patterns.md in Reprobuild's internal " &
-      "specification set for the Phase A migration recipe.\n" &
-    "  hint: run `" & plan & "` to see whether the issue is profile " &
-      "syntax vs. an apply-side problem."
+    "  hint: fix what the diagnostic above reports in the profile, then " &
+      "run the command again."
+  if commandName != plan:
+    result.add "\n  hint: run `" & plan & "` to see whether the issue is " &
+      "profile syntax vs. an apply-side problem."
 
 proc formatCompileAdaptFailure*(commandName, profilePath: string;
-                                outcome: CompileAdaptOutcome): string =
+                                outcome: CompileAdaptOutcome;
+                                planCommand = "repro home plan"): string =
   ## The diagnostic for a failed `compileAndAdaptHomeProfile`: a data-file
   ## problem names the file, row and key; anything else is a compile failure.
+  ## `planCommand` is the plan the compile failure suggests; a preview passes
+  ## its own command, so `repro home apply --plan` is not told to run
+  ## `repro home plan`, the same preview under its other name.
   if outcome.dataError.len > 0:
     return commandName & ": " & outcome.dataError &
       "\n  hint: fix the row, or the profile's `data:` section in " &
       profilePath
   formatProfileCompileError(commandName, profilePath, outcome.compileError,
-    planCommand = "repro home plan")
+    planCommand = planCommand)
 
 # ---------------------------------------------------------------------------
 # Apply-pipeline plumbing (M63).
@@ -1421,7 +1432,7 @@ proc runHomePreview(command: string; allowDrift, reconcileDrift: bool;
     let outcomeCompile = compileAndAdaptHomeProfile(profilePath, stateDir)
     if outcomeCompile.profile == nil:
       stderr.writeLine(formatCompileAdaptFailure(
-        command, profilePath, outcomeCompile))
+        command, profilePath, outcomeCompile, planCommand = command))
       return 1
     opts.preLoadedProfile = outcomeCompile.profile
     let preview = runApplyPlan(opts)

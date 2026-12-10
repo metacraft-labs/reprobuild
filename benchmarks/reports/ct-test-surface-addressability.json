@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23003,
-      "suite": 5413
+      "case": 23009,
+      "suite": 5414
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27388,
+      "nim-unittest": 27395,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28416,
+    "itemsTotal": 28423,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23003,
-    "casesAddressableThroughTheSurface": 21681,
+    "caseItemsInCatalog": 23009,
+    "casesAddressableThroughTheSurface": 21687,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22971,
+    "distinctCaseIdentities": 22977,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3498,
-      "compared": 3507,
+      "agree": 3499,
+      "compared": 3508,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3507,
+    "sourcesAddressableThroughTheSurface": 3508,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3515,
-    "trackedStaticCaseCount": 22097
+    "trackedNimSuiteSources": 3516,
+    "trackedStaticCaseCount": 22103
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -888,6 +888,7 @@
     "libs/repro_cli_support/tests/t_a_lock_rewrite_that_does_not_parse_is_refused.nim",
     "libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim",
     "libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim",
+    "libs/repro_cli_support/tests/t_a_profile_compile_failure_hint_cites_no_private_document.nim",
     "libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim",
     "libs/repro_cli_support/tests/t_absence_is_accepted_by_the_judge.nim",
     "libs/repro_cli_support/tests/t_absence_observations.nim",

@@ -4,9 +4,9 @@
 ## Phase F3 retired the auto-fallback to the legacy text parser. The
 ## compile-then-adapt path is now the ONLY apply path; a profile that
 ## fails `nim c` produces a uniform actionable diagnostic on stderr
-## (pointing at `Profile-Migration-Patterns.md`, forwarding the Nim
-## error verbatim, and suggesting the matching `plan` subcommand) and
-## the process exits non-zero. No legacy-parser fallback runs; no
+## (forwarding the Nim error verbatim, citing no unpublished document, and
+## suggesting the matching `plan` subcommand unless that is the command
+## that failed) and the process exits non-zero. No legacy-parser fallback runs; no
 ## generation is recorded.
 ##
 ## Drives the public `repro home apply`, `repro home plan`, and
@@ -14,8 +14,8 @@
 ## fixture (deliberately broken Phase A profile) and asserts:
 ##   * exit code is non-zero;
 ##   * stderr names the file, includes the verbatim Nim diagnostic,
-##     points at the migration recipe, and suggests the plan
-##     subcommand;
+##     cites no unpublished document, and suggests the plan subcommand
+##     only to `repro home apply` (a plan is never told to run itself);
 ##   * no generation was committed to the state dir.
 ##
 ## The harness is portable: processes are spawned from argv, and every
@@ -84,7 +84,7 @@ proc setup(tempRoot: string): seq[tuple[k, v: string]] =
     (k: "REPRO_HOST", v: "compile-fail-host"),
     (k: "REPRO_HOME_PACKAGE_CATALOG", v: "neovim,tmux")]
 
-template assertHardErrorOutput(out0: string) =
+template assertHardErrorOutput(out0: string; suggestsPlan: bool) =
   ## Every apply-path entry surfaces the same uniform diagnostic
   ## shape (formatted by `cli_home.formatProfileCompileError`).
   check out0.contains("profile compilation failed for")
@@ -92,9 +92,13 @@ template assertHardErrorOutput(out0: string) =
   # The Nim diagnostic is forwarded verbatim — `nope_undefined_predicate`
   # is the offending identifier in the fixture.
   check out0.contains("nope_undefined_predicate")
-  # The hints (migration recipe + plan suggestion) are stable.
-  check out0.contains("Profile-Migration-Patterns.md")
-  check out0.contains("`repro home plan`")
+  # A public CLI cites no document its user cannot open.
+  check not out0.contains("Profile-Migration-Patterns")
+  check not out0.toLowerAscii.contains("internal specification")
+  check out0.contains("hint: fix what the diagnostic")
+  # The plan suggestion is for the apply; a plan is not told to run itself.
+  check out0.contains("`repro home plan`") == suggestsPlan
+  check not out0.contains("`repro home apply --plan`")
 
 suite "M83 Phase F3 gate: profile compile failure is a HARD error":
 
@@ -105,7 +109,7 @@ suite "M83 Phase F3 gate: profile compile failure is a HARD error":
     let env = setup(tempRoot)
     let res = runRepro(env, ["home", "apply"])
     check res.exitCode != 0
-    assertHardErrorOutput(res.output)
+    assertHardErrorOutput(res.output, suggestsPlan = true)
     # No generation was recorded.
     let stateDir = tempRoot / "state"
     let records = enumerateGenerations(stateDir)
@@ -119,7 +123,7 @@ suite "M83 Phase F3 gate: profile compile failure is a HARD error":
     let env = setup(tempRoot)
     let res = runRepro(env, ["home", "apply", "--plan"])
     check res.exitCode != 0
-    assertHardErrorOutput(res.output)
+    assertHardErrorOutput(res.output, suggestsPlan = false)
 
   test "repro home plan hard-errors on a broken Phase A profile":
     let tempRoot = createTempDir("repro-m83-f3-plan-", "")
@@ -128,4 +132,4 @@ suite "M83 Phase F3 gate: profile compile failure is a HARD error":
     let env = setup(tempRoot)
     let res = runRepro(env, ["home", "plan"])
     check res.exitCode != 0
-    assertHardErrorOutput(res.output)
+    assertHardErrorOutput(res.output, suggestsPlan = false)
