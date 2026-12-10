@@ -186,6 +186,21 @@ suite "portable memo store":
     check not memoPublished(store, record, withOutputs = true)
     check not memoPublished(store, record, withOutputs = false)
 
+  test "an output with the record's bytes but another executable bit is not the record's":
+    when not defined(posix):
+      skip()
+    else:
+      let a = createTempDir("repro-memo-execbit-", "")
+      defer: removeDir(a)
+      let project = checkout(a, "int x;\n")
+      let record = execute(project)
+      check outputsOnDiskReason(roots(project), record) == ""
+      let output = project / "out" / "a.o"
+      setFilePermissions(output, getFilePermissions(output) + {fpUserExec})
+      let why = outputsOnDiskReason(roots(project), record)
+      check why.len > 0
+      check "executable" in why
+
   test "an input past MAX_PATH is identified, not read as absent":
     # Which files passed 260 characters depended on how deep the checkout
     # was, so the same probe answered "present" under one checkout and

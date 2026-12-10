@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23569,
-      "suite": 5547
+      "case": 23580,
+      "suite": 5551
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28081,
+      "nim-unittest": 28096,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29116,
+    "itemsTotal": 29131,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23569,
-    "casesAddressableThroughTheSurface": 22241,
+    "caseItemsInCatalog": 23580,
+    "casesAddressableThroughTheSurface": 22252,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23537,
+    "distinctCaseIdentities": 23548,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3550,
-      "compared": 3559,
+      "agree": 3553,
+      "compared": 3562,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3559,
+    "sourcesAddressableThroughTheSurface": 3562,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3567,
-    "trackedStaticCaseCount": 22657
+    "trackedNimSuiteSources": 3570,
+    "trackedStaticCaseCount": 22668
   },
   "schemaVersion": 2,
   "surface": {
@@ -1392,6 +1392,8 @@
     "libs/repro_launch_plan/tests/t_codec_smoke.nim",
     "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
     "libs/repro_local_store/tests/t_a_corrupt_store_index_is_refused_on_open.nim",
+    "libs/repro_local_store/tests/t_a_link_that_loops_is_not_a_link_that_dangles.nim",
+    "libs/repro_local_store/tests/t_a_multi_output_receipt_encodes_one_way.nim",
     "libs/repro_local_store/tests/t_a_prefix_an_older_build_named_is_found_where_it_lies.nim",
     "libs/repro_local_store/tests/t_a_record_from_a_newer_writer_is_recognised.nim",
     "libs/repro_local_store/tests/t_absent_store_inputs_skip_revalidation.nim",
@@ -1424,6 +1426,7 @@
     "libs/repro_local_store/tests/t_portable_memo.nim",
     "libs/repro_local_store/tests/t_portable_nix_store_root.nim",
     "libs/repro_local_store/tests/t_portable_output_store.nim",
+    "libs/repro_local_store/tests/t_prefix_identity_and_layout.nim",
     "libs/repro_local_store/tests/t_prefix_owning_path.nim",
     "libs/repro_local_store/tests/t_published_trace_record.nim",
     "libs/repro_local_store/tests/t_published_trace_record_v3.nim",

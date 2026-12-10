@@ -242,6 +242,36 @@ suite "key_explanation names the one component that differs":
     check explanation.verdict == kvSameKey
     check explanation.substitutable
 
+  test "the same key is not substitutable when either side is ineligible":
+    let record = RecordedKeyEvidence(source: "recorded",
+      strongHex: repeat('a', 64), inputs: @[])
+    for ineligible in ["first", "second"]:
+      checkpoint(ineligible & " side ineligible")
+      var a = evidenceOf(compileSide(rootA))
+      var b = evidenceOf(compileSide(rootB))
+      a.recorded = some(record)
+      b.recorded = some(record)
+      if ineligible == "first": a.eligible = false
+      else: b.eligible = false
+      let explanation = explainKeyDifference(a, b)
+      check explanation.verdict == kvSameKey
+      check not explanation.substitutable
+
+  test "the same static fields in another order are a change of order":
+    # The static fields are compared as a multiset, but their order is part
+    # of the key: with nothing else different, the cause is that order.
+    var first = compileSide(rootA)
+    first.outputs = @[rootA / "add.o", rootA / "add.d"]
+    var second = compileSide(rootA)
+    second.outputs = @[rootA / "add.d", rootA / "add.o"]
+    let a = evidenceOf(first)
+    let b = evidenceOf(second)
+    check a.weakHex != b.weakHex
+    let cause = onlyCause(explainKeyDifference(a, b))
+    check cause.kind == kcAction
+    check cause.component == "static"
+    check cause.subject == "order"
+
   test "include directories in another order are one change of order":
     # The same two `-I` directories, swapped. Their order is the header
     # search order, so the keys differ; but no directory was added or

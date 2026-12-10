@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3567,
+    "nimTestBinaries": 3570,
     "pureUnitConsolidationGroups": 107,
-    "pureUnitTests": 917,
+    "pureUnitTests": 920,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3632
+    "testEntries": 3635
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -622,7 +622,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 11,
+      "count": 14,
       "defines": [],
       "dependencyShape": [
         "repro_local_store"
@@ -630,6 +630,8 @@
       "owner": "libs/repro_local_store",
       "sources": [
         "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
+        "libs/repro_local_store/tests/t_a_link_that_loops_is_not_a_link_that_dangles.nim",
+        "libs/repro_local_store/tests/t_a_multi_output_receipt_encodes_one_way.nim",
         "libs/repro_local_store/tests/t_a_record_from_a_newer_writer_is_recognised.nim",
         "libs/repro_local_store/tests/t_an_observed_variable_set_or_unset_is_a_change.nim",
         "libs/repro_local_store/tests/t_host_system_identity.nim",
@@ -637,6 +639,7 @@
         "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
         "libs/repro_local_store/tests/t_materialize_never_writes_through_a_destination_link.nim",
         "libs/repro_local_store/tests/t_overlay_materialize_report_names_the_cause.nim",
+        "libs/repro_local_store/tests/t_prefix_identity_and_layout.nim",
         "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
         "libs/repro_local_store/tests/t_store_optimise_dedup.nim",
         "libs/repro_local_store/tests/t_the_package_store_root_is_recognised_in_both_spellings.nim"
@@ -2054,7 +2057,7 @@
       "graph-fixture": 33,
       "integration": 2031,
       "platform/destructive": 218,
-      "pure unit": 917,
+      "pure unit": 920,
       "unclassified": 433
     },
     "graphOwnedTestArtifacts": [
@@ -2287,9 +2290,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3567,
+    "nimTestBinaryCount": 3570,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3632
+    "testEntryCount": 3635
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -25904,6 +25907,40 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_link_that_loops_is_not_a_link_that_dangles",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_a_link_that_loops_is_not_a_link_that_dangles.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_multi_output_receipt_encodes_one_way",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_a_multi_output_receipt_encodes_one_way.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_prefix_an_older_build_named_is_found_where_it_lies",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -26204,7 +26241,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 16,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -26423,7 +26460,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_portable_fingerprint.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 20,
+      "staticCaseCount": 22,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -26441,7 +26478,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_portable_memo.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 8,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -26478,6 +26515,23 @@
       "source": "libs/repro_local_store/tests/t_portable_output_store.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_prefix_identity_and_layout",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_prefix_identity_and_layout.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -333,6 +333,28 @@ suite "portable fingerprints":
     check toLogicalPath(roots, "/w/reprobuild/libs/x.nim").label == "workspace"
     check toLogicalPath(roots, "/elsewhere/x").kind == lpkOutside
 
+  test "a root matches only at a path-component boundary":
+    let roots = @[
+      LogicalRoot(label: "project", path: "/x/proj", kind: lrkTracked)]
+    check toLogicalPath(roots, "/x/proj/f.c").label == "project"
+    check toLogicalPath(roots, "/x/proj").label == "project"
+    # A sibling whose name merely starts with the root's is outside it.
+    check toLogicalPath(roots, "/x/proj2/f.c").kind == lpkOutside
+    check toLogicalPath(roots, "/x/project/f.c").kind == lpkOutside
+
+  test "a directory that cannot be listed has no membership, not an empty one":
+    let a = createTempDir("repro-pfp-unlistable-", "")
+    defer: removeDir(a)
+    createDir(a / "empty")
+    let empty = membershipHex(a / "empty")
+    check empty.len > 0
+    # Not there at all: no digest, rather than the empty directory's, which
+    # would match a record made while the directory was empty.
+    check membershipHex(a / "missing") == ""
+    # A file where the directory was expected cannot be listed either.
+    writeFile(a / "plain", "x")
+    check membershipHex(a / "plain") == ""
+
   test "P3.2: identical trees at different absolute paths share an identity":
     let a = createTempDir("repro-pfp-tree-a-", "")
     let b = createTempDir("repro-pfp-tree-bbbbbb-", "")
