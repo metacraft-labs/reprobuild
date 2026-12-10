@@ -273,11 +273,14 @@ suite "hook protocol v2 mixed versions fail closed":
       let missing = fx.repo / "definitely-missing-repro"
       let absentCli = fx.invoke(missing)
       check absentCli.code != 0
-      let canonicalRepo = require(q(gitBin) & " -C " & q(fx.repo) &
-        " rev-parse --show-toplevel").strip()
-      check absentCli.output.strip() ==
-        "repro hooks: hook protocol mismatch; run `repro hooks ensure --vcs " &
-          remedyPathWord(canonicalRepo) & "` and retry"
+      # Nothing was probed, so the refusal names the missing CLI and the
+      # variable that named it, never a protocol mismatch whose remedy would
+      # run the CLI that was just not found.
+      check "no repro was found" in absentCli.output
+      check ("REPROBUILD_REPRO is set to `" & remedyPathWord(missing) &
+        "`, which is not an executable file") in absentCli.output
+      check "hook protocol mismatch" notin absentCli.output
+      check "hooks ensure" notin absentCli.output
 
       let log = fx.scratch / "exact-cli.log"
       let proxy = fx.scratch / addFileExt("exact-repro", ExeExt)

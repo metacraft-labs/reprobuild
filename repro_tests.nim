@@ -4873,6 +4873,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_managed_pre_push_names_missing_repro.nim",
+    binary: "build/test-bin/t_managed_pre_push_names_missing_repro",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_cli_support_tests_g02",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_materialized_publication_respects_target_selection.nim",
     binary: "build/test-bin/t_materialized_publication_respects_target_selection",
     defines: @[],

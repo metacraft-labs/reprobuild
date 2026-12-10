@@ -27004,9 +27004,47 @@ proc vcsManagedHookBody(hookName, hookContract: string;
   result.add("  exit $REPRO_STATUS\n")
   result.add("fi\n")
   if hookName == "pre-push":
-    result.add("printf '%s\\n' \"repro hooks: hook protocol mismatch; run " &
-      "\\`repro hooks ensure --vcs $(repro_remedy_word \"$REPO_ROOT\")\\` " &
-      "and retry\" >&2\n")
+    # Reached only when `find_repro_cmd` resolved NO interpreter: nothing was
+    # probed, so no protocol can have mismatched, and `repro hooks ensure`
+    # names the very command that was just not found. The refusal says what
+    # happened instead, names each step of the resolution that was consulted
+    # (a set `$REPROBUILD_REPRO` is the only one: it never falls through),
+    # and offers ways out that run in this state: the dev shell, which puts a
+    # `repro` on PATH, or `$REPROBUILD_REPRO`. The protocol-mismatch remedy
+    # stays where it belongs, on the resolved arm above.
+    result.add("echo \"repro hooks: pre-push: no repro was found to run " &
+      "this hook, so this push was not checked.\" >&2\n")
+    result.add("if [ -n \"${REPROBUILD_REPRO:-}\" ]; then\n")
+    result.add("  printf '%s\\n' \"repro hooks:   REPROBUILD_REPRO is set " &
+      "to \\`$(repro_remedy_word \"$REPROBUILD_REPRO\")\\`, which is not an " &
+      "executable file; a set REPROBUILD_REPRO is never passed over for " &
+      "PATH.\" >&2\n")
+    result.add("  echo \"repro hooks: Point REPROBUILD_REPRO at a repro " &
+      "build (REPROBUILD_REPRO=<path to repro> git push), or unset it and " &
+      "enter this repository's dev shell, which puts repro on PATH; then " &
+      "push again.\" >&2\n")
+    result.add("else\n")
+    result.add("  echo \"repro hooks:   REPROBUILD_REPRO is not set.\" >&2\n")
+    result.add("  if [ -n \"$REPRO_INSTALLING_BUILD\" ]; then\n")
+    result.add("    printf '%s\\n' \"repro hooks:   the build that installed " &
+      "this hook, $(repro_remedy_word \"$REPRO_INSTALLING_BUILD\"), is not " &
+      "executable any more.\" >&2\n")
+    result.add("  fi\n")
+    result.add("  echo \"repro hooks:   there is no repro on PATH.\" >&2\n")
+    result.add("  echo \"repro hooks: Enter this repository's dev shell, " &
+      "which puts repro on PATH, or point REPROBUILD_REPRO at a repro build " &
+      "(REPROBUILD_REPRO=<path to repro> git push); then push again.\" >&2\n")
+    result.add("fi\n")
+    if site.authorBin.len > 0:
+      # The same escape hatch, spelled the same way, as the contract refusal
+      # offers: a real command, printed only while it can run.
+      result.add("if [ -x " & quoteShellPosix(author) & " ]; then\n")
+      result.add("  echo \"repro hooks: To push right now with the build " &
+        "that generated this hook:\" >&2\n")
+      result.add("  echo " & quoteShellPosix("repro hooks:   " &
+        "REPROBUILD_REPRO=" & quoteShellPosix(author) & " git push") &
+        " >&2\n")
+      result.add("fi\n")
     result.add("exit 1\n")
   else:
     if hookName == "pre-commit":

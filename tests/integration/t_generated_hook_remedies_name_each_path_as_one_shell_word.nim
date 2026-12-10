@@ -29,7 +29,7 @@
 ##   2. managed `pre-push` run without the dispatcher's protocol: the
 ##      `<repro> hooks ensure --vcs <repo>` remedy;
 ##   3. managed `pre-push` with no `repro` resolvable: the
-##      `repro hooks ensure --vcs <repo>` remedy;
+##      `$REPROBUILD_REPRO` value it names as the `repro` it could not run;
 ##   4. dispatcher running as `<hook>.legacy`: the "Restore it with" remedy;
 ##   5. dispatcher, chained hook whose interpreter is gone: `<repro> health`;
 ##   6. dispatcher, managed body missing: the `<repro> hooks ensure --vcs
@@ -43,11 +43,13 @@
 ##
 ## Not exercised: the dispatcher's literal `repro` when none is on `PATH`
 ## (removing every `repro` from `PATH` would remove `git` and `sh` with it on
-## some hosts). Section (3) covers the same literal in the managed body.
+## some hosts). The managed body prints no such literal: with no `repro`
+## resolved it names where it looked instead, section (3).
 ##
 ## ## Mutations
 ##
-##   * print `$REPO_ROOT` bare in any of the six lines ⇒ RED on its section;
+##   * print `$REPO_ROOT` bare in any of the remedy lines ⇒ RED on its
+##     section; print `$REPROBUILD_REPRO` bare ⇒ RED on (3);
 ##   * print `$REPRO_CMD` / `$REPRO_REMEDY_CMD` bare ⇒ RED on (1), (2), (4),
 ##     (5), (6);
 ##   * make `repro_remedy_word` wrap in `'…'` without escaping `'` ⇒ RED
@@ -220,13 +222,13 @@ suite "generated hook remedies name each path as one shell word":
         elsewhere) == @[stubPath, "hooks", "ensure", "--vcs", root]
 
       # ---- (3) managed pre-push with no repro resolvable -------------------
+      let notThere = scratch / "no such" / "repro"
       let absent = runShell(shellCommand(@[sh, managed, "origin", origin],
-        @[(name: "REPROBUILD_REPRO", value: scratch / "no such" / "repro")]),
-        repo)
+        @[(name: "REPROBUILD_REPRO", value: notThere)]), repo)
       checkpoint("(3) managed pre-push, no repro:\n" & absent.output)
       check absent.code != 0
-      check shellWords(sh, backticked(absent.output, "hooks ensure"),
-        elsewhere) == @["repro", "hooks", "ensure", "--vcs", root]
+      check shellWords(sh, backticked(absent.output, "no such"),
+        elsewhere) == @[notThere]
 
       # ---- (4) the dispatcher, displaced to `<hook>.legacy` -----------------
       let legacy = hooksDir / "post-commit.legacy"

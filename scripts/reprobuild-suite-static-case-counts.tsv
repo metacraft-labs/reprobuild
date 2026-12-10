@@ -413,6 +413,7 @@ libs/repro_cli_support/tests/t_lowering_marks_build_file_targets_and_monitors_co
 libs/repro_cli_support/tests/t_m5_peer_cache_build_wiring.nim	nim	5
 libs/repro_cli_support/tests/t_m9r41_infra_install_root.nim	nim	22
 libs/repro_cli_support/tests/t_m9r74_resolve_canonical_execroot.nim	nim	11
+libs/repro_cli_support/tests/t_managed_pre_push_names_missing_repro.nim	nim	1
 libs/repro_cli_support/tests/t_materialized_publication_respects_target_selection.nim	nim	4
 libs/repro_cli_support/tests/t_materialized_restore_stages_under_a_private_name.nim	nim	4
 libs/repro_cli_support/tests/t_nimble_index_catalog_import.nim	nim	5
