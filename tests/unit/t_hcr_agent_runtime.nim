@@ -218,3 +218,116 @@ suite "HCR agent runtime":
     expect ValueError:
       discard applyDirectPatchRequest(
         runtimeOps(target), request, registerDebugUnwind = false)
+
+# ---------------------------------------------------------------------------
+# Request admission and result evidence that the cases above leave
+# unasserted. Every refusal is checked to leave the target unmodified: the
+# runtime promises to validate before it mutates.
+# ---------------------------------------------------------------------------
+
+proc refusedBeforeMutation(request: HcrPatchRequest): bool =
+  var target = sampleTarget()
+  try:
+    discard applyDirectPatchRequest(
+      runtimeOps(target), request, registerDebugUnwind = false)
+    false
+  except ValueError:
+    target.patchBytes.len == 0 and target.symbolGeneration == 0
+
+suite "HCR agent runtime admission":
+  test "a request with no patch id or no support profile is refused":
+    var noId = sampleRequest()
+    noId.patchId = ""
+    check refusedBeforeMutation(noId)
+    var noProfile = sampleRequest()
+    noProfile.supportProfile = ""
+    check refusedBeforeMutation(noProfile)
+
+  test "a request that changes no function is refused":
+    var request = sampleRequest()
+    request.changedFunctions = @[]
+    check refusedBeforeMutation(request)
+
+  test "every payload's digest is checked, not only the patch bytes'":
+    var debugObject = sampleRequest()
+    debugObject.debugObjectPayload.digest = "blake3-256:wrong"
+    check refusedBeforeMutation(debugObject)
+    var unwind = sampleRequest()
+    unwind.unwindMetadataPayload.digest = "blake3-256:wrong"
+    check refusedBeforeMutation(unwind)
+
+  test "an empty payload is refused even though its digest matches":
+    var request = sampleRequest()
+    request.debugObjectPayload = payload([])
+    check request.debugObjectPayload.digest == payload([]).digest
+    check refusedBeforeMutation(request)
+
+  test "a request with no source generations is refused":
+    var request = sampleRequest()
+    request.sourceGenerationMap = @[]
+    check refusedBeforeMutation(request)
+
+  test "the target is resolved by its target symbol, not by the function name":
+    var target = sampleTarget()
+    var ops = runtimeOps(target)
+    var asked: seq[string] = @[]
+    ops.resolveTargetSymbol = proc(ctx: pointer; symbolName: string): uint64 =
+      asked.add symbolName
+      if symbolName == TargetSymbol:
+        cast[ptr FakeTarget](ctx)[].entryAddress
+      else:
+        0'u64
+    let applied = applyDirectPatchRequest(ops, sampleRequest(),
+      registerDebugUnwind = false)
+    check applied.patchApplied.patchId == "patch-0001"
+    check asked == @[TargetSymbol]
+
+  test "an image- or address-qualified global is not resolved by bare name":
+    # Without a qualified resolver only an unqualified global or weak
+    # SymbolRef may be resolved by its name: anything more specific could
+    # select another definition of the same name.
+    proc globalRequest(image = ""; linkValue = 0'u64): HcrPatchRequest =
+      result = sampleRequest()
+      result.schemaId = HcrPatchRequestSchemaId
+      result.targetSymbolRefs = @[HcrSymbolRef(symbolName: TargetSymbol,
+        binding: HcrSymbolBindingGlobal, image: image, linkValue: linkValue)]
+    check refusedBeforeMutation(globalRequest(image = "game"))
+    check refusedBeforeMutation(globalRequest(linkValue = 0x401136'u64))
+
+    # The control: the unqualified global resolves by name and is applied.
+    var target = sampleTarget()
+    let applied = applyDirectPatchRequest(runtimeOps(target), globalRequest(),
+      registerDebugUnwind = false)
+    check applied.patchApplied.patchId == "patch-0001"
+
+  test "the source-generation digest covers every field of every entry":
+    let base = sampleRequest().sourceGenerationMap
+    let baseDigest = digestSourceGenerationMap(base)
+    check baseDigest ==
+      digestSourceGenerationMap(sampleRequest().sourceGenerationMap)
+    var changed = base
+    changed[0].sourcePath = "src/other.c"
+    check digestSourceGenerationMap(changed) != baseDigest
+    changed = base
+    changed[0].generation = 2
+    check digestSourceGenerationMap(changed) != baseDigest
+    changed = base
+    changed[0].snapshotDigest = "blake3-256:source-generation-2"
+    check digestSourceGenerationMap(changed) != baseDigest
+    changed = base
+    changed[0].lineTableDigest = "blake3-256:line-table-2"
+    check digestSourceGenerationMap(changed) != baseDigest
+
+  test "a runtime missing its resolver or any target operation is refused":
+    var target = sampleTarget()
+    var noResolver = runtimeOps(target)
+    noResolver.resolveTargetSymbol = nil
+    expect ValueError:
+      discard applyDirectPatchRequest(noResolver, sampleRequest(),
+        registerDebugUnwind = false)
+    var noRetain = runtimeOps(target)
+    noRetain.targetEnv.retainOldPatchRegion = nil
+    expect ValueError:
+      discard applyDirectPatchRequest(noRetain, sampleRequest(),
+        registerDebugUnwind = false)
+    check target.patchBytes.len == 0
