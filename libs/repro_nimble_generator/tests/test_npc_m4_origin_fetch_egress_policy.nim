@@ -10,10 +10,10 @@
 ## code.
 ##
 ## The origins are served over real HTTPS from 127.0.0.1. The test's
-## resolver answers a documentation address (never routed) for the forge's
-## name, which the policy checks like any public address, and the test's
-## dialer connects that address to the local listener; every other address
-## is the resolver's answer, checked and refused before any connection.
+## resolver answers a public address for the forge's name, which the policy
+## checks like any other, and the test's dialer connects that address to
+## the local listener, so it is never contacted; every other address is the
+## resolver's answer, checked and refused before any connection.
 ##
 ## The size and the stall limit are told apart without depending on the
 ## host's speed, or a red run could not tell a regression in either limit
@@ -260,7 +260,7 @@ suite "NPC-M4: origin fetches follow the egress policy":
                    ("169.254.169.254", acMetadata), ("169.254.1.1", acLinkLocal),
                    ("0.0.0.0", acUnspecified), ("224.0.0.1", acMulticast),
                    ("255.255.255.255", acBroadcast), ("240.0.0.1", acReserved),
-                   ("8.8.8.8", acPublic), ("203.0.113.10", acPublic),
+                   ("8.8.8.8", acPublic), ("203.0.113.10", acDocumentation),
                    ("::1", acLoopback), ("::", acUnspecified),
                    ("fe80::1", acLinkLocal), ("fd00:ec2::254", acMetadata),
                    ("fc00::1", acPrivate), ("::ffff:127.0.0.1", acLoopback),
@@ -268,7 +268,7 @@ suite "NPC-M4: origin fetches follow the egress policy":
                    ("64:ff9b:1::a00:1", acReserved),
                    ("64:ff9b:1:abcd::808:808", acReserved),
                    ("64:ff9b::808:808", acPublic),
-                   ("ff02::1", acMulticast), ("2001:db8::1", acPublic),
+                   ("ff02::1", acMulticast), ("2001:db8::1", acDocumentation),
                    ("2606:4700::1111", acPublic)]:
       checkpoint a
       check classifyAddress(parseIpAddress(a)) == c

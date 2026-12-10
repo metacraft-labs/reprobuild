@@ -6,7 +6,7 @@
 ## minted for the test's host names. A mirror is a location the
 ## configuration names, so `mirror.test` resolves to 127.0.0.1 directly;
 ## the origin goes through the production origin egress policy, where the
-## test's resolver answers the documentation address 203.0.113.10 for
+## test's resolver answers a public address (`ForgeAddress`) for
 ## `forge.test` and the dialer maps that address alone to the listener.
 ## That is the only substitution, and it is the one the Nimble fetch's tests
 ## make: the policy still checks the address the resolver answered.

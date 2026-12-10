@@ -23,12 +23,12 @@
 ## not in it either: they say where the sources are kept, not what they are.
 
 import std/[algorithm, sets, strutils]
-from std/unicode import validateUtf8
 
 import blake3
 
 import repro_domain_types/nimble_index/types
 from repro_nimble_reader/requirements import readRequirements, vkRange
+from ./egress import authorityBounds
 
 const
   SourceSetSchemaV1* = "reprobuild.nimble-source-set.v1"
@@ -158,8 +158,12 @@ proc isHex(value: string; width: int): bool =
 
 proc splitOriginUrl*(url: string): tuple[url, subdir: string] =
   ## A registry or source-set URL without its `?subdir=` query, and the
-  ## subdirectory the query names (Nimble's `?subdir=`).
-  let q = url.find('?')
+  ## subdirectory the query names (Nimble's `?subdir=`). The query is looked
+  ## for only after the authority egress rule 1 reads
+  ## (`egress.authorityBounds`): a `?` inside it stays, so the rule vets the
+  ## authority whole and refuses the user information in it, instead of a
+  ## cut-off rest of it.
+  let q = url.find('?', start = authorityBounds(url).stop)
   if q < 0:
     return (url, "")
   result.url = url[0 ..< q]
@@ -185,7 +189,7 @@ proc parseSourceSet*(text, path: string): SourceSet =
   if text.startsWith("\xEF\xBB\xBF"):
     raise newException(SourceSetError, path & ": starts with a byte-order " &
       "mark, which this reader does not accept; save it as plain UTF-8")
-  let badUtf8 = validateUtf8(text)
+  let badUtf8 = validateUtf8Strict(text)
   if badUtf8 >= 0:
     raise newException(SourceSetError, path & ": is not valid UTF-8 (byte " &
       $badUtf8 & "); TOML is UTF-8")
@@ -516,6 +520,10 @@ proc parseSourceSet*(text, path: string): SourceSet =
         fail(at, "[[override]] names a `tag` but no `requires`")
       if hasTag and o.tag.len == 0:
         fail(at, "the `tag` of [[override]] is empty")
+      # The generator and the client both skip an override whose origin is
+      # empty, so a `commit` beside one would be dropped without a word.
+      if hasOrigin and o.origin.len == 0:
+        fail(at, "the `origin` of [[override]] is empty")
       overrides.add o
     of sNative:
       const keys = ["package", "versions", "native_build_deps",
@@ -662,11 +670,17 @@ proc parseSourceSet*(text, path: string): SourceSet =
     seenExtras.incl nameKey(x.name)
   var seenOverrides = initHashSet[string]()
   for o in overrides:
-    let k = nameKey(o.package) & "\0" & o.tag & "\0" &
-      (if o.origin.len > 0: "origin" else: "")
+    # A package is generated from one origin (and pinned to at most one
+    # commit), so an override naming an origin is keyed by the package
+    # alone: two of them would leave the generator and the client to pick
+    # different ones. A `tag` scopes only `requires`.
+    let k = nameKey(o.package) & "\0" &
+      (if o.origin.len > 0: "origin" else: "requires\0" & o.tag)
     if k in seenOverrides:
       fail(o.line, "a second [[override]] of " & o.package.escape() &
-        (if o.tag.len > 0: " at tag " & o.tag.escape() else: ""))
+        (if o.origin.len > 0: " names an `origin`: a package is generated " &
+           "from one origin"
+         elif o.tag.len > 0: " at tag " & o.tag.escape() else: ""))
     seenOverrides.incl k
   var seenNatives = initHashSet[string]()
   for n in natives:

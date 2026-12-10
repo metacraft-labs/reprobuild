@@ -29,6 +29,7 @@
 ##   that does not fit the ustar fields.
 
 import std/[algorithm, strutils, tables]
+from std/unicode import runes, toUTF8
 
 import nimcrypto/sha2
 
@@ -70,11 +71,55 @@ type
     nimblePath*: string
     nimbleCandidates*: seq[string]
 
+proc isGitDirName*(component: string): bool =
+  ## Whether a client's file system may take the path component
+  ## ``component`` for `.git`, as git itself guards its own checkouts
+  ## (`is_ntfs_dotgit`, `is_hfs_dotgit`): `.git` in any letter case
+  ## followed by nothing, by any run of spaces and dots (which Windows
+  ## drops) or by a stream name (`.git::$INDEX_ALLOCATION`); the 8.3 short
+  ## name `GIT~1`; `.git` spelled with code points HFS+ ignores; and any of
+  ## these after a `\`, which separates components on Windows.
+  for piece in component.split('\\'):
+    let low = piece.toLowerAscii()
+    var i = (if low.startsWith(".git"): 4
+             elif low.startsWith("git~1"): 5
+             else: -1)
+    if i >= 0:
+      while i < low.len and low[i] in {' ', '.'}: inc i
+      if i == low.len or low[i] == ':': return true
+    var kept = ""
+    var ignored = false
+    for r in piece.runes:
+      let v = int32(r)
+      if v in 0x200C'i32 .. 0x200F'i32 or v in 0x202A'i32 .. 0x202E'i32 or
+          v in 0x206A'i32 .. 0x206F'i32 or v == 0xFEFF'i32:
+        ignored = true
+      else:
+        kept.add r.toUTF8
+    if ignored and kept.toLowerAscii() == ".git": return true
+  false
+
+proc gitDirEntry*(entries: openArray[TreeEntry]): string =
+  ## The first path of ``entries`` with a component a client may take for
+  ## `.git` (`isGitDirName`); empty when there is none.
+  for e in entries:
+    for part in e.path.split('/'):
+      if isGitDirName(part): return e.path
+  ""
+
+proc linkKey*(p: string): string =
+  ## A tree path as a case-insensitive client file system matches it: ASCII
+  ## letters folded. ``linkVerdict`` asks its ``isLink`` with these keys.
+  p.toLowerAscii()
+
 proc linkVerdict*(linkPath, target: string;
                   isLink: proc(p: string): bool {.gcsafe.}): LinkVerdict =
   ## Does the link at ``linkPath`` (relative to the package directory) stay
   ## inside it? Lexical, from the link's own directory; a target through
   ## another link counts as outside, so a chain cannot hide an escape.
+  ## A path is matched against the links whatever its letter case
+  ## (``isLink`` takes `linkKey` paths): on a case-insensitive client
+  ## `a/UP` is the link `a/up`.
   if target.len == 0 or target.startsWith("/") or '\0' in target:
     return lvOutside
   var parts: seq[string]
@@ -91,7 +136,8 @@ proc linkVerdict*(linkPath, target: string;
       parts.setLen(parts.len - 1)
     else:
       parts.add p
-      if isLink(parts.join("/")) and parts.join("/") != linkPath:
+      let cur = linkKey(parts.join("/"))
+      if isLink(cur) and cur != linkKey(linkPath):
         return lvOutside
   lvInside
 
@@ -237,7 +283,7 @@ proc sourceFacts*(tree: FetchedTree): tuple[facts: SourceFacts;
   var f = SourceFacts(commitTime: tree.commitTime)
   var links = initTable[string, bool]()
   for e in tree.entries:
-    if e.kind == teSymlink: links[e.path] = true
+    if e.kind == teSymlink: links[linkKey(e.path)] = true
   let isLink = proc(p: string): bool = p in links
   var typed: seq[CanonicalTreeEntry]
   for e in tree.entries:

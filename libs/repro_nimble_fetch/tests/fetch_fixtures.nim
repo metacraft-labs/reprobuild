@@ -6,9 +6,9 @@
 ## listener serves directories as HTTPS mirrors (`/mirror/...`) and the
 ## origins' commit archives as a forge does (`/<owner>/<repo>/archive/
 ## <commit>.tar.gz`). The origin fallback reaches them through the
-## production egress policy: the test's resolver answers the documentation
-## address 203.0.113.10 for `forge.test`, and the dialer maps that address
-## alone to the listener (see `generator_fixtures`). A mirror is a location
+## production egress policy: the test's resolver answers a public address
+## (`ForgeAddress`) for `forge.test`, and the dialer maps that address alone
+## to the listener (see `generator_fixtures`). A mirror is a location
 ## the configuration names, so `mirror.test` resolves to 127.0.0.1 directly.
 ##
 ## Expected digests are computed by the generator's own `source` code

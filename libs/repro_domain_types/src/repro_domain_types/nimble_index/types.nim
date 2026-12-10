@@ -563,6 +563,39 @@ proc refuse*(reason: NimbleIndexRefusal; detail: string) {.noreturn.} =
   e.reason = reason
   raise e
 
+proc validateUtf8Strict*(s: openArray[char]): int =
+  ## -1 when ``s`` is well-formed UTF-8 as RFC 3629 defines it, otherwise
+  ## the index of the first byte of the first ill-formed sequence (the
+  ## convention of std/unicode's `validateUtf8`). Unlike that proc it
+  ## refuses overlong forms (`E0 80 AF` for `/`), UTF-16 surrogates and
+  ## code points above U+10FFFF, so one text has one spelling and a lenient
+  ## decoder cannot read a separator or a `.` that a byte comparison did not
+  ## see.
+  result = -1
+  var i = 0
+  while i < s.len:
+    let b = uint8(s[i])
+    if b < 0x80'u8:
+      inc i
+      continue
+    var need = 0
+    var lo = 0x80'u8
+    var hi = 0xBF'u8
+    if b >= 0xC2'u8 and b <= 0xDF'u8: need = 1
+    elif b == 0xE0'u8: (need, lo) = (2, 0xA0'u8)
+    elif b == 0xED'u8: (need, hi) = (2, 0x9F'u8)
+    elif b >= 0xE1'u8 and b <= 0xEF'u8: need = 2
+    elif b == 0xF0'u8: (need, lo) = (3, 0x90'u8)
+    elif b == 0xF4'u8: (need, hi) = (3, 0x8F'u8)
+    elif b >= 0xF1'u8 and b <= 0xF3'u8: need = 3
+    else: return i
+    if i + need >= s.len: return i
+    let b1 = uint8(s[i + 1])
+    if b1 < lo or b1 > hi: return i
+    for k in 2 .. need:
+      if (uint8(s[i + k]) and 0xC0'u8) != 0x80'u8: return i
+    inc i, need + 1
+
 proc nameKey*(name: string): string =
   ## The registry's uniqueness key (NPC-AREQ3): ASCII case folded,
   ## underscores removed -- the comparison Nimble's `normalize` uses.

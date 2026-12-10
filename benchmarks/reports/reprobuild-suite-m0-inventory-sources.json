@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3536,
+    "nimTestBinaries": 3540,
     "pureUnitConsolidationGroups": 106,
     "pureUnitTests": 895,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3601
+    "testEntries": 3605
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2020,10 +2020,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2027,
+      "integration": 2028,
       "platform/destructive": 218,
       "pure unit": 895,
-      "unclassified": 428
+      "unclassified": 431
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2255,9 +2255,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3536,
+    "nimTestBinaryCount": 3540,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3601
+    "testEntryCount": 3605
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -27577,6 +27577,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_archive_extraction_refuses_git_dir_names_and_folded_links",
+      "class": "unclassified",
+      "classificationReason": "creates threads (through `libs/repro_nimble_fetch/tests/fetch_fixtures.nim`)",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_fetch",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_nimble_fetch",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_fetch/tests/t_archive_extraction_refuses_git_dir_names_and_folded_links.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_gzip_member_is_checked_whole",
       "class": "unclassified",
       "classificationReason": "creates threads (through `libs/repro_nimble_fetch/tests/fetch_fixtures.nim`)",
@@ -27978,6 +27998,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_capture_masking_and_address_classes_follow_the_egress_rules",
+      "class": "unclassified",
+      "classificationReason": "imports `net`, which grants out-of-process reach",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_generator"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_generator/tests/t_capture_masking_and_address_classes_follow_the_egress_rules.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nimble_generator_extension_proposal",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -27995,6 +28034,25 @@
       "source": "libs/repro_nimble_generator/tests/t_nimble_generator_extension_proposal.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nimble_generator_pins_and_paths_hold_on_every_reader",
+      "class": "unclassified",
+      "classificationReason": "imports `net`, which grants out-of-process reach",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_generator"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": false,
+      "source": "libs/repro_nimble_generator/tests/t_nimble_generator_pins_and_paths_hold_on_every_reader.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -28017,6 +28075,27 @@
       "source": "libs/repro_nimble_generator/tests/t_nimble_generator_source_failure_retried.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nimble_generator_text_paths_and_tls_are_read_strictly",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_domain_types",
+        "repro_nimble_generator",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": true,
+      "source": "libs/repro_nimble_generator/tests/t_nimble_generator_text_paths_and_tls_are_read_strictly.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

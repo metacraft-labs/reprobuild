@@ -43,6 +43,7 @@
 import std/[algorithm, strutils, tables, unicode]
 
 from repro_domain_types/nimble_index/types import MaxSubmodules,
+  validateUtf8Strict,
   MaxSubmoduleDepth, MaxPathBytes
 
 import ./egress
@@ -195,16 +196,16 @@ proc normModulePath(p: string): string =
 
 proc safePath*(p: string): bool =
   ## A path a source object can hold and a record can name: relative,
-  ## components neither empty nor `.`, `..` or `.git`, UTF-8 without
-  ## control characters, within the record's path bound.
-  if p.len == 0 or p.len > MaxPathBytes or validateUtf8(p) != -1:
+  ## components neither empty nor `.`, `..` or a name a client may take for
+  ## `.git` (`isGitDirName`), UTF-8 without control characters, within the
+  ## record's path bound.
+  if p.len == 0 or p.len > MaxPathBytes or validateUtf8Strict(p) != -1:
     return false
   for r in p.runes:
     let v = int32(r)
     if v < 0x20 or v == 0x7f or (v >= 0x80 and v < 0xa0): return false
   for part in p.split('/'):
-    if part.len == 0 or part == "." or part == ".." or
-        part.toLowerAscii() == ".git":
+    if part.len == 0 or part == "." or part == ".." or isGitDirName(part):
       return false
   true
 

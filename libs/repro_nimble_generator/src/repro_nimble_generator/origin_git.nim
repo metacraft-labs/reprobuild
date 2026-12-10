@@ -10,7 +10,9 @@
 ## * allows the `https` transport only (`protocol.allow=never`,
 ##   `protocol.https.allow=always`, `GIT_ALLOW_PROTOCOL=https`), never
 ##   follows a redirect itself (`http.followRedirects=false`), is pinned to
-##   the vetted addresses (`http.curloptResolve`), answers no credential
+##   the vetted addresses (`http.curloptResolve`, which git reads from 2.37
+##   on: an older git ignores it, so it is never run against an origin,
+##   `OriginGitError`), answers no credential
 ##   prompt, never recurses into submodules and never starts background
 ##   maintenance;
 ## * is bounded: the bytes it transfers and stores (`maxBytes`, checked on
@@ -290,7 +292,74 @@ proc runBounded*(g: OriginGit; args: seq[string]; cwd, home: string;
 # Operations
 # ---------------------------------------------------------------------------
 
-proc networkArgs(v: VettedOrigin; limits: EgressLimits): seq[string] =
+type
+  OriginGitError* = object of CatchableError
+    ## The git binary cannot keep the transport's rules: a git older than
+    ## `MinPinningGit`, or one whose version cannot be read. No origin is
+    ## contacted with it.
+
+const MinPinningGit* = (2, 37)
+  ## The first git release that reads `http.curloptResolve`. An older git
+  ## ignores the option without a word and connects to whatever its own
+  ## lookup answers, so rule 4 (pinning) would not hold.
+
+proc parseGitVersion*(banner: string): tuple[ok: bool;
+                                             major, minor, patch: int] =
+  ## `git version X.Y.Z` with an optional vendor suffix (`.windows.1`,
+  ## ` (Apple Git-146)`), one line; anything else is not read.
+  const prefix = "git version "
+  var line = banner
+  if line.endsWith('\n'): line.setLen(line.len - 1)
+  if not line.startsWith(prefix) or '\n' in line or '\r' in line: return
+  var n: array[3, int]
+  var i = prefix.len
+  for k in 0 .. 2:
+    let start = i
+    while i < line.len and line[i] in Digits and i - start < 6:
+      n[k] = n[k] * 10 + ord(line[i]) - ord('0')
+      inc i
+    if i == start: return
+    if k < 2:
+      if i >= line.len or line[i] != '.': return
+      inc i
+  if i < line.len and line[i] notin {'.', ' '}: return
+  (true, n[0], n[1], n[2])
+
+proc gitVersionRefusal*(banner: string): string =
+  ## Why a git answering ``banner`` to `--version` is not run against an
+  ## origin; empty when it may be.
+  let v = parseGitVersion(banner)
+  if not v.ok:
+    return "cannot read the git version from " & banner.strip().escape()
+  if (v.major, v.minor) < MinPinningGit:
+    return "git " & $v.major & "." & $v.minor & "." & $v.patch &
+      " does not read `http.curloptResolve` (git " & $MinPinningGit[0] &
+      "." & $MinPinningGit[1] & " or later does): the origin's host could " &
+      "not be held to the vetted addresses"
+  ""
+
+var pinningChecked {.threadvar.}: Table[string, string]
+  ## per git binary, the answer of `pinningGitRefusal`
+
+proc pinningGitRefusal(g: OriginGit; scratch: string;
+                       limits: EgressLimits): string =
+  if g.gitBin in pinningChecked: return pinningChecked[g.gitBin]
+  try:
+    let r = runBounded(g, @["--version"], scratch, scratch / "home", limits)
+    result = if r.code != 0: "`git --version` exited " & $r.code
+             else: gitVersionRefusal(r.stdoutText)
+  except EgressError as e:
+    result = "`git --version`: " & e.msg
+  pinningChecked[g.gitBin] = result
+
+proc networkArgs(g: OriginGit; v: VettedOrigin; scratch: string;
+                 limits: EgressLimits): seq[string] =
+  ## The options of every call that reaches an origin. Raises
+  ## `OriginGitError` when ``g`` cannot hold the call to the vetted
+  ## addresses.
+  let why = pinningGitRefusal(g, scratch, limits)
+  if why.len > 0:
+    raise newException(OriginGitError, g.gitBin & ": " & why)
   @["-c", "http.curloptResolve=" & curloptResolve(v),
     "-c", "http.lowSpeedLimit=1",
     # git's own stall limit is the backstop; the runner's, which is a
@@ -305,7 +374,7 @@ proc lsRemote*(g: OriginGit; v: VettedOrigin; scratch: string;
                  failure: string] =
   ## The origin's refs, tags peeled (`<tag>^{}`), and its `HEAD`.
   createDir(scratch)
-  var args = networkArgs(v, limits)
+  var args = networkArgs(g, v, scratch, limits)
   args.add ["ls-remote", "--symref", baseUrl(v.final)]
   let r = runBounded(g, args, scratch, scratch / "home", limits,
     url = baseUrl(v.final))
@@ -358,7 +427,7 @@ proc fetchCommit*(g: OriginGit; v: VettedOrigin; scratch, commit: string;
   if init.code != 0:
     return (false, "", "git init failed: " & init.stderrText.strip())
   var args = @["--git-dir=" & repo]
-  args.add networkArgs(v, limits)
+  args.add networkArgs(g, v, scratch, limits)
   args.add ["fetch", "--no-tags", "--no-write-fetch-head", "--depth=1",
     "--no-auto-maintenance", baseUrl(v.final), commit]
   let r = runBounded(g, args, scratch, scratch / "home", limits,
@@ -464,7 +533,7 @@ proc fetchHistory*(g: OriginGit; v: VettedOrigin; scratch: string;
     if init.code != 0:
       return GitRun(code: init.code, stderrText: "git init failed")
     var args = @["--git-dir=" & repo]
-    args.add networkArgs(v, limits)
+    args.add networkArgs(g, v, scratch, limits)
     args.add ["fetch", "--no-tags", "--no-write-fetch-head",
       "--filter=" & filter, "--no-auto-maintenance", baseUrl(v.final),
       "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]

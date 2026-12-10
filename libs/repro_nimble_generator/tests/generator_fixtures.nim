@@ -10,12 +10,14 @@
 ## address pinned. Two things are the test's:
 ##
 ## * the RESOLVER answers the test's host names (`forge.test` and friends)
-##   with the addresses a test names -- a documentation address
-##   (203.0.113.0/24, never routed) for the forge, loopback, private,
+##   with the addresses a test names -- a public address for the forge
+##   (`ForgeAddress`: never contacted, see the dialer), loopback, private,
 ##   link-local and metadata addresses for the hosts the policy must refuse;
-## * the DIALER connects the forge's vetted documentation address to the
-##   local listener. It is the only substitution: the policy checks the
-##   address the resolver answered, exactly as in production.
+## * the DIALER connects the forge's vetted public address to the local
+##   listener. It is the only substitution: the policy checks the address
+##   the resolver answered, exactly as in production. A documentation
+##   address (203.0.113.0/24 and the like) cannot stand in for the forge:
+##   the policy refuses it like any address that is never routed.
 ##
 ## The same listener can also serve, by route: a directory as a static
 ## HTTPS mirror (`serveDir`, GET and HEAD), and a served repository's commit
@@ -33,7 +35,9 @@ import repro_nimble_index
 import repro_domain_types/nimble_index
 
 const
-  ForgeAddress* = "203.0.113.10"
+  ForgeAddress* = "1.2.3.4"
+    ## a public unicast address (APNIC's 1.0.0.0/8); the dialer maps it to
+    ## the local listener, so nothing ever connects to it
   ForgeHost* = "forge.test"
   CertHosts = ["forge.test", "mirror.test", "internal.test", "private.test",
                "linklocal.test", "metadata.test"]
@@ -311,6 +315,7 @@ proc mintCertificate(dir: string): tuple[cert, key: string] =
   result = (dir / "cert.pem", dir / "key.pem")
   var san: seq[string]
   for h in CertHosts: san.add "DNS:" & h
+  san.add "IP:" & ForgeAddress # an origin may be given as the forge's address
   discard run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
     "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", result.key, "-out",
     result.cert, "-days", "2", "-subj", "/CN=forge.test", "-addext",

@@ -76,18 +76,11 @@ proc bounded(s: string): string =
 proc withoutCredentials*(url: string): string =
   ## ``url`` with the user information of its authority (`user:secret@`)
   ## replaced by `***@`: an origin refused for carrying credentials is
-  ## recorded, its credentials are not.
-  let sep = url.find("://")
-  if sep < 0: return url
-  let start = sep + 3
-  var stop = url.len
-  for i in start ..< url.len:
-    if url[i] in {'/', '?', '#'}:
-      stop = i
-      break
-  let at = url.rfind('@', start = start, last = stop - 1)
-  if at < 0: return url
-  url[0 ..< start] & "***" & url[at .. ^1]
+  ## recorded, its credentials are not. The authority is the one egress
+  ## rule 1 reads (`egress.withoutUserInfo`), so everything that rule takes
+  ## for user information -- all of the authority before its last `@`, a
+  ## `?` or `#` in it included -- is masked.
+  withoutUserInfo(url)
 
 proc captureLine*(r: CaptureRecord): string =
   var parts = @[CaptureHeader]

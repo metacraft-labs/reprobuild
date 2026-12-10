@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23281,
-      "suite": 5481
+      "case": 23304,
+      "suite": 5491
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27727,
+      "nim-unittest": 27760,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 28762,
+    "itemsTotal": 28795,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.14,
-    "caseItemsInCatalog": 23281,
-    "casesAddressableThroughTheSurface": 21953,
+    "caseItemsInCatalog": 23304,
+    "casesAddressableThroughTheSurface": 21976,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23249,
+    "distinctCaseIdentities": 23272,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3519,
-      "compared": 3528,
+      "agree": 3523,
+      "compared": 3532,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3528,
+    "sourcesAddressableThroughTheSurface": 3532,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3536,
-    "trackedStaticCaseCount": 22369
+    "trackedNimSuiteSources": 3540,
+    "trackedStaticCaseCount": 22392
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "resolvedBy": "environment",
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1485,6 +1485,7 @@
     "libs/repro_multihash/tests/t_multihash_git_object_ids.nim",
     "libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim",
     "libs/repro_multihash/tests/t_multihash_typed_tree_frames.nim",
+    "libs/repro_nimble_fetch/tests/t_archive_extraction_refuses_git_dir_names_and_folded_links.nim",
     "libs/repro_nimble_fetch/tests/t_gzip_member_is_checked_whole.nim",
     "libs/repro_nimble_fetch/tests/test_npc_fetch_parallel_no_history.nim",
     "libs/repro_nimble_fetch/tests/test_npc_m10_detector_silence_alerts.nim",
@@ -1505,8 +1506,11 @@
     "libs/repro_nimble_fetch/tests/test_npc_m5_verify_offline.nim",
     "libs/repro_nimble_fetch/tests/test_npc_m5_wrong_bytes_refused_any_transport.nim",
     "libs/repro_nimble_fetch/tests/test_npc_store_shared_across_projects.nim",
+    "libs/repro_nimble_generator/tests/t_capture_masking_and_address_classes_follow_the_egress_rules.nim",
     "libs/repro_nimble_generator/tests/t_nimble_generator_extension_proposal.nim",
+    "libs/repro_nimble_generator/tests/t_nimble_generator_pins_and_paths_hold_on_every_reader.nim",
     "libs/repro_nimble_generator/tests/t_nimble_generator_source_failure_retried.nim",
+    "libs/repro_nimble_generator/tests/t_nimble_generator_text_paths_and_tls_are_read_strictly.nim",
     "libs/repro_nimble_generator/tests/t_nimble_source_set.nim",
     "libs/repro_nimble_generator/tests/t_origin_git_run_keeps_the_output_of_a_child_that_exits.nim",
     "libs/repro_nimble_generator/tests/t_repro_catalog_generate_and_verify_verbs.nim",

@@ -12,21 +12,33 @@
 ## 2. **Addresses.** The host is resolved, and EVERY address it resolves to
 ##    must be a public unicast address: loopback, private (RFC 1918, unique
 ##    local), shared (100.64/10), link-local, cloud metadata, unspecified,
-##    multicast, broadcast and reserved addresses are refused, including in
-##    their IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 spellings
-##    (everything outside 2000::/3, the local-use NAT64 prefix included, is
-##    reserved).
+##    multicast, broadcast, documentation and reserved addresses are
+##    refused, including in their IPv4-mapped, IPv4-compatible, NAT64 and
+##    6to4 IPv6 spellings (everything outside 2000::/3, the local-use NAT64
+##    prefix included, is reserved). The ranges follow the IANA IPv4 and
+##    IPv6 Special-Purpose Address Registries: an entry that is not globally
+##    reachable is never public, and neither is an IETF protocol assignment
+##    block as a whole (192.0.0.0/24, 2001::/23 with Teredo), whose
+##    globally reachable members are anycast service addresses, never an
+##    origin.
 ## 3. **Redirects.** The generator asks the origin for its smart-HTTP
 ##    discovery document itself, without following redirects, and applies
 ##    rules 1 and 2 to each `Location` before following it (at most
 ##    `maxRedirects`). Git is then run against the final URL with redirects
-##    off, so git never follows one the policy did not check.
+##    off, so git never follows one the policy did not check. The
+##    certificate must name the origin's host, an address included (as an
+##    iPAddress name); a `Location` from a peer that does not hold it is
+##    not followed.
 ## 4. **Pinning.** Git's HTTP client is told the vetted addresses
 ##    (`http.curloptResolve`), so a second, different DNS answer at
 ##    connection time (rebinding) cannot reach an address that was not
-##    checked.
+##    checked. Git reads the option from 2.37 on; `origin_git` runs no
+##    older git against an origin.
 ## 5. **Limits.** A fetch is bounded in bytes, in time without progress
 ##    (stall) and in wall time; exceeding one is a refusal (`origin_git`).
+##    Discovery (the TLS handshake, the request and the answer's head)
+##    completes within the stall limit, or the origin is refused as
+##    stalled.
 ##
 ## The policy is the first layer; the git invocation adds a second
 ## (`protocol.allow=never` with only `https` allowed, no configuration from
@@ -73,6 +85,9 @@ type
     acMulticast = "multicast"
     acBroadcast = "broadcast"
     acReserved = "reserved"
+    acDocumentation = "documentation"
+      ## 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32,
+      ## 3fff::/20: never routed
 
   EgressRefusal* = object
     kind*: EgressRefusalKind
@@ -124,10 +139,37 @@ const
     connectTimeoutMs: 15_000)
   UploadPackDiscovery* = "/info/refs?service=git-upload-pack"
 
+proc authorityBounds*(url: string): tuple[start, stop: int] =
+  ## Where rule 1 reads the authority of ``url``: from after its first
+  ## `://` (from its start when it has none) up to, not including, the
+  ## first `/` after that (its end when there is none). A `?` or `#` does
+  ## not end it: rule 1 refuses an authority holding an `@` wherever the
+  ## `@` stands before that `/`. Every reader of an origin's user
+  ## information takes it from here (`parseOriginUrl`, `withoutUserInfo`
+  ## and through it the capture log, the `?subdir=` split of a registry
+  ## URL), so they cannot disagree about what is user information.
+  let sep = url.find("://")
+  result.start = if sep < 0: 0 else: sep + 3
+  result.stop = url.find('/', start = result.start)
+  if result.stop < 0: result.stop = url.len
+
+proc withoutUserInfo*(url: string): string =
+  ## ``url`` with all of its authority before the authority's last `@` --
+  ## everything rule 1 takes for user information, a `?` or `#` in it
+  ## included -- replaced by `***`.
+  let (start, stop) = authorityBounds(url)
+  if stop <= start: return url
+  let at = url.rfind('@', start = start, last = stop - 1)
+  if at < 0: return url
+  url[0 ..< start] & "***" & url[at .. ^1]
+
 proc refuse*(kind: EgressRefusalKind; url, detail: string;
              address = ""; cls = acPublic) {.noreturn.} =
+  ## Raise the refusal. Its message names the URL without its user
+  ## information: the message travels further than the refusal's fields (a
+  ## fetch records it as the detail of its capture record).
   var e = newException(EgressError, "origin refused (" & $kind & "): " &
-    url & ": " & detail)
+    withoutUserInfo(url) & ": " & detail)
   e.refusal = EgressRefusal(kind: kind, url: url, detail: detail,
     address: address, addressClass: cls)
   raise e
@@ -156,10 +198,9 @@ proc parseOriginUrl*(url: string): OriginUrl =
     if ord(ch) <= 0x20 or ord(ch) >= 0x7f or ch in {'\\', '#'}:
       refuse(erMalformed, url, "contains whitespace, a control or non-ASCII " &
         "character, a backslash or a fragment")
-  var rest = url[sep + 3 .. ^1]
-  let slash = rest.find('/')
-  var authority = if slash < 0: rest else: rest[0 ..< slash]
-  result.path = if slash < 0: "/" else: rest[slash .. ^1]
+  let (aStart, aStop) = authorityBounds(url)
+  var authority = url[aStart ..< aStop]
+  result.path = if aStop >= url.len: "/" else: url[aStop .. ^1]
   let q = result.path.find('?')
   if q >= 0:
     result.path = result.path[0 ..< q]
@@ -231,6 +272,13 @@ proc classifyV4(b: array[4, uint8]): AddressClass =
   if a == 169 and b1 == 254: return acLinkLocal
   if a == 192 and b1 == 0 and c == 0: return acReserved  # IETF protocol assignments
   if a == 198 and (b1 and 0xfe) == 18: return acReserved # benchmarking
+  # The deprecated 6to4 relay anycast block (RFC 7526), with the 6a44
+  # relay anycast address 192.88.99.2 (RFC 6751): never an origin.
+  if a == 192 and b1 == 88 and c == 99: return acReserved
+  # Documentation, TEST-NET-1/2/3 (RFC 5737): not globally reachable.
+  if a == 192 and b1 == 0 and c == 2: return acDocumentation
+  if a == 198 and b1 == 51 and c == 100: return acDocumentation
+  if a == 203 and b1 == 0 and c == 113: return acDocumentation
   if a == 255 and b1 == 255 and c == 255 and d == 255: return acBroadcast
   if a >= 224 and a <= 239: return acMulticast
   if a >= 240: return acReserved
@@ -278,6 +326,18 @@ proc classifyAddress*(ip: IpAddress): AddressClass =
     if b[0] == 0x20 and b[1] == 0x02:                 # 6to4 2002::/16
       return classifyV4([b[2], b[3], b[4], b[5]])
     if (b[0] and 0xe0) != 0x20: return acReserved     # outside 2000::/3
+    # Documentation: 2001:db8::/32 (RFC 3849) and 3fff::/20 (RFC 9637).
+    if b[0] == 0x20 and b[1] == 0x01 and b[2] == 0x0d and b[3] == 0xb8:
+      return acDocumentation
+    if b[0] == 0x3f and b[1] == 0xff and (b[2] and 0xf0) == 0:
+      return acDocumentation
+    # IETF Protocol Assignments 2001::/23 (RFC 2928), as 192.0.0.0/24 is for
+    # IPv4: Teredo 2001::/32 (RFC 4380, it embeds an IPv4 address and is
+    # not globally reachable), benchmarking 2001:2::/48 (RFC 5180), the
+    # retired ORCHID 2001:10::/28 (RFC 4843), and anycast and identifier
+    # blocks that are never an origin.
+    if b[0] == 0x20 and b[1] == 0x01 and (b[2] and 0xfe) == 0:
+      return acReserved
     acPublic
 
 proc systemResolve(host: string): seq[IpAddress] =
@@ -360,38 +420,154 @@ proc resolveLocation(base: OriginUrl; location: string): string =
   authority & dir & location
 
 when defined(ssl):
+  from std/openssl import SslPtr, ErrClearError, SSL_connect, SSL_get_error,
+    SSL_read, SSL_write, SSL_set_tlsext_host_name, SSL_ERROR_WANT_READ,
+    SSL_ERROR_WANT_WRITE
+  when defined(posix):
+    from std/posix import nil
+    from std/monotimes import getMonoTime, ticks
+
+  const MaxDiscoveryHead = 64 * 1024
+    ## bytes of an answer's head discovery reads at most
+
+  when not defined(nimDisableCertificateValidation) and not defined(windows):
+    from std/openssl import PX509, DLLUtilName, SSL_get_peer_certificate,
+      X509_check_host, X509_free
+
+    proc X509_check_ip_asc(cert: PX509; ipasc: cstring; flags: cuint): cint {.
+      cdecl, dynlib: DLLUtilName, importc.}
+      ## 1 when an iPAddress subject alternative name of ``cert`` is
+      ## ``ipasc``.
+
+  proc certificateNames(ssl: SslPtr; host: string): bool =
+    ## Whether the peer's certificate names ``host``: a DNS name as std/net
+    ## checks one, an address as an iPAddress name. std/net checks no name
+    ## for an address, and OpenSSL never matches one against the subject.
+    when defined(nimDisableCertificateValidation) or defined(windows):
+      result = true
+    else:
+      let cert = SSL_get_peer_certificate(ssl)
+      if cert.isNil:
+        return false
+      defer: X509_free(cert)
+      const AlwaysCheckSubject = 0x1.cuint # as std/net checks a DNS name
+      result =
+        if isIpAddress(host):
+          X509_check_ip_asc(cert, host.cstring, 0) == 1
+        else:
+          X509_check_host(cert, host.cstring, host.len.cint,
+            AlwaysCheckSubject, nil) == 1
+
+  when defined(posix):
+    proc awaitOrigin(ssl: SslPtr; fd: SocketHandle; ret: cint;
+                     untilTicks: int64) =
+      ## Waits until ``fd`` is ready for what the TLS call that returned
+      ## ``ret`` needs: TimeoutError once ``untilTicks`` passes, SslError
+      ## when the call failed for another reason.
+      let err = SSL_get_error(ssl, ret)
+      var p = posix.TPollfd(fd: cint(fd))
+      if err == SSL_ERROR_WANT_READ: p.events = posix.POLLIN
+      elif err == SSL_ERROR_WANT_WRITE: p.events = posix.POLLOUT
+      else: raiseSSLError()
+      while true:
+        let left = (untilTicks - getMonoTime().ticks) div 1_000_000
+        if left <= 0:
+          raise newException(TimeoutError, "no progress in time")
+        let n = posix.poll(addr p, 1, cint(left))
+        if n > 0:
+          return
+        if n < 0 and osLastError().cint != posix.EINTR:
+          raiseOSError(osLastError())
+
+    proc boundedExchange(ctx: SslContext; sock: Socket; host: string;
+                         request: string; ms: int): string =
+      ## ``request`` over TLS on the connected ``sock`` and the head of the
+      ## answer, all of it within ``ms``: the handshake of
+      ## ``wrapConnectedSocket``, run on a non-blocking descriptor because
+      ## std/net runs it, and reads a TLS record, blocking and without a
+      ## limit. The certificate must name ``host``.
+      let untilTicks = getMonoTime().ticks + int64(ms) * 1_000_000
+      ctx.wrapSocket(sock)
+      let ssl = sock.sslHandle
+      if not isIpAddress(host):
+        discard SSL_set_tlsext_host_name(ssl, host)
+      let fd = sock.getFd()
+      fd.setBlocking(false)
+      while true:
+        ErrClearError()
+        let r = SSL_connect(ssl)
+        if r == 1: break
+        awaitOrigin(ssl, fd, r, untilTicks)
+      if not certificateNames(ssl, host):
+        raise newException(SslError, "the certificate does not name " & host)
+      var sent = 0
+      while sent < request.len:
+        ErrClearError()
+        let n = SSL_write(ssl, cast[cstring](unsafeAddr request[sent]),
+          request.len - sent)
+        if n > 0: sent += n
+        else: awaitOrigin(ssl, fd, n, untilTicks)
+      var buf: array[4096, char]
+      while result.len < MaxDiscoveryHead and "\r\n\r\n" notin result and
+          "\n\n" notin result:
+        ErrClearError()
+        let n = SSL_read(ssl, addr buf[0], buf.len)
+        if n > 0:
+          let at = result.len
+          result.setLen(at + n)
+          copyMem(addr result[at], addr buf[0], n)
+        else:
+          let err = SSL_get_error(ssl, n)
+          if err != SSL_ERROR_WANT_READ and err != SSL_ERROR_WANT_WRITE:
+            break # the origin closed or failed: the head so far
+          awaitOrigin(ssl, fd, n, untilTicks)
+
   proc discoveryStatus(policy: EgressPolicy; u: OriginUrl;
                        connectTo: IpAddress): tuple[status: int;
                          location: string] =
     ## One discovery request over TLS to ``connectTo`` with ``u.host`` as the
     ## TLS name, without following redirects: the status and `Location`.
+    ## It completes within the stall limit or the origin is refused as
+    ## stalled; a peer whose certificate does not name ``u.host`` answers
+    ## nothing (status -1).
     let ctx = newContext(verifyMode = CVerifyPeer, caFile = policy.caFile)
     defer: ctx.destroyContext()
     let domain = if connectTo.family == IpAddressFamily.IPv6: AF_INET6
                  else: AF_INET
     let sock = newSocket(domain, SOCK_STREAM, IPPROTO_TCP)
-    defer: sock.close()
+    defer:
+      try: sock.close()
+      except CatchableError: discard # a TLS close on a non-blocking socket
+    let deadline = policy.limits.stallSeconds * 1000
     try:
       sock.connect($connectTo, Port(u.port), policy.limits.connectTimeoutMs)
-      ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
       let path = u.path.strip(leading = false, chars = {'/'}) &
         UploadPackDiscovery
       let hostHeader = (if ':' in u.host: "[" & u.host & "]" else: u.host) &
         (if u.explicitPort: ":" & $u.port else: "")
-      sock.send("GET " & path & " HTTP/1.1\r\nHost: " & hostHeader &
+      let request = "GET " & path & " HTTP/1.1\r\nHost: " & hostHeader &
         "\r\nUser-Agent: git/2 (reprobuild nimble generator)\r\n" &
-        "Accept: */*\r\nConnection: close\r\n\r\n")
-      let deadline = policy.limits.stallSeconds * 1000
-      let statusLine = sock.recvLine(timeout = deadline)
-      let parts = statusLine.split(' ')
+        "Accept: */*\r\nConnection: close\r\n\r\n"
+      var lines: seq[string]
+      when defined(posix):
+        for line in boundedExchange(ctx, sock, u.host, request,
+            deadline).split('\n'):
+          lines.add line.strip(leading = false, chars = {'\r'})
+      else:
+        ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
+        sock.send(request)
+        while lines.len < 101:
+          let line = sock.recvLine(timeout = deadline)
+          if line.len == 0 or line == "\r\n":
+            break
+          lines.add line
+      let parts = (if lines.len > 0: lines[0] else: "").split(' ')
       if parts.len < 2 or not parts[0].startsWith("HTTP/"):
         return (0, "")
       result.status = parseInt(parts[1])
-      var n = 0
-      while n < 100:
-        inc n
-        let line = sock.recvLine(timeout = deadline)
-        if line.len == 0 or line == "\r\n":
+      for i in 1 ..< min(lines.len, 101):
+        let line = lines[i]
+        if line.len == 0:
           break
         let c = line.find(':')
         if c > 0 and line[0 ..< c].toLowerAscii() == "location":

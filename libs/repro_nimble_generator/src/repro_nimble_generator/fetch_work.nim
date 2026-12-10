@@ -266,17 +266,29 @@ proc runSource(p: FetchPlan) {.gcsafe.} =
       answer.detail = failure
     else:
       let tree = readTree(p.git, repo, p.commit, p.subdir, p.limits)
-      let (facts, arch, nb) = sourceFacts(tree)
-      answer.state = anOk
-      answer.facts = facts
-      archive = arch
-      nimbleBytes = nb
-      if tree.hasGitlinks:
-        # The source object is composed from this tree and its submodules'
-        # (`source-compose`), so the tree itself is handed on.
-        answer.entries = tree.entries
-        answer.hasGitmodules = tree.hasGitmodules
-        blobs = encodeBlobs(tree.blobs, tree.gitmodules, tree.hasGitmodules)
+      let unsafe = gitDirEntry(tree.entries)
+      if unsafe.len > 0:
+        # A path a client may take for `.git` is never shipped, with or
+        # without submodules: git run in the client's tree would read it as
+        # its own directory. The version is not offered, as a composed one
+        # holding such a path is not.
+        let u = Unobtainable(path: unsafe, failure: sfUnsafePath,
+          detail: "entry " & unsafe.escape())
+        answer.state = anFailed
+        answer.detail = eventPhrase(u)
+        answer.unobtainable = @[u]
+      else:
+        let (facts, arch, nb) = sourceFacts(tree)
+        answer.state = anOk
+        answer.facts = facts
+        archive = arch
+        nimbleBytes = nb
+        if tree.hasGitlinks:
+          # The source object is composed from this tree and its
+          # submodules' (`source-compose`), so the tree itself is handed on.
+          answer.entries = tree.entries
+          answer.hasGitmodules = tree.hasGitmodules
+          blobs = encodeBlobs(tree.blobs, tree.gitmodules, tree.hasGitmodules)
   except IOError as e:
     answer.state = anFailed
     answer.detail = e.msg

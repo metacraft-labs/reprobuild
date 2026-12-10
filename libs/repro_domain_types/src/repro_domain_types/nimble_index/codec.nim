@@ -198,7 +198,7 @@ proc checkFreeText(s, field: string; maxLen: int; allowEmpty = false) =
     refuse(nrInvalidText, field & " is empty")
   if s.len > maxLen:
     refuse(nrBound, field & " is longer than " & $maxLen & " bytes")
-  if validateUtf8(s) != -1:
+  if validateUtf8Strict(s) != -1:
     refuse(nrInvalidText, field & " is not valid UTF-8")
   for r in s.runes:
     let v = int32(r)

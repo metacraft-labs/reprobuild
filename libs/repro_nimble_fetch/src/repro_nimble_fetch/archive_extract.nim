@@ -177,9 +177,9 @@ proc safeComponents(name: string): seq[string] =
   var n = name
   if n.endsWith("/"): n.setLen(n.len - 1)
   for part in n.split('/'):
-    if part.len == 0 or part == "." or part == "..":
+    if part.len == 0 or part == "." or part == ".." or isGitDirName(part):
       refusal(xrName, name, "the component " & part.escape() &
-        " is empty, `.` or `..`")
+        " is empty, `.`, `..` or a name a file system may take for `.git`")
     result.add part
 
 proc extractArchive*(archive: string; staging: string;
@@ -325,7 +325,11 @@ proc extractArchive*(archive: string; staging: string;
         " cannot come from a source tree")
   # Rule 5, over the whole tree: a link created inside staging is harmless
   # until something follows it, so it is judged against every member.
-  let isLink = proc(p: string): bool = written.getOrDefault(p) == '2'
+  # Links are matched whatever their letter case (`linkKey`): on a
+  # case-insensitive file system `a/UP` is the link `a/up`.
+  var linkKeys = initTable[string, bool]()
+  for (rel, _) in links: linkKeys[linkKey(rel)] = true
+  let isLink = proc(p: string): bool = p in linkKeys
   for (rel, target) in links:
     if linkVerdict(rel, target, isLink) == lvOutside:
       refusal(xrLinkOutside, rel, "the link's target " & target.escape() &
