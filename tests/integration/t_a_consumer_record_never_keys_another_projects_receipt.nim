@@ -2,32 +2,33 @@
 ## receipt.
 ##
 ## Under tarball tool provisioning a tool is realized by a provisioning edge
-## whose output is a receipt; the receipt's path is keyed by the provisioner,
-## the package selector, the declared executable and the host -- not by the
-## pin -- and it lives in the user-level tool store every project of the user
-## shares. An edge that uses the tool declares the receipt as an input, and
-## the engine puts the tool's directory on the edge's PATH from the tool
-## identity the resolution produced. Resolution and consumption are two
-## separate runs, so another project that pins the same package differently
-## can rewrite the shared receipt between them.
+## whose output is a receipt, and an edge that uses the tool declares that
+## receipt as an input. The engine puts the tool's directory on the edge's
+## PATH from the tool identity the resolution produced. Resolution and
+## consumption are two separate runs, and the tool store is shared by every
+## project of the user, so another project that pins the same package
+## differently can provision into that store between the two runs.
 ##
-## A cache record must identify what its output was built from. The
-## consumer's record therefore has to key the receipt of the realization
-## whose PATH the consumer ran with; it must never key bytes another project
-## wrote to the shared receipt while the consumer ran with this project's
-## tool. (Refusing such a run, or re-resolving it, also satisfies this.)
+## The property: whatever the consumer's record keys must describe the tool
+## the consumer actually ran with. Concretely, the receipt bytes the record
+## carries a digest of must name the same pin (archive digest) as the tool
+## the consumer found on its PATH. A run that is refused instead -- it fails
+## and writes no record and no cache entry -- also satisfies the property.
+## The test does not prescribe how: separate receipts per pin or per project,
+## a refusal or re-resolution when the receipt moved, or a PATH built from
+## the receipt the consumer hashes all pass it.
 ##
-## What is asserted, through the real tool resolver (`toolBuildIdentity`
-## under tarball provisioning), the real CLI projection of the tool identity
-## (`mkToolIdentityResolver`), the real engine (`runBuild`) and the record the
-## engine writes for the execution:
+## What is driven, through the real tool resolver (`toolBuildIdentity` under
+## tarball provisioning), the real CLI projection of the tool identity
+## (`mkToolIdentityResolver`), the real engine (`runBuild`) and the record
+## the engine writes for the execution:
 ##
 ##   * project A resolves its pin, project B resolves another pin of the same
-##     package into the same tool store, then A's consuming run executes:
-##     the consumer ran with A's tool, and its record keys A's receipt, not
-##     the bytes B left in the shared receipt;
-##   * control: the same sequence without B keys A's receipt, so a red first
-##     case cannot come from the fixture or from how the record is read.
+##     package into the same tool store, then A's consuming run executes;
+##     the pin its record keys must equal the pin it ran with;
+##   * control: the same with no project B, in a tool store of its own; the
+##     record keys A's receipt, which names A's pin, so a red first case
+##     cannot come from the fixture or from how the record is read.
 ##
 ## The interleaving is driven by the order of library calls -- the same two
 ## calls `repro build` makes (`toolBuildIdentity`, then `runBuild` with
@@ -35,9 +36,9 @@
 ## depends on timing.
 ##
 ## No mocks: the tool archives are real local files (`file://`, `raw`
-## archives, so no extractor is involved), realized into a real temporary
-## tool store. The consumer is a real process -- this test binary, re-entered
-## in its `fixture-consumer` mode -- that copies the tool it finds on its PATH
+## archives, so no extractor is involved), realized into real temporary tool
+## stores. The consumer is a real process -- this test binary, re-entered in
+## its `fixture-consumer` mode -- that copies the tool it finds on its PATH
 ## into its output and writes a Make depfile naming its input, so its read
 ## set is reported rather than monitored. The record is the one the engine
 ## writes beside the execution (its dependency-evidence file), decoded with
@@ -46,7 +47,7 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[os, strutils, tempfiles, unittest]
+import std/[json, options, os, strutils, tempfiles, unittest]
 
 import repro_build_engine
 import repro_cli_support
@@ -81,7 +82,7 @@ proc pinnedUse(version, url, sha256: string): InterfaceToolUse =
 proc identityFor(project: string; use: InterfaceToolUse; storeRoot: string):
     PathOnlyBuildIdentity =
   ## The project's tool resolution: realizes the tool through its
-  ## provisioning edge in the shared tool store.
+  ## provisioning edge in the given tool store.
   let artifact = ProjectInterfaceArtifact(projectInterface: ProjectInterface(
     projectName: project, packageName: project, toolUses: @[use]))
   toolBuildIdentity(artifact, tpmTarball, storeRoot = storeRoot)
@@ -109,6 +110,15 @@ when isMainModule:
       "\n")
     quit 0
 
+proc cleanup(root: string) =
+  ## Remove a tree that may hold read-only sealed prefixes.
+  if not dirExists(root):
+    return
+  for p in walkDirRec(root, yieldFilter = {pcFile, pcDir}):
+    try: setFilePermissions(p, {fpUserRead, fpUserWrite, fpUserExec})
+    except OSError: discard
+  removeDir(root)
+
 proc depfilePolicy(depfile: string): DependencyGatheringPolicy =
   DependencyGatheringPolicy(
     kind: dgRecognizedFormat,
@@ -120,11 +130,11 @@ proc depfilePolicy(depfile: string): DependencyGatheringPolicy =
           path: depfile, required: true)],
         completeness: decComplete)])
 
-proc resultFor(run: BuildRunResult; id: string): ActionResult =
+proc resultFor(run: BuildRunResult; id: string): Option[ActionResult] =
   for item in run.results:
     if item.id == id:
-      return item
-  raise newException(KeyError, "no result for " & id)
+      return some(item)
+  none(ActionResult)
 
 proc contentHash(scratch, name, text: string): LocalInvalidationHash =
   ## The local hash the record frame carries for a plain file holding
@@ -137,11 +147,18 @@ proc contentHash(scratch, name, text: string): LocalInvalidationHash =
   doAssert observed.hasLocalHash, "no local hash for " & path
   observed.localHash
 
+proc recordFiles(root: string): seq[string] =
+  ## Every action record under ``root``: the engine's dependency-evidence
+  ## files and the action cache's published records.
+  if not dirExists(root):
+    return
+  for path in walkDirRec(root):
+    if path.endsWith(".rbar") or path.endsWith(".rec"):
+      result.add(path)
+
 suite "a consumer's record never keys another project's receipt":
   putEnv("REPRO_CACHE_DISABLE", "1")
   let tempRoot = createTempDir("repro-receipt-across-projects-", "")
-  # The user-level tool store both projects share.
-  let storeRoot = tempRoot / "tool-store"
   let projectA = tempRoot / "project-a"
   let source = projectA / "input.txt"
   createDir(projectA)
@@ -150,7 +167,16 @@ suite "a consumer's record never keys another project's receipt":
   let pinB = writeRawTool(tempRoot / "pin-b", "#!/bin/sh\necho tool-B\n")
   let useA = pinnedUse("1.0", pinA.url, pinA.sha256)
   let useB = pinnedUse("2.0", pinB.url, pinB.sha256)
-  let receipt = tarballProvisioningEdges(useA, storeRoot).rootReceipt
+
+  proc pinName(digest: string): string =
+    if digest == pinA.sha256: "tool-A"
+    elif digest == pinB.sha256: "tool-B"
+    else: "unknown pin " & digest
+
+  proc ranWith(output: string): string =
+    if "echo tool-A" in output: "tool-A"
+    elif "echo tool-B" in output: "tool-B"
+    else: "no tool on PATH"
 
   proc consumerGraph(id: string): BuildGraph =
     let output = projectA / "out" / (id & ".txt")
@@ -166,69 +192,99 @@ suite "a consumer's record never keys another project's receipt":
     graph(@[consumer])
 
   proc consume(id: string; identity: PathOnlyBuildIdentity;
-               cacheRoot: string): BuildRunResult =
-    ## Project A's consuming run, with A's resolved tool identity.
+               cacheRoot: string): tuple[ok: bool; why: string] =
+    ## Project A's consuming run, with A's resolved tool identity. ``ok`` is
+    ## false when the engine refused or failed the consumer.
     var config = defaultBuildEngineConfig(cacheRoot,
       cacheRoot / "action-cache")
     config.bypassRunQuota = true
     config.maxParallelism = 1
     config.suppressTrace = true
     config.toolIdentityResolver = mkToolIdentityResolver(identity)
-    runBuild(consumerGraph(id), config)
+    try:
+      let item = runBuild(consumerGraph(id), config).resultFor(id)
+      if item.isNone:
+        return (false, "no result for " & id)
+      if item.get().status != asSucceeded:
+        return (false, "status " & $item.get().status)
+      (true, "")
+    except CatchableError as error:
+      (false, error.msg)
 
-  proc recordedReceipt(cacheRoot, id: string): FileFingerprint =
-    ## The receipt's entry in the record the engine wrote for ``id``.
+  proc keyedReceiptPin(cacheRoot, id, receiptPath: string;
+                       snapshots: openArray[string]): string =
+    ## The pin named by the receipt bytes whose digest the record for ``id``
+    ## carries: the bytes at ``receiptPath`` now, if they are the ones,
+    ## else whichever snapshot is.
     let evidence = dependencyEvidencePath(cacheRoot, id)
-    doAssert fileExists(evidence), "no record written at " & evidence
+    if not fileExists(evidence):
+      return "no record at " & evidence
     let raw = readFile(evidence)
     let record = decodeActionResultRecord(raw.toOpenArrayByte(0, raw.high))
+    var found = false
+    var keyed: FileFingerprint
     for input in record.inputs:
-      if input.path == receipt:
-        return input
-    raise newException(KeyError, "the record names no input " & receipt)
+      if input.path == receiptPath:
+        keyed = input
+        found = true
+    if not found:
+      return "the record keys no receipt at " & receiptPath
+    if not keyed.hasLocalHash:
+      return "the record keys the receipt without a content digest"
+    var candidates: seq[string] = @[]
+    if fileExists(receiptPath):
+      candidates.add(readFile(receiptPath))
+    for snapshot in snapshots:
+      candidates.add(snapshot)
+    for i, text in candidates:
+      if contentHash(tempRoot / "copies", id & "-" & $i, text) ==
+          keyed.localHash:
+        return pinName(parseJson(text){"digestValue"}.getStr())
+    "receipt bytes matching none of the known receipts"
 
-  test "B re-pins between A's resolution and A's consuming run":
+  test "B provisions another pin between A's resolution and A's consumer":
+    let storeRoot = tempRoot / "tool-store"
     let identityA = identityFor("project-a", useA, storeRoot)
     check identityA.profiles.len == 1
-    check identityA.profiles[0].provisioningReceipt == receipt
-    let receiptA = readFile(receipt)
+    let receiptA = identityA.profiles[0].provisioningReceipt
+    check receiptA.len > 0
+    let snapshotA = readFile(receiptA)
     # Project B, another pin of the same package, resolves into the same
-    # user-level tool store: same receipt path, other bytes.
+    # user-level tool store.
     let identityB = identityFor("project-b", useB, storeRoot)
-    check identityB.profiles[0].provisioningReceipt == receipt
-    let receiptB = readFile(receipt)
-    check receiptA != receiptB
+    let receiptB = identityB.profiles[0].provisioningReceipt
+    let snapshotB = readFile(receiptB)
+    checkpoint "A's receipt " & receiptA & "; B's receipt " & receiptB &
+      (if receiptA == receiptB: " (one shared path)" else: " (separate)")
+    checkpoint "B's provisioning " & (if readFile(receiptA) == snapshotA:
+      "left A's receipt as it was" else: "rewrote A's receipt")
 
     let cacheRoot = tempRoot / "cache-repinned"
-    let run = consume("consumer", identityA, cacheRoot)
-    let item = run.resultFor("consumer")
-    check item.status == asSucceeded
-    check receipt in item.evidence.declaredInputs
-    # The consumer ran with A's tool on its PATH.
-    let output = readFile(projectA / "out" / "consumer.txt")
-    checkpoint "consumer output: " & output
-    check "tool-A" in output
+    let outcome = consume("consumer", identityA, cacheRoot)
+    if not outcome.ok:
+      # A refusal satisfies the property, provided it published nothing.
+      checkpoint "the consumer was refused: " & outcome.why
+      check recordFiles(cacheRoot).len == 0
+    else:
+      let ran = ranWith(readFile(projectA / "out" / "consumer.txt"))
+      let keyed = keyedReceiptPin(cacheRoot, "consumer", receiptA,
+        [snapshotA, snapshotB])
+      checkpoint "the consumer ran with " & ran & "; its record keys " &
+        "the receipt of " & keyed
+      check ran in ["tool-A", "tool-B"]
+      check keyed == ran
 
-    let keyed = recordedReceipt(cacheRoot, "consumer")
-    check keyed.hasLocalHash
-    let hashA = contentHash(tempRoot / "copies", "receipt-a", receiptA)
-    let hashB = contentHash(tempRoot / "copies", "receipt-b", receiptB)
-    checkpoint "the record keys " & (if keyed.localHash == hashB:
-      "project B's receipt" elif keyed.localHash == hashA:
-      "project A's receipt" else: "neither receipt")
-    check keyed.localHash != hashB
-    check keyed.localHash == hashA
-
-  test "control: without B the record keys A's receipt":
+  test "control: with no other project the record keys A's pin":
+    let storeRoot = tempRoot / "tool-store-control"
     let identityA = identityFor("project-a", useA, storeRoot)
-    let receiptA = readFile(receipt)
+    let receiptA = identityA.profiles[0].provisioningReceipt
+    check parseJson(readFile(receiptA)){"digestValue"}.getStr() == pinA.sha256
     let cacheRoot = tempRoot / "cache-control"
-    let run = consume("control", identityA, cacheRoot)
-    check run.resultFor("control").status == asSucceeded
-    check "tool-A" in readFile(projectA / "out" / "control.txt")
-    let keyed = recordedReceipt(cacheRoot, "control")
-    check keyed.hasLocalHash
-    check keyed.localHash ==
-      contentHash(tempRoot / "copies", "receipt-a", receiptA)
+    let outcome = consume("control", identityA, cacheRoot)
+    checkpoint "control outcome: " & (if outcome.ok: "ran" else: outcome.why)
+    check outcome.ok
+    let ran = ranWith(readFile(projectA / "out" / "control.txt"))
+    check ran == "tool-A"
+    check keyedReceiptPin(cacheRoot, "control", receiptA, []) == "tool-A"
 
-  removeDir(tempRoot)
+  cleanup(tempRoot)
