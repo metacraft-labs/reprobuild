@@ -22501,6 +22501,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_home_apply_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/home-apply/t_e2e_stow_copy_is_recopied_when_its_source_changes.nim",
+    binary: "build/test-bin/t_e2e_stow_copy_is_recopied_when_its_source_changes",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_home_apply_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/home-apply/t_e2e_stow_discovery_order_is_deterministic.nim",
     binary: "build/test-bin/t_e2e_stow_discovery_order_is_deterministic",
     defines: @[],

@@ -1983,7 +1983,8 @@ proc previewStowItem(profileDir, homeDir: string;
   ## (target exists as a regular file / wrong link)? Performs ONLY
   ## reads — never touches the filesystem. `recordedStow` is the current
   ## generation's stow records by target path: a target that is still the
-  ## link (or copy) recorded there from another source is replaced, as the
+  ## link (or copy) recorded there from another source, or the copy
+  ## recorded from this source before it changed, is replaced, as the
   ## apply does (`stow.isRecordedStowTarget`).
   result.category = "stow"
   result.name = entry.targetAbsolutePath
@@ -1992,8 +1993,13 @@ proc previewStowItem(profileDir, homeDir: string;
   if target in recordedStow and
       isRecordedStowTarget(target, source, recordedStow[target]):
     result.action = piaLink
-    result.detail = "would replace what the current generation " &
-      "recorded (-> " & recordedStow[target].stowSource & ") with -> " & source
+    result.detail =
+      if recordedStow[target].stowSource == source:
+        "would replace the copy the current generation recorded with " &
+          "the changed source -> " & source
+      else:
+        "would replace what the current generation recorded (-> " &
+          recordedStow[target].stowSource & ") with -> " & source
     return
   if not fileExists(extendedPath(target)) and not symlinkExists(extendedPath(target)) and
      not dirExists(extendedPath(target)):
@@ -3425,10 +3431,10 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
           let recorded = toRecorded(rb)
           if handedToStow(recorded, handoverDesired, stowIds, opts.homeDir):
             discard removeUnchangedUserFile(recorded)
-      # A path whose stow file now comes from another package: the link (or
-      # copy) the current generation recorded there, if still unchanged, is
-      # its own and is replaced, not refused as drift
-      # (`stow.isRecordedStowTarget`).
+      # A path whose stow file now comes from another package, or was copied
+      # and has changed since: the link (or copy) the current generation
+      # recorded there, if still unchanged, is its own and is replaced, not
+      # refused as drift (`stow.isRecordedStowTarget`).
       var recordedStow = initTable[string, GeneratedFile]()
       if prevManifest.isSome:
         for gf in prevManifest.get.generatedFiles:

@@ -58,6 +58,12 @@
 ##       and the target is replaced).
 ##   The copy fallback obeys the same rule: a pre-existing differing
 ##   file is never overwritten without the drift gate.
+##   What the current generation itself wrote at a target, and nobody
+##   has changed since, is not pre-existing: when it is no longer current
+##   the apply releases it before this runs (`releaseRecordedStowTarget`)
+##   -- the link or copy of a stow file that moved to another package,
+##   and the copy of a stow file whose source was edited (a copy does not
+##   follow its source the way a link does).
 ##
 ## M76 — plan/apply consistency:
 ##   `stowTargetMatchesSource` is the SINGLE byte-identical predicate.
@@ -394,14 +400,24 @@ proc isRecordedStowTarget*(target, desiredSource: string;
   ## package, or a path a host's activity selection hands from one package
   ## to another; reprobuild-pm issue
   ## 2026-10-19-home-apply-refuses-a-stow-file-moved-to-another-package).
-  ## Anything else at the path stays drift. Read-only; junctions are not
+  ##
+  ## The same holds for a copy recorded from `desiredSource` itself once
+  ## that source holds other bytes than the copy: a copy does not follow its
+  ## source the way a link does, so it is the apply that brings an edited
+  ## source's new content to `$HOME`. A copy that still holds its source's
+  ## bytes is current and stays (the materializer's cache-hit), and a link
+  ## to `desiredSource` is never replaced.
+  ##
+  ## Anything else at the path stays drift -- among it a copy the user
+  ## edited, whatever happened to its source. Read-only; junctions are not
   ## considered (their identity is the directory, not the file).
-  if rec.stowSource.len == 0 or rec.stowSource == desiredSource:
+  if rec.stowSource.len == 0:
     return false
+  let sameSource = rec.stowSource == desiredSource
   try:
     case rec.ownershipPolicy
     of gfoStowSymlink:
-      if not symlinkExists(extendedPath(target)):
+      if sameSource or not symlinkExists(extendedPath(target)):
         return false
       return linkPointsAtSource(target, rec.stowSource) or
         linkTextNames(target, rec.stowSource)
@@ -413,7 +429,15 @@ proc isRecordedStowTarget*(target, desiredSource: string;
       var buf = newSeq[byte](raw.len)
       for i, ch in raw:
         buf[i] = byte(ord(ch))
-      return digestBytes(buf) == rec.postWriteDigest
+      if digestBytes(buf) != rec.postWriteDigest:
+        return false
+      if not sameSource:
+        return true
+      # The copy of `desiredSource` itself is stale only once the source's
+      # bytes differ from it -- the raw comparison `stowTargetMatchesSource`
+      # makes, so whatever is not released here is the materializer's
+      # cache-hit. A source that cannot be read raises, and the copy stays.
+      return readFile(extendedPath(desiredSource)) != raw
     else:
       return false
   except OSError, IOError:

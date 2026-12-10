@@ -1882,6 +1882,7 @@ tests/e2e/home-apply/t_e2e_repro_home_apply_fresh_install.nim	nim	2
 tests/e2e/home-apply/t_e2e_repro_home_apply_noop.nim	nim	2
 tests/e2e/home-apply/t_e2e_repro_home_apply_partial_recovery.nim	nim	2
 tests/e2e/home-apply/t_e2e_stow_auto_discovery_and_materialization.nim	nim	3
+tests/e2e/home-apply/t_e2e_stow_copy_is_recopied_when_its_source_changes.nim	nim	2
 tests/e2e/home-apply/t_e2e_stow_discovery_order_is_deterministic.nim	nim	3
 tests/e2e/home-apply/t_e2e_stow_file_moved_to_another_package.nim	nim	2
 tests/e2e/home-apply/t_e2e_stow_suppression_and_warnings.nim	nim	2
