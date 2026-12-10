@@ -13045,6 +13045,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_profile_compile_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_profile_compile/tests/t_addon_and_home_adapter_carry_declarations.nim",
+    binary: "build/test-bin/t_addon_and_home_adapter_carry_declarations",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_profile_compile_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_profile_compile/tests/t_addon_apt_closure_system_unit.nim",
     binary: "build/test-bin/t_addon_apt_closure_system_unit",
     defines: @[],
