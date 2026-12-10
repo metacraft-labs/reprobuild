@@ -358,7 +358,10 @@ template linuxGsettings*(targetResources: var seq[ResourceIntent];
   ## `string` (`"prefer-dark"`), a `bool`, an `int` (an `i` key), a
   ## `float` (a `d` key) or a list of strings (an `as` key,
   ## `@["a", "b"]`). It is written as the GVariant text `gsettings get`
-  ## prints back, so a converged key plans as a no-op.
+  ## prints back, so a converged key plans as a no-op. The one exception
+  ## is a string holding a Unicode format character (such as U+200B) or
+  ## an unassigned code point: GLib prints that character escaped, so the
+  ## key reads as changed on every plan.
   ##
   ## `path` selects the instance of a relocatable schema (a per-keybinding
   ## schema, for example): its dconf path, beginning and ending with `/`.

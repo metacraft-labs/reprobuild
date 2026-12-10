@@ -922,30 +922,96 @@ proc declaredValue(profilePath: string; entry: IntentNode;
     "supported type; expected a string (\"...\"), true or false, an " &
     "integer, a decimal number, or a list of strings ([\"a\", \"b\"])")
 
+proc gvariantPrintedString(s: string): string =
+  ## `s` as GLib prints a GVariant string (`g_variant_print`, which is what
+  ## `gsettings get` shows). It is single-quoted, or double-quoted when `s`
+  ## contains a `'`. The quote in use and `\` are backslash-escaped. A
+  ## control character becomes `\a` `\b` `\f` `\n` `\r` `\t` `\v` or
+  ## `\u00XX`. GLib also escapes Unicode format characters (U+00AD,
+  ## U+200B, ...) and unassigned code points as `\uXXXX`; this keeps them
+  ## verbatim, so a value that carries one still reads back differently.
+  let quote = if '\'' in s: '"' else: '\''
+  result = newStringOfCap(s.len + 2)
+  result.add quote
+  var i = 0
+  while i < s.len:
+    let c = s[i]
+    if c == quote or c == '\\':
+      result.add '\\'
+      result.add c
+      inc i
+    elif ord(c) < 0x20 or ord(c) == 0x7f:
+      result.add '\\'
+      case c
+      of '\a': result.add 'a'
+      of '\b': result.add 'b'
+      of '\f': result.add 'f'
+      of '\n': result.add 'n'
+      of '\r': result.add 'r'
+      of '\t': result.add 't'
+      of '\v': result.add 'v'
+      else: result.add "u" & toHex(ord(c), 4).toLowerAscii
+      inc i
+    elif c == '\xC2' and i + 1 < s.len and ord(s[i + 1]) in 0x80 .. 0x9f:
+      # A C1 control character, U+0080 .. U+009F.
+      result.add "\\u" & toHex(ord(s[i + 1]), 4).toLowerAscii
+      i += 2
+    else:
+      result.add c
+      inc i
+  result.add quote
+
+proc gvariantPrintedDouble(f: float): string =
+  ## `f` as GLib prints a GVariant double: C's `%.17g`
+  ## (`g_ascii_dtostr`), plus `.0` when that shows neither a `.` nor an
+  ## exponent. So 1.1 prints as `1.1000000000000001` and 2 as `2.0`.
+  # `formatBiggestFloat` formats with `%#.17g`, which keeps the trailing
+  # zeros `%.17g` drops; drop them from the mantissa here.
+  let s = formatBiggestFloat(f, ffDefault, 17)
+  let e = s.find({'e', 'E'})
+  var mantissa = if e >= 0: s[0 ..< e] else: s
+  let exponent = if e >= 0: s[e .. ^1] else: ""
+  if '.' in mantissa:
+    while mantissa.endsWith('0'):
+      mantissa.setLen(mantissa.len - 1)
+    if mantissa.endsWith('.'):
+      mantissa.setLen(mantissa.len - 1)
+  result = mantissa & exponent
+  if not result.contains({'.', 'e', 'E', 'n', 'N'}):
+    result.add ".0"
+
 proc gsettingsValueLiteral(profilePath: string; entry: IntentNode): string =
   ## The GVariant text `gsettings set` takes for the entry's typed `value`,
-  ## spelled as `gsettings get` prints it back (`'prefer-dark'`, `true`,
-  ## `42`, `1.5`, `['a', 'b']`). The planner compares that printout with
-  ## this text, so a string must arrive quoted: the bare word `gsettings
-  ## set` would also accept for a string key prints back as `'word'` and
-  ## would read as drift after every apply.
+  ## spelled exactly as `gsettings get` prints it back: `'prefer-dark'`,
+  ## `"it's"`, `true`, `42`, `1.1000000000000001`, `['a', 'b']` and
+  ## `@as []`. The planner compares that printout with this text byte for
+  ## byte. Any other spelling `gsettings set` also accepts (a bare word,
+  ## `'it\'s'`, `1.1`, `[]`) would therefore read as drift after every
+  ## apply.
   let v = declaredValue(profilePath, entry, "value")
   case v.kind
   of dvString:
-    encodeGVariant(GVariantValue(kind: gvkString, strVal: v.s))
+    gvariantPrintedString(v.s)
   of dvBool:
-    encodeGVariant(GVariantValue(kind: gvkBool, boolVal: v.b))
+    (if v.b: "true" else: "false")
   of dvInt:
     if v.i < BiggestInt(low(int32)) or v.i > BiggestInt(high(int32)):
       resourceProfileError(profilePath, entry.resourceHeaderLine,
         "resource `linux.gsettings " & entry.resourceAddress &
         "` has an integer value " & $v.i & " outside the int32 range " &
         "of a GSettings `i` key")
-    encodeGVariant(GVariantValue(kind: gvkInt32, intVal: int32(v.i)))
+    $int32(v.i)
   of dvFloat:
-    encodeGVariant(GVariantValue(kind: gvkDouble, dblVal: v.f))
+    gvariantPrintedDouble(v.f)
   of dvStringList:
-    encodeGVariant(GVariantValue(kind: gvkStringArray, arrVal: v.items))
+    if v.items.len == 0:
+      # GLib names the type of an empty array, which it cannot infer.
+      "@as []"
+    else:
+      var parts: seq[string] = @[]
+      for item in v.items:
+        parts.add gvariantPrintedString(item)
+      "[" & parts.join(", ") & "]"
 
 proc quoteDefaultsString(s: string): string =
   ## A double-quoted `defaults` string, `\` and `"` escaped: the driver's

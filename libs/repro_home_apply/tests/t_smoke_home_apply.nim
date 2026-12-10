@@ -357,6 +357,35 @@ suite "Home-apply smoke: typed preference values":
       path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
       key = "binding"
       value = "<Ctrl><Alt>t"
+    linux.gsettings mouseSpeed:
+      schema = "org.gnome.desktop.peripherals.mouse"
+      key = "speed"
+      value = 0.1
+    linux.gsettings magnification:
+      schema = "org.gnome.desktop.a11y.magnifier"
+      key = "mag-factor"
+      value = 2.0
+    linux.gsettings touchpadSpeed:
+      schema = "org.gnome.desktop.peripherals.touchpad"
+      key = "speed"
+      value = 1e-05
+    linux.gsettings terminalName:
+      schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+      path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/"
+      key = "name"
+      value = "Bob's \"quick\" terminal"
+    linux.gsettings xkbOptions:
+      schema = "org.gnome.desktop.input-sources"
+      key = "xkb-options"
+      value = []
+    linux.gsettings extensions:
+      schema = "org.gnome.shell"
+      key = "enabled-extensions"
+      value = ["dash@example.org", "Bob's@example.org"]
+""" & "    linux.gsettings titlebarFont:\n" &
+      "      schema = \"org.gnome.desktop.wm.preferences\"\n" &
+      "      key = \"titlebar-font\"\n" &
+      "      value = \"Sans\tBold \\\\ 11\"\n" & """
     macos.userDefault dockAutohide:
       domain = "com.apple.dock"
       key = "autohide"
@@ -373,7 +402,7 @@ suite "Home-apply smoke: typed preference values":
 """)
     let desired = parseProfileResources(loadProfile(path),
       SmokeDir / "prefs-home", "smoke-host")
-    check desired.resources.len == 9
+    check desired.resources.len == 16
     let scheme = desired.resources["colorScheme"]
     check scheme.kind == rkLinuxGsettings
     check scheme.gsettingsSchema == "org.gnome.desktop.interface"
@@ -390,6 +419,23 @@ suite "Home-apply smoke: typed preference values":
     check binding.gsettingsPath ==
       "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
     check binding.gsettingsValueLiteral == "'<Ctrl><Alt>t'"
+    # GLib prints a double with 17 significant digits (`%.17g`) and a `.0`
+    # when that has no point; a string holding a `'` in double quotes,
+    # escaping the quote in use, `\` and control characters; and an empty
+    # array with its type. These are the texts `gsettings get` printed for
+    # each value under GLib 2.80.
+    check desired.resources["mouseSpeed"].gsettingsValueLiteral ==
+      "0.10000000000000001"
+    check desired.resources["magnification"].gsettingsValueLiteral == "2.0"
+    check desired.resources["touchpadSpeed"].gsettingsValueLiteral ==
+      "1.0000000000000001e-05"
+    check desired.resources["terminalName"].gsettingsValueLiteral ==
+      "\"Bob's \\\"quick\\\" terminal\""
+    check desired.resources["xkbOptions"].gsettingsValueLiteral == "@as []"
+    check desired.resources["extensions"].gsettingsValueLiteral ==
+      "['dash@example.org', \"Bob's@example.org\"]"
+    check desired.resources["titlebarFont"].gsettingsValueLiteral ==
+      "'Sans\\tBold \\\\ 11'"
     let dock = desired.resources["dockAutohide"]
     check dock.kind == rkMacosUserDefault
     check dock.defaultsDomain == "com.apple.dock"
