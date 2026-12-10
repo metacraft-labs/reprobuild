@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3516,
-    "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 884,
+    "nimTestBinaries": 3517,
+    "pureUnitConsolidationGroups": 104,
+    "pureUnitTests": 885,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3580
+    "testEntries": 3581
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -329,6 +329,19 @@
         "libs/repro_daemon_core/tests/t_daemon_deferral_log_is_bounded.nim",
         "libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim",
         "libs/repro_daemon_core/tests/t_daemon_status_binary_identity.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_diagnostics"
+      ],
+      "owner": "libs/repro_diagnostics",
+      "sources": [
+        "libs/repro_diagnostics/tests/t_diagnostic_carries_its_id_and_message.nim",
+        "libs/repro_diagnostics/tests/t_severity_levels_rank_info_warning_error.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1976,7 +1989,7 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 884,
+      "pure unit": 885,
       "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2210,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3516,
+    "nimTestBinaryCount": 3517,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3580
+    "testEntryCount": 3581
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20670,6 +20683,23 @@
       "source": "libs/repro_diagnostics/tests/t_diagnostic_carries_its_id_and_message.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_severity_levels_rank_info_warning_error",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_diagnostics"
+      ],
+      "owner": "libs/repro_diagnostics",
+      "requiresReproBinary": false,
+      "source": "libs/repro_diagnostics/tests/t_severity_levels_rank_info_warning_error.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
