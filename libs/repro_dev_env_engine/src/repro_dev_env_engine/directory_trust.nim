@@ -206,7 +206,8 @@ proc nimTokens(src: string; asCode: bool): seq[Tok] =
   ## literals skipped, line ends kept. With `asCode` the text of comments
   ## and literals is read as code instead, the way a source filter such as
   ## `stdtmpl` reads `#import m`.
-  var i = 0
+  # The Nim lexer skips a byte order mark at the start of a file.
+  var i = if src.startsWith("\xEF\xBB\xBF"): 3 else: 0
   while i < src.len:
     let c = src[i]
     case c

@@ -149,6 +149,10 @@ suite "dev-env directory trust follows every local module the recipe imports":
     check trustAfterEdit("import ##[ note ]## d / m # trailing\n",
       "d/m.nim") == dtRecipeChanged
 
+  test "an import on the first line after a byte order mark revokes trust":
+    check trustAfterEdit("\xEF\xBB\xBFimport d / m\n", "d/m.nim") ==
+      dtRecipeChanged
+
   test "a statement after a character or string literal revokes trust":
     check trustAfterEdit("discard '\"'; import d / m\n", "d/m.nim") ==
       dtRecipeChanged
