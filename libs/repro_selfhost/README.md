@@ -122,6 +122,28 @@ Run from the repo root via `just test`.
   `decideHandOver`, and the exact environment a hand-over passes on.
 - `t_self_store_root_matches_the_store` — the launcher and the store resolve
   the same store root, including where both refuse.
+- `t_each_pin_is_read_for_its_own_package_and_project` — an empty project
+  root is no project wherever the process runs; `projectPinsFor` reports
+  each pin for its own package and lock; an empty coordinate is not
+  addressable rather than tampered; a VCS entry named `reprobuild` is not a
+  pin; the archive, the remedy and the tamper diagnosis a pin carries.
+- `t_a_pin_root_and_prefix_are_named_by_arithmetic` — a pin root names one
+  project however its path is spelled; the compiler's prefix id; a 16-hex
+  prefix an older build installed is found; the receipt names the adapter,
+  image and lock identity.
+- `t_the_hand_over_recognizes_the_pinned_image_by_identity` — exit codes 70
+  and 72; a bare identity runs here; residency needs both images; a symlink
+  to the pinned engine is the pinned engine; `applyEnvEdits`.
+- `t_an_install_refuses_an_image_it_could_not_run` — each missing program
+  and argument is refused through both install entry points; the result
+  names the prefix the pin resolves to, and a second install finds it.
+- `t_a_pin_root_holds_only_what_its_project_pins` — attach, re-attach and
+  drop; a pin to an uninstalled or tampered version holds nothing; a root
+  of another kind is left alone; only the self-host adapter's prefixes are
+  listed.
+
+The mutation pass these tests were written against is recorded in
+[`docs/mutation-registers/2026-12-10-repro-selfhost.md`](../../docs/mutation-registers/2026-12-10-repro-selfhost.md).
 
 The launcher itself is driven end to end by
 `tests/integration/t_the_resolving_launcher_execs_the_pinned_image`, and the
