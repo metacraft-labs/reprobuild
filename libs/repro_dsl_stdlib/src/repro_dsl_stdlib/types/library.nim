@@ -56,17 +56,20 @@ type
       ## puts the library, not a directory any edge of this build writes,
       ## so a link never searches it.
     linkDir*: string
-      ## The directory the library is written in by this build: the
-      ## directory of ``install.outputs[0]``, where ``linkTimeName`` writes
-      ## the link-time symlink too (``lib``, or ``lib@<triple>`` under a
-      ## zig target). Every per-compiler link with this library in its
-      ## ``deps`` passes it as ``-L``, so the ``-l`` names its ``api.links``
-      ## declares find the file there (on an ELF target, where the file or
-      ## its link-time symlink is ``lib<soname>.so``)
-      ## (Reprobuild-Standard-Library.md, "Typed-value layer",
-      ## ``LinkOptions``). Only ``c_library`` and ``nim_library`` set it;
-      ## it is empty for every other ``Library`` (the meson, cmake and
-      ## autotools slices), and a link then adds no ``-L`` for it.
+      ## The directory, relative to the link's working directory, in which
+      ## the library's own edges leave it. For ``c_library`` and
+      ## ``nim_library`` it is the directory of ``install.outputs[0]``,
+      ## where ``linkTimeName`` writes the link-time symlink too (``lib``,
+      ## or ``lib@<triple>`` under a zig target). For the meson, cmake and
+      ## autotools slices it is the staged install's library directory:
+      ## ``installPrefix`` under the package's install destdir. Every
+      ## per-compiler link with this library in its ``deps`` passes it as
+      ## ``-L``, so the ``-l`` names its ``api.links`` declares find the
+      ## file there (on an ELF target, where the file or its link-time
+      ## symlink is ``lib<soname>.so``) rather than an unrelated library on
+      ## the host's default search path (Reprobuild-Standard-Library.md,
+      ## "Typed-value layer", ``LinkOptions``). Where it is empty (a
+      ## hand-built ``Library``, the cargo slice) a link adds no ``-L``.
 
 proc sharedLibrarySoname*(soname, sover: string): string =
   ## The full ELF SONAME of a shared library whose ``api:`` block

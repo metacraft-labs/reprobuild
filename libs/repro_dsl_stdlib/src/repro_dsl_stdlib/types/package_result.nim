@@ -238,6 +238,48 @@ proc componentPath(components: Table[string, string]; name: string): string =
     return components[name]
   name
 
+proc stagedLinkDir*(destRoot, installPrefix, projectRoot: string): string =
+  ## The directory a link searches for a library a staged install put at
+  ## ``installPrefix`` under ``destRoot``, as seen from the link's working
+  ## directory, the recipe root ``projectRoot`` (empty outside a provider).
+  ##
+  ## In a provider the meson and cmake constructors hand their tools an
+  ## absolute destdir under the project root. Edges run at that root, so
+  ## such a directory is given relative to it, as ``c_library`` gives its
+  ## ``lib``: the link's argv, and with it the link's identity, then names
+  ## no path of the host the recipe was evaluated on. A directory outside
+  ## the root stays absolute.
+  result = destRoot / installPrefix
+  if projectRoot.len > 0 and result.isAbsolute:
+    let rel = relativePath(result, projectRoot)
+    if rel.len > 0 and rel != "." and not rel.startsWith(".."):
+      result = rel
+
+proc stagedLibrary(installEdge: BuildActionDef; destRoot: string;
+                   components: Table[string, string]): Library =
+  ## The ``Library`` a staged-install slice returns: produced by
+  ## ``installEdge``, installed under the ``"library"`` component
+  ## (``installPrefix``, relative to the destdir), and linked from that
+  ## component under ``destRoot``, the directory the install edge stages
+  ## into (``stagedLinkDir``).
+  ##
+  ## ``linkDir`` is what a per-compiler link passes as ``-L`` for a dep;
+  ## ``installPrefix`` alone is relative to a destdir and names no
+  ## directory the link can search, so without ``linkDir`` the link's
+  ## ``-l`` would find nothing, or an unrelated library of the same name
+  ## on the host's default search path.
+  let installPrefix = componentPath(components, "library")
+  result = newLibrary(install = installEdge, installPrefix = installPrefix)
+  result.linkDir = stagedLinkDir(destRoot, installPrefix,
+                                 activeProviderProjectRoot())
+
+proc autotoolsDestRoot(r: AutotoolsPackageResult): string =
+  ## ``make install DESTDIR=<destdir>`` runs from ``buildDir``, so the
+  ## staged tree is ``<buildDir>/<destdir>`` from the recipe root (the
+  ## same root the stage-copy and install-mirror actions read).
+  if r.buildDir.len > 0: r.buildDir / r.destdir
+  else: r.destdir
+
 # Forward declarations — ``emitAutotoolsStageCopy`` /
 # ``emitInstallTreeMirror`` are defined below in the stage-copy helpers
 # section but are referenced by the meson slicing methods above.
@@ -298,9 +340,7 @@ proc library*(r: MesonPackageResult; name: string): Library =
   # M9.R.14e.2 — install-tree mirror (see executable() above).
   emitInstallTreeMirror(r.installEdge, "", r.destdir,
     currentOwningPackage(), "meson")
-  newLibrary(
-    install = r.installEdge,
-    installPrefix = componentPath(r.components, "library"))
+  stagedLibrary(r.installEdge, r.destdir, r.components)
 
 proc executableAlias*(r: MesonPackageResult; aliasName, sourceName: string):
     Executable =
@@ -383,9 +423,7 @@ proc library*(r: CmakePackageResult; name: string): Library =
     currentOwningPackage(), "library", name)
   emitInstallTreeMirror(r.installEdge, "", r.destdir,
     currentOwningPackage(), "cmake")
-  newLibrary(
-    install = r.installEdge,
-    installPrefix = componentPath(r.components, "library"))
+  stagedLibrary(r.installEdge, r.destdir, r.components)
 
 proc files*(r: CmakePackageResult; name: string): BuildActionDef =
   discard componentPath(r.components, name)
@@ -2261,9 +2299,7 @@ proc library*(r: AutotoolsPackageResult; name: string): Library =
     r.postInstallDependencyPolicy)
   emitInstallTreeMirror(r.installEdge, r.buildDir, r.destdir,
     currentOwningPackage(), "autotools", r.postInstallDependencyPolicy)
-  newLibrary(
-    install = r.installEdge,
-    installPrefix = componentPath(r.components, "library"))
+  stagedLibrary(r.installEdge, autotoolsDestRoot(r), r.components)
 
 proc libraryAlias*(r: AutotoolsPackageResult; aliasName, sourceName: string):
     Library =
@@ -2275,9 +2311,7 @@ proc libraryAlias*(r: AutotoolsPackageResult; aliasName, sourceName: string):
     r.postInstallDependencyPolicy, sourceName = sourceName)
   emitInstallTreeMirror(r.installEdge, r.buildDir, r.destdir,
     currentOwningPackage(), "autotools", r.postInstallDependencyPolicy)
-  newLibrary(
-    install = r.installEdge,
-    installPrefix = componentPath(r.components, "library"))
+  stagedLibrary(r.installEdge, autotoolsDestRoot(r), r.components)
 
 proc files*(r: AutotoolsPackageResult; name: string): BuildActionDef =
   discard componentPath(r.components, name)

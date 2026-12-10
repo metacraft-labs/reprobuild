@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
+    "nimTestBinaries": 3516,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1977,7 +1977,7 @@
       "integration": 2023,
       "platform/destructive": 216,
       "pure unit": 883,
-      "unclassified": 424
+      "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20727,6 +20727,24 @@
       "source": "libs/repro_distributed_worker/tests/t_signer_closes_after_its_early_returns.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_staged_install_library_links_from_its_install_directory",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_a_staged_install_library_links_from_its_install_directory.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

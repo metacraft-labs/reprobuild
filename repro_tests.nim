@@ -6877,6 +6877,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_distributed_worker_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_a_staged_install_library_links_from_its_install_directory.nim",
+    binary: "build/test-bin/t_a_staged_install_library_links_from_its_install_directory",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_dsl_stdlib_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_addon_apt_closure.nim",
     binary: "build/test-bin/t_addon_apt_closure",
     defines: @[],
