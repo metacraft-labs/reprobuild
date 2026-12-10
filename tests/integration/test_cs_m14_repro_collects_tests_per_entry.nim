@@ -53,7 +53,9 @@
 ## nim-entrypoints is found as this repository's `config.nims` finds it (the
 ## `../nim-entrypoints` checkout, else `$ENTRYPOINTS_SRC`;
 ## `REPRO_SIBLING_POLICY=pin` takes `$ENTRYPOINTS_SRC` even when the checkout
-## exists), and must be one that has `-d:entrypointsTest`.
+## exists), and must be one that has `-d:entrypointsTest`; the
+## nim-exec-protocols it imports likewise (`../nim-exec-protocols`, else
+## `$EXEC_PROTOCOLS_SRC`).
 ##
 ## MOCKS: none in the positive cases. The real `repro` of this build compiles
 ## the fixture's recipe, compiles the test binary with the real Nim, runs the
@@ -86,13 +88,13 @@ const
     "  suite \"block\":\n    test \"framework\":\n" &
     "      echo \"CSM14MARKER framework\"\n"
     ## A `tests:` block of one test, listed as `block::framework`. Its
-    ## framework is the two templates above, not `std/unittest`: the Nim this
-    ## repository's dev shell provides is a fork whose `std/unittest` points
-    ## descriptor 1 at standard error at start-up whenever the arguments hold
-    ## `--list`, so a binary importing it answers `--entrypoint=tests --list`
-    ## on standard error and the listing edge reads no tests. nim-entrypoints
-    ## finds a block's tests by their `suite`/`test` syntax, so any framework
-    ## of that shape is listed and guarded the same way.
+    ## framework is the two templates above, not `std/unittest`, so the case
+    ## does not depend on which `std/unittest` the dev shell's Nim carries
+    ## (the codetracer fork before `4fda9ccd` pointed descriptor 1 at
+    ## standard error whenever the arguments held `--list`, and its later
+    ## revisions read arguments differently again). nim-entrypoints finds a
+    ## block's tests by their `suite`/`test` syntax, so any framework of that
+    ## shape is listed and guarded the same way.
   ReuseStatuses = ["asUpToDate", "asCacheHit"]
   ReuseDecisions = ["cdHit", "cdHybridCutoff"]
 
@@ -105,6 +107,17 @@ proc entrypointsSrc(): string =
     return pinned
   let sibling = ReprobuildRepoRoot.parentDir / "nim-entrypoints" / "src"
   if fileExists(sibling / "entrypoints.nim"):
+    return sibling
+  pinned
+
+proc execProtocolsSrc(): string =
+  ## nim-exec-protocols' `src/`, found as `entrypointsSrc` finds
+  ## nim-entrypoints'.
+  let pinned = getEnv("EXEC_PROTOCOLS_SRC")
+  if getEnv("REPRO_SIBLING_POLICY") == "pin" and pinned.len > 0:
+    return pinned
+  let sibling = ReprobuildRepoRoot.parentDir / "nim-exec-protocols" / "src"
+  if fileExists(sibling / "exec_protocols.nim"):
     return sibling
   pinned
 
@@ -141,6 +154,10 @@ proc projectWith(producer = ""; betaBody = BetaBody;
     " predates --run-exact"
   doAssert "entrypointsTest" in testsModule, entrypoints &
     " predates -d:entrypointsTest (one binary per test)"
+  let execProtocols = execProtocolsSrc()
+  doAssert fileExists(execProtocols / "exec_protocols.nim"),
+    "nim-exec-protocols not found: no ../nim-exec-protocols beside this " &
+    "checkout and no $EXEC_PROTOCOLS_SRC"
   result.scratch = expandFilename(createTempDir("cs-m14-per-entry-", ""))
   releaseDirAtProcessExit(result.scratch)
   result.root = result.scratch / "project"
@@ -150,6 +167,7 @@ proc projectWith(producer = ""; betaBody = BetaBody;
   let backend = when defined(macosx): "clang" else: "gcc"
   writeFile(result.root / "repro.nim", readFile(FixtureDir / "repro.nim")
     .replace("__ENTRYPOINTS_SRC__", entrypoints)
+    .replace("__EXEC_PROTOCOLS_SRC__", execProtocols)
     .replace("__NATIVE_BACKEND__", backend)
     .replace("__TESTS_FRAGMENT_PRODUCER__", producer)
     # An identifier, unlike the other placeholders: it stands where an

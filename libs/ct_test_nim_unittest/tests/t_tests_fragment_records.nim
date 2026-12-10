@@ -9,10 +9,10 @@
 ## the producer reads a listing process (both streams, the exit code) and
 ## what it does with each answer, not the tests entry itself. A real
 ## nim-entrypoints binary is listed and run per test by
-## ``tests/integration/test_cs_m14_repro_collects_tests_per_entry.nim``, and
-## ``ct_test_unittest_parallel`` binaries and a plain ``std/unittest`` one
-## (whose ``std/unittest``, the pinned Nim fork's, answers the entry itself)
-## by ``tests/integration/test_cs_m14_shim_answers_tests_entry.nim``.
+## ``tests/integration/test_cs_m14_repro_collects_tests_per_entry.nim``;
+## ``ct_test_unittest_parallel`` binaries and a plain ``std/unittest`` one,
+## which answer ``test/1`` and not the entry, are run as a whole by
+## ``tests/integration/test_unittest_binaries_answer_test_protocol.nim``.
 
 import std/[json, os, strutils, tempfiles, unittest]
 
@@ -22,7 +22,9 @@ const
   EntrypointsListDocument = """{"schema":"entrypoints/1","program":"suite","default":"main","entries":[{"name":"main","doc":"run the program","select":["compiletime","runtime"]},{"name":"tests","doc":"run the program's tests","select":["compiletime","runtime"],"args":"[--list]","entries":["alpha"]}]}"""
     ## What nim-entrypoints prints for ``--entrypoint=list`` (one line).
   ShimListDocument = """{"schema":"entrypoints/1","program":"suite","default":"main","entries":[{"name":"main","doc":"run every test","select":["runtime"]},{"name":"tests","doc":"run the program's tests","select":["runtime"],"entries":["s::a"]}]}"""
-    ## What ``ct_test_unittest_parallel`` prints for it.
+    ## What ``ct_test_unittest_parallel`` printed for it before it handed
+    ## the ``test/1`` protocol to ``std/unittest``; a document of this shape
+    ## from any producer is still read the same way.
   NoTestsEntryDocument = """{"schema":"entrypoints/1","program":"tool","default":"main","entries":[{"name":"main","doc":"run the program","select":["compiletime","runtime"]}]}"""
     ## A nim-entrypoints program without the tests entry.
 
@@ -155,7 +157,6 @@ suite "a binary without the tests entry":
     checkpoint(message)
     check "/b" in message
     check "import entrypoints/tests" in message
-    check "ct_test_unittest_parallel" in message
     expect TestsFragmentError:
       discard entryListHasTests("""{"schema":"entrypoints/1","entries":[{"name":"tests","select":["compiletime"]}]}""")
     expect TestsFragmentError:
@@ -437,6 +438,38 @@ when defined(posix):
       checkpoint(message)
       check "perTestBinaries" in message
       check "--entrypoint=list" in message
+      check not fileExists(outPath)
+
+    test "a test-only std/unittest binary's refusal of the selector: whole":
+      let dir = createTempDir("tests-fragment-test-only-", "")
+      defer: removeDir(dir)
+      # Like a test-only program of the codetracer Nim fork's std/unittest
+      # (-d:entrypoint=tests): it answers test/1, has no entry selector, and
+      # refuses `--entrypoint=list` with 64, saying so.
+      let binary = script(dir, "test-only",
+        "if [ \"$1\" = \"--entrypoint=list\" ]; then " &
+        "echo 'unittest: --entrypoint=list: this is a test program " &
+        "(built with -d:entrypoint=tests), which has no entry selector' >&2; " &
+        "exit 64; fi\nexit 0\n")
+      check refusesEntrySelector(64, "x has no entry selector; y")
+      check not refusesEntrySelector(64, "unknown entry: list")
+      check not refusesEntrySelector(1, "x has no entry selector")
+      check not answersTestsEntry(binary)
+      let outPath = dir / "suite.rbdyn"
+      var req = request()
+      req.binary = binary
+      req.fragment = outPath
+      var wholeBinary = false
+      check writePerTestFragment(req, wholeBinary) == 1
+      check wholeBinary
+      let recs = records(readFile(outPath))
+      check recs.len == 1 and strings(recs[0]["argv"]) == @[binary]
+      # Negative control: another 64 from the probe is still refused.
+      let other = script(dir, "other-64",
+        "echo 'unknown entry: list' >&2\nexit 64\n")
+      removeFile(outPath)
+      check runProducer(["--binary=" & other, "--out=" & outPath,
+        "--id-prefix=p", "--collector=p"]) == 1
       check not fileExists(outPath)
 
     test "an entry list without the tests entry writes no fragment":

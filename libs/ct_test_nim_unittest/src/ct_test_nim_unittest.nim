@@ -611,12 +611,17 @@ proc runPerTest*(self: NimUnittestBinary;
   ## The binary must answer nim-entrypoints' ``tests`` entry
   ## (https://github.com/metacraft-labs/nim-entrypoints). Either build it
   ## with nim-entrypoints: ``import entrypoints/tests``, ``testCase`` (or a
-  ## ``tests:`` block), and a ``main:``, built with ``main`` (not
-  ## ``-d:entrypoint=tests``), so that listing runs no test: in a tests-only
-  ## build the ``tests:`` blocks run when the process starts, listing
-  ## included. Or write its tests with ``ct_test_unittest_parallel``'s
-  ## ``suite`` / ``test``, which answers the entry itself (in a program
-  ## that also uses nim-entrypoints, put them in a ``tests:`` block).
+  ## ``tests:`` block), and a ``main:``, built with both entries
+  ## (``-d:entrypoint=main,tests``; nim-entrypoints builds ``main`` alone by
+  ## default), so that the binary has the run-time selector and listing runs
+  ## no test: in a tests-only build (``-d:entrypoint=tests``) the binary has
+  ## no selector and the ``tests:`` blocks run when the process starts.
+  ## ``ct_test_unittest_parallel``'s ``suite`` / ``test`` in such a program
+  ## go in a ``tests:`` block. A binary of ``std/unittest`` or
+  ## ``ct_test_unittest_parallel`` alone does not answer the entry with the
+  ## Nim fork reprobuild pins (its test-only build answers the ``test/1``
+  ## protocol instead, which this does not read yet), so it is run as a
+  ## whole, as described below.
   ##
   ## Two edges are recorded:
   ##
@@ -650,8 +655,8 @@ proc runPerTest*(self: NimUnittestBinary;
   ## but no ``tests`` entry, lists no tests, or lists a name twice (two tests
   ## with one name cannot be run one at a time). A binary with no entries at
   ## all (``--entrypoint=list`` exits 0 without an ``entrypoints/1``
-  ## document: a ``std/unittest`` binary built with a Nim whose
-  ## ``std/unittest`` does not answer the entry, say) is not listed: the
+  ## document: a ``std/unittest`` or ``ct_test_unittest_parallel`` binary,
+  ## say) is not listed: the
   ## fragment creates one run of the whole binary,
   ## ``<actionId>.whole-binary``, because its answer to ``--entrypoint=tests
   ## --list`` cannot be trusted to mean the entry (see

@@ -171,6 +171,7 @@ new_sandbox() {
     "${sandbox}/deps/clispec" \
     "${sandbox}/deps/confutils" \
     "${sandbox}/deps/entrypoints" \
+    "${sandbox}/deps/exec_protocols" \
     "${sandbox}/io-mon/scripts" \
     "${sandbox}/apps/reprobuild-sandbox-launcher" \
     "${sandbox}/bin"
@@ -199,6 +200,7 @@ ENTRYPOINTS
   echo 'type CliSpec = int' > "${sandbox}/deps/clispec/clispec.nim"
   echo 'type Confutils = int' > "${sandbox}/deps/confutils/confutils.nim"
   echo 'type Entrypoints = int' > "${sandbox}/deps/entrypoints/entrypoints.nim"
+  echo 'type ExecProtocols = int' > "${sandbox}/deps/exec_protocols/exec_protocols.nim"
 
   # Fake io-mon shim builder: produces the staged library under every
   # platform extension so the sandbox does not have to agree with the host
@@ -338,6 +340,7 @@ run_build() {
       CLI_SPEC_SRC="${sandbox}/deps/clispec" \
       CONFUTILS_SRC="${sandbox}/deps/confutils" \
       ENTRYPOINTS_SRC="${sandbox}/deps/entrypoints" \
+      EXEC_PROTOCOLS_SRC="${sandbox}/deps/exec_protocols" \
       NIX_LDFLAGS="" \
       LD_LIBRARY_PATH="" \
       CLINGO_PREFIX="" \

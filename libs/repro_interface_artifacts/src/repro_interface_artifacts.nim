@@ -204,6 +204,7 @@ const BuiltSourcePackageRoots = [
   ("SHM_GSET_SRC", compileTimeSourceRoot("SHM_GSET_SRC")),
   ("CLI_SPEC_SRC", compileTimeSourceRoot("CLI_SPEC_SRC")),
   ("ENTRYPOINTS_SRC", compileTimeSourceRoot("ENTRYPOINTS_SRC")),
+  ("EXEC_PROTOCOLS_SRC", compileTimeSourceRoot("EXEC_PROTOCOLS_SRC")),
   # confutils: repro's own command line (``repro_cli_support/cli_program``)
   # is instantiated through it, so a nested compile of the engine needs it.
   ("CONFUTILS_SRC", compileTimeSourceRoot("CONFUTILS_SRC")),
@@ -6054,7 +6055,7 @@ type SiblingSourceUnavailableError* = object of CatchableError
   ## naming the sibling and the pin.
 
 const SiblingFirstPackageEnvNames* = ["SHM_GSET_SRC", "CLI_SPEC_SRC",
-  "ENTRYPOINTS_SRC", "CONFUTILS_SRC"]
+  "ENTRYPOINTS_SRC", "EXEC_PROTOCOLS_SRC", "CONFUTILS_SRC"]
   ## The packages `config.nims` registers with `addSiblingFirstPackagePath`.
   ## Keep in step with that file.
 

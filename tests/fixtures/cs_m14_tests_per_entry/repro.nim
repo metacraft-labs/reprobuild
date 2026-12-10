@@ -9,8 +9,9 @@
 ## The test copies this package to a scratch directory and fills in the
 ## three placeholders before building it:
 ##
-## * `__ENTRYPOINTS_SRC__`: nim-entrypoints' `src/` directory, as this
-##   repository's `config.nims` finds it;
+## * `__ENTRYPOINTS_SRC__` and `__EXEC_PROTOCOLS_SRC__`: nim-entrypoints'
+##   and nim-exec-protocols' `src/` directories, as this repository's
+##   `config.nims` finds them (nim-entrypoints imports nim-exec-protocols);
 ## * `__NATIVE_BACKEND__`: the C compiler Nim calls (`gcc`, or `clang` on
 ##   macOS), which the compile edge names as a tool it uses;
 ## * `__TESTS_FRAGMENT_PRODUCER__`: empty, so the listing edge runs the
@@ -28,6 +29,7 @@ import ct_test_nim_unittest
 
 const
   EntrypointsSrc = "__ENTRYPOINTS_SRC__"
+  ExecProtocolsSrc = "__EXEC_PROTOCOLS_SRC__"
   TestsFragmentProducer = "__TESTS_FRAGMENT_PRODUCER__"
 
 package cs_m14_tests_per_entry:
@@ -41,7 +43,7 @@ package cs_m14_tests_per_entry:
     let suite = buildNimUnittest.build(
       source = "src/per_entry_suite.nim",
       binary = "build/test-bin/per_entry_suite",
-      paths = @[EntrypointsSrc],
+      paths = @[EntrypointsSrc, ExecProtocolsSrc],
       actionId = "cs_m14.compile")
     let perTest = suite.testBinary.runPerTest(
       actionId = "cs_m14.tests",

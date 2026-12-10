@@ -1381,20 +1381,37 @@
         "type": "github"
       }
     },
+    "nim-exec-protocols-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796839004,
+        "narHash": "sha256-VRvLx7TrnYDciMtYo8GQfzy8Y7ltVSzhO5lN2JlKSYo=",
+        "owner": "metacraft-labs",
+        "repo": "nim-exec-protocols",
+        "rev": "48f0ebdb90c9a723fc33df15d1198bfad37045f1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "metacraft-labs",
+        "repo": "nim-exec-protocols",
+        "rev": "48f0ebdb90c9a723fc33df15d1198bfad37045f1",
+        "type": "github"
+      }
+    },
     "nim-fork-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796515129,
-        "narHash": "sha256-oUVnkmHp8ixVln68E8evdc3vTHzcWgiLV7cCCoulk7A=",
+        "lastModified": 1796846470,
+        "narHash": "sha256-Zt+mgnGi5w+hIS2opjc39yl8FC/7X09z/VUDdWOi7ao=",
         "ref": "codetracer",
-        "rev": "7f04ee8e5fc51e1f532845fec2a81be584965b16",
-        "revCount": 23207,
+        "rev": "10fef47b85dc02d4b09b5ae023a0f6dd84b5b93a",
+        "revCount": 23213,
         "type": "git",
         "url": "https://github.com/metacraft-labs/nim"
       },
       "original": {
         "ref": "codetracer",
-        "rev": "7f04ee8e5fc51e1f532845fec2a81be584965b16",
+        "rev": "10fef47b85dc02d4b09b5ae023a0f6dd84b5b93a",
         "type": "git",
         "url": "https://github.com/metacraft-labs/nim"
       }
@@ -2576,6 +2593,7 @@
         "nim-confutils-src": "nim-confutils-src",
         "nim-csources-src": "nim-csources-src",
         "nim-entrypoints-src": "nim-entrypoints-src",
+        "nim-exec-protocols-src": "nim-exec-protocols-src",
         "nim-fork-src": "nim-fork-src",
         "nim-nimony-src": "nim-nimony-src",
         "nim-results-src": "nim-results-src",

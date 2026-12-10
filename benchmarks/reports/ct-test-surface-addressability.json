@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23732,
-      "suite": 5596
+      "case": 23743,
+      "suite": 5597
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28293,
+      "nim-unittest": 28305,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29328,
+    "itemsTotal": 29340,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23732,
-    "casesAddressableThroughTheSurface": 22404,
+    "caseItemsInCatalog": 23743,
+    "casesAddressableThroughTheSurface": 22415,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23700,
+    "distinctCaseIdentities": 23711,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3567,
-      "compared": 3576,
+      "agree": 3568,
+      "compared": 3577,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3576,
+    "sourcesAddressableThroughTheSurface": 3577,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3584,
-    "trackedStaticCaseCount": 22820
+    "trackedNimSuiteSources": 3585,
+    "trackedStaticCaseCount": 22831
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c7a267f55df22b6325e82edf9ef293baa306ac96842668239fb39926e02082e7"
+    "sha256": "f6edaa64bb1f1a3b25b97d98276efb9f867ed70adc3c5f4c3a2d57d6aa5d467c"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -569,6 +569,7 @@
     "libs/ct_test_unittest_parallel/tests/t_ct_test_runner_full_suite_parity.nim",
     "libs/ct_test_unittest_parallel/tests/t_ct_test_runner_partition_file_mode.nim",
     "libs/ct_test_unittest_parallel/tests/t_every_test_binary_speaks_list_json_protocol.nim",
+    "libs/ct_test_unittest_parallel/tests/t_shim_answers_test_protocol.nim",
     "libs/ct_test_unittest_parallel/tests/t_smoke_ct_test_unittest_parallel.nim",
     "libs/ct_test_unittest_parallel/tests/t_test_binary_run_one_writes_result_file.nim",
     "libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim",
@@ -3829,12 +3830,12 @@
     "tests/integration/test_cs_m14_package_build_generates_completion_files.nim",
     "tests/integration/test_cs_m14_repro_collects_tests_per_entry.nim",
     "tests/integration/test_cs_m14_reprobuild_repro_nim_imports_thin.nim",
-    "tests/integration/test_cs_m14_shim_answers_tests_entry.nim",
     "tests/integration/test_cs_m8d_generated_packages_add_completion.nim",
     "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
     "tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim",
     "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+    "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
     "tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim",
     "tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim",
     "tests/unit/t_action_compatibility_key.nim",

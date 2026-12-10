@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3584,
+    "nimTestBinaries": 3585,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 930,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3649
+    "testEntries": 3650
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2107,7 +2107,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2033,
+      "integration": 2034,
       "platform/destructive": 218,
       "pure unit": 930,
       "unclassified": 435
@@ -2342,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3584,
+    "nimTestBinaryCount": 3585,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3649
+    "testEntryCount": 3650
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10313,7 +10313,7 @@
       "requiresReproBinary": false,
       "source": "libs/ct_test_nim_unittest/tests/t_tests_fragment_records.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 21,
+      "staticCaseCount": 22,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -10401,6 +10401,25 @@
       "source": "libs/ct_test_unittest_parallel/tests/t_every_test_binary_speaks_list_json_protocol.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_shim_answers_test_protocol",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "ct_test_unittest_parallel",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/ct_test_unittest_parallel",
+      "requiresReproBinary": false,
+      "source": "libs/ct_test_unittest_parallel/tests/t_shim_answers_test_protocol.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -70453,23 +70472,6 @@
       "targetOs": "soAny"
     },
     {
-      "binary": "build/test-bin/test_cs_m14_shim_answers_tests_entry",
-      "class": "integration",
-      "classificationReason": "e2e/integration path or requires the repro binary",
-      "defines": [],
-      "language": "nim",
-      "localDependencyShape": [
-        "repro_test_support"
-      ],
-      "owner": "tests/integration",
-      "requiresReproBinary": true,
-      "source": "tests/integration/test_cs_m14_shim_answers_tests_entry.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
-      "staticallyDetectedRuntimeCompilerFlow": false,
-      "targetOs": "soAny"
-    },
-    {
       "binary": "build/test-bin/test_cs_m8d_generated_packages_add_completion",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -70602,6 +70604,23 @@
       "source": "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_unittest_binaries_answer_test_protocol",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

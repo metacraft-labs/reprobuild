@@ -1023,6 +1023,7 @@ def external_source_checkouts(
         "runquota": ("RUNQUOTA_SRC",),
         "nim-cli-spec": ("CLI_SPEC_SRC",),
         "nim-entrypoints": ("ENTRYPOINTS_SRC",),
+        "nim-exec-protocols": ("EXEC_PROTOCOLS_SRC",),
         "nim-confutils": ("CONFUTILS_SRC",),
         "nim-shm-gset": ("SHM_GSET_SRC",),
         "nim-stackable-hooks": (
@@ -1073,6 +1074,7 @@ def runtime_metadata(
         "RUNQUOTA_SRC",
         "CLI_SPEC_SRC",
         "ENTRYPOINTS_SRC",
+        "EXEC_PROTOCOLS_SRC",
         "CONFUTILS_SRC",
         "SHM_GSET_SRC",
         "NIM_STACKABLE_HOOKS_SRC",

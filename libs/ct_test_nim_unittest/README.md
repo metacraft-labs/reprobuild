@@ -16,20 +16,23 @@ Exposes:
 
 A test binary built with
 [nim-entrypoints](https://github.com/metacraft-labs/nim-entrypoints)
-(`import entrypoints/tests`, `testCase`s and a `main:`) answers its `tests`
-entry: `--entrypoint=tests --list` names its tests and
-`--entrypoint=tests --run-exact=<name>` runs one of them. So does a binary
-that links `ct_test_unittest_parallel`, and a plain `std/unittest` binary
-built with the codetracer Nim fork reprobuild pins (from `metacraft-labs/nim`
-`4fda9ccd` on). A binary whose `--entrypoint=list` prints no entry list, such
-as a `std/unittest` binary built with upstream Nim, is run as a whole, in one
-action. `runPerTest` turns that into the build graph:
+(`import entrypoints/tests`, `testCase`s and a `main:`, compiled with
+`-d:entrypoint=main,tests`) answers its `tests` entry: `--entrypoint=tests --list` names its tests and
+`--entrypoint=tests --run-exact=<name>` runs one of them. A binary whose
+`--entrypoint=list` prints no entry list is run as a whole, in one action.
+That includes a plain `std/unittest` binary and one that links
+`ct_test_unittest_parallel`: with the codetracer Nim fork reprobuild pins,
+their test-only build (`-d:entrypoint=tests`) answers the `test/1` protocol
+of the [Executable Protocol Note](https://github.com/metacraft-labs/nim-exec-protocols)
+rather than the entry, and `runPerTest` does not read that protocol yet.
+`runPerTest` turns that into the build graph:
 
 ```nim
 let edge = buildNimUnittest.build(
   source = "tests/suite.nim",
   binary = "build/test-bin/suite",
-  paths = @["<nim-entrypoints>/src"])
+  defines = @["entrypoint=main,tests"],
+  paths = @["<nim-entrypoints>/src", "<nim-exec-protocols>/src"])
 discard collect("test", [edge.testBinary.runPerTest(actionId = "suite")])
 ```
 

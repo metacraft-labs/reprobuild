@@ -153,6 +153,7 @@ jobs:
             nim-confutils
             nim-entrypoints
             nim-everywhere
+            nim-exec-protocols
             nim-json-serialization
             nim-pty
             nim-shm-gset
@@ -534,6 +535,7 @@ jobs:
             nim-confutils
             nim-entrypoints
             nim-everywhere
+            nim-exec-protocols
             nim-json-serialization
             nim-pty
             nim-shm-gset
@@ -1480,6 +1482,7 @@ jobs:
             nim-confutils
             nim-entrypoints
             nim-everywhere
+            nim-exec-protocols
             nim-json-serialization
             nim-pty
             nim-shm-gset

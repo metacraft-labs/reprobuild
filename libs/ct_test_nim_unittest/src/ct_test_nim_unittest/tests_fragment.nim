@@ -10,9 +10,12 @@
 ## * ``<binary> --entrypoint=tests --run-exact=<name>`` runs exactly the test
 ##   ``--list`` printed as ``<name>``, never reading it as a pattern.
 ##
-## (https://github.com/metacraft-labs/nim-entrypoints, README §"Tests".) A
-## binary that links ``ct_test_unittest_parallel`` answers the same entry
-## without nim-entrypoints.
+## (https://github.com/metacraft-labs/nim-entrypoints, README §"Tests".)
+## A binary of ``std/unittest`` alone, or of ``ct_test_unittest_parallel``,
+## does not answer that entry with the codetracer Nim fork reprobuild pins:
+## its test-only build answers the ``test/1`` protocol of the Executable
+## Protocol Note instead (https://github.com/metacraft-labs/nim-exec-protocols),
+## which this module does not read yet, so it is run as a whole (below).
 ##
 ## This module turns the first answer into a ``repro-dynamic-graph-v1``
 ## fragment whose ``create-action`` records each run the second, so the build
@@ -80,17 +83,24 @@
 ## and reads its list only when it does. A binary that answers
 ## ``--entrypoint=tests --list`` without having the entry cannot be trusted
 ## to run one test under ``--run-exact=<name>``. A ``std/unittest`` binary
-## built with upstream Nim, or with the codetracer Nim fork before it
-## answered the entry (``metacraft-labs/nim`` ``4fda9ccd``, which reprobuild
-## pins), reads every argument as its own: ``--entrypoint=tests`` and
-## ``--run-exact=<name>`` as test filters that match nothing (the older fork
-## also takes ``--list`` as its own flag and prints its tests' names), so
-## every per-test run would skip every test and pass. A ``std/unittest``
-## binary of the pinned fork has the entry and answers ``--entrypoint=list``
-## with its document, so it is listed; the probe is for the binaries that
-## misread it.
+## built with upstream Nim, with the codetracer Nim fork before it answered
+## the entry (``metacraft-labs/nim`` ``4fda9ccd``), or with the fork from
+## ``f5d691cb`` on (reprobuild pins ``10fef47b``, whose test-only build
+## answers ``test/1`` instead of the entry and whose classic build has no
+## entry), reads every argument after a selector as its own:
+## ``--entrypoint=tests`` and ``--run-exact=<name>`` as test filters that
+## match nothing (the fork before ``4fda9ccd`` also takes ``--list`` as its
+## own flag and prints its tests' names), so every per-test run would skip
+## every test and pass. The same holds for a binary that links
+## ``ct_test_unittest_parallel``, which hands such arguments to
+## ``std/unittest``. The probe is for those binaries.
+## A test-only program of that fork (``-d:entrypoint=tests``) has no entry
+## selector at all: ``--entrypoint=list`` exits 64 saying so, and the
+## program answers the ``test/1`` protocol of the Executable Protocol Note
+## instead, which this module does not read yet.
 ## So when ``--entrypoint=list`` exits 0 without an ``entrypoints/1``
-## document, the fragment creates one run of the whole binary instead
+## document, or is refused that way, the fragment creates one run of the
+## whole binary instead
 ## (``<prefix>.whole-binary``, argv ``[<binary>]``, otherwise as a test's
 ## run): sound, but not per test. One binary per test needs the entry, so
 ## that mode refuses such a binary.
@@ -102,7 +112,8 @@
 ##
 ## * a listing command, or ``--entrypoint=list``, that exits non-zero (an
 ##   unknown entry exits 64; a test name that cannot be written on one line,
-##   70);
+##   70), except a test-only ``std/unittest`` program's refusal of the
+##   selector (above);
 ## * an ``entrypoints/1`` document without a ``tests`` entry that can be
 ##   selected at run time;
 ## * an empty listing: a collection that runs no test is not a passing run;
@@ -135,6 +146,10 @@ const
   EntryListArg* = "--entrypoint=list"
     ## Prints a binary's entries (schema ``EntryListSchema``).
   EntryListSchema* = "entrypoints/1"
+  NoEntrySelectorMessage* = "has no entry selector"
+    ## What a test-only program of the codetracer Nim fork's
+    ## ``std/unittest`` says, exiting 64, when its first argument is
+    ## ``--entrypoint[=<name>]`` (see ``refusesEntrySelector``).
   TestsEntryName = "tests"
   WholeBinaryIdPart* = "whole-binary"
     ## The id part of the one run of a binary without the tests entry:
@@ -257,7 +272,7 @@ proc entryListHasTests*(output: string; binary = ""): bool =
   raise newException(TestsFragmentError, who & " has entries (" &
     EntryListArg & " prints an " & EntryListSchema & " document) but no " &
     "tests entry: a binary run per test must register it " &
-    "(`import entrypoints/tests`), or link ct_test_unittest_parallel")
+    "(`import entrypoints/tests`)")
 
 proc parseTestListing*(output: string; binary = ""): seq[string] =
   ## The test names in ``output``, the standard output of
@@ -545,15 +560,20 @@ proc captureSplit(program: string; args: openArray[string]):
     result.stderr = drainStream(process.errorStream)
     result.code = process.waitForExit()
 
-proc runListing(argv: openArray[string]): string =
-  ## The standard output of the listing command ``argv``. Raises
-  ## ``TestsFragmentError`` when it cannot run or exits non-zero.
-  var outcome: tuple[code: int; stdout, stderr: string]
+proc runCommand(argv: openArray[string]):
+    tuple[code: int; stdout, stderr: string] =
+  ## Runs ``argv`` with its streams apart. Raises ``TestsFragmentError`` when
+  ## it cannot run.
   try:
-    outcome = captureSplit(argv[0], argv[1 .. ^1])
+    result = captureSplit(argv[0], argv[1 .. ^1])
   except OSError as err:
     raise newException(TestsFragmentError,
       "cannot run " & argv.join(" ") & ": " & err.msg)
+
+proc refuseExit(argv: openArray[string];
+                outcome: tuple[code: int; stdout, stderr: string]) =
+  ## Raises ``TestsFragmentError`` for a listing command that exited
+  ## non-zero, with what it said.
   if outcome.code != 0:
     var message = argv.join(" ") & " exited with code " & $outcome.code
     let detail = outcome.stderr.strip()
@@ -561,10 +581,26 @@ proc runListing(argv: openArray[string]): string =
       message.add(":\n" & detail)
     if outcome.code == 64:
       message.add("\n(64 is the selector's usage error: a binary run per " &
-        "test must register the tests entry, `import entrypoints/tests`, " &
-        "or link ct_test_unittest_parallel)")
+        "test must register the tests entry, `import entrypoints/tests`)")
     raise newException(TestsFragmentError, message)
+
+proc runListing(argv: openArray[string]): string =
+  ## The standard output of the listing command ``argv``. Raises
+  ## ``TestsFragmentError`` when it cannot run or exits non-zero.
+  let outcome = runCommand(argv)
+  refuseExit(argv, outcome)
   outcome.stdout
+
+proc refusesEntrySelector*(code: int; stderr: string): bool =
+  ## Whether ``<binary> --entrypoint=list`` was refused by a test-only
+  ## program of the codetracer Nim fork's ``std/unittest``
+  ## (``-d:entrypoint=tests``; https://github.com/metacraft-labs/nim, branch
+  ## ``codetracer``, ``lib/pure/unittest.nim``, "A command line for a
+  ## protocol or an entry selector"): it exits 64 saying the program has no
+  ## entry selector. Such a binary answers the ``test/1`` protocol, which
+  ## this module does not read yet, so the probe has no usable answer and
+  ## the binary is run as a whole. Any other non-zero exit is still refused.
+  code == 64 and NoEntrySelectorMessage in stderr
 
 proc listTests*(binary: string): seq[string] =
   ## ``binary``'s tests, as ``<binary> --entrypoint=tests --list`` names
@@ -582,9 +618,17 @@ proc listTestCases*(binary: string): seq[string] =
 
 proc answersTestsEntry*(binary: string): bool =
   ## Whether ``binary`` has a tests entry, as ``<binary> --entrypoint=list``
-  ## says (``entryListHasTests``). Raises ``TestsFragmentError`` when that
-  ## command exits non-zero or names entries without a usable ``tests``.
-  entryListHasTests(runListing(entryListArgv(binary)), binary)
+  ## says (``entryListHasTests``). False, too, when the binary refuses the
+  ## selector as a test-only ``std/unittest`` program does
+  ## (``refusesEntrySelector``). Raises ``TestsFragmentError`` when that
+  ## command exits non-zero otherwise or names entries without a usable
+  ## ``tests``.
+  let argv = entryListArgv(binary)
+  let outcome = runCommand(argv)
+  if refusesEntrySelector(outcome.code, outcome.stderr):
+    return false
+  refuseExit(argv, outcome)
+  entryListHasTests(outcome.stdout, binary)
 
 proc writeFragmentFile(path, text: string) =
   let dir = path.parentDir

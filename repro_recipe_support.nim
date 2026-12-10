@@ -521,7 +521,7 @@ const
         actionId: "reprobuild.apps.repro-tests-fragment")]),
     TestGraphArtifacts(
       source: "tests/integration/" &
-        "test_cs_m14_shim_answers_tests_entry.nim",
+        "test_unittest_binaries_answer_test_protocol.nim",
       artifacts: @[TestGraphArtifact(
         path: "build/bin/repro-tests-fragment",
         actionId: "reprobuild.apps.repro-tests-fragment")]),

@@ -1,0 +1,537 @@
+## A test-only program whose tests are `ct_test_unittest_parallel`'s `suite`
+## / `test`, or plain `std/unittest`'s, built by `repro` with the Nim fork it
+## pins, carries an Executable Protocol Note listing `test/1` and answers
+## that protocol (https://github.com/metacraft-labs/nim-exec-protocols): the
+## shim's `suite` and `test` are then that `std/unittest`'s own, which runs
+## each test where it is declared and answers for it. `repro test` still runs
+## such a binary soundly, as one whole-binary run, because `runPerTest` does
+## not read the note yet; and the shim's tests in a classic program built
+## with nim-entrypoints' `main` and `tests` are still listed and run one by
+## one through nim-entrypoints' run-time `tests` entry.
+##
+## The fixture package (`tests/fixtures/unittest_test_protocol`, copied to
+## a scratch directory so it is a project outside this tree) builds four
+## test binaries from the same tests (`math::add`, `math::mul`, `loose`) and
+## puts each one's `runPerTest` collector into its `test` collection:
+## `shim_suite` (the shim, test-only), `plain_suite` (`std/unittest` alone,
+## test-only), `plain_classic` (`plain_suite`'s source without the define)
+## and `shim_entry_suite` (the shim's tests in a nim-entrypoints `tests:`
+## block beside a `testCase "alpha"`, built with `main` and `tests`,
+## classic).
+##
+## Cases, each a real `repro test` read from its build report, and the
+## binaries it built run directly:
+##
+##   1. each of the first three collections is one run of the whole binary
+##      (`<collector>.whole-binary`, argv `[<binary>]`) that runs every test,
+##      the suite's code once, where it is declared, in a test-only binary as
+##      in a classic one; the entry binary's is one run per test, argv
+##      `<binary> --entrypoint=tests --run-exact=<name>`, each running only
+##      its test, which shows the shim reading none of its flags after
+##      nim-entrypoints' selector; a second `repro test` serves every run from
+##      the cache. The two test-only binaries carry one note listing `test/1`,
+##      read with nim-exec-protocols' reader, and answer it: `--list` writes
+##      `test-list/1` naming each test `<package>::<module>::<suite>::<name>`
+##      after its own source (not the shim's module), with nothing of the
+##      shim's `--list` on standard output; `--run-exact=<qualified name>`
+##      runs that test alone and writes `test-result/1`; an unknown name exits
+##      64 and writes nothing;
+##   2. with `math::mul` failing, each whole-binary run fails, the entry
+##      binary's `math::mul` run fails and its other runs pass, and the
+##      command fails; through `test/1`, `math::mul` alone exits 1 with
+##      `fail` in the document, and a whole run exits 1 naming it;
+##   3. the refused compile: the entry binary built test-only
+##      (`-d:entrypoint=tests`), where the tests entry of the fork's
+##      `std/unittest` (the shim's tests) meets nim-entrypoints' tests entry,
+##      does not compile, and the compile's output names both entries; the
+##      other three binaries still build and run whole. Its control is case
+##      1, the same program built with `main` and `tests`. It needs a
+##      nim-entrypoints that declares its entry points (`addProgramEntry`),
+##      later than the revision this repository pins; with an older one it
+##      skips, saying so.
+##
+## Negative control (cases 1 and 2): `plain_classic` carries no note, and
+## given `--exec-protocol=test/1` it writes no answer and runs no test.
+##
+## Until `runPerTest` learns `test/1` from the note, the per-test collection
+## this test checked when these binaries answered nim-entrypoints' run-time
+## `tests` entry is not available for them; a `std/unittest` or shim binary
+## its `--entrypoint=list` probe does not recognise is run whole, which runs
+## every test (a failing test fails the run) but not per test.
+##
+## nim-exec-protocols' reader is built from its checkout beside this
+## repository (`../nim-exec-protocols`, else `$EXEC_PROTOCOLS_SRC`;
+## `.github/sibling-repos` clones it for CI). nim-entrypoints and the
+## nim-exec-protocols it imports are found as
+## `test_cs_m14_repro_collects_tests_per_entry` finds them (the
+## `../nim-entrypoints` checkout, else `$ENTRYPOINTS_SRC`;
+## `REPRO_SIBLING_POLICY=pin` takes `$ENTRYPOINTS_SRC` first; likewise for
+## `../nim-exec-protocols` and `$EXEC_PROTOCOLS_SRC`).
+##
+## MOCKS: none. The real `repro` of this build compiles the fixture's recipe
+## and the four test binaries with the real Nim (the dev shell's, the pinned
+## fork), runs the real `repro-tests-fragment` under the io monitor, and the
+## engine creates, monitors and caches the runs. The direct probes run the
+## binaries that build produced.
+
+import std/[algorithm, json, os, osproc, sequtils, strtabs, strutils,
+  tempfiles, unittest]
+
+import repro_test_support
+import repro_test_support/process_fixtures
+import repro_test_support/reasoned_skip
+
+const
+  FixtureDir = ReprobuildRepoRoot / "tests" / "fixtures" /
+    "unittest_test_protocol"
+  ShimSrc = ReprobuildRepoRoot / "libs" / "ct_test_unittest_parallel" / "src"
+  Package = "unittest_test_protocol"
+  ShimCollector = "unittest_protocol.tests.shim"
+  PlainCollector = "unittest_protocol.tests.plain"
+  ClassicCollector = "unittest_protocol.tests.classic"
+  EntryCollector = "unittest_protocol.tests.entry"
+  EntryNames = ["alpha", "math::add", "math::mul", "loose"]
+    ## What nim-entrypoints lists for the entry binary.
+  EntryBinary = "build/test-bin/shim_entry_suite"
+  Names = ["math::add", "math::mul", "loose"]
+  ShortNames = ["add", "mul", "loose"]
+  ShimBinary = "build/test-bin/shim_suite"
+  PlainBinary = "build/test-bin/plain_suite"
+  ClassicBinary = "build/test-bin/plain_classic"
+  Marker = "PROTOMARK "
+  SuiteMarker = "PROTOSUITE "
+  MulBody = "echo \"PROTOMARK math::mul\" # mul's body"
+  MulFails = "echo \"PROTOMARK math::mul\"; check 1 == 2"
+  Sources = ["shim_suite.nim", "plain_suite.nim", "shim_entry_suite.nim"]
+  RefusedEntryDefines = @["entrypoint=tests"]
+    ## The refused-compile control's defines: a test-only build.
+  EntryCompile = "unittest_protocol.compile.entry"
+  AdapterBy = "std/unittest's suite and test (std/unittest, built with " &
+    "-d:entrypoint=tests)"
+    ## How the fork's tests entry names itself in the registry's messages.
+  EntrypointsTestsBy = "nim-entrypoints' entryPoint \"tests\""
+    ## How nim-entrypoints names its tests entry there.
+  ReuseStatuses = ["asUpToDate", "asCacheHit"]
+  ReuseDecisions = ["cdHit", "cdHybridCutoff"]
+
+proc qualified(module, name: string): string =
+  ## A fixture test's `test/1` qualified name: the package (the fixture's
+  ## `repro.nim`), the module below it, then the suite and the name.
+  let short = name.split("::")
+  result = Package & "::src/" & module
+  if short.len == 2:
+    result.add "::" & short[0] & "::" & short[1]
+  else:
+    result.add "::" & name
+
+proc entrypointsSrc(): string =
+  ## nim-entrypoints' `src/`, as this repository's `config.nims` finds it:
+  ## the `../nim-entrypoints` checkout, else `$ENTRYPOINTS_SRC`, and
+  ## `$ENTRYPOINTS_SRC` first under `REPRO_SIBLING_POLICY=pin`.
+  let pinned = getEnv("ENTRYPOINTS_SRC")
+  if getEnv("REPRO_SIBLING_POLICY") == "pin" and pinned.len > 0:
+    return pinned
+  let sibling = ReprobuildRepoRoot.parentDir / "nim-entrypoints" / "src"
+  if fileExists(sibling / "entrypoints.nim"):
+    return sibling
+  pinned
+
+proc execProtocolsSrc(): string =
+  ## nim-exec-protocols' `src`, as this repository's `config.nims` finds it:
+  ## the checkout beside this repository, else `$EXEC_PROTOCOLS_SRC`, and
+  ## `$EXEC_PROTOCOLS_SRC` first under `REPRO_SIBLING_POLICY=pin`.
+  let pinned = getEnv("EXEC_PROTOCOLS_SRC")
+  if getEnv("REPRO_SIBLING_POLICY") == "pin" and pinned.len > 0:
+    return pinned
+  let sibling = ReprobuildRepoRoot.parentDir / "nim-exec-protocols" / "src"
+  if fileExists(sibling / "exec_protocols" / "reader.nim"):
+    return sibling
+  pinned
+
+type Project = object
+  scratch: string
+  root: string
+  reportDir: string
+
+proc declaresEntryPoints(entrypoints: string): bool =
+  ## Whether the nim-entrypoints at `entrypoints` declares its entry points
+  ## with nim-exec-protocols' registry. Such a revision builds `main` alone
+  ## by default and takes a list in `-d:entrypoint=`; an older one builds
+  ## every entry by default and takes one name.
+  "addProgramEntry" in readFile(entrypoints / "entrypoints.nim")
+
+proc entryDefines(entrypoints: string): seq[string] =
+  ## The entry binary's defines: both of nim-entrypoints' entries, so the
+  ## binary has its run-time selector and `std/unittest` is classic.
+  if declaresEntryPoints(entrypoints): @["entrypoint=main,tests"]
+  else: @[]
+
+proc projectWith(mulBody = MulBody;
+                 entryDefinesOverride: seq[string] = @[];
+                 override = false): Project =
+  ## A scratch copy of the fixture with its placeholders filled in,
+  ## `math::mul`'s line replaced by `mulBody` in every source, and the entry
+  ## binary built with `entryDefines`, or `entryDefinesOverride` when
+  ## `override`.
+  let entrypoints = entrypointsSrc()
+  doAssert fileExists(entrypoints / "entrypoints" / "tests.nim"),
+    "nim-entrypoints not found: no ../nim-entrypoints beside this checkout " &
+    "and no $ENTRYPOINTS_SRC"
+  let execProtocols = execProtocolsSrc()
+  doAssert fileExists(execProtocols / "exec_protocols.nim"),
+    "nim-exec-protocols not found: no ../nim-exec-protocols beside this " &
+    "checkout and no $EXEC_PROTOCOLS_SRC"
+  result.scratch = expandFilename(createTempDir("unittest-test-protocol-", ""))
+  releaseDirAtProcessExit(result.scratch)
+  result.root = result.scratch / "project"
+  result.reportDir = result.scratch / "reports"
+  createDir(result.root / "src")
+  createDir(result.reportDir)
+  let backend = when defined(macosx): "clang" else: "gcc"
+  writeFile(result.root / "repro.nim", readFile(FixtureDir / "repro.nim")
+    .replace("__SHIM_SRC__", ShimSrc)
+    .replace("__ENTRYPOINTS_SRC__", entrypoints)
+    .replace("__EXEC_PROTOCOLS_SRC__", execProtocols)
+    .replace("entryDefinesPlaceholder", $(if override: entryDefinesOverride
+                                           else: entryDefines(entrypoints)))
+    .replace("__NATIVE_BACKEND__", backend))
+  for name in Sources:
+    let source = readFile(FixtureDir / "src" / name)
+    doAssert MulBody in source
+    writeFile(result.root / "src" / name, source.replace(MulBody, mulBody))
+
+proc childEnv(): StringTableRef =
+  result = newStringTable(modeCaseSensitive)
+  for key, value in envPairs():
+    result[key] = value
+  result.del("LD_PRELOAD")
+
+proc reproTest(p: Project; label: string):
+    tuple[code: int; report: JsonNode; output: string] =
+  ## `repro test` in the project, with this checkout's `repro` and DSL, the
+  ## report it writes, and what it printed.
+  let repoRoot = ReprobuildRepoRoot
+  let reproBin = requireBinary(reproBinaryPath(repoRoot),
+    "reprobuild.apps.repro")
+  discard requireBinary(repoRoot / "build" / "bin" /
+    addFileExt("repro-tests-fragment", ExeExt),
+    "reprobuild.apps.repro-tests-fragment")
+  let shim = requireBinary(monitorShimPath(repoRoot),
+    "reprobuild.test_fixtures.monitor_shim")
+  let env = childEnv()
+  env["REPROBUILD_REPO_ROOT"] = repoRoot
+  env["REPROBUILD_LIBS_DIR"] = repoRoot / "libs"
+  env["REPRO_MONITOR_SHIM_LIB"] = shim
+  let reportPath = p.reportDir / (label & ".json")
+  let args = @["test", "--daemon=off", "--tool-provisioning=path",
+    "--no-runquota", "--no-certify", "--progress=quiet",
+    "--work-root=" & (p.scratch / "work"),
+    "--action-cache-root=" & (p.scratch / "cache"),
+    "--write-report=" & reportPath]
+  let run = runProgramSplit(reproBin, args, p.root, env)
+  checkpoint("repro " & args.join(" ") & " -> exit " & $run.code)
+  if run.code != 0:
+    checkpoint(run.stdout & run.stderr)
+  result.code = run.code
+  result.output = run.stdout & run.stderr
+  result.report =
+    if fileExists(reportPath): parseFile(reportPath) else: newJNull()
+
+proc action(report: JsonNode; id: string): JsonNode =
+  if report.kind == JObject:
+    for entry in report{"actions"}:
+      if entry{"id"}.getStr() == id:
+        return entry
+  newJNull()
+
+type CreatedRun = object
+  id: string
+  argv: seq[string]
+  status: string
+  launched: bool
+  decision: string
+  stdout: string
+
+proc createdRuns(report: JsonNode; collector: string): seq[CreatedRun] =
+  ## Every action the collector's fragment created, with the argv the engine
+  ## recorded for it and its outcome, in creation order.
+  if report.kind != JObject:
+    return
+  var ids: seq[string] = @[]
+  for event in report{"trace"}:
+    if event{"event"}.getStr() == "action-create" and
+        event{"detail"}.getStr() == "producer=" & collector:
+      ids.add(event{"actionId"}.getStr())
+  for id in ids:
+    var run = CreatedRun(id: id)
+    for event in report{"trace"}:
+      if event{"actionId"}.getStr() == id and
+          event{"event"}.getStr() == "action-create-argv":
+        for item in parseJson(event{"detail"}.getStr()):
+          run.argv.add(item.getStr())
+    let entry = report.action(id)
+    if entry.kind == JObject:
+      run.status = entry{"status"}.getStr()
+      run.launched = entry{"launched"}.getBool()
+      run.decision = entry{"cacheDecision"}.getStr()
+      run.stdout = entry{"stdout"}.getStr()
+    result.add(run)
+
+proc describe(runs: seq[CreatedRun]): string =
+  for run in runs:
+    result.add(run.id & " argv=" & $run.argv & " status=" & run.status &
+      " launched=" & $run.launched & " decision=" & run.decision & "\n")
+
+proc markers(output: string): seq[string] =
+  for line in output.splitLines():
+    let at = line.find(Marker)
+    if at >= 0:
+      result.add(line[at + Marker.len .. ^1].strip())
+
+proc probe(p: Project; binary: string; args: openArray[string]):
+    CmdSplitResult =
+  ## Run a binary the build produced, its streams apart.
+  let path = p.root / addFileExt(binary, ExeExt)
+  result = runProgramSplit(path, args, p.root, childEnv(), timeoutMs = 60_000)
+  checkpoint(binary & " " & args.join(" ") & " -> exit " & $result.code &
+    "\nstdout:\n" & result.stdout & "\nstderr:\n" & result.stderr)
+
+proc wholeBinaryRun(report: JsonNode; collector, binary: string): CreatedRun =
+  ## The collection of `collector` is one run of the whole binary, which
+  ## `runPerTest` makes of a binary whose `--entrypoint=list` names no entry.
+  let runs = report.createdRuns(collector)
+  checkpoint(collector & ":\n" & runs.describe)
+  check runs.len == 1
+  if runs.len == 1:
+    result = runs[0]
+    check result.id == collector & ".whole-binary"
+    check result.argv.len == 1 and
+      result.argv[0].endsWith(addFileExt(binary, ExeExt))
+
+proc answerFile(p: Project; label: string): string =
+  ## A path that does not exist yet, as `test/1` requires.
+  result = p.scratch / ("answer-" & label & ".json")
+  doAssert not fileExists(result)
+
+proc protocol(p: Project; binary, label: string; args: openArray[string]):
+    tuple[run: CmdSplitResult; answer: JsonNode] =
+  ## `<binary> --exec-protocol=test/1 --out=<new file> args...`, and the
+  ## answer it wrote, or null.
+  let path = p.answerFile(label)
+  result.run = p.probe(binary, @["--exec-protocol=test/1", "--out=" & path] &
+    @args)
+  result.answer =
+    if fileExists(path): parseFile(path) else: newJNull()
+  checkpoint("answer: " & $result.answer)
+
+proc qualifiedNames(answer: JsonNode): seq[string] =
+  if answer.kind == JObject:
+    for t in answer{"tests"}:
+      result.add t{"qualified"}.getStr()
+
+proc statuses(answer: JsonNode): seq[string] =
+  if answer.kind == JObject:
+    for t in answer{"tests"}:
+      result.add t{"qualified"}.getStr() & " " & t{"status"}.getStr()
+
+var readerExe = ""
+
+proc noteIds(p: Project; binary: string): tuple[documents: int; ids: seq[string]] =
+  ## The protocols `binary`'s notes list, read by nim-exec-protocols' own
+  ## reader: how many note documents, and their ids (sorted). A scan hit or
+  ## a diagnostic is refused: the note is read from its section.
+  if readerExe.len == 0:
+    let src = execProtocolsSrc()
+    doAssert src.len > 0, "nim-exec-protocols not found: no " &
+      "../nim-exec-protocols beside this checkout and no $EXEC_PROTOCOLS_SRC"
+    let source = p.scratch / "readnote.nim"
+    writeFile(source, "import std/os\nimport exec_protocols/reader\n" &
+      "let found = readExecProtocols(paramStr(1))\n" &
+      "echo found.documents.len, \" \", found.foundByScan, \" \", " &
+      "found.diagnostics.len\n" &
+      "for id in found.ids: echo id\n")
+    let exe = p.scratch / addFileExt("readnote", ExeExt)
+    let nimArgs = @["c", "--hints:off", "--warnings:off", "--skipParentCfg",
+      "--skipUserCfg", "--path:" & src,
+      "--nimcache:" & (p.scratch / "readnote_nimcache"), "-o:" & exe, source]
+    let compiled = runProgramSplit(findExe("nim"), nimArgs, p.scratch,
+      childEnv(), timeoutMs = 300_000)
+    doAssert compiled.code == 0, compiled.stdout & compiled.stderr
+    readerExe = exe
+  let read = runProgramSplit(readerExe, [p.root / addFileExt(binary, ExeExt)],
+    p.root, childEnv(), timeoutMs = 60_000)
+  checkpoint("note of " & binary & ": " & read.stdout & read.stderr)
+  doAssert read.code == 0, read.stdout & read.stderr
+  let lines = read.stdout.strip.splitLines
+  let head = lines[0].splitWhitespace
+  doAssert head[1] == "false", "a scan hit, not a note record"
+  doAssert head[2] == "0", "the reader reported diagnostics"
+  result.documents = parseInt(head[0])
+  result.ids = lines[1 .. ^1].filterIt(it.len > 0)
+  result.ids.sort()
+
+proc checkClassic(p: Project; label: string) =
+  ## The negative control: no note, and no answer to the protocol.
+  check p.noteIds(ClassicBinary) == (documents: 0, ids: newSeq[string]())
+  let asked = p.protocol(ClassicBinary, "classic-" & label, ["--list"])
+  check asked.run.code == 0
+  check asked.answer.kind == JNull
+  check asked.run.stdout.markers.len == 0
+
+proc suiteRuns(output: string): int =
+  ## How often the suite `math`'s own code ran in a process.
+  for line in output.splitLines():
+    if line.strip() == SuiteMarker & "math":
+      inc result
+
+proc perTestRuns(report: JsonNode; label: string): seq[CreatedRun] =
+  ## The entry binary's collection: one run per listed test, each selecting
+  ## its test through nim-entrypoints' run-time entry and running only it.
+  result = report.createdRuns(EntryCollector)
+  checkpoint(EntryCollector & " " & label & ":\n" & result.describe)
+  check result.len == EntryNames.len
+  if result.len == EntryNames.len:
+    for i, run in result:
+      check run.argv.len == 3
+      if run.argv.len == 3:
+        check run.argv[0].endsWith(addFileExt(EntryBinary, ExeExt))
+        check run.argv[1] == "--entrypoint=tests"
+        check run.argv[2] == "--run-exact=" & EntryNames[i]
+
+suite "test_unittest_binaries_answer_test_protocol":
+
+  test "test-only binaries answer test/1, and repro test runs them whole":
+    let p = projectWith()
+    let first = p.reproTest("first")
+    check first.code == 0
+    for (collector, binary) in [(ShimCollector, ShimBinary),
+        (PlainCollector, PlainBinary), (ClassicCollector, ClassicBinary)]:
+      check first.report.action(collector & ".list"){"status"}.getStr() ==
+        "asSucceeded"
+      let whole = first.report.wholeBinaryRun(collector, binary)
+      check whole.status == "asSucceeded"
+      check whole.launched
+      # The one run ran every test, and the suite's code once, where it is
+      # declared, in a test-only binary as in a classic one.
+      check whole.stdout.markers == @Names
+      check whole.stdout.suiteRuns == 1
+      check first.report.action(collector){"status"}.getStr() ==
+        "asSucceeded"
+    # The shim's tests under nim-entrypoints: one run per test, each running
+    # its own test and no other.
+    for i, run in first.report.perTestRuns("first"):
+      check run.status == "asSucceeded"
+      check run.launched
+      check run.stdout.markers == @[EntryNames[i]]
+    check first.report.action(EntryCollector){"status"}.getStr() ==
+      "asSucceeded"
+
+    # Nothing changed: every run is served from the cache.
+    let second = p.reproTest("second")
+    check second.code == 0
+    for collector in [ShimCollector, PlainCollector, ClassicCollector,
+        EntryCollector]:
+      let again = second.report.createdRuns(collector)
+      checkpoint(collector & " second:\n" & again.describe)
+      check again.len == (if collector == EntryCollector: EntryNames.len
+                          else: 1)
+      for run in again:
+        check run.status in ReuseStatuses
+        check run.decision in ReuseDecisions
+        check not run.launched
+
+    for (binary, module) in [(ShimBinary, "shim_suite"),
+        (PlainBinary, "plain_suite")]:
+      check p.noteIds(binary) == (documents: 1, ids: @["test/1"])
+      let listed = p.protocol(binary, module & "-list", ["--list"])
+      check listed.run.code == 0
+      check listed.answer{"schema"}.getStr() == "test-list/1"
+      check listed.answer.qualifiedNames ==
+        Names.mapIt(qualified(module, it))
+      var short: seq[string] = @[]
+      if listed.answer.kind == JObject:
+        for t in listed.answer{"tests"}:
+          short.add t{"name"}.getStr()
+      check short == @ShortNames
+      # Nothing runs and nothing is redirected; the shim printed no list.
+      check listed.run.stdout.markers.len == 0
+      check SuiteMarker & "math" in listed.run.stdout
+      check "math::add" notin listed.run.stdout
+      for name in Names:
+        let one = p.protocol(binary, module & "-" & name.replace(":", "_"),
+          ["--run-exact=" & qualified(module, name)])
+        check one.run.code == 0
+        check one.run.stdout.markers == @[name]
+        check one.answer.statuses == @[qualified(module, name) & " pass"]
+      let unknown = p.protocol(binary, module & "-unknown",
+        ["--run-exact=math::"])
+      check unknown.run.code == 64
+      check unknown.answer.kind == JNull
+      check unknown.run.stdout.markers.len == 0
+    p.checkClassic("first")
+
+  test "a failing test fails the whole-binary run, and its test/1 run":
+    let p = projectWith(mulBody = MulFails)
+    let failing = p.reproTest("failing")
+    check failing.code != 0
+    for (collector, binary) in [(ShimCollector, ShimBinary),
+        (PlainCollector, PlainBinary), (ClassicCollector, ClassicBinary)]:
+      let whole = failing.report.wholeBinaryRun(collector, binary)
+      check whole.status == "asFailed"
+      check whole.stdout.markers == @Names
+      check failing.report.action(collector){"status"}.getStr() !=
+        "asSucceeded"
+    for i, run in failing.report.perTestRuns("failing"):
+      check run.stdout.markers == @[EntryNames[i]]
+      if EntryNames[i] == "math::mul":
+        check run.status == "asFailed"
+      else:
+        check run.status == "asSucceeded"
+    check failing.report.action(EntryCollector){"status"}.getStr() !=
+      "asSucceeded"
+    for (binary, module) in [(ShimBinary, "shim_suite"),
+        (PlainBinary, "plain_suite")]:
+      let mul = p.protocol(binary, module & "-mul",
+        ["--run-exact=" & qualified(module, "math::mul")])
+      check mul.run.code == 1
+      check mul.run.stdout.markers == @["math::mul"]
+      check mul.answer.statuses == @[qualified(module, "math::mul") & " fail"]
+      let all = p.protocol(binary, module & "-all", [])
+      check all.run.code == 1
+      check all.answer.statuses == @[qualified(module, "math::add") & " pass",
+        qualified(module, "math::mul") & " fail",
+        qualified(module, "loose") & " pass"]
+    p.checkClassic("failing")
+
+  test "a test-only build of the shim with nim-entrypoints does not compile":
+    let entrypoints = entrypointsSrc()
+    if not declaresEntryPoints(entrypoints):
+      # A nim-entrypoints from before it declared its entry points with
+      # nim-exec-protocols' registry (the revision this repository's
+      # repro.lock pins) does not stop the combined compile.
+      skip("nim-entrypoints at " & entrypoints & " does not declare its " &
+        "entry points (no addProgramEntry): this case needs a revision " &
+        "that does")
+      return
+    let p = projectWith(entryDefinesOverride = RefusedEntryDefines,
+      override = true)
+    let refused = p.reproTest("refused")
+    check refused.code != 0
+    let compile = refused.report.action(EntryCompile)
+    checkpoint(EntryCompile & ": " & $compile)
+    check compile{"status"}.getStr() == "asFailed"
+    # The compiler's output, as the build reports it, names both entries.
+    let said = refused.output & compile{"stdout"}.getStr() &
+      compile{"stderr"}.getStr()
+    check AdapterBy in said
+    check EntrypointsTestsBy in said
+    check "cannot be combined with any other entry point in one executable" in
+      said
+    check not fileExists(p.root / addFileExt(EntryBinary, ExeExt))
+    # The other binaries are untouched by it: each still builds and runs
+    # whole.
+    for (collector, binary) in [(ShimCollector, ShimBinary),
+        (PlainCollector, PlainBinary), (ClassicCollector, ClassicBinary)]:
+      let whole = refused.report.wholeBinaryRun(collector, binary)
+      check whole.status == "asSucceeded"
+      check whole.stdout.markers == @Names

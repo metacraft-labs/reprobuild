@@ -171,6 +171,15 @@
     rev = "d7edafaa9df1c7ae77d469754a463d4a512ec928";
     hash = "sha256-yYOvfH+g94Fr7APdF0oYVlQiX38AWcEYXOiiqYJ+K2U=";
   },
+  # Added after the `src` commit too: nim-exec-protocols, the
+  # `exec_protocols` package (the Executable Protocol Note's library), which
+  # later nim-entrypoints and nim-cli-spec revisions import.
+  execProtocolsSrc ? fetchFromGitHub {
+    owner = "metacraft-labs";
+    repo = "nim-exec-protocols";
+    rev = "48f0ebdb90c9a723fc33df15d1198bfad37045f1";
+    hash = "sha256-VRvLx7TrnYDciMtYo8GQfzy8Y7ltVSzhO5lN2JlKSYo=";
+  },
   # Added after the `src` commit too: confutils over a clispec description,
   # which repro's own command line is.
   confutilsSrc ? fetchFromGitHub {
@@ -339,6 +348,7 @@ stdenv.mkDerivation (finalAttrs: {
     SHM_GSET_SRC = "${shmGsetSrc}/src";
     CLI_SPEC_SRC = "${cliSpecSrc}/src";
     ENTRYPOINTS_SRC = "${entrypointsSrc}/src";
+    EXEC_PROTOCOLS_SRC = "${execProtocolsSrc}/src";
     CONFUTILS_SRC = "${confutilsSrc}";
     # Tier 3 of `config.nims`'s incremental-test-seam resolution, and the tier
     # this build has always needed. It runs in a pure sandbox with no
@@ -581,6 +591,7 @@ stdenv.mkDerivation (finalAttrs: {
         ${lib.optionalString (shmQueueSrc != null) "--set-default REPRO_ENGINE_SHM_QUEUE_SRC ${shmQueueSrc}/src"} \
         --set-default CLI_SPEC_SRC ${cliSpecSrc}/src \
         --set-default ENTRYPOINTS_SRC ${entrypointsSrc}/src \
+        --set-default EXEC_PROTOCOLS_SRC ${execProtocolsSrc}/src \
         --set-default CONFUTILS_SRC ${confutilsSrc} \
         --set-default CODETRACER_PINNED_SRC ${codetracerSrc}/src \
         --set-default REPRO_CT_TEST_RUNNER_SRC ${ctTestRunnerSrc} \
@@ -704,6 +715,7 @@ stdenv.mkDerivation (finalAttrs: {
         shmQueueSrc
         cliSpecSrc
         entrypointsSrc
+        execProtocolsSrc
         confutilsSrc
         codetracerSrc
         ctTestRunnerSrc

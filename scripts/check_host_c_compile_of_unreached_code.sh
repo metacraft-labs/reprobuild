@@ -42,9 +42,10 @@ readonly SOURCES=(
 source scripts/source_paths.sh
 CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 ENTRYPOINTS_SRC="$(resolve_entrypoints_src)"
+EXEC_PROTOCOLS_SRC="$(resolve_exec_protocols_src)"
 CONFUTILS_SRC="$(resolve_confutils_src)"
 BEARSSL_SRC="$(resolve_bearssl_src)"
-export CLI_SPEC_SRC ENTRYPOINTS_SRC CONFUTILS_SRC BEARSSL_SRC
+export CLI_SPEC_SRC ENTRYPOINTS_SRC EXEC_PROTOCOLS_SRC CONFUTILS_SRC BEARSSL_SRC
 
 mkdir -p build/nimcache
 

@@ -13,6 +13,9 @@ source scripts/source_paths.sh
 export CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 # The ``entrypoints`` package (nim-entrypoints).
 export ENTRYPOINTS_SRC="$(resolve_entrypoints_src)"
+# The ``exec_protocols`` package (nim-exec-protocols), which later revisions
+# of both import.
+export EXEC_PROTOCOLS_SRC="$(resolve_exec_protocols_src)"
 # repro's own command line goes through confutils (nim-confutils).
 export CONFUTILS_SRC="$(resolve_confutils_src)"
 export BEARSSL_SRC="$(resolve_bearssl_src)"

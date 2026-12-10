@@ -51,6 +51,16 @@ resolve_entrypoints_src() {
   return 2
 }
 
+# exec_protocols: the Executable Protocol Note's library, which later
+# entrypoints and clispec revisions import.
+resolve_exec_protocols_src() {
+  if resolve_repo_source_path "EXEC_PROTOCOLS_SRC" "exec_protocols.nim" "../nim-exec-protocols/src"; then
+    return 0
+  fi
+  echo "missing nim-exec-protocols source; set EXEC_PROTOCOLS_SRC or provide ../nim-exec-protocols/src" >&2
+  return 2
+}
+
 # confutils (the metacraft-labs fork), rooted at its checkout: repro's own
 # command line is instantiated through ``confutils/clispec_config``.
 resolve_confutils_src() {

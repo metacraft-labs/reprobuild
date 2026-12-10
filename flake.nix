@@ -592,6 +592,23 @@
       url = "github:metacraft-labs/nim-entrypoints/d7edafaa9df1c7ae77d469754a463d4a512ec928";
       flake = false;
     };
+    nim-exec-protocols-src = {
+      # nim-exec-protocols ships the ``exec_protocols`` package: the
+      # Executable Protocol Note's writer, registry, reader and protocol ids
+      # (the plain-text list of protocols a program answers, carried in its
+      # own file). nim-entrypoints and nim-cli-spec import it from
+      # nim-entrypoints e81d1b4 and nim-cli-spec 55c9244 on, which a
+      # ``../nim-entrypoints`` or ``../nim-cli-spec`` sibling develop mode
+      # substitutes may be; two tests also read notes with its reader. A
+      # leaf library needing only the standard library. config.nims reads
+      # EXEC_PROTOCOLS_SRC (after a ``../nim-exec-protocols`` sibling); seeded
+      # from here like nim-entrypoints-src. Pinned to the revision the Nim
+      # fork (nim-fork-src) vendors under its ``dist/nim-exec-protocols``
+      # (its VENDORED.md); move them together. Keep this URL, flake.lock and
+      # .github/sibling-repos aligned.
+      url = "github:metacraft-labs/nim-exec-protocols/48f0ebdb90c9a723fc33df15d1198bfad37045f1";
+      flake = false;
+    };
     nim-confutils-src = {
       # nim-confutils (the metacraft-labs fork; mainline ``codetracer``) ships
       # ``confutils/clispec_config``: confutils instantiated over a clispec
@@ -1078,10 +1095,34 @@
     # every element into a read-only loop variable (36d796bb). A nil converted
     # to a closure type is `null` instead of `null.bind(null)` (b5104766).
     # std/unittest's `test` works inside a generic: testImpl binds its own
-    # symbols (7f04ee8e, codetracer-pm 772aa512). Rides along: two vm_trace
+    # symbols (7f04ee8e). Rides along: two vm_trace
     # fixes for static-block and macro traces (c54f8af5, d5982273).
+    #
+    # Advanced from 7f04ee8e to 10fef47b. A test-only build of a
+    # `std/unittest` program (`-d:entrypoint=tests`) answers the `test/1`
+    # protocol of the Executable Protocol Note
+    # (https://github.com/metacraft-labs/nim-exec-protocols): it carries a
+    # note listing `test/1`, written through a committed copy of that
+    # library under the fork's `dist/`, runs each test where it is declared
+    # as a classic build does, and under `--exec-protocol=test/1
+    # --out=<file>` lists its tests or skips those it was not asked to run
+    # (f5d691cb, a8514de6, in `std/private/unittestentry`). It declares the
+    # constant `unittestTestOnly`, and its tests entry cannot be combined
+    # with another entry point, so a test-only program that also enables an
+    # entry of nim-entrypoints stops compiling, naming both. Every other
+    # build is classic, and the run-time `--entrypoint=tests` entry the fork
+    # answered from 4fda9ccd on is gone: `runPerTest` runs a plain
+    # `std/unittest` or `ct_test_unittest_parallel` binary as one
+    # `.whole-binary` run until it reads the note. When the first argument
+    # is `--exec-protocol=<id>` or `--entrypoint[=<name>]`, `std/unittest`
+    # reads none of its classic flags, and it claims standard output for a
+    # classic document only from the first `suite` or `test` that runs
+    # (10fef47b). In a test-only build `libs/ct_test_unittest_parallel`'s
+    # `suite` and `test` are this `std/unittest`'s own. No compiler change
+    # beyond `installer.ini` listing `dist/nim-exec-protocols`. Rides along: the
+    # upstream-patches preparation of two compiler fixes (ce3273fb).
     nim-fork-src = {
-      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=7f04ee8e5fc51e1f532845fec2a81be584965b16";
+      url = "git+https://github.com/metacraft-labs/nim?ref=codetracer&rev=10fef47b85dc02d4b09b5ae023a0f6dd84b5b93a";
       flake = false;
     };
     nim-csources-src = {
@@ -1172,6 +1213,7 @@
       nim-shm-gset-src,
       nim-cli-spec-src,
       nim-entrypoints-src,
+      nim-exec-protocols-src,
       nim-confutils-src,
       nim-fork-src,
       nim-csources-src,
@@ -1426,6 +1468,7 @@
               (row "SHM_GSET_SRC" "nim-shm-gset-src" "/src")
               (row "CLI_SPEC_SRC" "nim-cli-spec-src" "/src")
               (row "ENTRYPOINTS_SRC" "nim-entrypoints-src" "/src")
+              (row "EXEC_PROTOCOLS_SRC" "nim-exec-protocols-src" "/src")
               (row "CONFUTILS_SRC" "nim-confutils-src" "")
               (row "REPRO_CT_TEST_RUNNER_SRC" "reprobuild-ct-test-runner-src" "")
               (row "REPRO_TEST_ADAPTERS_SRC" "reprobuild-test-adapters-src" "/src")
@@ -1675,6 +1718,7 @@
                 export SHM_GSET_SRC=${nim-shm-gset-src}/src
                 export CLI_SPEC_SRC=${nim-cli-spec-src}/src
                 export ENTRYPOINTS_SRC=${nim-entrypoints-src}/src
+                export EXEC_PROTOCOLS_SRC=${nim-exec-protocols-src}/src
                 export CONFUTILS_SRC=${nim-confutils-src}
                 ${pkgs.lib.optionalString pkgs.stdenv.isLinux "export REPRO_LINUX_UAPI_INCLUDE=${pkgs.linuxHeaders}/include"}
                 ${pkgs.lib.optionalString pkgs.stdenv.isLinux "export REPRO_SYSTEMD_ANALYZE=${pkgs.systemd}/bin/systemd-analyze"}
@@ -1812,6 +1856,7 @@
               shmQueueSrc = null;
               cliSpecSrc = nim-cli-spec-src;
               entrypointsSrc = nim-entrypoints-src;
+              execProtocolsSrc = nim-exec-protocols-src;
               confutilsSrc = nim-confutils-src;
               inherit codetracerSrc;
               ctTestRunnerSrc = reprobuild-ct-test-runner-src;
@@ -1983,6 +2028,7 @@
                 REPRO_ENGINE_SHM_GSET_SRC|${nim-shm-gset-src}/src
                 CLI_SPEC_SRC|${nim-cli-spec-src}/src
                 ENTRYPOINTS_SRC|${nim-entrypoints-src}/src
+                EXEC_PROTOCOLS_SRC|${nim-exec-protocols-src}/src
                 CONFUTILS_SRC|${nim-confutils-src}
                 CODETRACER_PINNED_SRC|${codetracerSrc}/src
                 REPRO_CT_TEST_RUNNER_SRC|${reprobuild-ct-test-runner-src}
@@ -2214,6 +2260,7 @@
                                       ${nim-shm-gset-src} \
                                       ${nim-cli-spec-src} \
                                       ${nim-entrypoints-src} \
+                                      ${nim-exec-protocols-src} \
                                       ${nim-confutils-src} \
                                       ${codetracerSrc} \
                                       ${reprobuild-ct-test-runner-src} \
@@ -3014,6 +3061,7 @@
             SHM_GSET_SRC = "${nim-shm-gset-src}/src";
             CLI_SPEC_SRC = "${nim-cli-spec-src}/src";
             ENTRYPOINTS_SRC = "${nim-entrypoints-src}/src";
+            EXEC_PROTOCOLS_SRC = "${nim-exec-protocols-src}/src";
             CONFUTILS_SRC = "${nim-confutils-src}";
             # Kernel UAPI syscall tables for the CONF-3 lease-floor derivation
             # (scripts/derive_lease_floor_syscalls.py); NixOS has no /usr/include.
@@ -3617,6 +3665,7 @@
                 SHM_GSET_SRC
                 CLI_SPEC_SRC
                 ENTRYPOINTS_SRC
+                EXEC_PROTOCOLS_SRC
                 CONFUTILS_SRC
                 REPRO_LINUX_UAPI_INCLUDE
                 CODETRACER_PINNED_SRC

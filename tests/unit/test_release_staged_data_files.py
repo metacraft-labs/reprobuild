@@ -74,6 +74,7 @@ SOURCE_ONLY_INPUTS = [
     ("SHM_GSET_SRC", "shm_gset.nim"),
     ("CLI_SPEC_SRC", "clispec.nim"),
     ("ENTRYPOINTS_SRC", "entrypoints.nim"),
+    ("EXEC_PROTOCOLS_SRC", "exec_protocols.nim"),
     ("CONFUTILS_SRC", "confutils.nim"),
     ("RUNQUOTA_SRC", "libs/runquota_core/src/runquota_core.nim"),
     ("BEARSSL_SRC", "bearssl/abi/consttypes.nim"),

@@ -361,6 +361,14 @@ package reprobuild:
     # a ``uses:`` line for it would buy a lock entry and no ``--path:``, the
     # half-truth the io-mon note below describes. It is pinned by
     # ``flake.lock`` and ``.github/sibling-repos`` until it declares one.
+    # NOT LISTED either: nim-exec-protocols (``library exec_protocols``),
+    # which nothing this repository builds imports at its pinned
+    # nim-entrypoints and nim-cli-spec. Their later revisions import it, so
+    # ``config.nims`` puts it on the path (``EXEC_PROTOCOLS_SRC``) for a
+    # develop-mode sibling of either, and two tests read notes with its
+    # reader. It is pinned by ``flake.lock`` and ``.github/sibling-repos``;
+    # it joins this list, with its ``repro.lock`` entry, when the pins of
+    # nim-entrypoints and nim-cli-spec move past those revisions.
     # The test-certificate standard's store, note framing and two-note merge
     # (``import test_certificates`` in repro_cli_support). Same SC-11 channel
     # and the same one-change rule: this line and its ``repro.lock`` entry.

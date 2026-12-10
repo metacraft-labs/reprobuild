@@ -567,6 +567,7 @@ jobs:
             io-mon-src=../io-mon
             nim-cli-spec-src=../nim-cli-spec
             nim-entrypoints-src=../nim-entrypoints
+            nim-exec-protocols-src=../nim-exec-protocols
             nim-confutils-src=../nim-confutils
             nim-stackable-hooks-src=../nim-stackable-hooks
             reprobuild-test-adapters-src=../reprobuild-test-adapters
@@ -1411,6 +1412,7 @@ jobs:
             io-mon-src=../io-mon
             nim-cli-spec-src=../nim-cli-spec
             nim-entrypoints-src=../nim-entrypoints
+            nim-exec-protocols-src=../nim-exec-protocols
             nim-confutils-src=../nim-confutils
             nim-stackable-hooks-src=../nim-stackable-hooks
             reprobuild-test-adapters-src=../reprobuild-test-adapters

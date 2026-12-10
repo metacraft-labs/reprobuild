@@ -261,7 +261,9 @@ fi
 CLI_SPEC_SRC="$(resolve_cli_spec_src)"
 export CLI_SPEC_SRC
 ENTRYPOINTS_SRC="$(resolve_entrypoints_src)"
+EXEC_PROTOCOLS_SRC="$(resolve_exec_protocols_src)"
 export ENTRYPOINTS_SRC
+export EXEC_PROTOCOLS_SRC
 CONFUTILS_SRC="$(resolve_confutils_src)"
 export CONFUTILS_SRC
 

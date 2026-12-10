@@ -9,6 +9,7 @@
     "shmQueueSrc": "nim-shm-queue-src",
     "cliSpecSrc": "nim-cli-spec-src",
     "entrypointsSrc": "nim-entrypoints-src",
+    "execProtocolsSrc": "nim-exec-protocols-src",
     "confutilsSrc": "nim-confutils-src",
     "codetracerSrc": "codetracer-src",
     "ctTestRunnerSrc": "reprobuild-ct-test-runner-src",
