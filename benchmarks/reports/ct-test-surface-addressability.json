@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23025,
-      "suite": 5419
+      "case": 23048,
+      "suite": 5420
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27409,
+      "nim-unittest": 27433,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 28444,
+    "itemsTotal": 28468,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23025,
-    "casesAddressableThroughTheSurface": 21697,
+    "caseItemsInCatalog": 23048,
+    "casesAddressableThroughTheSurface": 21720,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22993,
+    "distinctCaseIdentities": 23016,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3501,
-      "compared": 3510,
+      "agree": 3502,
+      "compared": 3511,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3510,
+    "sourcesAddressableThroughTheSurface": 3511,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3518,
-    "trackedStaticCaseCount": 22113
+    "trackedNimSuiteSources": 3519,
+    "trackedStaticCaseCount": 22136
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3831,6 +3831,7 @@
     "tests/unit/t_dev_env_cache_key_frame.nim",
     "tests/unit/t_dev_env_cache_key_store_root.nim",
     "tests/unit/t_dev_env_directory_trust_binds_recipe.nim",
+    "tests/unit/t_dev_env_directory_trust_import_forms.nim",
     "tests/unit/t_dev_env_large_values.nim",
     "tests/unit/t_dev_env_msvc_activation.nim",
     "tests/unit/t_dev_env_path_ops.nim",

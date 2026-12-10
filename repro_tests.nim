@@ -39421,6 +39421,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let root = createTempDir(\"t_dev_env_directory_trust\", \"\")"),
   TestSpec(
+    source: "tests/unit/t_dev_env_directory_trust_import_forms.nim",
+    binary: "build/test-bin/t_dev_env_directory_trust_import_forms",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let root = createTempDir(\"t_dev_env_directory_trust_import_f..."),
+  TestSpec(
     source: "tests/unit/t_dev_env_large_values.nim",
     binary: "build/test-bin/t_dev_env_large_values",
     defines: @[],

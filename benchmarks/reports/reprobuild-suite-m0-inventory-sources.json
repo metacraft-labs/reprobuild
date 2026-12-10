@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3518,
+    "nimTestBinaries": 3519,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 884,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3583
+    "testEntries": 3584
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1978,7 +1978,7 @@
       "integration": 2024,
       "platform/destructive": 217,
       "pure unit": 884,
-      "unclassified": 425
+      "unclassified": 426
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2198,9 +2198,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3518,
+    "nimTestBinaryCount": 3519,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3583
+    "testEntryCount": 3584
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -70382,6 +70382,23 @@
       "source": "tests/unit/t_dev_env_directory_trust_binds_recipe.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_dev_env_directory_trust_import_forms",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dev_env_engine"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_dev_env_directory_trust_import_forms.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 23,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
