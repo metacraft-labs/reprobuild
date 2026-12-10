@@ -11257,6 +11257,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_lock_store_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_lock_store/tests/t_lock_store_git_backends_contract.nim",
+    binary: "build/test-bin/t_lock_store_git_backends_contract",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_lock_store_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_lock_store/tests/t_lock_store_record_codec_contract.nim",
     binary: "build/test-bin/t_lock_store_record_codec_contract",
     defines: @[],
