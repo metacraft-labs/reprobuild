@@ -13333,6 +13333,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_profile_compile_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_profile_compile/tests/t_system_profile_adapter_refusals_and_targets.nim",
+    binary: "build/test-bin/t_system_profile_adapter_refusals_and_targets",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_profile_compile_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_profile_compile/tests/t_system_profile_text_quoting.nim",
     binary: "build/test-bin/t_system_profile_text_quoting",
     defines: @[],
