@@ -111,3 +111,33 @@ suite "convention registry dispatch":
       emitFragment: emitOneNode))
     check defaultConventionRegistry.conventions.len == baseline + 1
     check defaultConventionRegistry.conventions[^1].name == "alwaysTrue"
+
+  test "of two matching conventions the one registered first wins":
+    var registry: ConventionRegistry
+    registerConvention(registry, LanguageConvention(
+      name: "registeredFirst",
+      recognize: alwaysTrue,
+      emitFragment: emitOneNode))
+    registerConvention(registry, LanguageConvention(
+      name: "registeredSecond",
+      recognize: alwaysTrue,
+      emitFragment: emitOneNode))
+    let request = dummyRequest()
+    let hit = firstMatchingConvention(registry, request.arguments, request)
+    check hit.isSome
+    check hit.get.name == "registeredFirst"
+
+  test "a convention without a recognize proc is passed over, not fatal":
+    var registry: ConventionRegistry
+    registerConvention(registry, LanguageConvention(
+      name: "noRecognize",
+      recognize: nil,
+      emitFragment: emitOneNode))
+    registerConvention(registry, LanguageConvention(
+      name: "alwaysTrue",
+      recognize: alwaysTrue,
+      emitFragment: emitOneNode))
+    let request = dummyRequest()
+    let hit = firstMatchingConvention(registry, request.arguments, request)
+    check hit.isSome
+    check hit.get.name == "alwaysTrue"
