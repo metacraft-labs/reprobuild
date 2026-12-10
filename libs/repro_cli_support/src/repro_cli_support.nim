@@ -63,6 +63,8 @@ import repro_core/path_identity
 import repro_core/process_env
 import repro_core/relocation
 import repro_core/workspace_siblings
+from repro_core/sibling_source_policy import SiblingReposEntry,
+  siblingReposEntries
 # PG-14 — the managed-hook contract handshake has to run a `repro` this build
 # did NOT produce (that is the entire measurement: seventeen store paths on one
 # host, answering differently per shell). The `uncontrolled*` wrappers are the
@@ -68918,27 +68920,28 @@ proc siblingRepoPinMoves*(oldLock, newLock: string): seq[SiblingRepoPinMove] =
 
 proc rewriteSiblingRepoPins*(text: string;
     moves: openArray[SiblingRepoPinMove]): tuple[text: string; changes: seq[string]] =
-  ## Replace, line by line, the commit of every `name=<old>` / `name!=<old>`
-  ## entry that a move names. Everything else, comments included, is carried
-  ## through byte for byte.
-  var lines = text.split('\n')
-  for i in 0 ..< lines.len:
-    let hash = lines[i].find('#')
-    let entry = (if hash >= 0: lines[i][0 ..< hash] else: lines[i])
-    let eq = entry.find('=')
-    if eq < 0: continue
-    var name = entry[0 ..< eq].strip()
-    if name.endsWith("!"): name = name[0 ..< name.len - 1].strip()
-    let rev = entry[eq + 1 .. ^1].strip()
+  ## Replace the commit of every `name=<old>` / `name!=<old>` entry that a
+  ## move names. Everything else, comments included, is carried through byte
+  ## for byte. The entries are `siblingReposEntries`', the reading every
+  ## consumer of the file shares with clone-siblings: a trailing `# comment`
+  ## is not part of a value, and a line may hold several entries.
+  var edits: seq[tuple[at, len: int; rev: string]]
+  for entry in siblingReposEntries(text):
+    if not entry.hasRef: continue
     for m in moves:
-      if name == m.repo and rev.toLowerAscii() == m.oldRev.toLowerAscii():
-        let at = entry.find(rev, eq + 1)
-        lines[i] = entry[0 ..< at] & m.newRev & entry[at + rev.len .. ^1] &
-          (if hash >= 0: lines[i][hash .. ^1] else: "")
+      if entry.name == m.repo and
+          entry.reference.toLowerAscii() == m.oldRev.toLowerAscii():
+        edits.add((entry.refStart, entry.reference.len, m.newRev))
         result.changes.add(SiblingReposRelPath & ": " & m.repo & "=" &
           m.oldRev & " -> " & m.newRev)
         break
-  result.text = lines.join("\n")
+  # Applied last to first, so each offset still names the bytes it was read
+  # from.
+  result.text = text
+  for i in countdown(edits.high, 0):
+    let e = edits[i]
+    result.text = result.text[0 ..< e.at] & e.rev &
+      result.text[e.at + e.len .. ^1]
 
 proc syncSiblingRepoPins*(repoRoot, oldLock, newLock: string):
     tuple[path: string; changes: seq[string]; error: string] =

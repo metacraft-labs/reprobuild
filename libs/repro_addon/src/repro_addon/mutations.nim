@@ -1482,6 +1482,24 @@
 ##                                            engine left root-owned is not
 ##                                            handed back to the shipping
 ##                                            user (A11 round 29)
+## ``legacy-left-read-by-path``               root reads the legacy-left mark by
+##                                            path, following a link and
+##                                            blocking on a FIFO (A11 round 30)
+## ``enrol-outbox-chmod-by-path``             the enrolment chmods the shipping
+##                                            outbox by path, through a link
+##                                            its owner planted (A11 round 30)
+## ``delegated-count-dir-needs-read``         the shipping run opens root's 0711
+##                                            harvest directory for reading, so
+##                                            the mark reads as unreadable and
+##                                            nothing ships (A11 round 30)
+## ``contain-rerecord-never``                 contain on a contained host whose
+##                                            record is still queued answers
+##                                            "already contained" and records
+##                                            nothing (A11 round 30)
+## ``contain-ships-before-stop``              contain ships its record before it
+##                                            stops the agent's units (the order
+##                                            before the operator's decision of
+##                                            2026-12-08; A11 round 30)
 ## ``egress-units-unhardened``                the egress units carry no MDWE or
 ##                                            syscall filter (round 28)
 ## ``egress-check-sees-credential``           the egress check can read the
@@ -2698,6 +2716,11 @@ const
                           "legacy-move-ignores-confined-lock",
                           "confined-lock-root-owned",
                           "ship-lock-repair-skipped",
+                          "legacy-left-read-by-path",
+                          "enrol-outbox-chmod-by-path",
+                          "contain-ships-before-stop",
+                          "contain-rerecord-never",
+                          "delegated-count-dir-needs-read",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",
                           "egress-check-filter-without-network-io",

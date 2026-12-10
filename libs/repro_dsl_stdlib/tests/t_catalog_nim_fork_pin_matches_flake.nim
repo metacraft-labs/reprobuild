@@ -38,6 +38,7 @@
 
 import std/[json, os, osproc, strutils, unittest]
 
+import repro_core/sibling_source_policy
 import repro_test_support/reasoned_skip
 
 const RepoRoot = currentSourcePath().parentDir.parentDir.parentDir.parentDir
@@ -119,12 +120,13 @@ proc derivedTraceFormatRevision(): string =
   ## `.github/sibling-repos`' one `codetracer-trace-format-nim=<rev>` entry:
   ## the revision the flake derives from the CodeTracer pin, as
   ## `scripts/check_sibling_lock_pins.py` enforces.
-  const head = "codetracer-trace-format-nim="
+  ## Read through `siblingReposEntries`, as clone-siblings reads the file: a
+  ## trailing `# comment` is not part of the revision.
   var found: seq[string]
-  for line in readFile(RepoRoot / ".github" / "sibling-repos").splitLines:
-    let entry = line.strip
-    if entry.startsWith(head):
-      found.add(entry.substr(head.len))
+  for entry in siblingReposEntries(
+      readFile(RepoRoot / ".github" / "sibling-repos")):
+    if entry.hasRef and entry.name == "codetracer-trace-format-nim":
+      found.add(entry.reference)
   doAssert found.len == 1 and found[0].len == 40,
     ".github/sibling-repos lists codetracer-trace-format-nim as " & $found
   found[0]

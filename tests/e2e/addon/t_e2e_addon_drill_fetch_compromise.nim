@@ -25,8 +25,9 @@
 ##    Without the hold, the drill's own scripted investigation runs: it
 ##    finds the refusal by its sink sequence, the payload in it, and the
 ##    preserved staged copy on the guest.
-## 5. ``containment``: ``repro system addon contain`` -- its signed record
-##    reaches the sink before the agent stops; the fetch timer and units
+## 5. ``containment``: ``repro system addon contain`` -- the agent stops,
+##    then its signed record reaches the sink (the operator's decision of
+##    2026-12-08, "Stop first, then ship"); the fetch timer and units
 ##    do not start while contained (a start is skipped on the containment
 ##    condition); the off-host check reports the agent ``contained``, not
 ##    silent, even after its silence window; the preserved staging copy the
@@ -243,10 +244,21 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   let beforeContain = sink.headSeq()
   let ct = g.exec(repro & " system addon contain --operator drill " &
     "--reason " & quoteShell("compromised profile compiler"), timeoutSec = 600)
-  step("containment: contain succeeds and its record reached the sink first",
-       ct.exitCode == 0 and "reached the sink" in ct.stdout and
+  step("containment: contain succeeds, stops the agent, and its record reached the sink",
+       ct.exitCode == 0 and "the agent's units are stopped" in ct.stdout and
+         "reached the sink" in ct.stdout and
          sink.waitFor(host, "addon-containment", "operator-contained", 60,
                       since = beforeContain), ct.stdout & ct.stderr)
+  # Its record reached the sink, so contain run again records nothing (the
+  # operator's decision of 2026-12-08, "Contain re-records", re-records
+  # only a containment whose record is still queued).
+  let beforeAgain = sink.headSeq()
+  let ct2 = g.exec(repro & " system addon contain --operator drill " &
+    "--reason " & quoteShell("again"), timeoutSec = 600)
+  step("containment: contain run again, its record delivered, says already contained",
+       ct2.exitCode == 0 and "already contained" in ct2.stdout and
+         not sink.waitFor(host, "addon-containment", "operator-contained", 10,
+                          since = beforeAgain), ct2.stdout & ct2.stderr)
   # Contained means unstartable, not merely stopped: a start is skipped on
   # the containment condition.
   discard g.exec("systemctl start repro-agent-fetch.timer " &

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23018,
-      "suite": 5418
+      "case": 23034,
+      "suite": 5422
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27403,
+      "nim-unittest": 27421,
       "python-pytest": 7,
-      "python-unittest": 1023
+      "python-unittest": 1025
     },
-    "itemsTotal": 28436,
+    "itemsTotal": 28456,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23018,
-    "casesAddressableThroughTheSurface": 21692,
+    "caseItemsInCatalog": 23034,
+    "casesAddressableThroughTheSurface": 21706,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22986,
+    "distinctCaseIdentities": 23002,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3501,
-      "compared": 3510,
+      "agree": 3503,
+      "compared": 3512,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3510,
+    "sourcesAddressableThroughTheSurface": 3512,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3518,
-    "trackedStaticCaseCount": 22108
+    "trackedNimSuiteSources": 3520,
+    "trackedStaticCaseCount": 22122
   },
   "schemaVersion": 2,
   "surface": {
@@ -605,6 +605,7 @@
     "libs/repro_addon/tests/t_addon_evidence_lag_resigned.nim",
     "libs/repro_addon/tests/t_addon_evidence_probe_owns_its_connection.nim",
     "libs/repro_addon/tests/t_addon_evidence_round28.nim",
+    "libs/repro_addon/tests/t_addon_evidence_round30.nim",
     "libs/repro_addon/tests/t_addon_evidence_ship_confinement.nim",
     "libs/repro_addon/tests/t_addon_evidence_ships_off_host.nim",
     "libs/repro_addon/tests/t_addon_evidence_units_and_tick_records.nim",
@@ -1069,6 +1070,7 @@
     "libs/repro_core/tests/t_relocatable_names_keep_dotdot_after_a_symlink.nim",
     "libs/repro_core/tests/t_show_conventions_cli.nim",
     "libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim",
+    "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
     "libs/repro_core/tests/t_source_root_installed_layout.nim",
     "libs/repro_core/tests/t_target_object_check.nim",
     "libs/repro_core/tests/t_volatile_runtime_input_by_file_type.nim",

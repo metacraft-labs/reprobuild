@@ -98,8 +98,9 @@ suite "NF-2: a re-pin moves the sibling-repos pin with flake.lock":
 
   test "t_a_repin_moves_the_sibling_repos_pin_with_flake_lock (awkward spellings)":
     # CRLF line ends, an acknowledged `!=` override, an upper-case commit id,
-    # a spaced `=`, an entry for a repository that did not move, and no
-    # trailing newline: the entry moves, every other byte is carried through.
+    # a line holding two entries (one for a repository that did not move), a
+    # trailing comment, and no trailing newline: the entries that move move,
+    # every other byte is carried through.
     if not nf2Prerequisites("t_a_repin_moves_the_sibling_repos_pin_with_flake_lock"):
       skip("nix or the fixture prerequisites are not available")
     else:
@@ -110,9 +111,8 @@ suite "NF-2: a re-pin moves the sibling-repos pin with flake.lock":
       createDir(fx.app / ".github")
       writeFile(siblingReposPath(fx),
         "# note\r\n" &
-        "origin-alpha!=" & fx.seedSha[0] & "\r\n" &
-        "origin-beta = " & fx.seedSha[1].toUpperAscii() & " # tail\r\n" &
-        "origin-gamma=" & fx.seedSha[2])
+        "origin-alpha!=" & fx.seedSha[0] & " origin-gamma=" & fx.seedSha[2] & "\r\n" &
+        "origin-beta=" & fx.seedSha[1].toUpperAscii() & " # tail")
       discard requireCmd(q(fx.gitBin) & " -C " & q(fx.app) & " add -A")
       discard requireCmd(q(fx.gitBin) & " -C " & q(fx.app) &
         " commit -q -m " & q("list siblings"))
@@ -124,9 +124,8 @@ suite "NF-2: a re-pin moves the sibling-repos pin with flake.lock":
       check res.code == 0
       check readFile(siblingReposPath(fx)) ==
         "# note\r\n" &
-        "origin-alpha!=" & newAlpha & "\r\n" &
-        "origin-beta = " & newBeta & " # tail\r\n" &
-        "origin-gamma=" & fx.seedSha[2]
+        "origin-alpha!=" & newAlpha & " origin-gamma=" & fx.seedSha[2] & "\r\n" &
+        "origin-beta=" & newBeta & " # tail"
 
   test "t_a_repin_moves_the_sibling_repos_pin_with_flake_lock (lock update)":
     # `repro lock update <input> --to <rev>` moves only the entry of the

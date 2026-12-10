@@ -51,6 +51,21 @@ DERIVED_SOURCES = {
 }
 
 
+def sibling_repos_entries(text: str) -> list[tuple[int, str]]:
+    """``(line number, token)`` for every entry of a ``.github/sibling-repos``
+    text, read as the shared ``clone-siblings`` action reads it
+    (metacraft-github-actions ``clone-siblings/clone-siblings.sh``): a ``#``
+    comment runs to the end of its line wherever it starts, and what is left
+    is split on whitespace, so one line may hold several entries. A token is
+    ``name``, ``name=ref`` or ``name!=ref``. The engine's reader is
+    ``siblingReposEntries`` (``libs/repro_core/src/repro_core/
+    sibling_source_policy.nim``); the two must agree.
+    """
+    return [(number, token)
+            for number, raw in enumerate(text.splitlines(), 1)
+            for token in raw.split('#', 1)[0].split()]
+
+
 def parse_derived(text: str) -> dict[str, str]:
     """Validate `nix eval --json` output: every derived sibling, a 40-hex rev."""
     data = json.loads(text)
@@ -108,13 +123,16 @@ def check(root: Path, derived: dict[str, str] | None = None) -> list[str]:
     errors = []
     derived = derived or {}
     listed = {name: [] for name in derived}
-    for number, raw in enumerate((root / '.github/sibling-repos').read_text().splitlines(), 1):
-        entry = raw.split('#', 1)[0].strip()
-        if not entry:
-            continue
+    for number, entry in sibling_repos_entries((root / '.github/sibling-repos').read_text()):
         name, _, revision = entry.partition('=')
-        name = name.strip().removesuffix('!').strip()
-        revision = revision.strip()
+        name = name.removesuffix('!')
+        if not name:
+            # `a != b` is three tokens to clone-siblings, the middle one
+            # naming no repository; the author meant one entry.
+            errors.append(f'.github/sibling-repos:{number}: `{entry}` names no sibling: '
+                          f'clone-siblings splits entries on whitespace, so write '
+                          f'`name=ref` / `name!=ref` with no spaces around the `=`')
+            continue
         if name in derived:
             listed[name].append((number, revision))
         if '=' not in entry:

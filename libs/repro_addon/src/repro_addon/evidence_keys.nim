@@ -15,6 +15,7 @@ import ./fingerprint
 import ./generation0
 import ./ledger
 import ./mutations
+import ./record_dir
 
 type
   EvidenceKeysError* = object of CatchableError
@@ -83,14 +84,26 @@ proc createEvidenceKeys*(k = defaultKeyPaths()): EvidenceKeys =
     result.entries.add(LedgerEntry(class: lcKey, path: p,
       sha256: sha256OfFile(p), mode: st.mode, owner: st.owner))
 
-proc createEvidenceDirs*() =
+proc createEvidenceDirs*(evidenceDir = EvidenceDirPath; shipState = EvidenceShipStateDir;
+                         outbox = EvidenceOutboxPath) =
   ## The local records' directory, and the outbox the shipping unit's path
   ## unit watches: in the shipping unit's state directory (§13 decision
   ## 181), made ``0700 root`` here; systemd hands it to the unit's dynamic
   ## user at the unit's first start.
-  createDir(EvidenceDirPath)
-  setFilePermissions(EvidenceDirPath, {fpUserRead, fpUserWrite, fpUserExec})
-  for d in [parentDir(EvidenceShipStateDir), EvidenceShipStateDir,
-            EvidenceOutboxPath]:
-    createDir(d)
-    setFilePermissions(d, {fpUserRead, fpUserWrite, fpUserExec})
+  createDir(evidenceDir)
+  setFilePermissions(evidenceDir, {fpUserRead, fpUserWrite, fpUserExec})
+  # The state directory's parent and the state directory are reached by
+  # path: the parent is root's, and only root can replace a name in it. The
+  # outbox is in the state directory, which the shipping user owns once the
+  # unit has started, so it may be a link that user planted: it is reached
+  # by descriptor and never chmod-ed by path (A11 round 30). The state
+  # directory itself is made 0700 when absent (``openDelegatedState``).
+  createDir(parentDir(shipState))
+  setFilePermissions(parentDir(shipState), {fpUserRead, fpUserWrite, fpUserExec})
+  when mutated("enrol-outbox-chmod-by-path"):
+    # FALSIFYING BUILD: round 29's chmod by path, through a planted link.
+    for d in [shipState, outbox]:
+      createDir(d)
+      setFilePermissions(d, {fpUserRead, fpUserWrite, fpUserExec})
+  else:
+    ensureDelegatedDir(shipState, extractFilename(outbox))

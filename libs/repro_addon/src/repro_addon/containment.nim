@@ -10,19 +10,34 @@
 ##       2. waits, for at most ``ContainQuiesceMs``, until a tick already
 ##          running has finished and written its heartbeat;
 ##       3. records ``addon-containment`` / ``operator-contained`` (attested
-##          by the host's key, naming the operator and the reason) and ships
-##          it to the sink BEFORE anything stops, so the off-host check can
-##          tell the deploy agent's silence that follows from an attacker's
-##          (it then reports the agent ``contained``, not ``silent``). After
-##          steps 1 and 2 no tick heartbeat can follow the record, and the
-##          check reads one that does as ``ticked-while-contained``;
+##          by the host's key, naming the operator and the reason), written
+##          durably into the outbox. After steps 1 and 2 no tick heartbeat
+##          can follow the record, and the check reads one that does as
+##          ``ticked-while-contained``;
 ##       4. names the record in the marker, stops the fetch side, so no
 ##          network-fed input is fetched, then, under the host apply lock (a
 ##          switch in progress finishes first), the apply unit, and clears
 ##          the agent units' failed state, so the host reads as it was
 ##          before the compromise;
-##       5. at every boot while the marker exists, the re-assert unit writes
+##       5. only then ships the record to the sink, so the off-host check
+##          can tell the deploy agent's silence that follows from an
+##          attacker's (it then reports the agent ``contained``, not
+##          ``silent``). The operator's decision of 2026-12-08 ("Stop first,
+##          then ship"; spec §13 decision 51 as amended): a ship that blocks
+##          or fails (a sink that does not answer, a compromised shipping
+##          unit, bounded at the confined run's timeout) no longer keeps the
+##          agent running. A record that did not reach the sink stays
+##          queued; the shipping unit's path unit and timer ship it later,
+##          and until then the check reads the agent as silent;
+##       6. at every boot while the marker exists, the re-assert unit writes
 ##          the drop-ins again, and the apply unit refuses to run.
+##   On a host already contained, ``contain`` answers "already contained" --
+##   unless the containment record is still queued (the sink has not
+##   acknowledged it). Then it records again and replaces the queued entry,
+##   the agent staying stopped, so the record that reaches the sink is fresh
+##   for the check's 10-minute staleness test (the operator's decision of
+##   2026-12-08, "Contain re-records"). A record the sink acknowledged is
+##   never recorded again.
 ##   repro system addon release --operator NAME --reason TEXT
 ##       records ``operator-released`` and ships it, removes the marker and
 ##       the drop-ins, and starts the fetch timer again.
@@ -46,6 +61,7 @@ import ./generation0
 import ./host_exec
 import ./ledger
 import ./mutations
+import ./record_dir
 
 export contain_marker
 
@@ -57,6 +73,13 @@ type
     shipped*: bool            ## the sink acknowledged it
     shipError*: string
     already*: bool
+    stopped*: bool            ## the agent's units were stopped (contain)
+    rerecorded*: bool         ## a contain on a host already contained, whose
+                              ## record was still queued, recorded again
+    superseded*: seq[string]  ## the queued containment entries it replaced
+    supersedeErrors*: seq[string]
+      ## Queued entries it could not remove (each still ships, and is
+      ## refused at the sink as older than the new record).
     busyAtRecord*: seq[string]
       ## The agent's units still running when ``contain`` recorded (its
       ## wait timed out); empty when none was.
@@ -240,7 +263,8 @@ proc credentialHostId(): string =
 
 proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
                           operator, reason: string; sequence: uint64;
-                          atMs = int64(epochTime() * 1000)): string =
+                          atMs = int64(epochTime() * 1000);
+                          supersedes: seq[string] = @[]): string =
   ## The record of a containment or a release, carrying a statement of its
   ## own signed by the attestation key: host, credential id, action,
   ## operator, reason, a strictly increasing sequence and the time (finding
@@ -248,6 +272,10 @@ proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
   ## so a test writes the record the contain verb writes.
   var fields = @[("outcome", "aoOperatorAction"), ("operator", operator),
                  ("reason", reason)]
+  if supersedes.len > 0:
+    # A re-record (decision 51, 2026-12-08): the queued records it replaces,
+    # for the investigator; the check judges the statement alone.
+    fields.add(("supersedes", supersedes.join(" ")))
   when not mutated("contain-unsigned"):
     let c = ContainmentStatement(host: site.host,
       credentialHost: credentialHost, action: action, operator: operator,
@@ -262,9 +290,21 @@ proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
     fields: fields, attest: true), site)
 
 proc recordContainment(stateDir: string; site: EvidenceSite;
-                       action, operator, reason: string): string =
+                       action, operator, reason: string;
+                       supersedes: seq[string] = @[]): string =
   recordContainmentAs(site, credentialHostId(), action, operator, reason,
-                      nextContainmentSequence(stateDir))
+                      nextContainmentSequence(stateDir), supersedes = supersedes)
+
+const ContainedEntrySuffix* = "-contained.evr"
+  ## An outbox entry of a containment record (``outboxName`` of the kind
+  ## ``contained``).
+
+proc queuedContainmentEntries*(outbox: string): seq[string] =
+  ## The containment records still queued in ``outbox``: not yet
+  ## acknowledged by the sink (an entry leaves only once acknowledged).
+  for p in outboxEntries(outbox):
+    if extractFilename(p).endsWith(ContainedEntrySuffix):
+      result.add(extractFilename(p))
 
 type
   ContainOps* = object
@@ -273,9 +313,15 @@ type
     blockStarts*: proc(markerPath: string): seq[string]
     busyUnits*: proc(): seq[string]
     sleepMs*: proc(ms: int)
-    record*: proc(): string
+    record*: proc(supersedes: seq[string]): string
+      ## Write the record; ``supersedes`` names the queued entries it
+      ## replaces (a re-record), empty otherwise.
     ship*: proc(): tuple[shipped: bool; error: string]
     stop*: proc(): seq[string]
+    queuedContainments*: proc(): seq[string]
+      ## The outbox entries of containment records not yet acknowledged.
+    dropQueued*: proc(names: seq[string]): seq[string]
+      ## Remove those entries; the problems, if any.
 
 proc containmentRecorded*(stateDir: string): bool =
   ## The marker exists and names the record its contain wrote. A marker
@@ -320,18 +366,32 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
                isContained(stateDir)
              else:
                containmentRecorded(stateDir)
+  var supersede: seq[string]
   if done:
-    result.already = true
-    return
+    # The operator's decision of 2026-12-08 ("Contain re-records"; spec §13
+    # decision 51): a containment whose record the sink has not seen yet --
+    # its outbox entry still queued, e.g. the sink was down -- is recorded
+    # again, so the record that reaches the sink is fresh enough for the
+    # 10-minute staleness check; the queued one is replaced, so at most one
+    # containment record is ever queued. One the sink acknowledged is not
+    # recorded again: a newer record would be judged against the agent's
+    # liveness at its own receipt and could undo a containment the check
+    # honours (A11 round 30).
+    let queued = when mutated("contain-rerecord-never"): newSeq[string]()
+                 else:
+                   if ops.queuedContainments != nil: ops.queuedContainments()
+                   else: newSeq[string]()
+    if queued.len == 0:
+      result.already = true
+      return
+    supersede = queued
+    result.rerecorded = true
   let marker = containedMarkerPath(stateDir)
   var problems: seq[string]
   when mutated("contain-records-before-quiesce"):
     # FALSIFYING BUILD: the record first, while a tick can still start or
     # finish and write its heartbeat after it.
-    result.record = ops.record()
-    let s0 = ops.ship()
-    result.shipped = s0.shipped
-    result.shipError = s0.error
+    result.record = ops.record(supersede)
     writeMarker(stateDir, operator, reason, result.record)
     problems.add(ops.blockStarts(marker))
   else:
@@ -339,17 +399,39 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
     writeMarker(stateDir, operator, reason, "")
     problems.add(ops.blockStarts(marker))
     result.busyAtRecord = quiesce(ops, quiesceMs)
-    # 3. The record leaves the host before anything stops.
-    result.record = ops.record()
+    # 3. The record, durable in the outbox; the marker names it. A
+    # re-record then drops the queued record it replaces (its local copy
+    # stays): the new one is written first, so a containment record is
+    # queued throughout.
+    result.record = ops.record(supersede)
+    writeMarker(stateDir, operator, reason, result.record)
+    if supersede.len > 0:
+      result.supersedeErrors = ops.dropQueued(supersede)
+      result.superseded = supersede
+  when mutated("contain-ships-before-stop"):
+    # FALSIFYING BUILD: the order before the operator's decision of
+    # 2026-12-08, the ship before the stop: a ship that blocks keeps the
+    # agent running.
+    let early = ops.ship()
+    result.shipped = early.shipped
+    result.shipError = early.error
+  # 4. The units stop, at once ("Stop first, then ship").
+  let stopProblems = ops.stop()
+  result.stopped = stopProblems.len == 0
+  problems.add(stopProblems)
+  when not mutated("contain-ships-before-stop"):
+    # 5. Then the record leaves the host. A ship that fails or times out
+    # leaves it queued for the shipping unit; it is never reported as a
+    # failed containment.
     let s = ops.ship()
     result.shipped = s.shipped
     result.shipError = s.error
-    # 4. The marker names it; the units stop.
-    writeMarker(stateDir, operator, reason, result.record)
-  problems.add(ops.stop())
   if problems.len > 0:
     raise newException(ContainmentError, "the record was written and the " &
-      "marker set, but systemctl refused: " & problems.join("; "))
+      "marker set, but systemctl refused: " & problems.join("; ") &
+      (if result.shipped: "; the record reached the sink"
+       else: "; the record did not reach the sink (" & result.shipError &
+             "), it stays queued"))
 
 proc runContain*(operator, reason: string; stateDir = "/var/lib/repro/system";
                  site = defaultSite()): ContainResult =
@@ -357,8 +439,13 @@ proc runContain*(operator, reason: string; stateDir = "/var/lib/repro/system";
     blockStarts: blockAgentStarts,
     busyUnits: busyAgentUnits,
     sleepMs: proc(ms: int) = sleep(ms),
-    record: proc(): string =
-      recordContainment(stateDir, site, "contain", operator, reason),
+    record: proc(supersedes: seq[string]): string =
+      recordContainment(stateDir, site, "contain", operator, reason, supersedes),
+    queuedContainments: proc(): seq[string] = queuedContainmentEntries(site.outbox),
+    dropQueued: proc(names: seq[string]): seq[string] =
+      for n in names:
+        let why = removeDelegatedEntry(site.outbox, n)
+        if why.len > 0: result.add(why),
     ship: proc(): tuple[shipped: bool; error: string] = shipNow(site),
     stop: stopAgent)
   runContainWith(ops, operator, reason, stateDir)
@@ -404,10 +491,20 @@ proc runContainCommand*(operator, reason: string; release = false): int =
     let r = if release: runRelease(operator, reason)
             else: runContain(operator, reason)
     if r.already:
-      stdout.write("already contained (" & containedMarkerPath() & ")\n")
+      stdout.write("already contained (" & containedMarkerPath() & "), and " &
+        "its record has left the host\n")
       return 0
     stdout.write((if release: "released" else: "contained") & "; record " &
       r.record & "\n")
+    if r.rerecorded:
+      stdout.write("the earlier containment record had not reached the sink; " &
+        "recorded again, replacing " & $(r.superseded.len - r.supersedeErrors.len) &
+        " queued record(s)\n")
+      for e in r.supersedeErrors:
+        stdout.write("warning: a queued containment record was not removed (" &
+          e & "); it still ships, and the sink refuses it as older\n")
+    if not release and r.stopped:
+      stdout.write("the agent's units are stopped\n")
     if r.busyAtRecord.len > 0:
       stdout.write("warning: " & r.busyAtRecord.join(", ") & " still ran " &
         "when the record was made, and was stopped after it; a heartbeat it " &
@@ -416,8 +513,9 @@ proc runContainCommand*(operator, reason: string; release = false): int =
       stdout.write("the record reached the sink\n")
     else:
       stdout.write("the record did NOT reach the sink (" & r.shipError &
-        "); it stays queued, and until it arrives the off-host check reads " &
-        "the agent as silent\n")
+        "); it stays queued and the shipping unit sends it later; until it " &
+        "arrives the off-host check reads the agent as silent" &
+        (if release: "" else: ". The containment itself is in place") & "\n")
     0
   except CatchableError as e:
     stderr.write("repro system addon " & verb & ": " & e.msg & "\n")
