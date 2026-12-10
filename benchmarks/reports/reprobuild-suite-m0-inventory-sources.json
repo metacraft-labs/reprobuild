@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
+    "nimTestBinaries": 3516,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
-    "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "staticallyDetectedRuntimeCompilerFlowTests": 173,
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1973,7 +1973,7 @@
   ],
   "static": {
     "classificationCounts": {
-      "graph-fixture": 33,
+      "graph-fixture": 34,
       "integration": 2023,
       "platform/destructive": 216,
       "pure unit": 883,
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -2823,6 +2823,28 @@
         }
       ],
       "source": "libs/repro_interface_artifacts/tests/t_interface_artifact_provenance_is_recorded_by_the_lift.nim"
+    },
+    {
+      "class": "graph-fixture",
+      "matches": [
+        {
+          "assignedCommandVariable": "",
+          "callableReachable": true,
+          "commandVariableExecuted": false,
+          "directExecutionLine": false,
+          "enclosingCallable": "extract",
+          "executedVariables": [],
+          "line": 98,
+          "path": "libs/repro_interface_artifacts/tests/t_interface_compile_passes_workspace_root.nim",
+          "patterns": [
+            "repro-extract-interface"
+          ],
+          "runtimeCompilerApi": "extractInterfaceFromModule",
+          "runtimeCompilerApiModule": "repro_interface_artifacts",
+          "snippet": "extractInterfaceFromModule(projectRoot / \"repro.nim\","
+        }
+      ],
+      "source": "libs/repro_interface_artifacts/tests/t_interface_compile_passes_workspace_root.nim"
     },
     {
       "class": "graph-fixture",
@@ -24702,6 +24724,23 @@
       "source": "libs/repro_interface_artifacts/tests/t_interface_artifact_provenance_is_recorded_by_the_lift.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_interface_compile_passes_workspace_root",
+      "class": "graph-fixture",
+      "classificationReason": "test body compiles or links a helper/fixture artifact",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts"
+      ],
+      "owner": "libs/repro_interface_artifacts",
+      "requiresReproBinary": false,
+      "source": "libs/repro_interface_artifacts/tests/t_interface_compile_passes_workspace_root.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },

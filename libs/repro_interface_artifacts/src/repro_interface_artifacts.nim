@@ -93,6 +93,7 @@ import repro_core/file_lock
 from repro_core/durable_replace import replaceFileDurably,
   syncDirectoryDurably, syncExistingFileDurably
 import repro_core/workspace_siblings
+from repro_core/workspace_root import findWorkspaceRoot
 from repro_core/dependency_links import dependencyRootFromLinks
 from repro_core/store_root import StoreRootEnvVarName, userStoreRootOrEmpty
 import repro_core/variant_assignments
@@ -6124,6 +6125,25 @@ proc recipeRepositoryRoot*(modulePath: string): string =
     dir = parent
   ""
 
+proc recipeWorkspaceRoot*(modulePath: string): string =
+  ## The workspace a recipe module lies in: the root every other part of the
+  ## engine would name for the recipe's directory (`findWorkspaceRoot`: the
+  ## nearest ancestor holding `repro-workspace.toml`, unless
+  ## `REPRO_WORKSPACE_CONFIG` names the file). "" when the recipe lies in no
+  ## workspace, as one in a store snapshot usually does.
+  ##
+  ## It is the one directory from which every checkout of the workspace can
+  ## be named whatever the depth of the recipe's own repository under it:
+  ## a workspace may place a repository at its root or nest it
+  ## (`<root>/group/repo`). An import relative to the recipe
+  ## (`"../sibling/..."`) is right in one of those layouts only, and a
+  ## recipe cannot compute an import path, so the engine's compiles of a
+  ## recipe put this directory on the search path
+  ## (`addRecipeWorkspaceRootFlags`).
+  if modulePath.len == 0:
+    return ""
+  findWorkspaceRoot(absolutePath(modulePath).parentDir())
+
 var currentBuildProjectRoot {.threadvar.}: string
   ## The root of the project the running build is for, while it compiles the
   ## recipe of a cross-repo PRODUCER of that project
@@ -6677,6 +6697,52 @@ proc samePackageRoot(a, b: string): bool =
   a.len > 0 and b.len > 0 and
     cmpPaths(os.normalizedPath(absolutePath(a)),
       os.normalizedPath(absolutePath(b))) == 0
+
+proc recipeWorkspaceRootFlags*(modulePath: string): seq[string] =
+  ## What a compile of the recipe ``modulePath`` is told about its workspace
+  ## (`recipeWorkspaceRoot`): ``--define:reproWorkspaceRoot=<root>``, so the
+  ## recipe can name the directory (a guard checking that a sibling checkout
+  ## is present), and ``--path:<root>``, so it can import a module of another
+  ## checkout by its workspace-relative path
+  ## (``import "other-checkout/pkg/module"``) and have it resolve the same
+  ## way whether its own repository sits at the workspace root or below it.
+  ## Empty when the recipe lies in no workspace.
+  let root = recipeWorkspaceRoot(modulePath)
+  if root.len == 0:
+    return
+  @["--define:reproWorkspaceRoot=" & root, "--path:" & root]
+
+proc addRecipeWorkspaceRootFlags*(command: var seq[string];
+    moduleArg: string; workspaceFlags: openArray[string]) =
+  ## Puts ``workspaceFlags`` (`recipeWorkspaceRootFlags`) on a recipe compile
+  ## that is otherwise complete, FIRST among its options.
+  ##
+  ## First, because Nim gives a later ``--path`` precedence: the workspace
+  ## root is then the LAST place a module is looked for, after the importing
+  ## file's own directory and every library, package, recipe and
+  ## configuration root. It answers only the imports nothing else does, and
+  ## a module file lying at the workspace root can never displace one the
+  ## compile resolved before.
+  ##
+  ## The search path is left out when the command already puts that
+  ## directory on it (a single-repository workspace's root is the recipe's
+  ## own repository): Nim keeps a root at its FIRST position and ignores a
+  ## repeat, so a copy in front would demote the one the command placed.
+  var flags: seq[string]
+  for flag in workspaceFlags:
+    if flag.startsWith("--path:"):
+      let dir = flag["--path:".len .. ^1]
+      var present = false
+      for arg in command:
+        if arg == moduleArg: break
+        if arg.startsWith("--path:") and
+            samePackageRoot(arg["--path:".len .. ^1], dir):
+          present = true
+          break
+      if present: continue
+    flags.add(flag)
+  if flags.len > 0:
+    command.insert(flags, 2)
 
 type ResolvedBootstrapPackage = object
   ## One package as `bootstrapSiblingPackagePathFlagsFor` resolved it, with
@@ -7780,10 +7846,18 @@ proc recipeSourceClosure*(modulePath: string;
   ## feeds ``interfaceExtractionFingerprint``, ``providerFingerprintFor``,
   ## ``ProviderArtifactId`` and both freshness records. Sorted and
   ## deduplicated, normalized.
+  ##
+  ## The workspace root (`recipeWorkspaceRoot`) is the last root searched, as
+  ## it is the last on the compile's path (`addRecipeWorkspaceRootFlags`): a
+  ## module of another checkout the recipe imports by its workspace-relative
+  ## path is in the closure, so an edit to it re-keys the compiles too.
   var roots = @extraPaths
   for dir in declaredPackagePathDirs(modulePath):
     if dir notin roots:
       roots.add(dir)
+  let workspaceRoot = recipeWorkspaceRoot(modulePath)
+  if workspaceRoot.len > 0 and workspaceRoot notin roots:
+    roots.add(workspaceRoot)
   var seen = initHashSet[string]()
   for src in discoverNimSources(modulePath, roots, includeSiblingSources):
     let normalized = normalizedStampPath(src)
@@ -10271,7 +10345,7 @@ proc interfaceNimcacheKeyedCompileFlags*(command: openArray[string];
     seq[string] =
   ## `nimcacheKeyedCompileFlags` minus `recipeFlags`: the arguments that name
   ## WHERE the extracted recipe is (its directory on the search path, the
-  ## consumer root handed to its macros). They select which modules the
+  ## consumer root handed to its macros, the workspace root it lies in). They select which modules the
   ## compile reads and what C those generate, and Nim keys both of those
   ## itself (entry names follow module paths; an entry's object is rebuilt
   ## when its C changes). Keeping them in the key would give every project
@@ -11238,6 +11312,15 @@ proc extractInterfaceFromModuleBody(modulePath, artifactPath,
     recipeConfigFlags, packagePaths,
     recipeConfigurationWorkspaceRoots(absoluteModulePath),
     recipeRepositoryRoot(absoluteModulePath))
+  # The workspace the recipe lies in, as `-d:reproWorkspaceRoot` and as the
+  # lowest-precedence search path (`addRecipeWorkspaceRootFlags`). Neither
+  # the recipe's directory nor the consumer root can stand in for it: a
+  # sibling checkout lies beside the repository only when the repository
+  # sits at the workspace root, and a recipe's own `config.nims` is never
+  # read here (the runner is the main module), so without this a recipe
+  # could import a sibling only by a path that hard-codes its depth.
+  let workspaceRootFlags = recipeWorkspaceRootFlags(absoluteModulePath)
+  addRecipeWorkspaceRootFlags(command, runnerPlaceholder, workspaceRootFlags)
   # WHAT IS LAUNCHED. `command` stays the compile's identity: the nimcache
   # key below is computed from it. What runs is `launch.argv`, which leaves
   # the SDK roots' reassertion pairs to a NimScript beside the runner
@@ -11302,7 +11385,8 @@ proc extractInterfaceFromModuleBody(modulePath, artifactPath,
     else:
       let key = interfaceNimcacheConfigKey(workDir, hostFlags, libFlags,
         interfaceNimcacheKeyedCompileFlags(command, runnerPlaceholder,
-          @[recipePathFlag, consumerRootDefine] & recipeConfigFlags))
+          @[recipePathFlag, consumerRootDefine] & recipeConfigFlags &
+            workspaceRootFlags))
       slot = acquireInterfaceNimcacheSlot(
         interfaceExtractionNimcacheRoot() / key)
       slot.dir
@@ -12433,6 +12517,11 @@ proc providerCompileCommand*(modulePath, outputBinaryPath: string;
   protectSdkCompilePaths(result, workDir, modulePath, packageFlags,
     recipeConfigurationWorkspaceRoots(modulePath),
     recipeRepositoryRoot(modulePath))
+  # The same workspace root the interface extraction of this recipe names:
+  # the provider compiles the same recipe text, so an import that resolved
+  # there must resolve here.
+  addRecipeWorkspaceRootFlags(result, modulePath,
+    recipeWorkspaceRootFlags(modulePath))
   let nimcache =
     if providerNimcacheMode() == "per-binary":
       nimcacheRoot / providerNimcacheKey(outputBinaryPath)
