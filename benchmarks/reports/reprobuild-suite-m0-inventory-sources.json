@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
+    "nimTestBinaries": 3516,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1974,7 +1974,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2023,
+      "integration": 2024,
       "platform/destructive": 216,
       "pure unit": 883,
       "unclassified": 424
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -44517,6 +44517,31 @@
       "source": "tests/e2e/local-build-engine/t_repro_build_ambiguous_target_diagnostic.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repro_build_qualified_collection_keeps_members_its_package_enrolled",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_project_dsl",
+        "repro_provider_runtime",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/local-build-engine/t_repro_build_qualified_collection_keeps_members_its_package_enrolled.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -22393,6 +22393,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_local_build_engine_o757f6dd4_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/local-build-engine/t_repro_build_qualified_collection_keeps_members_its_package_enrolled.nim",
+    binary: "build/test-bin/t_repro_build_qualified_collection_keeps_members_its_package_enrolled",
+    defines: @["reproProviderMode"],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_local_build_engine_o757f6dd4_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/local-build-engine/t_repro_build_qualified_target_resolves.nim",
     binary: "build/test-bin/t_repro_build_qualified_target_resolves",
     defines: @["reproProviderMode"],

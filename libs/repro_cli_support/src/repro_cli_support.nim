@@ -5206,6 +5206,51 @@ const DefaultBuildCollectionName* = "default"
   ## equivalent, while a literal `repro build build` would have read
   ## like an authoring mistake.
 
+proc packageCollectionViews(snapshot: ProviderGraphSnapshot):
+    Table[string, BuildTargetDef] =
+  ## Each package's view of each collection it contributes to, keyed by the
+  ## qualified ``<package>:<collection>`` selector: the union of the members
+  ## its own ``collect(...)`` calls enrolled, member actions and nested
+  ## targets alike. This is the slice ``repro build <package>:<collection>``
+  ## materializes when several packages contribute to one collection name.
+  ##
+  ## A fragment's ``collect`` registrations are the contributions of the
+  ## package that owns the fragment's ``collection`` export rows, so the
+  ## view is read per fragment, from the build-target rows beside that
+  ## package's export table. Nothing is filtered by who owns a member: a
+  ## member the package enrolled stays in its view even when another
+  ## package's node is behind it, and another package's contribution to a
+  ## same-named collection never enters it.
+  for fragment in snapshot.fragments:
+    var owners = initTable[string, seq[string]]()
+    var collections: seq[BuildTargetDef] = @[]
+    for node in fragment.nodes:
+      if node.kind != gnkMetadata:
+        continue
+      if node.stableName == "reprobuild.target-export-table.v1" or
+          node.stableName == "reprobuild.target-export-table.v2":
+        let table = decodeTargetExportTablePayload(toBytes(node.payload))
+        for entry in table.entries:
+          if entry.kind == tekCollection and
+              entry.owningPackage notin owners.getOrDefault(entry.name):
+            owners.mgetOrPut(entry.name, @[]).add(entry.owningPackage)
+      elif node.stableName == "reprobuild.build-target.v1":
+        let target = decodeBuildTargetPayload(toBytes(node.payload))
+        if target.kind == btkCollection:
+          collections.add(target)
+    for target in collections:
+      for owner in owners.getOrDefault(target.name):
+        let qualified = owner & ":" & target.name
+        var view = result.getOrDefault(qualified,
+          BuildTargetDef(name: qualified, kind: btkCollection))
+        for nested in target.targets:
+          if nested notin view.targets:
+            view.targets.add(nested)
+        for actionId in target.actions:
+          if actionId notin view.actions:
+            view.actions.add(actionId)
+        result[qualified] = view
+
 proc selectProviderActionsAndRoots*(snapshot: ProviderGraphSnapshot;
     declaredActions: openArray[BuildActionDef];
     targets: Table[string, BuildTargetDef];
@@ -5221,7 +5266,9 @@ proc selectProviderActionsAndRoots*(snapshot: ProviderGraphSnapshot;
   ## an action id, a build-target name, the ``<collection>#<member>``
   ## shorthand, then an implicit or explicit export name; a target selects
   ## the closure of its members, an action the closure of its dependencies,
-  ## and the union is returned. With no non-empty selector the whole graph is
+  ## and the union is returned. A qualified ``<package>:<collection>``
+  ## selects every member that package enrolled in the collection
+  ## (``packageCollectionViews``). With no non-empty selector the whole graph is
   ## selected minus the Generic Build Exclude Rules' collections. An unknown
   ## or ambiguous selector raises ``BuildTargetUnknownError`` /
   ## ``BuildTargetAmbiguousError``.
@@ -5235,7 +5282,8 @@ proc selectProviderActionsAndRoots*(snapshot: ProviderGraphSnapshot;
   ## and treated a fragment-less path as selecting nothing).
   ##
   ## ``roots`` is what each non-empty selector resolved to (an action id or
-  ## a build-target name), deduplicated, in selector order; empty when no
+  ## a build-target name; for a qualified collection, the members its
+  ## package enrolled), deduplicated, in selector order; empty when no
   ## selector was given. A sharded test run partitions the test commands
   ## these roots name directly.
   # A seq copy: the nested procs below capture it, and an ``openArray``
@@ -5492,9 +5540,23 @@ proc selectProviderActionsAndRoots*(snapshot: ProviderGraphSnapshot;
     err.suggestions = suggestions
     raise err
 
+  # A qualified ``<package>:<collection>`` selects that package's view of the
+  # collection, not the export row's handle: a collection row's ``actionId``
+  # is only its first member, so resolving through it built one member of
+  # the collection and dropped the rest. The view's members become the
+  # roots, so every consumer of ``roots`` (the sharded test run among them)
+  # sees action ids and target names it can look up.
+  let collectionViews = packageCollectionViews(snapshot)
+
   var resolvedRoots: seq[string] = @[]
   for selector in selectors:
     if selector.len == 0:
+      continue
+    if collectionViews.hasKey(selector):
+      let view = collectionViews[selector]
+      for root in view.targets & view.actions:
+        if resolvedRoots.find(root) < 0:
+          resolvedRoots.add(root)
       continue
     let resolved = resolveSelectorToActionId(selector)
     if resolvedRoots.find(resolved) < 0:

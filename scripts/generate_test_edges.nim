@@ -542,6 +542,8 @@ proc isProviderModePath(path: string): bool =
   # their provider-mode bodies rather than registering a skipped fallback.
   for exact in [
     "tests/e2e/local-build-engine/t_repro_build_ambiguous_target_diagnostic.nim",
+    "tests/e2e/local-build-engine/" &
+      "t_repro_build_qualified_collection_keeps_members_its_package_enrolled.nim",
     "tests/e2e/local-build-engine/t_repro_build_qualified_target_resolves.nim",
     "tests/e2e/local-build-engine/t_repro_build_unselected_omits_consumers_of_excluded_members.nim",
     "tests/integration/t_hcr_native_library_prerequisite.nim",
