@@ -14,7 +14,7 @@
 ## (whose ``std/unittest``, the pinned Nim fork's, answers the entry itself)
 ## by ``tests/integration/test_cs_m14_shim_answers_tests_entry.nim``.
 
-import std/[json, os, strutils, tempfiles, unittest]
+import std/[json, os, sequtils, strutils, tempfiles, unittest]
 
 import ct_test_nim_unittest/tests_fragment
 
@@ -263,6 +263,68 @@ suite "one binary per test":
         discard perTestCompileArgv(bad, "alpha", "alpha")
     expect TestsFragmentError:
       discard perTestCompileArgv(base, "", "alpha")
+
+suite "each run keeps its own RunQuota statistics":
+  # RunQuota accepts a command stats id of at most 64 bytes and cuts a
+  # longer one, so two keys that share their first 64 bytes would pool
+  # durations, peak memory and learned lease estimates.
+
+  const MaxStatsIdBytes = 64
+
+  proc statsIds(text: string): seq[string] =
+    for rec in records(text):
+      result.add(rec["commandStatsId"].getStr())
+
+  test "a key that fits is used verbatim, up to exactly the limit":
+    let prefix = request().statsName & "::"
+    let name = repeat('n', MaxStatsIdBytes - prefix.len)
+    check statsIds(perTestFragmentText(request(), [name])) ==
+      @[prefix & name]
+
+  test "two tests whose keys share their first 64 bytes keep apart":
+    let shared = "a test whose name is a whole sentence about what it checks"
+    let names = @[shared & ", first variant", shared & ", second variant"]
+    let ids = statsIds(perTestFragmentText(request(), names))
+    checkpoint($ids)
+    check ids.len == 2
+    check ids[0] != ids[1]
+    for id in ids:
+      check id.len <= MaxStatsIdBytes
+      check id.startsWith(request().statsName & "::a test whose name")
+    # The key is a function of the name, so a test's history survives the
+    # next listing.
+    check statsIds(perTestFragmentText(request(), names)) == ids
+
+  test "a test's run and its own compile keep apart":
+    var req = request()
+    req.compile = compileTemplate()
+    let prefix = req.statsName & "::"
+    # The run's key fits exactly; its compile's key does not, and cut to 64
+    # bytes it would be the run's.
+    let fits = repeat('f', MaxStatsIdBytes - prefix.len)
+    let long = "a test whose name is a whole sentence about what it checks"
+    let ids = statsIds(perTestFragmentText(req, [fits, long]))
+    checkpoint($ids)
+    check ids.len == 4
+    check ids[1] == prefix & fits
+    for id in ids:
+      check id.len <= MaxStatsIdBytes
+    check ids[0] != ids[1]
+    check ids[2] != ids[3]
+    check deduplicate(ids).len == 4
+
+  test "a whole-binary run with a long stats name gets a bounded key":
+    var first = request()
+    first.statsName = "build/test-bin/" & repeat('s', MaxStatsIdBytes) & "-one"
+    var second = first
+    second.statsName = "build/test-bin/" & repeat('s', MaxStatsIdBytes) & "-two"
+    let a = statsIds(wholeBinaryFragmentText(first))
+    let b = statsIds(wholeBinaryFragmentText(second))
+    checkpoint($a & " " & $b)
+    check a.len == 1 and b.len == 1
+    check a[0].len <= MaxStatsIdBytes
+    check b[0].len <= MaxStatsIdBytes
+    check a[0] != b[0]
 
 suite "the producer's command line":
 

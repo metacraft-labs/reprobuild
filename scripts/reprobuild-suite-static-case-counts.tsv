@@ -23,7 +23,7 @@ libs/ct_test_nim_unittest/tests/t_nim_unittest_execute_edge_launches_declared_ou
 libs/ct_test_nim_unittest/tests/t_nimcache_is_removed_before_the_compile_runs.nim	nim	2
 libs/ct_test_nim_unittest/tests/t_smoke_ct_test_nim_unittest.nim	nim	1
 libs/ct_test_nim_unittest/tests/t_test_binary_grouping_plan.nim	nim	37
-libs/ct_test_nim_unittest/tests/t_tests_fragment_records.nim	nim	21
+libs/ct_test_nim_unittest/tests/t_tests_fragment_records.nim	nim	25
 libs/ct_test_surface/tests/t_ct_test_surface_locator.nim	nim	9
 libs/ct_test_unittest_parallel/tests/t_backward_compat_std_unittest_test_runs_unchanged.nim	nim	1
 libs/ct_test_unittest_parallel/tests/t_ct_test_runner_full_suite_parity.nim	nim	1

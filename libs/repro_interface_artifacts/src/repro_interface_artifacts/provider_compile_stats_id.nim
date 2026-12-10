@@ -9,16 +9,17 @@
 
 import std/[os, strutils]
 
+import repro_core/command_stats_id
+
 const ProviderCompileStatsIdBase* = "repro provider compile edge"
   ## The part every provider compile's id shares, and the whole id of a
   ## recipe whose directory has no name.
 
-const MaxProviderCompileStatsIdBytes* = 64
-  ## RunQuota's limit for a command stats id (`MaxCommandStatsIdBytes` in
-  ## runquota's `runquota_protocol`). Its decoder truncates a longer id
+const MaxProviderCompileStatsIdBytes* = MaxCommandStatsIdBytes
+  ## RunQuota's limit for a command stats id (`repro_core/command_stats_id`,
+  ## which pulls in no RunQuota code). Its decoder truncates a longer id
   ## silently and `runquota expect-growth` refuses one, so an id built here
-  ## never exceeds it. Kept as a value rather than imported so this module,
-  ## which recipe compiles reach, pulls in no RunQuota code.
+  ## never exceeds it.
 
 const ShortenedNameDigestChars = 8
   ## Hex digits of the full name's hash kept when a name is shortened.
@@ -58,11 +59,10 @@ proc providerCompileStatsId*(recipeModulePath: string): string =
   var safe = newStringOfCap(project.len)
   for ch in project:
     safe.add(if isStatsIdSafe(ch): ch else: '_')
-  let prefix = ProviderCompileStatsIdBase & "@"
-  let room = MaxProviderCompileStatsIdBytes - prefix.len
-  if safe.len <= room:
-    return prefix & safe
+  let id = ProviderCompileStatsIdBase & "@" & safe
+  if id.len <= MaxProviderCompileStatsIdBytes:
+    return id
   # The hash is of the unsanitized name, so two names that sanitize alike
   # but differ still differ here.
-  let digest = toHex(fnv1a32(project).int64, ShortenedNameDigestChars)
-  prefix & safe[0 ..< room - 1 - ShortenedNameDigestChars] & "~" & digest
+  boundCommandStatsId(id,
+    toHex(fnv1a32(project).int64, ShortenedNameDigestChars))

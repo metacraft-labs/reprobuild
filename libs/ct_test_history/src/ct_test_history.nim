@@ -84,6 +84,8 @@ import ct_test_interface/test_run_context_extension
 export test_execution_extension, codetracer_test_extension,
   test_run_context_extension
 
+import repro_core/command_stats_id
+
 import runquota_core
 import runquota_codec
 import runquota_client
@@ -102,12 +104,6 @@ const
     ## The ``runs.tool`` value. Free-form and client-declared per
     ## §"runs"; this is the name §17 uses for the runner throughout.
   HistoryToolVersion* = "1"
-
-  MaxStatsKeyBytes = 64
-    ## The protocol's own bound on ``command_stats_id``. The encoder
-    ## TRUNCATES silently past it, which would collapse two long test
-    ## names onto one statistics key — so this module never hands it an
-    ## over-long value; see ``statsKeyForTest``.
 
 type
   TestHistoryStatus* = enum
@@ -239,16 +235,10 @@ proc statsKeyForTest*(testId: string): string =
   ## of both. Names that fit are used verbatim, because a readable key
   ## is worth having; names that do not are given a stable, unique form
   ## instead of a prefix.
-  if testId.len <= MaxStatsKeyBytes:
-    return testId
-  # FNV-1a over the WHOLE name, so the discriminator depends on the part
-  # that was cut rather than on the part that was kept.
-  var h = 0xcbf29ce484222325'u64
-  for ch in testId:
-    h = h xor uint64(ord(ch))
-    h = h * 0x100000001b3'u64
-  let digest = toHex(h, 16).toLowerAscii()
-  testId[0 ..< (MaxStatsKeyBytes - 1 - digest.len)] & "~" & digest
+  ## (``repro_core/command_stats_id``: the hash is FNV-1a over the WHOLE
+  ## name, so the discriminator depends on the part that was cut rather
+  ## than on the part that was kept.)
+  boundCommandStatsId(testId)
 
 proc sampleProcessTreeRss*(rootPid: uint64): uint64 =
   ## Resident size of the process tree rooted at ``rootPid``, or 0 when

@@ -33,7 +33,11 @@
 ## * ``dependencyPolicy``: the automatic monitor;
 ## * ``cacheable``: true;
 ## * ``commandStatsId``: ``<stats name>::<name>``, so RunQuota keeps a
-##   duration per test.
+##   duration per test. RunQuota accepts at most 64 bytes of it and cuts a
+##   longer one, which would give two tests that share a 64-byte prefix one
+##   history; so a longer key keeps a prefix and ends in ``~`` and a hash of
+##   the whole key (``repro_core/command_stats_id``). Every ``commandStatsId``
+##   below is bounded the same way.
 ##
 ## and a ``dep`` record makes the collector wait for it. So a created run is
 ## keyed as a declared execute edge is: on its argv (which names the test),
@@ -115,6 +119,7 @@
 import std/[json, os, osproc, sets, strutils]
 
 import repro_core/ambient_execution
+import repro_core/command_stats_id
 
 when defined(posix):
   import std/posix
@@ -443,7 +448,8 @@ proc perTestFragmentText*(request: PerTestRequest;
         "outputs": [compiled.output],
         "dependencyPolicy": {"kind": CreatedRunPolicyKind},
         "cacheable": not request.compile.uncacheable,
-        "commandStatsId": request.statsName & "::" & name & "::compile"
+        "commandStatsId":
+          boundCommandStatsId(request.statsName & "::" & name & "::compile")
       }
       if request.compile.actionCachePolicy.len > 0:
         compileRecord["actionCachePolicy"] =
@@ -457,7 +463,7 @@ proc perTestFragmentText*(request: PerTestRequest;
       "inputs": [binary],
       "dependencyPolicy": {"kind": CreatedRunPolicyKind},
       "cacheable": true,
-      "commandStatsId": request.statsName & "::" & name
+      "commandStatsId": boundCommandStatsId(request.statsName & "::" & name)
     }
     if perTestBinaries:
       record["deps"] = %deps
@@ -484,7 +490,7 @@ proc wholeBinaryFragmentText*(request: PerTestRequest): string =
     "inputs": [request.binary],
     "dependencyPolicy": {"kind": CreatedRunPolicyKind},
     "cacheable": true,
-    "commandStatsId": request.statsName
+    "commandStatsId": boundCommandStatsId(request.statsName)
   }
   DynamicGraphHeader & "\n" & "create-action\t" & $record & "\n" &
     "dep\t" & request.collectorId & "\t" & id & "\n"

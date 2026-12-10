@@ -27,14 +27,15 @@ query matches a key exactly. Reprobuild sets it in three places:
 | What ran | Its stats key |
 |---|---|
 | A build action | The action's `commandStatsId`, which a recipe passes to the action it declares (the `repro.nim` standard-library actions take a `commandStatsId = ""` parameter). The lease's label is the action id. |
-| A test run per test by the Nim `unittest` tests fragment | `<stats name>::<test name>` for each test, `<stats name>::<test name>::compile` for a per-test compile, and `<stats name>` for one run of a whole binary that has no tests entry point. The stats name defaults to the test binary's path. |
+| A test run per test by the Nim `unittest` tests fragment | `<stats name>::<test name>` for each test, `<stats name>::<test name>::compile` for a per-test compile, and `<stats name>` for one run of a whole binary that has no tests entry point. The stats name defaults to the test binary's path. Each key is used verbatim when it fits in 64 bytes, and shortened as the CodeTracer runner's ids are (next row) when it does not. |
 | A test recorded by the CodeTracer test runner | The test id, verbatim when it fits in 64 bytes. A longer id keeps a prefix, then `~` and a 16-digit hexadecimal hash of the whole id, because the protocol truncates keys past 64 bytes and would otherwise pool two tests under one key. Its runs carry `run_tool` = `ct-test-runner`. |
 
-RunQuota cuts any key longer than 64 bytes to 64 bytes. A tests-fragment key
-is not yet shortened with a hash first, so two tests whose
-`<stats name>::<test name>` keys share their first 64 bytes are counted as
-one key. Before you trust one test's figures, check that its key is shorter
-than 64 bytes.
+RunQuota cuts any key longer than 64 bytes to 64 bytes, so Reprobuild never
+sends a longer one: every key above that would exceed the limit keeps its
+first 47 bytes, then `~` and the hash (`repro_core/command_stats_id`). Two
+tests whose keys share their first 64 bytes therefore keep separate figures,
+and a test's run and its per-test compile do too. A shortened key is stable,
+so it is the same on every listing of the same test.
 
 Do not build a key by hand from this table. List the keys the host holds
 with `runquota stats top` and copy one:
