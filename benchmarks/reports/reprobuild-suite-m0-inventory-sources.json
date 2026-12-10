@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3516,
+    "nimTestBinaries": 3517,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3581
+    "testEntries": 3582
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1977,7 +1977,7 @@
       "integration": 2024,
       "platform/destructive": 216,
       "pure unit": 883,
-      "unclassified": 425
+      "unclassified": 426
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3516,
+    "nimTestBinaryCount": 3517,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3581
+    "testEntryCount": 3582
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -29459,6 +29459,27 @@
       "source": "libs/repro_peer_cache/tests/t_peer_cache_multicast_loopback_discovery.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_peer_cache_pathset_entries_confined_to_input_roots",
+      "class": "unclassified",
+      "classificationReason": "binds an OS-global endpoint",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": false,
+      "source": "libs/repro_peer_cache/tests/t_peer_cache_pathset_entries_confined_to_input_roots.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -8,8 +8,11 @@
 ##           (`mkGetSelectorsRequest`, memoization plane).
 ##   Step 2  For each distinct PathSet: fetch the PathSet blob by content
 ##           digest (`mkFetchRequest`, content plane, BLAKE3-verified),
-##           rebase its entries onto THIS workspace, and observe each path's
-##           current identity on THIS filesystem.
+##           rebase its entries onto THIS workspace and, when every one of
+##           them lies inside the action's input roots, observe each path's
+##           current identity on THIS filesystem. A PathSet naming anything
+##           outside them is a miss, and nothing outside them is looked at
+##           for it (`placeEntry`).
 ##   Step 3  StrongFingerprint' = H(Weak || PathSetDigest || identities).
 ##           A selector whose strong fingerprint equals it describes an
 ##           execution whose every observed input has the same content here.
@@ -17,6 +20,11 @@
 ##   Step 4  Fetch the memo entry for the matching selector
 ##           (`mkGetActionRecordRequest`), check it describes that selector,
 ##           and fetch every output blob it references by content digest.
+##
+## The serving peers choose the selectors, so the work a lookup does for
+## them is bounded (`TwoPhaseLookupLimits`): how many selectors and
+## PathSets it considers, how many entries it looks at and bytes it hashes,
+## and how long it takes.
 ##
 ## Campaign M17 (Edge-Derived-Identities.md §3.3a, §3.4 item 1, §3.6) applies
 ## one publication rule at both ends (`publicationRefusalOf`): only a record
@@ -56,7 +64,10 @@
 ## as `$WORKSPACE/<rel>` and rebased onto the consumer's workspace root on
 ## lookup and install (`workspace_paths.nim`).
 
-import std/[asyncdispatch, options, os, strutils]
+import std/[asyncdispatch, monotimes, options, os, strutils, tables]
+from std/times import inMilliseconds
+when not defined(windows):
+  from std/posix import Stat, lstat, S_ISDIR, S_ISLNK, S_ISREG
 
 from repro_core/codec import elementCountFits
 import repro_cas_store
@@ -100,6 +111,55 @@ type
       ## another host, so `publishTwoPhase` does not publish for it and
       ## `installTwoPhaseBundle` installs nothing for it
       ## (`unboundNixStoreRootRefusal`).
+    inputRoots*: seq[string]
+      ## The directories besides `workspaceRoot` that the invocation
+      ## declares inputs under, as absolute physical paths on this host
+      ## (the engine's `PeerCacheActionQuery.inputRoots`: its tracked
+      ## filesystem roots, the roots its portable records name inputs by,
+      ## its configuration roots, the source trees it reads and the Nix
+      ## store directory it binds by NAR hash). With `workspaceRoot`,
+      ## `declaredInputs` and the host's read-only software directories
+      ## (`systemInputRoots`) they are the action's INPUT ROOTS: a lookup
+      ## looks at nothing outside them on behalf of a PathSet
+      ## (`placeEntry`).
+    credentialFiles*: seq[string]
+      ## Credential files declared beneath those roots, as absolute physical
+      ## paths. A lookup never looks at one: a record that read a declared
+      ## credential is never published, and a credential is bound by
+      ## presence only, never by its bytes.
+
+  ObservationProbe* = proc (location: string) {.gcsafe, closure.}
+    ## Test seam of `fetchTwoPhase`: called with every location on this host
+    ## the lookup is about to look at on behalf of a PathSet entry, before
+    ## it is looked at. Nil in production.
+
+  TwoPhaseLookupLimits* = object
+    ## Bounds on ONE lookup (`fetchTwoPhase`). The serving peer chooses how
+    ## many selectors it offers and what their PathSets name, so every kind
+    ## of work a lookup does on its behalf is bounded here. What lies past a
+    ## bound is not considered, and a lookup that finds no hit within them
+    ## is a miss: the action runs. A bound left at zero is its default.
+    maxSelectors*: int
+      ## Offered selectors one lookup considers, taken round-robin across
+      ## the peers that offered them, so one peer's list cannot crowd out
+      ## another's.
+    maxPathSets*: int
+      ## Distinct PathSets one lookup evaluates.
+    maxPathSetEntries*: int
+      ## Entries a PathSet may name and still be evaluated at all.
+    maxObservedEntries*: int
+      ## Entries one lookup looks at (places, then observes when they lie
+      ## inside the input roots), every PathSet together; an entry several
+      ## PathSets name counts once.
+    maxHashedBytes*: int64
+      ## Bytes of regular-file content one lookup hashes, every PathSet
+      ## together (a file several PathSets name is hashed once), by the
+      ## size each file has when it is placed.
+    budgetMs*: int
+      ## Wall-clock budget of one lookup, in milliseconds. A lookup that
+      ## runs out of it stops, and every peer that did not answer a request
+      ## for something it offered in that lookup within the client's request
+      ## timeout (`PeerCacheClient.fetchTimeoutMs`) is marked suspect.
 
   TwoPhasePublishOutcome* = object
     published*: bool
@@ -151,6 +211,32 @@ type
       ## Entries skipped because the producer declared other inputs than
       ## this action does (the PathSet's role tags disagree with this
       ## action's declared inputs): a miss, not a forgery.
+    confinementMisses*: int
+      ## PathSets not evaluated because a name in them lies outside this
+      ## action's input roots: nothing outside them was looked at and no
+      ## identity was taken. A miss, not a suspicion (an honest producer
+      ## may have read elsewhere).
+    limitReached*: string
+      ## The `TwoPhaseLookupLimits` bounds this lookup reached, in the order
+      ## it reached them and comma-separated (`selectors`, `path sets`,
+      ## `path set entries`, `observed entries`, `hashed bytes`,
+      ## `time budget`), or "".
+    entriesObserved*: int
+      ## PathSet entries whose identity this lookup took on this host.
+    bytesHashed*: int64
+      ## Regular-file bytes this lookup hashed to take those identities.
+    withholdingPeers*: seq[PeerId]
+      ## Peers this lookup marked suspect because it ran out of its budget
+      ## while they had not served something they offered in it.
+
+const
+  DefaultTwoPhaseLookupLimits* = TwoPhaseLookupLimits(
+    maxSelectors: 256, maxPathSets: 32, maxPathSetEntries: 100_000,
+    maxObservedEntries: 250_000, maxHashedBytes: 4'i64 shl 30,
+    budgetMs: 30_000)
+    ## A lookup's bounds unless the caller passes others. Far above what an
+    ## honest selector list asks for: a weak fingerprint with hundreds of
+    ## recorded executions, a PathSet of tens of thousands of inputs.
 
 const
   TwoPhaseBundleMagic = "RPTB"
@@ -362,6 +448,309 @@ proc entryIdentity*(entry: string; ctx: TwoPhaseContext): string =
 proc identitiesFor*(pathSet: PeerPathSet; ctx: TwoPhaseContext): seq[string] =
   for entry in pathSet:
     result.add(entryIdentity(entry, ctx))
+
+# ---------------------------------------------------------------------------
+# Input roots: where a lookup may look on behalf of a PathSet a peer serves.
+# ---------------------------------------------------------------------------
+
+const
+  MaxLinksPerName = 40
+    ## Symbolic links one PathSet name may pass through before it is
+    ## refused: the kernel's own bound on one path lookup.
+
+proc systemInputRoots*(): seq[string] =
+  ## The host's read-only software directories, which hold the shells,
+  ## loader libraries, compilers and headers a process action reads. A
+  ## monitored record names them by absolute path (`/bin/sh`,
+  ## `/usr/include/...`), so a consumer has to be able to look at them for
+  ## an honest PathSet to match. Host configuration and user data (`/etc`,
+  ## `/var`, `/tmp`, home directories) are not among them, except what every
+  ## dynamically linked tool resolves through: the loader's cache and
+  ## configuration and the alternatives links behind `/usr/bin/cc`.
+  when defined(windows):
+    for name in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"]:
+      let dir = getEnv(name)
+      if dir.len > 0:
+        result.add(dir)
+  else:
+    result = @["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64",
+               "/libx32", "/opt", "/nix/store"]
+    when defined(macosx):
+      result.add(["/System", "/Library/Developer", "/Applications/Xcode.app"])
+    else:
+      result.add(["/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf",
+                  "/etc/ld.so.conf.d", "/run/current-system"])
+
+proc pathParts(path: string): seq[string] =
+  ## `path`'s components, `/`- or `\`-separated, without empty and `.`
+  ## components. `..` is kept: the kernel resolves it after any link
+  ## before it, and so does `placeEntry`. A Windows network path keeps a
+  ## leading `//` component, so it never reads as a path on a drive.
+  let slashed = path.replace('\\', '/')
+  when defined(windows):
+    if slashed.startsWith("//"):
+      result.add("//")
+  for part in slashed.split('/'):
+    if part.len > 0 and part != ".":
+      result.add(part)
+
+proc samePart(a, b: string): bool =
+  when defined(windows): cmpIgnoreCase(a, b) == 0
+  else: a == b
+
+proc startsWithParts(parts, prefix: seq[string]): bool =
+  if prefix.len > parts.len:
+    return false
+  for i in 0 ..< prefix.len:
+    if not samePart(parts[i], prefix[i]):
+      return false
+  true
+
+proc joinParts(parts: seq[string]): string =
+  when defined(windows):
+    if parts.len > 0 and parts[0] == "//": "//" & parts[1 .. ^1].join("/")
+    else: parts.join("/")
+  else: "/" & parts.join("/")
+
+type
+  NodeKind = enum
+    nkMissing, nkFile, nkDirectory, nkLink, nkOther
+
+  InputRoots = object
+    ## The action's input roots, each in every spelling it is known by (as
+    ## configured and with links resolved), as path components.
+    roots: seq[seq[string]]
+    credentials: seq[seq[string]]
+
+  Placement = object
+    ## Where one PathSet name lies for this action.
+    location: string
+      ## What its identity is read from (`physicalLocation`).
+    refusal: string
+      ## Non-empty: the name lies outside the input roots, and why.
+    bytes: int64
+      ## What a regular file there holds (0 for anything else): what
+      ## taking its identity hashes.
+
+proc nodeAt(path: string): tuple[kind: NodeKind; size: int64] =
+  ## What `path` itself is, never following a link at its end. Not
+  ## `getFileInfo`: on POSIX it `stat`s a link's target to tell a link to a
+  ## directory from a link to a file, and the target may lie anywhere.
+  when defined(windows):
+    try:
+      let info = getFileInfo(path, followSymlink = false)
+      case info.kind
+      of pcLinkToFile, pcLinkToDir: (nkLink, 0'i64)
+      of pcDir: (nkDirectory, 0'i64)
+      of pcFile: (nkFile, int64(info.size))
+    except OSError:
+      (nkMissing, 0'i64)
+  else:
+    var st: Stat
+    if lstat(path.cstring, st) != 0'i32:
+      (nkMissing, 0'i64)
+    elif S_ISLNK(st.st_mode): (nkLink, 0'i64)
+    elif S_ISDIR(st.st_mode): (nkDirectory, 0'i64)
+    elif S_ISREG(st.st_mode): (nkFile, int64(st.st_size))
+    else: (nkOther, 0'i64)
+
+proc rootOf(roots: InputRoots; parts: seq[string]): int =
+  ## How many leading components of `parts` are the longest input root
+  ## over it, or -1 when none is. A root's own components hold no `..`, so
+  ## a prefix that matches one names that directory, whatever follows.
+  result = -1
+  for root in roots.roots:
+    if root.len > result and parts.startsWithParts(root):
+      result = root.len
+
+proc isAboveARoot(roots: InputRoots; parts: seq[string]): bool =
+  ## Whether `parts` names a proper ancestor of an input root.
+  for root in roots.roots:
+    if parts.len < root.len and root.startsWithParts(parts):
+      return true
+  false
+
+proc isCredential(roots: InputRoots; parts: seq[string]): bool =
+  for credential in roots.credentials:
+    if parts.startsWithParts(credential):
+      return true
+  false
+
+proc inputRootsOf(ctx: TwoPhaseContext): InputRoots =
+  ## The input roots of `ctx` in all their spellings: the workspace, the
+  ## declared input roots and the host's system directories, as written
+  ## and with links resolved, then each declared input not beneath one of
+  ## them. The filesystem root is never an input root: it would admit
+  ## every name.
+  proc spellings(path: string; resolve: bool): seq[seq[string]] =
+    if path.len == 0 or not path.isAbsolute:
+      return
+    var spelled = @[normalizedPath(path)]
+    if resolve:
+      try:
+        spelled.add(expandFilename(path))
+      except OSError:
+        discard
+    for one in spelled:
+      let parts = pathParts(one)
+      if parts.len > 0 and parts notin result:
+        result.add(parts)
+  for root in @[ctx.workspaceRoot] & ctx.inputRoots & systemInputRoots():
+    for parts in spellings(root, resolve = true):
+      if parts notin result.roots:
+        result.roots.add(parts)
+  var beside: seq[seq[string]] = @[]
+  for input in ctx.declaredInputs:
+    for parts in spellings(input, resolve = false):
+      if result.rootOf(parts) < 0 and parts notin beside:
+        beside.add(parts)
+  result.roots.add(beside)
+  for credential in ctx.credentialFiles:
+    for parts in spellings(credential, resolve = true):
+      result.credentials.add(parts)
+
+proc walkInsideRoots(joined: string; enumerated: bool; roots: InputRoots;
+                     probe: ObservationProbe): tuple[refusal: string;
+                                                     bytes: int64] =
+  ## The walk of `placeEntry` over `joined`, an absolute name spelled as
+  ## the kernel resolves it: why it leaves the input roots ("" when it does
+  ## not), and what a regular file where it ends holds.
+  let nul = joined.find(PatternScopeSeparator)
+  var pending = pathParts(if nul < 0: joined else: joined[0 ..< nul])
+  if roots.isCredential(pending):
+    result.refusal = "a declared credential file"
+    return
+  var rootLen = roots.rootOf(pending)
+  if rootLen < 0:
+    if not enumerated and ".." notin pending and roots.isAboveARoot(pending):
+      let path = joinParts(pending)
+      if not probe.isNil:
+        probe(path)
+      if nodeAt(path).kind == nkDirectory:
+        return
+    result.refusal = "outside the action's input roots"
+    return
+  var resolved = pending[0 ..< rootLen]
+  pending = pending[rootLen .. ^1]
+  var links = 0
+  var examined = false
+    # Whether the walk looked at what it ended on.
+  while pending.len > 0:
+    let part = pending[0]
+    pending.delete(0)
+    if part == "..":
+      if resolved.len == 0 or
+          roots.rootOf(resolved[0 ..< resolved.len - 1]) < 0:
+        result.refusal = "a `..` that leaves the action's input roots"
+        return
+      resolved.setLen(resolved.len - 1)
+      examined = false
+      continue
+    let next = resolved & part
+    if roots.isCredential(next):
+      result.refusal = "a declared credential file"
+      return
+    let path = joinParts(next)
+    if not probe.isNil:
+      probe(path)
+    let node = nodeAt(path)
+    examined = true
+    case node.kind
+    of nkMissing:
+      # The kernel stops here: the name observes as absent.
+      return
+    of nkLink:
+      inc links
+      if links > MaxLinksPerName:
+        result.refusal = "more than " & $MaxLinksPerName & " symbolic links"
+        return
+      let target =
+        try: expandSymlink(path)
+        except OSError: ""
+      if target.len == 0 or target == path:
+        # Where the platform does not read link targets (Windows), a link
+        # cannot be followed here, so it cannot be shown to stay inside.
+        result.refusal = "a symbolic link whose target cannot be read"
+        return
+      let through =
+        if target.isAbsolute: pathParts(target) & pending
+        else: resolved & pathParts(target) & pending
+      if roots.isCredential(through):
+        result.refusal = "a declared credential file"
+        return
+      rootLen = roots.rootOf(through)
+      if rootLen < 0:
+        result.refusal = "a symbolic link to outside the action's input roots"
+        return
+      resolved = through[0 ..< rootLen]
+      pending = through[rootLen .. ^1]
+      examined = false
+    of nkFile, nkOther:
+      resolved = next
+      if pending.len > 0:
+        # Not a directory where one is needed: the kernel stops here.
+        return
+      if node.kind == nkFile:
+        result.bytes = node.size
+    of nkDirectory:
+      resolved = next
+  if not examined and not enumerated:
+    # The walk ended on an input root as written, which it took as it is:
+    # what a regular file there holds still counts.
+    let path = joinParts(resolved)
+    if not probe.isNil:
+      probe(path)
+    try:
+      let info = getFileInfo(path)
+      if info.kind in {pcFile, pcLinkToFile}:
+        result.bytes = int64(info.size)
+    except OSError:
+      discard
+
+proc placeEntry(name: string; enumerated: bool; ctx: TwoPhaseContext;
+                roots: InputRoots; probe: ObservationProbe = nil): Placement =
+  ## Where the PathSet name `name` lies for this action, decided WITHOUT
+  ## looking at anything outside its input roots.
+  ##
+  ## The name is rebased (`$WORKSPACE`) and joined to the action's working
+  ## directory as spelled, `..` and all, and must start inside an input
+  ## root. From there each component is looked at the way the kernel
+  ## resolves it: a `..` steps back from what the walk has resolved so far
+  ## and must stay inside the roots; a symbolic link is read and its target
+  ## walked the same way from a root it must start in. So a name that
+  ## leaves the roots, lexically or through a link inside them, is refused
+  ## before anything outside them is looked at. A missing component ends the
+  ## walk: the kernel stops there too, and the name observes as absent. A
+  ## declared credential file is refused wherever it lies. A pattern-scoped
+  ## enumeration is walked to its directory, the part before its NUL, which
+  ## is all the kernel and the listing look up.
+  ##
+  ## Only a name the walk keeps inside the roots is then spelled as
+  ## observation reads it (`physicalLocation`), because that spelling folds
+  ## a `..` after a real directory by looking at the directory, wherever it
+  ## is; for such a name it looks only at what the walk already did.
+  ##
+  ## One exception keeps honest PathSets that name the directories above
+  ## the workspace (a shell's or a compiler's walk up its parents, which
+  ## non-portable records keep): an existence probe of a PROPER ANCESTOR of
+  ## an input root, without `..`, that is a directory. That a root exists
+  ## already says so.
+  let rebased =
+    try: rebaseName(name, ctx)
+    except WorkspacePathError as err:
+      result.refusal = err.msg
+      return
+  let joined =
+    if rebased.isAbsolute or ctx.cwd.len == 0: rebased
+    else: ctx.cwd & "/" & rebased
+  if not joined.isAbsolute:
+    result.refusal = "a relative name and no working directory"
+    return
+  let walked = walkInsideRoots(joined, enumerated, roots, probe)
+  result.refusal = walked.refusal
+  result.bytes = walked.bytes
+  if result.refusal.len == 0:
+    result.location = physicalLocation(name, ctx)
 
 proc publicationRefusalOf*(record: ActionResultRecord;
                            level: EvidenceLevel;
@@ -658,30 +1047,123 @@ proc republishInstalled*(store: PeerMemoStore; cas: var CasStore;
 # Consumer side.
 # ---------------------------------------------------------------------------
 
-proc fetchContent(client: PeerCacheClient; localRead: LocalStoreReader;
-                  offeredBy: seq[PeerId]; digest: BlobDigest):
-                  Future[Option[seq[byte]]] {.async.} =
+proc effective(limits: TwoPhaseLookupLimits): TwoPhaseLookupLimits =
+  ## `limits` with every bound it leaves at zero (or below) at its default.
+  const d = DefaultTwoPhaseLookupLimits
+  result = limits
+  if result.maxSelectors <= 0: result.maxSelectors = d.maxSelectors
+  if result.maxPathSets <= 0: result.maxPathSets = d.maxPathSets
+  if result.maxPathSetEntries <= 0:
+    result.maxPathSetEntries = d.maxPathSetEntries
+  if result.maxObservedEntries <= 0:
+    result.maxObservedEntries = d.maxObservedEntries
+  if result.maxHashedBytes <= 0: result.maxHashedBytes = d.maxHashedBytes
+  if result.budgetMs <= 0: result.budgetMs = d.budgetMs
+
+proc boundedOffer(offered: seq[PeerSelector]; cap: int): seq[PeerSelector] =
+  ## At most `cap` of the `offered` selectors, taken round-robin across the
+  ## peers that offered them, each peer's in the order it offered them, so
+  ## one peer's long list does not crowd out the others. A list within the
+  ## cap is kept as it is.
+  if offered.len <= cap:
+    return offered
+  var peers: seq[PeerId] = @[]
+  var lists: seq[seq[PeerSelector]] = @[]
+  for item in offered:
+    let at = peers.find(item.peerId)
+    if at < 0:
+      peers.add(item.peerId)
+      lists.add(@[item])
+    else:
+      lists[at].add(item)
+  var round = 0
+  while result.len < cap:
+    var took = false
+    for list in lists:
+      if round < list.len and result.len < cap:
+        result.add(list[round])
+        took = true
+    if not took:
+      break
+    inc round
+
+type
+  LookupClock = ref object
+    ## The wall-clock budget of one lookup, and what its peers left
+    ## unanswered.
+    started: MonoTime
+    budgetMs: int
+    outOfBudget: bool
+      ## The lookup ran out of its budget: it stops.
+    withheld: seq[PeerId]
+      ## Peers that did not answer a request for something they offered in
+      ## this lookup within the client's request timeout.
+
+proc leftMs(clock: LookupClock): int =
+  clock.budgetMs - int((getMonoTime() - clock.started).inMilliseconds)
+
+proc awaitPeer(client: PeerCacheClient; clock: LookupClock; peerId: PeerId;
+               asked: MonoTime; request: Future[Option[seq[byte]]]):
+               Future[Option[seq[byte]]] {.async.} =
+  ## The answer to one request of a lookup, `request`, which was made of
+  ## `peerId` at `asked`, waited for no longer than the lookup has left.
+  ## Empty when the lookup runs out of its budget first (`outOfBudget`);
+  ## when it comes back empty only after the client's own request timeout,
+  ## the peer did not answer, and is noted as withholding.
+  let left = clock.leftMs()
+  if left <= 0 or not await withTimeout(request, left):
+    clock.outOfBudget = true
+    return none(seq[byte])
+  result = request.read()
+  if result.isNone and
+      (getMonoTime() - asked).inMilliseconds >= client.fetchTimeoutMs and
+      peerId notin clock.withheld:
+    clock.withheld.add(peerId)
+
+proc fetchContent(client: PeerCacheClient; clock: LookupClock;
+                  localRead: LocalStoreReader; offeredBy: seq[PeerId];
+                  digest: BlobDigest): Future[Option[seq[byte]]] {.async.} =
   ## A content-plane blob: local store first, then each peer that offered
-  ## the selector naming it. Every peer reply is BLAKE3-verified by the
-  ## client before it reaches us.
+  ## the selector naming it, within the lookup's budget. Every peer reply
+  ## is BLAKE3-verified by the client before it reaches us.
   if not localRead.isNil:
     let local = localRead(digest)
     if local.isSome and digestOf(local.get()) == digest:
       return local
   for peerId in offeredBy:
-    let fetched = await client.requestFetchFrom(peerId, digest)
-    if fetched.isSome:
+    if clock.leftMs() <= 0:
+      clock.outOfBudget = true
+      return none(seq[byte])
+    let asked = getMonoTime()
+    let fetched = await client.awaitPeer(clock, peerId, asked,
+      client.requestFetchFrom(peerId, digest))
+    if fetched.isSome or clock.outOfBudget:
       return fetched
   return none(seq[byte])
 
+const
+  BudgetCheckInterval = 64
+    ## Entries placed or observed between two looks at the lookup's clock.
+
 proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
-                    localRead: LocalStoreReader = nil):
+                    localRead: LocalStoreReader = nil;
+                    limits = DefaultTwoPhaseLookupLimits;
+                    probe: ObservationProbe = nil):
                     Future[TwoPhaseFetchOutcome] {.async.} =
   ## Steps 1–4 of the two-phase lookup for one action (see the module doc).
   ## `localRead` consults the local CAS before the wire for PathSet and
   ## output blobs. Returns `hit = false` with a reason on every miss path;
   ## never raises for peer misbehaviour (a reply that fails a check is
   ## skipped and the next candidate tried).
+  ##
+  ## The serving peers choose the selectors, so everything the lookup does
+  ## for them is bounded (`limits`, `TwoPhaseLookupLimits`): the selectors
+  ## and PathSets it considers, the entries it places and observes, the
+  ## bytes it hashes, and its wall-clock time. A PathSet is observed only
+  ## when every name in it lies inside the action's input roots
+  ## (`placeEntry`); otherwise it is a miss and nothing outside them is
+  ## looked at. `probe` (tests only) sees every location the lookup looks
+  ## at for a PathSet entry.
   var outcome = TwoPhaseFetchOutcome()
   if client.trustMode != tmTls:
     # Memo entries are accepted only with a verified issuer attestation,
@@ -690,22 +1172,48 @@ proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
     outcome.reason = "the memoization plane requires authenticated " &
       "issuers (tls=1)"
     return outcome
-  let offered = await client.requestSelectors(ctx.peerKey)
+  let bounds = effective(limits)
+  let clock = LookupClock(started: getMonoTime(), budgetMs: bounds.budgetMs)
+  var reached: seq[string] = @[]
+  let selectorsAsked = client.requestSelectors(ctx.peerKey)
+  if not await withTimeout(selectorsAsked, bounds.budgetMs):
+    outcome.limitReached = "time budget"
+    outcome.reason = "no selectors within the lookup's time budget (" &
+      $bounds.budgetMs & " ms)"
+    return outcome
+  let offered = selectorsAsked.read()
   outcome.selectorsOffered = offered.len
   if offered.len == 0:
     outcome.reason = "no peer holds a selector for this weak fingerprint"
     return outcome
+  let considered = boundedOffer(offered, bounds.maxSelectors)
+  if considered.len < offered.len:
+    reached.add("selectors")
   var pathSetDigests: seq[BlobDigest] = @[]
-  for item in offered:
+  for item in considered:
     if item.selector.pathSetDigest notin pathSetDigests:
+      if pathSetDigests.len >= bounds.maxPathSets:
+        reached.add("path sets")
+        break
       pathSetDigests.add(item.selector.pathSetDigest)
+  let render = peerTargetRender(ctx)
+  var roots: InputRoots
+  var rootsKnown = false
+  var placed = initTable[string, Placement]()
+  var observed = initTable[string, string]()
   for psd in pathSetDigests:
+    if clock.leftMs() <= 0:
+      clock.outOfBudget = true
+      break
     var offeringPeers: seq[PeerId] = @[]
-    for item in offered:
+    for item in considered:
       if item.selector.pathSetDigest == psd and item.peerId notin offeringPeers:
         offeringPeers.add(item.peerId)
     # Step 2: the PathSet blob, content-addressed.
-    let psBytes = await fetchContent(client, localRead, offeringPeers, psd)
+    let psBytes = await client.fetchContent(clock, localRead, offeringPeers,
+      psd)
+    if clock.outOfBudget:
+      break
     if psBytes.isNone:
       outcome.reason = "path set blob unavailable: " & $psd
       continue
@@ -722,17 +1230,92 @@ proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
     except CatchableError as err:
       outcome.reason = "malformed path set " & $psd & ": " & err.msg
       continue
-    var identities: seq[string]
+    if pathSet.len > bounds.maxPathSetEntries:
+      if "path set entries" notin reached:
+        reached.add("path set entries")
+      outcome.reason = "path set " & $psd & " names " & $pathSet.len &
+        " entries, more than one lookup looks at for one path set (" &
+        $bounds.maxPathSetEntries & ")"
+      continue
+    var fresh = 0
+    for entry in pathSet:
+      if not placed.hasKey(entry):
+        inc fresh
+    if placed.len + fresh > bounds.maxObservedEntries:
+      if "observed entries" notin reached:
+        reached.add("observed entries")
+      outcome.reason = "path set " & $psd & " would take the lookup past " &
+        $bounds.maxObservedEntries & " entries looked at"
+      continue
+    if not rootsKnown:
+      roots = inputRootsOf(ctx)
+      rootsKnown = true
+    # Where every name lies, before any identity is taken: a PathSet that
+    # names anything outside the action's input roots is a miss as a
+    # whole, and nothing outside them is looked at for it.
+    var placements = newSeq[Placement](pathSet.len)
+    var refusal = ""
+    var newBytes = 0'i64
     try:
-      identities = identitiesFor(pathSet, ctx)
+      for i, entry in pathSet:
+        if placed.hasKey(entry):
+          placements[i] = placed[entry]
+        else:
+          if placed.len mod BudgetCheckInterval == 0 and clock.leftMs() <= 0:
+            clock.outOfBudget = true
+            break
+          let (enumerated, name, _) = splitPathSetEntry(entry)
+          placements[i] = placeEntry(name, enumerated, ctx, roots, probe)
+          placed[entry] = placements[i]
+        if placements[i].refusal.len > 0:
+          refusal = splitPathSetEntry(entry).name & ": " &
+            placements[i].refusal
+          break
+        if not observed.hasKey(entry):
+          newBytes += placements[i].bytes
+    except CatchableError as err:
+      outcome.reason = "cannot place path set " & $psd & ": " & err.msg
+      continue
+    if clock.outOfBudget:
+      break
+    if refusal.len > 0:
+      inc outcome.confinementMisses
+      outcome.reason = "path set " & $psd & " names " & refusal
+      continue
+    if outcome.bytesHashed + newBytes > bounds.maxHashedBytes:
+      if "hashed bytes" notin reached:
+        reached.add("hashed bytes")
+      outcome.reason = "path set " & $psd & " would take the lookup past " &
+        $bounds.maxHashedBytes & " bytes hashed"
+      continue
+    var identities = newSeq[string](pathSet.len)
+    try:
+      for i, entry in pathSet:
+        if observed.hasKey(entry):
+          identities[i] = observed[entry]
+          continue
+        if outcome.entriesObserved mod BudgetCheckInterval == 0 and
+            clock.leftMs() <= 0:
+          clock.outOfBudget = true
+          break
+        let location = placements[i].location
+        if not probe.isNil:
+          probe(location)
+        identities[i] = observedIdentity(location,
+          splitPathSetEntry(entry).enumerated, render)
+        observed[entry] = identities[i]
+        inc outcome.entriesObserved
+        outcome.bytesHashed += placements[i].bytes
     except CatchableError as err:
       outcome.reason = "cannot observe path set " & $psd & ": " & err.msg
       continue
+    if clock.outOfBudget:
+      break
     inc outcome.pathSetsEvaluated
     # Step 3: the consumer's own strong fingerprint for this PathSet.
     let strong = twoPhaseStrongFingerprint(ctx.peerKey, psd, identities)
     var matching: seq[PeerSelector] = @[]
-    for item in offered:
+    for item in considered:
       if item.selector.pathSetDigest == psd and
           item.selector.strongFingerprint == strong:
         matching.add(item)
@@ -743,8 +1326,14 @@ proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
       continue
     # Step 4: the memo entry, then every output blob.
     for item in matching:
-      let entryBytes = await client.requestMemoEntryFrom(item.peerId,
-        ctx.peerKey, strong)
+      if clock.leftMs() <= 0:
+        clock.outOfBudget = true
+        break
+      let asked = getMonoTime()
+      let entryBytes = await client.awaitPeer(clock, item.peerId, asked,
+        client.requestMemoEntryFrom(item.peerId, ctx.peerKey, strong))
+      if clock.outOfBudget:
+        break
       if entryBytes.isNone:
         outcome.reason = "peer " & $item.peerId & " did not serve the entry"
         continue
@@ -804,11 +1393,18 @@ proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
       if not verdict.ok:
         reject("memo-issuer-unbound", verdict.reason)
         continue
-      let ownPathSet = pathSetOf(record, ctx)
-      if withoutRoles(ownPathSet) != withoutRoles(pathSet):
+      # The record's inputs are the PathSet's names, roles aside: compared
+      # by name first, so no name of the record is resolved on this host
+      # (`pathSetOf` asks which inputs are declared) unless the lookup
+      # placed it.
+      var recordEntries: seq[string] = @[]
+      for input in record.inputs:
+        recordEntries.add(pathSetEntryOf(input))
+      if canonicalPathSet(recordEntries) != withoutRoles(pathSet):
         reject("selector-validation-failed",
           "memo entry record disagrees with its path set")
         continue
+      let ownPathSet = pathSetOf(record, ctx)
       if record.outputPayloadKind != opkCasBlobs or
           record.outputs.len != entry.outputDigests.len:
         reject("selector-validation-failed",
@@ -849,19 +1445,41 @@ proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
       var blobs: seq[seq[byte]] = @[]
       var complete = true
       for i, d in entry.outputDigests:
-        let payload = await fetchContent(client, localRead, @[item.peerId], d)
+        let payload = await client.fetchContent(clock, localRead,
+          @[item.peerId], d)
+        if clock.outOfBudget:
+          complete = false
+          break
         if payload.isNone or
             uint64(payload.get().len) != record.outputs[i].blob.sizeBytes:
           complete = false
           outcome.reason = "output blob unavailable: " & $d
           break
         blobs.add(payload.get())
+      if clock.outOfBudget:
+        break
       if not complete:
         continue
       outcome.hit = true
       outcome.reason = ""
       outcome.peerId = item.peerId
+      outcome.limitReached = reached.join(", ")
       outcome.bundle = TwoPhaseBundle(entryBytes: entryBytes.get(),
         pathSetBytes: psBytes.get(), identities: identities, blobs: blobs)
       return outcome
+    if clock.outOfBudget:
+      break
+  if clock.outOfBudget:
+    reached.add("time budget")
+    outcome.reason = "the lookup ran out of its time budget (" &
+      $bounds.budgetMs & " ms)"
+    # A peer that offered selectors and then did not answer for what they
+    # name held this lookup up: suspect, and reported. One that answered,
+    # even without the blob, is not.
+    for peerId in clock.withheld:
+      client.markPeerSuspect(peerId, "selector-withheld",
+        "offered selectors for " & $ctx.peerKey & ", then did not answer " &
+        "for what they name within the lookup's time budget")
+      outcome.withholdingPeers.add(peerId)
+  outcome.limitReached = reached.join(", ")
   return outcome

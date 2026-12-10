@@ -266,7 +266,9 @@ proc twoPhaseContextOf*(query: PeerCacheActionQuery): TwoPhaseContext =
                   workspaceRoot: query.workspaceRoot,
                   portable: query.portable,
                   declaredInputs: query.declaredInputs,
-                  unboundNixStoreRoot: query.unboundNixStoreRoot)
+                  unboundNixStoreRoot: query.unboundNixStoreRoot,
+                  inputRoots: query.inputRoots,
+                  credentialFiles: query.credentialFiles)
 
 proc newPeerCacheEngineHooks*(client: PeerCacheClient;
                               storage: PeerCacheStorage;

@@ -2641,6 +2641,18 @@ type
       ## Campaign M17 chunk 2: the action's declared inputs as physical paths
       ## (`materialPath(cwd, input)`), so the published PathSet keeps them
       ## apart from observed inputs (Edge-Derived-Identities.md §3.1).
+    inputRoots*: seq[string]
+      ## The directories this invocation declares inputs under, besides
+      ## `workspaceRoot`, as absolute physical paths: its tracked filesystem
+      ## roots, the roots its portable records name inputs by, its
+      ## configuration roots, the source trees it reads and the Nix store
+      ## directory it binds by NAR hash. A lookup looks at nothing outside
+      ## them (and the host's read-only system directories) for a PathSet
+      ## a peer serves.
+    credentialFiles*: seq[string]
+      ## The credential files declared beneath this invocation's
+      ## configuration roots, as absolute physical paths: a lookup never
+      ## looks at one for a PathSet a peer serves.
 
   PeerCacheActionFetcher* = proc(query: PeerCacheActionQuery):
     Option[seq[byte]] {.gcsafe, closure.}
@@ -24999,6 +25011,27 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   let portableInputRootsOfRun = portableInputRoots(config.portableRoots,
     installedImagesDirOf(config), portableNixStoreBoundDir(config),
     withoutCredentials(configurationRootsOfRun))
+  # Where a peer-cache lookup may look for a PathSet a peer serves: the
+  # directories this invocation declares inputs under, and the credential
+  # files declared beneath them, which it never looks at
+  # (`PeerCacheActionQuery.inputRoots`, `.credentialFiles`).
+  let peerCacheInputRootsOfRun = block:
+    var roots: seq[string] = @[]
+    for root in config.filesystemRoots & portableInputRootsOfRun &
+        configurationRootsOfRun:
+      if root.kind == lrkTracked and root.path.len > 0 and
+          root.path notin roots:
+        roots.add(root.path)
+    for tree in config.sourceTrees & @[portableNixStoreBoundDir(config)]:
+      if tree.len > 0 and tree notin roots:
+        roots.add(tree)
+    roots
+  let peerCacheCredentialFilesOfRun = block:
+    var files: seq[string] = @[]
+    for root in configurationRootsOfRun:
+      for credential in root.credentials:
+        files.add(root.path / credential)
+    files
 
   proc credentialInputsOf(action: BuildAction;
                           paths: openArray[string]): seq[string] =
@@ -25565,7 +25598,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       policy: action.actionCachePolicy,
       workspaceRoot: config.peerCacheWorkspaceRoot,
       evidenceSource: evidenceSourceOf(action),
-      declaredInputs: portableDeclaredInputsOf(action))
+      declaredInputs: portableDeclaredInputsOf(action),
+      inputRoots: peerCacheInputRootsOfRun,
+      credentialFiles: peerCacheCredentialFilesOfRun)
     let storeRoots = storeRootBindingsOf(action)
     if storeRoots.unbound.len > 0:
       result.unboundNixStoreRoot = storeRoots.unbound[0]

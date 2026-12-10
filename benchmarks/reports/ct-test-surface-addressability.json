@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23009,
-      "suite": 5415
+      "case": 23015,
+      "suite": 5417
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27391,
+      "nim-unittest": 27399,
       "python-pytest": 7,
       "python-unittest": 1023
     },
-    "itemsTotal": 28424,
+    "itemsTotal": 28432,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23009,
-    "casesAddressableThroughTheSurface": 21683,
+    "caseItemsInCatalog": 23015,
+    "casesAddressableThroughTheSurface": 21689,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22977,
+    "distinctCaseIdentities": 22983,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3499,
-      "compared": 3508,
+      "agree": 3500,
+      "compared": 3509,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3508,
+    "sourcesAddressableThroughTheSurface": 3509,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3516,
-    "trackedStaticCaseCount": 22099
+    "trackedNimSuiteSources": 3517,
+    "trackedStaticCaseCount": 22105
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1585,6 +1585,7 @@
     "libs/repro_peer_cache/tests/t_peer_cache_mint_cert_self_signed_round_trip.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_multicast_cidr_allowlist_drops_off_network.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_multicast_loopback_discovery.nim",
+    "libs/repro_peer_cache/tests/t_peer_cache_pathset_entries_confined_to_input_roots.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_private_scalar_range.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_refuses_timestamp_records_across_hosts.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_registry_advertise_snapshot_and_delta.nim",
