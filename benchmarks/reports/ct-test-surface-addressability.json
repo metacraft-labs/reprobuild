@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23538,
-      "suite": 5534
+      "case": 23541,
+      "suite": 5535
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28037,
+      "nim-unittest": 28041,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29072,
+    "itemsTotal": 29076,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23538,
-    "casesAddressableThroughTheSurface": 22210,
+    "caseItemsInCatalog": 23541,
+    "casesAddressableThroughTheSurface": 22213,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23506,
+    "distinctCaseIdentities": 23509,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3543,
-      "compared": 3552,
+      "agree": 3544,
+      "compared": 3553,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3552,
+    "sourcesAddressableThroughTheSurface": 3553,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3560,
-    "trackedStaticCaseCount": 22626
+    "trackedNimSuiteSources": 3561,
+    "trackedStaticCaseCount": 22629
   },
   "schemaVersion": 2,
   "surface": {
@@ -1945,6 +1945,7 @@
     "libs/repro_test_support/tests/t_scoped_env_restores_in_any_order.nim",
     "libs/repro_test_support/tests/t_test_owned_runquotad_binds_on_hosts_with_a_runquota_account.nim",
     "libs/repro_tool_profiles/tests/t_a_declared_alias_is_never_served_from_a_prefix_without_it.nim",
+    "libs/repro_tool_profiles/tests/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image.nim",
     "libs/repro_tool_profiles/tests/t_a_relocated_prefix_keeps_its_runtime_prefix_through_store_gc.nim",
     "libs/repro_tool_profiles/tests/t_a_symlinked_declared_executable_is_not_reported_missing.nim",
     "libs/repro_tool_profiles/tests/t_a_tool_probe_writes_no_state_outside_its_scratch.nim",

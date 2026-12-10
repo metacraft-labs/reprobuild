@@ -16789,6 +16789,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_tool_profiles_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image.nim",
+    binary: "build/test-bin/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var prefix = \"\""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_a_relocated_prefix_keeps_its_runtime_prefix_through_store_gc.nim",
     binary: "build/test-bin/t_a_relocated_prefix_keeps_its_runtime_prefix_through_store_gc",
     defines: @[],

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3560,
+    "nimTestBinaries": 3561,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3625
+    "testEntries": 3626
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2050,7 +2050,7 @@
       "integration": 2031,
       "platform/destructive": 218,
       "pure unit": 912,
-      "unclassified": 431
+      "unclassified": 432
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3560,
+    "nimTestBinaryCount": 3561,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3625
+    "testEntryCount": 3626
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -36319,6 +36319,26 @@
       "source": "libs/repro_tool_profiles/tests/t_a_declared_alias_is_never_served_from_a_prefix_without_it.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_lock",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
