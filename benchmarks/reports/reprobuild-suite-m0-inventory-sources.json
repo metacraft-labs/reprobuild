@@ -2834,7 +2834,7 @@
           "directExecutionLine": false,
           "enclosingCallable": "extract",
           "executedVariables": [],
-          "line": 98,
+          "line": 106,
           "path": "libs/repro_interface_artifacts/tests/t_interface_compile_passes_workspace_root.nim",
           "patterns": [
             "repro-extract-interface"
@@ -24734,13 +24734,15 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
+        "repro_hash",
         "repro_interface_artifacts"
       ],
       "owner": "libs/repro_interface_artifacts",
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_interface_compile_passes_workspace_root.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },

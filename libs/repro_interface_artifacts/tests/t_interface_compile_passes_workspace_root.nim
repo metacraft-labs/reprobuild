@@ -25,6 +25,11 @@
 ## * an edit to the imported sibling module re-keys the extraction: the warm
 ##   short-circuit does not serve the artifact extracted against the old
 ##   text, so the module is part of the extraction's source closure;
+## * the same workspace at two absolute paths plans the same provider
+##   artifact id, provider compile action key and extraction key (the
+##   compile configuration the extraction edge is keyed on): those name the
+##   root relative to the recipe, and only the command the compile runs
+##   carries each copy's absolute root;
 ## * a recipe outside any workspace compiles as before, with an empty
 ##   `reproWorkspaceRoot`.
 ##
@@ -34,6 +39,9 @@
 
 import std/[os, strutils, unittest]
 
+import repro_core
+import repro_core/relocation
+import repro_hash
 import repro_interface_artifacts
 
 const WorkspaceConfigEnv = "REPRO_WORKSPACE_CONFIG"
@@ -137,6 +145,73 @@ suite "the interface-extraction compile names the workspace root":
       except CatchableError as e:
         refused = e.msg
       check "siblingMarker is 2" in refused
+
+  test "a workspace copied to another path keeps its provider id and extraction key":
+    withoutWorkspaceConfig:
+      let base = scratchRoot("relocated")
+      defer: removeDir(base)
+      # One recipe text for both copies: it names the root only through the
+      # define, as a path-independent recipe does.
+      let recipe =
+        "import repro_project_dsl\n" &
+        "import \"shared-recipes/packages/names/names\" as siblingNames\n\n" &
+        "const reproWorkspaceRoot {.strdefine.} = \"\"\n\n" &
+        "static:\n" &
+        "  doAssert siblingNames.siblingMarker == 1\n" &
+        "  doAssert reproWorkspaceRoot.len > 0\n\n" &
+        "package workspaceRootProbe:\n" &
+        "  executable placeholder:\n" &
+        "    discard\n"
+      let interfaceFingerprint = casDigest(toBytes("interface"))
+      let output = base / "out" / "project-provider"
+      type Copy = object
+        root, module: string
+        runCommand: seq[string]
+        plan: ProviderCompilePlan
+        extractionKey: ContentDigest
+      proc copyAt(dir: string): Copy =
+        createDir(dir)
+        result.root = workspace(dir)
+        let consumer = repo(result.root / "group" / "consumer", recipe)
+        result.module = consumer / "repro.nim"
+        result.runCommand = providerCompileCommand(result.module, output)
+        # The anchors of the recipe-relative edge, as the engine derives
+        # them: system roots, the library directories, and every absolute
+        # `--path:` the compile is told about, minus those around the recipe.
+        var anchors = @["/nix", "/usr", absolutePath(getCurrentDir())]
+        for arg in result.runCommand:
+          if arg.startsWith("--path:") and arg["--path:".len .. ^1].isAbsolute:
+            anchors.add(arg["--path:".len .. ^1])
+        result.plan = providerCompilePlan(result.module, output,
+          interfaceFingerprint, recipeRelative = true,
+          relocationAnchors = effectiveAnchors(consumer, anchors))
+        # What the interface-extraction edge is keyed on beyond its argv
+        # (which names the recipe by file name): the compile configuration,
+        # spelled as the recipe-relative compile spells it.
+        result.extractionKey = providerCompileConfigurationIdentity(
+          recipeRelativeCompileArgs(providerCompileCommand(result.module,
+            ".repro" / "provider" / "project-provider"), result.module))
+      proc portable(c: Copy; command: seq[string]): seq[string] =
+        # The run-time command with the copy's own root spelled generically
+        # and the nimcache (a cache path keyed on the recipe's location)
+        # left out.
+        for arg in command:
+          if not arg.startsWith("--nimcache:"):
+            result.add(arg.replace(c.root, "<workspace>"))
+      let a = copyAt(base / "a")
+      let b = copyAt(base / "elsewhere" / "deeper")
+      check a.root != b.root
+      check a.plan.providerArtifactId == b.plan.providerArtifactId
+      check a.plan.providerCompileActionKey == b.plan.providerCompileActionKey
+      check a.extractionKey == b.extractionKey
+      # The compile itself is still handed each copy's absolute root, and
+      # that is the only difference between the two commands it runs.
+      check ("--define:reproWorkspaceRoot=" & a.root) in a.plan.compilerCommand
+      check ("--path:" & a.root) in a.plan.compilerCommand
+      check ("--define:reproWorkspaceRoot=" & b.root) in b.plan.compilerCommand
+      check a.plan.compilerCommand != b.plan.compilerCommand
+      check portable(a, a.plan.compilerCommand) ==
+        portable(b, b.plan.compilerCommand)
 
   test "a recipe outside any workspace gets no workspace root":
     withoutWorkspaceConfig:

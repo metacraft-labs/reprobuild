@@ -12623,6 +12623,14 @@ proc recipeRelativeCompileArgs*(command: openArray[string];
   ## recipe-relative provider-compile plan, the artifact it records, and the
   ## compile-configuration identity an interface extraction is keyed on,
   ## which a lock refresh reconstructs from that recorded artifact.
+  ##
+  ## The workspace root (`recipeWorkspaceRootFlags`) is spelled relative to
+  ## the recipe in the same way, in its search path and in its define: the
+  ## compile is handed the absolute root, but what identifies the compile is
+  ## where the root lies FROM the recipe (`../..` for a repository nested one
+  ## level below it), which a copy of the whole workspace at another path
+  ## shares. Spelled absolutely, the root would put the workspace's location
+  ## into the provider artifact id and the extraction's key.
   let absoluteModule = absolutePath(modulePath)
   let recipeDir = parentDir(absoluteModule)
   var relocated = initTable[string, string]()
@@ -12632,6 +12640,16 @@ proc recipeRelativeCompileArgs*(command: openArray[string];
     if flag notin relocated:
       relocated[flag] = "--path:" &
         relativePath(dir, recipeDir).replace('\\', '/')
+  let workspaceRoot = recipeWorkspaceRoot(absoluteModule)
+  if workspaceRoot.len > 0:
+    var fromRecipe = relativePath(workspaceRoot, recipeDir).replace('\\', '/')
+    if fromRecipe.len == 0: fromRecipe = "."
+    for (flag, spelled) in [
+        ("--path:" & workspaceRoot, "--path:" & fromRecipe),
+        ("--define:reproWorkspaceRoot=" & workspaceRoot,
+         "--define:reproWorkspaceRoot=" & fromRecipe)]:
+      if flag notin relocated:
+        relocated[flag] = spelled
   for arg in command:
     if arg == absoluteModule or arg == modulePath:
       result.add(extractFilename(modulePath))
