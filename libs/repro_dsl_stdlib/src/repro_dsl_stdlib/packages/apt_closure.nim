@@ -35,9 +35,11 @@
 ##     See https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#BindPaths=
 ##     and #ReadWritePaths= (``InaccessiblePaths=``).
 ##
-## The closure prefix path is a pure function of the lock, so the planner can
-## render the unit offline and the host realises exactly the path the unit
-## names.
+## The complete closure prefix path is a pure function of the lock, so the
+## planner can render the unit offline and the host realises exactly the path
+## the unit names. A union built while the archive no longer served a member
+## (its registrations unknown) is a different tree, so it has a path of its
+## own (``aptClosureUnionPrefixPath``).
 
 import std/[algorithm, os, sequtils, sets, strutils, tables, tempfiles, times, uri]
 when defined(posix):
@@ -544,23 +546,45 @@ proc unionPrefixIdWith(lock: AptClosureLock; realiser: string;
     AptClosureStoreAdapter, lockIdentity = aptClosureIdentityFor(lock, realiser),
     declaredExecutablePath = "", extra = extra)
 
+proc aptClosureUnionPrefixId*(lock: AptClosureLock;
+                              unknown: openArray[string]): PrefixIdBytes =
+  ## The store realization hash of a union of the closure built while the
+  ## members ``unknown`` (``<package> <version>``) were recorded unknown:
+  ## their ``.deb`` was not served, so their ``postinst`` registrations
+  ## could not be read and the union has none of their alternatives links.
+  ## The sorted list is part of the hash, so a union built without some
+  ## member's links is a different store object from the complete one and
+  ## two hosts never hold different trees under one union path. With no
+  ## member unknown this is the complete union's id (``aptClosurePrefixId``).
+  var extra = @[AptClosureRealiserVersion, AptClosureUnionLayout]
+  var sorted = @unknown
+  sorted.sort(cmp)
+  extra.add(sorted)
+  unionPrefixIdWith(lock, AptClosureRealiserVersion, extra)
+
 proc aptClosurePrefixId*(lock: AptClosureLock): PrefixIdBytes =
-  ## The store realization hash of the closure's union prefix: a pure
-  ## function of the first root's name and version, of the closure's
-  ## content identity (``aptClosureIdentity``) and of the union's layout
+  ## The store realization hash of the closure's complete union prefix
+  ## (every member's registrations read): a pure function of the first
+  ## root's name and version, of the closure's content identity
+  ## (``aptClosureIdentity``) and of the union's layout
   ## (``AptClosureUnionLayout``).
-  unionPrefixIdWith(lock, AptClosureRealiserVersion,
-    [AptClosureRealiserVersion, AptClosureUnionLayout])
+  aptClosureUnionPrefixId(lock, [])
+
+proc aptClosureUnionPrefixPath*(storeRoot: string; lock: AptClosureLock;
+                                unknown: openArray[string]): string =
+  ## The store's path for ``aptClosureUnionPrefixId``.
+  let r = rootDeb(lock)
+  storeRoot / prefixRelativePath("apt-closure-" & r.name, r.version,
+    aptClosureUnionPrefixId(lock, unknown))
 
 proc aptClosurePrefixPath*(storeRoot: string; lock: AptClosureLock): string =
   ## ``<store>/prefixes/apt-closure-<first root>/<root version>-<40 hex>``,
-  ## the store's path for ``aptClosurePrefixId``. A pure function of the
-  ## lock: the planner and the host agree on it without either touching the
-  ## network or the store (see ``aptDebPrefixPath`` for why no other name is
-  ## possible).
-  let r = rootDeb(lock)
-  storeRoot / prefixRelativePath("apt-closure-" & r.name, r.version,
-    aptClosurePrefixId(lock))
+  ## the store's path for ``aptClosurePrefixId``, the complete union. A pure
+  ## function of the lock: the planner and the host agree on it without
+  ## either touching the network or the store (see ``aptDebPrefixPath`` for
+  ## why no other name is possible). A union built while a member was
+  ## recorded unknown lies at ``aptClosureUnionPrefixPath`` instead.
+  aptClosureUnionPrefixPath(storeRoot, lock, [])
 
 const StoreNamedAptRealiser* = "3"
   ## The realiser before ``AptClosureRealiserVersion`` "4": it published
@@ -1990,6 +2014,12 @@ proc realiseAptClosure*(lock: AptClosureLock; storeRoot: string;
   ## leaves nothing a later run would trust and every published prefix is
   ## one ``repro store gc`` and the store's roots know.
   ##
+  ## The returned path is the complete union's (``aptClosurePrefixPath``)
+  ## unless the archive answered that it no longer serves a member whose
+  ## registrations the union needs: that union is built without them and
+  ## lies at its own path (``aptClosureUnionPrefixPath``), named only after
+  ## every member's archive was obtained or answered for.
+  ##
   ## ``hostMachine`` is the kernel's machine name the closure must be able
   ## to run on; a lock for another architecture is refused
   ## (``EAptClosureHost``). Pass ``""`` to stage a closure for a different
@@ -2076,6 +2106,21 @@ proc realiseAptClosure*(lock: AptClosureLock; storeRoot: string;
             except OSError: discard
     finally:
       if dirExists(ctlScratch): removeDir(ctlScratch)
+    # Only now, with every member's archive obtained or answered for, is
+    # the union named (spec §8.3 item 4, "Identity"): the members recorded
+    # unknown are part of its realization hash. A union without a member's
+    # links is a different tree from the complete one, so it must not take
+    # the complete union's path, which another host -- or this one once the
+    # archive serves the member again -- fills with every link.
+    unknown.sort(cmp)
+    let unionId = aptClosureUnionPrefixId(lock, unknown)
+    result = aptClosureUnionPrefixPath(storeRoot, lock, unknown)
+    if unknown.len > 0 and
+        fileExists(result / ClosurePrefixMarker) and
+        readFile(result / ClosurePrefixMarker) == closureMarkerText(lock) and
+        (AptClosureMutation == "apt-closure-unrecorded" or
+         ensureIndexed(st, result, unionId)):
+      return
     let tmp = tempSibling(result, "apt-closure")
     try:
       buildUnion(lock, members, tmp)
@@ -2085,7 +2130,7 @@ proc realiseAptClosure*(lock: AptClosureLock; storeRoot: string;
       writeFile(tmp / ClosurePrefixMarker, closureMarkerText(lock))
       setFilePermissions(tmp / ClosurePrefixMarker, FileMode)
       let root = rootDeb(lock)
-      publishThroughStore(st, tmp, result, aptClosurePrefixId(lock),
+      publishThroughStore(st, tmp, result, unionId,
         StoreReceiptHint(adapter: AptClosureStoreAdapter,
           packageName: "apt-closure-" & root.name, version: root.version,
           lockIdentity: aptClosureIdentity(lock),

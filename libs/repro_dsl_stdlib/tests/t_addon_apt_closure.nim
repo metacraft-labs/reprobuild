@@ -866,6 +866,68 @@ update-alternatives --install /usr/bin/../bin/up up /usr/bin/less 1
       "master awk usr/bin/awk usr/bin/mawk 5 mawk\n" &
       "unknown zlib 1.0\n"
 
+  test "a union built without a member's registrations has its own path":
+    # Two hosts realise one lock. Both already hold its members (an older
+    # union of them published them) and neither has the archives cached.
+    # The archive serves both members to one host and answers 404 for the
+    # alternatives provider to the other, whose union then has no awk link.
+    # A store path names one tree: the union built without the member's
+    # registrations is not the complete union's path, and the complete
+    # union is the same on every host that could read them all.
+    let root = scratch("alt-unknown-identity")
+    let (lock, urls) = buildDebs(root, @[
+      FixtureDeb(name: "mawk", entries: fileDeb("mawk",
+          @[("usr/bin/mawk", "mawk")]).entries,
+        postinst: "update-alternatives --install /usr/bin/awk awk " &
+          "/usr/bin/mawk 5\n"),
+      FixtureDeb(name: "svc", entries: fileDeb("svc",
+          @[("usr/bin/svc", "svc")]).entries)])
+    let served = localFetcher(urls, new int)
+    let withdrawn = proc (url, dest: string; expectedSize: int64) =
+      if url.endsWith("mawk_1.0_armhf.deb"):
+        raise newException(EAptDebUnserved, "HTTP 404 for " & url)
+      copyFile(urls[url], dest)
+    proc host(name: string; fetch: AptDebFetcher):
+        tuple[store, rel, digest: string] =
+      let store = root / name
+      var st = openStore(store)
+      for d in lock.debs:
+        discard realiseDeb(st, lock, d, store, root / name & "-cache",
+          served, retainDebCache = false)
+      st.close()
+      check toSeq(walkDir(root / name & "-cache")).len == 0
+      let prefix = realiseAptClosure(lock, store, root / name & "-cache",
+        fetch, hostMachine = "armv7l")
+      (store, prefix.relativePath(store), storeTreeDigest(prefix))
+    let complete = host("complete", served)
+    let degraded = host("degraded", withdrawn)
+    check readFile(root / "degraded" / degraded.rel /
+      AlternativesRecordName).splitLines()[^2] == "unknown mawk 1.0"
+    check not symlinkExists(root / "degraded" / degraded.rel / "usr/bin/awk")
+    check expandSymlink(root / "complete" / complete.rel / "usr/bin/awk") ==
+      "mawk"
+    check degraded.digest != complete.digest
+    check degraded.rel != complete.rel
+    # Control: a third host the archive serves both members to builds the
+    # complete union, at the same path with the same tree.
+    let control = host("control", served)
+    check control.rel == complete.rel and control.digest == complete.digest
+    check complete.rel == aptClosurePrefixPath(root / "complete",
+      lock).relativePath(root / "complete")
+    # Realised again while the member is still withdrawn: the same union,
+    # used as it is.
+    let again = realiseAptClosure(lock, degraded.store,
+      root / "degraded-cache", withdrawn, hostMachine = "armv7l")
+    check again.relativePath(degraded.store) == degraded.rel
+    check storeTreeDigest(again) == degraded.digest
+    # When the archive serves the member again, the degraded host builds
+    # the complete union beside the degraded one.
+    let recovered = realiseAptClosure(lock, degraded.store,
+      root / "degraded-cache", served, hostMachine = "armv7l")
+    check recovered.relativePath(degraded.store) == complete.rel
+    check storeTreeDigest(recovered) == complete.digest
+    check dirExists(degraded.store / degraded.rel)
+
   test "the union moves; its members and the older union's path do not":
     # Within realiser 3 the union's realization hash carried its layout and
     # its members' did not: adding alternatives unpacked no member again,
@@ -1038,7 +1100,10 @@ suite "Add-On apt closure: realiser 3's prefixes after the bump to 4":
     let prefix = realiseAptClosure(lock, store, root / "c-unserved",
       unserved, hostMachine = "armv7l")
     check count[] == 1
-    check prefix == aptClosurePrefixPath(store, lock)
+    # Its postinst could not be read, so the union is the one built without
+    # its registrations, at that union's own path.
+    check prefix == aptClosureUnionPrefixPath(store, lock, ["svc 1.0"])
+    check prefix != aptClosurePrefixPath(store, lock)
     check readFile(prefix / "usr/bin/svc") == "svc-binary"
     check sameFile(aptDebPrefixPath(store, d) / "usr/bin/svc",
                    v3Member / "usr/bin/svc")

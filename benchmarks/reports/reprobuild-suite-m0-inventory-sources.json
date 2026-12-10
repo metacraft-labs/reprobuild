@@ -20746,7 +20746,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_addon_apt_closure.nim",
       "sourceSuiteCount": 12,
-      "staticCaseCount": 50,
+      "staticCaseCount": 51,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
