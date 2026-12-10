@@ -101,7 +101,14 @@ proc renderMenuentry(g: GrubGenerationInput;
     title.add " " & titleSuffix
   var lines: seq[string]
   lines.add "menuentry '" & title & "' --id '" & entryId & "' {"
-  lines.add "    linux  " & g.kernelPath & " " & g.cmdline
+  # Every entry names its generation on the kernel command line, so the
+  # booted system can tell which generation it is running: a boot of
+  # the ``boot-prev`` fallback must not confirm the staged generation
+  # (``confirmBootedGeneration``).
+  var linuxArgs = g.cmdline.strip()
+  if linuxArgs.len > 0: linuxArgs.add " "
+  linuxArgs.add kernelCmdlineGenerationToken(g.number)
+  lines.add "    linux  " & g.kernelPath & " " & linuxArgs
   lines.add "    initrd " & g.initrdPath
   lines.add "}"
   lines.join("\n") & "\n"

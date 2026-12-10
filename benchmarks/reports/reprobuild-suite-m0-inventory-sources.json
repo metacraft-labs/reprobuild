@@ -35514,8 +35514,8 @@
       "owner": "libs/repro_system_apply",
       "requiresReproBinary": false,
       "source": "libs/repro_system_apply/tests/t_b2_pipeline.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 15,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 20,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

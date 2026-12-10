@@ -14,6 +14,9 @@
 ##     second-newest generation
 ##   * ``confirmStagedGeneration`` promotes ``staged-next`` to
 ##     ``current`` and clears the staging flag
+##   * ``confirmBootedGeneration`` promotes it only when the running
+##     generation (``reproos.generation=<N>`` on the kernel command
+##     line, which every GRUB entry carries) is the staged one
 ##
 ## The tests deliberately set ``--activation-ts`` so the manifest +
 ## menu output is deterministic across runs.
@@ -479,3 +482,84 @@ suite "B2 boot-failure-recovery wiring (simulated)":
       inc menuentryCount
       pos = i + "menuentry".len
     check menuentryCount == 3
+
+proc stageTwoGenerations(label: string): string =
+  ## Generation 1 applied and confirmed; generation 2 applied and
+  ## staged (``staged-next`` = 2, ``current`` = 1).
+  let state = freshStateDir(label)
+  var opts: ApplyOptions
+  opts.stateDir = state
+  opts.bootDir = state / "boot"
+  opts.runtimeDir = state / "run"
+  opts.activationTimestamp = 1_700_000_000
+  discard planApplyRecord(parseSystemConfigFile(SampleConfigPath), opts)
+  discard confirmStagedGeneration(state)
+  let cfg2Path = writeTmpConfig(state / "configs" / "second",
+    SecondConfigBody)
+  opts.activationTimestamp = 1_700_001_000
+  discard planApplyRecord(parseSystemConfigFile(cfg2Path), opts)
+  state
+
+suite "B2 confirm promotes only the generation that booted":
+
+  test "the running generation is read from reproos.generation=<N>":
+    check runningGenerationFromCmdline(
+      "console=ttyS0 rw reproos.generation=7\n") == 7
+    check runningGenerationFromCmdline("console=ttyS0 rw") == 0
+    check runningGenerationFromCmdline("reproos.generation=") == 0
+    check runningGenerationFromCmdline("reproos.generation=x") == 0
+    check runningGenerationFromCmdline("reproos.generation=-2") == 0
+    check runningGenerationFromCmdline("reproos.generations=3") == 0
+    # Two different generations named: unknown, never a guess.
+    check runningGenerationFromCmdline(
+      "reproos.generation=1 reproos.generation=2") == 0
+    check runningGenerationFromCmdline(
+      "reproos.generation=2 rw reproos.generation=2") == 2
+
+  test "every GRUB entry names its own generation on the kernel cmdline":
+    let state = stageTwoGenerations("grub-generation-token")
+    let menu = generateGrubMenu(enumerateGenerations(state), 2)
+    var linuxLines: seq[string]
+    for line in menu.splitLines():
+      if line.strip().startsWith("linux "): linuxLines.add line
+    # gen 2, gen 1, boot-prev (= gen 1)
+    check linuxLines.len == 3
+    check linuxLines[0].endsWith(" reproos.generation=2")
+    check linuxLines[1].endsWith(" reproos.generation=1")
+    check linuxLines[2].endsWith(" reproos.generation=1")
+    let bpStart = menu.find("--id 'reproos-boot-prev'")
+    check bpStart >= 0
+    check runningGenerationFromCmdline(menu[bpStart .. ^1].splitLines()[1]) == 1
+
+  test "a boot of the previous generation does not confirm the staged one":
+    let state = stageTwoGenerations("confirm-fallback-boot")
+    let outcome = confirmBootedGeneration(state, 1)
+    check outcome.kind == cbStagedDidNotBoot
+    check outcome.stagedGeneration == 2
+    check outcome.currentGeneration == 1
+    check readCurrentGeneration(state) == 1
+    check not fileExists(stagedNextPathFor(state))
+    check fileExists(generationDirFor(state, 2) / BootFailedFileName)
+    # Nothing is staged any more: a repeat on the same boot is a no-op.
+    check confirmBootedGeneration(state, 1).kind == cbNoStaged
+    check readCurrentGeneration(state) == 1
+
+  test "an unknown running generation changes nothing":
+    let state = stageTwoGenerations("confirm-running-unknown")
+    let outcome = confirmBootedGeneration(state, 0)
+    check outcome.kind == cbRunningUnknown
+    check outcome.stagedGeneration == 2
+    check readCurrentGeneration(state) == 1
+    check fileExists(stagedNextPathFor(state))
+    check not fileExists(generationDirFor(state, 2) / BootFailedFileName)
+
+  test "a boot of the staged generation promotes it and clears its failure record":
+    let state = stageTwoGenerations("confirm-staged-boot")
+    let marker = generationDirFor(state, 2) / BootFailedFileName
+    writeFile(marker, "an earlier attempt did not boot\n")
+    let outcome = confirmBootedGeneration(state, 2)
+    check outcome.kind == cbPromoted
+    check outcome.currentGeneration == 2
+    check readCurrentGeneration(state) == 2
+    check not fileExists(stagedNextPathFor(state))
+    check not fileExists(marker)

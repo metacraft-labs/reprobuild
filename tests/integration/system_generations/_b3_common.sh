@@ -10,7 +10,9 @@
 #   CONFIG_A          -- the sample config (the "from-source" baseline)
 #   make_workspace LABEL  -> echoes a fresh temp dir; sets STATE / BOOT / RUN
 #   apply_config FILE TS  -- run `reproos-rebuild apply --yes`
-#   confirm_state         -- run `reproos-rebuild confirm`
+#   confirm_state         -- simulate a successful boot of the GRUB
+#                            default entry and run `reproos-rebuild confirm`
+#   grub_entry_cmdline ID -- the kernel command line of a GRUB entry
 
 set -euo pipefail
 
@@ -54,8 +56,32 @@ apply_config() {
     --yes
 }
 
+# grub_entry_cmdline ENTRY_ID: the kernel command line the GRUB menu
+# entry with `--id 'ENTRY_ID'` in $BOOT/grub/grub.cfg boots with (the
+# arguments after the kernel path on its `linux` line).
+grub_entry_cmdline() {
+  local id="$1"
+  local line
+  line="$(awk -v want="--id '$id'" '
+    index($0, "menuentry ") == 1 && index($0, want) > 0 { inside = 1; next }
+    inside && $1 == "linux" { $1 = ""; $2 = ""; sub(/^ +/, ""); print; exit }
+    inside && $1 == "}" { exit }
+  ' "$BOOT/grub/grub.cfg")"
+  [[ -n "$line" ]] || { echo "FAIL: no linux line for GRUB entry '$id'" >&2; return 1; }
+  printf '%s\n' "$line"
+}
+
+# confirm_state: simulate a successful boot of the GRUB default entry
+# (the staged generation, if one is staged) and run what
+# reproos-confirm-generation.service runs on it. The entry's kernel
+# command line stands in for /proc/cmdline.
 confirm_state() {
-  "$BIN" confirm --state-dir "$STATE"
+  local default_id cmdline_file
+  default_id="$(sed -n 's/^set default="\(.*\)"$/\1/p' "$BOOT/grub/grub.cfg")"
+  cmdline_file="$WORK/booted-cmdline"
+  grub_entry_cmdline "$default_id" > "$cmdline_file"
+  REPROOS_KERNEL_CMDLINE_FILE="$cmdline_file" \
+    "$BIN" confirm --state-dir "$STATE" --boot-dir "$BOOT"
 }
 
 # Service-only config B: same kernel + cmdline as A but enables

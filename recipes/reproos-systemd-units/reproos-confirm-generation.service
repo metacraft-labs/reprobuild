@@ -3,8 +3,13 @@ Description=ReproOS confirm generation (B3 boot-success hook)
 Documentation=https://github.com/metacraft-labs/reprobuild/blob/dev/recipes/reproos-systemd-units/README.md
 # Confirm-generation runs ONLY after multi-user.target has been
 # reached. If the boot fails before multi-user.target, this unit
-# never fires, <state>/staged-next is left untouched, and the next
-# reboot picks up the GRUB boot-prev fallback (B2 + B3 wiring).
+# never fires, <state>/staged-next is left untouched, and the
+# watchdog rolls back. Reaching multi-user.target is not enough to
+# confirm: GRUB's boot-prev fallback also gets here, in the PREVIOUS
+# generation. `reproos-rebuild confirm` reads reproos.generation=<N>
+# from /proc/cmdline and promotes the staged generation only if it is
+# the one running; a boot of another generation records the staged
+# attempt as failed and clears it.
 After=multi-user.target
 Requires=multi-user.target
 # We deliberately want this unit to run AFTER the watchdog has had a
@@ -18,7 +23,10 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/reproos-rebuild confirm
 # Pinned exit codes:
-#   0 -> confirmed (staged-next removed; <state>/current rotated)
+#   0 -> confirmed (staged-next removed; <state>/current rotated), or
+#        the staged generation did not boot (staged-next removed and
+#        the attempt recorded as failed; <state>/current unchanged)
+#   5 -> the kernel command line names no generation; nothing changed
 #   non-zero -> staged-next left in place; the next reboot will load
 #               the GRUB boot-prev fallback (= the previous-newest
 #               recorded generation).

@@ -17,13 +17,18 @@
 ##     Plans without applying — emits the diff against the most
 ##     recent recorded generation. Useful in CI gates.
 ##
-##   * ``reproos-rebuild confirm [--state-dir DIR]``
-##     Promotes the staged-next generation to ``current`` and
-##     clears ``staged-next``. The
-##     ``reproos-confirm-generation.service`` systemd unit runs
-##     this on a successful boot; the integration tests invoke it
-##     directly to simulate the boot promotion without a real
-##     reboot.
+##   * ``reproos-rebuild confirm [--state-dir DIR] [--boot-dir DIR]``
+##     The ``reproos-confirm-generation.service`` systemd unit runs
+##     this once a boot reaches ``multi-user.target``. It reads the
+##     running generation from ``reproos.generation=<N>`` on the
+##     kernel command line (``/proc/cmdline``; the
+##     ``REPROOS_KERNEL_CMDLINE_FILE`` environment variable names
+##     another file). If the staged-next generation is the one
+##     running, it becomes ``current``. If another generation is
+##     running (GRUB fell back to ``boot-prev``), the staged attempt
+##     is recorded as failed, ``staged-next`` is cleared and the GRUB
+##     default flips back to ``current``. The integration tests set
+##     the variable to simulate a boot without a real reboot.
 ##
 ##   * ``reproos-rebuild grub [--state-dir DIR]``
 ##     Renders the ``/boot/grub/grub.cfg`` content for the recorded
@@ -39,6 +44,8 @@
 ##   * 2: usage error.
 ##   * 3: apply aborted by the operator at the confirmation prompt.
 ##   * 4: state-directory I/O error.
+##   * 5: ``confirm`` cannot tell which generation is running.
+##   * 6: another apply / rollback holds the state lock.
 
 import std/[os, strutils, times]
 
@@ -46,6 +53,7 @@ import repro_system_apply
 import repro_system_rollback
 
 const ToolName = "reproos-rebuild"
+const KernelCmdlineFileEnv = "REPROOS_KERNEL_CMDLINE_FILE"
 const Version = "0.2.0"
 const Usage = """
 Usage: reproos-rebuild <subcommand> [options]
@@ -54,7 +62,9 @@ Subcommands:
   apply       Parse the configuration, plan, apply, record a new generation.
   plan        Plan only (no apply); emit the diff against the latest generation.
   list        List recorded generations with current/staged markers.
-  confirm     Promote the staged-next generation to current (post-boot hook).
+  confirm     Post-boot hook: promote the staged-next generation to current
+              when it is the running one (reproos.generation=<N> on the
+              kernel command line); otherwise mark the attempt failed.
   grub        Emit the grub.cfg content for the recorded generations.
   switch <N>  Switch to generation N (live where possible, otherwise
               stage-for-reboot).
@@ -94,6 +104,15 @@ Options (gc):
 Options (repair):
   --dry-run             Report partial/malformed/orphan-staged
                         generations without removing them.
+
+Options (confirm):
+  --boot-dir DIR        Boot directory whose grub.cfg is rewritten when the
+                        staged generation did not boot. Default: /boot
+
+Environment (confirm):
+  REPROOS_KERNEL_CMDLINE_FILE
+                        Read the running kernel command line from this file
+                        instead of /proc/cmdline.
 
 Options (watchdog):
   --deadline SECS       Watchdog budget (default 60).
@@ -341,20 +360,40 @@ proc cmdPlan(args: ParsedArgs): int =
   0
 
 proc cmdConfirm(args: ParsedArgs): int =
-  let stateDir = if args.stateDir.len > 0: args.stateDir
-                 else:
-                   when defined(windows):
-                     let lad = getEnv("LOCALAPPDATA")
-                     if lad.len > 0: lad / "reproos"
-                     else: getHomeDir() / "reproos-state"
-                   else:
-                     "/var/lib/reproos"
-  let outcome = confirmStagedGeneration(stateDir)
-  if outcome.promoted:
-    echo "confirmed generation " & $outcome.generationNumber
-    return 0
-  echo "no staged-next generation; current pointer unchanged"
-  0
+  var co: ConfirmBootOptions
+  co.stateDir = args.stateDir
+  co.bootDir = args.bootDir
+  co.kernelCmdlinePath = getEnv(KernelCmdlineFileEnv)
+  if co.kernelCmdlinePath.len == 0:
+    co.kernelCmdlinePath = DefaultKernelCmdlinePath
+  let outcome =
+    try: confirmBoot(co)
+    except ESystemApplyBusy as e:
+      stderr.writeLine ToolName & ": " & e.msg
+      return 6
+  case outcome.kind
+  of cbPromoted:
+    echo "confirmed generation " & $outcome.stagedGeneration
+    0
+  of cbNoStaged:
+    echo "no staged-next generation; current pointer unchanged"
+    0
+  of cbStagedDidNotBoot:
+    echo "staged generation " & $outcome.stagedGeneration &
+      " did not boot: generation " & $outcome.runningGeneration &
+      " is running; the attempt is recorded as failed and cleared"
+    echo "current stays generation " & $outcome.currentGeneration &
+      "; GRUB default = generation " &
+      $(if outcome.currentGeneration > 0: outcome.currentGeneration
+        else: outcome.runningGeneration)
+    0
+  of cbRunningUnknown:
+    stderr.writeLine ToolName & ": cannot tell which generation is " &
+      "running: the kernel command line (" & co.kernelCmdlinePath &
+      ") carries no single " & KernelCmdlineGenerationKey & "=<N>; " &
+      "generation " & $outcome.stagedGeneration &
+      " stays staged and current is unchanged"
+    5
 
 proc cmdGrub(args: ParsedArgs): int =
   let stateDir = if args.stateDir.len > 0: args.stateDir

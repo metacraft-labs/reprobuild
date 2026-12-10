@@ -43,12 +43,17 @@
 #       WantedBy=multi-user.target
 #   * GRUB's boot-prev fallback is the auto-rollback target on boot
 #     failure. The same kernel + initrd + cmdline that wrote
-#     generation 1 are loaded; the host comes back up, the
-#     reproos-confirm-generation.service unit fires on the
-#     PREVIOUS generation (because staged-next remained at 2 but
-#     /var/lib/reproos/generations/2 became unreachable when its
-#     menuentry failed) and B3's rollback subcommand reconciles
-#     staged-next + the current pointer accordingly.
+#     generation 1 are loaded; the host comes back up and the
+#     reproos-confirm-generation.service unit fires on the PREVIOUS
+#     generation while staged-next still records 2. `confirm` reads
+#     `reproos.generation=<N>` from /proc/cmdline (every GRUB entry
+#     carries it), sees that generation 1 is running, and records the
+#     attempt of generation 2 as failed instead of promoting it
+#     (t_b3_fallback_boot_does_not_confirm.sh).
+#
+# The simulated boots below hand `confirm` the kernel command line of
+# the booted generation through REPROOS_KERNEL_CMDLINE_FILE, which
+# stands in for /proc/cmdline.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -121,7 +126,9 @@ STAGED="$(cat "$STATE/staged-next" | tr -d '[:space:]')"
 [[ ! -f "$STATE/current" ]] || { echo "FAIL: current set before first confirm"; exit 1; }
 
 echo "=== step 2: simulate first successful boot (confirm) ==="
-"$BIN" confirm --state-dir "$STATE"
+echo "console=ttyS0,115200n8 reproos.generation=1" > "$WORK/cmdline-gen1"
+REPROOS_KERNEL_CMDLINE_FILE="$WORK/cmdline-gen1" \
+  "$BIN" confirm --state-dir "$STATE" --boot-dir "$BOOT"
 [[ ! -f "$STATE/staged-next" ]] || { echo "FAIL: staged-next not cleared after confirm"; exit 1; }
 [[ -f "$STATE/current" ]] || { echo "FAIL: current not set after first confirm"; exit 1; }
 CUR_BODY="$(cat "$STATE/current" | tr -d '[:space:]')"
@@ -155,7 +162,9 @@ echo "$LIST_OUT" | grep -E '\*[[:space:]]+generation 1' >/dev/null \
   || { echo "FAIL: list output does not mark generation 1 as current"; exit 1; }
 
 echo "=== step 5: simulate successful boot of generation 2 ==="
-"$BIN" confirm --state-dir "$STATE"
+echo "console=ttyS0,115200n8 reproos.generation=2" > "$WORK/cmdline-gen2"
+REPROOS_KERNEL_CMDLINE_FILE="$WORK/cmdline-gen2" \
+  "$BIN" confirm --state-dir "$STATE" --boot-dir "$BOOT"
 [[ ! -f "$STATE/staged-next" ]] || { echo "FAIL: staged-next not cleared after second confirm"; exit 1; }
 CUR_BODY="$(cat "$STATE/current" | tr -d '[:space:]')"
 case "$CUR_BODY" in

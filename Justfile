@@ -320,6 +320,12 @@ t_addon_apt_hook_and_base_identity:
     bash ./scripts/run_addon_unit_mutation.sh t_addon_apt_hook_and_base_identity base-matrix-unchecked
     bash ./scripts/run_addon_unit_mutation.sh t_addon_apt_hook_and_base_identity package-owner-absorbed
 
+# ReproOS generations: a boot of another generation (GRUB's boot-prev
+# fallback) must not confirm the staged one. Builds reproos-rebuild and
+# simulates the boots in a temporary state directory; no root needed.
+test-reproos-fallback-boot-does-not-confirm:
+    bash tests/integration/system_generations/t_b3_fallback_boot_does_not_confirm.sh
+
 test-hcr-native-library-prerequisite:
     nim c -r -d:reproProviderMode --parallelBuild:2 --nimcache:build/nimcache/hcr-native-library-prerequisite --out:build/test-bin/t_hcr_native_library_prerequisite tests/integration/t_hcr_native_library_prerequisite.nim
 

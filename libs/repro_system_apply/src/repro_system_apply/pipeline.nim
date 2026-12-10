@@ -117,6 +117,17 @@ const
     ## ``reproos-confirm-generation`` step does on next successful
     ## boot.
   GenerationsDirName* = "generations"
+  KernelCmdlineGenerationKey* = "reproos.generation"
+    ## Every GRUB menu entry boots its generation with
+    ## ``reproos.generation=<N>`` appended to the kernel command line,
+    ## so the booted system can tell which generation it is running
+    ## (``/proc/cmdline``). ``confirmBootedGeneration`` promotes the
+    ## staged generation only when that is the one that booted.
+  BootFailedFileName* = "boot-failed"
+    ## ``<state>/generations/<N>/boot-failed`` records that a staged
+    ## attempt of generation N did not boot: another generation (GRUB's
+    ## ``boot-prev`` fallback) reached userspace while N was staged.
+    ## Removed when N later boots and is confirmed.
 
 type
   # -------------------------------------------------------------------
@@ -1190,6 +1201,11 @@ proc confirmStagedGeneration*(stateDir: string): tuple[
   ## Flip ``<state>/current`` to the staged generation's directory and
   ## clear ``<state>/staged-next``. If no staged generation is
   ## flagged, this is a no-op.
+  ##
+  ## This promotes unconditionally: the caller asserts that the staged
+  ## generation is the one running. The boot-success hook must not call
+  ## it directly; it calls ``confirmBootedGeneration``, which checks the
+  ## running generation first.
   let stagedPath = stagedNextPathFor(stateDir)
   if not fileExists(extendedPath(stagedPath)):
     return (promoted: false, generationNumber: 0)
@@ -1206,6 +1222,92 @@ proc confirmStagedGeneration*(stateDir: string): tuple[
   rotateCurrentPointer(stateDir, genDir, n)
   removeFile(extendedPath(stagedPath))
   (promoted: true, generationNumber: n)
+
+proc readCurrentGeneration*(stateDir: string): int
+
+proc kernelCmdlineGenerationToken*(generationNumber: int): string =
+  ## The ``reproos.generation=<N>`` argument the GRUB entry of
+  ## generation N appends to the kernel command line.
+  KernelCmdlineGenerationKey & "=" & $generationNumber
+
+proc runningGenerationFromCmdline*(cmdline: string): int =
+  ## The generation named by ``reproos.generation=<N>`` on a kernel
+  ## command line (the contents of ``/proc/cmdline``), or 0 when the
+  ## command line names none, names a malformed one, or names two
+  ## different ones. 0 means "unknown": nothing may be confirmed on it.
+  let prefix = KernelCmdlineGenerationKey & "="
+  for arg in cmdline.splitWhitespace():
+    if not arg.startsWith(prefix): continue
+    let n = try: parseInt(arg[prefix.len .. ^1])
+            except ValueError: 0
+    if n <= 0: return 0
+    if result != 0 and result != n: return 0
+    result = n
+
+type
+  ConfirmBootKind* = enum
+    cbNoStaged = "no-staged"
+      ## Nothing (valid) was staged; ``current`` is unchanged.
+    cbPromoted = "promoted"
+      ## The staged generation is the running one: it is now ``current``.
+    cbStagedDidNotBoot = "staged-did-not-boot"
+      ## Another generation is running (a GRUB fallback, or a manual
+      ## pick from the menu): the staged attempt is marked failed in
+      ## ``<gen>/boot-failed`` and ``staged-next`` is cleared.
+      ## ``current`` is unchanged.
+    cbRunningUnknown = "running-unknown"
+      ## The running generation could not be determined; nothing is
+      ## changed and ``staged-next`` stays in place.
+
+  ConfirmBootOutcome* = object
+    kind*: ConfirmBootKind
+    stagedGeneration*: int    ## the generation that was staged (0 if none)
+    runningGeneration*: int   ## the generation the caller says is running
+    currentGeneration*: int   ## ``current`` after the call (0 if none)
+
+proc confirmBootedGeneration*(stateDir: string;
+                              runningGeneration: int): ConfirmBootOutcome =
+  ## The boot-success step. A staged generation becomes ``current`` only
+  ## when it is itself the running generation (``runningGeneration``,
+  ## read from the kernel command line by the caller). A boot of any
+  ## other generation while one is staged means the staged one failed
+  ## before userspace and GRUB fell back: the attempt is recorded as
+  ## failed and cleared, never promoted. An unknown running generation
+  ## (``runningGeneration <= 0``) changes nothing.
+  result.runningGeneration = runningGeneration
+  let stagedPath = stagedNextPathFor(stateDir)
+  if not fileExists(extendedPath(stagedPath)):
+    result.kind = cbNoStaged
+    result.currentGeneration = readCurrentGeneration(stateDir)
+    return
+  let raw = readFile(extendedPath(stagedPath)).strip()
+  let staged = try: parseInt(raw)
+               except ValueError: 0
+  if staged <= 0 or not dirExists(extendedPath(generationDirFor(stateDir, staged))):
+    # Same cleanup as ``confirmStagedGeneration``: a malformed or orphan
+    # flag names nothing that could be promoted.
+    removeFile(extendedPath(stagedPath))
+    result.kind = cbNoStaged
+    result.currentGeneration = readCurrentGeneration(stateDir)
+    return
+  result.stagedGeneration = staged
+  if runningGeneration <= 0:
+    result.kind = cbRunningUnknown
+    result.currentGeneration = readCurrentGeneration(stateDir)
+    return
+  let failedMarker = generationDirFor(stateDir, staged) / BootFailedFileName
+  if runningGeneration == staged:
+    discard confirmStagedGeneration(stateDir)
+    if fileExists(extendedPath(failedMarker)):
+      removeFile(extendedPath(failedMarker))
+    result.kind = cbPromoted
+  else:
+    writeFile(extendedPath(failedMarker),
+      "staged generation " & $staged & " did not boot; generation " &
+      $runningGeneration & " booted instead\n")
+    removeFile(extendedPath(stagedPath))
+    result.kind = cbStagedDidNotBoot
+  result.currentGeneration = readCurrentGeneration(stateDir)
 
 type
   RepairKind* = enum

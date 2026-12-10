@@ -17,6 +17,9 @@
 ##   * ``bootFailureAutoRollback`` — primitive the systemd watchdog
 ##     unit invokes when ``multi-user.target`` is not reached within
 ##     the deadline.
+##   * ``confirmBoot`` — primitive the confirm-generation systemd unit
+##     invokes once ``multi-user.target`` is reached: promotes the
+##     staged generation only when it is the one that booted.
 ##
 ## All entry points take the system apply lock for the duration of
 ## their work (re-using the M62-style ``acquireApplyLock`` from
@@ -148,6 +151,12 @@ type
     fromGeneration*: int
     toGeneration*: int
     reason*: string
+
+  ConfirmBootOptions* = object
+    stateDir*: string
+    bootDir*: string
+    kernelCmdlinePath*: string    ## the running kernel's command line;
+                                  ## default ``/proc/cmdline``
 
 # ---------------------------------------------------------------------------
 # Internal helpers.
@@ -536,5 +545,48 @@ proc bootFailureAutoRollback*(opts: AutoRollbackOptions): AutoRollbackResult =
     result.reason = "watchdog fired after " & $opts.deadlineSeconds &
       "s without multi-user.target; staged generation " & $staged &
       " disabled, GRUB default = generation " & $current
+  finally:
+    releaseApplyLock(lock)
+
+# ---------------------------------------------------------------------------
+# Public: confirmBoot.
+# ---------------------------------------------------------------------------
+
+const DefaultKernelCmdlinePath* = "/proc/cmdline"
+
+proc runningGenerationFromCmdlineFile*(path: string): int =
+  ## The generation named by ``reproos.generation=<N>`` in the kernel
+  ## command line file ``path`` (``/proc/cmdline`` on a booted host), or
+  ## 0 when the file is unreadable or names no single generation.
+  try:
+    runningGenerationFromCmdline(readFile(path))
+  except IOError, OSError:
+    0
+
+proc confirmBoot*(opts: ConfirmBootOptions): ConfirmBootOutcome =
+  ## Invoked by the ``reproos-confirm-generation`` systemd unit once
+  ## ``multi-user.target`` is reached. Reads the running generation
+  ## from the kernel command line and hands it to
+  ## ``confirmBootedGeneration``: the staged generation is promoted
+  ## only when it is the one running. When another generation is
+  ## running -- the staged one failed before userspace and GRUB fell
+  ## back to ``boot-prev`` -- the attempt is recorded as failed and
+  ## cleared, and the GRUB default flips back to the confirmed
+  ## ``current`` generation so the next boot does not retry it.
+  let stateDir = resolveStateDir(opts.stateDir)
+  let cmdlinePath = if opts.kernelCmdlinePath.len > 0: opts.kernelCmdlinePath
+                    else: DefaultKernelCmdlinePath
+  let running = runningGenerationFromCmdlineFile(cmdlinePath)
+  var hostLock = acquireHostApplyLock("repro system confirm (state " &
+    stateDir & ")")
+  defer: hostLock.release()
+  var lock = acquireApplyLock(stateDir, DefaultLockTimeoutSeconds)
+  try:
+    result = confirmBootedGeneration(stateDir, running)
+    if result.kind == cbStagedDidNotBoot:
+      let fallbackDefault =
+        if result.currentGeneration > 0: result.currentGeneration
+        else: running
+      rewriteGrubMenuFor(stateDir, opts.bootDir, fallbackDefault)
   finally:
     releaseApplyLock(lock)
