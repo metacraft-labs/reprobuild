@@ -300,6 +300,13 @@ type
       ## Base units this switch recorded as running though systemd did not
       ## report them ``active``: ``<unit> (<what it reported>)`` (§13
       ## decision 201: starting, or queued to start, while the host boots).
+    baseRecords*: seq[tuple[address, unitState, activeState: string]]
+      ## The base state this switch records for each unit the previous
+      ## ledger does not record yet: the ``baseUnitState`` and
+      ## ``baseActiveState`` its ledger entry takes (``entriesFor``; a unit
+      ## already recorded keeps its first record). Decided at plan time,
+      ## so a plan reports the base state its apply would record (§13
+      ## decision 201).
     infra*: ApplyResult
     collisions*: seq[CollisionLine]  ## the collision report (spec §7.1)
     ledgerDiff*: seq[string]       ## ``<verb>\t<path>\t<address>`` lines
@@ -3848,12 +3855,12 @@ proc preObserve(p: var ResourcePlan; driver: CollisionDriver;
   of srkSystemdUnitState:
     let u = driver.unitProvision(p.r.usName)
     p.baseUnitState = u.unitFileState
-    p.baseActiveState = recordedBaseActiveState(u,
-      p.r.usName in boot.startQueued, countStarting)
+    let queued = boot.startQueuedFor(p.r.usName, u)
+    p.baseActiveState = recordedBaseActiveState(u, queued, countStarting)
     p.baseLoaded = u.loadState == "loaded"
     if p.baseActiveState != u.activeState:
       p.baseObserved = u.activeState &
-        (if p.r.usName in boot.startQueued: ", start job queued" else: "")
+        (if queued: ", start job queued" else: "")
   of srkPasswdUser, srkPasswdGroup:
     p.accountKey = accountKeyOf(p.r)
     p.accountBefore = accountFingerprintValue(
@@ -3870,12 +3877,12 @@ proc preObserve(p: var ResourcePlan; driver: CollisionDriver;
           p.preLinks.add(l.link)
     let u = driver.unitProvision(p.r.suName)
     p.baseUnitState = u.unitFileState
-    p.baseActiveState = recordedBaseActiveState(u,
-      p.r.suName in boot.startQueued, countStarting)
+    let queued = boot.startQueuedFor(p.r.suName, u)
+    p.baseActiveState = recordedBaseActiveState(u, queued, countStarting)
     p.baseLoaded = u.loadState == "loaded"
     if p.baseActiveState != u.activeState:
       p.baseObserved = u.activeState &
-        (if p.r.suName in boot.startQueued: ", start job queued" else: "")
+        (if queued: ", start job queued" else: "")
   of srkLinuxDpkgDiversion:
     p.targetPath = p.r.ddPath
     p.replaced = baseValue(p.r.ddPath)
@@ -6314,12 +6321,24 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # already under way (the boot-time re-assertion runs them during the
   # boot by design): never refused, and a unit the boot is starting is
   # counted as running.
-  let bootExempt = replaying or opts.recordOnly or
-                   purpose in ["revert", "replay"]
+  let bootExempt =
+    when mutated("booting-switch-recovery-exempt-dropped"):
+      # Falsifying build: a recovery during the boot is treated as an
+      # operator's switch -- refused without --accept-booting, and a unit
+      # the boot is starting recorded as not running.
+      false
+    else:
+      replaying or opts.recordOnly or purpose in ["revert", "replay"]
   let boot = if driver.bootState != nil: driver.bootState()
              else: HostBootState()
   let booting = boot.isBooting
-  let countStarting = booting and (opts.acceptBooting or bootExempt)
+  let countStarting =
+    when mutated("booting-switch-count-starting-dropped"):
+      # Falsifying build: the switch takes --accept-booting (it is not
+      # refused) but records a unit the boot is starting as reported.
+      false
+    else:
+      booting and (opts.acceptBooting or bootExempt)
   # --- The base (A10; spec §7.4, §7.9): observed at plan time, recorded
   # with the generation, and gated by the supported matrix. The gate runs
   # after the base itself and the previous ledger were read (they are what
@@ -6947,6 +6966,9 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           unit: (if p.r.kind == srkSystemdSystemUnit: p.r.suName
                  else: p.r.usName),
           loaded: p.baseLoaded))
+        if p.r.address notin known:
+          result.baseRecords.add((address: p.r.address,
+            unitState: p.baseUnitState, activeState: p.baseActiveState))
     let why = bootingRefusal(boot, opts.acceptBooting, bootExempt,
                              firstBaseRecords(observedUnits, known))
     if why.len > 0:
@@ -7351,7 +7373,10 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     ## ActiveState, and -- for an exclusive unit -- the control group's
     ## population (§7.3: "confirmed exited" is the group, not the state).
     ## Both are pinned by the plan id.
-    let prov = readUnitProvision(f.unit)
+    # Through the collision observer, as ``preObserve`` reads the base:
+    # one seam for every unit observation the plan makes (on the host it
+    # is ``readUnitProvision``).
+    let prov = driver.unitProvision(f.unit)
     f.activeState = prov.activeState
     f.loadedAtPlan = prov.loadState == "loaded"
     # A unit an interrupted or failed switch had running is planned as
