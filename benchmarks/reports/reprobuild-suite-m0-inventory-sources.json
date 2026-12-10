@@ -35911,6 +35911,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_build_engine",
         "repro_interface_artifacts",
         "repro_test_support",
         "repro_tool_profiles"
@@ -35919,7 +35920,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_tool_profiles/tests/t_every_execution_profile_states_whether_it_requires_a_checksum.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
