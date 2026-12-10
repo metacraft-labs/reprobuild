@@ -3289,6 +3289,7 @@ tests/unit/t_da1i_evidence_help_names_the_hazard.nim	nim	9
 tests/unit/t_daemon_request_working_directory.nim	nim	4
 tests/unit/t_declared_package_deps_from_recipe.nim	nim	10
 tests/unit/t_default_daemon_endpoints_fit_the_socket_address_limit.nim	nim	6
+tests/unit/t_dev_env_activation_surfaces.nim	nim	42
 tests/unit/t_dev_env_cache_key_frame.nim	nim	4
 tests/unit/t_dev_env_cache_key_store_root.nim	nim	4
 tests/unit/t_dev_env_directory_trust_binds_recipe.nim	nim	12

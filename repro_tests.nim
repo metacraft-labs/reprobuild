@@ -39349,6 +39349,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_unit_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/unit/t_dev_env_activation_surfaces.nim",
+    binary: "build/test-bin/t_dev_env_activation_surfaces",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "tests/unit/t_dev_env_cache_key_frame.nim",
     binary: "build/test-bin/t_dev_env_cache_key_frame",
     defines: @[],
