@@ -3446,7 +3446,7 @@ tests/unit/t_gem_closure_manifest_grammar.nim	nim	12
 tests/unit/t_git_separated_drains_both_streams.nim	nim	8
 tests/unit/t_hackage_vendor_manifest.nim	nim	10
 tests/unit/t_hash_policy_frame_bytes.nim	nim	7
-tests/unit/t_hcr_agent_coordinator.nim	nim	1
+tests/unit/t_hcr_agent_coordinator.nim	nim	7
 tests/unit/t_hcr_agent_endpoint.nim	nim	20
 tests/unit/t_hcr_agent_ipc.nim	nim	5
 tests/unit/t_hcr_agent_process_target.nim	nim	2
