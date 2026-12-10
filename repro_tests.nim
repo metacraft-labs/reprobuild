@@ -16441,6 +16441,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_test_support_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_a_closure_realizes_the_same_tree_whatever_its_entry_order.nim",
+    binary: "build/test-bin/t_a_closure_realizes_the_same_tree_whatever_its_entry_order",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_tool_profiles_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_a_declared_alias_is_never_served_from_a_prefix_without_it.nim",
     binary: "build/test-bin/t_a_declared_alias_is_never_served_from_a_prefix_without_it",
     defines: @[],

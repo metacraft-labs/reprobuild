@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23005,
-      "suite": 5414
+      "case": 23009,
+      "suite": 5415
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27391,
+      "nim-unittest": 27396,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28419,
+    "itemsTotal": 28424,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23005,
-    "casesAddressableThroughTheSurface": 21683,
+    "caseItemsInCatalog": 23009,
+    "casesAddressableThroughTheSurface": 21687,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22973,
+    "distinctCaseIdentities": 22977,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3499,
-      "compared": 3508,
+      "agree": 3500,
+      "compared": 3509,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3508,
+    "sourcesAddressableThroughTheSurface": 3509,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3516,
-    "trackedStaticCaseCount": 22099
+    "trackedNimSuiteSources": 3517,
+    "trackedStaticCaseCount": 22103
   },
   "schemaVersion": 2,
   "surface": {
@@ -1916,6 +1916,7 @@
     "libs/repro_test_support/tests/t_remove_dir_eventually_classifies_the_windows_long_path_symptom.nim",
     "libs/repro_test_support/tests/t_scoped_env_restores_in_any_order.nim",
     "libs/repro_test_support/tests/t_test_owned_runquotad_binds_on_hosts_with_a_runquota_account.nim",
+    "libs/repro_tool_profiles/tests/t_a_closure_realizes_the_same_tree_whatever_its_entry_order.nim",
     "libs/repro_tool_profiles/tests/t_a_declared_alias_is_never_served_from_a_prefix_without_it.nim",
     "libs/repro_tool_profiles/tests/t_a_relocated_prefix_keeps_its_runtime_prefix_through_store_gc.nim",
     "libs/repro_tool_profiles/tests/t_a_symlinked_declared_executable_is_not_reported_missing.nim",
