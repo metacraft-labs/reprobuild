@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3518,
+    "nimTestBinaries": 3519,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 885,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3583
+    "testEntries": 3584
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1977,7 +1977,7 @@
       "integration": 2023,
       "platform/destructive": 216,
       "pure unit": 885,
-      "unclassified": 426
+      "unclassified": 427
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3518,
+    "nimTestBinaryCount": 3519,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3583
+    "testEntryCount": 3584
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -12260,6 +12260,28 @@
       "source": "libs/repro_addon/tests/t_system_activity_selects_its_store_packages.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_agent_backend_operations",
+      "class": "unclassified",
+      "classificationReason": "spawns a subprocess",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_agent_backend",
+        "repro_agent_protocol",
+        "repro_local_store",
+        "repro_peer_cache",
+        "repro_project_dsl",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_agent_backend",
+      "requiresReproBinary": false,
+      "source": "libs/repro_agent_backend/tests/t_agent_backend_operations.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

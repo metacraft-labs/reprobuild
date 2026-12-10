@@ -1585,6 +1585,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_addon_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_agent_backend/tests/t_agent_backend_operations.nim",
+    binary: "build/test-bin/t_agent_backend_operations",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let tmp = createTempDir(\"agent-backend-\", \"\")"),
+  TestSpec(
     source: "libs/repro_agent_backend/tests/t_agent_ownership_and_checkout.nim",
     binary: "build/test-bin/t_agent_ownership_and_checkout",
     defines: @[],
