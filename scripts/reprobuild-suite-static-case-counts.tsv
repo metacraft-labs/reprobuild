@@ -1141,6 +1141,7 @@ libs/repro_project_dsl/tests/dsl_port/t_dsl_files.nim	nim	5
 libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_configfile.nim	nim	2
 libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_directory.nim	nim	2
 libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_multi.nim	nim	2
+libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_priority_rematerialise.nim	nim	2
 libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_single.nim	nim	2
 libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_materialise_configfile.nim	nim	3
 libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_materialise_fnv_fallback.nim	nim	2

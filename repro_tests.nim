@@ -13609,6 +13609,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_project_dsl_tests_dsl_port_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_priority_rematerialise.nim",
+    binary: "build/test-bin/t_dsl_fs_managedblock_priority_rematerialise",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_project_dsl_tests_dsl_port_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_single.nim",
     binary: "build/test-bin/t_dsl_fs_managedblock_single",
     defines: @[],

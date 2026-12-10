@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
+    "nimTestBinaries": 3516,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 883,
+    "pureUnitTests": 884,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -969,7 +969,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 49,
+      "count": 50,
       "defines": [],
       "dependencyShape": [
         "repro_project_dsl"
@@ -991,6 +991,7 @@
         "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_configfile.nim",
         "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_directory.nim",
         "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_multi.nim",
+        "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_priority_rematerialise.nim",
         "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_single.nim",
         "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_materialise_configfile.nim",
         "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_materialise_fnv_fallback.nim",
@@ -1976,7 +1977,7 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 883,
+      "pure unit": 884,
       "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2198,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -31233,6 +31234,23 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_multi.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_dsl_fs_managedblock_priority_rematerialise",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_project_dsl",
+      "requiresReproBinary": false,
+      "source": "libs/repro_project_dsl/tests/dsl_port/t_dsl_fs_managedblock_priority_rematerialise.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
