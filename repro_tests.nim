@@ -16417,6 +16417,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_standard_provider_tests_o757f6dd4_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_standard_provider_protocol/tests/t_standard_provider_identifiers.nim",
+    binary: "build/test-bin/t_standard_provider_identifiers",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "libs/repro_system_apply/tests/t_b1_dsl_composition.nim",
     binary: "build/test-bin/t_b1_dsl_composition",
     defines: @[],
