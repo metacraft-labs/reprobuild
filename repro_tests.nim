@@ -13249,6 +13249,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker getAppFilename"),
   TestSpec(
+    source: "libs/repro_profile_compile/tests/t_profile_sources_probes_and_data_rows.nim",
+    binary: "build/test-bin/t_profile_sources_probes_and_data_rows",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_profile_compile_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_profile_compile/tests/t_smoke_apply_integration.nim",
     binary: "build/test-bin/t_smoke_apply_integration",
     defines: @[],
