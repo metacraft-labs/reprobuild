@@ -151,3 +151,115 @@ suite "ct_test_surface locator and identity mapping":
   test "backslash-separated paths normalise to the provider's spelling":
     check ctTestItemIdFor("tests\\unit\\t_x.nim", "S", "c") ==
       ctTestItemIdFor("tests/unit/t_x.nim", "S", "c")
+
+  test "a relative CT_TEST is recorded as the absolute path it names":
+    # `binary` is the resolved executable path, and the evidence artifact
+    # hashes it; a relative spelling would name a different file the moment
+    # the caller's working directory changed.
+    let sandbox = createTempDir("ct-test-surface-relenv-", "")
+    defer: removeDir(sandbox)
+    writeExecutable(sandbox / "c")
+    let savedDir = getCurrentDir()
+    setCurrentDir(sandbox)
+    try:
+      withEnvironment(sandbox / "no-bin", "c"):
+        let located = locateCtTestSurface()
+        require located.isSome
+        check located.get.origin == ctsoEnvironment
+        check located.get.binary.isAbsolute
+        check sameFile(located.get.binary, sandbox / "c")
+    finally:
+      setCurrentDir(savedDir)
+
+  test "a CT_TEST that names a directory does not resolve to it":
+    # `$CT_TEST` names a binary. A directory is not one, so the lookup goes on
+    # to PATH and says that it did.
+    let sandbox = createTempDir("ct-test-surface-direnv-", "")
+    defer: removeDir(sandbox)
+    writeExecutable(sandbox / "ct-test")
+    createDir(sandbox / "a-directory")
+    withEnvironment(sandbox, sandbox / "a-directory"):
+      let located = locateCtTestSurface()
+      require located.isSome
+      check located.get.origin == ctsoPathCtTest
+      check located.get.binary == sandbox / "ct-test"
+
+  test "a PATH resolution records the PATH it searched":
+    # The class-2 record: "`ct-test` was found" cannot be re-checked without
+    # knowing where it was looked for.
+    let sandbox = createTempDir("ct-test-surface-searchpath-", "")
+    defer: removeDir(sandbox)
+    let empty = sandbox / "empty"
+    let tools = sandbox / "tools"
+    createDir(empty)
+    createDir(tools)
+    writeExecutable(tools / "ct")
+    let searched = empty & $PathSep & tools
+    withEnvironment(searched, ""):
+      let located = locateCtTestSurface()
+      require located.isSome
+      check located.get.origin == ctsoPathCt
+      check located.get.searchPath == searched
+
+  test "a CT_TEST resolution records no search path, because none ran":
+    let sandbox = createTempDir("ct-test-surface-envpath-", "")
+    defer: removeDir(sandbox)
+    writeExecutable(sandbox / "ct-test")
+    let explicit = sandbox / "explicit-ct-test"
+    writeExecutable(explicit)
+    withEnvironment(sandbox, explicit):
+      let located = locateCtTestSurface()
+      require located.isSome
+      check located.get.origin == ctsoEnvironment
+      check located.get.searchPath == ""
+
+  test "the lookup order description is the sentence an operator reads":
+    # The README's "Lookup order" section, as the diagnostic prints it.
+    check lookupOrderDescription() ==
+      "$CT_TEST, then `ct-test` on PATH, then `ct` on PATH"
+
+  test "the identity mapping folds case and blanks the way the surface does":
+    # Pinned against the real surface: this file's own first case, as
+    #
+    #   ct-test test discover --workspace <repo> \
+    #     --file libs/ct_test_surface/tests/t_ct_test_surface_locator.nim \
+    #     --json
+    #
+    # lists it. The case name carries capitals, and both names carry blanks.
+    check ctTestItemIdFor(
+        "libs/ct_test_surface/tests/t_ct_test_surface_locator.nim",
+        "ct_test_surface locator and identity mapping",
+        "an empty PATH with no CT_TEST resolves to nothing at all") ==
+      "nim-unittest/nim/std/unittest/libs/ct_test_surface/tests/" &
+      "t_ct_test_surface_locator.nim::" &
+      "ct_test_surface-locator-and-identity-mapping::" &
+      "an-empty-path-with-no-ct_test-resolves-to-nothing-at-all"
+
+  test "the identity mapping strips the selector's ends and collapses runs":
+    # Pinned against the real surface over a file declaring
+    #
+    #   suite "Mixed  CaseSuite":
+    #     test "  Lead and trail  ": ...
+    #     test "Runs    of blanks": ...
+    #
+    # (`ct-test test discover --workspace <dir> --file <that file> --json`).
+    # The selector is stripped as a whole, so the case's leading blanks
+    # survive as one hyphen after `::` and its trailing blanks vanish; a run
+    # of four blanks is one hyphen.
+    check ctTestItemIdFor("tests/t_fx.nim", "Mixed  CaseSuite",
+                          "  Lead and trail  ") ==
+      "nim-unittest/nim/std/unittest/tests/t_fx.nim::" &
+      "mixed-casesuite::-lead-and-trail"
+    check ctTestItemIdFor("tests/t_fx.nim", "Mixed  CaseSuite",
+                          "Runs    of blanks") ==
+      "nim-unittest/nim/std/unittest/tests/t_fx.nim::" &
+      "mixed-casesuite::runs-of-blanks"
+
+  test "a tab in a case name is a blank like any other":
+    # CodeTracer's `contracts.normalizeIdComponent` maps a tab to `-` before
+    # collapsing, so a tab-separated name and a space-separated one share an
+    # identity.
+    check normalizeIdComponent("Tab\tSeparated\t\tName") ==
+      "tab-separated-name"
+    check ctTestItemIdFor("t.nim", "S", "a\tb") ==
+      ctTestItemIdFor("t.nim", "S", "a b")

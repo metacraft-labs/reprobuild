@@ -10168,7 +10168,7 @@
       "requiresReproBinary": true,
       "source": "libs/ct_test_surface/tests/t_ct_test_surface_locator.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
