@@ -1277,6 +1277,7 @@ libs/repro_project_dsl/tests/test_depends_on_macro.nim	nim	3
 libs/repro_project_dsl/tests/test_library_macro.nim	nim	12
 libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim	nim	12
 libs/repro_remix/tests/t_remix_bundle_lineage_and_patch_edges.nim	nim	16
+libs/repro_remix/tests/t_remix_composition_conflict_classes.nim	nim	9
 libs/repro_remix/tests/t_remix_composition_is_order_independent.nim	nim	10
 libs/repro_remix/tests/t_remix_conformance_vectors.nim	nim	2
 libs/repro_remix/tests/t_remix_experience_state_coverage.nim	nim	4

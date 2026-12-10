@@ -15241,6 +15241,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let alice = generateKeypair()"),
   TestSpec(
+    source: "libs/repro_remix/tests/t_remix_composition_conflict_classes.nim",
+    binary: "build/test-bin/t_remix_composition_conflict_classes",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let alice = generateKeypair()"),
+  TestSpec(
     source: "libs/repro_remix/tests/t_remix_composition_is_order_independent.nim",
     binary: "build/test-bin/t_remix_composition_is_order_independent",
     defines: @[],
