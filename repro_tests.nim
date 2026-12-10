@@ -4153,6 +4153,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_a_read_only_lfs_store_realisation_verifies_on_every_use.nim",
+    binary: "build/test-bin/t_a_read_only_lfs_store_realisation_verifies_on_every_use",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var scratch = \"\""),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim",
     binary: "build/test-bin/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor",
     defines: @[],

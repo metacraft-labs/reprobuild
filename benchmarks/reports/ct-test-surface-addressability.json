@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23541,
-      "suite": 5535
+      "case": 23545,
+      "suite": 5536
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28041,
+      "nim-unittest": 28046,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29076,
+    "itemsTotal": 29081,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23541,
-    "casesAddressableThroughTheSurface": 22213,
+    "caseItemsInCatalog": 23545,
+    "casesAddressableThroughTheSurface": 22217,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23509,
+    "distinctCaseIdentities": 23513,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3544,
-      "compared": 3553,
+      "agree": 3545,
+      "compared": 3554,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3553,
+    "sourcesAddressableThroughTheSurface": 3554,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3561,
-    "trackedStaticCaseCount": 22629
+    "trackedNimSuiteSources": 3562,
+    "trackedStaticCaseCount": 22633
   },
   "schemaVersion": 2,
   "surface": {
@@ -892,6 +892,7 @@
     "libs/repro_cli_support/tests/t_a_lock_rewrite_that_does_not_parse_is_refused.nim",
     "libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim",
     "libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim",
+    "libs/repro_cli_support/tests/t_a_read_only_lfs_store_realisation_verifies_on_every_use.nim",
     "libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim",
     "libs/repro_cli_support/tests/t_absence_is_accepted_by_the_judge.nim",
     "libs/repro_cli_support/tests/t_absence_observations.nim",

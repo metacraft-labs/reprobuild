@@ -6646,7 +6646,43 @@ proc verifyLockPinnedProducerSource(dep: LockedDep;
         ", actual checkout integrity is " & observed &
         "; regenerate the consumer lock or restore the pinned source.")
 
-proc verifyStoreRealisationContent(dep: LockedDep; root: string) =
+const LfsFilterNeutralised = ["-c", "filter.lfs.process=", "-c",
+  "filter.lfs.clean=", "-c", "filter.lfs.smudge=", "-c",
+  "filter.lfs.required=false"]
+  ## Git options that keep ``git status`` from running Git LFS's filters.
+  ## In a read-only realisation the clean filter fails writing
+  ## ``.git/lfs/tmp`` (EACCES), and git aborts ``status`` with 128.
+
+proc lfsPointerMatches(gitBin, root, path: string; env: StringTableRef;
+                       noLocks: seq[string]): bool =
+  ## Whether ``path`` in the realisation ``root`` holds exactly the object
+  ## its committed LFS pointer names: the blob at ``HEAD:path`` is a Git LFS
+  ## pointer and the working file's SHA-256 and size equal its ``oid`` and
+  ## ``size``. A file that IS the pointer is clean to git anyway, so this
+  ## judges only smudged content. Any other blob, or any mismatch, is false.
+  let blob = gitRunSeparated(gitBin, noLocks & @["-C", root, "cat-file",
+    "blob", "HEAD:" & path], env)
+  if blob.code != 0 or
+      not blob.output.startsWith("version https://git-lfs.github.com/spec/v1"):
+    return false
+  var oid = ""
+  var size = -1'i64
+  for line in blob.output.splitLines():
+    if line.startsWith("oid sha256:"):
+      oid = line["oid sha256:".len .. ^1].strip().toLowerAscii()
+    elif line.startsWith("size "):
+      try: size = parseBiggestInt(line["size ".len .. ^1].strip())
+      except ValueError: return false
+  let file = root / path
+  if oid.len != 64 or size < 0 or not fileExists(extendedPath(file)) or
+      symlinkExists(extendedPath(file)):
+    return false
+  if getFileSize(file) != size:
+    return false
+  try: content_id.sha256FileHex(file) == oid
+  except IOError: false
+
+proc verifyStoreRealisationContent*(dep: LockedDep; root: string) =
   ## SC-AREQ4: a store realisation is the git content of the pinned revision
   ## plus, at most, a generated ``.repro/deps/`` holding links. Refuses, by
   ## path, any changed or added file outside ``.repro/`` and any entry under
@@ -6670,7 +6706,13 @@ proc verifyStoreRealisationContent(dep: LockedDep; root: string) =
     noLocks.add("--no-optional-locks")
   else:
     env["GIT_OPTIONAL_LOCKS"] = "0"
-  let status = gitRunSeparated(gitBin, noLocks & @["-C", root, "status",
+  # Git LFS's filters never run: a realisation's `.git` is read-only, and
+  # the clean filter writes `.git/lfs/tmp`, so on every reuse it failed with
+  # EACCES and status aborted (measured 2026-12-10, repro 0.2.38). With them
+  # off, a smudged LFS file differs from its pointer blob, so each such path
+  # is judged below by the object its pointer names.
+  let status = gitRunSeparated(gitBin, noLocks & @LfsFilterNeutralised &
+    @["-C", root, "status",
     "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
     "--ignore-submodules=none", "--", ".", ":(exclude).repro"], env)
   if status.code != 0:
@@ -6684,6 +6726,12 @@ proc verifyStoreRealisationContent(dep: LockedDep; root: string) =
       if record.len > 3:
         let path = record[3 .. ^1]
         if path == ".repro" or path.startsWith(".repro/"):
+          continue
+        # ` M`: tracked, changed in the working tree only. A smudged LFS
+        # file reads this way with the filters off; it matches when its
+        # content is the object its committed pointer names.
+        if record[0 .. 1] == " M" and
+            lfsPointerMatches(gitBin, root, path, env, noLocks):
           continue
         paths.add(path)
     if paths.len > 0:
