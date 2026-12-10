@@ -43,21 +43,19 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
-  _phase_deps=()
-  _depfile="${GCC_4_6_ABS%/bin}/.cache-key.hex"
-  if [[ -f "${_depfile}" ]]; then
-    _phase_deps+=( --dep="$(cat "${_depfile}")" )
-  fi
-  _depfile="${MUSL_ABS%/bin}/.cache-key.hex"
-  if [[ -f "${_depfile}" ]]; then
-    _phase_deps+=( --dep="$(cat "${_depfile}")" )
-  fi
+  # The identity covers what reaches the build: each --input's content,
+  # the environment (cache-helper.sh) and each earlier phase's key, whose
+  # missing key file stops the build rather than drop the dependency.
   cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
     --package-name=musl-gcc \
     --package-version=1.2.5 \
     --toolchain-name=gcc \
     --toolchain-version=4.6.4 \
-    "${_phase_deps[@]}"
+    --input="${VENDOR_ABS}/musl-1.2.6.tar.gz" \
+    --dep-key-file="${GCC46_ABS}/.cache-key.hex" \
+    --dep-key-file="${BINUTILS_ABS}/.cache-key.hex" \
+    --dep-key-file="${TINYCC_MUSL_ABS}/.cache-key.hex" \
+    || exit $?
   echo "[cache] musl-gcc cache-entry-key=${CACHE_KEY_HEX}"
   echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then
@@ -69,8 +67,8 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     fi
     rm -rf "${OUT_ABS}/prefix"
   elif [[ "${CACHE_HIT}" == "2" ]]; then
-    echo "[cache] musl-gcc: REPRO_CACHE_DRY_RUN=1; skipping build."
-    exit 0
+    echo "[cache] musl-gcc: cache dry-run cannot produce declared outputs" >&2
+    exit 2
   fi
 fi
 # ---- /A3 P5 cache prelude --------------------

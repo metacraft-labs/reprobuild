@@ -85,7 +85,10 @@ cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
   --package-version=<ver> \
   --toolchain-name=<chain-name> \
   --toolchain-version=<chain-version> \
-  --dep=<prev-phase-key-hex> ...
+  --input=<recipe-file> ... \
+  --env=<NAME> ... \
+  --dep-key-file=<prev-phase-out>/.cache-key.hex ... \
+  || exit $?
 ```
 
 The ``cache_phase_prepare`` helper layers in three host-derived fields
@@ -99,15 +102,22 @@ that every R4-R9 phase shares:
   cache key.
 - ``--provider-revision``: sha256 over the build script and every
   recipe file it consumes: the patches it applies, the vendored
-  archives it unpacks and the helper scripts it sources. A change to
-  any of them (env flags, source pinning, build flow, a patch) flips
-  the key.
+  archives it unpacks and the helper scripts it sources, each named
+  by an ``--input``. A change to any of them (env flags, source
+  pinning, build flow, a patch) flips the key. A missing input is an
+  error, and callers cannot pass ``--provider-revision`` themselves.
 - every environment value that reaches the build (``CFLAGS``,
-  ``LDFLAGS`` and the like) enters the identity by value, not by name.
+  ``LDFLAGS`` and the like) enters the identity by value, not by name,
+  as ``--option=env.<NAME>=<value>``: the variables in
+  ``CACHE_BUILD_ENV_VARS`` (``cache-helper.sh``) plus each ``--env``
+  the phase names. An unset variable and an empty one differ.
 
-A phase that builds on an earlier phase passes that phase's key as
-``--dep``. A missing key file for a declared earlier phase is an
-error, not an omitted dependency.
+A phase that builds on an earlier phase passes that phase's key file
+as ``--dep-key-file``; the helper reads the key and passes it as
+``--dep``. A missing, empty or malformed key file for a declared
+earlier phase is an error, not an omitted dependency, and so is the
+phase's own key file. ``wire-cache-into-build-scripts.py --check``
+compares the generated identity blocks with its phase table.
 
 Platform defaults to the host's ``uname -s`` (linux/darwin/windows)
 with the matching ABI (gnu/empty/msvc); ``REPRO_HOST_OS`` /

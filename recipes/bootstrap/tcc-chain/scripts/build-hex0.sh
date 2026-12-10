@@ -49,11 +49,16 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
+  # The identity covers what reaches the build: each --input's content and
+  # the environment (cache-helper.sh). hex0 builds on no earlier phase.
   cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
     --package-name=hex0 \
     --package-version=stage0-posix-Release_1.9.1 \
     --toolchain-name=stage0-posix \
-    --toolchain-version=Release_1.9.1
+    --toolchain-version=Release_1.9.1 \
+    --input="${VENDOR_ABS}/hex0-seed.AMD64.bin" \
+    --input="${VENDOR_ABS}/minimal-bootstrap-sources.tar.gz" \
+    || exit $?
   echo "[build-hex0] cache-entry-key=${CACHE_KEY_HEX}"
   echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then

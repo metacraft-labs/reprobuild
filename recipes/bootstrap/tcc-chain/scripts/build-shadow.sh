@@ -10,11 +10,22 @@ if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache
   if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     OUT_ABS="$__R7_OUT_ABS"
     mkdir -p "$OUT_ABS"
+    # The identity covers what reaches the build: each --input's content,
+    # the environment (cache-helper.sh) and each earlier phase's key, whose
+    # missing key file stops the build rather than drop the dependency.
     cache_phase_prepare "${BASH_SOURCE[0]}" "$OUT_ABS" \
       --package-name=shadow \
       --package-version=4.16 \
       --toolchain-name=gcc-wrapper \
-      --toolchain-version=1.0
+      --toolchain-version=1.0 \
+      --input="/tmp/r7-src/shadow-4.19.4.tar.xz" \
+      --input="/tmp/r7-build/wrapper/bin/gcc-glibc" \
+      --dep-key-file="/tmp/r5-build/gcc152/.cache-key.hex" \
+      --dep-key-file="/tmp/r6-build/glibc/.cache-key.hex" \
+      --dep-key-file="/tmp/r5-build/binutils-final/.cache-key.hex" \
+      --dep-key-file="/tmp/r7-build/libxcrypt/.cache-key.hex" \
+      --dep-key-file="/tmp/r7-build/pam/.cache-key.hex" \
+      || exit $?
     echo "[cache] shadow cache-entry-key=${CACHE_KEY_HEX}"
     echo "${CACHE_KEY_HEX}" > "$OUT_ABS/.cache-key.hex"
     if [ "${CACHE_HIT}" = "1" ]; then
@@ -26,8 +37,8 @@ if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache
       fi
       rm -rf "$OUT_ABS/prefix"
     elif [ "${CACHE_HIT}" = "2" ]; then
-      echo "[cache] shadow: REPRO_CACHE_DRY_RUN=1; skipping build."
-      exit 0
+      echo "[cache] shadow: cache dry-run cannot produce declared outputs" >&2
+      exit 2
     fi
   fi
 fi

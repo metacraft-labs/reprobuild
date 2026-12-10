@@ -10,107 +10,222 @@ script. The injection points are:
 
   POSTLUDE: at end-of-file, after the last meaningful line.
 
-The injection is idempotent: a marker line ``# A3 P5 cache wiring``
-brackets the inserted block; a second invocation detects the marker
-and skips. Run this once per repo checkout to refresh all scripts.
+The injection is idempotent: marker lines bracket the inserted blocks; a
+second invocation detects the marker and skips. ``--refresh`` instead
+re-renders the prelude of every script that carries the auto-wired marker,
+from PHASE_TABLE, and ``--check`` reports (exit 1) every such script whose
+prelude differs from what PHASE_TABLE renders, without writing.
 
 Inputs:
-  Each invocation handles one build-*.sh path. Pass --dry-run to
-  preview the diff without writing.
+  Each invocation handles the build-*.sh scripts under
+  recipes/bootstrap/{tcc-chain,kernel,systemd}/scripts. Pass --dry-run to
+  preview without writing, --only to restrict to named scripts.
 
 Per-script knobs are embedded in this file (see PHASE_TABLE). Each
-script needs:
-  - the package-name + version,
-  - the toolchain-name + version,
-  - the list of "<UPPER_VAR>_ABS" paths that point at prior phases
-    (for dep tracking),
+script's prelude is its cache identity block, so each entry names
+everything that reaches the build (recipes/cache/CACHE-KEY-SCHEMA.md,
+"Determination rules per R4-R9 phase"):
+  - the package-name + version and the toolchain-name + version;
+  - ``inputs``: every recipe file the build consumes -- the vendored
+    archives it unpacks, the patches it applies, the helper scripts it
+    runs -- as shell expressions in the script's own variables. Their
+    content enters the provider revision with the script's;
+  - ``deps``: the ``.cache-key.hex`` of every earlier phase whose output
+    the build uses, as shell expressions in the script's own variables.
+    A missing key file stops the build; it is never dropped;
+  - ``env``: environment variables the build reads beyond the ones
+    cache-helper.sh always covers (CACHE_BUILD_ENV_VARS);
   - whether the script writes a single output file (like build-hex0.sh)
     or a directory (everything else).
 """
 
 import argparse
-import os
+import re
 import sys
+from collections import namedtuple
 from pathlib import Path
 
+Phase = namedtuple("Phase", "pkg version tool tool_version inputs deps env shape")
+
+
+def phase(pkg, version, tool, tool_version, inputs=(), deps=(), env=(),
+          shape="dir"):
+    return Phase(pkg, version, tool, tool_version, tuple(inputs),
+                 tuple(deps), tuple(env), shape)
+
+
+def vendor(name):
+    """A vendored archive or patch in the phase's vendor directory."""
+    return "${VENDOR_ABS}/" + name
+
+
+def key_of(var):
+    """The key file of the earlier phase whose output directory is $var."""
+    return "${" + var + "}/.cache-key.hex"
+
+
+# The R7 phases build with the cc wrapper and the binutils that their
+# scripts name by fixed path. The wrapper is not a cached phase of its own:
+# it is a file the build runs (its content is an input), and it compiles
+# with the gcc 15.2 and glibc phases' outputs, whose keys it therefore
+# carries in.
+R7_WRAPPER = "/tmp/r7-build/wrapper/bin/gcc-glibc"
+R7_TOOLCHAIN_DEPS = (
+    "/tmp/r5-build/gcc152/.cache-key.hex",
+    "/tmp/r6-build/glibc/.cache-key.hex",
+    "/tmp/r5-build/binutils-final/.cache-key.hex",
+)
+
+
+def r7_phase(pkg, version, tarball, deps=()):
+    return phase(pkg, version, "gcc-wrapper", "1.0",
+                 inputs=("/tmp/r7-src/" + tarball, R7_WRAPPER),
+                 deps=R7_TOOLCHAIN_DEPS + tuple(deps))
+
+
+KERNEL_ENV = ("KBUILD_BUILD_TIMESTAMP", "KBUILD_BUILD_USER",
+              "KBUILD_BUILD_HOST", "KBUILD_BUILD_VERSION", "KCFLAGS",
+              "KCPPFLAGS", "KAFLAGS", "LOCALVERSION")
+
 PHASE_TABLE = {
-    # R4 scripts — already manually wired but kept here for completeness.
-    "build-hex0.sh": ("hex0", "stage0-posix-Release_1.9.1",
-                      "stage0-posix", "Release_1.9.1", [], "single-file"),
-    "build-stage0-posix.sh": ("stage0-posix", "Release_1.9.1",
-                              "stage0-posix", "Release_1.9.1",
-                              [("HEX0", "binary")], "dir"),
-    "build-mescc-tools.sh": ("mescc-tools", "Release_1.9.1",
-                             "stage0-posix", "Release_1.9.1",
-                             [("STAGE0_ABS", "dir")], "dir"),
-    "build-mes.sh": ("mes", "0.27.1", "mescc-tools", "Release_1.9.1",
-                     [("MESCC_TOOLS_ABS", "dir")], "dir"),
-    "build-tcc.sh": ("tinycc-bootstrappable", "ea3900f6",
-                     "mes", "0.27.1",
-                     [("MES_ABS", "dir"), ("MESCC_TOOLS_ABS", "dir")], "dir"),
+    # R4 scripts — manually wired (their own prelude markers, so --refresh
+    # leaves them alone) but kept here for completeness.
+    "build-hex0.sh": phase(
+        "hex0", "stage0-posix-Release_1.9.1", "stage0-posix", "Release_1.9.1",
+        inputs=[vendor("hex0-seed.AMD64.bin"),
+                vendor("minimal-bootstrap-sources.tar.gz")],
+        shape="single-file"),
+    "build-stage0-posix.sh": phase(
+        "stage0-posix", "Release_1.9.1", "stage0-posix", "Release_1.9.1",
+        inputs=[vendor("minimal-bootstrap-sources.tar.gz")],
+        # The script itself takes a hex0 found in its own output
+        # directory by content (--input) instead of this key file.
+        deps=['$(dirname "${HEX0}")/.cache-key.hex']),
+    "build-mescc-tools.sh": phase(
+        "mescc-tools", "Release_1.9.1", "stage0-posix", "Release_1.9.1",
+        inputs=[vendor("minimal-bootstrap-sources.tar.gz")],
+        deps=[key_of("STAGE0_ABS")]),
+    "build-mes.sh": phase(
+        "mes", "0.27.1", "mescc-tools", "Release_1.9.1",
+        inputs=[vendor("mes-0.27.1.tar.gz"), vendor("nyacc-1.09.1.tar.gz")],
+        deps=[key_of("MESCC_TOOLS_ABS")]),
+    "build-tcc.sh": phase(
+        "tinycc-bootstrappable", "ea3900f6", "mes", "0.27.1",
+        inputs=[vendor("tinycc-bootstrappable.tar.gz")],
+        deps=[key_of("MES_ABS"), key_of("MESCC_TOOLS_ABS")]),
 
     # R5 scripts.
-    "build-tcc-shim.sh": ("tcc-shim", "0.1", "tcc", "boot",
-                          [("BUILD_ABS", "dir")], "dir-shim"),
-    "build-tinycc-mes.sh": ("tinycc-mes", "0.9.27", "mes", "0.27.1",
-                            [("MES_ABS", "dir"), ("TCC_ABS", "dir")], "dir"),
-    "build-tinycc-musl.sh": ("tinycc-musl", "0.9.27", "tinycc", "musl",
-                             [("TINYCC_MES_ABS", "dir")], "dir"),
-    "build-binutils-tcc.sh": ("binutils", "2.46.0", "tinycc-musl", "0.9.27",
-                              [("TINYCC_MUSL_ABS", "dir")], "dir"),
-    "build-gcc-4.6.sh": ("gcc", "4.6.4", "tinycc-musl-binutils", "1",
-                         [("BINUTILS_ABS", "dir"),
-                          ("TINYCC_MUSL_ABS", "dir")], "dir"),
-    "build-gcc-4.6-cxx.sh": ("gcc-cxx", "4.6.4", "gcc", "4.6.4",
-                             [("GCC_4_6_ABS", "dir")], "dir"),
-    "build-musl-tcc.sh": ("musl", "1.2.5", "tinycc-musl", "0.9.27",
-                          [("TINYCC_MUSL_ABS", "dir")], "dir"),
-    "build-musl-gcc.sh": ("musl-gcc", "1.2.5", "gcc", "4.6.4",
-                          [("GCC_4_6_ABS", "dir"), ("MUSL_ABS", "dir")], "dir"),
-    "build-gcc-10.4.sh": ("gcc", "10.4.0", "gcc-4.6-cxx", "4.6.4",
-                          [("GCC_4_6_CXX_ABS", "dir")], "dir"),
-    "build-gcc-15.2.sh": ("gcc", "15.2.0", "gcc-10.4", "10.4.0",
-                          [("GCC_10_4_ABS", "dir")], "dir"),
+    "build-tcc-shim.sh": phase(
+        "tcc-shim", "0.1", "tcc", "boot",
+        inputs=[vendor("tinycc-bootstrappable.tar.gz")],
+        # $BUILD_ABS is the R4 build root: the tcc and mes phases' outputs.
+        deps=["${BUILD_ABS}/tcc/.cache-key.hex",
+              "${BUILD_ABS}/mes/.cache-key.hex"],
+        shape="dir-shim"),
+    "build-tinycc-mes.sh": phase(
+        "tinycc-mes", "0.9.27", "mes", "0.27.1",
+        inputs=[vendor("tinycc-mes.tar.gz"), "${_script_dir}/_synth-mes-libc.sh"],
+        # $MES_SHARE_ABS is <mes output>/share/mes-0.27.1.
+        deps=[key_of("SHIM_ABS"), "${MES_SHARE_ABS%/share/*}/.cache-key.hex"]),
+    "build-tinycc-musl.sh": phase(
+        "tinycc-musl", "0.9.27", "tinycc", "musl",
+        inputs=[vendor("tinycc-mes.tar.gz")],
+        deps=[key_of("TINYCC_MES_ABS"), key_of("MUSL_TCC_ABS")]),
+    "build-binutils-tcc.sh": phase(
+        "binutils", "2.46.0", "tinycc-musl", "0.9.27",
+        inputs=[vendor("binutils-2.46.0.tar.xz"),
+                "${PATCHES_ABS}/deterministic.patch",
+                "${PATCHES_ABS}/fix-tinycc-attribute.patch"],
+        deps=[key_of("TINYCC_MUSL_ABS")]),
+    "build-gcc-4.6.sh": phase(
+        "gcc", "4.6.4", "tinycc-musl-binutils", "1",
+        inputs=[vendor("gcc-core-4.6.4.tar.gz"), vendor("gmp-4.3.2.tar.gz"),
+                vendor("mpfr-2.4.2.tar.gz"), vendor("mpc-1.0.3.tar.gz"),
+                "${PATCHES_ABS}/no-system-headers.patch"],
+        deps=[key_of("TINYCC_MUSL_ABS"), key_of("BINUTILS_ABS")]),
+    "build-gcc-4.6-cxx.sh": phase(
+        "gcc-cxx", "4.6.4", "gcc", "4.6.4",
+        inputs=[vendor("gcc-core-4.6.4.tar.gz"), vendor("gcc-g++-4.6.4.tar.gz"),
+                vendor("gmp-4.3.2.tar.gz"), vendor("mpfr-2.4.2.tar.gz"),
+                vendor("mpc-1.0.3.tar.gz"),
+                "${PATCHES_ABS}/no-system-headers.patch"],
+        deps=[key_of("GCC46_ABS"), key_of("MUSL_ABS"), key_of("BINUTILS_ABS")]),
+    "build-musl-tcc.sh": phase(
+        "musl", "1.2.5", "tinycc-musl", "0.9.27",
+        inputs=[vendor("musl-1.2.6.tar.gz"), vendor("musl-sigsetjmp.patch")],
+        deps=[key_of("SHIM_ABS")]),
+    "build-musl-gcc.sh": phase(
+        "musl-gcc", "1.2.5", "gcc", "4.6.4",
+        inputs=[vendor("musl-1.2.6.tar.gz")],
+        deps=[key_of("GCC46_ABS"), key_of("BINUTILS_ABS"),
+              key_of("TINYCC_MUSL_ABS")]),
+    "build-gcc-10.4.sh": phase(
+        "gcc", "10.4.0", "gcc-4.6-cxx", "4.6.4",
+        inputs=[vendor("gcc-10.4.0.tar.xz"), vendor("gmp-6.2.1.tar.xz"),
+                vendor("mpfr-4.2.2.tar.xz"), vendor("mpc-1.3.1.tar.gz"),
+                vendor("isl-0.24.tar.bz2")],
+        deps=[key_of("GCC46CXX_ABS"), key_of("MUSL_ABS"),
+              key_of("BINUTILS_ABS")]),
+    "build-gcc-15.2.sh": phase(
+        "gcc", "15.2.0", "gcc-10.4", "10.4.0",
+        inputs=[vendor("gcc-15.2.0.tar.xz"), vendor("gmp-6.3.0.tar.xz"),
+                vendor("mpfr-4.2.2.tar.xz"), vendor("mpc-1.3.1.tar.gz"),
+                vendor("isl-0.24.tar.bz2")],
+        deps=[key_of("GCC104_ABS"), key_of("MUSL_ABS"), key_of("BINUTILS_ABS")]),
 
     # R6 scripts.
-    "build-linux-headers.sh": ("linux-headers", "6.6.142", "gcc", "10.4.0",
-                               [("GCC_10_4_ABS", "dir")], "dir"),
-    "build-glibc.sh": ("glibc", "2.42", "gcc-10.4", "10.4.0",
-                       [("GCC_10_4_ABS", "dir"),
-                        ("LINUX_HEADERS_ABS", "dir")], "dir"),
-    "build-cc-wrapper-glibc.sh": ("gcc-wrapper-glibc", "1.0",
-                                  "gcc-15.2", "15.2.0",
-                                  [("GCC_15_2_ABS", "dir"),
-                                   ("GLIBC_ABS", "dir")], "dir"),
+    "build-linux-headers.sh": phase(
+        # Built with the host gcc (host_gcc in the toolchain identity), so
+        # no earlier phase.
+        "linux-headers", "6.6.142", "gcc", "10.4.0",
+        inputs=[vendor("linux-6.18.7.tar.xz")]),
+    "build-glibc.sh": phase(
+        "glibc", "2.42", "gcc-10.4", "10.4.0",
+        inputs=[vendor("glibc-2.42.tar.xz"), "${_script_dir}/_r6_glibc_shasums.sh"],
+        deps=[key_of("GCC_ABS"), key_of("BINUTILS_ABS"),
+              key_of("LINUX_HEADERS_ABS")]),
+    # An exec wrapper, not a build: never wired (see
+    # tests/integration/binary_cache/t_a3_r5_r9_static_smoke.sh).
+    "build-cc-wrapper-glibc.sh": phase(
+        "gcc-wrapper-glibc", "1.0", "gcc-15.2", "15.2.0",
+        deps=[key_of("GCC_15_2_ABS"), key_of("GLIBC_ABS")]),
 
     # R7 scripts.
-    "build-ncurses.sh": ("ncurses", "6.5", "gcc-wrapper", "1.0",
-                         [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-libxcrypt.sh": ("libxcrypt", "4.4.36", "gcc-wrapper", "1.0",
-                           [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-bash.sh": ("bash", "5.2", "gcc-wrapper", "1.0",
-                      [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-coreutils.sh": ("coreutils", "9.5", "gcc-wrapper", "1.0",
-                           [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-util-linux.sh": ("util-linux", "2.41", "gcc-wrapper", "1.0",
-                            [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-linux-pam.sh": ("linux-pam", "1.6", "gcc-wrapper", "1.0",
-                           [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-shadow.sh": ("shadow", "4.16", "gcc-wrapper", "1.0",
-                        [("CC_WRAPPER_ABS", "dir")], "dir"),
+    "build-ncurses.sh": r7_phase("ncurses", "6.5", "ncurses-6.5.tar.gz"),
+    "build-libxcrypt.sh": r7_phase(
+        "libxcrypt", "4.4.36", "libxcrypt-4.5.2.tar.xz"),
+    "build-bash.sh": r7_phase("bash", "5.2", "bash-5.3.tar.gz"),
+    "build-coreutils.sh": r7_phase(
+        "coreutils", "9.5", "coreutils-9.11.tar.xz"),
+    "build-util-linux.sh": r7_phase(
+        "util-linux", "2.41", "util-linux-2.42.tar.xz",
+        deps=["/tmp/r7-build/ncurses/.cache-key.hex"]),
+    "build-linux-pam.sh": r7_phase(
+        "linux-pam", "1.6", "Linux-PAM-1.5.3.tar.xz",
+        deps=["/tmp/r7-build/libxcrypt/.cache-key.hex"]),
+    "build-shadow.sh": r7_phase(
+        "shadow", "4.16", "shadow-4.19.4.tar.xz",
+        deps=["/tmp/r7-build/libxcrypt/.cache-key.hex",
+              "/tmp/r7-build/pam/.cache-key.hex"]),
 
     # R8 scripts.
-    "build-linux-kernel.sh": ("linux-kernel", "6.6.142", "gcc-wrapper", "1.0",
-                              [("CC_WRAPPER_ABS", "dir")], "dir"),
+    "build-linux-kernel.sh": phase(
+        # Built with the host gcc (host_gcc in the toolchain identity), so
+        # no earlier phase; the config snapshot is a recipe file it reads.
+        "linux-kernel", "6.6.142", "gcc-wrapper", "1.0",
+        inputs=[vendor("linux-6.6.142.tar.xz"), "${CONFIG_ABS}"],
+        env=KERNEL_ENV),
 
-    # R9 scripts.
-    "build-systemd.sh": ("systemd", "257.9", "gcc-wrapper", "1.0",
-                         [("CC_WRAPPER_ABS", "dir")], "dir"),
-    "build-initramfs.sh": ("initramfs", "1.0", "userspace-chain", "1.0",
-                           [("ROOTFS_ABS", "dir")], "dir"),
-    "build-minimal-initramfs.sh": ("minimal-initramfs", "1.0",
-                                   "userspace-chain", "1.0",
-                                   [("ROOTFS_ABS", "dir")], "dir"),
+    # R9 scripts: deferred, never wired yet (see the static smoke gate).
+    "build-systemd.sh": phase(
+        "systemd", "257.9", "gcc-wrapper", "1.0",
+        deps=[key_of("CC_WRAPPER_ABS")]),
+    "build-initramfs.sh": phase(
+        "initramfs", "1.0", "userspace-chain", "1.0",
+        deps=[key_of("ROOTFS_ABS")]),
+    "build-minimal-initramfs.sh": phase(
+        "minimal-initramfs", "1.0", "userspace-chain", "1.0",
+        deps=[key_of("ROOTFS_ABS")]),
 }
 
 PRELUDE_MARKER_START = "# ---- A3 P5 cache prelude (auto-wired) ----"
@@ -119,28 +234,31 @@ POSTLUDE_MARKER_START = "# ---- A3 P5 cache postlude (auto-wired) ----"
 POSTLUDE_MARKER_END = "# ---- /A3 P5 cache postlude -------------------"
 
 
+def render_identity_flags(spec, indent):
+    """The flag lines of the identity block's ``cache_phase_prepare`` call,
+    each ending in a line continuation, then the call's ``|| exit $?``."""
+    flags = [
+        f"--package-name={spec.pkg}",
+        f"--package-version={spec.version}",
+        f"--toolchain-name={spec.tool}",
+        f"--toolchain-version={spec.tool_version}",
+    ]
+    flags += [f'--input="{path}"' for path in spec.inputs]
+    flags += [f"--env={name}" for name in spec.env]
+    flags += [f'--dep-key-file="{path}"' for path in spec.deps]
+    lines = "".join(f"{indent}{flag} \\\n" for flag in flags)
+    return lines + f"{indent}|| exit $?\n"
+
+
 def render_prelude(spec):
-    (pkg_name, pkg_version, tool_name, tool_version, dep_vars, shape) = spec
+    pkg_name = spec.pkg
     # ``dir-shim`` scripts (e.g. build-tcc-shim.sh) use ``SHIM_ABS`` instead
     # of ``OUT_ABS``. Alias upfront so the cache-helper sees what it expects.
     alias_block = ""
-    if shape == "dir-shim":
+    if spec.shape == "dir-shim":
         alias_block = 'OUT_ABS="${SHIM_ABS:-${OUT_ABS:-}}"\n'
 
-    deps_block = ""
-    for var, kind in dep_vars:
-        deps_block += f'  _depfile="${{{var}%/bin}}/.cache-key.hex"\n'
-        deps_block += '  if [[ -f "${_depfile}" ]]; then\n'
-        deps_block += '    _phase_deps+=( --dep="$(cat "${_depfile}")" )\n'
-        deps_block += '  fi\n'
-        # If the var points at a single binary path (e.g. HEX0), also try
-        # the parent dir for the keyfile.
-        if kind == "binary":
-            deps_block += '  _depfile="$(dirname "${' + var + '}")/.cache-key.hex"\n'
-            deps_block += '  if [[ -f "${_depfile}" ]]; then\n'
-            deps_block += '    _phase_deps+=( --dep="$(cat "${_depfile}")" )\n'
-            deps_block += '  fi\n'
-
+    flags = render_identity_flags(spec, "    ")
     block = f'''{PRELUDE_MARKER_START}
 {alias_block}
 _script_dir="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
@@ -149,14 +267,11 @@ _repo_root="$(cd "${{_script_dir}}/../../../.." && pwd)"
 source "${{_repo_root}}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
-  _phase_deps=()
-{deps_block}  cache_phase_prepare "${{BASH_SOURCE[0]}}" "${{OUT_ABS}}" \\
-    --package-name={pkg_name} \\
-    --package-version={pkg_version} \\
-    --toolchain-name={tool_name} \\
-    --toolchain-version={tool_version} \\
-    "${{_phase_deps[@]}}"
-  echo "[cache] {pkg_name} cache-entry-key=${{CACHE_KEY_HEX}}"
+  # The identity covers what reaches the build: each --input's content,
+  # the environment (cache-helper.sh) and each earlier phase's key, whose
+  # missing key file stops the build rather than drop the dependency.
+  cache_phase_prepare "${{BASH_SOURCE[0]}}" "${{OUT_ABS}}" \\
+{flags}  echo "[cache] {pkg_name} cache-entry-key=${{CACHE_KEY_HEX}}"
   echo "${{CACHE_KEY_HEX}}" > "${{OUT_ABS}}/.cache-key.hex"
   if [[ "${{CACHE_HIT}}" == "1" ]]; then
     if [[ -d "${{OUT_ABS}}/prefix" ]]; then
@@ -211,7 +326,6 @@ def find_r7_prefix(lines):
     """Hardcoded-prefix scripts (R7+) use ``--prefix=/tmp/r7-build/<pkg>``.
 
     Returns the prefix path string, or None if not found."""
-    import re
     for line in lines:
         m = re.search(r'--prefix=(/tmp/r\d+-build/\S+)', line)
         if m:
@@ -220,7 +334,8 @@ def find_r7_prefix(lines):
 
 
 def render_prelude_r7(spec, prefix_path):
-    (pkg_name, pkg_version, tool_name, tool_version, dep_vars, shape) = spec
+    pkg_name = spec.pkg
+    flags = render_identity_flags(spec, "      ")
     block = f'''{PRELUDE_MARKER_START}
 # Hardcoded-prefix R7+ wiring: prefix derived from --prefix= line.
 __R7_OUT_ABS="{prefix_path}"
@@ -231,12 +346,11 @@ if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache
   if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     OUT_ABS="$__R7_OUT_ABS"
     mkdir -p "$OUT_ABS"
+    # The identity covers what reaches the build: each --input's content,
+    # the environment (cache-helper.sh) and each earlier phase's key, whose
+    # missing key file stops the build rather than drop the dependency.
     cache_phase_prepare "${{BASH_SOURCE[0]}}" "$OUT_ABS" \\
-      --package-name={pkg_name} \\
-      --package-version={pkg_version} \\
-      --toolchain-name={tool_name} \\
-      --toolchain-version={tool_version}
-    echo "[cache] {pkg_name} cache-entry-key=${{CACHE_KEY_HEX}}"
+{flags}    echo "[cache] {pkg_name} cache-entry-key=${{CACHE_KEY_HEX}}"
     echo "${{CACHE_KEY_HEX}}" > "$OUT_ABS/.cache-key.hex"
     if [ "${{CACHE_HIT}}" = "1" ]; then
       if [ -d "$OUT_ABS/prefix" ]; then
@@ -281,6 +395,46 @@ def already_wired(content):
            ("cache_phase_prepare " in content)
 
 
+def render_auto_prelude(content, spec):
+    """The prelude PHASE_TABLE renders for an auto-wired script, in the
+    shape its current prelude has (the OUT_ABS hook or the R7 prefix)."""
+    if "__R7_OUT_ABS=" in content:
+        prefix = find_r7_prefix(content.splitlines(keepends=True))
+        if prefix is None:
+            return None
+        return render_prelude_r7(spec, prefix)
+    return render_prelude(spec)
+
+
+def refresh_one(path, spec, write):
+    """Re-render the auto-wired prelude of ``path`` from ``spec``.
+
+    Returns (status, note): ``current`` when the prelude already matches,
+    ``refreshed`` / ``stale`` when it differs (written only when ``write``),
+    ``skipped`` for a script without the auto-wired marker."""
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    start = content.find(PRELUDE_MARKER_START)
+    if start < 0:
+        if "cache_phase_prepare " in content:
+            return ("skipped", "manually wired; edit its identity block by hand")
+        return ("skipped", "not wired")
+    end = content.find(PRELUDE_MARKER_END, start)
+    if end < 0:
+        return ("error", "prelude start marker without its end marker")
+    end = content.index("\n", end) + 1
+    prelude = render_auto_prelude(content, spec)
+    if prelude is None:
+        return ("error", "R7 prelude without a --prefix= line")
+    if content[start:end] == prelude:
+        return ("current", "identity block matches PHASE_TABLE")
+    if not write:
+        return ("stale", "identity block differs from PHASE_TABLE")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content[:start] + prelude + content[end:])
+    return ("refreshed", "identity block re-rendered from PHASE_TABLE")
+
+
 def wire_one(path, spec, dry_run):
     with open(path, "r", encoding="utf-8") as f:
         content = f.read()
@@ -321,6 +475,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo-root", required=True)
     parser.add_argument("--dry-run", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refresh", action="store_true",
+                      help="re-render the auto-wired preludes from PHASE_TABLE")
+    mode.add_argument("--check", action="store_true",
+                      help="exit 1 if an auto-wired prelude differs from "
+                           "PHASE_TABLE; writes nothing")
     parser.add_argument("--only", action="append", default=[],
                         help="restrict to listed scripts (basename)")
     args = parser.parse_args()
@@ -330,10 +490,7 @@ def main():
         repo_root / "recipes" / "bootstrap" / "kernel" / "scripts",
         repo_root / "recipes" / "bootstrap" / "systemd" / "scripts",
     ]
-    total = 0
-    wired = 0
-    skipped = 0
-    errors = 0
+    counts = {}
     for d in search_dirs:
         if not d.is_dir():
             continue
@@ -344,18 +501,21 @@ def main():
             if name not in PHASE_TABLE:
                 print(f"SKIP {name}: no PHASE_TABLE entry")
                 continue
-            total += 1
-            status, note = wire_one(path, PHASE_TABLE[name], args.dry_run)
+            if args.refresh or args.check:
+                status, note = refresh_one(
+                    path, PHASE_TABLE[name],
+                    write=args.refresh and not args.dry_run)
+            else:
+                status, note = wire_one(path, PHASE_TABLE[name], args.dry_run)
             print(f"{status:>12} {name}: {note}")
-            if status in ("wired", "would-wire"):
-                wired += 1
-            elif status == "skipped":
-                skipped += 1
-            elif status == "error":
-                errors += 1
-    print(f"\nTotal: {total}; wired: {wired}; skipped: {skipped}; "
-          f"errors: {errors}")
-    return 1 if errors else 0
+            counts[status] = counts.get(status, 0) + 1
+    print("\nTotal: " + str(sum(counts.values())) + "; " +
+          "; ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+    if counts.get("error"):
+        return 1
+    if args.check and counts.get("stale"):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

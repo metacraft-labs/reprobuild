@@ -37,17 +37,23 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
-  _phase_deps=()
-  _depfile="${GCC_10_4_ABS%/bin}/.cache-key.hex"
-  if [[ -f "${_depfile}" ]]; then
-    _phase_deps+=( --dep="$(cat "${_depfile}")" )
-  fi
+  # The identity covers what reaches the build: each --input's content,
+  # the environment (cache-helper.sh) and each earlier phase's key, whose
+  # missing key file stops the build rather than drop the dependency.
   cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
     --package-name=gcc \
     --package-version=15.2.0 \
     --toolchain-name=gcc-10.4 \
     --toolchain-version=10.4.0 \
-    "${_phase_deps[@]}"
+    --input="${VENDOR_ABS}/gcc-15.2.0.tar.xz" \
+    --input="${VENDOR_ABS}/gmp-6.3.0.tar.xz" \
+    --input="${VENDOR_ABS}/mpfr-4.2.2.tar.xz" \
+    --input="${VENDOR_ABS}/mpc-1.3.1.tar.gz" \
+    --input="${VENDOR_ABS}/isl-0.24.tar.bz2" \
+    --dep-key-file="${GCC104_ABS}/.cache-key.hex" \
+    --dep-key-file="${MUSL_ABS}/.cache-key.hex" \
+    --dep-key-file="${BINUTILS_ABS}/.cache-key.hex" \
+    || exit $?
   echo "[cache] gcc cache-entry-key=${CACHE_KEY_HEX}"
   echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then
@@ -59,8 +65,8 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     fi
     rm -rf "${OUT_ABS}/prefix"
   elif [[ "${CACHE_HIT}" == "2" ]]; then
-    echo "[cache] gcc: REPRO_CACHE_DRY_RUN=1; skipping build."
-    exit 0
+    echo "[cache] gcc: cache dry-run cannot produce declared outputs" >&2
+    exit 2
   fi
 fi
 # ---- /A3 P5 cache prelude --------------------

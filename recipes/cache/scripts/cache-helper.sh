@@ -68,6 +68,20 @@ cache_helper_sha256_file() {
 }
 export -f cache_helper_sha256_file
 
+# --- internal: sha256 of standard input ---
+cache_helper_sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 | awk '{print $NF}'
+  else
+    printf 'cache-helper.sh: no sha256sum/shasum/openssl on PATH\n' >&2
+    return 1
+  fi
+}
+
 # --- internal: is REPRO_CACHE_DISABLE set? ---
 # Mirrors ``binaryCacheDisabled`` in
 # libs/repro_binary_cache_client/src/repro_binary_cache_client/caches_config.nim,
@@ -146,28 +160,153 @@ cache_derive_key() {
   "$bin" derive-key "$@"
 }
 
-# cache_default_host_identity_flags <build-script-path>
+# cache_provider_revision <build-script-path> [<input-file>...]
+#
+# Echoes the provider revision of a phase: the sha256 of a manifest that
+# names the build script's sha256 and then, in the order given, the
+# basename and sha256 of every recipe file the build consumes (a patch it
+# applies, a vendored archive it unpacks, a helper script it runs). An edit
+# to any of them flips the key, not only an edit to the script. Basenames,
+# not paths: the revision names content, so two checkouts of one tree at
+# different paths derive the same key. A missing or unreadable input is an
+# error, never an omission.
+cache_provider_revision() {
+  local script_path="$1"; shift
+  local digest input manifest
+  if [[ ! -f "$script_path" || ! -r "$script_path" ]]; then
+    printf 'cache-helper.sh: build script %s is missing or unreadable\n' \
+      "$script_path" >&2
+    return 1
+  fi
+  digest="$(cache_helper_sha256_file "$script_path")" || return 1
+  [[ -n "$digest" ]] || return 1
+  manifest="reprobuild-bootstrap-provider-revision-v1"$'\n'
+  manifest+="script ${digest}"$'\n'
+  for input in "$@"; do
+    if [[ ! -f "$input" || ! -r "$input" ]]; then
+      printf 'cache-helper.sh: input %s is missing or unreadable; its content is part of the cache key\n' \
+        "$input" >&2
+      return 1
+    fi
+    digest="$(cache_helper_sha256_file "$input")" || return 1
+    [[ -n "$digest" ]] || return 1
+    manifest+="input ${input##*/} ${digest}"$'\n'
+  done
+  printf '%s' "$manifest" | cache_helper_sha256_stdin
+}
+
+# cache_default_host_identity_flags <build-script-path> [<input-file>...]
 #
 # Populates an exported `CACHE_HOST_IDENTITY_FLAGS` bash array with the
-# 4 host-detected toolchain-identity components every R4-R9 phase needs:
+# host-detected toolchain-identity components and the provider revision
+# every R4-R9 phase needs:
 #   --toolchain-host-ldso=<...>
 #   --toolchain-extra=host_gcc=<...>
-#   --provider-revision=<sha256 of build-script-path>
+#   --provider-revision=<cache_provider_revision of the script and inputs>
 #
 # The caller appends its phase-specific identity (--package-name, etc.)
-# before invoking ``cache_derive_key`` / ``cache_publish``.
+# before invoking ``cache_derive_key`` / ``cache_publish``. Returns
+# non-zero when the provider revision cannot be computed.
 cache_default_host_identity_flags() {
-  local script_path="$1"
+  local script_path="$1"; shift
   local host_gcc_version="${REPRO_HOST_GCC_VERSION:-$(gcc --version 2>/dev/null | head -1 | awk '{print $NF}')}"
   local host_ldso_abi="${REPRO_HOST_LDSO_ABI:-glibc-host}"
   local prov_rev
-  prov_rev="$(cache_helper_sha256_file "$script_path")"
+  prov_rev="$(cache_provider_revision "$script_path" ${@+"$@"})" || return 1
+  [[ -n "$prov_rev" ]] || return 1
   CACHE_HOST_IDENTITY_FLAGS=(
     --toolchain-host-ldso="${host_ldso_abi}"
     --toolchain-extra="host_gcc=${host_gcc_version:-unknown}"
     --provider-revision="${prov_rev}"
   )
   export CACHE_HOST_IDENTITY_FLAGS
+}
+
+# The environment variables whose values can reach an R4-R9 build through
+# the environment its script inherits: the compiler, linker and archiver
+# selections and flags that autoconf, make, gcc and binutils read, the
+# reproducibility pins every script defaults (SOURCE_DATE_EPOCH, LC_ALL, TZ)
+# and make's own flags. `cache_build_env_flags` enters each one that is SET
+# by value. A phase names any further variable its build reads with
+# `--env=<NAME>` (the kernel's KBUILD_BUILD_*, for one).
+#
+# Deliberately absent: PATH, LD_LIBRARY_PATH, LD_PRELOAD, HOME and the like
+# locate the host's tools rather than configure the build, differ between
+# hosts and checkouts, and the host toolchain is identified by
+# --toolchain-host-ldso and host_gcc instead; LANG and the other LC_*
+# never reach a build, because every script sets LC_ALL before building;
+# KEEP_WORK only keeps a scratch directory; the REPRO_* variables steer
+# lookup and publish, not the build.
+CACHE_BUILD_ENV_VARS=(
+  AR AS CC CPP CXX CXXCPP LD NM OBJCOPY OBJDUMP RANLIB READELF STRIP
+  ARFLAGS ASFLAGS CFLAGS CPPFLAGS CXXFLAGS LDFLAGS LIBS
+  CC_FOR_BUILD CFLAGS_FOR_BUILD CPPFLAGS_FOR_BUILD CXXFLAGS_FOR_BUILD
+  LDFLAGS_FOR_BUILD CFLAGS_FOR_TARGET CXXFLAGS_FOR_TARGET LDFLAGS_FOR_TARGET
+  CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH GCC_EXEC_PREFIX
+  COMPILER_PATH
+  PKG_CONFIG PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+  CONFIG_SITE CONFIG_SHELL
+  MAKE MAKEFLAGS MFLAGS GNUMAKEFLAGS
+  SOURCE_DATE_EPOCH LC_ALL TZ
+)
+
+# cache_build_env_flags [<NAME>...]
+#
+# Populates `CACHE_BUILD_ENV_FLAGS` with one `--option=env.<NAME>=<value>`
+# per variable of CACHE_BUILD_ENV_VARS and of the given names that is set:
+# the value enters the key, not only the name. An unset variable adds
+# nothing; one set to the empty string adds an empty value, because unset
+# and empty do not build alike (autoconf defaults an unset CFLAGS to
+# `-g -O2`, and an empty one to nothing).
+cache_build_env_flags() {
+  local name seen=" "
+  CACHE_BUILD_ENV_FLAGS=()
+  for name in "${CACHE_BUILD_ENV_VARS[@]}" ${@+"$@"}; do
+    if [[ ! "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      printf 'cache-helper.sh: --env=%s is not an environment variable name\n' \
+        "$name" >&2
+      return 1
+    fi
+    [[ "$seen" == *" $name "* ]] && continue
+    seen+="$name "
+    if [[ -n "${!name+set}" ]]; then
+      CACHE_BUILD_ENV_FLAGS+=( "--option=env.${name}=${!name}" )
+    fi
+  done
+}
+
+# cache_phase_dep_key <key-file> [<this-phase-out-dir>]
+#
+# Echoes the entry key an earlier phase recorded in <key-file> (the
+# `.cache-key.hex` its build script writes beside its output). Fails, naming
+# the file, when it is missing, unreadable or not a 64-hex key: a phase
+# whose earlier phase cannot be identified has no key, and a key derived
+# without that phase would be shared by builds made on different ones. Also
+# refuses this phase's own key file, which is never an earlier phase's.
+cache_phase_dep_key() {
+  local key_file="$1" out_dir="${2:-}" key=""
+  if [[ -n "$out_dir" && -e "$key_file" && -e "$out_dir/.cache-key.hex" &&
+        "$key_file" -ef "$out_dir/.cache-key.hex" ]]; then
+    printf 'cache-helper.sh: earlier-phase key file %s is this phase'"'"'s own key file, not an earlier phase'"'"'s\n' \
+      "$key_file" >&2
+    return 1
+  fi
+  if [[ ! -f "$key_file" || ! -r "$key_file" ]]; then
+    printf 'cache-helper.sh: earlier-phase key file %s is missing; build that phase with the cache wiring first (its script writes the file), since a key derived without it would not identify what this phase builds on\n' \
+      "$key_file" >&2
+    return 1
+  fi
+  IFS= read -r key < "$key_file" || [[ -n "$key" ]] || {
+    printf 'cache-helper.sh: earlier-phase key file %s is empty\n' "$key_file" >&2
+    return 1
+  }
+  key="${key//[[:space:]]/}"
+  if [[ ! "$key" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    printf 'cache-helper.sh: earlier-phase key file %s does not hold a 64-hex entry key\n' \
+      "$key_file" >&2
+    return 1
+  fi
+  printf '%s\n' "$key"
 }
 
 # cache_default_platform_flags
@@ -193,37 +332,90 @@ cache_default_platform_flags() {
   export CACHE_PLATFORM_FLAGS
 }
 
-# cache_run_phase <script-path> <out-dir> <single-file|dir> [--package-name=NAME ...]
+# cache_phase_prepare <script-path> <out-dir> [<flag>...]
 #
-# Encodes the prelude/postlude pattern shared by every R4-R9 build-*.sh
-# script. The caller passes:
-#   - the build script's own path (used for provider-revision sha256)
+# Encodes the prelude pattern shared by every R4-R9 build-*.sh script
+# (its identity block). The caller passes:
+#   - the build script's own path (its content enters the provider revision)
 #   - the output directory the build produces under
-#   - "single-file": the prefix is one output file named like the package
-#     (mode-bit + name preserved by the rbcarc-v1 archive shape).
-#     "dir": the build writes a multi-file prefix under <out-dir>/prefix.
 #   - the package-identity flags (--package-name=..., --package-version=...,
-#     --dep=..., --option=..., etc.).
+#     --toolchain-name=..., --option=..., etc.), passed to the CLI as given;
+#   - and the phase-input flags, which this helper resolves itself:
+#       --input=<file>         a recipe file the build consumes: a patch it
+#                              applies, a vendored archive it unpacks, a
+#                              helper script it runs. Its content enters the
+#                              provider revision (cache_provider_revision).
+#       --env=<NAME>           an environment variable this phase's build
+#                              reads beyond CACHE_BUILD_ENV_VARS; its value
+#                              enters the key (cache_build_env_flags).
+#       --dep-key-file=<file>  the .cache-key.hex of an earlier phase the
+#                              build uses; the key it holds becomes --dep.
+#                              A missing or malformed file is an error
+#                              (cache_phase_dep_key), never a dropped --dep.
+#
+# Returns non-zero, with a diagnostic and without setting CACHE_KEY_HEX,
+# when the key cannot be derived: a missing input or earlier-phase key
+# file, or a refused flag. A caller must stop then rather than build and
+# publish under a key that does not cover what it builds; the identity
+# blocks end the call with `|| exit $?`. Returns 2 under
+# REPRO_CACHE_DRY_RUN=1 (see the header).
 #
 # Sets globals:
 #   CACHE_KEY_HEX      the derived entry-key hex (64-char)
 #   CACHE_HIT          1 if the cache hit + the prefix is on disk; 0 otherwise.
+#   CACHE_PHASE_FLAGS  the resolved identity flags, for cache_phase_publish.
 #
 # The build-script body checks `[[ "$CACHE_HIT" == "1" ]]` and exits 0
 # when set. Otherwise it builds, then calls `cache_phase_publish`.
+#
+# Written without relying on `set -e`: the identity blocks call it as
+# `cache_phase_prepare ... || exit $?`, which suspends errexit inside it,
+# so every step checks its own status.
 cache_phase_prepare() {
   local script_path="$1"; shift
   local out_dir="$1"; shift
-  # shellcheck disable=SC2034
-  local pkg_flags=( "$@" )
-  cache_default_host_identity_flags "$script_path"
+  local arg dep_key
+  local id_flags=() inputs=() extra_env=()
+  for arg in "$@"; do
+    case "$arg" in
+      --input=*) inputs+=( "${arg#--input=}" ) ;;
+      --env=*) extra_env+=( "${arg#--env=}" ) ;;
+      --dep-key-file=*)
+        dep_key="$(cache_phase_dep_key "${arg#--dep-key-file=}" "$out_dir")" \
+          || return 1
+        id_flags+=( --dep="$dep_key" )
+        ;;
+      --provider-revision=*)
+        # The provider revision is this helper's to compute: a phase that
+        # passed its own would cover less than the inputs it consumes.
+        printf 'cache-helper.sh: cache_phase_prepare computes --provider-revision itself; pass --input=<file> for each recipe file the build consumes\n' >&2
+        return 1
+        ;;
+      *) id_flags+=( "$arg" ) ;;
+    esac
+  done
+  cache_default_host_identity_flags "$script_path" ${inputs[@]+"${inputs[@]}"} \
+    || return 1
   cache_default_platform_flags
+  cache_build_env_flags ${extra_env[@]+"${extra_env[@]}"} || return 1
   local all_flags=(
     "${CACHE_PLATFORM_FLAGS[@]}"
     "${CACHE_HOST_IDENTITY_FLAGS[@]}"
-    "${pkg_flags[@]}"
+    ${CACHE_BUILD_ENV_FLAGS[@]+"${CACHE_BUILD_ENV_FLAGS[@]}"}
+    ${id_flags[@]+"${id_flags[@]}"}
   )
-  CACHE_KEY_HEX="$(cache_derive_key "${all_flags[@]}")"
+  local key
+  key="$(cache_derive_key "${all_flags[@]}")" || {
+    printf 'cache-helper.sh: derive-key refused the identity of %s\n' \
+      "$script_path" >&2
+    return 1
+  }
+  if [[ -z "$key" ]]; then
+    printf 'cache-helper.sh: derive-key printed no entry key for %s\n' \
+      "$script_path" >&2
+    return 1
+  fi
+  CACHE_KEY_HEX="$key"
   CACHE_PHASE_FLAGS=( "${all_flags[@]}" )
   CACHE_HIT=0
   if [[ "${REPRO_CACHE_DRY_RUN:-0}" == "1" ]]; then

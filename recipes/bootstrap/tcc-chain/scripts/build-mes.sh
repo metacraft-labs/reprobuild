@@ -87,17 +87,18 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
-  _mes_deps=()
-  _mescc_keyfile="${MESCC_TOOLS_ABS}/.cache-key.hex"
-  if [[ -f "${_mescc_keyfile}" ]]; then
-    _mes_deps+=( --dep="$(cat "${_mescc_keyfile}")" )
-  fi
+  # The identity covers what reaches the build: each --input's content,
+  # the environment (cache-helper.sh) and the mescc-tools phase's key,
+  # whose missing key file stops the build rather than drop the dependency.
   cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
     --package-name=mes \
     --package-version=0.27.1 \
     --toolchain-name=mescc-tools \
     --toolchain-version=Release_1.9.1 \
-    "${_mes_deps[@]}"
+    --input="${VENDOR_ABS}/mes-0.27.1.tar.gz" \
+    --input="${VENDOR_ABS}/nyacc-1.09.1.tar.gz" \
+    --dep-key-file="${MESCC_TOOLS_ABS}/.cache-key.hex" \
+    || exit $?
   echo "[mes] cache-entry-key=${CACHE_KEY_HEX}"
   echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then

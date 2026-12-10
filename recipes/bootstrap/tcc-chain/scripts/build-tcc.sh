@@ -100,21 +100,18 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
-  _tcc_deps=()
-  _mes_keyfile="${MES_ABS}/.cache-key.hex"
-  _mescc_keyfile="${MESCC_TOOLS_ABS}/.cache-key.hex"
-  if [[ -f "${_mes_keyfile}" ]]; then
-    _tcc_deps+=( --dep="$(cat "${_mes_keyfile}")" )
-  fi
-  if [[ -f "${_mescc_keyfile}" ]]; then
-    _tcc_deps+=( --dep="$(cat "${_mescc_keyfile}")" )
-  fi
+  # The identity covers what reaches the build: each --input's content,
+  # the environment (cache-helper.sh) and the mes and mescc-tools phases'
+  # keys, whose missing key files stop the build rather than drop them.
   cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
     --package-name=tinycc-bootstrappable \
     --package-version=ea3900f6 \
     --toolchain-name=mes \
     --toolchain-version=0.27.1 \
-    "${_tcc_deps[@]}"
+    --input="${VENDOR_ABS}/tinycc-bootstrappable.tar.gz" \
+    --dep-key-file="${MES_ABS}/.cache-key.hex" \
+    --dep-key-file="${MESCC_TOOLS_ABS}/.cache-key.hex" \
+    || exit $?
   echo "[tcc] cache-entry-key=${CACHE_KEY_HEX}"
   echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then

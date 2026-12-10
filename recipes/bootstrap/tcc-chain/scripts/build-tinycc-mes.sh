@@ -51,21 +51,19 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
-  _phase_deps=()
-  _depfile="${MES_ABS%/bin}/.cache-key.hex"
-  if [[ -f "${_depfile}" ]]; then
-    _phase_deps+=( --dep="$(cat "${_depfile}")" )
-  fi
-  _depfile="${TCC_ABS%/bin}/.cache-key.hex"
-  if [[ -f "${_depfile}" ]]; then
-    _phase_deps+=( --dep="$(cat "${_depfile}")" )
-  fi
+  # The identity covers what reaches the build: each --input's content,
+  # the environment (cache-helper.sh) and each earlier phase's key, whose
+  # missing key file stops the build rather than drop the dependency.
   cache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}" \
     --package-name=tinycc-mes \
     --package-version=0.9.27 \
     --toolchain-name=mes \
     --toolchain-version=0.27.1 \
-    "${_phase_deps[@]}"
+    --input="${VENDOR_ABS}/tinycc-mes.tar.gz" \
+    --input="${_script_dir}/_synth-mes-libc.sh" \
+    --dep-key-file="${SHIM_ABS}/.cache-key.hex" \
+    --dep-key-file="${MES_SHARE_ABS%/share/*}/.cache-key.hex" \
+    || exit $?
   echo "[cache] tinycc-mes cache-entry-key=${CACHE_KEY_HEX}"
   echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then
@@ -77,8 +75,8 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     fi
     rm -rf "${OUT_ABS}/prefix"
   elif [[ "${CACHE_HIT}" == "2" ]]; then
-    echo "[cache] tinycc-mes: REPRO_CACHE_DRY_RUN=1; skipping build."
-    exit 0
+    echo "[cache] tinycc-mes: cache dry-run cannot produce declared outputs" >&2
+    exit 2
   fi
 fi
 # ---- /A3 P5 cache prelude --------------------
