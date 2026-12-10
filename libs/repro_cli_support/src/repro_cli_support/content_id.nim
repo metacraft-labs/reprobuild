@@ -345,6 +345,23 @@ proc lowerHex(bytes: openArray[byte]): string =
   for b in bytes:
     result.add toHex(int(b), 2).toLowerAscii()
 
+proc sha256FileHex*(path: string): string =
+  ## Lowercase hex SHA-256 of the file at ``path``, read in 1 MiB blocks so a
+  ## large file (an LFS object can be hundreds of MiB) is never held whole.
+  ## Raises ``IOError`` when the file cannot be opened.
+  var f: File
+  if not open(f, path, fmRead):
+    raise newException(IOError, "cannot read " & path)
+  defer: f.close()
+  var ctx: sha256
+  ctx.init()
+  var buf = newString(1 shl 20)
+  while true:
+    let n = f.readBuffer(addr buf[0], buf.len)
+    if n <= 0: break
+    ctx.update(cast[ptr byte](addr buf[0]), uint(n))
+  lowerHex(ctx.finish().data)
+
 proc sha256Hex*(data: string): string =
   ## Lowercase hex SHA-256 of ``data``'s bytes.
   lowerHex(sha256.digest(data).data)
