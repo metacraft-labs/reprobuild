@@ -9,11 +9,14 @@
 # with <out>/<debian-arch>/repro.sha256 and one SHA256SUMS for every
 # artefact the run built. Beside each `repro` is a static
 # `reprobuild-sandbox-launcher`, the launcher a `linux.addOnTool` wrapper
-# execs (listed in SHA256SUMS too). Those digest files are what "published SHA-256"
-# means for the add-on's bootstrap binary: the release workflow attaches the
-# artefacts together with SHA256SUMS, and an operator pins the digest on the
-# command line that fetches and runs the binary (`sha256sum -c` before the
-# first exec).
+# execs (listed in SHA256SUMS too, and its digest compiled into `repro`,
+# whose bootstrap installs the two together into the add-on's store
+# prefix). Those digest files are what "published SHA-256" means for the
+# add-on's bootstrap binary: the release workflow attaches both artefacts
+# of each architecture together with SHA256SUMS, and an operator pins the
+# binary's digest on the command line that fetches and runs it
+# (`sha256sum -c` before the first exec), with the launcher saved beside it
+# under its own name.
 #
 # WHY A SEPARATE BINARY. The full engine (`apps/repro`) cannot be linked
 # statically: it dlopens its solver library at start-up and links TLS. An
@@ -167,13 +170,36 @@ for raw in "${arches[@]}"; do
   fi
   dest="$out/$arch"
   mkdir -p "$dest"
+  # The sandbox launcher a `linux.addOnTool` wrapper execs, built first:
+  # its digest is compiled into `repro` (reproAddonLauncherSha256), so the
+  # digest an operator pins for `repro` pins the launcher too, and bootstrap
+  # installs only that launcher beside the binary in the add-on's store
+  # prefix (store_root.stageBinaryPrefix). The tool's driver resolves it
+  # beside the running binary and refuses to write a wrapper without it
+  # (posix_system_driver.addOnToolLauncherPath), so the add-on carries a
+  # static one of its own, as the full bundle carries a dynamic one beside
+  # the engine. Plain C, no libraries.
+  ltmp="$dest/reprobuild-sandbox-launcher.tmp.$$"
+  if ! "$cc" -O2 -Wall -std=c11 -static -s \
+      -ffile-prefix-map="$checkout_dir/=" -o "$ltmp" \
+      apps/reprobuild-sandbox-launcher/launcher.c; then
+    echo "build_addon_static: $arch sandbox launcher build failed" >&2
+    rm -f "$ltmp"; exit 1
+  fi
+  ldesc="$(file -b "$ltmp")"
+  case "$ldesc" in
+    *"statically linked"*"$(elf_machine_word "$arch")"*|*"$(elf_machine_word "$arch")"*"statically linked"*) ;;
+    *) echo "build_addon_static: $arch sandbox launcher is not a static $arch ELF: $ldesc" >&2
+       rm -f "$ltmp"; exit 1 ;;
+  esac
+  ldigest="$(sha256sum "$ltmp" | cut -d' ' -f1)"
   tmp="$dest/repro.tmp.$$"
   # A failure removes only this run's temporary. The published artefact of
   # an earlier successful build stays as it was, with its own digest: the
   # caller sees this script fail (run_addon_gate.sh stops on it), so no gate
   # runs the earlier build as if it were this tree's.
-  fail() { rm -f "$tmp"; exit 1; }
-  defines=()
+  fail() { rm -f "$tmp" "$ltmp"; exit 1; }
+  defines=(--define:reproAddonLauncherSha256="$ldigest")
   [ -n "$mutation" ] && defines+=("--define:reproAddonMutation=$mutation")
   [ -n "$seams" ] && defines+=("--define:reproAddonTestSeams")
   echo "build_addon_static: $arch with $cc${mutation:+ (mutation $mutation)}"
@@ -224,24 +250,6 @@ for raw in "${arches[@]}"; do
   mv "$dest/repro.sha256.tmp.$$" "$dest/repro.sha256"
   echo "$digest  $arch/repro" >> "$sums.tmp"
   echo "build_addon_static: $arch/repro $digest ($desc)"
-  # The sandbox launcher a `linux.addOnTool` wrapper execs. The tool's
-  # driver resolves it beside the running binary and refuses to write a
-  # wrapper without it (posix_system_driver.addOnToolLauncherPath), so the
-  # add-on carries a static one of its own, as the full bundle carries a
-  # dynamic one beside the engine. Plain C, no libraries.
-  ltmp="$dest/reprobuild-sandbox-launcher.tmp.$$"
-  if ! "$cc" -O2 -Wall -std=c11 -static -s -o "$ltmp" \
-      apps/reprobuild-sandbox-launcher/launcher.c; then
-    echo "build_addon_static: $arch sandbox launcher build failed" >&2
-    rm -f "$ltmp"; exit 1
-  fi
-  ldesc="$(file -b "$ltmp")"
-  case "$ldesc" in
-    *"statically linked"*"$(elf_machine_word "$arch")"*|*"$(elf_machine_word "$arch")"*"statically linked"*) ;;
-    *) echo "build_addon_static: $arch sandbox launcher is not a static $arch ELF: $ldesc" >&2
-       rm -f "$ltmp"; exit 1 ;;
-  esac
-  ldigest="$(sha256sum "$ltmp" | cut -d' ' -f1)"
   mv "$ltmp" "$dest/reprobuild-sandbox-launcher"
   echo "$ldigest  $arch/reprobuild-sandbox-launcher" >> "$sums.tmp"
   echo "build_addon_static: $arch/reprobuild-sandbox-launcher $ldigest"

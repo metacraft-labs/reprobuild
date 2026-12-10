@@ -788,9 +788,12 @@ proc installArtefact*(g: Guest; dir = "/root/addon"): tuple[repro, sha: string] 
   discard g.run("cd " & dir & " && echo '" & a.sha256 & "  repro' | " &
                 "sha256sum -c - && chmod 0755 repro && " &
                 "ln -sf repro repro-addon-fingerprint")
-  # The sandbox launcher a `linux.addOnTool` wrapper execs, beside the
-  # binary as the add-on artefact ships it (build_addon_static.sh): the
-  # tool's driver refuses to write a wrapper without it.
+  # The published set, placed as an operator saves it: the static sandbox
+  # launcher the binary pins (build_addon_static.sh compiles its digest in;
+  # the release attaches it as `launcher_asset`) beside the binary under its
+  # own name. Nothing here installs it into the store: bootstrap verifies it
+  # against the pinned digest and installs it beside the store copy of the
+  # binary, where a `linux.addOnTool` driver looks for it.
   let launcher = parentDir(a.path) / "reprobuild-sandbox-launcher"
   if not fileExists(launcher):
     raise newException(TestBedError, "no sandbox launcher beside " & a.path &

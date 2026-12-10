@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
+    "nimTestBinaries": 3516,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3581
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1977,7 +1977,7 @@
       "integration": 2023,
       "platform/destructive": 216,
       "pure unit": 883,
-      "unclassified": 424
+      "unclassified": 426
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
-    "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "nimTestBinaryCount": 3516,
+    "pythonTestFileCount": 65,
+    "testEntryCount": 3581
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10458,6 +10458,24 @@
       "source": "libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim",
       "sourceSuiteCount": 4,
       "staticCaseCount": 23,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_bootstrap_installs_sandbox_launcher",
+      "class": "unclassified",
+      "classificationReason": "re-enters its own executable",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_elevation"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_bootstrap_installs_sandbox_launcher.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -75181,6 +75199,21 @@
       "source": "tests/unit/test_regenerate_suite_artifacts.py",
       "sourceSuiteCount": 1,
       "staticCaseCount": 25,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "",
+      "class": "unclassified",
+      "classificationReason": "imports `pathlib`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "python",
+      "localDependencyShape": [],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/test_release_addon_ships_sandbox_launcher.py",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -29,6 +29,7 @@ import repro_local_store/store
 
 import repro_elevation/store_view
 
+import ./fingerprint
 import ./generation0
 import ./linux_fs
 
@@ -56,6 +57,18 @@ const
   StaticTreePackageName* = "repro-addon-etc"
     ## The static tree's package (``static_tree.StaticTreePackage``).
   RootIdPrefix* = "addon-generation:"
+  SandboxLauncherName* = "reprobuild-sandbox-launcher"
+    ## The launcher a ``linux.addOnTool`` wrapper execs. The tool's driver
+    ## resolves it beside the running engine
+    ## (``posix_system_driver.addOnToolLauncherPath``, the same name), so the
+    ## binary prefix carries it in ``bin/`` beside ``repro``.
+  AddonLauncherSha256* {.strdefine: "reproAddonLauncherSha256".} = ""
+    ## The SHA-256 of the static sandbox launcher built with this binary.
+    ## ``scripts/build_addon_static.sh`` builds the launcher first and
+    ## compiles its digest in here, so the digest the operator pins for
+    ## ``repro`` pins the launcher too: bootstrap installs only a launcher
+    ## with exactly these bytes. Empty in a build that did not go through
+    ## that script; such a binary cannot realise its prefix.
 
 # ---------------------------------------------------------------------------
 # Prefix identities. Computed without writing, so the plan the preflight
@@ -307,19 +320,80 @@ proc realiseFilesPrefix*(files: openArray[tuple[name, content: string]];
   defer: s.close()
   realiseFilesInto(s, files, version)
 
+proc launcherBeside*(binaryPath: string): string =
+  ## Where the published set puts the sandbox launcher: beside the binary,
+  ## under its installed name. ``/proc/self/exe`` is resolved first (its
+  ## directory is not the binary's).
+  var exe = try: expandSymlink(binaryPath) except OSError: binaryPath
+  if not exe.isAbsolute and exe != binaryPath:
+    exe = parentDir(binaryPath) / exe   # a relative link's target
+  parentDir(exe) / SandboxLauncherName
+
+proc stageBinaryPrefix*(staging, binaryPath, launcherPath,
+                        launcherSha256: string) =
+  ## Write the binary prefix's tree into the empty directory ``staging``:
+  ## ``bin/repro`` from ``binaryPath`` and ``bin/reprobuild-sandbox-launcher``
+  ## from ``launcherPath``, both executable. The launcher is verified
+  ## against ``launcherSha256`` (the digest compiled into the binary) on
+  ## the staged copy, the bytes that go into the store; a launcher that is
+  ## missing or differs is refused, and so is a binary that pins none.
+  if launcherSha256.len == 0:
+    raise newException(StoreRootError, "this add-on binary pins no " &
+      "sandbox launcher digest (it was not built by " &
+      "scripts/build_addon_static.sh), so the " & SandboxLauncherName &
+      " a linux.addOnTool wrapper execs cannot be installed beside it")
+  if not fileExists(launcherPath):
+    raise newException(StoreRootError, "no " & SandboxLauncherName &
+      " at " & launcherPath & ": put the launcher published with this " &
+      "binary beside it under that name (a linux.addOnTool wrapper execs " &
+      "it from the add-on's store prefix)")
+  let exeMode = {fpUserRead, fpUserExec, fpGroupRead, fpGroupExec,
+                 fpOthersRead, fpOthersExec}
+  createDir(staging / "bin")
+  copyFile(binaryPath, staging / "bin" / "repro")
+  setFilePermissions(staging / "bin" / "repro", exeMode)
+  let launcher = staging / "bin" / SandboxLauncherName
+  copyFile(launcherPath, launcher)
+  setFilePermissions(launcher, exeMode)
+  let got = sha256OfFile(launcher)
+  if got != launcherSha256.toLowerAscii():
+    raise newException(StoreRootError, "the sandbox launcher at " &
+      launcherPath & " hashes to " & got & ", not the " & launcherSha256 &
+      " this binary was built with; it is not installed")
+
+proc sandboxLauncherCheck*(binaryPath: string;
+                           pinned = AddonLauncherSha256):
+    tuple[ok: bool; detail: string] =
+  ## The preflight's ``addon-sandbox-launcher`` check: the launcher the
+  ## binary pins is beside it, so bootstrap can install the set into the
+  ## store prefix (``stageBinaryPrefix`` checks it again on the copy).
+  let launcher = launcherBeside(binaryPath)
+  if pinned.len == 0:
+    return (false, "the add-on binary pins no sandbox launcher digest; " &
+      "bootstrap with an add-on binary built by scripts/build_addon_static.sh")
+  if not fileExists(launcher):
+    return (false, "no " & SandboxLauncherName & " beside the add-on " &
+      "binary (" & launcher & "); put the launcher published with it there")
+  let got = try: sha256OfFile(launcher) except IOError, OSError: ""
+  if got != pinned.toLowerAscii():
+    return (false, "the " & SandboxLauncherName & " at " & launcher &
+      " hashes to " & (if got.len > 0: got else: "(unreadable)") &
+      ", not the " & pinned & " the add-on binary was built with")
+  (true, "the sandbox launcher beside the add-on binary is the one it pins")
+
 proc realiseBinaryInto(s: var Store; binaryPath, binarySha256: string):
     tuple[id: PrefixIdBytes; path, exe, digest: string] =
-  ## The add-on binary at ``binaryPath`` as the store prefix
-  ## ``binaryPrefixPath(binarySha256)``, its digest verified on the store
-  ## copy. Idempotent: a prefix already realised is returned as it is.
+  ## The add-on binary at ``binaryPath``, with the sandbox launcher beside
+  ## it, as the store prefix ``binaryPrefixPath(binarySha256)``, the
+  ## binary's digest verified on the store copy (the launcher's is pinned
+  ## by the binary's: ``stageBinaryPrefix``). Idempotent: a prefix already
+  ## realised is returned as it is.
   let tmp = StoreRoot / "tmp" / ("addon-staging-" & $getCurrentProcessId())
   removeDir(tmp)
-  createDir(tmp / "bin")
+  createDir(tmp)
   defer: removeDir(tmp)
-  copyFile(binaryPath, tmp / "bin" / "repro")
-  setFilePermissions(tmp / "bin" / "repro",
-    {fpUserRead, fpUserExec, fpGroupRead, fpGroupExec, fpOthersRead,
-     fpOthersExec})
+  stageBinaryPrefix(tmp, binaryPath, launcherBeside(binaryPath),
+                    AddonLauncherSha256)
   let binRes = s.realizeDirectoryAsPrefix(tmp,
     StoreReceiptHint(adapter: "addon-bootstrap", packageName: BinaryPackage,
       version: ReprobuildVersion, declaredExecutablePath: "bin/repro",

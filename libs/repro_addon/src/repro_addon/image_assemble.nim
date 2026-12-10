@@ -17,6 +17,8 @@
 ##
 ## - ``repro``: this binary (its digest is ``assembly.json``'s
 ##   ``binarySha256``, checked before anything else);
+## - ``reprobuild-sandbox-launcher``: the static launcher the binary pins,
+##   which bootstrap installs beside it in the store prefix;
 ## - ``assembly.json``: the bootstrap options, the canonical profile's file
 ##   name, the upstream image's ``/etc/machine-id`` bytes and the SSH host
 ##   keys it shipped;

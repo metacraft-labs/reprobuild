@@ -41,6 +41,7 @@ libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim	nim	4
 libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim	nim	21
 libs/repro_addon/tests/t_addon_base_state_while_booting.nim	nim	9
 libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim	nim	23
+libs/repro_addon/tests/t_addon_bootstrap_installs_sandbox_launcher.nim	nim	12
 libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	220
 libs/repro_addon/tests/t_addon_collision.nim	nim	38
 libs/repro_addon/tests/t_addon_confinement_probe_never_ships.nim	nim	5
@@ -3566,6 +3567,7 @@ tests/unit/test_prune_undeclared_test_binaries.py	python	7
 tests/unit/test_publish_surface_routing.py	python	44
 tests/unit/test_readme_documents_only_dispatched_verbs.py	python	5
 tests/unit/test_regenerate_suite_artifacts.py	python	25
+tests/unit/test_release_addon_ships_sandbox_launcher.py	python	6
 tests/unit/test_release_cache_push.py	python	17
 tests/unit/test_release_catalog_probe_scratch.py	python	7
 tests/unit/test_release_git.py	python	6

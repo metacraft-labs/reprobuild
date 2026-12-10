@@ -36,6 +36,7 @@ from repro_addon/fingerprint import sha256Hex
 import repro_profile/types
 import repro_addon/host_exec
 from repro_addon/image_boot import elfMachineArch
+from repro_addon/store_root import launcherBeside, SandboxLauncherName
 from repro_home_intent/host_identity import selectHost, EHostIdentity
 import repro_cli_support/infra
 import repro_cli_support/cli_program
@@ -210,6 +211,9 @@ proc runAnywhereAddon*(o: AnywhereOptions; work: string): AnywhereResult =
     if uncontrolledFindExe(exe).len == 0: fail("transport", exe & " is not on PATH")
   if not fileExists(o.addonBinary):
     fail("binary", "no add-on binary at " & o.addonBinary)
+  if not fileExists(launcherBeside(o.addonBinary)):
+    fail("binary", "no " & SandboxLauncherName & " beside the add-on binary (" &
+      launcherBeside(o.addonBinary) & ")")
   createDir(work)
   writeFile(work / "profile.txt", o.profileText)
   let remoteRepro = RemoteDir / "repro"
@@ -229,13 +233,17 @@ proc runAnywhereAddon*(o: AnywhereOptions; work: string): AnywhereResult =
     " && mount -t tmpfs -o mode=0700,size=512m,nosuid,nodev repro-anywhere " &
     quoteShell(RemoteDir))
   copy(o, "transport", o.addonBinary, remoteRepro)
+  # The static sandbox launcher the binary pins, beside it as the release
+  # publishes the set: bootstrap installs both into the store prefix.
+  copy(o, "transport", launcherBeside(o.addonBinary),
+       RemoteDir / SandboxLauncherName)
   for (local, name) in [(o.deploySigners, "deploy-signers.anchors"),
                         (o.cachePublishers, "cache-publishers.anchors")]:
     if local.len > 0: copy(o, "transport", local, RemoteDir / name)
   copy(o, "transport", work / "profile.txt", RemoteDir / "profile.txt")
   discard mustSsh(o, "binary digest", "cd " & quoteShell(RemoteDir) &
     " && echo " & quoteShell(o.addonSha256 & "  repro") &
-    " | sha256sum -c - && chmod 0755 repro")
+    " | sha256sum -c - && chmod 0755 repro " & SandboxLauncherName)
   let flags = bootstrapFlags(o)
   try:
     # 4. The preflight.

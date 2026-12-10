@@ -131,7 +131,11 @@
       "with the flake's pinned toolchains. An add-on host fetches one and pins",
       "its digest from SHA256SUMS on the command line that runs it. `asset` is",
       "a template; {version} is the reprobuild.nimble version, {arch} the",
-      "architecture.",
+      "architecture. `launcher_asset` is the static reprobuild-sandbox-launcher",
+      "built with it (a linux.addOnTool wrapper execs it): its digest is",
+      "compiled into the binary, and the operator saves it beside the binary",
+      "as `reprobuild-sandbox-launcher`, where bootstrap verifies it and",
+      "installs it into the add-on's store prefix.",
       "",
       "`runner` is general Linux x64 capacity, not the `from` platform's",
       "release lane: eph-linux-x64-release has one runner (infra",
@@ -144,7 +148,8 @@
     "from": "linux-x86_64",
     "runner": ["self-hosted", "linux", "x64"],
     "arches": ["amd64", "arm64", "armhf"],
-    "asset": "repro-addon-{version}-linux-{arch}"
+    "asset": "repro-addon-{version}-linux-{arch}",
+    "launcher_asset": "repro-addon-sandbox-launcher-{version}-linux-{arch}"
   },
   "$deliberately-absent": {
     "darwin-x86_64": [

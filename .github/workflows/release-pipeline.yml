@@ -365,6 +365,13 @@ jobs:
               if (host) {
                 for (const a of addon.arches) {
                   assets.push(addon.asset.replaceAll('{version}', version).replaceAll('{arch}', a));
+                  // The static sandbox launcher the binary pins: a
+                  // linux.addOnTool wrapper execs it, and bootstrap installs
+                  // it beside the binary in the add-on's store prefix.
+                  if (!addon.launcher_asset) {
+                    throw new Error('addon_static declares no launcher_asset: the add-on binary is published with its sandbox launcher');
+                  }
+                  assets.push(addon.launcher_asset.replaceAll('{version}', version).replaceAll('{arch}', a));
                 }
                 core.setOutput('addon-runner', JSON.stringify(addon.runner ?? host.runner));
                 core.setOutput('addon-env-flavor', host['env-flavor']);
@@ -1352,7 +1359,8 @@ jobs:
   # ── The musl-static add-on binaries, in a job of their own ────────────────
   #
   # .github/release-platforms.json `addon_static`: one musl-static `repro` per
-  # Debian architecture, built and statically verified by
+  # Debian architecture and the static `reprobuild-sandbox-launcher` built
+  # with it (`launcher_asset`), built and statically verified by
   # scripts/build_addon_static.sh, the same script a developer runs. Each gets
   # a `.sha256`, so it joins SHA256SUMS, the publish job's asset assertion and
   # the signature like every other asset.
@@ -1426,11 +1434,18 @@ jobs:
           # ARCHES is the space-separated `addon_static.arches` list.
           # shellcheck disable=SC2086
           dev-exec bash scripts/build_addon_static.sh ${ARCHES} < /dev/null
+          # Each architecture's set: the binary and the static sandbox
+          # launcher whose digest it pins (a linux.addOnTool wrapper execs
+          # it; bootstrap installs it beside the binary in the store prefix).
           for a in ${ARCHES}; do
-            name="repro-addon-${VERSION}-linux-${a}"
-            cp "build/addon/${a}/repro" "${name}"
-            sha256sum "${name}" > "${name}.sha256"
-            cat "${name}.sha256"
+            for pair in "repro:repro-addon-${VERSION}-linux-${a}" \
+                "reprobuild-sandbox-launcher:repro-addon-sandbox-launcher-${VERSION}-linux-${a}"; do
+              src="build/addon/${a}/${pair%%:*}"
+              name="${pair#*:}"
+              cp "${src}" "${name}"
+              sha256sum "${name}" > "${name}.sha256"
+              cat "${name}.sha256"
+            done
           done
 
       # `release-*`, so the publish job's download collects it with the legs.

@@ -46,6 +46,7 @@ from repro_addon/fingerprint import sha256Hex
 import repro_addon/image_assemble
 import repro_addon/image_boot
 import repro_addon/image_layout
+from repro_addon/store_root import launcherBeside, SandboxLauncherName
 import repro_addon/key_material
 
 type
@@ -513,6 +514,13 @@ proc synthesiseImage*(o: InfraImageOptions): InfraImageResult =
   if elfArch != o.baseOs.arch:
     fail(o.addonBinary & " is an " & (if elfArch.len > 0: elfArch else: "unknown") &
       " binary; baseOs.arch is " & o.baseOs.arch)
+  # The static sandbox launcher the binary pins goes into the payload beside
+  # it, as the release publishes the set: the assembly's bootstrap installs
+  # both into the store prefix and refuses a binary without its launcher.
+  let launcher = launcherBeside(o.addonBinary)
+  if not fileExists(launcher):
+    fail("no " & SandboxLauncherName & " beside the add-on binary (" &
+      launcher & ")")
   if fileExists(o.output) or dirExists(o.output):
     fail("--output " & o.output & " already exists")
 
@@ -581,6 +589,8 @@ proc synthesiseImage*(o: InfraImageOptions): InfraImageResult =
       root.putFile(cmds, work / "empty", CloudInitDisabledMarker, 0o644, false)
     root.mkdirChain(AssemblyPayloadDir, 0o700, cmds, created)
     root.putFile(cmds, o.addonBinary, AssemblyPayloadDir / "repro", 0o755, false)
+    root.putFile(cmds, launcher, AssemblyPayloadDir / SandboxLauncherName,
+                 0o755, false)
     for (local, name) in payloadFiles:
       root.putFile(cmds, local, AssemblyPayloadDir / name, 0o600, false)
     if debs.len > 0:

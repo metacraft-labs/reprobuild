@@ -761,6 +761,11 @@ proc runPreflight*(inp: PreflightInputs): PreflightReport =
   # would stay.
   let sc = binaryStaticCheck(binary)
   result.add("addon-binary-static", sc.ok, sc.detail)
+  # Bootstrap installs the binary with the static sandbox launcher it pins
+  # (a linux.addOnTool wrapper execs it from the store prefix, beside the
+  # engine): refused here, before anything is written, when it is absent.
+  let lc = sandboxLauncherCheck(binary)
+  result.add("addon-sandbox-launcher", lc.ok, lc.detail)
 
   # Root: the add-on is installed by root, and only root can read the
   # facts below (PID 1's image, /var/lib).
