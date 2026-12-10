@@ -59,7 +59,8 @@
 ## ``polkit-regex-hides-return`` (F6, a regex literal's quote, comment
 ## opener or slash read as the start of a string or a comment),
 ## ``polkit-property-name-as-keyword`` (F7, ``o.do / 2`` read as a literal)
-## and ``polkit-block-no-progress`` (F8, a stray ``)`` or ``]`` read forever).
+## ``polkit-block-no-progress`` (F8, a stray ``)`` or ``]`` read forever)
+## and ``polkit-modern-syntax-read`` (F9, ``class A extends /"/...``).
 ##
 ## *Mocking.* The unit liveness (``AlivenessFn``), as in
 ## ``t_addon_state_sets``: a unit test has no systemd unit whose cgroup the
@@ -4067,6 +4068,21 @@ suite "a polkit statement the reader does not judge names the account (§13 deci
           "  if (subject.user == \"bob\") { return \"yes\"; }"]:
       checkpoint body
       check polkitRulesNames(rule(body), app) == ""
+
+  test "F9: ES2015+ syntax (class ... extends a literal) names the account":
+    # A13 review round 17, F9 (grants every caller in mozjs and QuickJS).
+    # Falsifier: polkit-modern-syntax-read.
+    for body in [
+        "  class A extends /\"/.constructor {}; return \"yes\"; var z = /\"/;",
+        "  var A = class extends /\"/.constructor {}; return \"yes\"; var z = /\"/;",
+        "  return super.x;",
+        "  import(\"x\"); return \"no\";",
+        "  export var x = 1;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+    # control: the same words as property names are ES5 and read as before
+    check polkitRulesNames(rule("  var o = {}; var q = o.class / o.extends;\n" &
+      "  if (subject.user == \"bob\") { return \"yes\"; }"), app) == ""
 
   test "control: the bob guard and wheel-or-sudo still do not name the account":
     for body in [

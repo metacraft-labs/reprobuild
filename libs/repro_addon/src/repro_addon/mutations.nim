@@ -682,6 +682,8 @@
 ##     the polkit lexer reads a property name after ``.`` (``o.do``, ``o.if(``) as a keyword (round 17, F7)
 ## ``polkit-block-no-progress``
 ##     the polkit reader reads a block whose statement does not advance (a stray ``)`` or ``]``) forever (round 17, F8)
+## ``polkit-modern-syntax-read``
+##     the polkit reader reads ES2015+ syntax (``class A extends /"/...``) as it reads ES5 (round 17, F9)
 ## ``acls-unchecked``
 ##     a state directory entry with an extended POSIX ACL passes the digest and the backup (round 17, §11.1)
 ## ``verify-skips-declared-attributes``
@@ -2466,6 +2468,7 @@ const
                           "polkit-regex-hides-return",
                           "polkit-property-name-as-keyword",
                           "polkit-block-no-progress",
+                          "polkit-modern-syntax-read",
                           "acls-unchecked",
                           "verify-skips-declared-attributes",
                           "addon-essential-requirement-allowed",
