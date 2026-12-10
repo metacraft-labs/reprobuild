@@ -103,12 +103,19 @@
 ## lease no worker knows of removes it the same way. A FIFO in the canary's
 ## TMPDIR holds the lease running, so the stop always lands mid-lease.
 ##
+## Then a lease whose root lies inside the worker's HIDDEN state (the worker
+## role's shape) creates directories from the root and resolves its own
+## path: every ancestor answers `mkdir` with EEXIST and `stat`s as a
+## directory, while the lease root's listing never names the neighbour
+## lease (on macOS the Seatbelt namespace group used to deny the ancestors'
+## metadata, so `stat` of them failed with EPERM).
+##
 ## MOCK POLICY — none. The "daemon" is the shipped `repro daemon serve`
 ## process; its control socket and state directory are the real ones.
 
 from repro_core/process_streams import drainStream
-import std/[asyncdispatch, asyncnet, nativesockets, net, os, osproc, posix, streams,
-            strtabs, strutils, times,
+import std/[asyncdispatch, asyncnet, nativesockets, net, os, osproc, posix, sequtils,
+            streams, strtabs, strutils, times,
             unittest]
 import repro_core/process_env
 
@@ -186,6 +193,78 @@ int main(int argc, char **argv) {
   int s = socket(AF_INET, SOCK_STREAM, 0);
   puts(s >= 0 && connect(s, (struct sockaddr *)&a, sizeof a) == 0 ?
     "EXFIL-OPEN" : "EXFIL-DENIED");
+  return 0;
+}
+"""
+
+const AncestorProbeSource = """
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+/* argv[1]: the lease directory; argv[2]: the lease root; argv[3]: the
+   hidden worker state; argv[4..]: the lease's ancestors below `/` (which,
+   like Nim's createDir, it never mkdirs: BSD answers EISDIR there). What a
+   program that creates directories from the root (Nim's createDir, a
+   mkdir -p that does not stat first) does. */
+static void list(const char *tag, const char *dir) {
+  DIR *d = opendir(dir);
+  if (d != NULL) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) printf("%s %s\n", tag, e->d_name);
+    closedir(d);
+  } else printf("%s-DENIED %s\n", tag, strerror(errno));
+}
+int main(int argc, char **argv) {
+  if (argc < 4) return 2;
+  for (int i = 4; i < argc; i++) {
+    struct stat st;
+    if (mkdir(argv[i], 0755) == 0) printf("CREATED %s\n", argv[i]);
+    else if (errno == EEXIST) printf("EEXIST %s\n", argv[i]);
+    else printf("MKDIR-ERR %s %s\n", strerror(errno), argv[i]);
+    if (stat(argv[i], &st) == 0 && S_ISDIR(st.st_mode))
+      printf("STAT-OK %s\n", argv[i]);
+    else printf("STAT-ERR %s %s\n", strerror(errno), argv[i]);
+  }
+  char wt[PATH_MAX], real[PATH_MAX];
+  snprintf(wt, sizeof wt, "%s/wt", argv[1]);
+  if (realpath(wt, real) != NULL) printf("REALPATH-OK %s\n", real);
+  else printf("REALPATH-ERR %s\n", strerror(errno));
+  /* mkdir -p from the root: every component, accepting only EEXIST. */
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/home/a/b", argv[1]);
+  int ok = 1;
+  for (char *p = path + 1; ok; p++) {
+    if (*p != '/' && *p != 0) continue;
+    char c = *p; *p = 0;
+    if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+      printf("CREATEDIR-ERR %s %s\n", strerror(errno), path); ok = 0;
+    }
+    *p = c;
+    if (c == 0) break;
+  }
+  if (ok) puts("CREATEDIR-OK");
+  /* Below the ancestors nothing is revealed: neither the metadata nor the
+     content of a neighbour lease or a daemon file. A metadata rule widened
+     from the ancestors' `literal`s to a `subpath` would show them here. */
+  char neighbour[PATH_MAX], secret[PATH_MAX];
+  struct stat nst;
+  snprintf(neighbour, sizeof neighbour, "%s/neighbour-lease", argv[2]);
+  snprintf(secret, sizeof secret, "%s/host.key", argv[3]);
+  if (stat(neighbour, &nst) == 0) puts("NEIGHBOUR-STAT-OK");
+  else printf("NEIGHBOUR-STAT-ERR %s\n", strerror(errno));
+  if (stat(secret, &nst) == 0) puts("SECRET-STAT-OK");
+  else printf("SECRET-STAT-ERR %s\n", strerror(errno));
+  FILE *f = fopen(secret, "r");
+  if (f != NULL) { puts("SECRET-OPEN-OK"); fclose(f); }
+  else printf("SECRET-OPEN-ERR %s\n", strerror(errno));
+  /* The listings: no neighbour lease, no daemon file is ever named. */
+  list("LISTED-ROOT", argv[2]);
+  list("LISTED-STATE", argv[3]);
   return 0;
 }
 """
@@ -1268,6 +1347,108 @@ int main(void) {
       waitFor sleepAsync(50)
       check exfilHits[] == 0                  # denied below the server
       exfil.close()
+
+  test "a lease creates directories from the root and stats its own path; its neighbours stay unnamed":
+    # The worker's lease root lies inside the daemon's
+    # hidden state, so on macOS the Seatbelt namespace group denied even the
+    # METADATA of the lease's own ancestors: `stat` and `realpath` of them
+    # failed with EPERM, and a program that creates directories from the
+    # root and confirms each EEXIST with a `stat` (Nim's `createDir`; the
+    # reprobuild engine stopped at `Failed to create '<base>/state/'`)
+    # could not write inside its own lease. The shape is the worker role's: the lease root under
+    # the worker's state, that state a hide path. Expected on both
+    # platforms: every ancestor below `/` answers `mkdir` with EEXIST and
+    # `stat`s as a directory (`/` itself is never created from: Nim's
+    # `createDir` skips it, and BSD answers EISDIR), the lease's path
+    # resolves, `mkdir -p` from the root creates inside the lease — and the
+    # listings of the lease root and of the hidden state never name the
+    # neighbour lease or a daemon file (macOS: listing denied; Linux: the
+    # new root holds only this lease's path). Neuter: drop the
+    # ancestor-metadata rule in `seatbeltProfile` (macOS 26.5: STAT-ERR and
+    # REALPATH-ERR "Operation not permitted").
+    let cc = ccPath()
+    let available = leaseConfinementAvailable()
+    check available.ok
+    check cc.len > 0
+    if available.ok and cc.len > 0:
+      let base = m7TestBase("repro-m7-ancestors")
+      defer: removeDir(base)
+      let tools = base / "tools"
+      createDir(tools)
+      writeFile(tools / "ancestor_probe.c", AncestorProbeSource)
+      check execCmdEx(quoteShellCommand([cc, "-o", tools / "ancestor_probe",
+        tools / "ancestor_probe.c"])).exitCode == 0
+      let state = base / "state"
+      let leaseRoot = state / "worker" / "leases"
+      let id = "ancestors"
+      let leaseDir = leaseRoot / id
+      createDir(leaseDir / "wt")
+      createDir(leaseRoot / "neighbour-lease")
+      createDir(state / "meta")
+      writeFile(state / "host.key", "secret")
+      # Resolved, as the kernel and Seatbelt see them (macOS's temp dir is
+      # under the `/var` -> `/private/var` link).
+      let realLease = expandFilename(leaseDir)
+      let ancestors = leaseAncestors(realLease)
+      let roots = (when defined(macosx):
+          (@["/usr", "/bin", "/System", "/Library", "/private/etc",
+             "/private/var/db/timezone", "/nix/store"],
+           @["/usr/bin", "/bin", "/usr/libexec", "/nix/store"])
+        else:
+          (@["/usr", "/bin", "/lib", "/lib64", "/etc", "/nix/store"],
+           @["/usr/bin", "/bin", "/usr/lib", "/lib", "/lib64", "/nix/store"]))
+      let spec = LeaseSpec(leaseId: id, leaseRoot: leaseRoot,
+        leaseDir: leaseDir, metaDir: state / "meta" / id,
+        cwd: leaseDir / "wt",
+        argv: @["/bin/sh", "-c", "\"$TOOL\" \"$@\" > out.txt", "sh",
+          realLease, expandFilename(leaseRoot), expandFilename(state)] &
+          ancestors[1 .. ^1],
+        env: @[("PATH", "/usr/bin:/bin"), ("TOOL", tools / "ancestor_probe"),
+          ("HOME", leaseDir / "home"), ("TMPDIR", leaseDir / "tmp")],
+        readRoots: roots[0] & @[tools],
+        closureRoots: roots[1] & @[tools],
+        hidePaths: @[state],
+        layers: availableLeaseLayers().layers, timeoutMs: 60_000)
+      let outcome = waitFor runLease(spec)
+      let outPath = leaseDir / "wt" / "out.txt"
+      let output = if fileExists(outPath): readFile(outPath) else: ""
+      checkpoint("started=" & $outcome.started & " error=" & outcome.error &
+        " exit=" & $outcome.exitCode & "\n" & output & "reports=" &
+        $outcome.reports)
+      check outcome.started
+      let lines = output.splitLines
+      check ancestors[0] == "/"
+      check ancestors.len >= 5     # / ... state, worker, leases
+      for a in ancestors[1 .. ^1]:
+        check ("EEXIST " & a) in lines
+        check ("STAT-OK " & a) in lines
+      check ("REALPATH-OK " & realLease / "wt") in lines
+      check "CREATEDIR-OK" in lines
+      check dirExists(leaseDir / "home" / "a" / "b")
+      # Nothing below the ancestors: a neighbour lease and a daemon file
+      # neither stat nor open (macOS: denied; Linux: absent from the new
+      # root). Each probe must have run and reported its error.
+      check "NEIGHBOUR-STAT-OK" notin lines
+      check "SECRET-STAT-OK" notin lines
+      check "SECRET-OPEN-OK" notin lines
+      check lines.anyIt(it.startsWith("NEIGHBOUR-STAT-ERR "))
+      check lines.anyIt(it.startsWith("SECRET-STAT-ERR "))
+      check lines.anyIt(it.startsWith("SECRET-OPEN-ERR "))
+      # The listings ran, and name nothing but the lease itself.
+      check lines.anyIt(it.startsWith("LISTED-ROOT"))
+      check lines.anyIt(it.startsWith("LISTED-STATE"))
+      when defined(macosx):
+        check lines.anyIt(it.startsWith("LISTED-ROOT-DENIED "))
+        check lines.anyIt(it.startsWith("LISTED-STATE-DENIED "))
+      for line in lines:
+        if line.startsWith("LISTED-ROOT "):
+          check line in ["LISTED-ROOT .", "LISTED-ROOT ..", "LISTED-ROOT " & id]
+      check "LISTED-ROOT neighbour-lease" notin lines
+      check "LISTED-STATE meta" notin lines
+      check "LISTED-STATE host.key" notin lines
+      for line in lines:
+        check not line.startsWith("CREATED ")
+      discard cleanupLease(spec)
 
   test "the Seatbelt wrapper starts the action under any POSIX sh and passes it no descriptor above 2":
     ## reprobuild-pm issues/2026-11-11-seatbelt-lease-wrapper-exits-under-dash-

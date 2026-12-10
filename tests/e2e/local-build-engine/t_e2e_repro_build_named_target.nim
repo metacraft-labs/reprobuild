@@ -216,7 +216,18 @@ suite "t_e2e_repro_build_named_target":
     # action-cache key parity check below is an apples-to-apples
     # comparison: any reused cache entry must have been deposited by
     # the previous run against the SAME on-disk cache scope.
-    let projectRoot = tempRoot / "project"
+    #
+    # The SAME spelling, too. A process edge that is not relocatable keys
+    # its cwd's path and its argv in its weak fingerprint, and the engine
+    # does not resolve symlinks in a path it is given. The second run below
+    # reaches the project through its working directory, which the OS
+    # reports resolved: on macOS ``createTempDir`` returns
+    # ``/var/folders/...`` and ``getcwd`` ``/private/var/...``. Handing the
+    # first run the unresolved spelling compared two spellings rather than
+    # two selector forms, and the name-form run missed on macOS for that
+    # reason alone. Off macOS, setting ``TMPDIR`` to a symlinked directory
+    # reproduces that mismatch if this line goes back to ``tempRoot``.
+    let projectRoot = expandFilename(tempRoot) / "project"
     createDir(projectRoot / "src")
     writeFile(projectRoot / "src" / "main.txt", "main v1\n")
     writeNamedTargetProject(projectRoot / "reprobuild.nim")

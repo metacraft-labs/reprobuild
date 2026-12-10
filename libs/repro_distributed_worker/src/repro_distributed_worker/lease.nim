@@ -99,7 +99,11 @@
 ## no unprivileged way to run the lease as another user; that is a recorded
 ## deviation in `Distributed-Execution-Threat-Model.md` (exit condition: a
 ## VM-grade boundary through Virtualization.framework, or a dedicated lease
-## user provisioned by M6).
+## user provisioned by M6). The Seatbelt namespace group hides the lease
+## root and the daemon state, which contain the lease's own directory; it
+## re-allows the METADATA (never the listing or content) of exactly the
+## lease's ancestors, so `mkdir -p` from the root and `stat`/`realpath` of
+## its own path work inside the lease as they do in the Linux new root.
 
 import std/[algorithm, asyncdispatch, asyncnet, json, nativesockets, net, os,
             osproc, streams, strtabs, strutils, tables, times]
@@ -622,6 +626,17 @@ proc realOrSelf(p: string): string =
   ## Seatbelt matches resolved paths (`/tmp` is `/private/tmp` on macOS).
   try: expandFilename(p) except OSError: p
 
+proc leaseAncestors*(leaseDir: string): seq[string] =
+  ## Every proper ancestor of `leaseDir`, from the root down, normalized and
+  ## without a trailing separator (`/a/b/c` -> `/`, `/a`, `/a/b`). The
+  ## Seatbelt profile reveals exactly these directories' metadata.
+  var leaf = leaseDir.normalizedPath
+  while leaf.len > 1 and leaf.endsWith('/'): leaf.setLen(leaf.len - 1)
+  for a in parentDirs(leaf, fromRoot = true, inclusive = false):
+    var d = a.normalizedPath
+    while d.len > 1 and d.endsWith('/'): d.setLen(d.len - 1)
+    if d.len > 0 and d notin result: result.add(d)
+
 proc seatbeltProfile*(spec: LeaseSpec; forwarderPorts: seq[int]): string =
   ## The SBPL for `spec`. Later rules take precedence over earlier ones, so
   ## each layer is a broad deny followed by its narrow re-allow, and the
@@ -681,6 +696,25 @@ proc seatbeltProfile*(spec: LeaseSpec; forwarderPorts: seq[int]): string =
         sbplString(realOrSelf(h)) & ") " & tag & ")\n")
     p.add("(allow file-read* file-read-data file-write* (subpath " & own & ")" & stdio &
       ")\n")
+    # The lease's own ANCESTORS: the denies above cover `<leaseRoot>` and
+    # the hidden daemon state, and the lease directory lies beneath both,
+    # so without this `stat` and `realpath` of the lease's own ancestors
+    # failed with EPERM. Nim's `createDir`, which confirms an EEXIST from
+    # `mkdir` by `stat`ing the directory, stopped at the first hidden
+    # ancestor (measured on macOS 26.5). Metadata ONLY, of exactly those
+    # directories (`literal`, not `subpath`): it says that directories
+    # the lease already knows from its own path exist. Their listings and
+    # content stay denied, so no neighbour lease's name and no daemon file
+    # is read — the Linux new root likewise holds these directories. The
+    # metadata does show their entry counts and change times (how many
+    # neighbour leases exist and when they come and go, and when the daemon
+    # creates or renames a file in its state directory): a residual the
+    # threat model records under C30/G8, trusted profile only.
+    var ancestors = ""
+    for a in leaseAncestors(realOrSelf(spec.leaseDir)):
+      ancestors.add(" (literal " & sbplString(a) & ")")
+    if ancestors.len > 0:
+      p.add("(allow file-read-metadata" & ancestors & ")\n")
   if llLandlock in spec.layers:
     # Last word on writes beneath the input artifacts and the develop
     # siblings (they lie inside the lease, which the groups above

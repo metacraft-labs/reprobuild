@@ -587,7 +587,7 @@ libs/repro_deploy_agent/tests/t_repro_deploy_agent_unsupported_base_is_operator_
 libs/repro_deploy_agent/tests/t_repro_https_cache_end_to_end.nim	nim	1
 libs/repro_distributed_worker/tests/t_declared_output_read_refuses_a_hard_linked_file.nim	nim	2
 libs/repro_distributed_worker/tests/t_lease_floor_probe_matches_what_a_lease_maps.nim	nim	3
-libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim	nim	11
+libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim	nim	12
 libs/repro_distributed_worker/tests/t_signer_closes_after_its_early_returns.nim	nim	1
 libs/repro_dsl_stdlib/tests/t_addon_apt_closure.nim	nim	50
 libs/repro_dsl_stdlib/tests/t_addon_apt_closure_runs_its_alternatives.nim	nim	1
@@ -2406,7 +2406,7 @@ tests/integration/t_every_selector_spelling_plans_the_certificates_its_build_mat
 tests/integration/t_evidence_publish_verb_and_lock_flag_on_test_sharding.nim	nim	1
 tests/integration/t_execute_edge_gives_tests_a_usable_path.nim	nim	3
 tests/integration/t_executed_binary_is_a_recorded_input.nim	nim	19
-tests/integration/t_execution_lease_confinement.nim	nim	10
+tests/integration/t_execution_lease_confinement.nim	nim	11
 tests/integration/t_exit_codes_are_documented_and_stable.nim	nim	6
 tests/integration/t_ext_repro_action_rows.nim	nim	2
 tests/integration/t_ext_test_execution_rows.nim	nim	3

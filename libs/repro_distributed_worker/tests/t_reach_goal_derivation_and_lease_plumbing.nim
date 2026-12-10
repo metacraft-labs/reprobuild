@@ -520,6 +520,64 @@ suite "repro_distributed_worker: requests, derivation, lease plumbing":
     elif defined(macosx):
       check isolationLevelOf(LeaseSpec(layers: DefaultLeaseLayers)) == "macos-seatbelt"
 
+  test "the Seatbelt namespace group reveals the metadata of exactly the lease's ancestors":
+    # The namespace group denies `file-read*` beneath
+    # the lease root and every hide path, and the lease directory lies
+    # beneath both, so `stat` of an existing ancestor failed with EPERM, and
+    # Nim's `createDir`, which confirms an EEXIST from `mkdir` with a `stat`,
+    # could not create anything beneath it. The profile
+    # must re-allow, AFTER those denies (later rules win), the metadata of
+    # each ancestor — as `literal`s, never a `subpath`, and never their
+    # content or listing. The paths do not exist, so `realOrSelf` keeps
+    # them as written on every host. The behaviour itself (mkdir/stat in a
+    # real lease) is `t_execution_lease_confinement`.
+    # POSIX paths only: on Windows `/` joins and `normalizedPath` give
+    # backslashes, and the Seatbelt profile is macOS-only anyway.
+    when defined(posix):
+      let base = "/nonexistent-repro-seatbelt-test"
+      let leaseRoot = base / "state" / "worker" / "leases"
+      let spec = LeaseSpec(leaseId: "l1", leaseRoot: leaseRoot,
+        leaseDir: leaseRoot / "l1", metaDir: base / "state" / "meta" / "l1",
+        cwd: leaseRoot / "l1" / "wt", argv: @["/bin/sh"],
+        hidePaths: @[base / "state"], layers: {llNamespace, llLandlock, llFloor})
+      let profile = seatbeltProfile(spec, @[])
+      checkpoint(profile)
+      let ancestors = @["/", base, base / "state", base / "state" / "worker",
+        leaseRoot]
+      check leaseAncestors(spec.leaseDir) == ancestors
+      check leaseAncestors(spec.leaseDir & "/") == ancestors
+      check leaseAncestors("/x") == @["/"]
+      var rule = "(allow file-read-metadata"
+      for a in ancestors: rule.add(" (literal \"" & a & "\")")
+      rule.add(")\n")
+      let at = profile.find(rule)
+      check at >= 0
+      # After both denies of the namespace group (the lease root's and the
+      # hidden state's): Seatbelt gives the later rule precedence.
+      let denyRoot = profile.find("(deny file-read* file-read-data file-write* " &
+        "(subpath \"" & leaseRoot & "\")")
+      let denyState = profile.find("(deny file-read* file-read-data file-write* " &
+        "(subpath \"" & base / "state" & "\")")
+      check denyRoot >= 0
+      check denyState >= 0
+      check at > denyRoot
+      check at > denyState
+      # Nothing beyond metadata reaches an ancestor after the namespace group:
+      # no later rule names one as a `subpath` (that would reveal the
+      # neighbours) or as a `literal` in anything but the metadata rule.
+      let after = if denyRoot >= 0: profile[denyRoot .. ^1] else: ""
+      for a in ancestors[1 .. ^1]:
+        for line in after.splitLines:
+          if ("(subpath \"" & a & "\")") in line:
+            check line.startsWith("(deny ")
+          if ("(literal \"" & a & "\")") in line:
+            check line.startsWith("(allow file-read-metadata ")
+      # Without the namespace group nothing hides the ancestors, and the rule
+      # is not emitted.
+      var noNs = spec
+      noNs.layers = {llLandlock, llFloor}
+      check "file-read-metadata" notin seatbeltProfile(noNs, @[])
+
   test "EVID-6 (trusted local stores): a local log is allow-listed, owner-only, rotated and deleted":
     check evid6LocalLog()
 

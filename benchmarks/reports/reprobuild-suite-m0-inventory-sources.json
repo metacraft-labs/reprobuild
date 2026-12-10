@@ -6696,7 +6696,7 @@
             "d",
             "tools"
           ],
-          "line": 420,
+          "line": 499,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6713,7 +6713,7 @@
             "d",
             "tools"
           ],
-          "line": 450,
+          "line": 529,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6730,7 +6730,7 @@
             "d",
             "tools"
           ],
-          "line": 811,
+          "line": 890,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6747,7 +6747,7 @@
             "d",
             "tools"
           ],
-          "line": 820,
+          "line": 899,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6764,7 +6764,7 @@
             "d",
             "tools"
           ],
-          "line": 861,
+          "line": 940,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6781,7 +6781,7 @@
             "d",
             "tools"
           ],
-          "line": 880,
+          "line": 959,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6798,7 +6798,7 @@
             "d",
             "tools"
           ],
-          "line": 943,
+          "line": 1022,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6815,7 +6815,7 @@
             "d",
             "tools"
           ],
-          "line": 953,
+          "line": 1032,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6832,7 +6832,7 @@
             "d",
             "tools"
           ],
-          "line": 1178,
+          "line": 1257,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
@@ -6849,12 +6849,46 @@
             "d",
             "tools"
           ],
-          "line": 1188,
+          "line": 1267,
           "path": "tests/integration/t_execution_lease_confinement.nim",
           "patterns": [
             "cc"
           ],
           "snippet": "check execCmdEx(quoteShellCommand([cc, \"-o\", tools / \"deny_probe\","
+        },
+        {
+          "assignedCommandVariable": "cc",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "base",
+            "cc",
+            "d",
+            "tools"
+          ],
+          "line": 1369,
+          "path": "tests/integration/t_execution_lease_confinement.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "let cc = ccPath()"
+        },
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "base",
+            "cc",
+            "d",
+            "tools"
+          ],
+          "line": 1379,
+          "path": "tests/integration/t_execution_lease_confinement.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "check execCmdEx(quoteShellCommand([cc, \"-o\", tools / \"ancestor_probe\","
         }
       ],
       "source": "tests/integration/t_execution_lease_confinement.nim"
@@ -21032,7 +21066,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 11,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -54426,7 +54460,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_execution_lease_confinement.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
