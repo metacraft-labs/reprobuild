@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23534,
-      "suite": 5534
+      "case": 23554,
+      "suite": 5537
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28033,
+      "nim-unittest": 28056,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29068,
+    "itemsTotal": 29091,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23534,
-    "casesAddressableThroughTheSurface": 22206,
+    "caseItemsInCatalog": 23554,
+    "casesAddressableThroughTheSurface": 22226,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23502,
+    "distinctCaseIdentities": 23522,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3543,
-      "compared": 3552,
+      "agree": 3544,
+      "compared": 3553,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3552,
+    "sourcesAddressableThroughTheSurface": 3553,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3560,
-    "trackedStaticCaseCount": 22622
+    "trackedNimSuiteSources": 3561,
+    "trackedStaticCaseCount": 22642
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1822,6 +1822,7 @@
     "libs/repro_remix/tests/t_remix_interest_and_popularity_event_integrity.nim",
     "libs/repro_remix/tests/t_remix_lowering_writes_patched_recipes.nim",
     "libs/repro_remix/tests/t_remix_manifest_canonical_roundtrip_and_identity.nim",
+    "libs/repro_remix/tests/t_remix_manifest_field_rules.nim",
     "libs/repro_remix/tests/t_remix_negative_safety_blocks_all_install_paths.nim",
     "libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim",
     "libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim",
