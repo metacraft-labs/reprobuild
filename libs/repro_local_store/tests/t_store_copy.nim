@@ -577,3 +577,16 @@ suite "repro store copy: links resolved as the kernel resolves them":
       expect StoreCopyError:
         discard f.copyOf(@[a1b.relativePath])
       check indexedPaths(f.dst).len == 0
+
+suite "repro store copy: the destination root names the closure":
+
+  test "the same closure in any order lands under the same root":
+    var a, b, c: PrefixIdBytes
+    for i in 0 ..< 32:
+      a[i] = 0x11; b[i] = 0x22; c[i] = 0x33
+    let forward = closureRootId([a, b, c])
+    check forward.startsWith(CopyRootPrefix)
+    check closureRootId([c, a, b]) == forward
+    check closureRootId([b, c, a]) == forward
+    # A different closure is a different root.
+    check closureRootId([a, b]) != forward

@@ -58,5 +58,24 @@ suite "M3 — an installed path resolves to its owning prefix":
     check not store.prefixOwningPath(
       tmp / "store" / "prefixes" / "hello" / "9.9-forged" / "x").found
 
+  test "of two indexed prefixes on a path, the deepest owns it":
+    # The owner is the DEEPEST indexed prefix among the path's ancestors,
+    # not the first one found walking down from the store root.
+    proc idOf(seed: byte): PrefixIdBytes =
+      for i in 0 ..< 32: result[i] = seed
+    let outerRel = "prefixes/nested/1.0-outer"
+    let innerRel = outerRel & "/lib/inner"
+    createDir(tmp / "store" / innerRel)
+    writeFile(tmp / "store" / innerRel / "data", "inner")
+    writeFile(tmp / "store" / outerRel / "top", "outer")
+    for (seed, rel) in [(byte(0xA1), outerRel), (byte(0xB2), innerRel)]:
+      check store.insertPrefixOrIgnore(PrefixRow(prefixId: idOf(seed),
+        packageName: "nested", version: "1.0", realizedPath: rel,
+        adapter: "path", receiptDigest: idOf(seed), createdAtUnix: 1))
+    let innerOwner = store.prefixOwningPath(tmp / "store" / innerRel / "data")
+    let outerOwner = store.prefixOwningPath(tmp / "store" / outerRel / "top")
+    check innerOwner.row.prefixId == idOf(0xB2)
+    check outerOwner.row.prefixId == idOf(0xA1)
+
   store.close()
   try: removeDir(extendedPath(tmp)) except OSError: discard

@@ -934,3 +934,16 @@ suite "store bundle import applies no special or group- or world-write bit":
       # The permission bits the archive grants are kept, write excepted.
       check fileMode == 0o755
       check dirMode == 0o755
+
+suite "store bundle import refuses another repro's bundle":
+
+  test "the same version from another source revision is refused":
+    let local = BundleProducer(version: "1.2.3", revision: "aaaaaaa")
+    checkProducer(BundleProducer(version: "1.2.3", revision: "aaaaaaa"),
+      local)
+    expect StoreBundleError:
+      checkProducer(BundleProducer(version: "1.2.3", revision: "bbbbbbb"),
+        local)
+    expect StoreBundleError:
+      checkProducer(BundleProducer(version: "1.2.4", revision: "aaaaaaa"),
+        local)

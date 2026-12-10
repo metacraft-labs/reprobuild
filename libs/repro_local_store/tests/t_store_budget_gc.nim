@@ -169,6 +169,18 @@ suite "root TTL expiry":
     check f.store.expireRoots(now = t0 + 1000 * Day).len == 0
     check f.store.listAudit().anyIt(it.action == "expire" and "job" in it.reason)
 
+  test "a TTL elapses at exactly created_at + ttl, not a second later":
+    var f = openFixture("ttl-boundary")
+    defer: closeFixture(f)
+    let held = f.realize("held")
+    f.store.registerRoot("job", rkSession, ttlSeconds = 60)
+    f.store.attachPrefixToRoot("job", held)
+    let t0 = f.store.listRoots().filterIt(it.rootId == "job")[0].createdAtUnix
+    check f.store.expireRoots(now = t0 + 59).len == 0
+    check f.store.rootsHolding(held) == @["job"]
+    check f.store.expireRoots(now = t0 + 60) == @["job"]
+    check f.store.rootsHolding(held).len == 0
+
   test "plain gc honours an elapsed TTL":
     var f = openFixture("ttl-gc")
     defer: closeFixture(f)
@@ -217,6 +229,37 @@ suite "budget gc":
     check f.indexed(c)
     check f.indexed(held)
     check not r.unreachable
+
+  test "a referenced prefix is a candidate only once its last referrer has gone":
+    var f = openFixture("lru-references")
+    defer: closeFixture(f)
+    let now = getTime().toUnix
+    let lib = f.realize("lib")
+    let user = f.realize("user")
+    f.ageCreation(lib, now - 10 * Day) # the oldest, but referenced
+    f.ageCreation(user, now - 5 * Day)
+    check f.store.recordPrefixReference(user, lib)
+    let all = budgetGc(f.storeRoot, BudgetGcPolicy(budgetBytes: 1,
+      targetBytes: 1, keepRecentSeconds: Day, nowUnix: now, dryRun: true))
+    # Freeing about one prefix: the plan takes the referrer, never the
+    # prefix it still references.
+    let plan = budgetGc(f.storeRoot, BudgetGcPolicy(
+      budgetBytes: all.bytesBefore - 1,
+      targetBytes: all.bytesBefore - 64 * KiB - 1024, keepRecentSeconds: Day,
+      nowUnix: now, dryRun: true))
+    checkpoint(renderBudgetGcText(plan, f.storeRoot))
+    check plan.evicted.len >= 1
+    check plan.evicted[0].id.contains("/user/")
+    # Over the whole budget, the referrer goes first and then what it kept,
+    # and nothing is refused on the way.
+    let r = budgetGc(f.storeRoot, BudgetGcPolicy(budgetBytes: 1,
+      targetBytes: 1, keepRecentSeconds: Day, nowUnix: now, graceSeconds: 1))
+    checkpoint(renderBudgetGcText(r, f.storeRoot))
+    check r.refusedPrefixes == 0
+    check r.evicted.len == 2
+    check r.evicted[0].id.contains("/user/")
+    check r.evicted[1].id.contains("/lib/")
+    check not f.indexed(user) and not f.indexed(lib)
 
   test "under budget nothing goes":
     var f = openFixture("under")
@@ -337,3 +380,34 @@ suite "budget gc":
     check fileExists(f.blobPath(blob))
     check r.evicted.len == 0
     cache.closeShmTier()
+
+suite "prefix references keep what they name":
+
+  test "a single referrer makes a named collection refuse, naming it":
+    var f = openFixture("ref-refuse")
+    defer: closeFixture(f)
+    let user = f.realize("user")
+    let lib = f.realize("lib")
+    check f.store.recordPrefixReference(user, lib)
+    let refused = f.store.gcPrefix(lib, graceSeconds = 0)
+    check refused.refused
+    check refused.holdingRoots.len == 0
+    check refused.referencedBy == @[f.store.lookupPrefix(user).row.realizedPath]
+    check f.indexed(lib)
+    # Once the referrer is gone the same request collects it.
+    check not f.store.gcPrefix(user, graceSeconds = 0).refused
+    check not f.store.gcPrefix(lib, graceSeconds = 0).refused
+    check not f.indexed(lib)
+
+  test "one gc run collects a referrer and then what only it referenced":
+    var f = openFixture("ref-cascade")
+    defer: closeFixture(f)
+    let user = f.realize("user")
+    let lib = f.realize("lib")
+    let base = f.realize("base")
+    check f.store.recordPrefixReference(user, lib)
+    check f.store.recordPrefixReference(lib, base)
+    discard f.store.gc(graceSeconds = 0)
+    check not f.indexed(user)
+    check not f.indexed(lib)
+    check not f.indexed(base)

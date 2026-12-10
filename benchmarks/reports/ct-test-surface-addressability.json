@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23534,
-      "suite": 5534
+      "case": 23545,
+      "suite": 5539
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28033,
+      "nim-unittest": 28049,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29068,
+    "itemsTotal": 29084,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23534,
-    "casesAddressableThroughTheSurface": 22206,
+    "caseItemsInCatalog": 23545,
+    "casesAddressableThroughTheSurface": 22217,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23502,
+    "distinctCaseIdentities": 23513,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3543,
-      "compared": 3552,
+      "agree": 3545,
+      "compared": 3554,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3552,
+    "sourcesAddressableThroughTheSurface": 3554,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3560,
-    "trackedStaticCaseCount": 22622
+    "trackedNimSuiteSources": 3562,
+    "trackedStaticCaseCount": 22633
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1391,6 +1391,7 @@
     "libs/repro_interface_artifacts/tests/test_provisioning_selection_from_lock.nim",
     "libs/repro_launch_plan/tests/t_codec_smoke.nim",
     "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
+    "libs/repro_local_store/tests/t_a_corrupt_store_index_is_refused_on_open.nim",
     "libs/repro_local_store/tests/t_a_prefix_an_older_build_named_is_found_where_it_lies.nim",
     "libs/repro_local_store/tests/t_absent_store_inputs_skip_revalidation.nim",
     "libs/repro_local_store/tests/t_action_output_sidecar.nim",
@@ -1436,6 +1437,7 @@
     "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
     "libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim",
     "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
+    "libs/repro_local_store/tests/t_store_root_precedence.nim",
     "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
     "libs/repro_local_store/tests/t_tar_member_listing.nim",
     "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
