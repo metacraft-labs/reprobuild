@@ -87,6 +87,9 @@ proc goodInput(): EffectiveInput =
     denied: toHashSet(["memfd_create", "mount"]), partialShow: true)
   result.uidOf = proc (n: string): int = (if n == "root": 0 else: 1000)
   result.groupsOf = proc (n: string): seq[string] = @[n]
+  # No group names a dynamic user here (the groups that name a name no
+  # account has: ``memberGroupsOf``).
+  result.memberGroupsOf = proc (n: string): seq[string] = @[]
   result.inspectFile = proc (p: string): string =
     (if p.startsWith("/etc/shadow"): "it is not readable by every user" else: "")
   result.gidOf = proc (g: string): int =
@@ -122,7 +125,8 @@ suite "round 4: the effective-unit check is the authority":
     e = goodInput()
     e.show["SupplementaryGroups"] = "disk"
     check "privileged group disk" in problemsOf(e)
-    # A dynamic user is in no group /etc/group names.
+    # A dynamic user holds the groups that name it (``memberGroupsOf``,
+    # none here), not a static account's (``groupsOf``).
     e = goodInput()
     e.show["DynamicUser"] = "yes"
     e.uidOf = proc (n: string): int = -1   # "a" is not a static account here

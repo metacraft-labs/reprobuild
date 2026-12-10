@@ -700,20 +700,21 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
   # 7, finding 6): `passwd.user` `groups` and `passwd.group` `members`.
   # The resolver knows their gids only for groups the profile creates, so
   # they are judged by name here; the effective half judges them by gid.
+  # A dynamic user's as well: systemd gives it the groups that name it
+  # (``service_account``).
   when not mutated("profile-memberships-ignored"):
-    if not a.dynamicUser:
-      for o in p.resources:
-        var g = ""
-        if o.kind == srkPasswdUser and o.puName == a.user:
-          for gn in o.puGroups:
-            if gn in PrivilegedGroups or gn == "root": g = gn
-        elif o.kind == srkPasswdGroup and a.user in o.pgMembers and
-            (o.pgName in PrivilegedGroups or o.pgName == "root"):
-          g = o.pgName
-        if g.len > 0:
-          return "the profile puts the service's account " & a.user &
-            " in the privileged group " & g & " (" & o.address & "); a " &
-            "floored unit may not (only \"serviceFloor: <why>\" allows it)"
+    for o in p.resources:
+      var g = ""
+      if o.kind == srkPasswdUser and o.puName == a.user:
+        for gn in o.puGroups:
+          if gn in PrivilegedGroups or gn == "root": g = gn
+      elif o.kind == srkPasswdGroup and a.user in o.pgMembers and
+          (o.pgName in PrivilegedGroups or o.pgName == "root"):
+        g = o.pgName
+      if g.len > 0:
+        return "the profile puts the service's account " & a.user &
+          " in the privileged group " & g & " (" & o.address & "); a " &
+          "floored unit may not (only \"serviceFloor: <why>\" allows it)"
   ""
 
 proc parseAddOnUserProfile*(text: string): SystemProfile =
@@ -849,14 +850,15 @@ proc waivedAccountPrivilege(p: SystemProfile; r: SystemResource): string =
   for n in names:
     if n in PrivilegedGroups and not (n == a.group and a.dynamicGroup):
       return "runs in the privileged group " & n
-  if not a.dynamicUser:
-    for o in p.resources:
-      if o.kind == srkPasswdUser and o.puName == a.user:
-        for gn in o.puGroups:
-          if gn in PrivilegedGroups: return "runs in the privileged group " & gn
-      elif o.kind == srkPasswdGroup and a.user in o.pgMembers and
-          o.pgName in PrivilegedGroups:
-        return "runs in the privileged group " & o.pgName
+  # The memberships the profile gives the account, a dynamic user's as
+  # well (``floorAccountRefusal``).
+  for o in p.resources:
+    if o.kind == srkPasswdUser and o.puName == a.user:
+      for gn in o.puGroups:
+        if gn in PrivilegedGroups: return "runs in the privileged group " & gn
+    elif o.kind == srkPasswdGroup and a.user in o.pgMembers and
+        o.pgName in PrivilegedGroups:
+      return "runs in the privileged group " & o.pgName
   if not a.known:
     return "runs as an account the profile does not show unprivileged (" &
       a.unknown.join("; ") & ")"
@@ -3628,7 +3630,8 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
       var e = EffectiveInput(unit: name, rendered: rendered,
         version: r.suFloorVersion, exceptions: r.suFloorExceptions,
         fragment: unitPath(r.suName), denied: denied, uidOf: systemUid,
-        groupsOf: systemGroups, gidOf: systemGid, ownUnits: ownUnits,
+        groupsOf: systemGroups, gidOf: systemGid,
+        memberGroupsOf: systemMemberGroups, ownUnits: ownUnits,
         limitCeilings: limits, storeObjects: owned, ownFiles: ownFiles,
         adoptedFiles: adopted, startsOf: startsOf, conflictsOf: conflictsOf,
         orderedBeforeOf: orderedBeforeOf, createdDirs: created, ledgerDirs: ledgerDirs,

@@ -92,6 +92,9 @@ proc goodInput(): EffectiveInput =
     of "a", "admx": 1000
     else: -1
   result.groupsOf = proc (n: string): seq[string] = @[n]
+  # No group names a dynamic user here (the groups that name a name no
+  # account has: ``memberGroupsOf``).
+  result.memberGroupsOf = proc (n: string): seq[string] = @[]
   result.gidOf = proc (g: string): int =
     case g
     of "root", "toor": 0

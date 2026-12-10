@@ -541,6 +541,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"addon-drill-findings-\" & $getCur..."),
   TestSpec(
+    source: "libs/repro_addon/tests/t_addon_dynamic_user_groups.nim",
+    binary: "build/test-bin/t_addon_dynamic_user_groups",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let dynUnit = unitStanza(\"dynsvc.service\", \"DynamicUser=yes\\..."),
+  TestSpec(
     source: "libs/repro_addon/tests/t_addon_egress_control_proves_the_observer.nim",
     binary: "build/test-bin/t_addon_egress_control_proves_the_observer",
     defines: @[],

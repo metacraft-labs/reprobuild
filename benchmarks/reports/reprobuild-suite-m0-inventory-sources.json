@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3536,
+    "nimTestBinaries": 3537,
     "pureUnitConsolidationGroups": 106,
-    "pureUnitTests": 895,
+    "pureUnitTests": 894,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3601
+    "testEntries": 3602
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2021,8 +2021,8 @@
     "classificationCounts": {
       "graph-fixture": 33,
       "integration": 2027,
-      "platform/destructive": 218,
-      "pure unit": 895,
+      "platform/destructive": 220,
+      "pure unit": 894,
       "unclassified": 428
     },
     "graphOwnedTestArtifacts": [
@@ -2255,9 +2255,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3536,
+    "nimTestBinaryCount": 3537,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3601
+    "testEntryCount": 3602
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10717,6 +10717,24 @@
       "source": "libs/repro_addon/tests/t_addon_drill_findings.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_dynamic_user_groups",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_infra"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_dynamic_user_groups.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -24497,8 +24515,8 @@
     },
     {
       "binary": "build/test-bin/t_service_account",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -24508,8 +24526,8 @@
       "owner": "libs/repro_infra",
       "requiresReproBinary": false,
       "source": "libs/repro_infra/tests/t_service_account.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 25,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 34,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

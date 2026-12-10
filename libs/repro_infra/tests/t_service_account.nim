@@ -1,9 +1,10 @@
 ## The account a systemd service runs as (``repro_infra/service_account``),
 ## resolved as systemd resolves it: specifiers, instance names, a static
 ## account winning over ``DynamicUser=yes`` (for the user and the group),
-## uid aliases, ``/etc/group`` memberships, and the accounts a profile
-## creates. Falsified by the build ``-d:reproAddonMutation=account-as-written``
-## (the account taken as written), which must turn this test red.
+## uid aliases, ``/etc/group`` memberships (a dynamic user's as well), and
+## the accounts a profile creates. Falsified by the build
+## ``-d:reproAddonMutation=account-as-written`` (the account taken as
+## written), which must turn this test red.
 ##
 ## No mocks: real ``passwd``/``group`` files in a scratch root and the real
 ## profile parser. The systemd behaviour each case encodes is cited in the
@@ -11,9 +12,10 @@
 ## add-on VM gate measures the two that decide reach (``DynamicUser=yes``
 ## with ``User=root``, ``User=%i`` on an instance) on a real systemd.
 
-import std/[os, unittest]
+import std/[os, strutils, unittest]
 
 import repro_infra
+import repro_infra/systemd_values
 from repro_test_support import testCaseScratchSlug
 
 let root = getTempDir() / ("t_service_account" & testCaseScratchSlug())
@@ -226,3 +228,87 @@ suite "what systemd would find through NSS (round 5)":
     check a.known and a.userIsRoot and not a.dynamicUser
     let b = res("", "", dyn = true, unit = "svc@foo.service")
     check b.known and b.uid == 1003 and not b.dynamicUser
+
+suite "a dynamic user's groups (initgroups)":
+  # systemd sets a DynamicUser=yes service's supplementary groups with
+  # initgroups(3) for the dynamic user's name and adds SupplementaryGroups=
+  # (systemd.exec(5) SupplementaryGroups=: "does not override, but extends
+  # the list of supplementary groups configured in the system group
+  # database for the user"), so a group whose member list names that name
+  # is held as its own group is. A static user is the control.
+  let r5 = getTempDir() / ("t_service_account-dyngroups" & testCaseScratchSlug())
+  removeDir(r5)
+  createDir(r5 / "etc")
+  writeFile(r5 / "etc/passwd", "root:x:0:0::/root:/bin/sh\n" &
+    "app:x:1001:1001::/home/app:/bin/sh\n")
+  writeFile(r5 / "etc/group", "root:x:0:\ndisk:x:6:dynsvc,app\n" &
+    "rootmates:x:0:dynroot\napp:x:1001:\n")
+  writeFile(r5 / "etc/nsswitch.conf", "passwd: files systemd\ngroup: files systemd\n")
+  let l5 = hostAccountLookup(r5)
+
+  test "a group whose member list names the dynamic user is held":
+    let a = res("dynsvc", "", dyn = true, lookup = l5)
+    check a.known and a.dynamicUser and a.dynamicGroup
+    check 6 in a.memberGids and 6 in a.allGids
+    check DynamicId in a.allGids and not a.userIsRoot
+
+  test "a gid-0 group that names the dynamic user is the root group":
+    let a = res("dynroot", "", dyn = true, lookup = l5)
+    check a.known and a.dynamicUser and a.groupIsRoot and not a.userIsRoot
+
+  test "with User= empty the unit's name is the name the groups list":
+    let a = res("", "", dyn = true, unit = "dynsvc.service", lookup = l5)
+    check a.known and a.dynamicUser and 6 in a.allGids
+
+  test "SupplementaryGroups= adds to a dynamic user's groups":
+    let a = res("dynx", "", dyn = true, supp = "disk", lookup = l5)
+    check a.known and a.dynamicUser and a.supplementaryGids == @[6]
+    check 6 in a.allGids and a.memberGids.len == 0
+    check res("dynx", "", dyn = true, supp = "root", lookup = l5).groupIsRoot
+
+  test "a dynamic user no group names holds its own group only":
+    let a = res("dynx", "", dyn = true, lookup = l5)
+    check a.known and a.dynamicUser and a.allGids == @[DynamicId]
+
+  test "a static user's memberships are as before (the control)":
+    let a = res("app", "", lookup = l5)
+    check a.known and not a.dynamicUser and a.uid == 1001
+    check a.memberGids == @[6] and not a.groupIsRoot
+
+  test "a group the profile creates that names the dynamic user is held":
+    let p = parseSystemProfile("passwd.group {\n  name = \"dyngrp\"\n" &
+      "  gid = \"0\"\n  members = [\"dynp\"]\n}\n")
+    check res("dynp", "", dyn = true, lookup = profileAccountLookup(p)).groupIsRoot
+    check res("dynp", "", dyn = true, lookup = hostAccountLookup(r5, p)).groupIsRoot
+    check not res("dynq", "", dyn = true, lookup = profileAccountLookup(p)).groupIsRoot
+
+  test "a lookup that cannot list the groups naming a name leaves a dynamic user unknown":
+    # The resolver's own lookups list them; one that does not (no
+    # groupsNaming) cannot show the dynamic user holds no privileged group.
+    let l = AccountLookup(authoritative: true,
+      uidOf: proc (n: string): int = (if n == "root": 0 else: UnknownId),
+      primaryGidOf: proc (n: string): int = (if n == "root": 0 else: UnknownId),
+      gidOf: proc (n: string): int = (if n == "root": 0 else: UnknownId),
+      groupsOf: proc (n: string): seq[int] = @[],
+      userOfUid: proc (uid: int): string = (if uid == 0: "root" else: ""))
+    let a = res("dynx", "", dyn = true, lookup = l)
+    check a.dynamicUser and not a.known
+    check res("root", "", dyn = true, lookup = l).known    # not dynamic
+
+  when defined(posix):
+    test "the carried-state confinement check reports a dynamic user's privileged group":
+      # confinementProblem: confined only when the account holds no
+      # privileged group, by gid on this host.
+      check "privileged group disk" in confinementProblem(psStrict, true, true,
+        "dynsvc", "", "", "dynsvc.service", l5, r5)
+      check "privileged group disk" in confinementProblem(psStrict, true, true,
+        "", "", "", "dynsvc.service", l5, r5)
+      check "root group" in confinementProblem(psStrict, true, true,
+        "dynroot", "", "", "dynroot.service", l5, r5)
+      check "privileged group disk" in confinementProblem(psStrict, true, true,
+        "dynx", "", "disk", "dynx.service", l5, r5)
+      # The controls: a static user in disk, and a dynamic user in no group.
+      check "privileged group disk" in confinementProblem(psStrict, false, true,
+        "app", "", "", "app.service", l5, r5)
+      check confinementProblem(psStrict, true, true, "dynx", "", "",
+        "dynx.service", l5, r5) == ""

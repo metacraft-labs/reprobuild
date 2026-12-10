@@ -25,6 +25,17 @@
 ## - A name resolves through the account databases: another name with uid
 ##   0 (``toor``) is root; a user's ``/etc/group`` memberships are groups it
 ##   holds whatever ``SupplementaryGroups=`` says.
+## - A dynamic user holds memberships too. systemd sets every service's
+##   supplementary groups with ``initgroups(3)`` for the user's name and its
+##   primary gid, a dynamic user's included, and ``SupplementaryGroups=``
+##   only adds to that list (systemd.exec(5) ``SupplementaryGroups=``: "this
+##   option does not override, but extends the list of supplementary groups
+##   configured in the system group database for the user"; ``User=``: "the
+##   supplementary group list is initialized from the specified user's
+##   default group list"). So a group whose member list names a dynamic
+##   user's name is held, as its own group and ``SupplementaryGroups=`` are.
+##   A lookup that cannot list those groups (``groupsNaming`` unset) leaves
+##   them unknown.
 ##
 ## Nothing here guesses. A name, id or group the lookup cannot resolve is
 ## reported in ``unknown``; a caller must treat a non-empty ``unknown`` as
@@ -60,6 +71,12 @@ type
     groupsOf*: proc (name: string): seq[int] {.closure.}
       ## The gids of the groups that list the user as a member
       ## (``/etc/group``'s fourth field).
+    groupsNaming*: proc (name: string): seq[int] {.closure.}
+      ## The gids of the groups whose member list names ``name``, whether
+      ## or not an account has that name: the groups ``initgroups(3)`` gives
+      ## a dynamic user, which has no account entry while its unit is
+      ## stopped. ``nil`` when the lookup cannot list them; a dynamic
+      ## user's groups are then unknown.
     userOfUid*: proc (uid: int): string {.closure.}
       ## A user's name by uid ("" when there is none).
     authoritative*: bool
@@ -78,7 +95,8 @@ type
     primaryGid*: int
     dynamicGroup*: bool       ## a dynamic group is allocated
     supplementaryGids*: seq[int]  ## from ``SupplementaryGroups=``
-    memberGids*: seq[int]     ## the user's ``/etc/group`` memberships
+    memberGids*: seq[int]     ## the groups whose member list names the user
+                              ## (``/etc/group``), a dynamic user as well
     unknown*: seq[string]     ## what did not resolve (a refusal)
 
 proc known*(a: ResolvedAccount): bool = a.unknown.len == 0
@@ -299,7 +317,16 @@ proc resolveServiceAccount*(user, group, supplementaryGroups: string;
         "here or in the profile)")
     result.supplementaryGids.add(gid)
   when AccountMutation != "account-as-written":
-    if not result.dynamicUser and result.uid != UnknownId:
+    if result.dynamicUser:
+      # initgroups(3) runs for a dynamic user's name too (module header):
+      # the groups that name it are held, beside its own group.
+      if lookup.groupsNaming == nil:
+        result.unknown.add("the groups that name the dynamic user " &
+          result.user & " as a member (this lookup cannot list them)")
+      else:
+        for gid in lookup.groupsNaming(result.user):
+          result.memberGids.add(gid)
+    elif result.uid != UnknownId:
       var name = result.user
       if isNumericId(name):
         name = if result.uid >= 0: lookup.userOfUid(result.uid) else: ""
@@ -467,6 +494,10 @@ proc accountLookupOf(passwd, group: seq[seq[string]];
   result.gidOf = proc (name: string): int = gids.getOrDefault(name, UnknownId)
   result.groupsOf = proc (name: string): seq[int] =
     members.getOrDefault(name, @[])
+  # The member lists are keyed by name, so they answer for a name no
+  # account has (a dynamic user's) as well.
+  result.groupsNaming = proc (name: string): seq[int] =
+    members.getOrDefault(name, @[])
   result.userOfUid = proc (uid: int): string = names.getOrDefault(uid, "")
 
 proc libcUid(name: string; gid: var int): int =
@@ -568,6 +599,10 @@ proc hostAccountLookup*(root = "/"; p: SystemProfile = SystemProfile()): Account
         # An account only NSS knows: its memberships are NSS's too.
         result = filesGroups(name)
         if filesUid(name) == UnknownId: result.add(libcGroups(name))
+      # ``groupsNaming`` (a dynamic user's groups) stays the member lists
+      # read here, as an account the files know gets only those: an NSS
+      # source beyond them makes the lookup non-authoritative, and a
+      # dynamic user's name is then unknown whatever its groups.
 
 proc profileAccountLookup*(p: SystemProfile): AccountLookup =
   ## Only the accounts the profile ``p`` creates, with the ids and

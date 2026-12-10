@@ -551,6 +551,26 @@ proc systemGroups*(name: string): seq[string] =
     elif name in g[3].split(','): result.add(g[0])
   result.insert(primary, 0)
 
+proc systemMemberGroups*(name: string): seq[string] =
+  ## The groups whose member list names ``name`` (``getent group``:
+  ## /etc/group and NSS), whether or not an account has that name: the
+  ## groups ``initgroups(3)`` gives a dynamic user, which ``getent passwd``
+  ## does not know while its unit is stopped. Raises
+  ## ``AccountLookupFailed`` when getent cannot answer.
+  if name.len == 0: return
+  let exe = resolveHostTool(GetentCandidates)
+  if exe.len == 0:
+    raise newException(AccountLookupFailed, "getent not found at " &
+      GetentCandidates.join(" or "))
+  let all = runHostTool([exe, "group"], mergeStderr = false)
+  if all.exitCode != 0:
+    raise newException(AccountLookupFailed, "getent group exited " &
+      $all.exitCode & ": " & all.output.strip())
+  for l in all.output.splitLines():
+    let g = l.split(':')
+    if g.len < 4: continue
+    if name in g[3].split(','): result.add(g[0])
+
 proc systemUserOfUid*(uid: int): string =
   ## The name ``getent passwd`` gives ``uid``, "" when it has none. Raises
   ## ``AccountLookupFailed`` when getent cannot answer.
@@ -564,15 +584,19 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
                       uidOf: proc (name: string): int;
                       groupsOf: proc (name: string): seq[string];
                       gidOf: proc (group: string): int;
-                      userOfUid: proc (uid: int): string = systemUserOfUid):
+                      userOfUid: proc (uid: int): string = systemUserOfUid;
+                      memberGroupsOf: proc (name: string): seq[string] = nil):
                       seq[string] =
   ## Why the account ``unit`` runs with these settings (as ``systemctl
   ## show`` prints them) breaks the floor, one line each: it runs as uid 0,
   ## holds a privileged group (``PrivilegedGroups``, by gid), or does not
   ## resolve. The account is resolved by ``resolveServiceAccount`` over the
   ## account databases ``uidOf``, ``groupsOf`` (every group an account is
-  ## in, its primary group first: ``systemGroups``) and ``gidOf`` -- the
-  ## live host's, through getent, in a product build.
+  ## in, its primary group first: ``systemGroups``), ``gidOf`` and
+  ## ``memberGroupsOf`` (the groups whose member list names a name no
+  ## account has, a dynamic user's: ``systemMemberGroups``) -- the live
+  ## host's, through getent, in a product build. Without ``memberGroupsOf``
+  ## a dynamic user's groups are unknown, and refused.
   ##
   ## Every group ``groupsOf`` names counts as held, the primary group as
   ## well even when ``Group=`` replaces it: a refusal more than systemd
@@ -601,6 +625,12 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
       let gid = (try: parseInt(g) except ValueError: gidOf(g))
       note(g, gid)
       result.add(gid)
+  if memberGroupsOf != nil:
+    lookup.groupsNaming = proc (n: string): seq[int] =
+      for g in memberGroupsOf(n):
+        let gid = (try: parseInt(g) except ValueError: gidOf(g))
+        note(g, gid)
+        result.add(gid)
   lookup.userOfUid = userOfUid
   # Answered by NSS (getent), as systemd asks it: a name it does not know
   # is no account, so DynamicUser=yes allocates one (service_account,
@@ -1773,6 +1803,11 @@ type
       ## a group's gid, -1 when unknown (``systemGid``)
     userOfUid*: proc (uid: int): string
       ## a uid's account name, "" when none (``systemUserOfUid``)
+    memberGroupsOf*: proc (name: string): seq[string]
+      ## the groups whose member list names ``name``, an account or not:
+      ## a dynamic user's (``systemMemberGroups``). Unset, the live host's
+      ## when ``groupsOf`` is unset too; with ``groupsOf`` set, none can be
+      ## listed and a dynamic user's groups are unknown (refused)
     otherWritable*: seq[string]
       ## the writable places of every other floored unit of the generation
     ownUnits*: HashSet[string]
@@ -2016,7 +2051,10 @@ proc effectiveFloorProblems*(e: EffectiveInput): seq[string] =
           (if e.uidOf != nil: e.uidOf else: systemUid),
           (if e.groupsOf != nil: e.groupsOf else: systemGroups),
           (if e.gidOf != nil: e.gidOf else: systemGid),
-          (if e.userOfUid != nil: e.userOfUid else: systemUserOfUid)):
+          (if e.userOfUid != nil: e.userOfUid else: systemUserOfUid),
+          (if e.memberGroupsOf != nil: e.memberGroupsOf
+           elif e.groupsOf == nil: systemMemberGroups
+           else: nil)):
         problem2("account", "User,Group,DynamicUser,SupplementaryGroups", p)
     except AccountLookupFailed as x:
       problem2("account", "User,Group,DynamicUser,SupplementaryGroups", "the account databases cannot be read (" & x.msg & "); refused")

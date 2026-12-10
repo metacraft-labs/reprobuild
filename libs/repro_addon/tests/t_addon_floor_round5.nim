@@ -99,6 +99,9 @@ proc goodInput(): EffectiveInput =
     denied: toHashSet(["memfd_create", "mount"]), partialShow: true)
   result.uidOf = proc (n: string): int = (if n == "root": 0 else: 1000)
   result.groupsOf = proc (n: string): seq[string] = @[n]
+  # No group names a dynamic user here (the groups that name a name no
+  # account has: ``memberGroupsOf``).
+  result.memberGroupsOf = proc (n: string): seq[string] = @[]
   result.gidOf = proc (g: string): int =
     case g
     of "root", "toor": 0
