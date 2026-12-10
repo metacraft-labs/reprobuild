@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23007,
-      "suite": 5413
+      "case": 23041,
+      "suite": 5420
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27392,
+      "nim-unittest": 27433,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28420,
+    "itemsTotal": 28461,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.11,
-    "caseItemsInCatalog": 23007,
-    "casesAddressableThroughTheSurface": 21683,
+    "caseItemsInCatalog": 23041,
+    "casesAddressableThroughTheSurface": 21717,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22975,
+    "distinctCaseIdentities": 23009,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3498,
-      "compared": 3507,
+      "agree": 3500,
+      "compared": 3509,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3507,
+    "sourcesAddressableThroughTheSurface": 3509,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3515,
-    "trackedStaticCaseCount": 22101
+    "trackedNimSuiteSources": 3517,
+    "trackedStaticCaseCount": 22135
   },
   "schemaVersion": 2,
   "surface": {
@@ -1449,7 +1449,9 @@
     "libs/repro_lock/tests/t_provenance_reports_shared_names.nim",
     "libs/repro_lock/tests/t_selection_is_not_the_same_as_absence.nim",
     "libs/repro_lock/tests/t_selection_status_survives_the_lock_round_trip.nim",
+    "libs/repro_lock_files/tests/t_compile_time_lock_file_registry.nim",
     "libs/repro_lock_files/tests/t_declarations_are_emitted_eagerly.nim",
+    "libs/repro_lock_files/tests/t_lock_file_registry_and_diagnostics.nim",
     "libs/repro_lock_files/tests/t_one_version_per_name_runtimes_inherit_forbidden.nim",
     "libs/repro_lock_gen/tests/t_a_pinned_nim_resolves_to_its_upstream_archive.nim",
     "libs/repro_lock_gen/tests/t_designation_propagates_to_closure.nim",
