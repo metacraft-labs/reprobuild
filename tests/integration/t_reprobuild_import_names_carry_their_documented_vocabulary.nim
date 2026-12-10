@@ -16,6 +16,10 @@
 ##   its ``host`` sugar and ``predicate`` escape hatch, the resource
 ##   constructors such as ``fsSystemDirectory``), and the SAME symbols under
 ##   both names.
+## * every umbrella exports ``reproDslMode`` in every mode, and a program's
+##   own compile (no mode define, a main file that is not a DSL file) gets
+##   the thin mode: the form names and nothing of the engine
+##   (``repro_project_dsl/mode``).
 ##
 ## ``t_ux_m1_reprobuild_module_hierarchy_and_lsp`` proves that each name
 ## resolves and that a fixture using a few of its symbols compiles. It cannot
@@ -146,6 +150,40 @@ suite "each canonical import name provides the symbols its docs list":
       let (output, exitCode) = nimCheck(dir, file)
       checkpoint output
       check missingNames(output).len == 0
+      check exitCode == 0
+
+suite "every umbrella exports reproDslMode, and a program's compile is thin":
+  # The full DSL (a helper module with the eval define): the mode test that
+  # `repro_project_dsl/mode` tells code to write must compile.
+  for name in ["reprobuild", "reprobuild/dsl"]:
+    test "the full DSL through " & name & ": reproDslMode names the eval mode":
+      let dir = fixtureDir("full-" & name.replace('/', '-'))
+      writeFile(dir / "mode.nim", "import " & name & "\n\n" &
+        "static:\n  doAssert reproDslMode == rdmEval, $reproDslMode\n" &
+        "when reproDslMode != rdmThin:\n" &
+        "  when not declared(Package):\n" &
+        "    {.error: \"MISSING `Package` from the full DSL\".}\n")
+      writeFile(dir / "mode.nims", EvalNims)
+      let (output, exitCode) = nimCheck(dir, "mode.nim")
+      checkpoint output
+      check missingNames(output).len == 0
+      check exitCode == 0
+
+  # A program's own module: no define, not named like a DSL file, no .nims.
+  # It gets every form name and nothing of the engine.
+  for name in ["reprobuild", "reprobuild/dsl"]:
+    test "a program's compile through " & name & ": thin, form names only":
+      let dir = fixtureDir("thin-" & name.replace('/', '-'))
+      writeFile(dir / "app.nim", "import " & name & "\n\n" &
+        "static:\n  doAssert reproDslMode == rdmThin, $reproDslMode\n" &
+        requireDeclared(name, ["package", "lockFile"]) &
+        "when declared(Package):\n" &
+        "  {.error: \"ENGINE `Package` reached a thin compile of `import " &
+        name & "`\".}\n")
+      let (output, exitCode) = nimCheck(dir, "app.nim")
+      checkpoint output
+      check missingNames(output).len == 0
+      check "ENGINE `" notin output
       check exitCode == 0
 
 removeDir(scratch)
