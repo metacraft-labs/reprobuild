@@ -13105,6 +13105,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let tmp = createTempDir(\"repro-a16-baseos-\", \"\")"),
   TestSpec(
+    source: "libs/repro_profile_compile/tests/t_build_action_identity_and_broker_translation.nim",
+    binary: "build/test-bin/t_build_action_identity_and_broker_translation",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_profile_compile_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_profile_compile/tests/t_build_action_substitute_copies_only_declared_outputs.nim",
     binary: "build/test-bin/t_build_action_substitute_copies_only_declared_outputs",
     defines: @[],
