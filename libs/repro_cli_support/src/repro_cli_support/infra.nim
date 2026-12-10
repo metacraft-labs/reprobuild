@@ -526,6 +526,22 @@ proc registryJson(v: HostRegistryVerdict): JsonNode =
   %*{"path": v.registryPath, "declared": v.management.declared,
      "description": describeRegistry(v)}
 
+
+proc acceptBootingRefused(flags: InfraCliFlags; stateDir, command: string):
+    bool =
+  ## `--accept-booting` is an add-on host's switch while it is still
+  ## booting (ReproOS Add-On Mode §7.1, §13 decision 201) and is refused on
+  ## any other host: true, with the refusal written, when ``flags`` carry
+  ## it and ``stateDir`` is not an add-on host's. Every full-engine command
+  ## that accepts the flag (`plan`, `apply`, `system rollback`) asks here.
+  if not flags.acceptBooting: return false
+  var addOnHost = false
+  when defined(linux):
+    addOnHost = addon_apply.isAddonHost(stateDir)
+  if addOnHost: return false
+  stderr.writeLine(command & ": --accept-booting is an add-on host's " &
+    "switch while it is still booting; this host is not an add-on host")
+  true
 proc runInfraPlan(flags: InfraCliFlags; namespace = "infra"): int =
   ## The system-profile planner: `repro infra plan` and `repro system plan`
   ## (`namespace` is the word the operator typed, so the diagnostics and the
@@ -538,14 +554,8 @@ proc runInfraPlan(flags: InfraCliFlags; namespace = "infra"): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
-  if flags.acceptBooting:
-    var addOnHost = false
-    when defined(linux):
-      addOnHost = addon_apply.isAddonHost(stateDir)
-    if not addOnHost:
-      stderr.writeLine(command & ": --accept-booting is an add-on host's " &
-        "switch while it is still booting; this host is not an add-on host")
-      return 2
+  if acceptBootingRefused(flags, stateDir, command):
+    return 2
   let profilePath = resolveProfilePath(flags, stateDir)
   if not fileExists(profilePath):
     stderr.writeLine(command & ": no system profile at " & profilePath)
@@ -1022,14 +1032,8 @@ proc runInfraApply(flags: InfraCliFlags; positional: seq[string];
         "--keep-days set an add-on host's generation retention; this host " &
         "is not an add-on host")
       return 2
-  if flags.acceptBooting:
-    var addOnHost = false
-    when defined(linux):
-      addOnHost = addon_apply.isAddonHost(stateDir)
-    if not addOnHost:
-      stderr.writeLine(command & ": --accept-booting is an add-on host's " &
-        "switch while it is still booting; this host is not an add-on host")
-      return 2
+  if acceptBootingRefused(flags, stateDir, command):
+    return 2
   let profilePath = resolveProfilePath(flags, stateDir)
   if not fileExists(profilePath):
     stderr.writeLine(command & ": no system profile at " &
@@ -1707,6 +1711,17 @@ proc runSystemRollbackCmd(flags: InfraCliFlags; positional: seq[string]): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  # The add-on's rollback (`addon_cli.runAddonRollbackCommand`) is the only
+  # one `--accept-booting` means anything to; the dispatcher sends an
+  # add-on host there, so here it is refused, as `plan` and `apply` refuse
+  # it (§13 decision 201).
+  const refuseBooting =
+    when defined(linux):
+      not addon_mutations.mutated("system-rollback-accept-booting-not-refused")
+    else: true
+  if refuseBooting and
+      acceptBootingRefused(flags, stateDir, "repro system rollback"):
+    return 2
   var targetId = flags.generationId
   if targetId.len == 0 and positional.len > 0:
     targetId = positional[0]

@@ -32,7 +32,10 @@
 ## Falsifying mutations (``mutations.nim``): ``observer-never-package-owned``
 ## answers "no package owns it" for every path, so the conffile and
 ## package-unit rows must go red; ``observer-checks-path-text-only``
-## skips the link check, so the symlink gate must go red.
+## skips the link check, so the symlink gate must go red;
+## ``booting-queued-alias-unmatched`` matches a queued start job by the
+## profile's name only, so the alias row of
+## ``t_addon_base_state_while_booting`` must go red.
 
 import std/[os, posix, sets, strutils, tables]
 
@@ -71,6 +74,11 @@ type
       ## (``NeedDaemonReload``). Read fail-safe: anything but an explicit
       ## ``no`` counts as stale, because the one consumer (an adopted unit's
       ## restart decision) must restart when it cannot tell.
+    names*: seq[string]
+      ## Every name systemd knows the unit by: its ``Id`` (the primary
+      ## name, the one ``list-jobs`` prints) and its ``Names`` (aliases
+      ## such as Debian's ``sshd.service`` for ``ssh.service``). Empty when
+      ## systemd did not say.
 
   HostBootState* = object
     ## What systemd says about the boot, read once per switch (spec §7.1,
@@ -341,6 +349,9 @@ proc unitProvisionFromShow*(text: string): UnitProvision =
   result.unitFileState = kv.getOrDefault("UnitFileState")
   result.activeState = kv.getOrDefault("ActiveState")
   result.needDaemonReload = kv.getOrDefault("NeedDaemonReload") != "no"
+  for n in (kv.getOrDefault("Id") & " " & kv.getOrDefault("Names")).
+      splitWhitespace():
+    if n notin result.names: result.names.add(n)
 
 proc isBooting*(b: HostBootState): bool =
   ## The host is still booting: systemd's boot transaction has jobs left
@@ -361,6 +372,20 @@ proc startQueuedFromListJobs*(text: string): HashSet[string] =
     if f.len < 4: continue
     if f[2] in ["start", "restart", "reload-or-start"]:
       result.incl(f[1])
+
+proc startQueuedFor*(boot: HostBootState; name: string;
+                     u: UnitProvision): bool =
+  ## Whether the boot has a queued job that will start the unit a profile
+  ## names ``name``, observed as ``u``. ``list-jobs`` prints a unit by its
+  ## primary name (``Id``), which a profile may not use: an alias (Debian's
+  ## ``sshd.service`` for ``ssh.service``) has a job queued under the name
+  ## it aliases, so every name systemd knows the unit by is matched
+  ## (§13 decision 201).
+  if name in boot.startQueued: return true
+  when not mutated("booting-queued-alias-unmatched"):
+    for n in u.names:
+      if n in boot.startQueued: return true
+  false
 
 proc readHostBootState*(): HostBootState =
   ## The live host's ``HostBootState``. Fails closed: if systemd cannot be
@@ -441,7 +466,7 @@ proc readUnitProvision*(unit: string): UnitProvision =
   try:
     r = runSystemctl(["show", "-p",
       "LoadState,FragmentPath,DropInPaths,UnitFileState,ActiveState," &
-        "NeedDaemonReload",
+        "NeedDaemonReload,Id,Names",
       "--", templateObservationName(unit)])
   except HostToolMissing as e:
     raise newAddonCollisionError("cannot observe unit " & unit &

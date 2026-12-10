@@ -2759,7 +2759,30 @@ const
                           # as systemd reported it (inactive), so a hand-back
                           # stops it (§13 decision 201;
                           # t_addon_base_state_while_booting).
-                          "booting-queued-recorded-inactive"]
+                          "booting-queued-recorded-inactive",
+                          # The switch takes --accept-booting but records a
+                          # unit the boot is starting as systemd reported it:
+                          # ``countStarting`` is dropped where the switch
+                          # decides it, before ``preObserve`` (§13 decision
+                          # 201; t_addon_base_state_while_booting).
+                          "booting-switch-count-starting-dropped",
+                          # A recovery during the boot (a replay, a revert, a
+                          # record-only replay) is not exempt: refused without
+                          # --accept-booting, and a unit the boot is starting
+                          # recorded as not running (§13 decision 201;
+                          # t_addon_base_state_while_booting).
+                          "booting-switch-recovery-exempt-dropped",
+                          # A unit the profile names by an alias is matched
+                          # against list-jobs by that alias only, so its
+                          # queued start job (listed under its primary name)
+                          # is missed and it is recorded as not running
+                          # under --accept-booting (§13 decision 201;
+                          # t_addon_base_state_while_booting).
+                          "booting-queued-alias-unmatched",
+                          # `repro system rollback --accept-booting` on a host
+                          # that is not an add-on host is not refused (§13
+                          # decision 201; t_system_rollback_accept_booting).
+                          "system-rollback-accept-booting-not-refused"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

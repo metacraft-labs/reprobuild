@@ -5209,6 +5209,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_system_rollback_accept_booting.nim",
+    binary: "build/test-bin/t_system_rollback_accept_booting",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker isMainModule"),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_test_counts_line.nim",
     binary: "build/test-bin/t_test_counts_line",
     defines: @[],
