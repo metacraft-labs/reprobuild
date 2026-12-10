@@ -21241,6 +21241,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_dev_env_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/dev-env/t_e2e_dev_env_deactivate_keeps_a_shell_edit_to_an_activated_var.nim",
+    binary: "build/test-bin/t_e2e_dev_env_deactivate_keeps_a_shell_edit_to_an_activated_var",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_dev_env_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/dev-env/t_e2e_dev_env_deactivate_per_shell.nim",
     binary: "build/test-bin/t_e2e_dev_env_deactivate_per_shell",
     defines: @[],

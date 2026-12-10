@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23713,
-      "suite": 5592
+      "case": 23715,
+      "suite": 5593
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28270,
+      "nim-unittest": 28273,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29305,
+    "itemsTotal": 29308,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23713,
-    "casesAddressableThroughTheSurface": 22385,
+    "caseItemsInCatalog": 23715,
+    "casesAddressableThroughTheSurface": 22387,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23681,
+    "distinctCaseIdentities": 23683,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3566,
-      "compared": 3575,
+      "agree": 3567,
+      "compared": 3576,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3575,
+    "sourcesAddressableThroughTheSurface": 3576,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3583,
-    "trackedStaticCaseCount": 22801
+    "trackedNimSuiteSources": 3584,
+    "trackedStaticCaseCount": 22803
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c7a267f55df22b6325e82edf9ef293baa306ac96842668239fb39926e02082e7"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2316,6 +2316,7 @@
     "tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim",
+    "tests/e2e/dev-env/t_e2e_dev_env_deactivate_keeps_a_shell_edit_to_an_activated_var.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_deactivate_per_shell.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_deactivate_round_trip.nim",
     "tests/e2e/dev-env/t_e2e_dev_env_deactivate_tampered.nim",

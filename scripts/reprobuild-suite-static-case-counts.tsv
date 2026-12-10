@@ -1777,6 +1777,7 @@ tests/e2e/cs-m8d/t_e2e_cs_m8d_home_apply_package_completes.nim	nim	4
 tests/e2e/dev-env/t_dev_session_control_api_refuses_unauthenticated_and_cross_origin_requests.nim	nim	9
 tests/e2e/dev-env/t_e2e_dev_env_announces_before_working.nim	nim	5
 tests/e2e/dev-env/t_e2e_dev_env_binds_materialized_producer.nim	nim	2
+tests/e2e/dev-env/t_e2e_dev_env_deactivate_keeps_a_shell_edit_to_an_activated_var.nim	nim	2
 tests/e2e/dev-env/t_e2e_dev_env_deactivate_per_shell.nim	nim	7
 tests/e2e/dev-env/t_e2e_dev_env_deactivate_round_trip.nim	nim	5
 tests/e2e/dev-env/t_e2e_dev_env_deactivate_tampered.nim	nim	7
