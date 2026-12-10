@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23009,
-      "suite": 5415
+      "case": 23010,
+      "suite": 5416
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27396,
+      "nim-unittest": 27398,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28424,
+    "itemsTotal": 28426,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23009,
-    "casesAddressableThroughTheSurface": 21687,
+    "caseItemsInCatalog": 23010,
+    "casesAddressableThroughTheSurface": 21688,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22977,
+    "distinctCaseIdentities": 22978,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3500,
-      "compared": 3509,
+      "agree": 3501,
+      "compared": 3510,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3509,
+    "sourcesAddressableThroughTheSurface": 3510,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3517,
-    "trackedStaticCaseCount": 22103
+    "trackedNimSuiteSources": 3518,
+    "trackedStaticCaseCount": 22104
   },
   "schemaVersion": 2,
   "surface": {
@@ -1926,6 +1926,7 @@
     "libs/repro_tool_profiles/tests/t_bootstrap_toolchain_provisioned_in_every_mode.nim",
     "libs/repro_tool_profiles/tests/t_elf_relocation_points_programs_at_the_archive_loader.nim",
     "libs/repro_tool_profiles/tests/t_environment_prefix_provisioning.nim",
+    "libs/repro_tool_profiles/tests/t_every_execution_profile_states_whether_it_requires_a_checksum.nim",
     "libs/repro_tool_profiles/tests/t_installed_prefix_nim_route.nim",
     "libs/repro_tool_profiles/tests/t_n48_tool_profiles_tar_operands.nim",
     "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",

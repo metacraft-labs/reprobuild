@@ -16561,6 +16561,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_tool_profiles_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_every_execution_profile_states_whether_it_requires_a_checksum.nim",
+    binary: "build/test-bin/t_every_execution_profile_states_whether_it_requires_a_checksum",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_tool_profiles_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_installed_prefix_nim_route.nim",
     binary: "build/test-bin/t_installed_prefix_nim_route",
     defines: @[],
