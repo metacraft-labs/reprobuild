@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23575,
-      "suite": 5545
+      "case": 23588,
+      "suite": 5549
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28085,
+      "nim-unittest": 28102,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29120,
+    "itemsTotal": 29137,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -528,22 +528,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23575,
-    "casesAddressableThroughTheSurface": 22247,
+    "caseCoveragePercent": 98.17,
+    "caseItemsInCatalog": 23588,
+    "casesAddressableThroughTheSurface": 22260,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23543,
+    "distinctCaseIdentities": 23556,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3546,
-      "compared": 3555,
+      "agree": 3547,
+      "compared": 3556,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3555,
+    "sourcesAddressableThroughTheSurface": 3556,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3563,
-    "trackedStaticCaseCount": 22663
+    "trackedNimSuiteSources": 3564,
+    "trackedStaticCaseCount": 22676
   },
   "schemaVersion": 2,
   "surface": {
@@ -1484,6 +1484,7 @@
     "libs/repro_lock_gen/tests/t_targeted_repin_holds_every_unnamed_pin.nim",
     "libs/repro_lock_gen/tests/t_variant_conditioned_uses_over_approximated.nim",
     "libs/repro_lock_store/tests/t_lock_store_committed_file_contract.nim",
+    "libs/repro_lock_store/tests/t_lock_store_external_cli_answers_contract.nim",
     "libs/repro_lock_store/tests/t_lock_store_git_backends_contract.nim",
     "libs/repro_lock_store/tests/t_lock_store_record_codec_contract.nim",
     "libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim",

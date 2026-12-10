@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3563,
+    "nimTestBinaries": 3564,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3628
+    "testEntries": 3629
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2050,7 +2050,7 @@
       "integration": 2032,
       "platform/destructive": 218,
       "pure unit": 912,
-      "unclassified": 433
+      "unclassified": 434
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3563,
+    "nimTestBinaryCount": 3564,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3628
+    "testEntryCount": 3629
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -27587,6 +27587,23 @@
       "source": "libs/repro_lock_store/tests/t_lock_store_committed_file_contract.nim",
       "sourceSuiteCount": 4,
       "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_lock_store_external_cli_answers_contract",
+      "class": "unclassified",
+      "classificationReason": "imports `evidence`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock_store"
+      ],
+      "owner": "libs/repro_lock_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_lock_store/tests/t_lock_store_external_cli_answers_contract.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
