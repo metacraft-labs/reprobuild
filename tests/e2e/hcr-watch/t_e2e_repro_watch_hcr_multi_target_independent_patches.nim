@@ -248,9 +248,10 @@ proc writeMetadataJson(path, functionName, objectPath, sourcePath: string;
                        changedTypesJson = "") =
   ## HLX-M8 residue, 2026-09-18: the metadata document gained an optional
   ## ``changedTypes`` array. It is the ONLY production surface on which a
-  ## caller can declare a §4.3 layout delta to ``repro watch --hcr`` — watch
-  ## does no type-layout diffing of its own — and HCR-Overview §7.4's
-  ## acceptance rule runs on exactly this set once it reaches the agent.
+  ## caller can declare a §4.3 layout delta to ``repro watch --hcr``. The
+  ## watch also measures the deltas the objects' debug information shows and
+  ## sends both; a declared entry is kept, with the measured sizes when the
+  ## objects show that type changing too.
   createDir(parentDir(path))
   writeFile(path,
     "{\n" &
@@ -291,9 +292,10 @@ suite "t_e2e_repro_watch_hcr_multi_target_independent_patches":
       writeFile(sourceA, ASourceOld)
       writeFile(sourceB, BSourceOnly)
       # A's metadata declares a REAL layout delta. This is the only arm in the
-      # repository that puts a non-empty ``changedTypes`` on
-      # ``repro watch --hcr``'s production wire; every other gate for these
-      # fields drives the agent in process.
+      # repository that puts a DECLARED ``changedTypes`` on
+      # ``repro watch --hcr``'s production wire (a measured one crosses it in
+      # ``t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused``).
+      # A's source defines no struct, so nothing is measured beside it.
       writeMetadataJson(metadataA, "patchable_value_a", "build/a.o", "src/a.c",
         changedTypesJson =
           "[{\"typeName\": \"HcrWatchProbeState\", " &
