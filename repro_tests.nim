@@ -301,6 +301,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_ct_test_unittest_parallel_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim",
+    binary: "build/test-bin/t_tests_entry_lists_and_selects_exactly",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_ct_test_unittest_parallel_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_addon/tests/t_addon_agent_applies_through_the_switch.nim",
     binary: "build/test-bin/t_addon_agent_applies_through_the_switch",
     defines: @[],
