@@ -25,6 +25,17 @@
 ##      remote-tracking branches and no commit-graph — the shape that made the
 ##      per-ref probe unbounded. The `unpublished-heads` row must name it, and
 ##      the published small repo must not be named.
+##   4. **The large tree costs no more git calls than a small one.** The same
+##      command runs twice over the same workspace: once with the tree cut to
+##      20 branches (on its origin and as remote-tracking refs), once with all
+##      4,000. Every row must answer with a number of git calls that does not
+##      grow with the number of refs, so the second run may not make even
+##      twice the calls of the first. The `unpublished-heads` row's second
+##      pass used to ask the remote for its heads and then run one
+##      `merge-base --is-ancestor` per advertised head: 4,000 walks down the
+##      whole history, tens of minutes on this tree. The run is stopped as
+##      soon as it passes the bound, and its last progress line names the row
+##      it was in.
 ##
 ## One stand-in, justified: in case 1 a `git` wrapper first on `PATH` blocks
 ## the ONE call that is the publication probe in the large tree (`rev-list …
@@ -34,7 +45,9 @@
 ## ``t_publication_probe_is_one_walk_on_a_large_reference_tree.nim``; what
 ## this case needs is a probe that is still running at a moment the test
 ## chooses, which no real repository provides deterministically. Cases 2 and 3
-## use the real git with no wrapper.
+## use the real git with no wrapper. Case 4 puts a wrapper first on `PATH` that
+## only appends each call's arguments to a log and then runs the real git, so
+## every answer is git's own; the log is how the calls are counted.
 
 import std/[json, os, osproc, strtabs, strutils, tempfiles, times, unittest]
 
@@ -253,3 +266,101 @@ exec "$REAL_GIT" "$@"
       let detail = row["detail"].getStr
       check "refs-tree (branch 'pinned'" in detail
       check "lib-a" notin detail
+
+  test "a large reference tree costs every row no more git calls than a small one":
+    if findExe("git").len == 0:
+      skip("git is not on PATH; the fixture is git repositories")
+    else:
+      var fx = setup()
+      defer: removeDir(fx.root)
+      let tools = fx.root / "tools"
+      createDir(tools)
+      writeFile(tools / "git", """#!/bin/sh
+# Records the call, then runs the real git: every answer is git's own.
+printf '%s\n' "$*" >> "$GIT_CALL_LOG"
+exec "$REAL_GIT" "$@"
+""")
+      setFilePermissions(tools / "git", {fpUserRead, fpUserWrite, fpUserExec})
+      let checkout = fx.ws / "refs-tree"
+      const fewRefs = 20
+
+      proc callsInTree(log: string): seq[string] =
+        ## The git calls this run made in the large tree.
+        if fileExists(log):
+          for line in readFile(log).splitLines:
+            if checkout in line:
+              result.add(line)
+
+      proc healthCalls(tag: string; bound: int):
+          tuple[calls: seq[string]; finished: bool; code: int;
+                stderrText: string] =
+        ## One `repro health lib-a` off a terminal through the logging git.
+        ## With ``bound`` > 0 the run is stopped as soon as it has made more
+        ## than ``bound`` calls in the large tree.
+        let env = isolatedEnv(fx, tools)
+        env["REAL_GIT"] = fx.gitBin
+        let log = fx.root / (tag & "-git-calls.log")
+        env["GIT_CALL_LOG"] = log
+        let (outPath, errPath) = (fx.root / (tag & "-out.txt"),
+          fx.root / (tag & "-err.txt"))
+        let health = startHealth(fx, @[], outPath, errPath, env)
+        defer: health.close()
+        let deadline = epochTime() + 1200.0
+        while health.running and epochTime() < deadline and
+            (bound <= 0 or callsInTree(log).len <= bound):
+          sleep(200)
+        result.finished = not health.running
+        if not result.finished:
+          health.terminate()
+        result.code = health.waitForExit()
+        result.calls = callsInTree(log)
+        result.stderrText = readFile(errPath)
+
+      # Cut the tree to its first ``fewRefs`` branches, on the origin and as
+      # remote-tracking refs, keeping what is needed to put them back.
+      var restore: seq[(string, string)]
+      for (repo, prefix) in [(fx.root / "refs-tree.git", "refs/heads/b"),
+          (checkout, "refs/remotes/origin/b")]:
+        var deletions, creations = ""
+        let listed = execCmdEx("git -C " & quoteShell(repo) &
+          " for-each-ref --format='%(objectname) %(refname)' " &
+          quoteShell(prefix.replace("/b", "/")))
+        require listed.exitCode == 0
+        for line in listed.output.splitLines:
+          let fields = line.splitWhitespace()
+          if fields.len != 2 or not fields[1].startsWith(prefix): continue
+          let n = fields[1][prefix.len .. ^1]
+          if n.allCharsInSet(Digits) and parseInt(n) >= fewRefs:
+            deletions.add("delete " & fields[1] & "\n")
+            creations.add("create " & fields[1] & " " & fields[0] & "\n")
+        restore.add((repo, creations))
+        let cut = execCmdEx("git -C " & quoteShell(repo) &
+          " update-ref --stdin", input = deletions)
+        require cut.exitCode == 0
+      let few = healthCalls("few", 0)
+      checkpoint("with " & $fewRefs & " refs: " & $few.calls.len &
+        " git calls in refs-tree")
+      require few.finished
+      check few.code in [0, 1]
+      for (repo, creations) in restore:
+        let back = execCmdEx("git -C " & quoteShell(repo) &
+          " update-ref --stdin", input = creations)
+        require back.exitCode == 0
+      require execCmdEx("git -C " & quoteShell(checkout) &
+        " for-each-ref refs/remotes/origin/").output.
+        splitLines.len >= largeTree.branches
+
+      # 200x the refs may not even double the calls.
+      let bound = 2 * few.calls.len
+      let many = healthCalls("many", bound)
+      let progress = nonEmptyLines(many.stderrText)
+      checkpoint("with " & $largeTree.branches & " refs: " &
+        $many.calls.len & " git calls in refs-tree (bound " & $bound &
+        "); last progress line: " &
+        (if progress.len > 0: progress[^1] else: "<none>"))
+      if many.calls.len > bound:
+        checkpoint("the calls up to the one that passed the bound:\n  " &
+          many.calls[max(bound - 3, 0) .. bound].join("\n  "))
+      check many.finished
+      check many.calls.len <= bound
+      check not many.finished or many.code in [0, 1]

@@ -54731,7 +54731,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_health_names_the_row_and_checkout_it_is_in.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
