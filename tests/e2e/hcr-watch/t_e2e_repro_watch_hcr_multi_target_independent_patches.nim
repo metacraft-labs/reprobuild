@@ -250,7 +250,8 @@ proc writeMetadataJson(path, functionName, objectPath, sourcePath: string;
   ## ``changedTypes`` array. It is the ONLY production surface on which a
   ## caller can declare a §4.3 layout delta to ``repro watch --hcr``. The
   ## watch also measures the deltas the objects' debug information shows and
-  ## sends both; a declared entry is kept as declared.
+  ## sends both; a declared entry is kept, with the measured sizes when the
+  ## objects show that type changing too.
   createDir(parentDir(path))
   writeFile(path,
     "{\n" &

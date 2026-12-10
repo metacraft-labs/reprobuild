@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3520,
-    "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 885,
+    "nimTestBinaries": 3521,
+    "pureUnitConsolidationGroups": 104,
+    "pureUnitTests": 886,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3585
+    "testEntries": 3586
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1759,6 +1759,21 @@
       "count": 2,
       "defines": [],
       "dependencyShape": [
+        "repro_cli_support",
+        "repro_hcr_agent",
+        "repro_hcr_linkgraph"
+      ],
+      "owner": "tests/unit",
+      "sources": [
+        "tests/unit/t_hcr_type_layout_baseline_and_bounds.nim",
+        "tests/unit/t_hcr_type_layout_measurement.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
         "repro_local_store",
         "repro_project_dsl"
       ],
@@ -1977,7 +1992,7 @@
       "graph-fixture": 33,
       "integration": 2025,
       "platform/destructive": 217,
-      "pure unit": 885,
+      "pure unit": 886,
       "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
@@ -2198,9 +2213,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3520,
+    "nimTestBinaryCount": 3521,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3585
+    "testEntryCount": 3586
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -4500,6 +4515,7 @@
           "directExecutionLine": false,
           "executedVariables": [
             "args",
+            "argv",
             "artifacts",
             "command",
             "coordinatorLog",
@@ -4510,10 +4526,9 @@
             "reproBin",
             "shim",
             "socketPath",
-            "stopFile",
-            "target"
+            "targetLog"
           ],
-          "line": 263,
+          "line": 344,
           "path": "tests/e2e/hcr-watch/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused.nim",
           "patterns": [
             "gcc"
@@ -43590,7 +43605,7 @@
       "requiresReproBinary": true,
       "source": "tests/e2e/hcr-watch/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 3,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
@@ -71118,6 +71133,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_hcr_type_layout_baseline_and_bounds",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_hcr_agent",
+        "repro_hcr_linkgraph"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_hcr_type_layout_baseline_and_bounds.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_hcr_type_layout_measurement",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -71131,8 +71165,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_hcr_type_layout_measurement.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

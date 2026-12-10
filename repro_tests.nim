@@ -39877,6 +39877,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_unit_g02",
     singleReason: ""),
   TestSpec(
+    source: "tests/unit/t_hcr_type_layout_baseline_and_bounds.nim",
+    binary: "build/test-bin/t_hcr_type_layout_baseline_and_bounds",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_unit_g02",
+    singleReason: ""),
+  TestSpec(
     source: "tests/unit/t_hcr_type_layout_measurement.nim",
     binary: "build/test-bin/t_hcr_type_layout_measurement",
     defines: @[],
@@ -40270,7 +40282,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_g03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r13c_1_runquota_stale_pipe_recovery.nim",
@@ -40822,7 +40834,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_g04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r2_typed_cli_surfaces.nim",
@@ -41494,7 +41506,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_g05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_module_init_solves_only_for_a_toolchain_variant.nim",

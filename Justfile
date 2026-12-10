@@ -1868,6 +1868,15 @@ unit_hcr_type_layout_measurement:
         tests/unit/t_hcr_type_layout_measurement.nim \
         2>&1 | tee test-logs/unit_hcr_type_layout_measurement.log
 
+unit_hcr_type_layout_baseline_and_bounds:
+    mkdir -p test-logs build/test-bin build/nimcache
+    nim c -r \
+        --threads:on \
+        --nimcache:build/nimcache/unit_hcr_type_layout_baseline_and_bounds \
+        --out:build/test-bin/unit_hcr_type_layout_baseline_and_bounds \
+        tests/unit/t_hcr_type_layout_baseline_and_bounds.nim \
+        2>&1 | tee test-logs/unit_hcr_type_layout_baseline_and_bounds.log
+
 # `t_hcr_agent_process_target` is the first of the two gates HX-S-10 names as
 # reading green while doing nothing. It is macOS-arm64 only and carries the
 # codesign workaround flags `repro_tests.nim` records for it; those flags are
