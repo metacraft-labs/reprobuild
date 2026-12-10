@@ -176,6 +176,61 @@ suite "a profile's accounts alone (profileAccountLookup)":
     check res("", "", lookup = l).userIsRoot
     check res("root", "", lookup = l).known
 
+suite "a group written as a number (groupNamesOf)":
+  test "a gid resolves to every name the records give it":
+    # A scratch root's own group database, never this host's /etc/group:
+    # disk at gid 6 and shadow at gid 42, with a second name for 42.
+    let r5 = getTempDir() / ("t_service_account-gids" & testCaseScratchSlug())
+    removeDir(r5)
+    createDir(r5 / "etc")
+    writeFile(r5 / "etc/passwd", "root:x:0:0::/root:/bin/sh\n")
+    writeFile(r5 / "etc/group", "root:x:0:\ndisk:x:6:\nshadow:x:42:\n" &
+      "shadow2:x:42:\n")
+    writeFile(r5 / "etc/nsswitch.conf", "passwd: files\ngroup: files\n")
+    let l = hostAccountLookup(r5)
+    check l.groupNames(6) == @["disk"]
+    check l.groupNames(42) == @["shadow", "shadow2"]
+    check l.groupNames(0) == @["root"]
+    check l.groupNames(7).len == 0                  # unknown, not unprivileged
+    check l.groupNames(UnknownId).len == 0
+    check l.groupNames(AllocatedId).len == 0
+    # The resolver keeps a number as written; the name comes from here.
+    let a = res("root", "42", supp = "6", lookup = l)
+    check a.primaryGid == 42 and a.supplementaryGids == @[6]
+
+  test "a profile's pinned gid resolves to its group, with no host database":
+    let p = parseSystemProfile("passwd.group {\n  name = \"svcdata\"\n" &
+      "  gid = \"1500\"\n}\n" & "linux.sysusersEntry {\n  name = \"svc3\"\n" &
+      "  id = \"979\"\n}\n" & "passwd.group {\n  name = \"later\"\n}\n")
+    let l = profileAccountLookup(p)
+    check l.groupNames(1500) == @["svcdata"]
+    check l.groupNames(6).len == 0 and l.groupNames(42).len == 0
+    check l.groupNames(0).len == 0                 # root is known by name only
+
+  test "a sysusers entry's id names no gid: it is a request":
+    # systemd-sysusers creates the group at another gid when the one asked
+    # for is taken, so the id resolves the entry's name, never the number.
+    let p = parseSystemProfile("linux.sysusersEntry {\n  name = \"svc3\"\n" &
+      "  id = \"979\"\n}\n" & "linux.sysusersEntry {\n  name = \"svcgrp\"\n" &
+      "  kind = \"group\"\n  id = \"6\"\n}\n")
+    let l = profileAccountLookup(p)
+    check l.groupNames(979).len == 0               # the user's own group
+    check l.groupNames(6).len == 0
+    check l.gidOf("svc3") == 979 and l.gidOf("svcgrp") == 6
+
+  test "the resolver records which gids were written as numbers":
+    let a = res("root", "42", supp = "6 adm %G")
+    check a.numericGids == @[42, 6, 0]             # %G is 0, written
+    check res("app", "adm", supp = "web").numericGids.len == 0
+    check res("app", "").numericGids.len == 0      # the user's own group
+
+  test "the live root's names by gid are its records' alone":
+    # A gid no record has gets no name, even past 32 bits, where a lookup
+    # through getgrgid(3) would have truncated it to another gid.
+    let l = hostAccountLookup("/")
+    check l.groupNames(1 shl 32).len == 0
+    check l.groupNames((1 shl 32) + 42).len == 0
+
 suite "what systemd would find through NSS (round 5)":
   test "a lookup over files and userdb is authoritative only when NSS names no other source":
     check host.authoritative

@@ -2749,6 +2749,24 @@ const
                           # (a package's, which may run as root) unattended
                           # (t_addon_agent_cannot_weaken_the_floor).
                           "agent-may-change-package-dropins",
+                          # The plan and the parse-time floor compare a
+                          # unit's groups by name only, so a group written
+                          # as a number (Group=42, SupplementaryGroups=6,
+                          # groups = ["6"]) passes as unprivileged
+                          # (t_addon_agent_cannot_weaken_the_floor).
+                          "numeric-gids-by-name",
+                          # The account lookup names a gid after a
+                          # linux.sysusersEntry that only requests it, so a
+                          # number a sysusers entry requests passes as that
+                          # entry's unprivileged group
+                          # (t_addon_agent_cannot_weaken_the_floor,
+                          # t_service_account).
+                          "account-gid-names-from-sysusers-ids",
+                          # Every gid a unit holds is judged by number, one
+                          # reached through a group's name too, so a group
+                          # the profile names but does not pin is refused as
+                          # unknown (t_addon_agent_cannot_weaken_the_floor).
+                          "gids-judged-however-reached",
                           # A switch while the host is still booting is not
                           # refused, so a base unit still starting is
                           # recorded as not running and a hand-back stops it

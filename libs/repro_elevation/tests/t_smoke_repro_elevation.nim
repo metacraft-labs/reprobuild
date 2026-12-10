@@ -3402,6 +3402,17 @@ suite "repro_elevation: passwd.group pure surface":
     check buildGroupmodGidArgs(want) == @["--gid", "999", "docker"]
     check buildGroupdelArgs("docker") == @["docker"]
 
+  test "groupadd and groupmod never pass --non-unique":
+    # Without it groupadd and groupmod refuse a gid another group already
+    # has, so a pinned gid is the group's or the apply stops with an error.
+    # The add-on's plan relies on this when it reads a passwd.group's gid
+    # as the group a number names (repro_infra/service_account,
+    # groupNamesOf).
+    let want = PasswdGroupDesired(name: "svcdata", gid: "6", members: @[])
+    for args in [buildGroupaddArgs(want), buildGroupmodGidArgs(want)]:
+      checkpoint $args
+      check "--non-unique" notin args and "-o" notin args
+
   test "operationValidationError accepts a valid passwd.group":
     let ok = PrivilegedOperation(kind: pokPasswdGroup,
       address: "docker",

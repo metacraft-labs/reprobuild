@@ -646,6 +646,54 @@ proc unitAccountSettings(p: SystemProfile; r: SystemResource):
         else: result.supplementary.add(v.splitWhitespace())
       else: discard
 
+proc writtenGids(p: SystemProfile; a: ResolvedAccount): seq[int] =
+  ## The gids the service holds that ``p`` writes as numbers: ``Group=`` and
+  ## ``SupplementaryGroups=`` values (``numericGids``) and the numbers in its
+  ## account's ``passwd.user`` ``groups`` (``useradd -G`` takes a number as
+  ## that gid). A gid reached through a name is not among them.
+  result = a.numericGids
+  if not a.dynamicUser:
+    for o in p.resources:
+      if o.kind == srkPasswdUser and o.puName == a.user:
+        for gn in o.puGroups:
+          if gn.len > 0 and gn.allCharsInSet(Digits): result.add(parseInt(gn))
+
+proc privilegedGroupByGid(p: SystemProfile; a: ResolvedAccount;
+                          lookup: AccountLookup; unknownIsPrivileged: bool):
+    tuple[gid: int; name: string] =
+  ## A group the service holds by a number that is privileged, or
+  ## ``(-1, "")``. A number written for a group (``writtenGids``:
+  ## ``Group=42``, ``SupplementaryGroups=6``, ``groups = ["6"]``) is the
+  ## group of that gid on the host, which a comparison of names alone
+  ## misses, so it is resolved to the names ``lookup`` holds that gid to
+  ## (``groupNames``): the profile's ``passwd.group`` gids (``groupadd`` and
+  ## ``groupmod`` without ``--non-unique`` refuse a gid another group has, so
+  ## the apply fails rather than give it a second group), never a
+  ## ``linux.sysusersEntry`` id, which ``systemd-sysusers`` takes as a
+  ## request. A gid with a name in ``PrivilegedGroups`` is returned with
+  ## that name. A gid with no name is returned with ``name`` "" when
+  ## ``unknownIsPrivileged`` (judged on the profile alone, such a group is
+  ## not shown unprivileged). Gid 0 is the callers' own case. A gid reached
+  ## through a name (``Group=svcgrp``, the user's primary group) is judged by
+  ## that name, which is the group the apply creates or finds.
+  result = (gid: -1, name: "")
+  when mutated("numeric-gids-by-name"):
+    # Falsifying build: groups compared by name only, a number taken as
+    # written.
+    return
+  let gids = when mutated("gids-judged-however-reached"):
+               # Falsifying build: every gid judged by number, a gid
+               # reached through a name too.
+               a.allGids
+             else: writtenGids(p, a)
+  for gid in gids:
+    if gid <= 0: continue
+    for n in lookup.groupNames(gid):
+      if n in PrivilegedGroups: return (gid, n)
+  if unknownIsPrivileged:
+    for gid in gids:
+      if gid > 0 and lookup.groupNames(gid).len == 0: return (gid, "")
+
 proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
   ## Why the account the floored unit ``r`` of ``p`` runs as breaks the
   ## floor, as far as the profile alone says (A9 review round 6, finding
@@ -660,7 +708,12 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
   ## account neither root nor the profile's is left to the effective-unit
   ## check, which reads the host's databases. The parse-time lookup is the
   ## profile's alone (``profileAccountLookup``), so a profile parses the same
-  ## on every host.
+  ## on every host. A group written as a number (``Group=6``,
+  ## ``SupplementaryGroups=6`` under a ``SupplementaryGroups`` exception,
+  ## ``groups = ["6"]``) is resolved through the profile's ``passwd.group``
+  ## gids before the privileged-group check (``privilegedGroupByGid``); a
+  ## number none of them has is left to the effective-unit check, which
+  ## resolves it by gid on the host.
   when mutated("floor-static-r3-disabled") or mutated("floor-unchecked"):
     return ""
   let (user, group, dynamic, supplementary) = unitAccountSettings(p, r)
@@ -678,9 +731,9 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
     if not ok:
       return "SupplementaryGroups=" & w & " names a specifier systemd " &
         "cannot resolve for " & r.suName & "; a floored unit may not"
+  let lookup = profileAccountLookup(p)
   let a = resolveServiceAccount(user, group, supplementary.join(" "),
-    dynamic in ["yes", "true", "1", "on"], r.suName,
-    profileAccountLookup(p))
+    dynamic in ["yes", "true", "1", "on"], r.suName, lookup)
   if a.uid == 0:
     return "User=" & user & " runs the service as root (uid 0, the " &
       "account systemd resolves it to); a floored unit may not (only " &
@@ -714,6 +767,13 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
           return "the profile puts the service's account " & a.user &
             " in the privileged group " & g & " (" & o.address & "); a " &
             "floored unit may not (only \"serviceFloor: <why>\" allows it)"
+  # Every group it holds by a number, resolved through the profile's
+  # pinned groups first. One they do not name is the effective half's.
+  let held = privilegedGroupByGid(p, a, lookup, unknownIsPrivileged = false)
+  if held.name.len > 0:
+    return "the service runs in the privileged group " & held.name &
+      " (gid " & $held.gid & "); a floored unit may not (only " &
+      "\"serviceFloor: <why>\" allows it)"
   ""
 
 proc parseAddOnUserProfile*(text: string): SystemProfile =
@@ -811,15 +871,20 @@ proc waivedAccountPrivilege(p: SystemProfile; r: SystemResource): string =
   ## (uid 0), with gid 0, a command as root (the ``+`` or ``!`` prefix,
   ## ``PermissionsStartOnly=``), with ambient capabilities, in a privileged
   ## group (``PrivilegedGroups``, directly or through a membership the
-  ## profile gives its account), or as an account the profile alone cannot
-  ## resolve -- or "" when the profile shows it does none of them. Judged on the profile alone
-  ## (``profileAccountLookup``), as the parse-time floor is, so the plan
-  ## decides the same on every host; an account the profile does not
-  ## create is therefore not shown unprivileged.
+  ## profile gives its account, by name and by gid), or as an account the
+  ## profile alone cannot resolve -- or "" when the profile shows it does
+  ## none of them. Judged on the profile alone (``profileAccountLookup``),
+  ## as the parse-time floor is, so the plan decides the same on every host;
+  ## an account the profile does not create is therefore not shown
+  ## unprivileged, and neither is a group written as a number
+  ## (``Group=42``, ``SupplementaryGroups=6``, ``groups = ["6"]``) unless the
+  ## profile pins an unprivileged ``passwd.group`` at that gid
+  ## (``privilegedGroupByGid``; a ``linux.sysusersEntry`` id is a request,
+  ## not a pin).
   let (user, group, dynamic, supplementary) = unitAccountSettings(p, r)
+  let lookup = profileAccountLookup(p)
   let a = resolveServiceAccount(user, group, supplementary.join(" "),
-    dynamic in ["yes", "true", "1", "on"], r.suName,
-    profileAccountLookup(p))
+    dynamic in ["yes", "true", "1", "on"], r.suName, lookup)
   if a.uid == 0: return "runs as root"
   if 0 in a.allGids: return "runs with gid 0"
   # A command line can leave the account behind (systemd.service(5),
@@ -857,6 +922,16 @@ proc waivedAccountPrivilege(p: SystemProfile; r: SystemResource): string =
       elif o.kind == srkPasswdGroup and a.user in o.pgMembers and
           o.pgName in PrivilegedGroups:
         return "runs in the privileged group " & o.pgName
+  # By gid: a group written as a number is the group of that gid, and the
+  # profile shows it unprivileged only by pinning an unprivileged
+  # ``passwd.group`` at that gid.
+  let held = privilegedGroupByGid(p, a, lookup, unknownIsPrivileged = true)
+  if held.name.len > 0:
+    return "runs in the privileged group " & held.name & " (gid " &
+      $held.gid & ")"
+  if held.gid > 0:
+    return "runs with gid " & $held.gid & ", which the profile does not " &
+      "show unprivileged"
   if not a.known:
     return "runs as an account the profile does not show unprivileged (" &
       a.unknown.join("; ") & ")"
@@ -954,10 +1029,12 @@ proc floorWeakenedUnits*(previousUser, target: SystemProfile): seq[string] =
   ##   ``floorIntroducedUnits`` names;
   ## - a unit that stays unconfined (waived before, or installed before
   ##   the floor) but now runs privileged (``waivedAccountPrivilege``: as
-  ##   root, with gid 0, in a privileged group, as an account the profile
-  ##   does not show unprivileged, a command as root through the ``+`` or
-  ##   ``!`` prefix or ``PermissionsStartOnly=``, or with ambient
-  ##   capabilities), when that reason or its account settings change;
+  ##   root, with gid 0, in a privileged group by name or by gid, in a group
+  ##   written as a number the profile does not show unprivileged, as an
+  ##   account the profile does not show unprivileged, a command as root
+  ##   through the ``+`` or ``!`` prefix or ``PermissionsStartOnly=``, or
+  ##   with ambient capabilities), when that reason or its account settings
+  ##   change;
   ## - a drop-in over a unit the profile does not define -- a package's,
   ##   which the floor does not cover and which may run as root -- added,
   ##   changed or removed, when it can change what that unit runs

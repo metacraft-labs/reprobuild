@@ -33,7 +33,7 @@
 ## id) are ``AllocatedId``, and a dynamic user's or group's id is
 ## ``DynamicId`` (61184-65519): neither is ever 0.
 
-import std/[json, os, posix, sets, strutils, tables]
+import std/[algorithm, json, os, posix, sets, strutils, tables]
 
 import ./profile
 
@@ -62,6 +62,20 @@ type
       ## (``/etc/group``'s fourth field).
     userOfUid*: proc (uid: int): string {.closure.}
       ## A user's name by uid ("" when there is none).
+    groupNamesOf*: proc (gid: int): seq[string] {.closure.}
+      ## The names of the groups that have this gid, sorted, as far as the
+      ## gid is held to: the records' groups (``/etc/group``, userdb) and
+      ## the profile's ``passwd.group`` gids. The apply creates or moves a
+      ## ``passwd.group`` with ``groupadd`` / ``groupmod --gid`` and no
+      ## ``--non-unique``, which refuse a gid another group has, so a
+      ## pinned gid is that group's or the apply fails. A
+      ## ``linux.sysusersEntry`` id is only a request -- ``systemd-sysusers``
+      ## picks another id when it is taken -- so it names no gid here. A
+      ## group written as a number (``Group=42``, ``SupplementaryGroups=6``,
+      ## ``groups = ["6"]``) is the group of that gid on the host, so a check
+      ## that judges groups by name resolves the number through this first
+      ## (``groupNames``). None is unknown, never "unprivileged"; a group
+      ## only NSS knows has no name here.
     authoritative*: bool
       ## A name this lookup does not know does not exist on the host. Only
       ## then may ``DynamicUser=yes`` with a name it does not know be taken
@@ -79,6 +93,10 @@ type
     dynamicGroup*: bool       ## a dynamic group is allocated
     supplementaryGids*: seq[int]  ## from ``SupplementaryGroups=``
     memberGids*: seq[int]     ## the user's ``/etc/group`` memberships
+    numericGids*: seq[int]
+      ## The gids of ``Group=`` and ``SupplementaryGroups=`` written as
+      ## numbers (after specifiers), in order: what the kernel is handed as
+      ## written, not reached through a group's name.
     unknown*: seq[string]     ## what did not resolve (a refusal)
 
 proc known*(a: ResolvedAccount): bool = a.unknown.len == 0
@@ -96,6 +114,13 @@ proc userIsRoot*(a: ResolvedAccount): bool = a.uid == 0
 
 proc groupIsRoot*(a: ResolvedAccount): bool = 0 in a.allGids
   ## The service holds gid 0. Meaningful only when ``known``.
+
+proc groupNames*(lookup: AccountLookup; gid: int): seq[string] =
+  ## The names ``lookup`` holds the group ``gid`` to (``groupNamesOf``):
+  ## none for an id that is not a gid (``UnknownId``, ``AllocatedId``,
+  ## ``DynamicId``), or from a lookup that keeps no names by gid.
+  if gid < 0 or lookup.groupNamesOf.isNil: return
+  lookup.groupNamesOf(gid)
 
 proc unitParts(unit: string): tuple[prefix, instance, suffix: string;
                                      isTemplate: bool] =
@@ -248,6 +273,7 @@ proc resolveServiceAccount*(user, group, supplementaryGroups: string;
           "here, and this host's groups are not all known")
     else:
       result.primaryGid = gid
+      if isNumericId(g): result.numericGids.add(gid)
       when AccountMutation == "account-as-written":
         if result.primaryGid == UnknownId: result.primaryGid = AllocatedId
       if result.primaryGid == UnknownId:
@@ -298,6 +324,7 @@ proc resolveServiceAccount*(user, group, supplementaryGroups: string;
       result.unknown.add("SupplementaryGroups=" & name & " (no such group " &
         "here or in the profile)")
     result.supplementaryGids.add(gid)
+    if isNumericId(name): result.numericGids.add(gid)
   when AccountMutation != "account-as-written":
     if not result.dynamicUser and result.uid != UnknownId:
       var name = result.user
@@ -420,6 +447,9 @@ proc accountLookupOf(passwd, group: seq[seq[string]];
   for k in uids.keys: hostUsers.incl(k)
   var hostGroups = initHashSet[string]()
   for k in gids.keys: hostGroups.incl(k)
+  # The profile's groups whose gid the apply holds to: a ``passwd.group``'s
+  # pinned gid (see ``groupNamesOf``), the last word on its name.
+  var pinnedGroups = initHashSet[string]()
   for r in p.resources:
     case r.kind
     of srkLinuxSysusersEntry:
@@ -428,6 +458,7 @@ proc accountLookupOf(passwd, group: seq[seq[string]];
         if r.seName notin hostGroups:
           gids[r.seName] = if id.len == 0 or id == "-": AllocatedId
                            else: parseId(id)
+          pinnedGroups.excl(r.seName)
       elif r.seName notin hostUsers:
         # sysusers.d(5): "-", a uid, "uid:gid" or "uid:group", or a path.
         if id.len == 0 or id == "-":
@@ -448,6 +479,7 @@ proc accountLookupOf(passwd, group: seq[seq[string]];
     of srkPasswdGroup:
       if r.pgName notin hostGroups:
         gids[r.pgName] = if r.pgGid.len == 0: AllocatedId else: parseId(r.pgGid)
+        pinnedGroups.incl(r.pgName)
       for m in r.pgMembers:
         members.mgetOrPut(m, @[]).add(gids.getOrDefault(r.pgName, UnknownId))
     of srkPasswdUser:
@@ -468,6 +500,20 @@ proc accountLookupOf(passwd, group: seq[seq[string]];
   result.groupsOf = proc (name: string): seq[int] =
     members.getOrDefault(name, @[])
   result.userOfUid = proc (uid: int): string = names.getOrDefault(uid, "")
+  # Every name a gid is held to, the host's records' and the profile's
+  # pinned ``passwd.group`` gids (``groupNamesOf``): a second name for a gid
+  # is the same group. A ``linux.sysusersEntry`` id, a group's or a user's
+  # own group's, is left out: ``systemd-sysusers`` takes it as a request.
+  # The falsifying build ``account-gid-names-from-sysusers-ids`` takes it
+  # as the group's gid.
+  var byGid = initTable[int, seq[string]]()
+  for name, gid in gids:
+    if gid >= 0 and (name in hostGroups or name in pinnedGroups or
+        AccountMutation == "account-gid-names-from-sysusers-ids"):
+      byGid.mgetOrPut(gid, @[]).add(name)
+  for v in byGid.mvalues: v.sort()
+  result.groupNamesOf = proc (gid: int): seq[string] =
+    byGid.getOrDefault(gid, @[])
 
 proc libcUid(name: string; gid: var int): int =
   ## The live host's NSS (glibc's ``getpwnam`` consults every source
@@ -526,7 +572,8 @@ proc libcGid(name: string): int =
 proc hostAccountLookup*(root = "/"; p: SystemProfile = SystemProfile()): AccountLookup =
   ## The accounts of ``<root>/etc/passwd`` and ``<root>/etc/group``, the
   ## userdb records nss-systemd serves (``UserdbDirs``), on the live root
-  ## (``/``) whatever else NSS knows, and the accounts the profile ``p``
+  ## (``/``) whatever else NSS knows (names by gid excepted: ``groupNamesOf``
+  ## reads the records only), and the accounts the profile ``p``
   ## creates (``passwd.user``, ``passwd.group``, ``linux.sysusersEntry``):
   ## an account already on the host keeps its ids (neither ``useradd`` nor
   ## ``systemd-sysusers`` changes one), a new one gets its pinned id or

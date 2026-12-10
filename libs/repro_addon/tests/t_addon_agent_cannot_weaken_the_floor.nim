@@ -16,7 +16,13 @@
 ## ``-d:reproAddonMutation=agent-may-weaken-floor`` turns every weakening
 ## case red; ``agent-may-change-package-dropins`` turns the package
 ## drop-in cases red; ``agent-take-over-reads-stored-bytes`` turns the
-## bootstrapped-host take-over case red.
+## bootstrapped-host take-over case red; ``numeric-gids-by-name`` (group
+## names compared, numbers taken as written) turns the cases of a group
+## written by number red; ``account-gid-names-from-sysusers-ids`` (a
+## sysusers entry's requested id taken as its group's gid) turns the cases
+## of a number a sysusers entry requests red; ``gids-judged-however-reached``
+## (a gid reached through a name judged by number too) turns the control of
+## a sysusers group given by name red.
 ##
 ## No mocks. The profiles are parsed by the production parsers the add-on
 ## plan uses -- the stored generation by ``parseStoredUserProfile``, the
@@ -137,6 +143,159 @@ suite "an agent apply cannot weaken the floor":
       @["e.service (whole floor waived; account changes: runs in the " &
         "privileged group sudo)"]
     check "e.service" in agentApplyRefusal(r)
+
+  # A group written as a number is the group of that gid: systemd hands a
+  # numeric Group= or SupplementaryGroups= value to the kernel as it is.
+  # The plan resolves the number through its group database, the profile's
+  # own pinned ``passwd.group`` gids, so it decides the same on every host
+  # and never reads this host's /etc/group. ``GroupDb`` is that database
+  # for these cases: disk at gid 6 and shadow at gid 42, the Debian base's
+  # numbers.
+  const GroupDb = "passwd.group {\n  name = \"disk\"\n  gid = \"6\"\n}\n\n" &
+    "passwd.group {\n  name = \"shadow\"\n  gid = \"42\"\n}\n\n"
+
+  proc waivedSvc(service: string): string =
+    unitStanza("e.service", "User=svc\n" & service & "ExecStart=" & Prefix &
+               "/bin/e\n", waived("an operator approved it"))
+
+  test "a waived unit given a privileged group by number needs an operator":
+    for (service, why) in [
+        ("SupplementaryGroups=6\n",
+         "runs in the privileged group disk (gid 6)"),
+        ("Group=42\n", "runs in the privileged group shadow (gid 42)")]:
+      checkpoint service
+      let r = planOf(storedAs(Accounts & GroupDb & waivedSvc("")),
+                     Accounts & GroupDb & waivedSvc(service))
+      check r.floorWeakened ==
+        @["e.service (whole floor waived; account changes: " & why & ")"]
+      # The unattended tick's decision: ``runAddonApply`` raises
+      # ``AddonNeedsOperator`` with it and writes nothing.
+      let refused = agentApplyRefusal(r)
+      check refused.startsWith("operator action required")
+      check "e.service" in refused
+    # A membership written by number is the same group.
+    let member = "passwd.user {\n  name = \"svc\"\n  groups = [\"6\"]\n}\n\n"
+    let m = planOf(storedAs(Accounts & GroupDb & waivedSvc("")),
+                   member & GroupDb & waivedSvc(""))
+    check m.floorWeakened == @["e.service (whole floor waived; account " &
+      "changes: runs in the privileged group disk (gid 6))"]
+    check "e.service" in agentApplyRefusal(m)
+
+  test "a waived unit given a group by a number the profile does not name needs an operator":
+    # Without a group of the profile at that gid, the plan cannot tell what
+    # gid 6 or 42 is on a host (disk and shadow on Debian), so the profile
+    # does not show the unit unprivileged: an operator decides.
+    for (service, gid) in [("SupplementaryGroups=6\n", "6"),
+                           ("Group=42\n", "42")]:
+      checkpoint service
+      let r = planOf(storedAs(Accounts & waivedSvc("")),
+                     Accounts & waivedSvc(service))
+      check r.floorWeakened == @["e.service (whole floor waived; account " &
+        "changes: runs with gid " & gid & ", which the profile does not " &
+        "show unprivileged)"]
+      check "e.service" in agentApplyRefusal(r)
+
+  test "a waived unit given an unprivileged group by number is not refused":
+    # The control: the profile's group at that gid is not a privileged one.
+    let groups = GroupDb &
+      "passwd.group {\n  name = \"svcdata\"\n  gid = \"1500\"\n}\n\n"
+    for service in ["SupplementaryGroups=1500\n", "Group=1500\n"]:
+      checkpoint service
+      let r = planOf(storedAs(Accounts & groups & waivedSvc("")),
+                     Accounts & groups & waivedSvc(service))
+      check r.floorWeakened.len == 0
+      check agentApplyRefusal(r) == ""
+    # A unit an operator already applied in such a group keeps it: only a
+    # change is the operator's.
+    let kept = Accounts & GroupDb & waivedSvc("SupplementaryGroups=6\n")
+    let same = planOf(storedAs(kept), kept)
+    check same.floorWeakened.len == 0
+    check agentApplyRefusal(same) == ""
+
+  # A ``linux.sysusersEntry`` id is a request: systemd-sysusers creates the
+  # group at another gid when that one is taken (by disk at 6, say), so the
+  # group it names is not the group a number names on the host.
+  proc sysusersGroup(id: string): string =
+    "linux.sysusersEntry {\n  name = \"svcgrp\"\n  kind = \"group\"\n" &
+      "  id = \"" & id & "\"\n}\n\n"
+
+  proc gidUnknown(gid: string): seq[string] =
+    @["e.service (whole floor waived; account changes: runs with gid " & gid &
+      ", which the profile does not show unprivileged)"]
+
+  test "a waived unit given a number a sysusers group requests needs an operator":
+    # 6 and 42 are disk and shadow on a Debian host, where the entry's group
+    # gets another gid; 1500 is refused alike, since the plan cannot tell a
+    # free gid from a taken one (Group=svcgrp, by name, is not refused).
+    for (service, gid) in [("SupplementaryGroups=6\n", "6"),
+                           ("Group=42\n", "42"), ("Group=1500\n", "1500")]:
+      checkpoint service
+      let groups = sysusersGroup(gid)
+      let r = planOf(storedAs(Accounts & groups & waivedSvc("")),
+                     Accounts & groups & waivedSvc(service))
+      check r.floorWeakened == gidUnknown(gid)
+      let refused = agentApplyRefusal(r)
+      check refused.startsWith("operator action required")
+      check "e.service" in refused
+    # A membership written by number is the same group (useradd -G 6).
+    let member = "passwd.user {\n  name = \"svc\"\n  groups = [\"6\"]\n}\n\n"
+    let m = planOf(storedAs(Accounts & sysusersGroup("6") & waivedSvc("")),
+                   member & sysusersGroup("6") & waivedSvc(""))
+    check m.floorWeakened == gidUnknown("6")
+    check "e.service" in agentApplyRefusal(m)
+
+  test "a waived unit whose sysusers user requests the number of its Group= needs an operator":
+    # The user's own group is the entry's request too: Group=6 is gid 6 on
+    # the host, whatever the entry asked for.
+    let svc = "linux.sysusersEntry {\n  name = \"svc\"\n  id = \"6\"\n}\n\n"
+    let r = planOf(storedAs(svc & waivedSvc("")), svc & waivedSvc("Group=6\n"))
+    check r.floorWeakened == gidUnknown("6")
+    check "e.service" in agentApplyRefusal(r)
+
+  test "a waived unit given a sysusers group by name is not refused":
+    # The control: a group reached through its name is judged by the name,
+    # which is the group systemd-sysusers creates, whatever its gid.
+    let groups = sysusersGroup("1500")
+    for service in ["Group=svcgrp\n", "SupplementaryGroups=svcgrp\n"]:
+      checkpoint service
+      let r = planOf(storedAs(Accounts & groups & waivedSvc("")),
+                     Accounts & groups & waivedSvc(service))
+      check r.floorWeakened.len == 0
+      check agentApplyRefusal(r) == ""
+    # So is a sysusers user's own group, its primary group by name.
+    let svc2 = "linux.sysusersEntry {\n  name = \"svc2\"\n  id = \"1500\"\n}\n\n"
+    let moved = unitStanza("e.service", "User=svc2\nExecStart=" & Prefix &
+                           "/bin/e\n", waived("an operator approved it"))
+    let u = planOf(storedAs(Accounts & svc2 & waivedSvc("")),
+                   Accounts & svc2 & moved)
+    check u.floorWeakened.len == 0
+    check agentApplyRefusal(u) == ""
+
+  test "a floored unit in a privileged group by number does not parse":
+    # The parse-time floor resolves the number through the same database.
+    # A SupplementaryGroups exception lifts the spelling rule only, never a
+    # privileged group; a membership is not spelled in the unit at all.
+    let supp = Accounts & GroupDb & unitStanza("f.service", "User=svc\n" &
+      "SupplementaryGroups=6\nExecStart=" & Prefix & "/bin/f\n",
+      "  floorExceptions = [\"SupplementaryGroups: a numeric group\"]\n")
+    let member = "passwd.user {\n  name = \"svc\"\n  groups = [\"42\"]\n}\n\n" &
+      GroupDb & unitStanza("f.service", "User=svc\nExecStart=" & Prefix &
+      "/bin/f\n")
+    for (profile, why) in [(supp, "privileged group disk (gid 6)"),
+                           (member, "privileged group shadow (gid 42)")]:
+      checkpoint profile
+      try:
+        discard parseAddOnUserProfile(profile)
+        checkpoint "parsed; the floor should have refused it"
+        fail()
+      except ESystemProfileInvalid as e:
+        checkpoint e.msg
+        check why in e.msg
+    # A number the profile does not name is left to the effective check,
+    # which resolves it by gid on the host (getent) before the unit starts.
+    discard parseAddOnUserProfile(Accounts & unitStanza("f.service",
+      "User=svc\nSupplementaryGroups=6\nExecStart=" & Prefix & "/bin/f\n",
+      "  floorExceptions = [\"SupplementaryGroups: a numeric group\"]\n"))
 
   test "a drop-in that moves a waived unit onto root needs an operator":
     # The account is read from the unit and the profile's drop-ins onto it,

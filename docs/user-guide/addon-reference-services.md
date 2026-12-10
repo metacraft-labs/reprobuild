@@ -336,7 +336,17 @@ generation:
   gid 0, in a privileged group, as an account the profile itself does not
   show to be unprivileged, with a command run as root (the `+` or `!`
   prefix, or `PermissionsStartOnly=yes`), or with ambient capabilities.
-  The unit's drop-ins in the profile count, as systemd reads them;
+  The unit's drop-ins in the profile count, as systemd reads them. A
+  group written as a number (`Group=42`, `SupplementaryGroups=6`, or a
+  number in the account's `groups`) is the group with that gid. Only a
+  `passwd.group` with that `gid` tells the plan what the number names,
+  since the apply creates that group at exactly that gid or fails: the
+  number counts as privileged when that group is privileged, and also
+  when no `passwd.group` has that gid, because the plan cannot tell what
+  the number names on a given host. A `linux.sysusersEntry` `id` does not
+  count: `systemd-sysusers` picks another gid when the one asked for is
+  taken, so name that group (`Group=svcgrp`) instead of writing its
+  number;
 - adds, changes or removes a drop-in over a unit the profile does not
   define (`collision = "dropIn"`, or a `systemd.systemDropIn` for a
   package's unit), when the drop-in has a `[Service]` section or a
