@@ -1427,9 +1427,24 @@ suite "M83 Phase D: home adapter round-trip via attribute readback":
         strFieldEntry("key", "ColorScheme"),
         strFieldEntry("value", "BreezeDark"),
         intFieldEntry("kdeVersion", 6)]))
+    # The typed-preference kinds: each `value` keeps its type through the
+    # adapter (a quoted string, a bare bool, an expression verbatim).
+    intent.resources.add(resourceIntent("linux.gsettings", "gs",
+      @[strFieldEntry("schema", "org.gnome.desktop.interface"),
+        strFieldEntry("key", "color-scheme"),
+        strFieldEntry("value", "prefer-dark")]))
+    intent.resources.add(resourceIntent("linux.gsettings", "gsList",
+      @[strFieldEntry("schema", "org.gnome.shell"),
+        strFieldEntry("key", "favorite-apps"),
+        ("value", exprField("[\"a.desktop\", \"b.desktop\"]"))]))
+    intent.resources.add(resourceIntent("macos.userDefault", "ud",
+      @[strFieldEntry("domain", "com.apple.dock"),
+        strFieldEntry("key", "autohide"),
+        boolFieldEntry("value", true),
+        strFieldEntry("restartTarget", "Dock")]))
     let prof = profileIntentToHomeProfile(intent, "/x/home.nim")
     let entries = findResourcesBlock(prof).get.resourcesEntries
-    check entries.len == 11
+    check entries.len == 14
     var kinds: seq[string]
     for e in entries:
       kinds.add(e.resourceKind)
@@ -1445,3 +1460,13 @@ suite "M83 Phase D: home adapter round-trip via attribute readback":
     check "launchd.userAgent" in kinds
     check "linux.dconfKey" in kinds
     check "linux.kdeConfigKey" in kinds
+    check "linux.gsettings" in kinds
+    check "macos.userDefault" in kinds
+    var values: seq[string]
+    for e in entries:
+      if e.resourceKind in ["linux.gsettings", "macos.userDefault"]:
+        for a in e.resourceAttrs:
+          if a.resourceAttrKey == "value":
+            values.add(a.resourceAttrValueSource)
+    check values == @["\"prefer-dark\"", "[\"a.desktop\", \"b.desktop\"]",
+      "true"]

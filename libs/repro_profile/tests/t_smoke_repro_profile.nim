@@ -1192,6 +1192,76 @@ suite "Resource constructors":
     check target[0].dependsOn[0].kind == "linux.dconfKey"
     check target[0].dependsOn[0].name == "/org/gnome/x"
 
+  test "linuxGsettings records the value with the type it was given":
+    var target: seq[ResourceIntent] = @[]
+    linuxGsettings(target, schema = "org.gnome.desktop.interface",
+      key = "color-scheme", value = "prefer-dark")
+    linuxGsettings(target, schema = "org.gnome.desktop.interface",
+      key = "clock-show-seconds", value = true)
+    linuxGsettings(target, schema = "org.gnome.desktop.peripherals.keyboard",
+      key = "delay", value = 250)
+    linuxGsettings(target, schema = "org.gnome.desktop.interface",
+      key = "text-scaling-factor", value = 1.25)
+    linuxGsettings(target, schema = "org.gnome.shell",
+      key = "favorite-apps", value = @["firefox.desktop", "a \"b\".desktop"])
+    linuxGsettings(target,
+      schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding",
+      path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/",
+      key = "binding", value = "<Ctrl><Alt>t",
+      dependsOn = @["linux.dconfKey:/org/gnome/x"])
+    check target.len == 6
+    check target[0].kind == "linux.gsettings"
+    check target[0].address ==
+      "linux.gsettings:org.gnome.desktop.interface:color-scheme"
+    check target[0].fields["schema"].s == "org.gnome.desktop.interface"
+    check target[0].fields["key"].s == "color-scheme"
+    check target[0].fields["value"].kind == fvkString
+    check target[0].fields["value"].s == "prefer-dark"
+    check "path" notin target[0].fields
+    check target[1].fields["value"].kind == fvkBool
+    check target[1].fields["value"].b == true
+    check target[2].fields["value"].kind == fvkInt
+    check target[2].fields["value"].i == 250
+    # No float or ordered-list kind in `FieldValue`: both travel as the
+    # literal the home planner reads back.
+    check target[3].fields["value"].kind == fvkExpr
+    check target[3].fields["value"].expr == "1.25"
+    check target[4].fields["value"].kind == fvkExpr
+    check target[4].fields["value"].expr ==
+      "[\"firefox.desktop\", \"a \\\"b\\\".desktop\"]"
+    # A relocatable schema's path is part of the identity.
+    check target[5].fields["path"].s ==
+      "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
+    check target[5].address == "linux.gsettings:" &
+      "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:" &
+      "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/:" &
+      "binding"
+    check target[5].dependsOn.len == 1
+    check target[5].dependsOn[0].kind == "linux.dconfKey"
+
+  test "macosUserDefault records the value's type and the restart target":
+    var target: seq[ResourceIntent] = @[]
+    macosUserDefault(target, domain = "com.apple.dock", key = "autohide",
+      value = true, restartTarget = "Dock")
+    macosUserDefault(target, domain = "NSGlobalDomain",
+      key = "AppleInterfaceStyle", value = "Dark")
+    macosUserDefault(target, domain = "com.apple.dock", key = "tilesize",
+      value = 48, address = "dockTileSize")
+    check target.len == 3
+    check target[0].kind == "macos.userDefault"
+    check target[0].address == "macos.userDefault:com.apple.dock:autohide"
+    check target[0].fields["domain"].s == "com.apple.dock"
+    check target[0].fields["key"].s == "autohide"
+    check target[0].fields["value"].kind == fvkBool
+    check target[0].fields["value"].b == true
+    check target[0].fields["restartTarget"].s == "Dock"
+    check target[1].fields["value"].kind == fvkString
+    check target[1].fields["value"].s == "Dark"
+    check "restartTarget" notin target[1].fields
+    check target[2].address == "dockTileSize"
+    check target[2].fields["value"].kind == fvkInt
+    check target[2].fields["value"].i == 48
+
   test "fsSystemFile":
     var target: seq[ResourceIntent] = @[]
     fsSystemFile(target, path = "/etc/hosts.d/local",

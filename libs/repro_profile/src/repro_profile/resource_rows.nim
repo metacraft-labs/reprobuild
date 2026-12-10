@@ -28,8 +28,11 @@
 ## Supported kinds are the home-scope constructors whose parameters are plain
 ## data (`string`, `bool`, `int`, `seq[string]`). Not supported, and refused
 ## as unknown kinds: `windows.registryValueHKCU`, whose value kind is a Nim
-## identifier (`REG_SZ`), not data; and every system-scope kind — data rows
-## are home-profile intent, and system profiles refuse a `data:` section.
+## identifier (`REG_SZ`), not data; `linux.gsettings` and
+## `macos.userDefault`, whose `value` takes whichever type the call passes
+## (`untyped`), which no row schema derived from a signature can state; and
+## every system-scope kind — data rows are home-profile intent, and system
+## profiles refuse a `data:` section.
 
 import std/[macros, strutils, tables]
 

@@ -2,10 +2,11 @@
 ## API surface compiles, the planner produces deterministic plans,
 ## and the partial-recovery marker round-trips.
 
-import std/[os, strutils, unittest]
+import std/[os, strutils, tables, unittest]
 from repro_core/paths import extendedPath
 
 import repro_home_apply
+import repro_home_intent
 import repro_home_resources
 from repro_test_support import testCaseScratchSlug
 
@@ -309,3 +310,132 @@ suite "Home-apply smoke: test home fence":
     check readFile(extendedPath(home / ".config" / "tool.toml")) == "x"
     removeLauncher(launcherBin, "tool")
     check not fileExists(extendedPath(launcherBin / LauncherFile))
+
+# ---------------------------------------------------------------------------
+# Typed preference values (`linux.gsettings`, `macos.userDefault`).
+#
+# The planner compares what `gsettings get` / `defaults read` print with the
+# text it would write, so a declared value must become exactly that text:
+# otherwise a converged key reads as drift after every apply. These cases
+# read a profile's `resources:` block the way the planner does
+# (`parseProfileResources`); no driver runs, so both kinds plan on any host.
+# ---------------------------------------------------------------------------
+
+proc preferenceProfile(label, resources: string): string =
+  let dir = SmokeDir / ("prefs-" & label)
+  resetDir(dir)
+  result = dir / "home.nim"
+  writeFile(extendedPath(result), "import repro/profile\n\n" &
+    "profile \"prefs\":\n  activity default:\n    neovim\n\n" &
+    "  resources:\n" & resources)
+
+suite "Home-apply smoke: typed preference values":
+
+  test "a GSettings key and a user default carry the text their driver reads back":
+    let path = preferenceProfile("typed", """    linux.gsettings colorScheme:
+      schema = "org.gnome.desktop.interface"
+      key = "color-scheme"
+      value = "prefer-dark"
+    linux.gsettings showSeconds:
+      schema = "org.gnome.desktop.interface"
+      key = "clock-show-seconds"
+      value = true
+    linux.gsettings repeatDelay:
+      schema = "org.gnome.desktop.peripherals.keyboard"
+      key = "delay"
+      value = 250
+    linux.gsettings textScaling:
+      schema = "org.gnome.desktop.interface"
+      key = "text-scaling-factor"
+      value = 1.25
+    linux.gsettings favorites:
+      schema = "org.gnome.shell"
+      key = "favorite-apps"
+      value = ["firefox.desktop", "a \"b\".desktop"]
+    linux.gsettings terminalBinding:
+      schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+      path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
+      key = "binding"
+      value = "<Ctrl><Alt>t"
+    macos.userDefault dockAutohide:
+      domain = "com.apple.dock"
+      key = "autohide"
+      value = true
+      restartTarget = "Dock"
+    macos.userDefault interfaceStyle:
+      domain = "NSGlobalDomain"
+      key = "AppleInterfaceStyle"
+      value = "Dark"
+    macos.userDefault tileSize:
+      domain = "com.apple.dock"
+      key = "tilesize"
+      value = 48
+""")
+    let desired = parseProfileResources(loadProfile(path),
+      SmokeDir / "prefs-home", "smoke-host")
+    check desired.resources.len == 9
+    let scheme = desired.resources["colorScheme"]
+    check scheme.kind == rkLinuxGsettings
+    check scheme.gsettingsSchema == "org.gnome.desktop.interface"
+    check scheme.gsettingsKey == "color-scheme"
+    check scheme.gsettingsPath == ""
+    # Each literal is what `gsettings get` prints for the stored value.
+    check scheme.gsettingsValueLiteral == "'prefer-dark'"
+    check desired.resources["showSeconds"].gsettingsValueLiteral == "true"
+    check desired.resources["repeatDelay"].gsettingsValueLiteral == "250"
+    check desired.resources["textScaling"].gsettingsValueLiteral == "1.25"
+    check desired.resources["favorites"].gsettingsValueLiteral ==
+      "['firefox.desktop', 'a \"b\".desktop']"
+    let binding = desired.resources["terminalBinding"]
+    check binding.gsettingsPath ==
+      "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
+    check binding.gsettingsValueLiteral == "'<Ctrl><Alt>t'"
+    let dock = desired.resources["dockAutohide"]
+    check dock.kind == rkMacosUserDefault
+    check dock.defaultsDomain == "com.apple.dock"
+    check dock.defaultsKey == "autohide"
+    check dock.defaultsRestartTarget == "Dock"
+    # `defaults read` prints a stored boolean as 1 / 0 and a string bare:
+    # the declared text canonicalizes to that printout.
+    check dock.defaultsValueLiteral == "1"
+    let style = desired.resources["interfaceStyle"]
+    check style.defaultsRestartTarget == ""
+    check style.defaultsValueLiteral == "\"Dark\""
+    check canonicalizeDefaultsValue(style.defaultsValueLiteral) ==
+      canonicalizeDefaultsValue("Dark")
+    check desired.resources["tileSize"].defaultsValueLiteral == "48"
+
+  test "a preference the planner cannot type or address is refused, naming it":
+    const head = "    linux.gsettings bad:\n" &
+      "      schema = \"org.gnome.desktop.interface\"\n" &
+      "      key = \"color-scheme\"\n"
+    for (label, attrs, expected) in [
+      ("bare word", "      value = prefer-dark\n",
+       "has `value = prefer-dark`, which is not a value of a supported type"),
+      ("unknown attribute", "      value = \"x\"\n      type = \"s\"\n",
+       "unknown attribute `type`"),
+      ("relative path", "      path = \"org/x\"\n      value = \"x\"\n",
+       "must begin and end with `/`"),
+      ("int32 overflow", "      value = 4294967296\n",
+       "outside the int32 range")]:
+      let path = preferenceProfile("refused", head & attrs)
+      var message = ""
+      try:
+        discard parseProfileResources(loadProfile(path),
+          SmokeDir / "prefs-home", "smoke-host")
+      except EUnstructured as e:
+        message = e.msg
+      checkpoint label & ": " & message
+      check expected in message
+    let path = preferenceProfile("refused-default",
+      "    macos.userDefault bad:\n      domain = \"com.apple.dock\"\n" &
+      "      key = \"autohide\"\n      value = yes\n")
+    var message = ""
+    try:
+      discard parseProfileResources(loadProfile(path),
+        SmokeDir / "prefs-home", "smoke-host")
+    except EUnstructured as e:
+      message = e.msg
+    checkpoint "user default bare word: " & message
+    check "has `value = yes`, which is not a value of a supported type" in
+      message

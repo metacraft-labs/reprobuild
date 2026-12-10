@@ -22045,6 +22045,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_home_resources_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/home-resources/t_e2e_home_plan_declared_preferences.nim",
+    binary: "build/test-bin/t_e2e_home_plan_declared_preferences",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_home_resources_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/home-resources/t_e2e_home_registry_typed_value_kinds.nim",
     binary: "build/test-bin/t_e2e_home_registry_typed_value_kinds",
     defines: @[],

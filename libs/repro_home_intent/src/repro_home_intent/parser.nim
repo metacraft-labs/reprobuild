@@ -69,6 +69,7 @@ const
     "shell.integration", "env.userVariable", "windows.registryValue",
     "windows.startup", "fs.userFile",
     "systemd.userUnit", "launchd.userAgent",
+    "linux.gsettings", "macos.userDefault",
     "linux.dconfKey", "linux.kdeConfigKey",
     "pkg.homebrewFormula", "pkg.homebrewCask"]
     ## M78: the home-scope, elevation-free resource kinds whose M68
@@ -83,7 +84,12 @@ const
     ## paths are platform-bound — a Windows-host `home.nim` that
     ## guards them under `when linux:` / `when macos:` predicates
     ## parses without error and the planner emits them only when
-    ## the predicate matches the running host. `linux.dconfKey` and
+    ## the predicate matches the running host. `linux.gsettings`
+    ## (`gsettings set` on a GSettings schema key, Linux) and
+    ## `macos.userDefault` (`defaults write` on a per-user preference,
+    ## macOS) are the per-user preference drivers; like the
+    ## user-services kinds they parse on every host and apply only on
+    ## their own platform. `linux.dconfKey` and
     ## `linux.kdeConfigKey` are the M83 step 7 GNOME / KDE desktop-
     ## environment-settings drivers (Linux-only; the parser accepts
     ## them on every host, the apply path raises

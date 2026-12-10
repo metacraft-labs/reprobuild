@@ -41,6 +41,7 @@ proc resourceScope*(kind: string): ResourceScope =
      "shell.integration", "windows.registryValueHKCU",
      "windows.startup", "fs.userFile", "vscode.extension",
      "systemd.userUnit", "launchd.userAgent",
+     "linux.gsettings", "macos.userDefault",
      "linux.dconfKey", "linux.kdeConfigKey",
      "pkg.homebrewFormula", "pkg.homebrewCask":
     rsHome

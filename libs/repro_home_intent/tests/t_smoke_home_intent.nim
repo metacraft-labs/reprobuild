@@ -36,6 +36,26 @@ proc writeSample(dir: string): string =
   result = dir / "repro-home-smoke-profile.nim"
   writeFile(extendedPath(result), SampleProfile)
 
+proc resourceEntriesOf(prof: Profile): seq[IntentNode] =
+  ## The `<kind> <address>:` entries of the profile's `resources:` block,
+  ## the ones under a `when` / `if` guard included, in source order.
+  proc walk(nodes: seq[IntentNode]; acc: var seq[IntentNode]) =
+    for n in nodes:
+      case n.kind
+      of nkResourceEntry: acc.add n
+      of nkCondBlock: walk(n.condChildren, acc)
+      else: discard
+  let blk = findResourcesBlock(prof)
+  if blk.isSome:
+    walk(blk.get.resourcesEntries, result)
+
+proc attrSource(entry: IntentNode; key: string): string =
+  ## The verbatim right-hand side of the entry's `<key> = ...` line.
+  for a in entry.resourceAttrs:
+    if a.kind == nkResourceAttr and a.resourceAttrKey == key:
+      return a.resourceAttrValueSource
+  ""
+
 suite "Home-intent smoke":
 
   test "parse recognized profile shape":
@@ -745,6 +765,77 @@ profile "x":
     writeFile(extendedPath(path), src)
     expect EUnstructured:
       discard loadProfile(path)
+
+  # ---------------------------------------------------------------------
+  # `linux.gsettings` and `macos.userDefault` are catalogued home
+  # resources with drivers, so a `resources:` block may declare them like
+  # their siblings `linux.dconfKey` and `linux.kdeConfigKey`. The parser is
+  # host-agnostic: a `macos.userDefault` entry parses on every host, and
+  # the planner emits it only where its guard matches.
+  # ---------------------------------------------------------------------
+
+  test "linux.gsettings: parser accepts the catalogued declarations":
+    let src = """
+import repro/profile
+
+profile "x":
+  activity default:
+    neovim
+
+  resources:
+    linux.gsettings colorScheme:
+      schema = "org.gnome.desktop.interface"
+      key = "color-scheme"
+      value = "prefer-dark"
+    linux.gsettings terminalBinding:
+      schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+      path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
+      key = "binding"
+      value = "<Ctrl><Alt>t"
+"""
+    let dir = createTempDir("repro-home-gsettings-accept-", "")
+    defer: removeDir(dir)
+    let path = dir / "home.nim"
+    writeFile(extendedPath(path), src)
+    let entries = resourceEntriesOf(loadProfile(path))
+    check entries.len == 2
+    check entries[0].resourceKind == "linux.gsettings"
+    check entries[0].resourceAddress == "colorScheme"
+    check attrSource(entries[0], "schema") == "\"org.gnome.desktop.interface\""
+    check attrSource(entries[0], "key") == "\"color-scheme\""
+    check attrSource(entries[0], "value") == "\"prefer-dark\""
+    check entries[1].resourceKind == "linux.gsettings"
+    check entries[1].resourceAddress == "terminalBinding"
+    check attrSource(entries[1], "path") ==
+      "\"/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/\""
+
+  test "macos.userDefault: parser accepts the catalogued declaration":
+    let src = """
+import repro/profile
+
+profile "x":
+  activity default:
+    neovim
+
+  resources:
+    when macos:
+      macos.userDefault dockAutohide:
+        domain = "com.apple.dock"
+        key = "autohide"
+        value = true
+        restartTarget = "Dock"
+"""
+    let dir = createTempDir("repro-home-userdefault-accept-", "")
+    defer: removeDir(dir)
+    let path = dir / "home.nim"
+    writeFile(extendedPath(path), src)
+    let entries = resourceEntriesOf(loadProfile(path))
+    check entries.len == 1
+    check entries[0].resourceKind == "macos.userDefault"
+    check entries[0].resourceAddress == "dockAutohide"
+    check attrSource(entries[0], "domain") == "\"com.apple.dock\""
+    check attrSource(entries[0], "value") == "true"
+    check attrSource(entries[0], "restartTarget") == "\"Dock\""
 
 suite "GM4: plan-time data files (intent layer)":
 

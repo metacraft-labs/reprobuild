@@ -840,6 +840,8 @@ The constructors and the kind of resource each declares:
 | `systemdUserUnit` | `systemd.userUnit` |
 | `linuxDconfKey` | `linux.dconfKey` |
 | `linuxKdeConfigKey` | `linux.kdeConfigKey` |
+| `linuxGsettings` | `linux.gsettings` |
+| `macosUserDefault` | `macos.userDefault` |
 | `homebrewFormula` | `pkg.homebrewFormula` |
 | `homebrewCask` | `pkg.homebrewCask` |
 | `launchdUserAgent` | `launchd.userAgent` |

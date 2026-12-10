@@ -140,6 +140,8 @@ let
     "launchd.userAgent"
     "linux.dconfKey"
     "linux.kdeConfigKey"
+    "linux.gsettings"
+    "macos.userDefault"
     "vscode.extension"
   ];
 

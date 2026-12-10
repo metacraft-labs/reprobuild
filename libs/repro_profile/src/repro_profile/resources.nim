@@ -308,6 +308,109 @@ template linuxKdeConfigKey*(targetResources: var seq[ResourceIntent];
     pushResource(targetResources, "linux.kdeConfigKey", addr0,
       fields, dependsOn)
 
+proc preferenceValueField*(value: string): FieldValue =
+  ## The `value` field of a typed preference (`linuxGsettings`,
+  ## `macosUserDefault`). Each overload keeps the argument's type in the
+  ## field, so the home planner writes the preference with that type: a
+  ## string as a string, `true` as a boolean, `42` as an integer.
+  strField(value)
+
+proc preferenceValueField*(value: bool): FieldValue =
+  boolField(value)
+
+proc preferenceValueField*(value: int): FieldValue =
+  intField(value)
+
+proc preferenceValueField*(value: float): FieldValue =
+  ## `FieldValue` has no float kind: the number travels as its decimal text
+  ## (`1.5`, `1e-05`), which the planner reads back as a float.
+  exprField($value)
+
+proc preferenceValueField*(value: openArray[string]): FieldValue =
+  ## A list of strings travels as the literal `["a", "b"]` (`\` and `"`
+  ## escaped), not as a `listField`, whose comma-joined rendering would
+  ## read back as one bare word.
+  var s = "["
+  for i, item in value:
+    if i > 0:
+      s.add ", "
+    s.add '"'
+    for c in item:
+      if c in {'\\', '"'}:
+        s.add '\\'
+      s.add c
+    s.add '"'
+  s.add ']'
+  exprField(s)
+
+template linuxGsettings*(targetResources: var seq[ResourceIntent];
+                         schema: string;
+                         key: string;
+                         value: untyped;
+                         path: string = "";
+                         address: string = "";
+                         dependsOn: seq[string] = @[]) =
+  ## Linux GSettings key, set with `gsettings set <schema>[:<path>] <key>`
+  ## and reset to the schema default with `gsettings reset` when the
+  ## resource is removed.
+  ##
+  ## `value` is typed and its type must be the key's type in the schema: a
+  ## `string` (`"prefer-dark"`), a `bool`, an `int` (an `i` key), a
+  ## `float` (a `d` key) or a list of strings (an `as` key,
+  ## `@["a", "b"]`). It is written as the GVariant text `gsettings get`
+  ## prints back, so a converged key plans as a no-op.
+  ##
+  ## `path` selects the instance of a relocatable schema (a per-keybinding
+  ## schema, for example): its dconf path, beginning and ending with `/`.
+  ##
+  ## Address default: `linux.gsettings:<schema>:<key>`, with the path
+  ## between the two when one is given.
+  block:
+    var fields = initTable[string, FieldValue]()
+    fields["schema"] = strField(schema)
+    fields["key"] = strField(key)
+    fields["value"] = preferenceValueField(value)
+    if path.len > 0:
+      fields["path"] = strField(path)
+    let addr0 =
+      if address.len > 0: address
+      elif path.len > 0: autoAddress("linux.gsettings", schema, path, key)
+      else: autoAddress("linux.gsettings", schema, key)
+    pushResource(targetResources, "linux.gsettings", addr0, fields,
+      dependsOn)
+
+template macosUserDefault*(targetResources: var seq[ResourceIntent];
+                           domain: string;
+                           key: string;
+                           value: untyped;
+                           restartTarget: string = "";
+                           address: string = "";
+                           dependsOn: seq[string] = @[]) =
+  ## macOS per-user preference, written with `defaults write <domain>
+  ## <key>` and deleted with `defaults delete` when the resource is
+  ## removed.
+  ##
+  ## `value` is typed: a `string`, a `bool` (`value = true`), an `int`, a
+  ## `float` or a list of strings (`@["a", "b"]`).
+  ##
+  ## `restartTarget` names the process `killall` restarts after the value
+  ## changed, so it reads the new one (`"Dock"`, `"Finder"`,
+  ## `"SystemUIServer"`); an unchanged value restarts nothing, and `""`
+  ## (the default) never does.
+  ##
+  ## Address default: `macos.userDefault:<domain>:<key>`.
+  block:
+    var fields = initTable[string, FieldValue]()
+    fields["domain"] = strField(domain)
+    fields["key"] = strField(key)
+    fields["value"] = preferenceValueField(value)
+    if restartTarget.len > 0:
+      fields["restartTarget"] = strField(restartTarget)
+    let addr0 = if address.len > 0: address
+                else: autoAddress("macos.userDefault", domain, key)
+    pushResource(targetResources, "macos.userDefault", addr0, fields,
+      dependsOn)
+
 template homebrewFormula*(targetResources: var seq[ResourceIntent];
                           name: string;
                           version: string = "";

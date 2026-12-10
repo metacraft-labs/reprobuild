@@ -793,6 +793,189 @@ proc requireAttr(profilePath: string; entry: IntentNode;
       "` is missing the required `" & key & "` attribute")
   attrOf(entry, key)
 
+type
+  DeclaredValueKind = enum
+    dvString, dvBool, dvInt, dvFloat, dvStringList
+
+  DeclaredValue = object
+    ## A typed preference value (`linux.gsettings`, `macos.userDefault`):
+    ## its type is the form the profile wrote it in.
+    case kind: DeclaredValueKind
+    of dvString: s: string
+    of dvBool: b: bool
+    of dvInt: i: BiggestInt
+    of dvFloat: f: float
+    of dvStringList: items: seq[string]
+
+proc parseStringListLiteral(raw: string; items: var seq[string]): bool =
+  ## `["a", "b"]` -> `@["a", "b"]`: double-quoted elements (`\"` and `\\`
+  ## escaped, as `unquoteValueSource` decodes a single string) separated by
+  ## commas; a trailing comma and `[]` are accepted. False when `raw` is not
+  ## such a literal.
+  if raw.len < 2 or raw[0] != '[' or raw[^1] != ']':
+    return false
+  let body = raw[1 ..< raw.len - 1]
+  var i = 0
+  while true:
+    while i < body.len and body[i] in Whitespace: inc i
+    if i >= body.len:
+      return true
+    if body[i] != '"':
+      return false
+    inc i
+    var elem = ""
+    var closed = false
+    while i < body.len:
+      if body[i] == '\\' and i + 1 < body.len and body[i + 1] in {'"', '\\'}:
+        elem.add body[i + 1]
+        i += 2
+      elif body[i] == '"':
+        inc i
+        closed = true
+        break
+      else:
+        elem.add body[i]
+        inc i
+    if not closed:
+      return false
+    items.add elem
+    while i < body.len and body[i] in Whitespace: inc i
+    if i >= body.len:
+      return true
+    if body[i] != ',':
+      return false
+    inc i
+
+proc isIntegerLiteral(s: string): bool =
+  var i = 0
+  if i < s.len and s[i] in {'+', '-'}: inc i
+  if i >= s.len: return false
+  while i < s.len:
+    if s[i] notin Digits: return false
+    inc i
+  true
+
+proc isDecimalLiteral(s: string): bool =
+  ## `1.5`, `-0.25`, `1e-05`, `2.5E+3`: digits with a fraction, an exponent
+  ## or both (an integer is `isIntegerLiteral`'s).
+  var i = 0
+  if i < s.len and s[i] in {'+', '-'}: inc i
+  let intStart = i
+  while i < s.len and s[i] in Digits: inc i
+  if i == intStart: return false
+  var marked = false
+  if i < s.len and s[i] == '.':
+    marked = true
+    inc i
+    let fracStart = i
+    while i < s.len and s[i] in Digits: inc i
+    if i == fracStart: return false
+  if i < s.len and s[i] in {'e', 'E'}:
+    marked = true
+    inc i
+    if i < s.len and s[i] in {'+', '-'}: inc i
+    let expStart = i
+    while i < s.len and s[i] in Digits: inc i
+    if i == expStart: return false
+  marked and i == s.len
+
+proc declaredValue(profilePath: string; entry: IntentNode;
+                   key: string): DeclaredValue =
+  ## The typed value of the entry's required `<key>` attribute. The type is
+  ## the form of the right-hand side: a string literal (`"..."`, `r"..."`),
+  ## `true` / `false`, an integer, a decimal number, or a list of string
+  ## literals (`["a", "b"]`). The `repro_profile` constructors render their
+  ## typed `value` argument into the same forms. Any other form is refused,
+  ## naming the attribute, rather than handed to a driver as text whose type
+  ## nobody chose.
+  discard requireAttr(profilePath, entry, key)
+  var raw = ""
+  var line = entry.resourceHeaderLine
+  for a in entry.resourceAttrs:
+    if a.kind == nkResourceAttr and a.resourceAttrKey == key:
+      raw = a.resourceAttrValueSource.strip()
+      if a.resourceAttrLine > 0:
+        line = a.resourceAttrLine
+      break
+  if (raw.len >= 2 and raw[0] == '"' and raw[^1] == '"') or
+     (raw.len >= 3 and raw[0] in {'r', 'R'} and raw[1] == '"' and
+      raw[^1] == '"'):
+    return DeclaredValue(kind: dvString, s: resourceAttrValue(raw))
+  if raw == "true" or raw == "false":
+    return DeclaredValue(kind: dvBool, b: raw == "true")
+  var items: seq[string] = @[]
+  if parseStringListLiteral(raw, items):
+    return DeclaredValue(kind: dvStringList, items: items)
+  if isIntegerLiteral(raw):
+    try:
+      return DeclaredValue(kind: dvInt, i: parseBiggestInt(raw))
+    except ValueError:
+      discard  # out of range: refused below
+  elif isDecimalLiteral(raw):
+    try:
+      return DeclaredValue(kind: dvFloat, f: parseFloat(raw))
+    except ValueError:
+      discard
+  resourceProfileError(profilePath, line,
+    "resource `" & entry.resourceKind & " " & entry.resourceAddress &
+    "` has `" & key & " = " & raw & "`, which is not a value of a " &
+    "supported type; expected a string (\"...\"), true or false, an " &
+    "integer, a decimal number, or a list of strings ([\"a\", \"b\"])")
+
+proc gsettingsValueLiteral(profilePath: string; entry: IntentNode): string =
+  ## The GVariant text `gsettings set` takes for the entry's typed `value`,
+  ## spelled as `gsettings get` prints it back (`'prefer-dark'`, `true`,
+  ## `42`, `1.5`, `['a', 'b']`). The planner compares that printout with
+  ## this text, so a string must arrive quoted: the bare word `gsettings
+  ## set` would also accept for a string key prints back as `'word'` and
+  ## would read as drift after every apply.
+  let v = declaredValue(profilePath, entry, "value")
+  case v.kind
+  of dvString:
+    encodeGVariant(GVariantValue(kind: gvkString, strVal: v.s))
+  of dvBool:
+    encodeGVariant(GVariantValue(kind: gvkBool, boolVal: v.b))
+  of dvInt:
+    if v.i < BiggestInt(low(int32)) or v.i > BiggestInt(high(int32)):
+      resourceProfileError(profilePath, entry.resourceHeaderLine,
+        "resource `linux.gsettings " & entry.resourceAddress &
+        "` has an integer value " & $v.i & " outside the int32 range " &
+        "of a GSettings `i` key")
+    encodeGVariant(GVariantValue(kind: gvkInt32, intVal: int32(v.i)))
+  of dvFloat:
+    encodeGVariant(GVariantValue(kind: gvkDouble, dblVal: v.f))
+  of dvStringList:
+    encodeGVariant(GVariantValue(kind: gvkStringArray, arrVal: v.items))
+
+proc quoteDefaultsString(s: string): string =
+  ## A double-quoted `defaults` string, `\` and `"` escaped: the driver's
+  ## structural canonicalization reads it back as exactly `s`, spaces and
+  ## plist punctuation included.
+  result = "\""
+  for c in s:
+    if c in {'\\', '"'}:
+      result.add '\\'
+    result.add c
+  result.add '"'
+
+proc userDefaultValueLiteral(profilePath: string;
+                             entry: IntentNode): string =
+  ## The `defaults` text for the entry's typed `value`, in the form whose
+  ## canonicalization matches what `defaults read` prints for a stored value
+  ## of that type: a quoted string, `1` / `0` for a boolean, the number, or
+  ## a parenthesised list of quoted strings.
+  let v = declaredValue(profilePath, entry, "value")
+  case v.kind
+  of dvString: quoteDefaultsString(v.s)
+  of dvBool: (if v.b: "1" else: "0")
+  of dvInt: $v.i
+  of dvFloat: $v.f
+  of dvStringList:
+    var parts: seq[string] = @[]
+    for item in v.items:
+      parts.add quoteDefaultsString(item)
+    "(" & parts.join(", ") & ")"
+
 proc resourceFromEntry(profilePath, homeDir: string;
                        entry: IntentNode): Resource =
   ## Build one `Resource` from a parsed `nkResourceEntry`. The payload
@@ -1098,6 +1281,61 @@ proc resourceFromEntry(profilePath, homeDir: string;
       lifecyclePolicy: lpDefault,
       vscodeExtensions: exts,
       vscodeRemoveUnknown: removeUnknown)
+  of "linux.gsettings":
+    # A key of a GSettings schema, set with `gsettings set`. Closed-set
+    # attribute validation: `schema`, `key`, `value`, the optional `path`
+    # of a relocatable schema, plus the cross-kind `depends_on`. The typed
+    # `value` becomes the GVariant text `gsettingsValueLiteral` encodes.
+    const gsettingsAllowedKeys = ["schema", "path", "key", "value",
+      "depends_on"]
+    for a in entry.resourceAttrs:
+      if a.kind == nkResourceAttr and
+         a.resourceAttrKey notin gsettingsAllowedKeys:
+        resourceProfileError(profilePath, a.resourceAttrLine,
+          "resource `linux.gsettings " & address &
+          "` has unknown attribute `" & a.resourceAttrKey &
+          "`; expected one of: " & gsettingsAllowedKeys.join(", "))
+    let schema = requireAttr(profilePath, entry, "schema")
+    let key = requireAttr(profilePath, entry, "key")
+    let path =
+      if hasAttr(entry, "path"): attrOf(entry, "path")
+      else: ""
+    if path.len > 0 and not (path.startsWith("/") and path.endsWith("/")):
+      resourceProfileError(profilePath, entry.resourceHeaderLine,
+        "resource `linux.gsettings " & address & "` path `" & path &
+        "` must begin and end with `/` (the dconf path of a relocatable " &
+        "schema)")
+    result = Resource(kind: rkLinuxGsettings, address: address,
+      lifecyclePolicy: lpDefault,
+      gsettingsSchema: schema,
+      gsettingsPath: path,
+      gsettingsKey: key,
+      gsettingsValueLiteral: gsettingsValueLiteral(profilePath, entry))
+  of "macos.userDefault":
+    # A per-user preference, written with `defaults write`. Closed-set
+    # attribute validation: `domain`, `key`, `value`, the optional
+    # `restartTarget` (the process `killall` restarts after a change),
+    # plus the cross-kind `depends_on`.
+    const userDefaultAllowedKeys = ["domain", "key", "value",
+      "restartTarget", "depends_on"]
+    for a in entry.resourceAttrs:
+      if a.kind == nkResourceAttr and
+         a.resourceAttrKey notin userDefaultAllowedKeys:
+        resourceProfileError(profilePath, a.resourceAttrLine,
+          "resource `macos.userDefault " & address &
+          "` has unknown attribute `" & a.resourceAttrKey &
+          "`; expected one of: " & userDefaultAllowedKeys.join(", "))
+    let domain = requireAttr(profilePath, entry, "domain")
+    let key = requireAttr(profilePath, entry, "key")
+    let restartTarget =
+      if hasAttr(entry, "restartTarget"): attrOf(entry, "restartTarget")
+      else: ""
+    result = Resource(kind: rkMacosUserDefault, address: address,
+      lifecyclePolicy: lpDefault,
+      defaultsDomain: domain,
+      defaultsKey: key,
+      defaultsValueLiteral: userDefaultValueLiteral(profilePath, entry),
+      defaultsRestartTarget: restartTarget)
   of "linux.dconfKey":
     # M83 step 7 Driver A — GNOME-stack settings via the `dconf` CLI.
     # Closed-set attribute validation: `key`, `value`, plus the
