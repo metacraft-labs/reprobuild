@@ -762,6 +762,22 @@ proc openBase*(aead: HpkeAead; enc, skR, info, aad, ct: string): string =
   var ctx = setupBaseR(aead, enc, skR, info)
   ctx.open(aad, ct)
 
+proc sealAuth*(aead: HpkeAead; pkR: string; ephemeral: HpkeKeyPair;
+               info, aad, pt, skS: string): tuple[enc, ct: string] =
+  ## ``SealAuth``. One message to one recipient, from a sender the
+  ## recipient can name: the shared secret also covers the sender's
+  ## static key, so only the holder of ``skS`` composes a ciphertext that
+  ## opens under its public half.
+  var (enc, ctx) = setupAuthS(aead, pkR, ephemeral, info, skS)
+  (enc, ctx.seal(aad, pt))
+
+proc openAuth*(aead: HpkeAead; enc, skR, info, aad, ct, pkS: string): string =
+  ## ``OpenAuth``. Raises ``HpkeError`` unless the ciphertext was composed
+  ## by the holder of the private half of ``pkS``, which base mode does
+  ## not establish.
+  var ctx = setupAuthR(aead, enc, skR, info, pkS)
+  ctx.open(aad, ct)
+
 proc labelsAreUnambiguous*(labels: openArray[string]): bool =
   ## Whether no member of ``labels`` is a prefix of another member.
   ##

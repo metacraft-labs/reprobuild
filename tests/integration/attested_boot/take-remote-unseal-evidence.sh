@@ -34,6 +34,14 @@
 # executed" are the same statement, and the harness checks the initramfs
 # for the sentinel to show it is not available any other way.
 #
+# THE BROKER IS PINNED. The broker seals every release with a static key
+# drawn here, on the host; the initramfs carries only its PUBLIC half, at
+# /etc/reproos/unseal-broker.pub, and the client opens nothing that key
+# did not seal. The private half never enters the guest: on the host it
+# exists only as the hex text the broker reads, and the harness refuses
+# to boot an initramfs that contains that text, or that does not contain
+# exactly one well-formed public key.
+#
 # THE TWO CLAIMS OF THE REFUSAL CYCLE ARE SEPARATE AND ARE MEASURED
 # SEPARATELY:
 #
@@ -169,7 +177,8 @@ OUT="$WORK/out"
 IR="$WORK/initramfs"
 rm -rf "$OUT" "$IR" "$WORK/broker-out"
 mkdir -p "$OUT" "$WORK/broker-out" \
-         "$IR"/{bin,modules,proc,sys,dev,run,tmp,mnt,sysroot,out,nix/store}
+         "$IR"/{bin,modules,proc,sys,dev,run,tmp,mnt,sysroot,out,nix/store} \
+         "$IR"/etc/reproos
 
 # ---------------------------------------------------------------------
 # The two tokens
@@ -193,6 +202,17 @@ SENTINEL_SHA256=$(printf '%s' "$SENTINEL" | sha256sum | cut -d' ' -f1)
 printf '%s' "$VOLUME_KEY" > "$WORK/volume-key.txt"
 chmod 600 "$WORK/volume-key.txt"
 printf '%s' "$FALLBACK" > "$OUT/fallback"
+
+# The broker's static sealing key. The PRIVATE half stays here with the
+# broker; the initramfs gets the public half, derived by the broker
+# binary itself, and the client trusts no release that key did not seal.
+BROKER_SEALING_KEY=$(head -c 32 /dev/urandom | od -v -An -tx1 | tr -d ' \n')
+if ! [[ $BROKER_SEALING_KEY =~ ^[0-9a-f]{64}$ ]]; then
+  echo "take-remote-unseal-evidence: could not draw a broker sealing key" >&2
+  exit 70
+fi
+printf '%s' "$BROKER_SEALING_KEY" > "$WORK/broker-sealing.key"
+chmod 600 "$WORK/broker-sealing.key"
 
 cat > "$WORK/policy.toml" <<'POLICY'
 schema = "reproos.attestation-policy.v1"
@@ -268,6 +288,9 @@ chmod +x "$IR/bin/busybox"
 # binary under test is the binary this repository builds.
 cp "$AGENT" "$IR/bin/attestation-agent"
 chmod +x "$IR/bin/attestation-agent"
+# The pin: a build input of the initramfs, so part of what boots.
+"$BROKER" --sealing-key-file="$WORK/broker-sealing.key" \
+  --write-public-key="$IR/etc/reproos/unseal-broker.pub"
 for ap in sh mount umount cp cat echo ls mkdir rm insmod sync poweroff sleep \
           dd printf od tr sed grep head cut wc env chmod ln true false \
           sha256sum awk ifconfig ip route stat date kill switch_root \
@@ -381,6 +404,7 @@ mapfor() { if [ "$1" = root ]; then echo $ROOT_MAP; else echo $HOME_MAP; fi; }
 
 client() {   # $1 = action -> echoes the exit status
   $AGENT remote-unseal --action=$1 --broker="$BROKER" \
+    --broker-key=/etc/reproos/unseal-broker.pub \
     --name=$SECRET_NAME --generation=$GENERATION \
     --config-fingerprint=$CONFIG_FINGERPRINT \
     --verity-root-hash=$VERITY_ROOT_HASH \
@@ -588,6 +612,22 @@ precheck() {   # $1 = label, $2 = token, $3 = file
 precheck key "$VOLUME_KEY" "$WORK/state-root.img"
 precheck sentinel "$SENTINEL" "$WORK/state-root.img"
 precheck sentinel "$SENTINEL" "$WORK/initrd.cpio"
+# The broker's PRIVATE key must not be in the guest's image either; the
+# public half must be, or the client has nothing to pin.
+precheck broker-sealing-key "$BROKER_SEALING_KEY" "$WORK/initrd.cpio"
+# The public half's SHAPE first: an empty pattern matches every line, so
+# a missing or empty key file would otherwise be "found" below.
+BROKER_PUBLIC_KEY=$(cat "$IR/etc/reproos/unseal-broker.pub" 2>/dev/null || true)
+if ! [[ $BROKER_PUBLIC_KEY =~ ^[0-9a-f]{64}$ ]]; then
+  echo "take-remote-unseal-evidence: $IR/etc/reproos/unseal-broker.pub" >&2
+  echo "  is not one broker key (64 lower-case hex characters)." >&2
+  exit 70
+fi
+if ! grep -q -a -F -- "$BROKER_PUBLIC_KEY" "$WORK/initrd.cpio"; then
+  echo "take-remote-unseal-evidence: the pinned broker key is not in the" >&2
+  echo "  initramfs; the client would refuse to run." >&2
+  exit 70
+fi
 if [ "$FALLBACK" != "1" ]; then
   precheck key "$VOLUME_KEY" "$WORK/initrd.cpio"
 else
@@ -637,6 +677,7 @@ run_cycle() {
   if [ "$refusing" = "1" ]; then requireflag="--require-root-of-trust"; fi
   "$BROKER" --listen=127.0.0.1:0 --out="$bout" \
     --key-file="$WORK/volume-key.txt" --name="$SECRET_NAME" \
+    --sealing-key-file="$WORK/broker-sealing.key" \
     --policy="$WORK/policy.toml" $requireflag \
     >"$bout/broker.log" 2>&1 &
   BROKER_PID=$!

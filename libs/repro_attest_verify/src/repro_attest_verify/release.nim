@@ -169,6 +169,15 @@ type
       ## grants the first would be astonished to find it had granted the
       ## second, and — more to the point — an operator who wants only
       ## the second must not have to grant the first to get it.
+    brokerSealingKey*: string
+      ## The releasing party's static X25519 PRIVATE key, raw, or empty.
+      ##
+      ## Empty composes the provisioning document, which is what
+      ## ``POST /provision`` reads. Set, the secret is SEALED with it
+      ## (``wrapSecretFromBroker``): HPKE auth mode, tagged
+      ## ``BrokerSealedSecretTag``, which a receiver that pins the public
+      ## half opens. A remote-unseal broker sets it; the early-boot client
+      ## refuses any release it did not seal.
 
   ReleaseOutcome* = object
     decision*: ReleaseDecision
@@ -177,10 +186,14 @@ type
     wrappedSecretBase64*: string
       ## Empty unless released.
     provisionBody*: string
-      ## The exact ``POST /provision`` body. Empty unless released. It is
-      ## produced here rather than by the caller so that the four fields
-      ## the agent binds together are assembled once, from the report
-      ## that was verified.
+      ## The release's JSON body. Empty unless released. For the
+      ## provisioning construction it is the exact ``POST /provision``
+      ## body. For the broker-sealed one (``brokerSealingKey`` set) it has
+      ## the same fields and is NOT one — that endpoint refuses its
+      ## document by the tag — and a remote-unseal broker reads its fields
+      ## into its own release. It is produced here rather than by the
+      ## caller so that the four fields a receiver binds together are
+      ## assembled once, from the report that was verified.
 
 method recordReleaseDecision*(s: AuditSink; rec: AuditRecord) {.base.} =
   ## Record one decision, or raise.
@@ -346,10 +359,16 @@ proc releaseUsing(req: ReleaseRequest; v: Verdict;
     # withholds a secret that exists rather than one that does not — and
     # after every check, so nothing is composed for a report that failed
     # one.
-    wrapped = wrapSecretForEphemeral(
-      hexToBytes("bindings.ephemeralPub", pubHex),
-      hexToBytes("challenge", req.verification.expectedChallengeHex),
-      name, req.secret, senderSeed)
+    let recipient = hexToBytes("bindings.ephemeralPub", pubHex)
+    let challenge = hexToBytes("challenge",
+                               req.verification.expectedChallengeHex)
+    wrapped =
+      if req.brokerSealingKey.len == 0:
+        wrapSecretForEphemeral(recipient, challenge, name, req.secret,
+                               senderSeed)
+      else:
+        wrapSecretFromBroker(recipient, challenge, name, req.secret,
+                             senderSeed, req.brokerSealingKey)
 
   # A sink that raises takes the secret with it: `result` is discarded by
   # the raise, and the caller never sees a ciphertext for a decision that
@@ -386,6 +405,12 @@ proc checkReleasable(req: ReleaseRequest; sink: AuditSink) =
       "mistake that would look exactly like success")
   validateSecretName(if req.secretName.len == 0: DefaultSecretName
                      else: req.secretName)
+  if req.brokerSealingKey.len != 0 and
+     req.brokerSealingKey.len != SeedBytes:
+    raise newException(ReleaseError,
+      "the broker's sealing key is " & $req.brokerSealingKey.len &
+      " bytes; an X25519 private key is " & $SeedBytes & ", and a release " &
+      "sealed with anything else is one no pinned receiver could open")
 
 proc measurementOf(reading: EvidenceReading): string =
   if reading.inputs.launchMeasurement.isSome:

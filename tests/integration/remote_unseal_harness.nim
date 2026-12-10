@@ -25,6 +25,19 @@
 ## empty because nothing ran, and that is a measurement of the program
 ## rather than a reading of its source.
 ##
+## **The pin.** Every broker stood up here has its own sealing key, and
+## ``startBroker`` writes the public half to a file the way an image
+## build writes it into an initramfs. ``brokerKeyArg`` is the flag that
+## names that file; ``pinnedKey`` is the same pin for a gate that drives
+## the library rather than the command.
+##
+## **The stand-in.** ``startStandIn`` answers BOTH routes at an address
+## of its own, without the broker's key: it mints its own nonce, reads
+## the report the client sends and releases a non-empty key, correctly
+## encrypted to the key the evidence bound and under the very context
+## the client rebuilds. It is not a broker double; it is the release a
+## pinned broker key is there to refuse.
+##
 ## ## Mocking
 ##
 ## The recorder is the only thing here that stands in front of a real
@@ -34,12 +47,18 @@
 ## — the real ``cryptsetup`` runs against real LUKS2 volumes, and that
 ## experiment is what the pinned records come from.
 
-import std/[net, os, strutils, times]
+import std/[base64, json, net, os, strutils, times]
 
 import nimcrypto/[hash, sha2]
 
+from repro_attest/binding import hexToBytes
+from repro_attest/hpke import deriveKeyPair
+from repro_attest/report import parseAttestationReport
+import repro_attest/x25519_kem
+from repro_attest_verify/challenge import MintedChallenge, mintChallenge
 import repro_attest_agent/httpd
 import repro_attest_agent/limits
+import repro_attest_agent/remote_unseal
 
 import ./attested_boot/unseal_broker_core
 
@@ -92,6 +111,33 @@ type
     port*: Port
     broker*: UnsealBroker
     outDir*: string
+    brokerKeyPath*: string
+      ## The public half of this broker's sealing key, in a file, as an
+      ## initramfs carries it. Absolute: the client refuses a relative
+      ## pin.
+
+  StandInSeal* = enum
+    ## How the stand-in composes the release it answers with.
+    isBaseMode = "base-mode"
+      ## The provisioning document, HPKE base mode, which a client that
+      ## pins no broker opens.
+    isOwnSenderKey = "own-sender-key"
+      ## The broker-sealed document, HPKE auth mode, sealed with the
+      ## stand-in's OWN static key rather than the broker's.
+
+  StandIn* = ref object
+    ## A server that answers both routes without the broker's key.
+    key: string
+    seal: StandInSeal
+    ownSealingKey: string
+    challenge: MintedChallenge
+    releases: int
+
+  StandInHarness* = object
+    server*: HttpServer
+    thread*: Thread[HttpServer]
+    port*: Port
+    standIn*: StandIn
 
 proc harnessSha256Hex*(s: string): string =
   ## Named distinctly rather than `sha256Hex`: `repro_attest` exports one
@@ -132,6 +178,8 @@ proc startBroker*(config: BrokerConfig): BrokerHarness =
   ## host is using and never has to guess whether it did.
   result.outDir = config.outDir
   result.broker = newUnsealBroker(config)
+  result.brokerKeyPath = absolutePath(config.outDir / "broker-key.pub")
+  writeFile(result.brokerKeyPath, result.broker.brokerPublicKeyHex & "\n")
   let broker = result.broker
   let handler = proc (req: HttpRequest): HttpResponse {.gcsafe.} =
     {.cast(gcsafe).}:
@@ -141,31 +189,117 @@ proc startBroker*(config: BrokerConfig): BrokerHarness =
   result.port = result.server.boundPort
   createThread(result.thread, serveThread, result.server)
 
-proc stopBroker*(h: var BrokerHarness) =
+proc stopServing(server: HttpServer; thread: var Thread[HttpServer];
+                 port: Port) =
   ## Set the flag, then open one connection so the blocked ``accept``
   ## returns and the loop sees it. ``joinThread`` afterwards is what makes
   ## "the broker is still alive" a measured claim rather than an assumed
   ## one: a loop that had died would have been joined already, and one
   ## that had wedged would never join.
-  h.server.requestStop()
+  server.requestStop()
   try:
     let poke = newSocket()
-    poke.connect("127.0.0.1", h.port)
+    poke.connect("127.0.0.1", port)
     poke.close()
   except CatchableError:
     discard
-  joinThread(h.thread)
-  h.server.close()
+  joinThread(thread)
+  server.close()
+
+proc stopBroker*(h: var BrokerHarness) =
+  stopServing(h.server, h.thread, h.port)
 
 proc brokerUrl*(h: BrokerHarness): string =
   "http://127.0.0.1:" & $int(h.port)
+
+proc brokerKeyArg*(h: BrokerHarness): string =
+  ## The flag that pins this broker, as an initramfs's init passes it.
+  "--broker-key=" & h.brokerKeyPath
+
+proc pinnedKey*(h: BrokerHarness): PinnedBrokerKey =
+  ## The same pin, for a gate that drives the library.
+  pinBrokerKey(h.broker.brokerPublicKeyHex)
+
+proc newSealingKey*(): string =
+  ## A fresh static X25519 private key, from operating-system entropy.
+  deriveKeyPair(drawSenderSeed()).sk
 
 proc harnessConfig*(outDir, secret: string; requireRootOfTrust = false;
                     policy = HarnessPolicy;
                     secretName = "state-volume-key"): BrokerConfig =
   BrokerConfig(outDir: outDir, secret: secret, secretName: secretName,
                policyText: policy, policySource: "<harness policy>",
-               requireRootOfTrust: requireRootOfTrust)
+               requireRootOfTrust: requireRootOfTrust,
+               sealingKey: newSealingKey())
+
+# ---------------------------------------------------------------------
+# A server that answers without the broker's key
+# ---------------------------------------------------------------------
+
+proc standInRespond(m: StandIn; req: HttpRequest;
+                    nowMs: int64): HttpResponse =
+  ## Both routes, answered without a broker. The nonce is the stand-in's
+  ## own; the release is composed from the client's own report, so it
+  ## names the session exactly and is encrypted to the key the evidence
+  ## bound. Nothing about it is malformed. The one thing it cannot be is
+  ## sealed by the broker the client pins.
+  case req.path
+  of UnsealChallengePath:
+    m.challenge = mintChallenge(nowMs)
+    HttpResponse(status: 200, contentType: "application/json",
+      body: $(%*{"schema": UnsealChallengeSchema,
+                 "challenge": m.challenge.challengeHex,
+                 "issuedAt": m.challenge.issuedAt}) & "\n")
+  of UnsealReleasePath:
+    let doc = parseJson(req.body)
+    let name = doc["name"].getStr
+    let report = parseAttestationReport(doc["report"].getStr, "<stand-in>")
+    let recipient = hexToBytes("bindings.ephemeralPub",
+                               report.bindings.ephemeralPub)
+    let challenge = hexToBytes("challenge", report.challenge)
+    let wrapped =
+      case m.seal
+      of isBaseMode:
+        wrapSecretForEphemeral(recipient, challenge, name, m.key,
+                               drawSenderSeed())
+      of isOwnSenderKey:
+        wrapSecretFromBroker(recipient, challenge, name, m.key,
+                             drawSenderSeed(), m.ownSealingKey)
+    inc m.releases
+    HttpResponse(status: 200, contentType: "application/json",
+      body: $(%*{"schema": UnsealReleaseSchema,
+                 "name": name,
+                 "challenge": report.challenge,
+                 "ephemeralPub": report.bindings.ephemeralPub,
+                 "wrappedSecret": base64.encode(wrapped)}) & "\n")
+  else:
+    HttpResponse(status: 404, contentType: "text/plain", body: "")
+
+proc startStandIn*(key: string; seal: StandInSeal): StandInHarness =
+  ## Start the stand-in on its own port. ``key`` is the key it releases:
+  ## non-empty, so the client's pin is the only check that refuses it.
+  result.standIn = StandIn(key: key, seal: seal,
+                           ownSealingKey: newSealingKey())
+  let standIn = result.standIn
+  let handler = proc (req: HttpRequest): HttpResponse {.gcsafe.} =
+    {.cast(gcsafe).}:
+      standInRespond(standIn, req, int64(epochTime() * 1000.0))
+  result.server = newHttpServer("127.0.0.1", Port(0), defaultAgentLimits(),
+                                handler, brokerRouteCost)
+  result.port = result.server.boundPort
+  createThread(result.thread, serveThread, result.server)
+
+proc stopStandIn*(h: var StandInHarness) =
+  stopServing(h.server, h.thread, h.port)
+
+proc standInUrl*(h: StandInHarness): string =
+  "http://127.0.0.1:" & $int(h.port)
+
+proc releasesComposed*(h: StandInHarness): int =
+  ## How many releases the stand-in answered with. A gate reads it to
+  ## show the client's refusal followed a release that really arrived,
+  ## rather than an answer that never came.
+  h.standIn.releases
 
 proc recorderInvocations*(path: string): seq[string] =
   ## Every line the recorder wrote, or an empty sequence when it was

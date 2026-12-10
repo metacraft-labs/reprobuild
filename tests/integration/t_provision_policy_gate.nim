@@ -433,6 +433,18 @@ suite "the policy decides whether a secret is released":
                            secretName = "../escape")
     expect ProvisionError: discard releaseSecret(req, sink, fixedSeed('x'))
 
+    # A sealing key that is not an X25519 private key: what it sealed no
+    # receiver pinning its public half could open. Pinned by SENTENCE,
+    # because every refusal above is a `ReleaseError` too.
+    req = provisionRelease(report, pinned, PolicyChallenge)
+    req.brokerSealingKey = repeat('k', 31)
+    var sealingRefusal = ""
+    try:
+      discard releaseSecret(req, sink, fixedSeed('x'))
+    except ReleaseError as err:
+      sealingRefusal = err.msg
+    check "the broker's sealing key is 31 bytes" in sealingRefusal
+
     # None of them reached a decision, so none of them was recorded.
     check sink.records.len == 0
 

@@ -4,11 +4,23 @@
 ##
 ## ## Surface
 ##
-##   attestation-agent remote-unseal --broker=URL [--action=open|format]
+##   attestation-agent remote-unseal --broker=URL --broker-key=PATH
+##       [--action=open|format]
 ##       [--name=NAME] [--tier=NAME] [--generation=TOKEN]
 ##       [--config-fingerprint=TOKEN] [--verity-root-hash=HEX]
 ##       [--volume=DEVICE:MAPPING]... [--cryptsetup=PATH]
 ##       [--report=PATH] [--timeout-seconds=N] [--wait-seconds=N]
+##
+## ## The broker is named twice, and only one of the names is trusted
+##
+## ``--broker`` is where to ask, and an answer from that address is not
+## trusted for anything by itself. ``--broker-key`` is the absolute path
+## of the broker's public key IN THE INITRAMFS — a build input, so part
+## of what the boot measures — and a released key is used only if it was
+## sealed by the holder of that key's private half. Both actions need it:
+## ``format`` most of all, because the key a volume is formatted with is
+## the key it is opened with at every boot after. Without it the command
+## refuses to run.
 ##
 ## ## Where the fail-closed property lives, and where it does not
 ##
@@ -88,6 +100,9 @@ type
   UnsealOptions* = object
     action*: VolumeAction
     broker*: string
+    brokerKey*: string
+      ## The PATH of the pinned broker key, as given. Read and checked by
+      ## ``loadPinnedBrokerKey`` before anything is asked.
     name*: string
     tier*: string
     generation*: string
@@ -116,6 +131,8 @@ proc renderUnsealUsage*(): string =
 Options:
       --action open|format          open the volumes, or create them
       --broker URL                  the unseal broker to attest to
+      --broker-key PATH             the broker's public key, as the
+                                    initramfs pins it (required)
       --name NAME                   the secret to ask for (default """ &
     DefaultUnsealSecretName & ")\n" & """
       --tier NAME                   root-of-trust tier; this build
@@ -188,6 +205,7 @@ proc parseUnsealArgs*(args: seq[string]): UnsealOptions =
         raise newException(ValueError,
           "--action " & raw.escape() & " is not one of " & known.join(", "))
     of "--broker": result.broker = valueFor(args, i, "--broker")
+    of "--broker-key": result.brokerKey = valueFor(args, i, "--broker-key")
     of "--name": result.name = valueFor(args, i, "--name")
     of "--tier": result.tier = valueFor(args, i, "--tier")
     of "--generation": result.generation = valueFor(args, i, "--generation")
@@ -208,6 +226,10 @@ proc parseUnsealArgs*(args: seq[string]): UnsealOptions =
         "unknown attestation-agent remote-unseal flag: " & a)
   if result.broker.len == 0:
     raise newException(ValueError, "--broker is required")
+  if result.brokerKey.len == 0:
+    raise newException(ValueError,
+      "--broker-key is required: a released key is used only if the broker " &
+      "key the initramfs pins sealed it")
 
 # ---------------------------------------------------------------------
 # Opening a volume
@@ -313,7 +335,8 @@ proc sha256Hex(s: string): string = toLowerAscii($sha256.digest(s))
 
 proc reachBroker(t: UnsealTransport; driver: AttestationDriver;
                  keySource: EphemeralKeySource; identity: AgentIdentity;
-                 name: string; waitSeconds: int): UnsealOutcome =
+                 name: string; waitSeconds: int;
+                 brokerKey: PinnedBrokerKey): UnsealOutcome =
   ## One attempt, or several while the broker is still coming up.
   ##
   ## Only ``urBrokerUnreachable`` is retried, and that is the point: a
@@ -324,7 +347,7 @@ proc reachBroker(t: UnsealTransport; driver: AttestationDriver;
   let deadline = epochTime() + float(waitSeconds)
   while true:
     result = performRemoteUnseal(t, driver, keySource, identity, name,
-                                 int64(epochTime() * 1000.0))
+                                 int64(epochTime() * 1000.0), brokerKey)
     if result.decision == udUnsealed: return
     if result.refusal != urBrokerUnreachable: return
     if epochTime() >= deadline: return
@@ -351,19 +374,27 @@ proc runRemoteUnseal*(args: seq[string]): int =
   proc say(k, v: string) = lines.add(k & "=" & v)
 
   var transport: UnsealTransport
+  var pinned: PinnedBrokerKey
   var outcome: UnsealOutcome
   try:
+    # The pin first, before a transport exists: a key file that is
+    # missing, unreadable or not one key is a configuration this command
+    # does not run with, and it is found out before anybody is asked.
+    pinned = loadPinnedBrokerKey(o.brokerKey)
     transport = newHttpUnsealTransport(o.broker, o.timeoutSeconds * 1000)
     outcome = reachBroker(transport, newMockDriver(), newX25519KeySource(),
       AgentIdentity(generation: o.generation,
                     configFingerprint: o.configFingerprint,
                     verityRootHash: o.verityRootHash),
-      o.name, o.waitSeconds)
+      o.name, o.waitSeconds, pinned)
   except CatchableError as err:
     stderr.writeLine("attestation-agent remote-unseal: " & err.msg)
     return ExitUsage
 
   say("broker", o.broker)
+  # WHICH broker this client believed, by its key. The address above is
+  # only where it asked.
+  say("broker_key", pinned.hex)
   say("secret_name", outcome.secretName)
   say("broker_status", $outcome.brokerStatus)
   say("challenge", (if outcome.challengeHex.len == 0: "-"

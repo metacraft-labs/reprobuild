@@ -61718,7 +61718,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_remote_unseal_client.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 11,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -12,7 +12,8 @@
 ##       [--tier=NAME] [--measurement-manifest=PATH]
 ##       [--provisioned-secrets-dir=PATH]
 ##       [--tpm-device=ENDPOINT] [--tpm-event-log=PATH]
-##   attestation-agent remote-unseal --broker=URL [--volume=DEVICE:MAPPING]…
+##   attestation-agent remote-unseal --broker=URL --broker-key=PATH
+##       [--volume=DEVICE:MAPPING]…
 ##
 ## ``remote-unseal`` is the early-boot half and is documented in
 ## ``unseal_cli``: this machine attests to a broker, and either receives

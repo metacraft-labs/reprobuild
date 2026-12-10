@@ -1,5 +1,6 @@
 ## The key-encapsulation mechanism an attested instance carries: X25519
-## key agreement, and HPKE base mode over it.
+## key agreement, and HPKE over it — base mode, and auth mode for a
+## release that only a sender the receiver pins can compose.
 ##
 ## ## What this is, and where it sits
 ##
@@ -42,6 +43,14 @@
 ## byte string the hardware hashed. A ciphertext composed for another
 ## session therefore fails to open, and it fails inside the AEAD rather
 ## than at a comparison somebody could forget to write.
+##
+## ## Which party sealed a release
+##
+## A base-mode release does not identify its sender.
+## ``openBrokerSealedSecret`` opens only an auth-mode release whose
+## sender key is the one the receiver pins, so the secret it returns is
+## one the pinned broker sealed. ``wrapSecretFromBroker`` is its sending
+## half.
 ##
 ## ## Mocking
 ##
@@ -127,6 +136,28 @@ proc drawSeed(): string =
     for i in 0 ..< result.len: result[i] = '\0'
   requireFullDraw(got)
 
+proc parseRelease(r: SecretRelease; tag: string): WrappedSecret =
+  ## What both openers check before any key schedule runs: the private
+  ## half's width, the document's construction and framing, the suite
+  ## and the encapsulated key's width. ``tag`` is the construction the
+  ## OPENER expects, never one the document names.
+  if r.privateKey.len != Nsk:
+    raise newException(KemError,
+      "this key agreement holds a " & $r.privateKey.len &
+      "-byte private key and this mechanism uses " & $Nsk)
+  result = parseWrappedSecret(r.wrapped, tag)
+  if result.aeadId != uint16(ProvisionAead):
+    raise newException(KemError,
+      "the released secret names authenticated-encryption suite 0x" &
+      toHex(result.aeadId) & " and this build composes 0x" &
+      toHex(uint16(ProvisionAead)) & " (" & X25519KemAlgorithm &
+      "); it will not open a document under a suite the sender did not " &
+      "use")
+  if result.enc.len != Nenc:
+    raise newException(KemError,
+      "the released secret carries a " & $result.enc.len &
+      "-byte encapsulated key and this mechanism encapsulates " & $Nenc)
+
 method generateEphemeralKeyPair*(s: X25519KeySource): EphemeralKeyPair =
   ## A fresh X25519 pair from a fresh operating-system seed.
   var seed = drawSeed()
@@ -156,22 +187,7 @@ method openReleasedSecret*(s: X25519KeySource; r: SecretRelease): string =
   ##   4. ``openBase`` either returns an authenticated plaintext or
   ##      raises. There is no third outcome and nothing below this line
   ##      inspects a tag.
-  if r.privateKey.len != Nsk:
-    raise newException(KemError,
-      "this key agreement holds a " & $r.privateKey.len &
-      "-byte private key and this mechanism uses " & $Nsk)
-  let parsed = parseWrappedSecret(r.wrapped)
-  if parsed.aeadId != uint16(ProvisionAead):
-    raise newException(KemError,
-      "the released secret names authenticated-encryption suite 0x" &
-      toHex(parsed.aeadId) & " and this build composes 0x" &
-      toHex(uint16(ProvisionAead)) & " (" & X25519KemAlgorithm &
-      "); it will not open a document under a suite the sender did not " &
-      "use")
-  if parsed.enc.len != Nenc:
-    raise newException(KemError,
-      "the released secret carries a " & $parsed.enc.len &
-      "-byte encapsulated key and this mechanism encapsulates " & $Nenc)
+  let parsed = parseRelease(r, WrappedSecretTag)
   let info = provisionInfo(r.challenge, r.ephemeralPub)
   let aad = provisionAad(r.name)
   try:
@@ -188,6 +204,47 @@ method openReleasedSecret*(s: X25519KeySource; r: SecretRelease): string =
       "the released secret is " & $result.len & " bytes; at most " &
       $MaxSecretBytes & " are accepted")
 
+method openBrokerSealedSecret*(s: X25519KeySource; r: SecretRelease;
+                               brokerPub: string): string =
+  ## Recover a secret the pinned broker released, or raise.
+  ##
+  ## The same order as ``openReleasedSecret`` with two differences, and
+  ## they are the whole of what this method adds:
+  ##
+  ##   1. The document must be a ``BrokerSealedSecretTag`` one. A
+  ##      provisioning release is refused by its first bytes, whatever
+  ##      it carries: it does not identify its sender.
+  ##   2. ``openAuth`` rather than ``openBase``, with ``brokerPub`` as
+  ##      the sender key. The shared secret then covers a Diffie-Hellman
+  ##      with the broker's static key, so a ciphertext sealed without
+  ##      its private half does not open, however correct its context.
+  ##
+  ## The context is still rebuilt from the SESSION: the release is bound
+  ## to the challenge and to the key agreement the evidence bound, so a
+  ## release the broker really did seal, for another boot or another
+  ## instance, does not open here either.
+  if brokerPub.len != Npk:
+    raise newException(KemError,
+      "the pinned broker key is " & $brokerPub.len & " bytes and this " &
+      "mechanism authenticates a sender by its " & $Npk &
+      "-byte X25519 public key")
+  let parsed = parseRelease(r, BrokerSealedSecretTag)
+  let info = provisionInfo(r.challenge, r.ephemeralPub)
+  let aad = provisionAad(r.name)
+  try:
+    result = openAuth(ProvisionAead, parsed.enc, r.privateKey, info, aad,
+                      parsed.ciphertext, brokerPub)
+  except HpkeError as err:
+    raise newException(KemError,
+      "the released secret did not open under this key agreement and the " &
+      "pinned broker key: " & err.msg & "; a release opens here only if " &
+      "that key sealed it for the session this client issued, the name " &
+      "it asked for and the key agreement it holds")
+  if result.len > MaxSecretBytes:
+    raise newException(KemError,
+      "the broker-sealed secret is " & $result.len & " bytes; at most " &
+      $MaxSecretBytes & " are accepted")
+
 proc newX25519KeySource*(): X25519KeySource =
   result = X25519KeySource()
   initEphemeralKeySource(result, X25519KemAlgorithm)
@@ -195,6 +252,24 @@ proc newX25519KeySource*(): X25519KeySource =
 # ---------------------------------------------------------------------
 # The sending half
 # ---------------------------------------------------------------------
+
+proc requireReleasable(recipientPub, name, secret: string) =
+  ## What both senders refuse before anything is sealed. One site per
+  ## sentence, shared, so the two constructions cannot drift apart about
+  ## what a release may carry.
+  validateSecretName(name)
+  if recipientPub.len != Npk:
+    raise newException(KemError,
+      "a release is encrypted to a " & $Npk & "-byte X25519 public key " &
+      "and this one is " & $recipientPub.len & " bytes")
+  if secret.len == 0:
+    raise newException(KemError,
+      "the secret is empty; releasing nothing to an attested machine is " &
+      "a mistake that would look exactly like success")
+  if secret.len > MaxSecretBytes:
+    raise newException(KemError,
+      "the secret is " & $secret.len & " bytes; at most " & $MaxSecretBytes &
+      " are released, this being a credential rather than a channel")
 
 proc wrapSecretForEphemeral*(recipientPub, challenge, name, secret: string;
                              senderSeed: string): string =
@@ -212,25 +287,39 @@ proc wrapSecretForEphemeral*(recipientPub, challenge, name, secret: string;
   ## a construction whose randomness is a parameter can be pinned against
   ## published vectors. Callers that have no vector to reproduce use
   ## ``drawSenderSeed``.
-  validateSecretName(name)
-  if recipientPub.len != Npk:
-    raise newException(KemError,
-      "a release is encrypted to a " & $Npk & "-byte X25519 public key " &
-      "and this one is " & $recipientPub.len & " bytes")
-  if secret.len == 0:
-    raise newException(KemError,
-      "the secret is empty; releasing nothing to an attested machine is " &
-      "a mistake that would look exactly like success")
-  if secret.len > MaxSecretBytes:
-    raise newException(KemError,
-      "the secret is " & $secret.len & " bytes; at most " & $MaxSecretBytes &
-      " are released, this being a credential rather than a channel")
+  requireReleasable(recipientPub, name, secret)
   let ephemeral = deriveKeyPair(senderSeed)
   let info = provisionInfo(challenge, recipientPub)
   let aad = provisionAad(name)
   let (enc, ct) = sealBase(ProvisionAead, recipientPub, ephemeral, info, aad,
                            secret)
   renderWrappedSecret(uint16(ProvisionAead), enc, ct)
+
+proc wrapSecretFromBroker*(recipientPub, challenge, name, secret: string;
+                           senderSeed, brokerSecretKey: string): string =
+  ## Compose the blob a receiver that pins this broker opens:
+  ## ``wrapSecretForEphemeral``'s context and framing, sealed in HPKE
+  ## AUTH mode with ``brokerSecretKey`` as the sender's static key, and
+  ## tagged ``BrokerSealedSecretTag``.
+  ##
+  ## What this adds is authorship: an auth-mode release shows it was
+  ## sealed by the holder of ``brokerSecretKey``, which an early-boot
+  ## client that pins the public half checks before it uses the secret.
+  ##
+  ## ``senderSeed`` is still the HPKE ephemeral key's seed, drawn fresh
+  ## per release; ``brokerSecretKey`` is the broker's long-lived key and
+  ## is the same for every release it makes.
+  requireReleasable(recipientPub, name, secret)
+  if brokerSecretKey.len != Nsk:
+    raise newException(KemError,
+      "the broker's sealing key is " & $brokerSecretKey.len & " bytes and " &
+      "this mechanism seals with a " & $Nsk & "-byte X25519 private key")
+  let ephemeral = deriveKeyPair(senderSeed)
+  let info = provisionInfo(challenge, recipientPub)
+  let aad = provisionAad(name)
+  let (enc, ct) = sealAuth(ProvisionAead, recipientPub, ephemeral, info, aad,
+                           secret, brokerSecretKey)
+  renderWrappedSecret(uint16(ProvisionAead), enc, ct, BrokerSealedSecretTag)
 
 proc drawSenderSeed*(): string =
   ## ``SeedBytes`` of operating-system entropy for the sender's ephemeral

@@ -296,6 +296,16 @@ every later boot and records the count. So "the sentinel is on the
 console" and "the encrypted root filesystem executed" are the same
 statement.
 
+## The broker is pinned
+
+The broker seals every release with a static X25519 key drawn on the
+host for the run (HPKE auth mode). The initramfs carries only the
+**public** half, at `/etc/reproos/unseal-broker.pub`, and the client is
+started with `--broker-key` naming it: a release that key did not seal
+is refused before any volume is formatted or opened, however correctly
+it names the session. The private half stays on the host, and the
+harness checks the archive for it before anything boots.
+
 ## The refusal is the library's own rule declining
 
 `--require-root-of-trust` does not add a rejection to the broker. It
@@ -359,6 +369,8 @@ producers can be shown to agree without publishing anything.
   `accepted-without-a-root-of-trust` out loud. Binding a release to
   hardware evidence is a different question.
 * **The transport is plaintext HTTP** over QEMU's user-mode network.
+  The pinned broker key is what makes a key the broker's; the transport
+  is not asked to.
 
 ## Two wiring facts on top of the ones above
 

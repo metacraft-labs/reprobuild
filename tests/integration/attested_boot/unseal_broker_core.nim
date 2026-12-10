@@ -15,8 +15,18 @@
 ## Every rule is the shipped one. The server is the agent's own bounded
 ## ``httpd``; the nonce is ``mintChallenge``; the decision is
 ## ``releaseSecret`` with a real ``FileAuditSink``; the ciphertext is
-## ``wrapSecretForEphemeral`` through ``release.nim``. What is here is the
-## two routes and the record they write.
+## ``wrapSecretFromBroker`` through ``release.nim``, sealed with this
+## broker's own static key. What is here is the two routes and the record
+## they write.
+##
+## ## The sealing key
+##
+## A broker is a key pair as well as a policy. Its private half seals
+## every release (HPKE auth mode); its public half is what a machine's
+## initramfs pins, and the client opens nothing that half did not seal.
+## The private half is in this object's memory and nowhere else;
+## ``brokerPublicKeyHex`` is what a harness writes where a client can
+## read it.
 ##
 ## ## The refusal is a refusal of the shipped rules, not a test branch
 ##
@@ -55,6 +65,8 @@ import std/[json, options, os, strutils]
 
 import nimcrypto/[hash, sha2]
 
+from repro_attest/binding import bytesToHex, hexToBytes
+from repro_attest/hpke import Nsk, publicKey
 import repro_attest/x25519_kem
 import repro_attest_agent/httpd
 import repro_attest_agent/limits
@@ -72,6 +84,9 @@ type
     policySource*: string
     requireRootOfTrust*: bool
       ## Withhold ``allowNoRootOfTrust``. See the module header.
+    sealingKey*: string
+      ## The broker's static X25519 PRIVATE key, raw. Every release is
+      ## sealed with it, and a client pins its public half.
 
   UnsealBroker* = ref object
     config: BrokerConfig
@@ -88,11 +103,44 @@ proc newUnsealBroker*(config: BrokerConfig): UnsealBroker =
       "a broker with no key to hold has nothing to decide about")
   if config.policyText.len == 0:
     raise newException(ValueError, "a broker needs a policy document")
+  if config.sealingKey.len != Nsk:
+    raise newException(ValueError,
+      "a broker needs a " & $Nsk & "-byte sealing key and was given " &
+      $config.sealingKey.len & " bytes; a release it could not seal is a " &
+      "release no pinned client would open")
   createDir(config.outDir)
   result = UnsealBroker(config: config,
     policy: parseAttestationPolicy(config.policyText, config.policySource))
 
 proc releaseRequests*(b: UnsealBroker): int = b.releaseRequests
+
+proc brokerPublicKeyHex*(b: UnsealBroker): string =
+  ## The public half of the sealing key, spelled the way a client's pin
+  ## file spells it.
+  bytesToHex(publicKey(b.config.sealingKey))
+
+proc parseSealingKey*(text, source: string): string =
+  ## The sealing key out of its file's text: exactly ``2 * Nsk``
+  ## lower-case hex characters and at most one trailing newline, the
+  ## spelling the evidence harness writes.
+  ##
+  ## A refusal names ``source`` and the length, and NEVER the characters:
+  ## they are the broker's private key, and a refusal is a log line. The
+  ## shared hex decoder quotes what it was given, which is right for
+  ## every other value it decodes and wrong for this one, so it is only
+  ## reached with text already known to decode.
+  var hex = text
+  if hex.endsWith('\n'): hex.setLen(hex.len - 1)
+  if hex.len != 2 * Nsk:
+    raise newException(ValueError,
+      "the sealing key in " & source & " is " & $hex.len & " characters; " &
+      $(2 * Nsk) & " lower-case hex characters are an X25519 private key")
+  if not hex.allCharsInSet({'0' .. '9', 'a' .. 'f'}):
+    raise newException(ValueError,
+      "the sealing key in " & source & " is not lower-case hex; its " &
+      "characters are not repeated here, because they are the broker's " &
+      "private key")
+  hexToBytes("the sealing key", hex)
 
 proc sha256Hex(s: string): string = toLowerAscii($sha256.digest(s))
 
@@ -127,6 +175,7 @@ proc handleUnseal(b: UnsealBroker; body: string; nowMs: int64): HttpResponse =
   say("policy_digest", policyDigestOf(b.config.policyText))
   say("require_root_of_trust",
       (if b.config.requireRootOfTrust: "1" else: "0"))
+  say("broker_key", b.brokerPublicKeyHex)
 
   if not b.challengeMinted:
     say("outcome", "no-challenge")
@@ -189,7 +238,8 @@ proc handleUnseal(b: UnsealBroker; body: string; nowMs: int64): HttpResponse =
       # The opt-in, or deliberately not. See the module header: the
       # refusal this produces is the shipped rule declining, not a branch
       # written to decline.
-      allowNoRootOfTrust: not b.config.requireRootOfTrust),
+      allowNoRootOfTrust: not b.config.requireRootOfTrust,
+      brokerSealingKey: b.config.sealingKey),
       sink, drawSenderSeed())
   except CatchableError as err:
     say("outcome", "release-error")

@@ -812,11 +812,23 @@ suite "a released secret is bound to one attested key agreement":
     refusedBy(seen, refused parseWrappedSecret(
       hdr & be32(enc.len) & enc & be32(99) & "short"),
       "frames 99 bytes of ciphertext and carries")
-    check seen.len == 12
+    # A tag this build composes no construction for, in either direction.
+    # Two tags, because the two directions are two call sites of one rule.
+    refusedBy(seen, refused renderWrappedSecret(id, enc, "ciphertext",
+      tag = "reproos.other-secret.v1"),
+      "\"reproos.other-secret.v1\" names no construction this build")
+    refusedBy(seen, refused parseWrappedSecret(
+      renderWrappedSecret(id, enc, "ciphertext"),
+      tag = "reproos.another-secret.v1"),
+      "\"reproos.another-secret.v1\" names no construction this build")
+    check seen.len == 14
 
-    # The positive control: the shape between all of those is accepted.
+    # The positive control: the shape between all of those is accepted,
+    # under either tag this build composes.
     let good = parseWrappedSecret(renderWrappedSecret(id, enc, "ciphertext"))
     check good.enc == enc
+    check parseWrappedSecret(renderWrappedSecret(id, enc, "ciphertext",
+      BrokerSealedSecretTag), BrokerSealedSecretTag).enc == enc
 
   test "t_provision_binding_the_mechanism_refuses_what_it_cannot_open":
     ## Every refusal `x25519_kem` states that a caller can reach. Two
@@ -910,6 +922,49 @@ suite "a released secret is bound to one attested key agreement":
       recipient.pk, session.challenge, DefaultSecretName,
       repeat('S', MaxSecretBytes + 1), repeat('s', SeedBytes)))
     check messages.len == 7
+
+    # THE BROKER-SEALED HALF: the opener an early-boot client uses with
+    # the broker key it pins, and the sender a remote-unseal broker
+    # uses. The release parsing is shared with the half above, so its
+    # refusals are not repeated; these are the ones this half adds, each
+    # by its own input. The positive control first.
+    let broker = deriveKeyPair(repeat('b', SeedBytes))
+    var sealed = session
+    sealed.wrapped = wrapSecretFromBroker(recipient.pk, session.challenge,
+      DefaultSecretName, SampleSecret, repeat('s', SeedBytes), broker.sk)
+    check source.openBrokerSealedSecret(sealed, broker.pk) == SampleSecret
+    # A pin of the wrong width. HPKE's own decapsulation refuses a short
+    # sender key as well, so this is pinned by phrase.
+    distinctKemRefusal(messages, kemRefused source.openBrokerSealedSecret(
+      sealed, broker.pk[0 ..< 16]))
+    check messages[^1].contains("the pinned broker key is 16 bytes")
+    # A pin of the right width that did not seal this release.
+    distinctKemRefusal(messages, kemRefused source.openBrokerSealedSecret(
+      sealed, deriveKeyPair(repeat('o', SeedBytes)).pk))
+    check messages[^1].contains("did not open under this key agreement " &
+                                "and the pinned broker key")
+    # A plaintext over the ceiling, sealed by the pinned broker itself: at
+    # the bound and one byte over it.
+    proc brokerSealedOf(size: int): SecretRelease =
+      result = session
+      let (e, c) = sealAuth(ProvisionAead, recipient.pk,
+        deriveKeyPair(repeat('z', SeedBytes)),
+        provisionInfo(session.challenge, session.ephemeralPub),
+        provisionAad(DefaultSecretName), repeat('P', size), broker.sk)
+      result.wrapped = renderWrappedSecret(uint16(ProvisionAead), e, c,
+                                           BrokerSealedSecretTag)
+    check source.openBrokerSealedSecret(brokerSealedOf(MaxSecretBytes),
+                                        broker.pk).len == MaxSecretBytes
+    distinctKemRefusal(messages, kemRefused source.openBrokerSealedSecret(
+      brokerSealedOf(MaxSecretBytes + 1), broker.pk))
+    check messages[^1].contains("the broker-sealed secret is " &
+                                $(MaxSecretBytes + 1) & " bytes")
+    # And the sender's own key, of the wrong width.
+    distinctKemRefusal(messages, kemRefused wrapSecretFromBroker(
+      recipient.pk, session.challenge, DefaultSecretName, SampleSecret,
+      repeat('s', SeedBytes), broker.sk[0 ..< 31]))
+    check messages[^1].contains("the broker's sealing key is 31 bytes")
+    check messages.len == 11
 
     # The sender validates the name it is about to bind into the `aad`.
     # Reached DIRECTLY, because every other path to this call goes

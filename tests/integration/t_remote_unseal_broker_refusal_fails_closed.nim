@@ -389,6 +389,7 @@ suite "a broker's refusal leaves the volumes locked and the boot failed":
     proc attempt(h: BrokerHarness; report: string): int =
       runRemoteUnseal(@[
         "--broker=" & h.brokerUrl,
+        h.brokerKeyArg,
         "--name=state-volume-key",
         "--generation=refusal-gate-generation",
         "--config-fingerprint=refusal-gate-fingerprint",
@@ -439,6 +440,7 @@ suite "a broker's refusal leaves the volumes locked and the boot failed":
     var releasingAgain = startBroker(harnessConfig(dir / "relative", key))
     let relativeStatus = runRemoteUnseal(@[
       "--broker=" & releasingAgain.brokerUrl,
+      releasingAgain.brokerKeyArg,
       "--name=state-volume-key",
       "--generation=refusal-gate-generation",
       "--config-fingerprint=refusal-gate-fingerprint",
@@ -519,7 +521,7 @@ suite "a broker's refusal leaves the volumes locked and the boot failed":
       AgentIdentity(generation: "seam-gate-generation",
                     configFingerprint: "seam-gate-fingerprint",
                     verityRootHash: repeat("0", 64)),
-      "state-volume-key", int64(epochTime() * 1000.0))
+      "state-volume-key", int64(epochTime() * 1000.0), refusing.pinnedKey)
     check outcome.decision == udRefused
     check outcome.refusal == urReleaseStatus
     check outcome.brokerStatus == BrokerRefusedStatus

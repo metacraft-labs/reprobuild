@@ -354,3 +354,21 @@ method openReleasedSecret*(s: EphemeralKeySource;
     "key source " & s.algorithm & " does not implement " &
     "openReleasedSecret, so a secret released to a key it minted could " &
     "not be recovered")
+
+method openBrokerSealedSecret*(s: EphemeralKeySource; r: SecretRelease;
+                               brokerPub: string): string {.base.} =
+  ## Recover a secret that the holder of ``brokerPub``'s private half
+  ## released, or raise.
+  ##
+  ## ``openReleasedSecret`` checks that a secret was released TO this key
+  ## agreement. This one also checks which party sealed it: ``brokerPub``
+  ## is the sender's static key, pinned by the receiver, and a release
+  ## sealed under any other key does not open. A receiver that will act
+  ## on a secret — open a disk with it, format one — uses this one.
+  ##
+  ## The same rule as above: never a plaintext it could not authenticate,
+  ## and no in-band spelling of failure.
+  raise newException(DriverError,
+    "key source " & s.algorithm & " does not implement " &
+    "openBrokerSealedSecret, so it cannot check that the pinned broker " &
+    "sealed a release")

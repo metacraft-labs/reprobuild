@@ -37,6 +37,12 @@
 ## below is the one place that framing happens, and a gate constructs
 ## the collision the unframed join really does produce.
 ##
+## A release sealed in HPKE auth mode, by a sender the receiver pins,
+## travels in the same framing under ``BrokerSealedSecretTag`` instead.
+## The tag is the only difference in the document; the difference in
+## the cryptography is that only the pinned sender can compose one that
+## opens.
+##
 ## ## The two context strings
 ##
 ## HPKE takes an ``info`` at setup and an ``aad`` per message. Both are
@@ -91,6 +97,15 @@ const
   WrappedSecretTag* = "reproos.provisioned-secret.v1"
     ## Versioned: a different framing is a different tag, never a
     ## re-reading of this one.
+
+  BrokerSealedSecretTag* = "reproos.broker-sealed-secret.v1"
+    ## The same framing, for a release sealed in HPKE AUTH mode by a
+    ## sender whose static key the receiver pins (``x25519_kem``'s
+    ## ``wrapSecretFromBroker``). A different construction is a different
+    ## tag, so a document never says less than which one it is: a
+    ## receiver that pins a sender refuses a document of the other kind
+    ## by its first bytes, and says so, rather than by a tag check that
+    ## reads like corruption.
 
   ProvisionInfoTag* = "reproos.provision.info.v1"
     ## Domain separation for the HPKE ``info``. Distinct from the tag
@@ -253,9 +268,18 @@ proc validateSecretName*(name: string) =
 # The blob
 # ---------------------------------------------------------------------
 
-proc renderWrappedSecret*(aeadId: uint16; enc, ciphertext: string): string =
+proc requireKnownTag(tag: string) =
+  if tag != WrappedSecretTag and tag != BrokerSealedSecretTag:
+    raise newException(ProvisionError,
+      "a wrapped secret is tagged " & WrappedSecretTag.escape() & " or " &
+      BrokerSealedSecretTag.escape() & ", and " & tag.escape() &
+      " names no construction this build composes")
+
+proc renderWrappedSecret*(aeadId: uint16; enc, ciphertext: string;
+                          tag = WrappedSecretTag): string =
   ## Compose the blob. Refuses the same shapes the parser refuses, so a
   ## sender cannot build a document its own receiver would reject.
+  requireKnownTag(tag)
   if enc.len == 0:
     raise newException(ProvisionError,
       "the encapsulated key is empty; there is nothing for the receiver " &
@@ -273,25 +297,31 @@ proc renderWrappedSecret*(aeadId: uint16; enc, ciphertext: string): string =
     raise newException(ProvisionError,
       "the ciphertext is " & $ciphertext.len & " bytes; at most " &
       $MaxWrappedCiphertextBytes & " are carried")
-  result = WrappedSecretTag
+  result = tag
   result.add be16(int(aeadId))
   result.add framedJoin([enc, ciphertext])
 
-proc parseWrappedSecret*(blob: string): WrappedSecret =
+proc parseWrappedSecret*(blob: string;
+                         tag = WrappedSecretTag): WrappedSecret =
   ## Strict, and strict about its own edges: a blob with bytes left over
   ## is refused rather than read up to the part that parsed. A trailing
   ## remainder is how one document becomes two.
-  const hdr = WrappedSecretTag.len + 2
+  ##
+  ## ``tag`` is the construction the CALLER expects, never one read off
+  ## the document: a receiver that let the blob say which construction
+  ## to open it under would be letting the sender choose whether it is
+  ## authenticated.
+  requireKnownTag(tag)
+  let hdr = tag.len + 2
   if blob.len < hdr:
     raise newException(ProvisionError,
       "a wrapped secret is at least " & $hdr & " bytes of header and this " &
       "one is " & $blob.len)
-  if blob[0 ..< WrappedSecretTag.len] != WrappedSecretTag:
+  if blob[0 ..< tag.len] != tag:
     raise newException(ProvisionError,
-      "a wrapped secret begins with " & WrappedSecretTag.escape() &
-      " and this one begins with " &
-      blob[0 ..< WrappedSecretTag.len].escape())
-  result.aeadId = uint16(readBe16(blob, WrappedSecretTag.len))
+      "a wrapped secret begins with " & tag.escape() &
+      " and this one begins with " & blob[0 ..< tag.len].escape())
+  result.aeadId = uint16(readBe16(blob, tag.len))
 
   var at = hdr
   if blob.len < at + 4:

@@ -19,13 +19,25 @@
 ##   2. The client mints an ephemeral key pair inside this boot, binds the
 ##      public half into evidence through ``buildBoundReport``, and posts
 ##      the report to ``POST /unseal``.
-##   3. The broker verifies, decides, and on acceptance encrypts the key
-##      to the public half the evidence bound. On refusal it says so with
-##      a status.
-##   4. The client opens the blob with the private half — under a context
-##      rebuilt from **its own** session, exactly as the receiving end of
-##      ``provision`` does — and hands the plaintext to whatever opens the
-##      volumes.
+##   3. The broker verifies, decides, and on acceptance SEALS the key to
+##      the public half the evidence bound — HPKE auth mode, with its own
+##      static key as the sender's. On refusal it says so with a status.
+##   4. The client opens the blob with the private half and the broker
+##      public key the initramfs pins — under a context rebuilt from
+##      **its own** session, exactly as the receiving end of
+##      ``provision`` does — and hands the plaintext to whatever opens
+##      the volumes.
+##
+## ## Why the broker's key is pinned
+##
+## Encryption to the evidence-bound key keeps a released key confidential
+## on the way; it does not identify which party sealed it, and a volume
+## key is used for every later boot of the machine, so it has to be one
+## the broker chose. The broker's public key is pinned in the measured
+## initramfs: a release opens only if it was sealed by the holder of the
+## matching private key (``openBrokerSealedSecret``), and the pin is a
+## build input, so a different pin is a different measurement for the
+## broker to decide on. Without a pinned key the client does not ask.
 ##
 ## ## The one property this module exists for
 ##
@@ -77,10 +89,12 @@
 ##     module's imports written inside a test that has its own imports
 ##     would be measuring the test.
 ##
-## What the client DOES check is narrower and is about *its own session*:
-## that the document it was handed names the key agreement it just
-## established, and that the ciphertext opens under the private half it
-## holds. Everything else is the broker's.
+## What the client DOES check is narrower and is about *its own session*
+## and *its own pin*: that the document it was handed names the key
+## agreement it just established, and that the ciphertext opens under the
+## private half it holds AND the broker key it pins — which is what makes
+## the key it hands on one the pinned broker sealed. Whether this machine
+## deserves the key is the broker's.
 ##
 ## **It opens no volume.** It produces a key or a refusal; the caller
 ## runs the unlock. The separation is what lets the refusal path be
@@ -95,7 +109,7 @@
 ## returns recorded answers, because a refusal shape a server will not
 ## produce on demand is still a refusal this client has to have.
 
-import std/[base64, httpclient, json, strutils]
+import std/[base64, httpclient, json, os, strutils]
 
 import repro_attest
 
@@ -114,9 +128,18 @@ const
     ## wire format whether or not anybody called it one.
 
   MaxBrokerBodyChars* = 1_048_576
-    ## What this client will read from a broker at all. The broker is not
-    ## trusted — it is the party being asked, not an authority — so its
-    ## answer is bounded before it is parsed.
+    ## What this client will read from a broker at all. Whatever answers
+    ## is not trusted until a release opens under the pinned key — it may
+    ## not be the broker — so its answer is bounded before it is parsed.
+
+  PinnedBrokerKeyBytes* = 32
+    ## An X25519 public key: the broker's static sealing key, as the
+    ## initramfs pins it.
+
+  PinnedBrokerKeyHexChars* = 2 * PinnedBrokerKeyBytes
+    ## How it is spelled in the file the initramfs carries: lower-case
+    ## hex, the one spelling this library emits, optionally followed by
+    ## one newline.
 
   MaxRefusalReasonBytes* = 512
     ## A broker's refusal text reaches an operator's console and a
@@ -240,6 +263,71 @@ method brokerPost*(t: UnsealTransport; path, body: string): BrokerAnswer
     {.base.} =
   raise newException(UnsealClientError,
     "unseal transport " & t.endpoint & " does not implement brokerPost")
+
+# ---------------------------------------------------------------------
+# The broker this client will believe
+# ---------------------------------------------------------------------
+
+type
+  PinnedBrokerKey* = object
+    ## The broker's static public key, as the measured initramfs carries
+    ## it. Its own type rather than a string, so that nothing which
+    ## arrived over the wire — a release's ``ephemeralPub``, a key that
+    ## came with a release — can be handed to the client in its place by
+    ## a caller that had a string to hand. ``raw`` is unexported: the only
+    ## way to make one is ``pinBrokerKey``, and the zero value is not a
+    ## pin.
+    raw: string
+
+proc pinBrokerKey*(hex: string): PinnedBrokerKey =
+  ## The pin out of its spelling: exactly ``PinnedBrokerKeyHexChars``
+  ## lower-case hex characters. One spelling, so the key an operator
+  ## reads in the image and the key the client compares are one string.
+  if hex.len != PinnedBrokerKeyHexChars:
+    raise newException(UnsealClientError,
+      "a pinned broker key is " & $PinnedBrokerKeyHexChars & " lower-case " &
+      "hex characters (an X25519 public key) and this one is " &
+      $hex.len & " characters")
+  try:
+    result.raw = hexToBytes("the pinned broker key", hex)
+  except BindingError as err:
+    raise newException(UnsealClientError, err.msg)
+
+proc loadPinnedBrokerKey*(path: string): PinnedBrokerKey =
+  ## Read the pin from the file the initramfs carries.
+  ##
+  ## The path is ABSOLUTE, for the reason the volume opener's is: a name
+  ## resolved against a working directory lets the environment choose
+  ## which key this client believes, and the whole value of the pin is
+  ## that the image chose it. The file holds the key and at most one
+  ## trailing newline; anything else is refused rather than trimmed,
+  ## because a file with something else in it is not the file the image
+  ## was built with.
+  if path.len == 0:
+    raise newException(UnsealClientError,
+      "no pinned broker key was configured; a client that cannot check " &
+      "which broker sealed a release will not ask for one")
+  if not path.isAbsolute:
+    raise newException(UnsealClientError,
+      "the pinned broker key " & path.escape() & " is not an absolute " &
+      "path; a name resolved against a working directory lets the " &
+      "environment choose which broker this client believes")
+  var text = ""
+  try:
+    text = readFile(path)
+  except CatchableError as err:
+    raise newException(UnsealClientError,
+      "the pinned broker key " & path.escape() & " could not be read: " &
+      err.msg)
+  if text.endsWith('\n'):
+    text.setLen(text.len - 1)
+  pinBrokerKey(text)
+
+proc isPinned(k: PinnedBrokerKey): bool = k.raw.len == PinnedBrokerKeyBytes
+
+proc hex*(k: PinnedBrokerKey): string =
+  ## The pin as an operator reads it, for the client's record.
+  bytesToHex(k.raw)
 
 # ---------------------------------------------------------------------
 # The only way to a released key
@@ -392,7 +480,8 @@ proc parseUnsealRelease*(body: string): UnsealRelease =
 proc performRemoteUnseal*(t: UnsealTransport; driver: AttestationDriver;
                           keySource: EphemeralKeySource;
                           identity: AgentIdentity; secretName: string;
-                          nowMs: int64): UnsealOutcome =
+                          nowMs: int64;
+                          brokerKey: PinnedBrokerKey): UnsealOutcome =
   ## One attempt at the whole protocol.
   ##
   ## Every way this can end without a key is a *refusal* carrying its own
@@ -402,9 +491,18 @@ proc performRemoteUnseal*(t: UnsealTransport; driver: AttestationDriver;
   ## this module exists to make unspellable. The only things that raise
   ## are configuration faults, and they are all checked here before a
   ## packet leaves.
+  ##
+  ## ``brokerKey`` is required and has no default: a key the pinned
+  ## broker did not seal is not a key this client will hand to a volume
+  ## opener, and "no pin" must not be spellable as "any broker".
   if t.isNil:
     raise newException(UnsealClientError,
       "a remote unseal needs a transport; there is nothing to ask")
+  if not brokerKey.isPinned:
+    raise newException(UnsealClientError,
+      "a remote unseal needs the broker's pinned public key; without it " &
+      "this client cannot check that the broker sealed the key it would " &
+      "use")
   if driver.isNil:
     raise newException(UnsealClientError,
       "a remote unseal needs a backend driver; there is no evidence this " &
@@ -508,7 +606,8 @@ proc performRemoteUnseal*(t: UnsealTransport; driver: AttestationDriver;
   # protection, and it is worth having for exactly that: "the broker
   # answered about a different key agreement" and "the ciphertext did not
   # open" are different operational situations and a machine that will
-  # not boot should say which.
+  # not boot should say which. It does not establish which party sealed
+  # the release; that is checked below, against the pinned key.
   if release.challengeHex != challengeHex or
      release.ephemeralPubHex != pubHex or release.name != name:
     return refused(releaseAnswer.status, urReleaseNotForThisSession,
@@ -526,17 +625,25 @@ proc performRemoteUnseal*(t: UnsealTransport; driver: AttestationDriver;
       "the broker's wrappedSecret is not canonical base64: " & err.msg,
       challengeHex, pubHex, name)
 
+  # WHICH PARTY SEALED IT, and the reason the key below is one the pinned
+  # broker sealed. ``openBrokerSealedSecret`` opens an auth-mode release
+  # whose sender key is the pin and nothing else: a provisioning document
+  # is refused by its first bytes, and a ciphertext sealed without the
+  # pinned key's private half does not open, however correctly it names
+  # this session.
   var key = ""
   try:
-    key = keySource.openReleasedSecret(SecretRelease(
+    key = keySource.openBrokerSealedSecret(SecretRelease(
       privateKey: pair.privateKey,
       challenge: hexToBytes("challenge", challengeHex),
       ephemeralPub: hexToBytes("bindings.ephemeralPub", pubHex),
       name: name,
-      wrapped: wrapped))
+      wrapped: wrapped), brokerKey.raw)
   except CatchableError as err:
     return refused(releaseAnswer.status, urCiphertextDidNotOpen,
-      "the released key did not open under this boot's key agreement: " &
+      "the released key did not open under this boot's key agreement and " &
+      "the pinned broker key " & brokerKey.hex & ", so it was not sealed by " &
+      "that broker for this session and nothing will be opened with it: " &
       err.msg, challengeHex, pubHex, name)
   if key.len == 0:
     # A mechanism that authenticated a plaintext of nothing has released
@@ -561,13 +668,15 @@ type
     ## The transport an initrd uses: one HTTP round trip per step, over
     ## ``std/httpclient``.
     ##
-    ## Plaintext HTTP is the design's position and not an omission — what
-    ## protects the key is that it is encrypted to a key the *evidence*
-    ## bound, so a relay that reads the whole conversation learns a
-    ## public key and a ciphertext. A transport that added TLS would add
-    ## a certificate store to an initrd for hygiene, and the hygiene is
-    ## worth having where a deployment can afford it; it is not what the
-    ## property rests on.
+    ## Plaintext HTTP is the design's position and not an omission. What
+    ## keeps the key secret is that it is encrypted to a key the
+    ## *evidence* bound, so a relay that reads the whole conversation
+    ## learns a public key and a ciphertext. What makes the key the
+    ## broker's is the pinned broker key, so a release changed on the way
+    ## is refused rather than used. A transport that added TLS would add a
+    ## certificate store to an initrd for hygiene, and the hygiene is worth
+    ## having where a deployment can afford it; neither property rests on
+    ## it.
     base: string
     timeoutMs: int
 

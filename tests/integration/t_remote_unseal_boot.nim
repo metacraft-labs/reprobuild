@@ -279,6 +279,7 @@ suite "a machine with no local sealing boots by attesting to a broker":
 
     let status = runRemoteUnseal(@[
       "--broker=" & h.brokerUrl,
+      h.brokerKeyArg,
       "--name=state-volume-key",
       "--generation=live-gate-generation",
       "--config-fingerprint=live-gate-fingerprint",
