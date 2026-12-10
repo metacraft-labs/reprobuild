@@ -7,20 +7,18 @@
 ## does not import repro's command-line program. The ReproOS Anywhere
 ## storage broker (reproos ``tools/anywhere/anywhere_disk.nim``) compiles
 ## this module, ``infra_install_root`` and ``repro_profile`` into a
-## RAM-resident installer without the rest of repro; an import of
-## ``cli_program`` here or there breaks that build.
+## RAM-resident installer without the rest of repro, with only
+## ``repro_profile``, ``repro_cli_support`` and ``repro_core`` on its path;
+## an import of ``cli_program`` here or there, or of any other library,
+## breaks that build. That is why compiling a Nim source lives in
+## ``disko_compile`` and reaches this module as a ``DiskoSourceRunner``.
 
-import std/[options, os, strutils, tables, tempfiles]
+import std/[options, os, strutils, tables]
 
 import repro_profile/emit
 import repro_profile/types
 
 from repro_core/source_root import resolveReprobuildSourceRoot
-from repro_profile_compile/compile import CompileFailure,
-  ProfileCompileDefines, finishProfileNim, profileCompileEnvAdditions,
-  requireReprobuildSources, resolveProfileNimCompiler, stageProfileFiles,
-  startProfileNim, unstageProfileFiles
-from repro_profile_compile/sources import profileNimPaths
 
 proc diskoCompilerRoot*(): string =
   ## Locate the reprobuild sources needed when compiling a user-authored
@@ -200,66 +198,25 @@ type
     failureKind*: DiskPlanFailureKind
     failureMsg*: string
 
-const DiskoMainModuleName = "repro_disk_source.nim"
-  ## The one-line main module `runDiskoSource` writes in its scratch
-  ## directory. Not `hardware.nim`: the module name must not be one the
-  ## included file could import.
+  DiskoSourceRunner* = proc(diskoNim: string):
+      tuple[output: string; exitCode: int]
+    ## Compiles and runs a disk DSL source file, returning the program's
+    ## combined output and exit code; raises when it cannot start one. The
+    ## one `repro` passes is `disko_compile.runDiskoSource`.
+    ##
+    ## A parameter and not an import, so that this module stays inside the
+    ## closure the ReproOS Anywhere storage broker compiles (`repro_profile`,
+    ## `repro_cli_support`, `repro_core`; see the header). The compile takes
+    ## its configuration from `repro_profile_compile`, which the broker does
+    ## not carry, and the broker loads pre-computed `.json` layouts only.
 
-proc runDiskoSource(diskoNim: string): tuple[output: string; exitCode: int] =
-  ## Run the disk DSL file `diskoNim` with `nim r` and return its combined
-  ## output and exit code. Raises `CompileFailure` when there is no
-  ## compiler or no reprobuild sources to compile against.
-  ##
-  ## THE PATH SET IS THE PROFILE COMPILE'S. A `hardware.nim` imports the
-  ## same DSL a profile does, and that DSL reaches packages outside
-  ## `libs/*/src` (nimcrypto, the serialization packages, clispec, ...).
-  ## reprobuild's `config.nims` resolves those, and Nim reads it only for a
-  ## main module inside the tree, so a host's `/etc/repro/hardware.nim`
-  ## never saw it. This used to pass a list of its own (the current
-  ## directory, the source root, `libs/*/src`) and failed outside the tree
-  ## with `cannot open file: nimcrypto/sha2`. It now takes every piece from
-  ## the profile compile (`repro_profile_compile/compile`): the source-root
-  ## check, the compiler, `profileNimPaths`, `ProfileCompileDefines`
-  ## (`reproEvalMode`, so the `hardware` macro evaluates when the program
-  ## runs instead of compiling the thin mode), the `*_SRC` environment
-  ## additions, and the staged `config.nims` that includes reprobuild's.
-  ##
-  ## WHY A MAIN MODULE IN A SCRATCH DIRECTORY. The profile compile stages
-  ## its `config.nims` wrapper beside the profile, in a directory the user
-  ## owns. A disk file's default home is `/etc/repro`, which a planner run
-  ## by an ordinary user cannot write and should not touch, so the wrapper
-  ## is staged beside a one-line main module here that `include`s the
-  ## file. Its imports still resolve against its own directory (Nim looks
-  ## an import up from the file that holds it), and the planner's output
-  ## no longer depends on the directory it runs in.
-  let repoRoot = absolutePath(diskoCompilerRoot())
-  requireReprobuildSources(repoRoot)
-  let nimExe = resolveProfileNimCompiler()
-  let scratch = createTempDir("repro-disk-", "")
-  defer: removeDir(scratch)
-  let nimcache = scratch / "nimcache"
-  createDir(nimcache)
-  let mainModule = scratch / DiskoMainModuleName
-  writeFile(mainModule, "include " &
-    escape(absolutePath(diskoNim).replace('\\', '/')) & "\n")
-  let staged = stageProfileFiles(mainModule, repoRoot)
-  try:
-    var argv = @[nimExe, "r", "--hints:off", "--warnings:off",
-      "--verbosity:0", "--nimcache:" & nimcache]
-    for define in ProfileCompileDefines:
-      argv.add "-d:" & define
-    for path in profileNimPaths(repoRoot):
-      argv.add "--path:" & path
-    argv.add mainModule
-    result = finishProfileNim(startProfileNim(argv, scratch,
-      profileCompileEnvAdditions(repoRoot)))
-  finally:
-    unstageProfileFiles(staged)
-
-proc loadDiskoFromSource*(diskoNim: string): DiskPlanOutcome =
-  ## Compile + run ``diskoNim`` via ``nim r`` and capture the emitted
+proc loadDiskoFromSource*(diskoNim: string;
+                          runSource: DiskoSourceRunner = nil): DiskPlanOutcome =
+  ## Compile + run ``diskoNim`` with ``runSource`` and capture the emitted
   ## SystemHardwareSpec JSON. The file must contain a single
   ## ``hardware "<id>":`` block whose body includes a ``disko:`` block.
+  ## Without a ``runSource`` only a ``.json`` file can be loaded; a source
+  ## file is refused (``dpfCompileFailed``) with a message that says so.
   ##
   ## M9.R.24.2 -- if ``diskoNim`` ends in ``.json``, skip the ``nim r``
   ## compile step and parse the file directly as a pre-computed
@@ -281,10 +238,18 @@ proc loadDiskoFromSource*(diskoNim: string): DiskPlanOutcome =
       result.failureMsg = "read " & diskoNim & " failed: " & e.msg
       return
   else:
+    if runSource.isNil:
+      result.failure = true
+      result.failureKind = dpfCompileFailed
+      result.failureMsg = diskoNim & " is disk DSL source, and this " &
+        "program was built without the compiler for it " &
+        "(repro_cli_support/disko_compile); load the pre-computed " &
+        "SystemHardwareSpec .json instead"
+      return
     var run: tuple[output: string; exitCode: int]
     try:
-      run = runDiskoSource(diskoNim)
-    except CompileFailure as e:
+      run = runSource(diskoNim)
+    except CatchableError as e:
       result.failure = true
       result.failureKind = dpfCompileFailed
       result.failureMsg = e.msg

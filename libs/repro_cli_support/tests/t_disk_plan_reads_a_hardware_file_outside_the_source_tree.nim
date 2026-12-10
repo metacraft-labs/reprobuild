@@ -13,13 +13,25 @@
 ## cases of the loader passed only because their `hardware.nim` lies under
 ## `build/` in the checkout, where `config.nims` is found by that walk.
 ##
-## This case writes the file outside the tree and checks that the plan
-## loads, and that the loader leaves the file's directory as it found it:
-## a host's `/etc/repro` is not the planner's to write into.
+## The first case writes the file outside the tree and checks that the
+## plan loads, and that the loader leaves the file's directory as it found
+## it: a host's `/etc/repro` is not the planner's to write into.
+##
+## The compile runs in a directory of its own under the temporary
+## directory, and every ancestor of that directory is one Nim would read a
+## `config.nims` from with this user's privileges -- `/tmp` among them,
+## which any local account can write. The second case puts a `config.nims`
+## that leaves a marker in the directory above the compile's and checks
+## that Nim never evaluated it.
+##
+## The third case is the loader as the ReproOS Anywhere storage broker
+## compiles it, without the compiler: a source file is refused with a
+## message that says so, and is not run.
 
-import std/[algorithm, options, os, tables, tempfiles, unittest]
+import std/[algorithm, options, os, strutils, tables, tempfiles, unittest]
 
 import repro_cli_support/disko_source
+import repro_cli_support/disko_compile
 
 const HardwareSource = """
 import repro_profile
@@ -82,7 +94,7 @@ suite "repro disk plan reads a hardware file outside the source tree":
     writeFile(src, HardwareSource)
     let before = listing(dir)
 
-    let outcome = loadDiskoFromSource(src)
+    let outcome = loadDiskoFromSource(src, runDiskoSource)
     if outcome.failure:
       checkpoint("failureKind = " & $outcome.failureKind)
       checkpoint("failureMsg = " & outcome.failureMsg)
@@ -100,3 +112,46 @@ suite "repro disk plan reads a hardware file outside the source tree":
 
     # Nothing was staged beside the user's file, and nothing left behind.
     check listing(dir) == before
+
+  test "the compile reads no Nim configuration above its own directory":
+    let root = createTempDir("repro-disk-parent-cfg-", "")
+    defer: removeDir(root)
+    # The temporary directory the compile's own directory is made in, and a
+    # configuration file in it that records being evaluated.
+    let tmpParent = root / "tmp"
+    createDir(tmpParent)
+    let marker = root / "parent-config-was-evaluated"
+    writeFile(tmpParent / "config.nims",
+      "writeFile(" & escape(marker.replace('\\', '/')) & ", \"evaluated\")\n")
+    let sourceDir = root / "source"
+    createDir(sourceDir)
+    let src = sourceDir / "hardware.nim"
+    writeFile(src, HardwareSource)
+
+    let savedTmp = getEnv("TMPDIR")
+    let hadTmp = existsEnv("TMPDIR")
+    putEnv("TMPDIR", tmpParent)
+    var outcome: DiskPlanOutcome
+    try:
+      outcome = loadDiskoFromSource(src, runDiskoSource)
+    finally:
+      if hadTmp: putEnv("TMPDIR", savedTmp) else: delEnv("TMPDIR")
+    if outcome.failure:
+      checkpoint("failureKind = " & $outcome.failureKind)
+      checkpoint("failureMsg = " & outcome.failureMsg)
+    check not outcome.failure
+    check outcome.spec.id == "OUTSIDE-TREE-PLAN-FIXTURE"
+    check not fileExists(marker)
+    # The compile's directory is gone; the planted file is all that is left.
+    check listing(tmpParent) == @["config.nims"]
+
+  test "without a compiler a source file is refused, not run":
+    let dir = createTempDir("repro-disk-no-runner-", "")
+    defer: removeDir(dir)
+    let src = dir / "hardware.nim"
+    writeFile(src, HardwareSource)
+    let outcome = loadDiskoFromSource(src)
+    check outcome.failure
+    check outcome.failureKind == dpfCompileFailed
+    check ".json" in outcome.failureMsg
+    check listing(dir) == @["hardware.nim"]

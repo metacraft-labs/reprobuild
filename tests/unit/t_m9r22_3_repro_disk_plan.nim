@@ -180,7 +180,7 @@ suite "M9.R.22.3: `repro disk plan` CLI":
     let dir = resetDir("test3")
     let src = dir / "hardware.nim"
     writeFile(src, SampleSource)
-    let outcome = loadDiskoFromSource(src)
+    let outcome = loadDiskoFromSource(src, runDiskoSource)
     if outcome.failure:
       checkpoint("failureMsg = " & outcome.failureMsg)
     check not outcome.failure
@@ -214,7 +214,7 @@ suite "M9.R.22.3: `repro disk plan` CLI":
     let originalCwd = getCurrentDir()
     setCurrentDir(externalCwd)
     defer: setCurrentDir(originalCwd)
-    let outcome = loadDiskoFromSource(src)
+    let outcome = loadDiskoFromSource(src, runDiskoSource)
     if outcome.failure:
       checkpoint("failureMsg = " & outcome.failureMsg)
     check not outcome.failure

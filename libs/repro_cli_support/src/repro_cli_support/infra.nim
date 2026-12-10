@@ -1805,7 +1805,7 @@ proc runInfraInstallRootCli(c: ReproCommandLineInfraInstallRoot): int =
   ## installs GRUB.  Used by the M9.R.18 reproos-installer's Phase 5
   ## driver to close the install -> boot loop.
   let loader: DiskoLoader = proc(path: string): DiskPlanOutcome =
-    loadDiskoFromSource(path)
+    loadDiskoFromSource(path, runDiskoSource)
   let outcome = runInstallRoot(installRootOptionsOf(c), loader)
   if outcome.failure:
     stderr.writeLine("repro infra install-root: " & outcome.failureMsg)

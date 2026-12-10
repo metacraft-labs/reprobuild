@@ -32,8 +32,10 @@ import repro_profile/disk_identity
 
 import ./cli_program
 import ./disko_source
+import ./disko_compile
 
 export disko_source
+export disko_compile.runDiskoSource
 
 # ---------------------------------------------------------------------
 # What a `repro disk` subcommand was given (its command line is parsed from
@@ -64,7 +66,7 @@ proc runDiskPlan(opts: DiskCliOptions): int =
     stderr.writeLine("repro disk plan: the source file is empty; see " &
       "`repro disk plan --help`")
     return 2
-  let outcome = loadDiskoFromSource(opts.source)
+  let outcome = loadDiskoFromSource(opts.source, runDiskoSource)
   if outcome.failure:
     stderr.writeLine("repro disk plan: " & outcome.failureMsg)
     case outcome.failureKind
@@ -125,7 +127,7 @@ proc runDiskApply(opts: DiskCliOptions): int =
     # --confirm is the explicit destructive opt-in. Print the plan
     # the user is about to run and abort with exit-2 so it's
     # impossible to wipe a disk on a typo.
-    let outcome = loadDiskoFromSource(opts.source)
+    let outcome = loadDiskoFromSource(opts.source, runDiskoSource)
     if outcome.failure:
       stderr.writeLine("repro disk apply: " & outcome.failureMsg)
       return 2
@@ -136,7 +138,7 @@ proc runDiskApply(opts: DiskCliOptions): int =
     stderr.writeLine(outcome.text)
     return 2
   # --confirm given: load the layout + run the apply driver.
-  let outcome = loadDiskoFromSource(opts.source)
+  let outcome = loadDiskoFromSource(opts.source, runDiskoSource)
   if outcome.failure:
     stderr.writeLine("repro disk apply: " & outcome.failureMsg)
     case outcome.failureKind
@@ -208,7 +210,7 @@ proc runDiskMount(opts: DiskCliOptions): int =
     stderr.writeLine("repro disk mount: --target is required; see " &
       "`repro disk mount --help`")
     return 2
-  let outcome = loadDiskoFromSource(opts.source)
+  let outcome = loadDiskoFromSource(opts.source, runDiskoSource)
   if outcome.failure:
     stderr.writeLine("repro disk mount: " & outcome.failureMsg)
     return 2
@@ -229,7 +231,7 @@ proc runDiskUnmount(opts: DiskCliOptions): int =
     stderr.writeLine("repro disk unmount: --target is required; see " &
       "`repro disk unmount --help`")
     return 2
-  let outcome = loadDiskoFromSource(opts.source)
+  let outcome = loadDiskoFromSource(opts.source, runDiskoSource)
   if outcome.failure:
     stderr.writeLine("repro disk unmount: " & outcome.failureMsg)
     return 2

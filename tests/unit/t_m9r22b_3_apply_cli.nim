@@ -211,7 +211,7 @@ suite "M9.R.22b.3: `repro disk apply --confirm` CLI":
     # And it reaches the argv: every identifier-bearing operation the
     # apply would run carries its pinned value, and the same seed
     # produces the same argv twice.
-    let outcome = loadDiskoFromSource(src)
+    let outcome = loadDiskoFromSource(src, runDiskoSource)
     check not outcome.failure
     let layout = outcome.spec.disko.get()
     let identity = DiskIdentity(seed: "a-fixed-seed")

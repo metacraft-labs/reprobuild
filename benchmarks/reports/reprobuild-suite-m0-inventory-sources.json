@@ -2,8 +2,8 @@
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
     "nimTestBinaries": 3516,
-    "pureUnitConsolidationGroups": 104,
-    "pureUnitTests": 884,
+    "pureUnitConsolidationGroups": 103,
+    "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
     "testEntries": 3580
   },
@@ -238,20 +238,6 @@
       "sources": [
         "libs/repro_cli_support/tests/t_companion_solve_files_follow_the_committed_lock.nim",
         "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "repro_cli_support",
-        "repro_profile"
-      ],
-      "owner": "libs/repro_cli_support",
-      "sources": [
-        "libs/repro_cli_support/tests/t_disk_plan_reads_a_hardware_file_outside_the_source_tree.nim",
-        "libs/repro_cli_support/tests/t_m9r41_infra_install_root.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1990,8 +1976,8 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 884,
-      "unclassified": 424
+      "pure unit": 883,
+      "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
       {
@@ -16839,8 +16825,8 @@
     },
     {
       "binary": "build/test-bin/t_disk_plan_reads_a_hardware_file_outside_the_source_tree",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -16851,7 +16837,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_disk_plan_reads_a_hardware_file_outside_the_source_tree.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

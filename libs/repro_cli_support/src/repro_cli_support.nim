@@ -499,7 +499,8 @@ export nimble_native
 export catalog_publication
 export cli_hardware.runHardwareCommand
 export cli_disk.runDiskCommand,
-       cli_disk.loadDiskoFromSource, cli_disk.renderPlan,
+       cli_disk.loadDiskoFromSource, cli_disk.runDiskoSource,
+       cli_disk.renderPlan,
        cli_disk.DiskCliOptions,
        cli_disk.DiskPlanOutcome, cli_disk.DiskPlanFailureKind
 export cli_attest.runAttestCommand, cli_attest.attestOptionsOf,
