@@ -188,9 +188,12 @@ of trusting a half-written file.
 That `repro` restores the sources and the native store. It never overwrites
 an existing checkout: when the workspace root is already a clone (a cloud
 environment clones it first), only the member repositories are unpacked into
-it, and they are added to its `.git/info/exclude`. Like the Nix half, the
-sources are unpacked with no owner and no special, group- or world-write bit
-from the archive. With `--activate`, it
+it, and they are added to its `.git/info/exclude`. Tar is given the checkout
+names exactly as declared (`--no-unquote`, so `a\142` stays `a\142`), a
+declared path with a `.git` component in any letter case is refused, and the
+restore writes its marker and the exclude lines without following a symlink.
+Like the Nix half, the sources are unpacked with no owner and no special,
+group- or world-write bit from the archive. With `--activate`, it
 writes `/etc/profile.d/zz-repro-bundle.sh`, which enters the primary dev
 shell in every new shell without evaluating anything, and a marked line in
 `/etc/bash.bashrc` that sources it, for shells that are not login shells. The
