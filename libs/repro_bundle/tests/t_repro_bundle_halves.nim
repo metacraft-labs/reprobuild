@@ -1763,7 +1763,7 @@ suite "a sources half restore stays inside its workspace":
         let before = treeOf(ws)
         let msg = refusal(h, dir, ws)
         check "checkout path" in msg
-        check ".git" in msg
+        check "lies in a .git directory" in msg
         check treeOf(ws) == before
       let (state, stateDir) = craftedHalf(top, "state", "ws", ["."],
         [".GIT/x"], addAs("ws/README", "ws/.GIT/x"))
@@ -1771,7 +1771,7 @@ suite "a sources half restore stays inside its workspace":
       createDir(ws)
       let msg = refusal(state, stateDir, ws)
       check "state file" in msg
-      check ".git" in msg
+      check "lies in a .git directory" in msg
       check treeOf(ws).len == 0
 
   test "no symlink below the workspace is followed, by tar or the restore":
@@ -1817,6 +1817,59 @@ suite "a sources half restore stays inside its workspace":
       check "symlink" in refusal(h4, dir4, ws4)
       check treeOf(ws4) == before4
       check treeOf(outside).len == 0
+
+  test "a member below a link member is refused, in any letter case":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      let outside = top / "outside"
+      createDir(outside)
+      # Members-only, `lib/a` on disk is a symlink. The half carries a file
+      # `lib/a`, which tar skips because something is there, a hard link
+      # `lib/h` to it, which tar makes a second name for that symlink, and
+      # `lib/h/hooks/post-checkout`, which tar would write through it: into
+      # the root clone's `.git`, or outside the workspace.
+      for (label, target) in [("dotgit", "../.git"), ("outside", outside)]:
+        let (h, dir) = craftedHalf(top, "alias-" & label, "ws", [".", "lib"],
+          [], "mkdir -p d/lib/h/hooks; cp f d/lib/a; ln d/lib/a d/lib/hh; " &
+          "cp f d/lib/h/hooks/post-checkout; tar --format=posix " &
+          "--transform=" &
+          quoteShell("flags=r;s|^d|ws|;s|^ws/lib/hh$|ws/lib/h|") &
+          " --transform=" & quoteShell("flags=h;s|^d|ws|") &
+          " -cf archive.tar d/lib/a d/lib/hh d/lib/h/hooks/post-checkout")
+        let ws = top / ("restore-alias-" & label) / "ws"
+        createDir(ws / ".git" / "hooks")
+        createDir(ws / "lib")
+        createSymlink(target, ws / "lib" / "a")
+        let before = treeOf(ws)
+        check "below the hard link member" in refusal(h, dir, ws)
+        check treeOf(ws) == before
+        check treeOf(outside).len == 0
+      # Where names are compared without letter case (APFS and HFS+ by
+      # default), tar writes `D/x` through the symlink `d` it has just
+      # unpacked; HFS+ also leaves U+200C out of a name. This filesystem
+      # keeps the two names apart, so what is checked here is the refusal.
+      for (label, link, sub) in [("ascii", "d", "D"),
+          ("latin", "\u00C9", "\u00E9"), ("ignorable", "d", "d\u200C")]:
+        let (h, dir) = craftedHalf(top, "case-" & label, "ws", ["."], [],
+          "mkdir -p " & quoteShell("d/" & sub) & "; cp f d/README; " &
+          "ln -s e " & quoteShell("d/" & link) & "; cp f " &
+          quoteShell("d/" & sub & "/x") & "; tar --format=posix " &
+          "--transform=" & quoteShell("flags=rh;s|^d|ws|") &
+          " -cf archive.tar d")
+        let ws = top / ("restore-case-" & label) / "ws"
+        let msg = refusal(h, dir, ws)
+        check "below the symlink member" in msg
+        check "letter case ignored" in msg
+        check treeOf(ws).len == 0
+      # A file and a directory whose names differ only in letter case are
+      # two entries on a case-sensitive disk, and neither is a link, so the
+      # half restores.
+      let (both, bothDir) = craftedHalf(top, "file-and-dir", "ws", ["."], [],
+        addAs("ws/Main", "ws/main/x"))
+      let wsBoth = top / "restore-file-and-dir" / "ws"
+      check refusal(both, bothDir, wsBoth) == ""
+      check fileExists(wsBoth / "Main")
+      check fileExists(wsBoth / "main" / "x")
 
   test "a well-formed half restores, whole and members-only":
     if not haveTools: skip("tar and zstd are needed")

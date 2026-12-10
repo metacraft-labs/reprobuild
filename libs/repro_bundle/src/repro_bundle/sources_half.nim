@@ -3,10 +3,10 @@
 ## workspace nests it, `origin` set to the real remote, and the workspace's
 ## checkout state.
 
-import std/[algorithm, json, os, sets, strutils, tempfiles]
+import std/[algorithm, json, os, sets, strutils, tables, tempfiles]
 from std/posix import Mode, close, read, write, errno, EEXIST, ENOENT,
   O_RDONLY, O_WRONLY, O_CREAT, O_TRUNC, O_CLOEXEC
-from std/unicode import runes
+from std/unicode import runes, toLower, toUTF8
 import repro_local_store/store_bundle
 import repro_local_store/tar_members
 import ./exec
@@ -322,16 +322,62 @@ proc checkNoSymlinkOnDisk*(ws, name: string; members: seq[TarMember]) =
             "would follow it to write " & (ws / n[name.len + 1 .. ^1]) &
             ", so nothing was unpacked")
 
+proc folded(name: string): string =
+  ## `name` as a filesystem that ignores letter case compares it, as far as
+  ## bytes can show it: letters in lower case (Unicode's simple mapping),
+  ## the dotless i (U+0131) as `i` (see `namesGitDir`) and the code points
+  ## in `HfsIgnorable` left out. Normalisation is not applied, so a name in
+  ## NFC and the same name in NFD still differ here. A `/` stays a `/`, so
+  ## the folded form of an ancestor is a prefix of the folded path.
+  for r in name.runes:
+    let c = int(r)
+    if c in HfsIgnorable: continue
+    if c == 0x131: result.add('i')
+    elif c < 0x80: result.add(toLowerAscii(char(c)))
+    else: result.add(toUTF8(toLower(r)))
+
+proc belowLinkProblem(members: seq[TarMember]): string =
+  ## No member lies below a symlink or hard link member, with letter case
+  ## ignored. `tar_members.finish` refuses a member below a symlink member
+  ## whose name matches byte for byte, and tar can still write through a
+  ## link it made itself in two ways. A hard link member whose target tar
+  ## skips, because a symlink is already on disk there (`--skip-old-files`),
+  ## becomes a second name for that symlink. And where names are compared
+  ## without letter case (APFS and HFS+ by default), `a/D/x` is written
+  ## through the symlink member `a/d`. A regular file member redirects
+  ## nothing: a symlink already on disk at its name is refused as a
+  ## directory on the way to what lies below it (`checkNoSymlinkOnDisk`),
+  ## and below a file tar only fails. So a file and a directory whose names
+  ## differ only in letter case, as a case-sensitive tree may hold them
+  ## (loose refs `Main` and `main/x`), still restore. "" when no member
+  ## lies below a link member.
+  var links = initTable[string, TarMember]()
+  for m in members:
+    if m.kind in {'l', 'h'}: links[m.memberPath.folded] = m
+  for m in members:
+    let path = m.memberPath.folded
+    var slash = path.find('/')
+    while slash > 0:
+      let key = path[0 ..< slash]
+      if key in links:
+        let link = links[key]
+        return "member " & shown(m.name) & " lies below the " &
+          (if link.kind == 'l': "symlink" else: "hard link") & " member " &
+          shown(link.memberPath) & " (letter case ignored)"
+      slash = path.find('/', slash + 1)
+  ""
+
 proc listSourcesMembers*(h: SourcesHalf; partsDir: string): seq[TarMember] =
   ## §7 step 4.2, the rules every half shares: the archive in `h`'s verified
   ## parts, listed by the tar that will extract it, holds only files, hard
   ## links, symlinks and directories with canonical relative names, each
   ## once; a hard link's target is an earlier file; no member lies beneath a
-  ## symlink member (`tar_members.admit`, `finish`). The listing is written
-  ## to a fresh private directory, not beside the parts: a local bundle's
-  ## parts directory may be writable by others, who could otherwise plant a
-  ## symlink there for the redirection to follow, or swap the listing
-  ## before it is read.
+  ## symlink member (`tar_members.admit`, `finish`), nor, with letter case
+  ## ignored, beneath a symlink or hard link member (`belowLinkProblem`).
+  ## The listing is written to a fresh private directory, not beside the
+  ## parts: a local bundle's parts directory may be writable by others,
+  ## who could otherwise plant a symlink there for the redirection to
+  ## follow, or swap the listing before it is read.
   let scratch = privateScratchDir("repro-bundle-sources-")
   defer: removeScratchDir(scratch)
   let listing = scratch / "members"
@@ -349,6 +395,7 @@ proc listSourcesMembers*(h: SourcesHalf; partsDir: string): seq[TarMember] =
   except ValueError as e:
     problem = e.msg
   if problem.len == 0: problem = admitted.finish()
+  if problem.len == 0: problem = belowLinkProblem(result)
   if problem.len > 0:
     bundleFail("refusing the sources half before unpacking it: " & problem &
       "; nothing was written")
