@@ -1492,6 +1492,18 @@
 ##                                            harvest directory for reading, so
 ##                                            the mark reads as unreadable and
 ##                                            nothing ships (A11 round 30)
+## ``reissue-cites-unchecked``
+##     the check honours a containment re-issue without matching its cited original against what it received (A11 round 31)
+## ``reissue-liveness-at-reissue``
+##     the check judges a re-issue's liveness at the re-issue's own receipt (A11 round 31)
+## ``reissue-staleness-skipped``
+##     the check skips the 10-minute staleness test for a re-issue (A11 round 31)
+## ``reissue-after-release-accepted``
+##     the check honours a re-issue citing an original a release came after (A11 round 31)
+## ``reissue-counts-when-refused``
+##     a refused re-issue still counts as the latest containment record (A11 round 31)
+## ``contain-reissue-uncited``
+##     contain on a contained host whose record has left writes a fresh, uncited record (A11 round 31)
 ## ``contain-rerecord-never``                 contain on a contained host whose
 ##                                            record is still queued answers
 ##                                            "already contained" and records
@@ -2720,6 +2732,12 @@ const
                           "enrol-outbox-chmod-by-path",
                           "contain-ships-before-stop",
                           "contain-rerecord-never",
+                          "reissue-cites-unchecked",
+                          "reissue-liveness-at-reissue",
+                          "reissue-staleness-skipped",
+                          "reissue-after-release-accepted",
+                          "reissue-counts-when-refused",
+                          "contain-reissue-uncited",
                           "delegated-count-dir-needs-read",
                           "egress-units-unhardened",
                           "egress-check-sees-credential",

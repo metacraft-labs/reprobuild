@@ -31,13 +31,15 @@
 ##          and until then the check reads the agent as silent;
 ##       6. at every boot while the marker exists, the re-assert unit writes
 ##          the drop-ins again, and the apply unit refuses to run.
-##   On a host already contained, ``contain`` answers "already contained" --
-##   unless the containment record is still queued (the sink has not
-##   acknowledged it). Then it records again and replaces the queued entry,
-##   the agent staying stopped, so the record that reaches the sink is fresh
-##   for the check's 10-minute staleness test (the operator's decision of
-##   2026-12-08, "Contain re-records"). A record the sink acknowledged is
-##   never recorded again.
+##   On a host already contained, ``contain`` records again, the agent
+##   staying stopped. While the containment record is still queued (the
+##   sink has not acknowledged it) it records afresh and replaces the queued
+##   entry (the operator's decision of 2026-12-08, "Contain re-records").
+##   Once it has left the host it writes a re-issue citing the original the
+##   sink received (2026-12-09, "Re-record cites original"): the check
+##   judges liveness at that original's receipt and staleness at the
+##   re-issue's own time, so re-running contain is always safe, and a
+##   containment the sink refused as stale is honoured once re-issued.
 ##   repro system addon release --operator NAME --reason TEXT
 ##       records ``operator-released`` and ships it, removes the marker and
 ##       the drop-ins, and starts the fetch timer again.
@@ -46,7 +48,7 @@
 ## verify (unsigned, or recorded after the agent had already gone silent)
 ## does not suppress the silence alert.
 
-import std/[os, strutils, times]
+import std/[json, os, strutils, times]
 
 import repro_peer_cache/identity
 import repro_peer_cache/types
@@ -76,6 +78,10 @@ type
     stopped*: bool            ## the agent's units were stopped (contain)
     rerecorded*: bool         ## a contain on a host already contained, whose
                               ## record was still queued, recorded again
+    reissued*: bool           ## a contain on a host already contained, whose
+                              ## record had left the host, re-issued it
+    cites*: ContainmentCitation
+      ## The original containment a re-issue cites (decision 51, 2026-12-09)
     superseded*: seq[string]  ## the queued containment entries it replaced
     supersedeErrors*: seq[string]
       ## Queued entries it could not remove (each still ships, and is
@@ -264,7 +270,8 @@ proc credentialHostId(): string =
 proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
                           operator, reason: string; sequence: uint64;
                           atMs = int64(epochTime() * 1000);
-                          supersedes: seq[string] = @[]): string =
+                          supersedes: seq[string] = @[];
+                          reissues = ContainmentCitation()): string =
   ## The record of a containment or a release, carrying a statement of its
   ## own signed by the attestation key: host, credential id, action,
   ## operator, reason, a strictly increasing sequence and the time (finding
@@ -279,7 +286,7 @@ proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
   when not mutated("contain-unsigned"):
     let c = ContainmentStatement(host: site.host,
       credentialHost: credentialHost, action: action, operator: operator,
-      reason: reason, sequence: sequence, atMs: atMs)
+      reason: reason, sequence: sequence, atMs: atMs, reissues: reissues)
     let signed = signContainment(c, site.attestationKey)
     fields.add(("containment", signed.statement))
     fields.add(("containmentSignature", signed.signature))
@@ -291,9 +298,42 @@ proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
 
 proc recordContainment(stateDir: string; site: EvidenceSite;
                        action, operator, reason: string;
-                       supersedes: seq[string] = @[]): string =
+                       supersedes: seq[string] = @[];
+                       reissues = ContainmentCitation()): string =
   recordContainmentAs(site, credentialHostId(), action, operator, reason,
-                      nextContainmentSequence(stateDir), supersedes = supersedes)
+                      nextContainmentSequence(stateDir), supersedes = supersedes,
+                      reissues = reissues)
+
+type Citation* = tuple[ok: bool; why: string; c: ContainmentCitation;
+                       ofReissue: bool]
+  ## ``ofReissue``: the record is itself a re-issue, ``c`` its root original.
+
+proc citationOfRecord*(recordPath: string): Citation =
+  ## The citation a re-issue of the containment recorded at ``recordPath``
+  ## (the local record the marker names, root's) carries: its own sequence,
+  ## time and statement digest, or, for a re-issue, the original it cites
+  ## (a re-issue of a re-issue cites the root original).
+  try:
+    let doc = parseJson(readFile(recordPath))
+    let statement = doc{"containment"}.getStr()
+    if statement.len == 0:
+      return (false, recordPath & " carries no containment statement", result.c, false)
+    let st = parseContainment(statement)
+    if st.action != "contain":
+      return (false, recordPath & " is not a containment", result.c, false)
+    if st.isReissue: return (true, "", st.reissues, true)
+    (true, "", ContainmentCitation(sequence: st.sequence, atMs: st.atMs,
+                                    digest: containmentDigest(statement)), false)
+  except CatchableError as e:
+    (false, recordPath & ": " & e.msg, result.c, false)
+
+proc markerRecord*(stateDir: string): string =
+  ## The local record the marker names, "" when none.
+  try:
+    for l in readFile(containedMarkerPath(stateDir)).splitLines():
+      if l.startsWith("record="): return l["record=".len .. ^1]
+  except IOError, OSError: discard
+  ""
 
 const ContainedEntrySuffix* = "-contained.evr"
   ## An outbox entry of a containment record (``outboxName`` of the kind
@@ -313,9 +353,12 @@ type
     blockStarts*: proc(markerPath: string): seq[string]
     busyUnits*: proc(): seq[string]
     sleepMs*: proc(ms: int)
-    record*: proc(supersedes: seq[string]): string
+    record*: proc(supersedes: seq[string]; reissues: ContainmentCitation): string
       ## Write the record; ``supersedes`` names the queued entries it
-      ## replaces (a re-record), empty otherwise.
+      ## replaces (a re-record), empty otherwise; ``reissues``, when set,
+      ## the original containment it re-issues (decision 51, 2026-12-09).
+    citation*: proc(): Citation
+      ## What a re-issue of the containment the marker names would cite.
     ship*: proc(): tuple[shipped: bool; error: string]
     stop*: proc(): seq[string]
     queuedContainments*: proc(): seq[string]
@@ -367,6 +410,7 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
              else:
                containmentRecorded(stateDir)
   var supersede: seq[string]
+  var reissue: ContainmentCitation
   if done:
     # The operator's decision of 2026-12-08 ("Contain re-records"; spec §13
     # decision 51): a containment whose record the sink has not seen yet --
@@ -377,21 +421,47 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
     # recorded again: a newer record would be judged against the agent's
     # liveness at its own receipt and could undo a containment the check
     # honours (A11 round 30).
+    #
+    # The operator's decision of 2026-12-09 ("Re-record cites original"):
+    # once the record has left the host, re-running contain re-issues it,
+    # citing the original containment the sink received. The check judges a
+    # re-issue's liveness at that original's receipt, so a re-issue never
+    # turns a containment the check honours into silence, and the 10-minute
+    # staleness test applies to the re-issue's own time: a containment the
+    # sink refused as stale is honoured once re-issued. A re-issue still
+    # queued is replaced by a new one citing the same root original.
     let queued = when mutated("contain-rerecord-never"): newSeq[string]()
                  else:
                    if ops.queuedContainments != nil: ops.queuedContainments()
                    else: newSeq[string]()
-    if queued.len == 0:
-      result.already = true
-      return
-    supersede = queued
-    result.rerecorded = true
+    let cite: Citation = if ops.citation != nil: ops.citation()
+                         else: (false, "no citation", ContainmentCitation(), false)
+    if queued.len > 0:
+      supersede = queued
+      result.rerecorded = true
+      # The marker's record is the one queued: a re-issue keeps citing the
+      # root original; an original the sink never saw is recorded afresh.
+      if cite.ok and cite.ofReissue and not mutated("contain-reissue-uncited"):
+        reissue = cite.c
+    else:
+      when mutated("contain-rerecord-never"):
+        result.already = true
+        return
+      if not cite.ok:
+        # Nothing to cite (the marker's record unreadable): a fresh record
+        # could undo an honoured containment, so nothing is written.
+        result.already = true
+        result.shipError = "cannot re-issue: " & cite.why
+        return
+      result.reissued = true
+      when not mutated("contain-reissue-uncited"):
+        reissue = cite.c
   let marker = containedMarkerPath(stateDir)
   var problems: seq[string]
   when mutated("contain-records-before-quiesce"):
     # FALSIFYING BUILD: the record first, while a tick can still start or
     # finish and write its heartbeat after it.
-    result.record = ops.record(supersede)
+    result.record = ops.record(supersede, reissue)
     writeMarker(stateDir, operator, reason, result.record)
     problems.add(ops.blockStarts(marker))
   else:
@@ -403,7 +473,8 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
     # re-record then drops the queued record it replaces (its local copy
     # stays): the new one is written first, so a containment record is
     # queued throughout.
-    result.record = ops.record(supersede)
+    result.record = ops.record(supersede, reissue)
+    result.cites = reissue
     writeMarker(stateDir, operator, reason, result.record)
     if supersede.len > 0:
       result.supersedeErrors = ops.dropQueued(supersede)
@@ -439,8 +510,13 @@ proc runContain*(operator, reason: string; stateDir = "/var/lib/repro/system";
     blockStarts: blockAgentStarts,
     busyUnits: busyAgentUnits,
     sleepMs: proc(ms: int) = sleep(ms),
-    record: proc(supersedes: seq[string]): string =
-      recordContainment(stateDir, site, "contain", operator, reason, supersedes),
+    record: proc(supersedes: seq[string]; reissues: ContainmentCitation): string =
+      recordContainment(stateDir, site, "contain", operator, reason, supersedes,
+                        reissues),
+    citation: proc(): Citation =
+      let r = markerRecord(stateDir)
+      if r.len == 0: (false, "the marker names no record", ContainmentCitation(), false)
+      else: citationOfRecord(r),
     queuedContainments: proc(): seq[string] = queuedContainmentEntries(site.outbox),
     dropQueued: proc(names: seq[string]): seq[string] =
       for n in names:
@@ -491,9 +567,12 @@ proc runContainCommand*(operator, reason: string; release = false): int =
     let r = if release: runRelease(operator, reason)
             else: runContain(operator, reason)
     if r.already:
-      stdout.write("already contained (" & containedMarkerPath() & "), and " &
-        "its record has left the host\n")
+      stdout.write("already contained (" & containedMarkerPath() & ")" &
+        (if r.shipError.len > 0: "; " & r.shipError else: "") & "\n")
       return 0
+    if r.reissued:
+      stdout.write("already contained; the containment was re-issued, citing " &
+        "the original at containment sequence " & $r.cites.sequence & "\n")
     stdout.write((if release: "released" else: "contained") & "; record " &
       r.record & "\n")
     if r.rerecorded:

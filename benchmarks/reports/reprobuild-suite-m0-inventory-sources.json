@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3558,
+    "nimTestBinaries": 3559,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3623
+    "testEntries": 3624
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2050,7 +2050,7 @@
       "integration": 2030,
       "platform/destructive": 218,
       "pure unit": 912,
-      "unclassified": 430
+      "unclassified": 431
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3558,
+    "nimTestBinaryCount": 3559,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3623
+    "testEntryCount": 3624
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10652,7 +10652,26 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_contain_quiesces_before_record.nim",
       "sourceSuiteCount": 4,
-      "staticCaseCount": 13,
+      "staticCaseCount": 15,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_containment_reissue_round31",
+      "class": "unclassified",
+      "classificationReason": "binds an OS-global endpoint (through `libs/repro_addon/tests/addon_evidence_fixture.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_deploy_agent",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_containment_reissue_round31.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -14,7 +14,9 @@
 ## its record leaves a marker naming none, and running it again finishes
 ## the containment instead of reporting it done.
 ##
-## Falsifying builds: ``contain-rerecord-never`` (a contain on a host
+## Falsifying builds: ``contain-reissue-uncited`` (a re-run after the
+## record left the host writes an uncited record: the re-issue cases go
+## red), ``contain-rerecord-never`` (a contain on a host
 ## whose containment record is still queued answers "already contained":
 ## the re-record cases go red), ``contain-ships-before-stop`` (the ship before the
 ## stop: a blocking ship holds the agent running, and the order cases go
@@ -35,6 +37,7 @@
 
 import std/[os, strutils, unittest]
 
+import repro_addon/attestation
 import repro_addon/containment
 
 let root = getTempDir() / ("addon-contain-quiesce-" & $getCurrentProcessId())
@@ -54,6 +57,8 @@ type Bed = ref object
   sinkDown: bool            ## the ship acknowledges nothing
   records: int
   supersedes: seq[string]   ## what the last record said it replaces
+  cites: seq[ContainmentCitation]
+    ## per record written, the original it cites (sequence 0: none)
 
 proc ops(b: Bed): ContainOps =
   ContainOps(
@@ -70,10 +75,11 @@ proc ops(b: Bed): ContainOps =
           return @["repro-agent-apply.service"]
       @[],
     sleepMs: proc(ms: int) = discard,
-    record: proc(supersedes: seq[string]): string =
+    record: proc(supersedes: seq[string]; reissues: ContainmentCitation): string =
       b.log.add("record")
       inc b.records
       b.supersedes = supersedes
+      b.cites.add(reissues)
       b.queue.add("0000000000000000000" & $b.records & "-1-contained.evr")
       "/var/lib/repro/system/addon/evidence/x" & $b.records & "-contained.json",
     ship: proc(): tuple[shipped: bool; error: string] =
@@ -84,6 +90,14 @@ proc ops(b: Bed): ContainOps =
     stop: proc(): seq[string] =
       b.log.add("stop"),
     queuedContainments: proc(): seq[string] = b.queue,
+    citation: proc(): Citation =
+      # The bed's records: record n is original sequence n unless it cites
+      # one, in which case it is a re-issue of that root.
+      if b.records == 0: return (false, "no record", ContainmentCitation(), false)
+      let last = b.cites[^1]
+      if last.sequence > 0'u64: (true, "", last, true)
+      else: (true, "", ContainmentCitation(sequence: uint64(b.records),
+                                           atMs: 1000, digest: repeat('a', 64)), false),
     dropQueued: proc(names: seq[string]): seq[string] =
       b.log.add("drop")
       for n in names:
@@ -230,17 +244,42 @@ suite "an operator's containment is recorded again while its record is queued (d
       check b.queue.len == 1
     check b.records == 4
 
-  test "a record the sink acknowledged is not recorded again":
+  test "a record that has left the host is re-issued, citing it (2026-12-09)":
     let st = newState("acked")
     let b = Bed(tickPolls: 0)
     discard runContainWith(ops(b), "drill", "reason", st)
     check b.queue.len == 0
     b.log.setLen(0)
     let r = runContainWith(ops(b), "drill", "again", st)
-    check r.already
-    check not r.rerecorded
-    check b.log.len == 0
-    check b.records == 1
+    check not r.already
+    check r.reissued
+    check r.cites.sequence == 1'u64
+    check b.cites[^1].sequence == 1'u64
+    check b.log == @["block", "record", "stop", "ship"]
+    check containmentRecorded(st)
+    # A further re-run, its re-issue delivered, cites the same root.
+    let r3 = runContainWith(ops(b), "drill", "third", st)
+    check r3.reissued and r3.cites.sequence == 1'u64
+
+  test "a re-issue still queued is replaced by one citing the same root":
+    let st = newState("reissue-queued")
+    let b = Bed(tickPolls: 0)
+    discard runContainWith(ops(b), "drill", "reason", st)   # delivered
+    b.sinkDown = true
+    discard runContainWith(ops(b), "drill", "again", st)    # re-issue, queued
+    check b.queue.len == 1
+    let r = runContainWith(ops(b), "drill", "third", st)
+    check r.rerecorded
+    check r.cites.sequence == 1'u64
+    check b.queue.len == 1
+
+  test "an original still queued is recorded afresh, citing nothing":
+    let st = newState("original-queued")
+    let b = Bed(tickPolls: 0, sinkDown: true)
+    discard runContainWith(ops(b), "drill", "reason", st)
+    let r = runContainWith(ops(b), "drill", "again", st)
+    check r.rerecorded
+    check r.cites.sequence == 0'u64
 
 suite "contain's wait counts a unit it cannot read as running":
   test "an unreadable unit is waited for, an inactive or absent one is not":

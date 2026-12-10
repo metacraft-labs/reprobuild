@@ -249,16 +249,17 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
          "reached the sink" in ct.stdout and
          sink.waitFor(host, "addon-containment", "operator-contained", 60,
                       since = beforeContain), ct.stdout & ct.stderr)
-  # Its record reached the sink, so contain run again records nothing (the
-  # operator's decision of 2026-12-08, "Contain re-records", re-records
-  # only a containment whose record is still queued).
+  # Its record reached the sink, so contain run again re-issues it, citing
+  # it (the operator's decision of 2026-12-09, "Re-record cites original"):
+  # the re-issue reaches the sink, and the check below still reads the agent
+  # contained -- a re-issue is judged at its original's receipt.
   let beforeAgain = sink.headSeq()
   let ct2 = g.exec(repro & " system addon contain --operator drill " &
     "--reason " & quoteShell("again"), timeoutSec = 600)
-  step("containment: contain run again, its record delivered, says already contained",
-       ct2.exitCode == 0 and "already contained" in ct2.stdout and
-         not sink.waitFor(host, "addon-containment", "operator-contained", 10,
-                          since = beforeAgain), ct2.stdout & ct2.stderr)
+  step("containment: contain run again re-issues the delivered containment, citing it",
+       ct2.exitCode == 0 and "re-issued, citing the original" in ct2.stdout and
+         sink.waitFor(host, "addon-containment", "operator-contained", 60,
+                      since = beforeAgain), ct2.stdout & ct2.stderr)
   # Contained means unstartable, not merely stopped: a start is skipped on
   # the containment condition.
   discard g.exec("systemctl start repro-agent-fetch.timer " &

@@ -481,6 +481,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"addon-contain-quiesce-\" & $getCu..."),
   TestSpec(
+    source: "libs/repro_addon/tests/t_addon_containment_reissue_round31.nim",
+    binary: "build/test-bin/t_addon_containment_reissue_round31",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"a11-round31-\" & $getCurrentProce..."),
+  TestSpec(
     source: "libs/repro_addon/tests/t_addon_crash_recovery_records.nim",
     binary: "build/test-bin/t_addon_crash_recovery_records",
     defines: @[],
