@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23551,
-      "suite": 5537
+      "case": 23567,
+      "suite": 5539
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28053,
+      "nim-unittest": 28071,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29088,
+    "itemsTotal": 29106,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23551,
-    "casesAddressableThroughTheSurface": 22223,
+    "caseItemsInCatalog": 23567,
+    "casesAddressableThroughTheSurface": 22239,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23519,
+    "distinctCaseIdentities": 23535,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3546,
-      "compared": 3555,
+      "agree": 3548,
+      "compared": 3557,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3555,
+    "sourcesAddressableThroughTheSurface": 3557,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3563,
-    "trackedStaticCaseCount": 22639
+    "trackedNimSuiteSources": 3565,
+    "trackedStaticCaseCount": 22655
   },
   "schemaVersion": 2,
   "surface": {
@@ -1975,10 +1975,12 @@
     "libs/repro_tool_profiles/tests/t_zip_extraction_cost_does_not_scale_with_progress_records.nim",
     "libs/repro_workspace_snapshot/tests/t_manifest_validation_and_tree_id.nim",
     "libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim",
+    "libs/repro_workspace_vcs/tests/t_atomic_fast_forward_refuses_unsafe_checkouts_and_restores_failures.nim",
     "libs/repro_workspace_vcs/tests/t_checkout_never_written_through_a_link.nim",
     "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
     "libs/repro_workspace_vcs/tests/t_git_tool_scrubs_repository_env_and_quotes_input_files.nim",
     "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
+    "libs/repro_workspace_vcs/tests/t_nested_checkouts_are_found_and_excluded_by_exact_pattern.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
     "libs/repro_workspace_vcs/tests/t_vcs_argv_values_refuse_what_committed_content_cannot_be.nim",

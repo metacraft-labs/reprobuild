@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3563,
+    "nimTestBinaries": 3565,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3628
+    "testEntries": 3630
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2047,7 +2047,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2032,
+      "integration": 2034,
       "platform/destructive": 218,
       "pure unit": 912,
       "unclassified": 433
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3563,
+    "nimTestBinaryCount": 3565,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3628
+    "testEntryCount": 3630
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -36896,6 +36896,21 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_atomic_fast_forward_refuses_unsafe_checkouts_and_restores_failures",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_atomic_fast_forward_refuses_unsafe_checkouts_and_restores_failures.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_checkout_never_written_through_a_link",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -36952,6 +36967,21 @@
       "source": "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_nested_checkouts_are_found_and_excluded_by_exact_pattern",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_nested_checkouts_are_found_and_excluded_by_exact_pattern.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
