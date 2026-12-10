@@ -2077,6 +2077,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_binary_cache_server_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_a_capture_killed_with_a_dirty_write_batch_is_level_2.nim",
+    binary: "build/test-bin/t_a_capture_killed_with_a_dirty_write_batch_is_level_2",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_build_engine_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
     binary: "build/test-bin/t_a_level1_capture_is_never_published",
     defines: @[],
