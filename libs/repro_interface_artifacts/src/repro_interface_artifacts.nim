@@ -7194,33 +7194,34 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
               @workspaceRoots & configRoots):
             return packageCheckoutOf(anchored)
     ""
-  # A library with NO workspace checkout anywhere (absent, not rejected) can
-  # only come from this engine. When its dependent is a workspace checkout the
-  # resolver found on its own -- not a tree the caller named in
-  # `$<envName>` -- the consistent set is this engine's: take the dependent
-  # and all its libraries from the engine's copies, which were built together,
-  # and say so. Refusing instead (as before) failed every pre-push of a
-  # workspace that checks io-mon out but not nim-cli-spec, with a remedy that
-  # named no path. A dependent the caller named keeps the refusal below: that
-  # choice is the caller's to change.
+  # A package with NO workspace checkout anywhere (absent, not rejected) can
+  # only come from this engine. When the dependent or one of its libraries is
+  # absent and another member is a workspace checkout the resolver found on its
+  # own -- not a tree the caller named in `$<envName>` -- the consistent set is
+  # this engine's: take the dependent and all its libraries from the engine's
+  # copies, which were built together, and say so. Refusing instead (as
+  # before) failed every pre-push of a workspace that checks io-mon out but
+  # not nim-cli-spec, and of one that checks out nim-stackable-hooks and
+  # nim-cli-spec but not io-mon (every new agent-harbor workspace), with a
+  # remedy that named no path. A member the caller named keeps the refusal
+  # below: that choice is the caller's to change.
   for (dependentName, libraryNames) in BootstrapPackageLibraries:
     let d = packageIndex(dependentName)
     if d < 0: continue
     let dependent = resolvedPackages[d]
-    if dependent.engineCopy or dependent.sameAsEngine: continue
-    if samePackageRoot(markedPackageRoot(explicitSourceEnv(dependent.envName),
-        dependent.marker), dependent.root):
-      continue
     var absent: seq[string]
+    var fromWorkspace: seq[string]
     var members = @[d]
     for libraryName in libraryNames:
       let l = packageIndex(libraryName)
-      if l < 0: continue
-      members.add(l)
-      let library = resolvedPackages[l]
-      if library.engineCopy and workspaceCheckoutOf(library).len == 0:
-        absent.add(library.envName)
-    if absent.len == 0: continue
+      if l >= 0: members.add(l)
+    for m in members:
+      let pkg = resolvedPackages[m]
+      if pkg.engineCopy and workspaceCheckoutOf(pkg).len == 0:
+        absent.add(pkg.envName)
+      elif not pkg.engineCopy and not pkg.sameAsEngine:
+        fromWorkspace.add(pkg.root)
+    if absent.len == 0 or fromWorkspace.len == 0: continue
     # Every member needs an engine copy, or the switch would only move the mix.
     var engineRoots: seq[string]
     var complete = true
@@ -7249,8 +7250,9 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       resolvedPackages[m] = pkg
     notices.add("repro: notice: " & dependent.envName & ": compiling " &
       "against this engine's own copies of " & dependent.envName &
-      " and the libraries it builds on, not the workspace checkout " &
-      dependent.root & ", because " & absent.join(", ") & " " &
+      " and the libraries it builds on, not the workspace " &
+      (if fromWorkspace.len == 1: "checkout " else: "checkouts ") &
+      fromWorkspace.join(", ") & ", because " & absent.join(", ") & " " &
       (if absent.len == 1: "has" else: "have") & " no workspace checkout " &
       "(looked for: " & resolvedPackages[packageIndex(absent[0])].candidates.join(", ") &
       "), and a package and the libraries it builds on come from one side")
