@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
-    "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 883,
+    "nimTestBinaries": 3525,
+    "pureUnitConsolidationGroups": 104,
+    "pureUnitTests": 888,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3589
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1260,6 +1260,26 @@
       "targetOs": "soAny"
     },
     {
+      "count": 6,
+      "defines": [
+        "reproProviderMode"
+      ],
+      "dependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "sources": [
+        "libs/repro_standard_provider/tests/test_c_cpp_autotools_native_build_deps_recognition.nim",
+        "libs/repro_standard_provider/tests/test_c_cpp_cmake_native_build_deps_recognition.nim",
+        "libs/repro_standard_provider/tests/test_c_cpp_direct_native_build_deps_recognition.nim",
+        "libs/repro_standard_provider/tests/test_c_cpp_make_native_build_deps_recognition.nim",
+        "libs/repro_standard_provider/tests/test_c_cpp_meson_native_build_deps_recognition.nim",
+        "libs/repro_standard_provider/tests/test_convention_registry_dispatch.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
       "count": 4,
       "defines": [
         "reproProviderMode"
@@ -1976,8 +1996,8 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 883,
-      "unclassified": 424
+      "pure unit": 888,
+      "unclassified": 429
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2217,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3525,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3589
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -34300,6 +34320,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/test_c_cpp_autotools_native_build_deps_recognition",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_c_cpp_autotools_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_c_cpp_cmake_convention",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -34319,6 +34359,26 @@
       "source": "libs/repro_standard_provider/tests/test_c_cpp_cmake_convention.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_c_cpp_cmake_native_build_deps_recognition",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_c_cpp_cmake_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34346,6 +34406,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/test_c_cpp_direct_native_build_deps_recognition",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_c_cpp_direct_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_c_cpp_make_convention",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -34369,6 +34449,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/test_c_cpp_make_native_build_deps_recognition",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_c_cpp_make_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_c_cpp_meson_convention",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -34388,6 +34488,26 @@
       "source": "libs/repro_standard_provider/tests/test_c_cpp_meson_convention.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_c_cpp_meson_native_build_deps_recognition",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_c_cpp_meson_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34519,6 +34639,26 @@
       "source": "libs/repro_standard_provider/tests/test_d_direct_convention.nim",
       "sourceSuiteCount": 6,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_d_direct_native_build_deps_recognition",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_d_direct_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34690,6 +34830,26 @@
       "source": "libs/repro_standard_provider/tests/test_fortran_direct_convention.nim",
       "sourceSuiteCount": 6,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_fortran_direct_native_build_deps_recognition",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_fortran_direct_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35012,6 +35172,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/test_nim_native_build_deps_recognition",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_nim_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_ocaml_dune_convention",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -35077,6 +35257,26 @@
       "source": "libs/repro_standard_provider/tests/test_php_composer_convention.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_php_composer_native_build_deps_recognition",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_php_composer_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35169,6 +35369,26 @@
       "source": "libs/repro_standard_provider/tests/test_ruby_bundler_convention.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_ruby_bundler_native_build_deps_recognition",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_ruby_bundler_native_build_deps_recognition.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

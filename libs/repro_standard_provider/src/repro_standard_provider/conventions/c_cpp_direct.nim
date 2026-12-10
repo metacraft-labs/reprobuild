@@ -83,6 +83,7 @@ import repro_core
 import repro_provider_runtime
 import repro_project_dsl
 import repro_standard_provider/convention
+import repro_standard_provider/conventions/declared_tools
 
 const
   ScratchDirName* = ".repro/build"
@@ -132,6 +133,10 @@ proc usesIncludesCCppCompiler(source: string): bool =
   ## True when the ``uses:`` block names ``gcc`` or ``clang``. Unlike
   ## the Make convention's check, Mode 3 does NOT require ``make`` in
   ## ``uses:`` — there is no Makefile.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var sawCompiler = false
@@ -161,8 +166,9 @@ proc usesIncludesCCppCompiler(source: string): bool =
           let firstToken = entry.split({' ', '\t', '>', '<', '='})[0]
           consume(firstToken)
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:
@@ -208,17 +214,21 @@ proc extractCCppPackageUses(source: string): seq[CCppPackageUses] =
   var currentPackage = ""
   var packageColumn = -1
   var currentTokens: seq[string] = @[]
+  var currentNativeTokens: seq[string] = @[]
   var inUsesBlock = false
+  var usesBlockIsNative = false
   var usesColumn = -1
   template flushPackage() =
     if currentPackage.len > 0:
       result.add(CCppPackageUses(
         package: currentPackage,
-        tokens: currentTokens))
+        tokens: preferNativeBuildDeps(currentNativeTokens, currentTokens)))
     currentPackage = ""
     packageColumn = -1
     currentTokens = @[]
+    currentNativeTokens = @[]
     inUsesBlock = false
+    usesBlockIsNative = false
     usesColumn = -1
   for rawLine in source.splitLines():
     var line = rawLine
@@ -240,7 +250,10 @@ proc extractCCppPackageUses(source: string): seq[CCppPackageUses] =
       usesColumn = -1
     if inUsesBlock:
       for raw in stripped.split({',', ' ', '\t'}):
-        consumeCCppUsesToken(currentTokens, raw)
+        if usesBlockIsNative:
+          consumeCCppUsesToken(currentNativeTokens, raw)
+        else:
+          consumeCCppUsesToken(currentTokens, raw)
       continue
     if stripped.startsWith("package") and
         (stripped.len == len("package") or
@@ -259,10 +272,14 @@ proc extractCCppPackageUses(source: string): seq[CCppPackageUses] =
       currentPackage = name
       packageColumn = indent
       continue
-    if currentPackage.len > 0 and stripped.startsWith("uses:"):
-      let payload = stripped[len("uses:") .. ^1].strip()
+    let toolListHeader =
+      if currentPackage.len > 0: declaredToolListHeader(stripped) else: ""
+    if toolListHeader.len > 0:
+      let isNative = toolListHeader == nativeBuildDepsHeader
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inUsesBlock = true
+        usesBlockIsNative = isNative
         usesColumn = indent
       else:
         var clean = payload
@@ -271,7 +288,10 @@ proc extractCCppPackageUses(source: string): seq[CCppPackageUses] =
         if clean.endsWith("]"):
           clean = clean[0 ..< ^1]
         for raw in clean.split({',', ' ', '\t'}):
-          consumeCCppUsesToken(currentTokens, raw)
+          if isNative:
+            consumeCCppUsesToken(currentNativeTokens, raw)
+          else:
+            consumeCCppUsesToken(currentTokens, raw)
       continue
   flushPackage()
 
@@ -428,6 +448,9 @@ proc usesIncludesRustToolchain(source: string): bool =
   ## resolve at least one member. ``rust_direct``'s own recognize does
   ## the full check; we replicate the cheap shape here so we can decline
   ## without importing the sibling convention.
+  ##
+  ## Reads ``uses:`` only, as ``rust_direct`` itself does today; it reads
+  ## ``nativeBuildDeps:`` here once that convention does.
   if source.len == 0:
     return false
   var sawRust = false
@@ -510,6 +533,9 @@ proc usesIncludesGoToolchain(source: string): bool =
   ## ``go_direct``'s own recognize does the full check; we replicate the
   ## cheap shape here so we can decline without importing the sibling
   ## convention.
+  ##
+  ## Reads ``uses:`` only, as ``go_direct`` itself does today; it reads
+  ## ``nativeBuildDeps:`` here once that convention does.
   if source.len == 0:
     return false
   var sawGo = false
@@ -589,6 +615,10 @@ proc usesIncludesFortranToolchain(source: string): bool =
   ## M37: defer mixed Fortran+C/C++ workspaces to the ``fortran-direct``
   ## convention. Mirrors ``usesIncludesRustToolchain`` /
   ## ``usesIncludesGoToolchain`` shape.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var sawFortran = false
@@ -618,8 +648,9 @@ proc usesIncludesFortranToolchain(source: string): bool =
           let firstToken = entry.split({' ', '\t', '>', '<', '='})[0]
           consume(firstToken)
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:
@@ -651,6 +682,9 @@ proc usesIncludesZigToolchain(source: string): bool =
   ## M44: defer mixed Zig+C/C++ workspaces to the ``zig-direct``
   ## convention. Mirrors ``usesIncludesRustToolchain`` /
   ## ``usesIncludesFortranToolchain`` shape.
+  ##
+  ## Reads ``uses:`` only, as ``zig_direct`` itself does today; it reads
+  ## ``nativeBuildDeps:`` here once that convention does.
   if source.len == 0:
     return false
   var sawZig = false
@@ -718,6 +752,10 @@ proc workspaceClaimedByZigDirect(projectRoot, source: string): bool =
 proc usesIncludesDToolchain(source: string): bool =
   ## M45: defer mixed D+C/C++ workspaces to the ``d-direct``
   ## convention. Mirrors ``usesIncludesZigToolchain`` shape.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var sawD = false
@@ -748,8 +786,9 @@ proc usesIncludesDToolchain(source: string): bool =
           let firstToken = entry.split({' ', '\t', '>', '<', '='})[0]
           consume(firstToken)
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:
@@ -788,6 +827,9 @@ proc workspaceClaimedByDDirect(projectRoot, source: string): bool =
 proc usesIncludesAdaToolchain(source: string): bool =
   ## M58: defer mixed Ada+C/C++ workspaces to the ``ada-direct``
   ## convention. Mirrors ``usesIncludesDToolchain`` shape.
+  ##
+  ## Reads ``uses:`` only, as ``ada_direct`` itself does today; it reads
+  ## ``nativeBuildDeps:`` here once that convention does.
   if source.len == 0:
     return false
   var sawAda = false
@@ -866,6 +908,9 @@ proc workspaceClaimedByAdaDirect(projectRoot, source: string): bool =
 proc usesIncludesPascalToolchain(source: string): bool =
   ## M59: defer mixed Pascal+C/C++ workspaces to the ``pascal-direct``
   ## convention. Mirrors ``usesIncludesAdaToolchain`` shape.
+  ##
+  ## Reads ``uses:`` only, as ``pascal_direct`` itself does today; it reads
+  ## ``nativeBuildDeps:`` here once that convention does.
   if source.len == 0:
     return false
   var sawPascal = false
@@ -950,7 +995,7 @@ proc cCppDirectRecognize(projectRoot: string;
   ##   * NO root-level CMakeLists.txt (CMake's territory).
   ##   * NO root-level Autotools artefacts (Autotools' territory).
   ##   * ``repro.nim`` (or legacy ``reprobuild.nim``) exists AND
-  ##     ``uses:`` names gcc/clang.
+  ##     ``nativeBuildDeps:`` or ``uses:`` names gcc/clang.
   ##   * at least one ``executable`` / ``library`` member declared AND
   ##     resolves to a non-empty C/C++ source layout via
   ##     ``resolveMemberDirs``.
@@ -965,7 +1010,8 @@ proc cCppDirectRecognize(projectRoot: string;
   ##     ``go-direct`` (which embeds the C/C++ cross helpers and emits
   ##     both directions of the cgo / c-archive cross-language matrix
   ##     from a single fragment).
-  ##   * M37: NO ``gfortran`` / ``fortran`` in any ``uses:`` block. A
+  ##   * M37: NO ``gfortran`` / ``fortran`` in any ``nativeBuildDeps:``
+  ##     or ``uses:`` block. A
   ##     mixed Fortran+C/C++ workspace routes through ``fortran-direct``
   ##     (which embeds the C/C++ cross helpers and emits both
   ##     directions of the Fortran ↔ C cross-language matrix from a
@@ -975,8 +1021,9 @@ proc cCppDirectRecognize(projectRoot: string;
   ##     (which embeds the C/C++ cross helpers and emits both
   ##     directions of the Zig ↔ C cross-language matrix from a single
   ##     fragment).
-  ##   * M45: NO ``d``/``dmd``/``ldc2``/``gdc`` in any ``uses:`` block
-  ##     AND no ``dub.json`` / ``dub.sdl``. A mixed D+C/C++ workspace
+  ##   * M45: NO ``d``/``dmd``/``ldc2``/``gdc`` in any
+  ##     ``nativeBuildDeps:`` or ``uses:`` block AND no ``dub.json`` /
+  ##     ``dub.sdl``. A mixed D+C/C++ workspace
   ##     routes through ``d-direct`` (which embeds the C/C++ cross
   ##     helpers and emits both directions of the D ↔ C cross-language
   ##     matrix from a single fragment).

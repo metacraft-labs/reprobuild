@@ -84,6 +84,7 @@ import repro_core
 import repro_provider_runtime
 import repro_project_dsl
 import repro_standard_provider/convention
+import repro_standard_provider/conventions/declared_tools
 import repro_standard_provider/conventions/emit_cache
 import repro_standard_provider/conventions/observed_reads
 # Binary-cache publish identity. ``computeCacheEntryIdentity`` is the
@@ -211,6 +212,10 @@ proc usesIncludesNim(source: string): bool =
   ## Mirrors the heuristic in ``project_intro.readUsesHint`` but trims the
   ## version constraint suffix off each entry. Conservative: any error
   ## in parsing returns ``false`` so dispatch falls through.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var inBlock = false
@@ -237,8 +242,9 @@ proc usesIncludesNim(source: string): bool =
           if firstToken == "nim":
             return true
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:
@@ -519,17 +525,21 @@ proc extractPackageUses*(source: string): seq[PackageUsesEntry] =
   var currentPackage = ""
   var packageColumn = -1
   var currentTokens: seq[string] = @[]
+  var currentNativeTokens: seq[string] = @[]
   var inUsesBlock = false
+  var usesBlockIsNative = false
   var usesColumn = -1
   template flushPackage() =
     if currentPackage.len > 0:
       result.add(PackageUsesEntry(
         package: currentPackage,
-        tokens: currentTokens))
+        tokens: preferNativeBuildDeps(currentNativeTokens, currentTokens)))
     currentPackage = ""
     packageColumn = -1
     currentTokens = @[]
+    currentNativeTokens = @[]
     inUsesBlock = false
+    usesBlockIsNative = false
     usesColumn = -1
   for rawLine in source.splitLines():
     var line = rawLine
@@ -553,7 +563,10 @@ proc extractPackageUses*(source: string): seq[PackageUsesEntry] =
       usesColumn = -1
     if inUsesBlock:
       for raw in stripped.split({',', ' ', '\t'}):
-        consumeUsesToken(currentTokens, raw)
+        if usesBlockIsNative:
+          consumeUsesToken(currentNativeTokens, raw)
+        else:
+          consumeUsesToken(currentTokens, raw)
       continue
     if stripped.startsWith("package") and
         (stripped.len == len("package") or
@@ -575,10 +588,14 @@ proc extractPackageUses*(source: string): seq[PackageUsesEntry] =
       currentPackage = name
       packageColumn = indent
       continue
-    if currentPackage.len > 0 and stripped.startsWith("uses:"):
-      let payload = stripped[len("uses:") .. ^1].strip()
+    let toolListHeader =
+      if currentPackage.len > 0: declaredToolListHeader(stripped) else: ""
+    if toolListHeader.len > 0:
+      let isNative = toolListHeader == nativeBuildDepsHeader
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inUsesBlock = true
+        usesBlockIsNative = isNative
         usesColumn = indent
       else:
         var clean = payload
@@ -587,7 +604,10 @@ proc extractPackageUses*(source: string): seq[PackageUsesEntry] =
         if clean.endsWith("]"):
           clean = clean[0 ..< ^1]
         for raw in clean.split({',', ' ', '\t'}):
-          consumeUsesToken(currentTokens, raw)
+          if isNative:
+            consumeUsesToken(currentNativeTokens, raw)
+          else:
+            consumeUsesToken(currentTokens, raw)
       continue
   # Flush trailing package (no un-indent after the last block).
   flushPackage()

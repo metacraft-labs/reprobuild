@@ -86,6 +86,7 @@ import repro_core
 import repro_provider_runtime
 import repro_project_dsl
 import repro_standard_provider/convention
+import repro_standard_provider/conventions/declared_tools
 import repro_standard_provider/conventions/output_discovery
 import repro_standard_provider/conventions/fetch_action
 
@@ -123,6 +124,10 @@ proc readReprobuildSource(projectRoot: string): string =
 proc usesIncludesMeson(source: string): bool =
   ## True when ``uses:`` lists ``meson`` AND a C compiler (``gcc`` or
   ## ``clang``). The convention is conservative — it requires both.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var sawCompiler = false
@@ -155,8 +160,9 @@ proc usesIncludesMeson(source: string): bool =
           let firstToken = entry.split({' ', '\t', '>', '<', '='})[0]
           consume(firstToken)
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:

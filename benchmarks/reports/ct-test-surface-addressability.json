@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23003,
-      "suite": 5413
+      "case": 23025,
+      "suite": 5423
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27388,
+      "nim-unittest": 27420,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28416,
+    "itemsTotal": 28448,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23003,
-    "casesAddressableThroughTheSurface": 21681,
+    "caseItemsInCatalog": 23025,
+    "casesAddressableThroughTheSurface": 21703,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22971,
+    "distinctCaseIdentities": 22993,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3498,
-      "compared": 3507,
+      "agree": 3508,
+      "compared": 3517,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3507,
+    "sourcesAddressableThroughTheSurface": 3517,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3515,
-    "trackedStaticCaseCount": 22097
+    "trackedNimSuiteSources": 3525,
+    "trackedStaticCaseCount": 22119
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1850,16 +1850,22 @@
     "libs/repro_solver/tests/t_version_strategy_solves_package_by_package.nim",
     "libs/repro_standard_provider/tests/test_ada_direct_convention.nim",
     "libs/repro_standard_provider/tests/test_c_cpp_autotools_convention.nim",
+    "libs/repro_standard_provider/tests/test_c_cpp_autotools_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_c_cpp_cmake_convention.nim",
+    "libs/repro_standard_provider/tests/test_c_cpp_cmake_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_c_cpp_direct_convention.nim",
+    "libs/repro_standard_provider/tests/test_c_cpp_direct_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_c_cpp_make_convention.nim",
+    "libs/repro_standard_provider/tests/test_c_cpp_make_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_c_cpp_meson_convention.nim",
+    "libs/repro_standard_provider/tests/test_c_cpp_meson_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_cmake_output_metadata.nim",
     "libs/repro_standard_provider/tests/test_convention_registry_dispatch.nim",
     "libs/repro_standard_provider/tests/test_crude_fallback.nim",
     "libs/repro_standard_provider/tests/test_crystal_convention.nim",
     "libs/repro_standard_provider/tests/test_csharp_dotnet_convention.nim",
     "libs/repro_standard_provider/tests/test_d_direct_convention.nim",
+    "libs/repro_standard_provider/tests/test_d_direct_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_delegated_build_outputs.nim",
     "libs/repro_standard_provider/tests/test_delegated_output_discovery.nim",
     "libs/repro_standard_provider/tests/test_elixir_mix_convention.nim",
@@ -1868,6 +1874,7 @@
     "libs/repro_standard_provider/tests/test_erlang_rebar3_convention.nim",
     "libs/repro_standard_provider/tests/test_examples_layout.nim",
     "libs/repro_standard_provider/tests/test_fortran_direct_convention.nim",
+    "libs/repro_standard_provider/tests/test_fortran_direct_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_from_source_autotools_convention.nim",
     "libs/repro_standard_provider/tests/test_from_source_cmake_convention.nim",
     "libs/repro_standard_provider/tests/test_from_source_custom_convention.nim",
@@ -1882,13 +1889,16 @@
     "libs/repro_standard_provider/tests/test_kotlin_gradle_convention.nim",
     "libs/repro_standard_provider/tests/test_mode1_loader.nim",
     "libs/repro_standard_provider/tests/test_nim_convention.nim",
+    "libs/repro_standard_provider/tests/test_nim_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_ocaml_dune_convention.nim",
     "libs/repro_standard_provider/tests/test_pascal_direct_convention.nim",
     "libs/repro_standard_provider/tests/test_php_composer_convention.nim",
+    "libs/repro_standard_provider/tests/test_php_composer_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_project_file_alias.nim",
     "libs/repro_standard_provider/tests/test_python_convention.nim",
     "libs/repro_standard_provider/tests/test_python_direct_convention.nim",
     "libs/repro_standard_provider/tests/test_ruby_bundler_convention.nim",
+    "libs/repro_standard_provider/tests/test_ruby_bundler_native_build_deps_recognition.nim",
     "libs/repro_standard_provider/tests/test_rust_convention.nim",
     "libs/repro_standard_provider/tests/test_rust_convention_build_script_members.nim",
     "libs/repro_standard_provider/tests/test_rust_convention_crate_env_vs_cargo.nim",

@@ -107,6 +107,7 @@ import repro_core
 import repro_provider_runtime
 import repro_project_dsl
 import repro_standard_provider/convention
+import repro_standard_provider/conventions/declared_tools
 
 const
   ScratchDirName* = ".repro/build"
@@ -195,6 +196,10 @@ proc readReprobuildSource(projectRoot: string): string =
 proc usesIncludesFortranToolchain*(source: string): bool =
   ## True when the ``uses:`` block names ``gfortran`` or ``fortran``.
   ## Mirror of ``usesIncludesRustToolchain`` from rust_direct.nim.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var sawFortran = false
@@ -224,8 +229,9 @@ proc usesIncludesFortranToolchain*(source: string): bool =
           let firstToken = entry.split({' ', '\t', '>', '<', '='})[0]
           consume(firstToken)
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:
@@ -262,17 +268,21 @@ proc extractFortranPackageUses(source: string): seq[FortranDirectPackageUses] =
   var currentPackage = ""
   var packageColumn = -1
   var currentTokens: seq[string] = @[]
+  var currentNativeTokens: seq[string] = @[]
   var inUsesBlock = false
+  var usesBlockIsNative = false
   var usesColumn = -1
   template flushPackage() =
     if currentPackage.len > 0:
       result.add(FortranDirectPackageUses(
         package: currentPackage,
-        tokens: currentTokens))
+        tokens: preferNativeBuildDeps(currentNativeTokens, currentTokens)))
     currentPackage = ""
     packageColumn = -1
     currentTokens = @[]
+    currentNativeTokens = @[]
     inUsesBlock = false
+    usesBlockIsNative = false
     usesColumn = -1
   for rawLine in source.splitLines():
     var line = rawLine
@@ -294,7 +304,10 @@ proc extractFortranPackageUses(source: string): seq[FortranDirectPackageUses] =
       usesColumn = -1
     if inUsesBlock:
       for raw in stripped.split({',', ' ', '\t'}):
-        consumeFortranUsesToken(currentTokens, raw)
+        if usesBlockIsNative:
+          consumeFortranUsesToken(currentNativeTokens, raw)
+        else:
+          consumeFortranUsesToken(currentTokens, raw)
       continue
     if stripped.startsWith("package") and
         (stripped.len == len("package") or
@@ -313,10 +326,14 @@ proc extractFortranPackageUses(source: string): seq[FortranDirectPackageUses] =
       currentPackage = name
       packageColumn = indent
       continue
-    if currentPackage.len > 0 and stripped.startsWith("uses:"):
-      let payload = stripped[len("uses:") .. ^1].strip()
+    let toolListHeader =
+      if currentPackage.len > 0: declaredToolListHeader(stripped) else: ""
+    if toolListHeader.len > 0:
+      let isNative = toolListHeader == nativeBuildDepsHeader
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inUsesBlock = true
+        usesBlockIsNative = isNative
         usesColumn = indent
       else:
         var clean = payload
@@ -325,7 +342,10 @@ proc extractFortranPackageUses(source: string): seq[FortranDirectPackageUses] =
         if clean.endsWith("]"):
           clean = clean[0 ..< ^1]
         for raw in clean.split({',', ' ', '\t'}):
-          consumeFortranUsesToken(currentTokens, raw)
+          if isNative:
+            consumeFortranUsesToken(currentNativeTokens, raw)
+          else:
+            consumeFortranUsesToken(currentTokens, raw)
       continue
   flushPackage()
 

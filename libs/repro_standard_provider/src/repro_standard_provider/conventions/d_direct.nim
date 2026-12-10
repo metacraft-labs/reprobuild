@@ -138,6 +138,7 @@ import repro_core
 import repro_provider_runtime
 import repro_project_dsl
 import repro_standard_provider/convention
+import repro_standard_provider/conventions/declared_tools
 
 const
   ScratchDirName* = ".repro/build"
@@ -233,6 +234,10 @@ proc usesIncludesDToolchain*(source: string): bool =
   ## True when the ``uses:`` block names any of the D toolchain
   ## tokens (``d``/``dmd``/``ldc2``/``gdc``). Mirror of
   ## ``usesIncludesZigToolchain`` from zig_direct.nim.
+  ##
+  ## Reads both tool lists, ``nativeBuildDeps:`` and ``uses:``
+  ## (``declared_tools``): a cross build declares its compiler in
+  ## ``nativeBuildDeps:``.
   if source.len == 0:
     return false
   var sawD = false
@@ -262,8 +267,9 @@ proc usesIncludesDToolchain*(source: string): bool =
           let firstToken = entry.split({' ', '\t', '>', '<', '='})[0]
           consume(firstToken)
         continue
-    if stripped.startsWith("uses:"):
-      let payload = stripped[5 .. ^1].strip()
+    let toolListHeader = declaredToolListHeader(stripped)
+    if toolListHeader.len > 0:
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inBlock = true
       else:
@@ -301,17 +307,21 @@ proc extractDPackageUses(source: string): seq[DDirectPackageUses] =
   var currentPackage = ""
   var packageColumn = -1
   var currentTokens: seq[string] = @[]
+  var currentNativeTokens: seq[string] = @[]
   var inUsesBlock = false
+  var usesBlockIsNative = false
   var usesColumn = -1
   template flushPackage() =
     if currentPackage.len > 0:
       result.add(DDirectPackageUses(
         package: currentPackage,
-        tokens: currentTokens))
+        tokens: preferNativeBuildDeps(currentNativeTokens, currentTokens)))
     currentPackage = ""
     packageColumn = -1
     currentTokens = @[]
+    currentNativeTokens = @[]
     inUsesBlock = false
+    usesBlockIsNative = false
     usesColumn = -1
   for rawLine in source.splitLines():
     var line = rawLine
@@ -333,7 +343,10 @@ proc extractDPackageUses(source: string): seq[DDirectPackageUses] =
       usesColumn = -1
     if inUsesBlock:
       for raw in stripped.split({',', ' ', '\t'}):
-        consumeDUsesToken(currentTokens, raw)
+        if usesBlockIsNative:
+          consumeDUsesToken(currentNativeTokens, raw)
+        else:
+          consumeDUsesToken(currentTokens, raw)
       continue
     if stripped.startsWith("package") and
         (stripped.len == len("package") or
@@ -352,10 +365,14 @@ proc extractDPackageUses(source: string): seq[DDirectPackageUses] =
       currentPackage = name
       packageColumn = indent
       continue
-    if currentPackage.len > 0 and stripped.startsWith("uses:"):
-      let payload = stripped[len("uses:") .. ^1].strip()
+    let toolListHeader =
+      if currentPackage.len > 0: declaredToolListHeader(stripped) else: ""
+    if toolListHeader.len > 0:
+      let isNative = toolListHeader == nativeBuildDepsHeader
+      let payload = stripped[toolListHeader.len .. ^1].strip()
       if payload.len == 0:
         inUsesBlock = true
+        usesBlockIsNative = isNative
         usesColumn = indent
       else:
         var clean = payload
@@ -364,7 +381,10 @@ proc extractDPackageUses(source: string): seq[DDirectPackageUses] =
         if clean.endsWith("]"):
           clean = clean[0 ..< ^1]
         for raw in clean.split({',', ' ', '\t'}):
-          consumeDUsesToken(currentTokens, raw)
+          if isNative:
+            consumeDUsesToken(currentNativeTokens, raw)
+          else:
+            consumeDUsesToken(currentTokens, raw)
       continue
   flushPackage()
 
