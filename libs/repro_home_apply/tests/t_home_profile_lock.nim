@@ -88,6 +88,14 @@ let fixtureSha = fileSha256Hex(fixturePayload)
 let fixturePayloadV2 = fixtureRoot / "v2" / ("gm4block" & ExeSuffix)
 writeExecutable(fixturePayloadV2, "#!/bin/sh\necho gm4block 2.0\n")
 let fixtureShaV2 = fileSha256Hex(fixturePayloadV2)
+# On Windows step 9 copies the Reprobuild launcher into the generation for the
+# `.exe` target, and the apply fails without one. No case runs the command, so
+# a stand-in serves, named through $REPRO_LAUNCHER_BINARY as in
+# t_launcher_rematerialize_replaces_atomically.
+when defined(windows):
+  let fixtureLauncher = fixtureRoot / LauncherBinaryName
+  writeFile(fixtureLauncher, "a stand-in for the launcher binary")
+  putEnv(LauncherBinaryEnvVar, fixtureLauncher)
 
 package gm4block:
   provisioning:
@@ -453,5 +461,7 @@ suite "home-profile lock: pins the selected realization":
       check upgraded.version == "1.0"
       check upgraded.lockIdentity == "sha256:" & fixtureSha
 
+when defined(windows):
+  delEnv(LauncherBinaryEnvVar)
 removeTempRoot(fixtureRoot)
 endRegistryIsolation(registry)

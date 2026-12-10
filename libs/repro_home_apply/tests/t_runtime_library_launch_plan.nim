@@ -4,7 +4,8 @@
 ## The pieces are covered separately — the join in
 ## `repro_project_dsl/.../t_dsl_runtime_library_resolution`, the host-token and
 ## selector conversions in `t_runtime_library_binding`. What none of those prove
-## is that the values survive the trip through `materializeLaunchers`,
+## is that the values survive the trip through step 9 (`materializeLaunchersFor`
+## with the host's artifact style, which is what `materializeLaunchers` runs),
 ## `storeLaunchPlan` and back out of the CAS, which is the only form in which a
 ## launcher ever sees them.
 ##
@@ -78,7 +79,15 @@ proc planFor(rootName: string; launcherPkg: string;
   let binDir = root / "bin"
   let launchers = @[PlannedLauncher(commandName: launcherPkg,
                                     fromPackageId: launcherPkg)]
-  let mats = materializeLaunchers(store, binDir, records, launchers)
+  # On Windows step 9 copies the Reprobuild launcher for a command whose
+  # target is an `.exe` and fails the apply without one. Only the stored plan
+  # is read here, so a stand-in serves; it is handed to step 9 directly, which
+  # leaves $REPRO_LAUNCHER_BINARY alone.
+  let launcherBinary = root / LauncherBinaryName
+  writeFile(launcherBinary, "a stand-in for the launcher binary")
+  let mats = materializeLaunchersFor(hostLauncherArtifactStyle(),
+    LauncherBinarySearch(override: launcherBinary), store, binDir, records,
+    launchers)
   doAssert mats.len == 1, "expected exactly one materialized launcher"
   # Read the plan back out of the CAS rather than trusting the in-memory value:
   # the round trip is what a launcher actually consumes.
