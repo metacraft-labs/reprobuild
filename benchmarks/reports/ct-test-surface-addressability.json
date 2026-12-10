@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23534,
-      "suite": 5534
+      "case": 23549,
+      "suite": 5539
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28033,
+      "nim-unittest": 28053,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29068,
+    "itemsTotal": 29088,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23534,
-    "casesAddressableThroughTheSurface": 22206,
+    "caseItemsInCatalog": 23549,
+    "casesAddressableThroughTheSurface": 22221,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23502,
+    "distinctCaseIdentities": 23517,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3543,
-      "compared": 3552,
+      "agree": 3544,
+      "compared": 3553,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3552,
+    "sourcesAddressableThroughTheSurface": 3553,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3560,
-    "trackedStaticCaseCount": 22622
+    "trackedNimSuiteSources": 3561,
+    "trackedStaticCaseCount": 22637
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1483,6 +1483,7 @@
     "libs/repro_lock_gen/tests/t_strategy_without_candidates_is_reported.nim",
     "libs/repro_lock_gen/tests/t_targeted_repin_holds_every_unnamed_pin.nim",
     "libs/repro_lock_gen/tests/t_variant_conditioned_uses_over_approximated.nim",
+    "libs/repro_lock_store/tests/t_lock_store_record_codec_contract.nim",
     "libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim",
     "libs/repro_multihash/tests/t_multihash_git_object_ids.nim",
     "libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim",

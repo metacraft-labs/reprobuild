@@ -944,6 +944,7 @@ libs/repro_lock_gen/tests/t_strategy_lowest_vs_lowest_direct.nim	nim	6
 libs/repro_lock_gen/tests/t_strategy_without_candidates_is_reported.nim	nim	7
 libs/repro_lock_gen/tests/t_targeted_repin_holds_every_unnamed_pin.nim	nim	7
 libs/repro_lock_gen/tests/t_variant_conditioned_uses_over_approximated.nim	nim	10
+libs/repro_lock_store/tests/t_lock_store_record_codec_contract.nim	nim	15
 libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim	nim	9
 libs/repro_multihash/tests/t_multihash_git_object_ids.nim	nim	5
 libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim	nim	11

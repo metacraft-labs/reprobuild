@@ -11245,6 +11245,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let identity = emptySolvedGraphIdentity(currentPlatformId())"),
   TestSpec(
+    source: "libs/repro_lock_store/tests/t_lock_store_record_codec_contract.nim",
+    binary: "build/test-bin/t_lock_store_record_codec_contract",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim",
     binary: "build/test-bin/t_multihash_blake3_and_tree_hash",
     defines: @[],
