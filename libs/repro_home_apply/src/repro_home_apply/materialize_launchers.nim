@@ -54,6 +54,8 @@ const
     ## launcher binary. Defaults to `build/repro-launcher.exe` next to
     ## the repro binary; tests pre-position the same binary the M57
     ## gates produce.
+  LauncherBinaryName* = "repro-launcher.exe"
+    ## The file name of the Reprobuild Windows launcher binary.
 
 type
   MaterializedLauncherRecord* = object
@@ -62,22 +64,48 @@ type
     binDirArtifactKind*: string
     launchPlanDigest*: Digest256
 
-proc locateLauncherBinary(): string =
-  let override = getEnv(LauncherBinaryEnvVar)
+  LauncherArtifactStyle* = enum
+    ## The kind of entry step 9 writes into a generation's bin dir.
+    lasPosixScript      ## Linux/macOS: a POSIX launcher script.
+    lasWindowsLauncher  ## Windows: a copy of the native launcher binary
+                        ## plus its `.repro-launch` sidecar.
+
+  LauncherBinarySearch* = object
+    ## The inputs that decide which launcher binary step 9 copies.
+    override*: string  ## `$REPRO_LAUNCHER_BINARY`; "" when unset.
+    appDir*: string    ## The directory of the running `repro` image.
+
+proc hostLauncherArtifactStyle*(): LauncherArtifactStyle =
+  ## The launcher style of the platform this image was built for.
+  when defined(windows): lasWindowsLauncher
+  else: lasPosixScript
+
+proc hostLauncherBinarySearch*(): LauncherBinarySearch =
+  ## The launcher binary search of this process: the override variable and
+  ## the directory of the running image.
+  LauncherBinarySearch(override: getEnv(LauncherBinaryEnvVar),
+    appDir: getAppDir())
+
+proc selectLauncherBinary*(override, appDir: string;
+                           exists: proc (path: string): bool): string =
+  ## The launcher binary step 9 copies: ``override`` when it is set, else
+  ## the first candidate ``exists`` accepts. "" when none does.
   if override.len > 0:
     return override
   # Look for the launcher binary next to the `repro` executable we're
   # running under; the project's `just repro_launcher_binary` recipe
   # writes it to `build/repro-launcher.exe`.
-  let exeDir = getAppDir()
   let candidates = [
-    exeDir / "repro-launcher.exe",
-    exeDir.parentDir / "repro-launcher.exe",
-    getCurrentDir() / "build" / "repro-launcher.exe"]
+    appDir / LauncherBinaryName,
+    appDir.parentDir / LauncherBinaryName,
+    getCurrentDir() / "build" / LauncherBinaryName]
   for c in candidates:
-    if fileExists(extendedPath(c)):
+    if exists(c):
       return c
   ""
+
+proc launcherFileExists(path: string): bool =
+  fileExists(extendedPath(path))
 
 proc hostArch(): string =
   when defined(amd64) or defined(x86_64):
@@ -191,65 +219,68 @@ proc digestFromKey(key: PrefixIdBytes): Digest256 =
   for i in 0 ..< 32:
     result[i] = key[i]
 
-when defined(windows):
-  proc isNativeExe(path: string): bool =
-    let lower = path.toLowerAscii()
-    lower.endsWith(".exe")
+proc isNativeExe(path: string): bool =
+  let lower = path.toLowerAscii()
+  lower.endsWith(".exe")
 
-  proc materializeWindowsLauncher(binDir, commandName, launcherBytes,
-                                  storeRoot, idHex, exePath: string;
-                                  prefix: string): MaterializedLauncherRecord =
-    let cmdExe = binDir / (commandName & ".exe")
-    let sidecar = cmdExe & LaunchPlanSidecarSuffix
-    createDir(extendedPath(binDir))
-    # The Reprobuild native launcher binary launches via CreateProcessW,
-    # which on Windows only spawns native PE executables (.exe). When
-    # the realized executable is a `.cmd` or `.bat` script (typical for
-    # Scoop apps that ship shims, and for Phase A path-adapter fixtures),
-    # the launcher binary cannot start it directly. We fall back to a
-    # `.cmd` shim that delegates through `cmd.exe /c`. The activation
-    # manifest records `launcher-script` in that case so the on-disk
-    # artifact and the manifest record stay consistent.
-    if launcherBytes.len > 0 and isNativeExe(exePath):
-      # The launcher binary first, then its sidecar: each is replaced
-      # atomically, so a kill between them pairs the new binary with the
-      # sidecar it replaced, never a torn file. Within one generation id the
-      # sidecar records the same launch plan either way; the pair stays
-      # readable as long as a launcher binary reads the sidecar version an
-      # earlier one wrote.
-      replaceLauncherEntry(cmdExe, launcherBytes)
-      let sidecarRec = LaunchSidecar(
-        schemaVersion: LaunchSidecarCurrentVersion,
-        launchPlanIdHex: idHex,
-        storeRoot: storeRoot,
-        realizedPrefix: prefix,
-        exportedCommand: commandName,
-        requiresExecutionProfile: false,
-        executionProfileHex: "")
-      let sidecarBytes = encodeLaunchSidecar(sidecarRec)
-      var sidecarText = newString(sidecarBytes.len)
-      for i, b in sidecarBytes:
-        sidecarText[i] = char(b)
-      replaceLauncherEntry(sidecar, sidecarText)
-      result.binDirArtifactKind = "windows-launcher"
-    else:
-      # Fallback: a thin `.cmd` shim that calls through to the resolved
-      # executable via cmd.exe. Used for `.cmd`/`.bat` fixtures and
-      # when the launcher binary is missing.
-      let cmdShim = binDir / (commandName & ".cmd")
-      let body = "@echo off\r\n\"" & exePath & "\" %*\r\n"
-      replaceLauncherEntry(cmdShim, body)
-      result.binDirArtifactKind = "launcher-script"
+proc materializeWindowsLauncher(binDir, commandName, launcherBytes,
+                                storeRoot, idHex, exePath: string;
+                                prefix: string): MaterializedLauncherRecord =
+  let cmdExe = binDir / (commandName & ".exe")
+  let sidecar = cmdExe & LaunchPlanSidecarSuffix
+  createDir(extendedPath(binDir))
+  # The Reprobuild native launcher binary launches via CreateProcessW,
+  # which on Windows only spawns native PE executables (.exe). When
+  # the realized executable is a `.cmd` or `.bat` script (typical for
+  # Scoop apps that ship shims, and for Phase A path-adapter fixtures),
+  # the launcher binary cannot start it directly. We fall back to a
+  # `.cmd` shim that delegates through `cmd.exe /c`. The activation
+  # manifest records `launcher-script` in that case so the on-disk
+  # artifact and the manifest record stay consistent.
+  if launcherBytes.len > 0 and isNativeExe(exePath):
+    # The launcher binary first, then its sidecar: each is replaced
+    # atomically, so a kill between them pairs the new binary with the
+    # sidecar it replaced, never a torn file. Within one generation id the
+    # sidecar records the same launch plan either way; the pair stays
+    # readable as long as a launcher binary reads the sidecar version an
+    # earlier one wrote.
+    replaceLauncherEntry(cmdExe, launcherBytes)
+    let sidecarRec = LaunchSidecar(
+      schemaVersion: LaunchSidecarCurrentVersion,
+      launchPlanIdHex: idHex,
+      storeRoot: storeRoot,
+      realizedPrefix: prefix,
+      exportedCommand: commandName,
+      requiresExecutionProfile: false,
+      executionProfileHex: "")
+    let sidecarBytes = encodeLaunchSidecar(sidecarRec)
+    var sidecarText = newString(sidecarBytes.len)
+    for i, b in sidecarBytes:
+      sidecarText[i] = char(b)
+    replaceLauncherEntry(sidecar, sidecarText)
+    result.binDirArtifactKind = "windows-launcher"
+  else:
+    # Fallback: a thin `.cmd` shim that calls through to the resolved
+    # executable via cmd.exe. Used for `.cmd`/`.bat` fixtures and
+    # when the launcher binary is missing.
+    let cmdShim = binDir / (commandName & ".cmd")
+    let body = "@echo off\r\n\"" & exePath & "\" %*\r\n"
+    replaceLauncherEntry(cmdShim, body)
+    result.binDirArtifactKind = "launcher-script"
 
-proc materializeLaunchers*(store: var Store; binDir: string;
-                           realized: seq[RealizedRecord];
-                           launchers: seq[PlannedLauncher];
-                           applicationsDir = ""):
+proc materializeLaunchersFor*(style: LauncherArtifactStyle;
+                              search: LauncherBinarySearch;
+                              store: var Store; binDir: string;
+                              realized: seq[RealizedRecord];
+                              launchers: seq[PlannedLauncher];
+                              applicationsDir = ""):
     seq[MaterializedLauncherRecord] =
-  ## ``applicationsDir`` is where this apply places application bundles:
-  ## a launcher of an application runs the placed copy there
-  ## (``app_activation.launcherExecutablePath``). "" keeps every launcher
-  ## on the realized prefix.
+  ## `materializeLaunchers` with the platform's choices made explicit:
+  ## ``style`` is the kind of entry written, and ``search`` decides which
+  ## launcher binary a `lasWindowsLauncher` entry copies. The launch plans
+  ## keep the host's support profile and binding whatever ``style`` is.
+  ## `materializeLaunchers` passes the host's own values; tests drive either
+  ## style on any platform.
   enforceTestHomeFence(binDir, "home.launcher write")
   createDir(extendedPath(binDir))
   # Build a quick lookup from package id → realized record.
@@ -265,9 +296,10 @@ proc materializeLaunchers*(store: var Store; binDir: string;
       "(planner/realize-step bug)")
   # The launcher binary is copied once per command; read it once.
   let launcherBytes =
-    when defined(windows):
-      let launcherBinary = locateLauncherBinary()
-      if launcherBinary.len > 0 and fileExists(extendedPath(launcherBinary)):
+    if style == lasWindowsLauncher:
+      let launcherBinary = selectLauncherBinary(search.override,
+        search.appDir, launcherFileExists)
+      if launcherBinary.len > 0 and launcherFileExists(launcherBinary):
         readFile(extendedPath(launcherBinary))
       else:
         ""
@@ -316,7 +348,8 @@ proc materializeLaunchers*(store: var Store; binDir: string;
     var matRec: MaterializedLauncherRecord
     matRec.commandName = l.commandName
     matRec.launchPlanDigest = digest
-    when defined(windows):
+    case style
+    of lasWindowsLauncher:
       let winRec = materializeWindowsLauncher(binDir, l.commandName,
         launcherBytes, store.root, idHex, exePath,
         rec.prefixAbsolutePath)
@@ -326,7 +359,7 @@ proc materializeLaunchers*(store: var Store; binDir: string;
           l.commandName & ".exe"
         else:
           l.commandName & ".cmd"
-    else:
+    of lasPosixScript:
       # POSIX: write a strategy-3 script. Even for symlinkable
       # binaries the script form is the lowest-friction path for the
       # phase-A gates; M64+ can specialize to direct symlinks for the
@@ -346,6 +379,19 @@ proc materializeLaunchers*(store: var Store; binDir: string;
       matRec.binDirRelativePath = l.commandName
       matRec.binDirArtifactKind = "launcher-script"
     result.add(matRec)
+
+proc materializeLaunchers*(store: var Store; binDir: string;
+                           realized: seq[RealizedRecord];
+                           launchers: seq[PlannedLauncher];
+                           applicationsDir = ""):
+    seq[MaterializedLauncherRecord] =
+  ## ``applicationsDir`` is where this apply places application bundles:
+  ## a launcher of an application runs the placed copy there
+  ## (``app_activation.launcherExecutablePath``). "" keeps every launcher
+  ## on the realized prefix.
+  materializeLaunchersFor(hostLauncherArtifactStyle(),
+    hostLauncherBinarySearch(), store, binDir, realized, launchers,
+    applicationsDir)
 
 proc removeLauncher*(binDir, commandName: string) =
   ## Drop the launcher artifact for a command removed from the plan.
