@@ -202,3 +202,62 @@ suite "post-extraction step declarations":
     stated.externalInputs = @[PostExtractStepExternalInput(role: "lib",
       incomplete: "source recipe")]
     check refusal(stated) == ""
+
+suite "staging-path leak scan: what it reports":
+
+  test "an explicit staging path is what is searched for":
+    # Mutation: searching for the root even when a staging path is given (a
+    # tree realized in one place and scanned in another reads clean).
+    let root = createTempDir("repro-leak-explicit-", "")
+    defer: removeDir(root)
+    let staged = "/var/tmp/repro-staging-elsewhere-0123"
+    writeFile(root / "config.txt", "prefix=" & staged & "/lib\n")
+    check findStagingPathLeaks(root).len == 0
+    let leaks = findStagingPathLeaks(root, staged)
+    check leaks.len == 1
+    check leaks[0].file == "config.txt"
+
+suite "identity of a realized input: what a recorded key must be":
+
+  test "a record of another schema, or a key of the wrong shape, is not " &
+      "a key":
+    # Mutations: reading a record whatever its schema, or accepting any
+    # recorded key text as a complete identity.
+    let root = createTempDir("repro-input-schema-", "")
+    defer: removeDir(root)
+    createDir(root / "short")
+    writePrefixIdentityFile(root / "short", "abc123", "")
+    let short = realizedInputIdentity("cc", root / "short")
+    check short.keyHex.len == 0
+    check "no key recorded" in short.incomplete
+    createDir(root / "foreign")
+    writeFile(root / "foreign" / PrefixIdentityFileName,
+      "{\"schema\":\"some-other-schema\",\"key\":\"" & repeat('a', 64) &
+      "\",\"incomplete\":\"\"}\n")
+    check not readPrefixIdentityFile(root / "foreign").found
+    check realizedInputIdentity("cc", root / "foreign").keyHex.len == 0
+
+  test "an input with no realized path is incomplete, and says so":
+    # Mutations: an empty path read as a complete input, or a complete
+    # input listed among the reasons an identity is incomplete.
+    let identity = realizedInputIdentity("cc", "")
+    check identity.keyHex.len == 0
+    check identity.incomplete == "cc has no realized path"
+    let complete = RealizedInputIdentity(role: "ld", keyHex: repeat('1', 64))
+    check incompleteReasons([complete, identity, complete]) ==
+      @["cc has no realized path"]
+
+suite "composite identity of a build step: order and duplicates":
+
+  test "the local digest and the build keys do not depend on input order":
+    # Mutations: an order-dependent local digest, unsorted build keys, or a
+    # key listed once per input that carries it.
+    let a = RealizedInputIdentity(role: "cc", keyHex: repeat('2', 64))
+    let b = RealizedInputIdentity(role: "ld", keyHex: repeat('1', 64))
+    let c = RealizedInputIdentity(role: "ar", keyHex: repeat('2', 64))
+    let host = RealizedInputIdentity(role: "sh", localIdentity: "/bin/sh",
+      incomplete: "host")
+    check localInputsDigest([a, b, host]) == localInputsDigest([host, b, a])
+    check buildInputKeys([a, b, c]) == repeat('1', 64) & "\n" & repeat('2', 64)
+    check buildInputKeys([b, a]) == buildInputKeys([a, b])
+    check buildInputKeys([host]) == ""
