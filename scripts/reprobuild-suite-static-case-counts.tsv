@@ -2056,6 +2056,7 @@ tests/e2e/t_m54_verified_tarball_profile.nim	nim	1
 tests/e2e/watch/t_e2e_repro_watch.nim	nim	4
 tests/e2e/watch/t_e2e_repro_watch_arms_on_cache_hit_evidence.nim	nim	2
 tests/e2e/watch/t_e2e_repro_watch_multiple_named_targets.nim	nim	2
+tests/e2e/watch/t_repro_watch_detach_never_runs_in_the_foreground.nim	nim	1
 tests/e2e/watch/t_repro_watch_infers_tool_provisioning.nim	nim	2
 tests/e2e/watch/t_repro_watch_unknown_target_diagnostic.nim	nim	1
 tests/integration/t_a_backward_flake_pin_refuses_the_commit.nim	nim	6

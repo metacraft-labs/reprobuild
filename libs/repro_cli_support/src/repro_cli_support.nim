@@ -43319,6 +43319,19 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
       raise newException(ValueError,
         "--stop is incompatible with positional target selectors")
     return runDaemonStop()
+  # `--detach` hands the watch to the user daemon and returns, which
+  # `--daemon=off` rules out: the direct watch it would otherwise become keeps
+  # its caller waiting for as long as it watches. So the combination is a
+  # command-line error, raised before the target is resolved or a cycle
+  # starts. The daemon worker re-runs this proc on the client's arguments
+  # (`daemonHosted`), where `--detach` describes the session it is hosting.
+  if detach and daemonMode == bdmOff and not daemonHosted:
+    let offSource =
+      if givenOnCommandLine(origin.daemon): "--daemon=off"
+      else: "REPRO_DAEMON=off"
+    raise newException(WatchCommandLineError,
+      "--detach needs a daemon-hosted watch session and cannot run under " &
+        offSource & "; use --daemon=auto|require or REPRO_DAEMON=auto|require")
 
   # ----------------------------------------------------------------
   # Named-Targets M3: watch inherits the M2 multi-selector resolver via
@@ -43367,7 +43380,8 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
       # surface — both flavours fall back to direct mode under
       # ``--daemon=off``.
       raise newException(DaemonBuildUnsupported,
-        "daemon-hosted HCR watch is deferred; use --daemon=off")
+        "daemon-hosted HCR watch is deferred; " &
+          (if detach: "an HCR watch cannot detach" else: "use --daemon=off"))
     let config = defaultUserDaemonConfig(devMode = true)
     let projectRoot = requestProjectRoot()
     discard startUserDaemon(publicCliPath, config)
@@ -43761,6 +43775,9 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
   if forceDirect or daemonMode == bdmOff:
     return runDirectWatch()
 
+  # A detached watch exists only as a daemon-hosted session, so neither
+  # failure below falls back to a direct watch for `--detach` (why is in
+  # `runDaemonWatch`): the command fails and names the cause instead.
   try:
     return runDaemonWatch()
   except DaemonBuildUnsupported as err:
@@ -43772,6 +43789,10 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
       raise newException(ValueError,
         "daemon-hosted stats capture requested but repro-daemon cannot " &
           "execute watch: " & err.msg)
+    if detach:
+      raise newException(ValueError,
+        "--detach needs a daemon-hosted watch session, and repro-daemon " &
+          "cannot execute watch: " & err.msg)
     stderr.writeLine("repro watch: daemon watch unsupported; falling back " &
       "to direct mode: " & err.msg)
     return runDirectWatch()
@@ -43783,6 +43804,10 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
       raise newException(ValueError,
         "daemon-hosted stats capture requested but repro-daemon is unavailable: " &
           err.msg)
+    if detach:
+      raise newException(ValueError,
+        "--detach needs a daemon-hosted watch session, and repro-daemon " &
+          "is unavailable: " & err.msg)
     stderr.writeLine("repro watch: daemon unavailable; falling back to " &
       "direct mode: " & err.msg)
     return runDirectWatch()

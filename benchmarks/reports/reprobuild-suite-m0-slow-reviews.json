@@ -331,6 +331,11 @@
       "justification": "The watch command compiles/evaluates the project graph before validating an unknown target, even though no watch cycle can start.",
       "followUp": "Share a lowered fixture with the build diagnostic test and retain watch-specific wording/exit assertions."
     },
+    "t_repro_watch_detach_never_runs_in_the_foreground": {
+      "classification": "runtime compilation",
+      "justification": "The control direct watch compiles the scratch project's provider from scratch before its one cycle; each --detach refusal it guards returns in milliseconds.",
+      "followUp": "Share a prebuilt provider fixture with the other watch e2e tests and keep the control cycle and the exit-code, wording and no-cycle assertions."
+    },
     "t_repro_test_runner_parallel_n_workers": {
       "classification": "runtime compilation",
       "justification": "The test compiles twelve parallel fixtures plus the exact production-basename exclusive fixtures at runtime before measuring overlap.",

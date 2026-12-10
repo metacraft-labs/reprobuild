@@ -24589,6 +24589,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_watch_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/watch/t_repro_watch_detach_never_runs_in_the_foreground.nim",
+    binary: "build/test-bin/t_repro_watch_detach_never_runs_in_the_foreground",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_watch_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/watch/t_repro_watch_infers_tool_provisioning.nim",
     binary: "build/test-bin/t_repro_watch_infers_tool_provisioning",
     defines: @[],
