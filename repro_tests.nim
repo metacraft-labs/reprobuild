@@ -133,6 +133,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "per-file config apps/repro-harvest-pacman/tests/t_pacman_gpg_home_fits_sun_path.nim.cfg"),
   TestSpec(
+    source: "libs/ct_test_interface/tests/t_ct_test_interface_contract.nim",
+    binary: "build/test-bin/t_ct_test_interface_contract",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "libs/ct_test_interface/tests/t_smoke_ct_test_interface.nim",
     binary: "build/test-bin/t_smoke_ct_test_interface",
     defines: @[],
