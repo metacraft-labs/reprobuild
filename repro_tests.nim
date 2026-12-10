@@ -11221,6 +11221,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let identity = emptySolvedGraphIdentity(currentPlatformId())"),
   TestSpec(
+    source: "libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim",
+    binary: "build/test-bin/t_multihash_grammar_and_validation",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "libs/repro_nimble_fetch/tests/t_gzip_member_is_checked_whole.nim",
     binary: "build/test-bin/t_gzip_member_is_checked_whole",
     defines: @["ssl"],
