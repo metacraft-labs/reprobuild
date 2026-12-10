@@ -1813,7 +1813,8 @@ proc runInfraInstallRootCli(c: ReproCommandLineInfraInstallRoot): int =
     of irfMissingTarget, irfMissingSource: return 2
     of irfRsyncFailed, irfGrubInstallFailed,
        irfFstabWriteFailed, irfGrubCfgWriteFailed,
-       irfDiskoLoadFailed, irfBootArtifactMissing: return 1
+       irfDiskoLoadFailed, irfBootArtifactMissing,
+       irfMachineIdResetFailed: return 1
   echo "repro infra install-root"
   echo "  rsync exit       : " & $outcome.rsyncExitCode
   echo "  mount entries    : " & $outcome.mountPlan.len

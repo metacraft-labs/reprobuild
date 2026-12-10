@@ -17555,8 +17555,8 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_m9r41_infra_install_root.nim",
-      "sourceSuiteCount": 6,
-      "staticCaseCount": 22,
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 25,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

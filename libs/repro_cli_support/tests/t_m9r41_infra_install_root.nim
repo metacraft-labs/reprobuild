@@ -7,11 +7,12 @@
 ## know the output the destructive half writes is correct before any
 ## ISO rebuild round-trip.
 
-import std/[tables, strutils, unittest]
+import std/[options, os, tables, strutils, unittest]
 
 import repro_cli_support/infra_install_root
 import repro_cli_support/cli_program
 import repro_cli_support/infra  # installRootOptionsOf
+import repro_cli_support/disko_source  # DiskPlanOutcome
 
 proc parseInstallRootArgs(args: seq[string]): InstallRootOptions =
   ## The options `repro infra install-root <args>` runs with, read by
@@ -266,3 +267,83 @@ suite "M9.R.41 rsync command construction":
     ])
     let cmd = buildRsyncCommand(opts)
     check ("--exclude=/var/lib/repro-scratch") in cmd
+
+suite "install-root ships an empty systemd machine ID":
+  # systemd's /etc/machine-id names one operating-system instance. A copy of
+  # the live session's ID would give every system installed from that session
+  # the same ID and would skip the installed system's first-boot setup, so the
+  # installed root carries an empty file that systemd fills on its first boot.
+  # D-Bus reads /var/lib/dbus/machine-id before /etc/machine-id, so a regular
+  # file there would carry the live ID too.
+  const liveId = "0123456789abcdef0123456789abcdef\n"
+
+  proc liveRoot(scratch: string; dbusIsLink: bool): string =
+    ## A source tree shaped like a running live root: an initialised machine
+    ## ID, a boot kernel + initrd, and an unrelated /etc file as a control.
+    result = scratch / "source"
+    createDir(result / "etc")
+    createDir(result / "boot")
+    createDir(result / "var" / "lib" / "dbus")
+    writeFile(result / "etc" / "machine-id", liveId)
+    writeFile(result / "etc" / "os-release", "ID=reproos\n")
+    writeFile(result / "boot" / "vmlinuz", "kernel")
+    writeFile(result / "boot" / "initrd.img", "initrd")
+    if dbusIsLink:
+      createSymlink("/etc/machine-id",
+        result / "var" / "lib" / "dbus" / "machine-id")
+    else:
+      writeFile(result / "var" / "lib" / "dbus" / "machine-id", liveId)
+
+  proc installFrom(scratch, source: string): (InstallRootOutcome, string) =
+    ## Run install-root onto a target that holds what the mirror of
+    ## ``source`` put there (the host's rsync is not used, so the copy is
+    ## made here), with grub-install and fstab left out.
+    let target = scratch / "target"
+    copyDir(source, target)
+    let disko = scratch / "hardware.nim"
+    writeFile(disko, "# layout supplied by the loader below\n")
+    let loader: DiskoLoader = proc(path: string): DiskPlanOutcome =
+      DiskPlanOutcome(spec: SystemHardwareSpec(disko: some(canonicalLayout())))
+    let opts = InstallRootOptions(target: target, source: source,
+      diskoSource: disko, hostName: "reproos", skipRsync: true,
+      skipGrub: true, skipFstab: true)
+    (runInstallRoot(opts, loader), target)
+
+  proc freshScratch(name: string): string =
+    result = getTempDir() / ("t_install_root_" & name & "_" &
+      $getCurrentProcessId())
+    removeDir(result)
+    createDir(result)
+
+  test "the mirror leaves the live root's /etc/machine-id out":
+    let cmd = buildRsyncCommand(parseInstallRootArgs(@[]))
+    check "--exclude=/etc/machine-id" in cmd
+
+  test "the installed root's /etc/machine-id is empty, not the live ID":
+    let scratch = freshScratch("machine_id")
+    defer: removeDir(scratch)
+    let (outcome, target) = installFrom(scratch,
+      liveRoot(scratch, dbusIsLink = false))
+    check not outcome.failure
+    check fileExists(target / "etc" / "machine-id")
+    check readFile(target / "etc" / "machine-id") == ""
+    # A D-Bus machine ID that was a file becomes the link to
+    # /etc/machine-id the live root itself makes.
+    let dbus = target / "var" / "lib" / "dbus" / "machine-id"
+    check symlinkExists(dbus)
+    if symlinkExists(dbus):
+      check expandSymlink(dbus) == "/etc/machine-id"
+    # Control: the rest of /etc is mirrored unchanged.
+    check readFile(target / "etc" / "os-release") == "ID=reproos\n"
+
+  test "a D-Bus machine ID that links to /etc/machine-id is kept":
+    let scratch = freshScratch("dbus_link")
+    defer: removeDir(scratch)
+    let (outcome, target) = installFrom(scratch,
+      liveRoot(scratch, dbusIsLink = true))
+    check not outcome.failure
+    check readFile(target / "etc" / "machine-id") == ""
+    let dbus = target / "var" / "lib" / "dbus" / "machine-id"
+    check symlinkExists(dbus)
+    if symlinkExists(dbus):
+      check expandSymlink(dbus) == "/etc/machine-id"

@@ -24,8 +24,10 @@
 ## module replaces that stub with a real install-time root-mirror:
 ##
 ##   1. mirror the live root (modulo ``/proc``, ``/sys``, ``/dev``,
-##      ``/run``, ``/mnt``, ``/media``, ``/tmp``, ``/lost+found``) onto
-##      the target via ``rsync -aHAX --numeric-ids --info=stats2``;
+##      ``/run``, ``/mnt``, ``/media``, ``/tmp``, ``/lost+found`` and
+##      ``/etc/machine-id``) onto the target via
+##      ``rsync -aHAX --numeric-ids --info=stats2``, then leave the target
+##      an empty ``/etc/machine-id`` (see ``resetMachineIdentity``);
 ##   2. preserve the M9.R.4 system+hardware Nim files Phase 4 already
 ##      wrote to /mnt/etc/repro/{system,hardware}.nim — rsync is
 ##      ``--delete``-free so existing content under /mnt is kept;
@@ -79,6 +81,7 @@ type
     irfFstabWriteFailed
     irfGrubCfgWriteFailed
     irfBootArtifactMissing
+    irfMachineIdResetFailed
 
   InstallRootFailure* = object
     kind*: InstallRootFailureKind
@@ -102,6 +105,9 @@ const DefaultExcludes* = @[
   "/run/live/*", "/lib/live/*",
   # Avoid recursing INTO the target if --source ends up being a parent.
   "/mnt", "/media",
+  # The live session's systemd machine ID names the live session, not the
+  # system being installed (see ``resetMachineIdentity``).
+  "/etc/machine-id",
 ]
 
 # ---------------------------------------------------------------------
@@ -311,6 +317,53 @@ proc runRsync(opts: InstallRootOptions; outcome: var InstallRootOutcome) =
       outcome.failureKind = irfRsyncFailed
       outcome.failureMsg = "rsync exited " & $outcome.rsyncExitCode
 
+# ---------------------------------------------------------------------
+# Operating-system instance identity.
+#
+# systemd's /etc/machine-id names one installed system. On the live ISO
+# it holds the ID systemd generated for the live session, so a copy of it
+# would give every system installed from that session the same ID, and
+# the installed system would not run its first-boot setup (systemd treats
+# an empty /etc/machine-id as a first boot and fills it then). The
+# installed root therefore ships the file empty. D-Bus reads
+# /var/lib/dbus/machine-id before /etc/machine-id: the live root makes it
+# a link to /etc/machine-id, and a regular file there would carry a copy
+# of the live ID, so it is replaced by that link. A link is left as it
+# is; neither path is written through a link, whose absolute target would
+# resolve on the host running the install rather than on the target.
+# ---------------------------------------------------------------------
+
+proc resetMachineIdentity*(target: string): string =
+  ## Give the installed root at ``target`` an empty ``/etc/machine-id``
+  ## and a D-Bus machine ID that is not a copy of another system's.
+  ## Returns "" on success, or what failed.
+  let machineId = target / "etc" / "machine-id"
+  let dbusId = target / "var" / "lib" / "dbus" / "machine-id"
+  try:
+    createDir(parentDir(machineId))
+    if symlinkExists(machineId) or fileExists(machineId):
+      removeFile(machineId)
+    writeFile(machineId, "")
+    setFilePermissions(machineId, {fpUserRead, fpGroupRead, fpOthersRead})
+    if fileExists(dbusId) and not symlinkExists(dbusId):
+      removeFile(dbusId)
+      createSymlink("/etc/machine-id", dbusId)
+  except CatchableError as e:
+    return "reset " & machineId & ": " & e.msg
+  ""
+
+proc runResetMachineIdentity(opts: InstallRootOptions;
+                             outcome: var InstallRootOutcome) =
+  if opts.dryRun:
+    stderr.writeLine("repro infra install-root: [dry-run] would empty " &
+      opts.target / "etc" / "machine-id")
+    return
+  let err = resetMachineIdentity(opts.target)
+  if err.len > 0:
+    outcome.failure = true
+    outcome.failureKind = irfMachineIdResetFailed
+    outcome.failureMsg = err
+
 proc resolveDiskoSource(opts: InstallRootOptions): string =
   if opts.diskoSource.len > 0: opts.diskoSource
   else: opts.target / "etc" / "repro" / "hardware.nim"
@@ -497,6 +550,12 @@ proc runInstallRoot*(opts: InstallRootOptions;
 
   # Phase 1: rsync.
   runRsync(opts, result)
+  if result.failure: return
+
+  # Phase 1b: the installed system gets its own machine ID on first boot,
+  # whatever the target held before the mirror and whether or not the
+  # mirror ran.
+  runResetMachineIdentity(opts, result)
   if result.failure: return
 
   # Phase 2: load the disko spec for fstab + grub.cfg generation.  The
