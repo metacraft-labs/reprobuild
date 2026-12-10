@@ -10873,6 +10873,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_lock_files_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_lock_files/tests/t_lock_flag_parsing_edges.nim",
+    binary: "build/test-bin/t_lock_flag_parsing_edges",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_lock_files_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_lock_files/tests/t_one_version_per_name_runtimes_inherit_forbidden.nim",
     binary: "build/test-bin/t_one_version_per_name_runtimes_inherit_forbidden",
     defines: @[],
