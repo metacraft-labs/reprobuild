@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3516,
-    "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 883,
+    "nimTestBinaries": 3517,
+    "pureUnitConsolidationGroups": 104,
+    "pureUnitTests": 884,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3580
+    "testEntries": 3581
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -182,6 +182,20 @@
         "libs/repro_cargo_edge/tests/t_build_script_edges.nim",
         "libs/repro_cargo_edge/tests/t_record_mode.nim",
         "libs/repro_cargo_edge/tests/t_rqe_cg3_cargo_edge.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_cas_store",
+        "repro_core"
+      ],
+      "owner": "libs/repro_cas_store",
+      "sources": [
+        "libs/repro_cas_store/tests/t_a_blob_only_store_creates_and_needs_no_prefix_index.nim",
+        "libs/repro_cas_store/tests/t_repro_cas_store_basic.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1976,7 +1990,7 @@
       "graph-fixture": 33,
       "integration": 2024,
       "platform/destructive": 216,
-      "pure unit": 883,
+      "pure unit": 884,
       "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2211,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3516,
+    "nimTestBinaryCount": 3517,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3580
+    "testEntryCount": 3581
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -16101,6 +16115,24 @@
       "source": "libs/repro_cargo_gc/tests/t_rqe_cg2_cargo_shim_wrapper_loop.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_blob_only_store_creates_and_needs_no_prefix_index",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cas_store",
+        "repro_core"
+      ],
+      "owner": "libs/repro_cas_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cas_store/tests/t_a_blob_only_store_creates_and_needs_no_prefix_index.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
