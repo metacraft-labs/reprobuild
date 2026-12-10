@@ -133,6 +133,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "per-file config apps/repro-harvest-pacman/tests/t_pacman_gpg_home_fits_sun_path.nim.cfg"),
   TestSpec(
+    source: "libs/ct_test_history/tests/t_history_reporter_records_what_it_observed.nim",
+    binary: "build/test-bin/t_history_reporter_records_what_it_observed",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let genericColumns = testExecutionColumns()"),
+  TestSpec(
     source: "libs/ct_test_interface/tests/t_smoke_ct_test_interface.nim",
     binary: "build/test-bin/t_smoke_ct_test_interface",
     defines: @[],
