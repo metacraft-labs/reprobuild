@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23603,
-      "suite": 5548
+      "case": 23627,
+      "suite": 5554
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28116,
+      "nim-unittest": 28146,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29151,
+    "itemsTotal": 29181,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.17,
-    "caseItemsInCatalog": 23603,
-    "casesAddressableThroughTheSurface": 22275,
+    "caseItemsInCatalog": 23627,
+    "casesAddressableThroughTheSurface": 22299,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23571,
+    "distinctCaseIdentities": 23595,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3547,
-      "compared": 3556,
+      "agree": 3549,
+      "compared": 3558,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3556,
+    "sourcesAddressableThroughTheSurface": 3558,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3564,
-    "trackedStaticCaseCount": 22691
+    "trackedNimSuiteSources": 3566,
+    "trackedStaticCaseCount": 22715
   },
   "schemaVersion": 2,
   "surface": {
@@ -1580,6 +1580,7 @@
     "libs/repro_peer_cache/tests/t_peer_cache_action_cache_reader_consults_peer_on_miss.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_admin_cli_status.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_advertise_v1_decoded_as_v2.nim",
+    "libs/repro_peer_cache/tests/t_peer_cache_attestation_swim_two_phase_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_bearssl_200_peer_tls_convergence.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_bearssl_tls_context_smoke.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_bearssl_tls_partition_recovery.nim",
@@ -1590,6 +1591,7 @@
     "libs/repro_peer_cache/tests/t_peer_cache_cuckoo_and_cidr_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_disk_and_snapshot_blob_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_ecdsa_signed_advertisement_tamper_rejection.nim",
+    "libs/repro_peer_cache/tests/t_peer_cache_evidence_and_metrics_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_fetch_corrupted_payload_rejected.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_fetch_loopback_round_trip.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_fetch_oversize_truncated_flag.nim",
