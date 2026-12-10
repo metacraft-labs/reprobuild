@@ -36265,6 +36265,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker reexecSelfUnder"),
   TestSpec(
+    source: "tests/integration/t_store_daemon_dev_daemon_serves_its_protocol.nim",
+    binary: "build/test-bin/t_store_daemon_dev_daemon_serves_its_protocol",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "tests/integration/t_store_daemon_m66_dev.nim",
     binary: "build/test-bin/t_store_daemon_m66_dev",
     defines: @[],
