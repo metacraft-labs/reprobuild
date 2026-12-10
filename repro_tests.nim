@@ -8377,6 +8377,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_elevation_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_elevation/tests/t_os_hostname_updates_etc_hosts.nim",
+    binary: "build/test-bin/t_os_hostname_updates_etc_hosts",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_elevation_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_elevation/tests/t_passwd_user_driver_group_collision.nim",
     binary: "build/test-bin/t_passwd_user_driver_group_collision",
     defines: @[],

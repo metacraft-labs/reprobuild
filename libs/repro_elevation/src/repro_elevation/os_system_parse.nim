@@ -358,3 +358,113 @@ proc hostnameMatchesDesired*(observed, desired: string): bool =
   ## Case-insensitive — the OS reports a single canonical case but
   ## the apply target is what the operator typed; we match either.
   canonicalHostnameState(observed) == canonicalHostnameDesired(desired)
+
+# ===========================================================================
+# os.hostname — the host's own name in /etc/hosts (Linux).
+#
+# Debian-family hosts map the machine's name to `127.0.1.1` (Debian
+# Reference §5.1.1; what `raspi-config` and the Debian installer write).
+# Renaming the host with `hostnamectl` alone leaves that line naming the
+# old name, so the new one no longer resolves and every `sudo` prints
+# `unable to resolve host <name>`. The driver rewrites the file with the
+# rule below after every rename, and its observation treats a file the
+# rule would change as drift.
+# ===========================================================================
+
+const EtcHostsSelfAddress* = "127.0.1.1"
+  ## The address Debian-family hosts map their own name to.
+
+proc firstLabel(alias: string): string =
+  ## `rpi2` for `rpi2.lan`: the host part of a possibly qualified alias,
+  ## lowercased (host names compare case-insensitively).
+  let dot = alias.find('.')
+  (if dot < 0: alias else: alias[0 ..< dot]).toLowerAscii()
+
+proc isLoopbackAddress(address: string): bool =
+  address.startsWith("127.") or address == "::1"
+
+proc rewriteEtcHostsHostname*(content, oldName, newName: string): string =
+  ## `/etc/hosts` with the host's own name changed from `oldName` to
+  ## `newName`; `content` itself when nothing needs to change. Only the
+  ## `127.0.1.1` line is the host's to rewrite; every other line, comment
+  ## and blank stays byte for byte.
+  ##
+  ## * On each `127.0.1.1` line, an alias whose host part is `oldName` is
+  ##   renamed, keeping its domain (`old.lan old` -> `new.lan new`). A
+  ##   line already naming `newName` is left alone; a line naming neither
+  ##   names a name the host no longer has (a rename before this rule
+  ##   existed, `oldName` already equal to `newName`), so its names are
+  ##   replaced by `newName`.
+  ## * With no `127.0.1.1` line, a host that already maps `newName` to a
+  ##   loopback address in its own way (`127.0.0.1` on Arch, `127.0.0.2`
+  ##   on NixOS) is left alone; otherwise `127.0.1.1<TAB>newName` is added
+  ##   after the first `127.0.0.1` line, or at the end.
+  let newKey = newName.strip().toLowerAscii()
+  let oldKey = oldName.strip().toLowerAscii()
+  let wanted = newName.strip()
+  var lines = if content.len == 0: newSeq[string]() else: content.split('\n')
+  # A final newline leaves an empty last element; it is not a line.
+  let endsWithNewline = content.len > 0 and content[^1] == '\n'
+  if endsWithNewline:
+    lines.setLen(lines.len - 1)
+  var sawSelfLine = false
+  var mapsNewName = false
+  var firstLocalhost = -1
+  for i, line in lines:
+    let hashAt = line.find('#')
+    let body = if hashAt < 0: line else: line[0 ..< hashAt]
+    let fields = body.splitWhitespace()
+    if fields.len == 0:
+      continue
+    let address = fields[0]
+    let aliases = fields[1 .. ^1]
+    if address == "127.0.0.1" and firstLocalhost < 0:
+      firstLocalhost = i
+    if address != EtcHostsSelfAddress:
+      if isLoopbackAddress(address):
+        for a in aliases:
+          if firstLabel(a) == newKey:
+            mapsNewName = true
+      continue
+    sawSelfLine = true
+    var named = false
+    for a in aliases:
+      if firstLabel(a) == newKey:
+        named = true
+    if named:
+      continue
+    var renamed: seq[string]
+    var hit = false
+    if oldKey.len > 0:
+      for a in aliases:
+        if firstLabel(a) == oldKey:
+          let dot = a.find('.')
+          renamed.add(wanted & (if dot < 0: "" else: a[dot .. ^1]))
+          hit = true
+        else:
+          renamed.add(a)
+    if not hit:
+      renamed = @[wanted]
+    # Keep the indentation and the whitespace after the address.
+    let addrAt = body.find(address)
+    var sepEnd = addrAt + address.len
+    while sepEnd < body.len and body[sepEnd] in {' ', '\t'}:
+      inc sepEnd
+    var sep = body[addrAt + address.len ..< sepEnd]
+    if sep.len == 0:
+      sep = "\t"
+    var rebuilt = body[0 ..< addrAt] & address & sep & renamed.join(" ")
+    if hashAt >= 0:
+      rebuilt.add(" " & line[hashAt .. ^1])
+    lines[i] = rebuilt
+  if not sawSelfLine:
+    if mapsNewName:
+      return content
+    let added = EtcHostsSelfAddress & "\t" & wanted
+    if firstLocalhost >= 0:
+      lines.insert(added, firstLocalhost + 1)
+    else:
+      lines.add(added)
+  result = lines.join("\n")
+  if endsWithNewline or not sawSelfLine:
+    result.add('\n')

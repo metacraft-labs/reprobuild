@@ -2366,9 +2366,66 @@ proc applyPosixOsTimezone*(op: PrivilegedOperation):
 # os.hostname — `hostnamectl` (Linux) / `scutil` triple-set (macOS).
 # ===========================================================================
 
+const LinuxEtcHostsPath* = "/etc/hosts"
+  ## Where Linux maps the host's own name (`rewriteEtcHostsHostname`).
+
+proc linuxEtcHostsNamesHostname(name: string): bool =
+  ## True when `/etc/hosts` already maps `name` the way
+  ## `rewriteEtcHostsHostname` leaves it. Read through a link: this is
+  ## what the resolver sees. A missing or unreadable file does not.
+  var content = ""
+  try:
+    content = readFile(LinuxEtcHostsPath)
+  except IOError, OSError:
+    return false
+  rewriteEtcHostsHostname(content, name, name) == content
+
+proc syncLinuxEtcHosts(path, oldName, newName: string) =
+  ## Rewrite `path` (`/etc/hosts`) so it maps `newName` instead of
+  ## `oldName` (`rewriteEtcHostsHostname`). Nothing is written when the
+  ## file already does. The write is atomic and never through a link
+  ## (threat model G29): a link at `/etc/hosts` is refused, naming it.
+  ## The file keeps its permission bits (0644 when it is created) and is
+  ## owned by root.
+  try:
+    let (kind, mode) = leafNoFollow(path)
+    case kind
+    of lkLink:
+      raiseProtocol("os.hostname refuses to write through a symbolic " &
+        "link: " & path & " (threat model G29)")
+    of lkDir, lkOther:
+      raiseProtocol("os.hostname cannot update " & path &
+        ": it is not a regular file")
+    of lkFile, lkAbsent:
+      discard
+    let current = if kind == lkFile: readFile(path) else: ""
+    let updated = rewriteEtcHostsHostname(current, oldName, newName)
+    if kind == lkFile and updated == current:
+      return
+    when defined(linux) or defined(macosx):
+      let owner = if geteuid() == 0: 0 else: -1
+    else:
+      let owner = -1
+    writeFileNoFollow(path, updated, managedCopyMode(kind, mode, 0o644),
+                      uid = owner, gid = owner)
+  except SymlinkOnPath as e:
+    raiseProtocol("os.hostname refuses to write through a symbolic " &
+      "link: " & e.link & " (threat model G29)")
+  except NoFollowError, IOError, OSError:
+    raiseProtocol("os.hostname cannot update " & path & ": " &
+      getCurrentExceptionMsg())
+
+const EtcHostsStaleDigestSuffix =
+  "\n/etc/hosts does not map the hostname"
+  ## Appended to the observed canonical state on Linux when `/etc/hosts`
+  ## does not map the hostname: no desired state carries it, so such a
+  ## host is drift and the next apply rewrites the file.
+
 proc observePosixOsHostname*(op: PrivilegedOperation):
     ObservedOperationState =
-  ## Re-observe the current hostname via the `hostname` CLI.
+  ## Re-observe the current hostname via the `hostname` CLI. On Linux a
+  ## hostname `/etc/hosts` does not map is observed as drift (see
+  ## `rewriteEtcHostsHostname`): the resource owns that line too.
   when defined(linux) or defined(macosx):
     let (output, code) = execCmdEx("hostname")
     if code != 0:
@@ -2377,9 +2434,14 @@ proc observePosixOsHostname*(op: PrivilegedOperation):
       return
     let name = parseHostnameOutput(output)
     result.present = name.len > 0
-    result.digestHex =
-      if not result.present: ZeroDigestHex
-      else: posixDigestHexOfText(canonicalHostnameState(name))
+    if not result.present:
+      result.digestHex = ZeroDigestHex
+      return
+    var state = canonicalHostnameState(name)
+    when defined(linux):
+      if not linuxEtcHostsNamesHostname(name):
+        state.add(EtcHostsStaleDigestSuffix)
+    result.digestHex = posixDigestHexOfText(state)
   else:
     raiseNotImplementedPlatform("os.hostname observe (POSIX path)")
 
@@ -2388,13 +2450,21 @@ proc applyPosixOsHostname*(op: PrivilegedOperation):
   ## Set the hostname. Linux: `hostnamectl set-hostname <name>` (takes
   ## effect immediately, no reboot). macOS: the conventional triple of
   ## `scutil --set ComputerName/HostName/LocalHostName` — without the
-  ## three sets, the rename is incomplete.
+  ## three sets, the rename is incomplete. Linux also rewrites the
+  ## `127.0.1.1` line of `/etc/hosts` from the previous name to the new
+  ## one, or adds it (`rewriteEtcHostsHostname`): without it the new
+  ## name does not resolve and every `sudo` warns about it.
   when defined(linux):
+    let (previousOutput, previousCode) = execCmdEx("hostname")
+    let previousName =
+      if previousCode == 0: parseHostnameOutput(previousOutput) else: ""
     let cmd = "hostnamectl set-hostname " & quoteShell(op.hostnameName)
     let (output, code) = execCmdEx(cmd)
     if code != 0:
       raiseProtocol("os.hostname hostnamectl set-hostname to '" &
         op.hostnameName & "' failed: " & output.strip())
+    syncLinuxEtcHosts(LinuxEtcHostsPath, previousName,
+                      op.hostnameName.strip())
     let post = observePosixOsHostname(op)
     let desiredHex = posixDigestHexOfText(
       canonicalHostnameDesired(op.hostnameName))
