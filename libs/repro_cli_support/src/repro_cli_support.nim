@@ -6540,9 +6540,7 @@ proc lockPinnedProducerGitEnv(): StringTableRef =
   ## or absent: an extra re-run when one changes, never a stale result. A copy made with ``envPairs()``
   ## is an enumeration from this image, which on Windows io-mon records as a
   ## read of every variable, so the edge would be keyed on the caller's whole
-  ## environment (reprobuild-pm
-  ## ``spec/Filesystem-Policy-And-Observed-Inputs.md``, "Environment Reads
-  ## Inside A Monitored Edge"). This says nothing about what ``git`` itself
+  ## environment. This says nothing about what ``git`` itself
   ## does with what it inherits: ``git`` is not Reprobuild's code, and the
   ## shim keeps its Windows block expansion for it. Not measured.
   if lockPinnedProducerGitInherits:

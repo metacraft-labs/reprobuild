@@ -204,9 +204,7 @@ template withGitRepositoryEnvUnset*(body: untyped) =
   ## This is the form for code that runs INSIDE A MONITORED EDGE.
   ## ``scrubbedGitRepositoryEnv`` copies the environment with ``envPairs()``,
   ## and on Windows io-mon records that enumeration as a read of every
-  ## variable, which keys the edge on the caller's whole environment
-  ## (reprobuild-pm ``spec/Filesystem-Policy-And-Observed-Inputs.md``,
-  ## "Environment Reads Inside A Monitored Edge"). Here this process reads
+  ## variable, which keys the edge on the caller's whole environment. Here this process reads
   ## only the names in ``GitRepositoryLocalEnvUnsetByName``, each of which
   ## the monitor records as a read by name (present or absent), so the edge
   ## is keyed on those and on whatever ``git`` itself reads. What ``git``

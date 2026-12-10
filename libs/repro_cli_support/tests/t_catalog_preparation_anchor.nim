@@ -14,10 +14,7 @@
 ## inside a recipe compile edge (`insideMonitoredEdge = true`). There the
 ## fetch and the verification must not copy the environment: a copy is an
 ## enumeration, which on Windows io-mon records as a read of every variable
-## and so keys the edge on the caller's whole environment (reprobuild-pm
-## spec/Filesystem-Policy-And-Observed-Inputs.md, "Environment Reads Inside A
-## Monitored Edge"; issue
-## 2026-11-18-helper-edges-still-reach-an-environment-enumeration.md). The
+## and so keys the edge on the caller's whole environment. The
 ## case holds the replacement to what the copy guaranteed: `git` is isolated
 ## from the invoking repository's bindings and from the caller's loader
 ## controls (`LD_LIBRARY_PATH`), which are removed by name and put back
