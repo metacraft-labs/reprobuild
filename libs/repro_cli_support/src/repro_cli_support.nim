@@ -6507,6 +6507,12 @@ proc removeProducerCheckout(checkoutRoot: string) =
     makeTreeWritable(checkoutRoot)
   removeContainedPath(checkoutRoot, cacheRoot, anchor = anchor)
 
+var lockPinnedProducerGitInherits = false
+  ## Set only inside ``withLockPinnedProducerGitEnvUnset``: every lock-pinned
+  ## producer ``git`` then inherits this process's environment
+  ## (``lockPinnedProducerGitEnv`` answers ``nil``), from which the template
+  ## has removed the names the table would leave out.
+
 proc lockPinnedProducerGitEnv(): StringTableRef =
   ## The environment of the host ``git`` that fetches and verifies a
   ## lock-pinned producer: the caller's, minus Git's repository-local bindings
@@ -6521,8 +6527,61 @@ proc lockPinnedProducerGitEnv(): StringTableRef =
   ## caller's LD_LIBRARY_PATH to the host git). The engine's other host-tool
   ## calls (``curl``, ``nix``, ``nix-store``) drop them the same way.
   ## A fresh table each call, so this process's environment is never changed.
+  ##
+  ## Inside ``withLockPinnedProducerGitEnvUnset`` the answer is ``nil``:
+  ## ``git`` inherits. The template has already removed the same names from
+  ## this process's environment BY NAME, so the child receives what the table
+  ## would hold, and this process builds no environment table. That is the
+  ## form for code INSIDE A MONITORED EDGE. (On POSIX ``startProcess`` with a
+  ## nil table still walks ``environ`` to build the child's block, which
+  ## io-mon does not record; on Windows the child gets a nil block.) The
+  ## removed names are read by name, so the edge is keyed on them, present
+  ## or absent: an extra re-run when one changes, never a stale result. A copy made with ``envPairs()``
+  ## is an enumeration from this image, which on Windows io-mon records as a
+  ## read of every variable, so the edge would be keyed on the caller's whole
+  ## environment (reprobuild-pm
+  ## ``spec/Filesystem-Policy-And-Observed-Inputs.md``, "Environment Reads
+  ## Inside A Monitored Edge"). This says nothing about what ``git`` itself
+  ## does with what it inherits: ``git`` is not Reprobuild's code, and the
+  ## shim keeps its Windows block expansion for it. Not measured.
+  if lockPinnedProducerGitInherits:
+    return nil
   result = scrubbedGitRepositoryEnv()
   dropLoaderControls(result)
+
+proc unsetLoaderControlsByName(): seq[(string, string)] =
+  ## Remove each ``LoaderControlEnvNames`` entry from THIS process's
+  ## environment, looked up by name, and return what was removed.
+  for key in LoaderControlEnvNames:
+    if existsEnv(key):
+      result.add((key, getEnv(key)))
+      delEnv(key)
+
+proc restoreEnvPairs(saved: openArray[(string, string)]) =
+  for (key, val) in saved:
+    putEnv(key, val)
+
+template withLockPinnedProducerGitEnvUnset(body: untyped) =
+  ## Run ``body`` with the names ``lockPinnedProducerGitEnv`` leaves out of
+  ## its table (Git's repository-local bindings, ``withGitRepositoryEnvUnset``,
+  ## and ``LoaderControlEnvNames``) removed from THIS process's environment by
+  ## name, every lock-pinned producer ``git`` inheriting the rest, and all of
+  ## it put back when ``body`` ends, normally or by an exception. Only for the
+  ## internal helper commands a recipe compile edge runs, which spawn from one
+  ## thread: not thread-safe with respect to other readers and writers of this
+  ## process's environment.
+  var restoreLoaderEnv: seq[(string, string)]
+  let wasInheriting = lockPinnedProducerGitInherits
+  try:
+    restoreLoaderEnv = unsetLoaderControlsByName()
+    withGitRepositoryEnvUnset:
+      lockPinnedProducerGitInherits = true
+      try:
+        body
+      finally:
+        lockPinnedProducerGitInherits = wasInheriting
+  finally:
+    restoreEnvPairs(restoreLoaderEnv)
 
 proc verifyLockPinnedProducerSource(dep: LockedDep;
                                     sourceRoot, consumerRoot: string) =
@@ -6603,8 +6662,14 @@ proc verifyStoreRealisationContent(dep: LockedDep; root: string) =
     refuse("git is not available to verify it")
   var env = lockPinnedProducerGitEnv()
   # A realisation's `.git` is read-only: no index refresh may be attempted.
-  env["GIT_OPTIONAL_LOCKS"] = "0"
-  let status = gitRunSeparated(gitBin, ["-C", root, "status",
+  # Inside a monitored edge `env` is nil (git inherits), so the same is asked
+  # with git's own flag; `--no-optional-locks` sets `GIT_OPTIONAL_LOCKS=0`.
+  var noLocks: seq[string]
+  if env.isNil:
+    noLocks.add("--no-optional-locks")
+  else:
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+  let status = gitRunSeparated(gitBin, noLocks & @["-C", root, "status",
     "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
     "--ignore-submodules=none", "--", ".", ":(exclude).repro"], env)
   if status.code != 0:
@@ -14241,7 +14306,8 @@ var interfaceEdgeSessionResults: Table[string, ProjectInterfaceArtifact]
   ## engine for each would re-validate the same evidence with nothing able to
   ## have changed in between.
 
-proc ensureLockPinnedCatalog*(modulePath, consumerRoot: string): string =
+proc ensureLockPinnedCatalog*(modulePath, consumerRoot: string;
+                              insideMonitoredEdge = false): string =
   ## Provisioning-Contributions.md §Lookup: before compiling a recipe whose
   ## committed repro.lock pins reprobuild-packages, the build engine
   ## materializes that revision under
@@ -14256,6 +14322,14 @@ proc ensureLockPinnedCatalog*(modulePath, consumerRoot: string): string =
   ## the pinned commit stand in for the pin; any other `reprobuild-packages`
   ## beside the recipe or an ancestor is ignored and the pin is materialized.
   ## Returns the checkout root of the materialized catalog, or "" if skipped.
+  ##
+  ## ``insideMonitoredEdge`` is set by the internal helper commands a recipe
+  ## compile edge runs (``compile-provider``, ``extract-interface``). The
+  ## launcher has normally prepared and declared the pin, and the call
+  ## returns before any ``git``. When it has not, the fetch and the
+  ## verification below start ``git`` from the inherited environment with the
+  ## names its table would leave out removed by name, and never from a copy
+  ## of the environment (``withLockPinnedProducerGitEnvUnset``).
   if getEnv(ReprobuildPackagesRootEnv).len > 0:
     return ""
 
@@ -14289,6 +14363,10 @@ proc ensureLockPinnedCatalog*(modulePath, consumerRoot: string): string =
       if dep.name == ReprobuildPackagesRepositoryName and
           not isSelfLockedDep(dep) and dep.coordinates.kind == ckVcs and
           dep.coordinates.revision == selection.revision:
+        if insideMonitoredEdge:
+          withLockPinnedProducerGitEnvUnset:
+            result = fetchLockPinnedProducer(dep, selection.lockDir)
+          return
         return fetchLockPinnedProducer(dep, selection.lockDir)
   except CatchableError as err:
     if err of OSError or err of IOError:
@@ -18030,7 +18108,7 @@ proc runProviderCompileHelper[T](c: T): int =
     # caller did not extract an interface through the CLI first. The parent
     # normally fetched already; this also verifies the cached source pin.
     discard ensureLockPinnedCatalog(absolutePath(modulePath),
-      absolutePath(modulePath).parentDir)
+      absolutePath(modulePath).parentDir, insideMonitoredEdge = true)
     let interfaceFingerprint =
       if interfaceFingerprintArg.len > 0:
         decodeInterfaceFingerprintArg(interfaceFingerprintArg)
@@ -18107,7 +18185,8 @@ proc runInterfaceExtractHelper[T](c: T): int =
       stderr.writeLine("repro interface extract: missing --" & name)
       return 2
   try:
-    discard ensureLockPinnedCatalog(modulePath, consumerRoot)
+    discard ensureLockPinnedCatalog(modulePath, consumerRoot,
+      insideMonitoredEdge = true)
     # ``useExtractionCache = false``: reaching this process at all means the
     # engine already decided the edge must run. Re-asking the narrower
     # text-closure key here could only ever overrule that decision, and it
@@ -34907,9 +34986,12 @@ proc gitObjectFormatOf(repoRoot: string): string =
   ## the VCS-native integrity multihash. Defaults to ``sha1`` when unknown.
   let gitBin = findExe("git")
   if gitBin.len == 0: return "sha1"
+  # Inside ``withLockPinnedProducerGitEnvUnset`` (a monitored edge reaching
+  # the catalog fetch) ``git`` inherits; see ``lockPinnedProducerGitEnv``.
   let r = execCmdEx(quoteShell(gitBin) & " -C " & quoteShell(repoRoot) &
     " rev-parse --show-object-format", options = {poUsePath},
-    env = scrubbedGitRepositoryEnv())
+    env = (if lockPinnedProducerGitInherits: nil
+           else: scrubbedGitRepositoryEnv()))
   if r.exitCode == 0 and r.output.strip().len > 0: r.output.strip()
   else: "sha1"
 
