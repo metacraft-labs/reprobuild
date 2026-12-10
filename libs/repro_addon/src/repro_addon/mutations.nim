@@ -684,6 +684,8 @@
 ##     the polkit reader reads a block whose statement does not advance (a stray ``)`` or ``]``) forever (round 17, F8)
 ## ``polkit-modern-syntax-read``
 ##     the polkit reader reads ES2015+ syntax (``class A extends /"/...``) as it reads ES5 (round 17, F9)
+## ``polkit-es5-gate-unread``
+##     the polkit lexer reads ES2015+ punctuation (``...typeof /"/``) as ES5, and a word after ``..`` as a property (round 17, F10)
 ## ``acls-unchecked``
 ##     a state directory entry with an extended POSIX ACL passes the digest and the backup (round 17, §11.1)
 ## ``verify-skips-declared-attributes``
@@ -2469,6 +2471,7 @@ const
                           "polkit-property-name-as-keyword",
                           "polkit-block-no-progress",
                           "polkit-modern-syntax-read",
+                          "polkit-es5-gate-unread",
                           "acls-unchecked",
                           "verify-skips-declared-attributes",
                           "addon-essential-requirement-allowed",
