@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23003,
-      "suite": 5413
+      "case": 23014,
+      "suite": 5416
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27388,
+      "nim-unittest": 27402,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28416,
+    "itemsTotal": 28430,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23003,
-    "casesAddressableThroughTheSurface": 21681,
+    "caseItemsInCatalog": 23014,
+    "casesAddressableThroughTheSurface": 21692,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22971,
+    "distinctCaseIdentities": 22982,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3498,
-      "compared": 3507,
+      "agree": 3500,
+      "compared": 3509,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3507,
+    "sourcesAddressableThroughTheSurface": 3509,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3515,
-    "trackedStaticCaseCount": 22097
+    "trackedNimSuiteSources": 3517,
+    "trackedStaticCaseCount": 22108
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1153,6 +1153,7 @@
     "libs/repro_dsl_stdlib/tests/t_every_catalog_tarball_arm_declares_a_version.nim",
     "libs/repro_dsl_stdlib/tests/t_every_catalog_tarball_arm_is_enrolled_for_conformance.nim",
     "libs/repro_dsl_stdlib/tests/t_expand_archive_zip_extraction_cost.nim",
+    "libs/repro_dsl_stdlib/tests/t_forced_variant_is_a_hard_constraint.nim",
     "libs/repro_dsl_stdlib/tests/t_go_nix_toolchain_embeds_no_store_paths.nim",
     "libs/repro_dsl_stdlib/tests/t_go_package_extra_binaries_and_static_cgo.nim",
     "libs/repro_dsl_stdlib/tests/t_installed_prefix.nim",
@@ -1844,6 +1845,7 @@
     "libs/repro_selfhost/tests/t_the_provider_compiler_pin_lives_in_the_lock.nim",
     "libs/repro_solver/tests/t_explainer_unsat_core_names_violated_edge.nim",
     "libs/repro_solver/tests/t_unselected_package_is_recorded_as_unselected.nim",
+    "libs/repro_solver/tests/t_variant_encoder_force_is_hard.nim",
     "libs/repro_solver/tests/t_version_encoder_existing_programs_unchanged.nim",
     "libs/repro_solver/tests/t_version_encoder_per_version_deps.nim",
     "libs/repro_solver/tests/t_version_encoder_prefer_newest_is_locally_newest.nim",

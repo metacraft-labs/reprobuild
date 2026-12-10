@@ -53,28 +53,30 @@ suite "variant_encoder: conflicts":
     # 3. Both variants are resolved.
     check sol.assignments.len == 2
 
-  test "conflicts under double-force flips the lower-cost side off":
-    # Priority weights are soft preferences — the integrity
-    # constraint dominates. With both ``nativeTls`` and ``opensslTls``
-    # carrying a ``prForce`` contribution toward ``true``, the
-    # conflict rule means at most one can be ``true``. The solver
-    # picks ONE of the two as ``true`` (tie under #minimize) and
-    # flips the other off; both being ``true`` is the only model
-    # forbidden by the integrity constraint.
+  test "conflicts under double-force is unsatisfiable, not a silent flip":
+    # Priority weights below ``prForce`` are soft preferences that the
+    # integrity constraint dominates; a ``prForce`` is not one of them.
+    # Both ``nativeTls`` and ``opensslTls`` are FORCED to ``true``, and
+    # the conflict rule allows at most one of them to be ``true``. No
+    # model honours both forces, so the solve is unsatisfiable. Picking
+    # one force to drop (the old answer, under a tie in ``#minimize``)
+    # would set a forced value aside without saying so.
     let native = newBoolVariant("nativeTls",
       contributions = [contribution(vpForce, "true")],
       constraints = [conflictsExpr("true", "opensslTls", "true")])
     let openssl = newBoolVariant("opensslTls",
       contributions = [contribution(vpForce, "true")])
-    let sol = solveVariants([native, openssl])
 
-    let n = sol.assignments["nativeTls"]
-    let o = sol.assignments["opensslTls"]
+    var raised = false
+    var core: seq[string] = @[]
+    try:
+      discard solveVariants([native, openssl])
+    except EVariantUnsatisfiable as e:
+      raised = true
+      core = e.unsatCore
 
-    # 1. Both variables resolved.
-    check sol.assignments.len == 2
-    # 2. The conflict forbade the (true, true) joint assignment.
-    check not (n == "true" and o == "true")
-    # 3. At least one is true (clingo prefers higher-priority side
-    #    under #minimize since prForce=1, no-contribution=5).
-    check (n == "true" or o == "true")
+    # 1. No assignment is returned: the forces cannot both hold.
+    check raised
+    # 2. Both forced variants are named among the participants.
+    check "nativeTls" in core
+    check "opensslTls" in core

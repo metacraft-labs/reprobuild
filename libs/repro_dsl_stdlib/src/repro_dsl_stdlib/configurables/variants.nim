@@ -624,8 +624,12 @@ proc buildVariantDecls(ctx: ConfigContext): seq[VariantDecl] =
     let kind = variantKindFor(node.valueKind)
     var contributions: seq[VariantContribution] = @[]
     for c in node.contributions:
+      # The origin names the contribution if the solve fails over it: a
+      # `force` is a hard constraint, and an unsatisfiable core that holds
+      # one says where it was made.
       contributions.add(contribution(priorityToVariantPriority(c.priority),
-        valueToString(c.value)))
+        valueToString(c.value),
+        origin = c.site.file & ":" & $c.site.line & ":" & $c.site.column))
     let locked = lockedValueFor(node.scopeDerivedName, kind)
     var decl: VariantDecl
     case kind

@@ -192,10 +192,11 @@ proc collectUnsatCore(variants: openArray[VariantDecl]): seq[string] =
   ## in at least one constraint expression. Clingo's true unsat-core
   ## enumeration requires the assumption-based interface (M2e); for
   ## M2b we surface the constraint-participating variant set so the
-  ## diagnostic at least narrows the suspect list.
+  ## diagnostic at least narrows the suspect list. A forced variant
+  ## counts: its force is a constraint of the program too.
   var seen: HashSet[string]
   for v in variants:
-    if v.constraints.len > 0:
+    if v.constraints.len > 0 or forcedContributions(v).len > 0:
       if v.name notin seen:
         seen.incl(v.name)
         result.add(v.name)
@@ -390,10 +391,11 @@ proc collectUnifiedUnsatCore(variants: openArray[VariantDecl];
   ## Enumerate the names of every variant and package that participates
   ## in any constraint or dependency edge. Best-effort: clingo's true
   ## unsat-core enumeration is M2e. This at least narrows the suspect
-  ## set the diagnostic surface presents.
+  ## set the diagnostic surface presents. A forced variant counts: its
+  ## force is a constraint of the program too.
   var seen: HashSet[string]
   for v in variants:
-    if v.constraints.len > 0:
+    if v.constraints.len > 0 or forcedContributions(v).len > 0:
       if v.name notin seen:
         seen.incl(v.name)
         result.add(v.name)

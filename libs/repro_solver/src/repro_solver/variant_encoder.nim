@@ -33,6 +33,13 @@
 ##    universe entry; if no default is registered the variant is
 ##    still solvable (any value the cardinality picks is fine) but
 ##    no preference is expressed.
+##
+##    Only the bands below ``prForce`` are preferences. A ``prForce``
+##    contribution ("the value is exactly this") is ALSO emitted as an
+##    integrity constraint, ``:- not variant_assigned("name", "v").``,
+##    so no constraint can trade it away for a better objective: the
+##    forced value is assigned or the program is unsatisfiable
+##    (``encodeForcedValues``).
 ## 4. **Constraint expressions.** The three forms from
 ##    ``Configurable-System.md`` §"Constraint Expressions" lower to
 ##    integrity constraints:
@@ -87,8 +94,20 @@ type
     ## means the encoder prefers contributions with higher priority.
     ## ``value`` is the candidate value as the string the universe
     ## fact carries.
+    ##
+    ## ``vpDefault`` .. ``vpOverride`` are preferences: they reach the
+    ## program as ``#minimize`` weights, which a constraint may overrule.
+    ## ``vpForce`` is not: "the value is exactly this", so it reaches the
+    ## program as an integrity constraint (``encodeForcedValues``) and the
+    ## solve assigns the forced value or is unsatisfiable.
     priority*: VariantPriority
     value*: string
+    origin*: string
+      ## Where the contribution was made (``file:line:column`` of the call
+      ## site), or empty when the caller has none. Never part of the program
+      ## text: it only names the contribution in an unsatisfiable-core
+      ## diagnostic, so two registries that differ in nothing but origins
+      ## encode to the same program.
 
   VariantConstraintKind* = enum
     ## The three constraint forms from ``Configurable-System.md``
@@ -161,9 +180,9 @@ proc newEnumVariant*(name: string; values: openArray[string];
               constraints: @constraints,
               pinnedValue: pinnedValue)
 
-proc contribution*(priority: VariantPriority; value: string):
-                  VariantContribution =
-  VariantContribution(priority: priority, value: value)
+proc contribution*(priority: VariantPriority; value: string;
+                   origin = ""): VariantContribution =
+  VariantContribution(priority: priority, value: value, origin: origin)
 
 proc requiresExpr*(sourceValue, target, targetValue: string): ConstraintExpr =
   ConstraintExpr(kind: crkRequires, sourceValue: sourceValue,
@@ -323,6 +342,51 @@ proc encodePriorityFacts*(v: VariantDecl): string =
                 aspQuote(value) & "\", " & $NoContributionWeight & ").")
   parts.join("\n")
 
+proc forcedContributions*(v: VariantDecl): seq[VariantContribution] =
+  ## The ``vpForce`` contributions that bind ``v``'s solve, in registration
+  ## order: each one is a hard constraint, not a weight.
+  ##
+  ## A LOCK-PINNED variant yields none. Its assignment is already a fact of
+  ## the program, and whether a committed lock that disagrees with a force
+  ## yields to it (the lock is then stale) or conflicts with it is a rule
+  ## still to be stated. Until it is, the pinned case keeps its existing
+  ## behaviour, so the force constraint changes nothing for it.
+  if v.pinnedValue.len > 0:
+    return @[]
+  for c in v.contributions:
+    if c.priority == vpForce:
+      result.add(c)
+
+proc forcedValueRule*(variantName, value: string;
+                      guard = ""): string =
+  ## The integrity constraint that makes ``variantName == value`` hold in
+  ## every model. ``guard`` is the assumption atom the explainer's annotated
+  ## program adds to the body; the solving program passes none.
+  var body = @["not variant_assigned(\"" & aspQuote(variantName) & "\", \"" &
+               aspQuote(value) & "\")"]
+  if guard.len > 0:
+    body.insert(guard, 0)
+  ":- " & body.join(", ") & "."
+
+proc encodeForcedValues*(v: VariantDecl): string =
+  ## Emit one ``forcedValueRule`` per ``vpForce`` contribution of ``v``.
+  ##
+  ## A force used to reach the program only as the strongest ``#minimize``
+  ## weight. A weight is a preference: when a gated ``uses:`` constraint or a
+  ## ``requires:``/``conflicts:`` expression left only the other value
+  ## satisfiable, the optimum was a model WITHOUT the forced value, and the
+  ## solve returned it with nothing to say a force had been set aside. As a
+  ## constraint, the forced value is either assigned or the solve is
+  ## unsatisfiable, and the minimal core names the force beside what
+  ## excludes it. Two forces of different values exclude each other the same
+  ## way. The priority fact stays: it costs nothing once the value is fixed.
+  var parts: seq[string] = @[]
+  for c in forcedContributions(v):
+    let rule = forcedValueRule(v.name, c.value)
+    if rule notin parts:
+      parts.add(rule)
+  parts.join("\n")
+
 # ---------------------------------------------------------------------------
 # Constraint expressions
 # ---------------------------------------------------------------------------
@@ -395,6 +459,9 @@ proc encodeVariants*(variants: openArray[VariantDecl]): string =
     let priorities = encodePriorityFacts(v)
     if priorities.len > 0:
       sections.add(priorities)
+    let forced = encodeForcedValues(v)
+    if forced.len > 0:
+      sections.add(forced)
     let constraints = encodeConstraintExpressions(v)
     if constraints.len > 0:
       sections.add(constraints)

@@ -390,7 +390,7 @@ type
     ## as a solve assumption. When clingo returns the unsat core, the
     ## literal flips back into the annotation via the ``literal`` slot.
     id*: int
-    kind*: string       # "constraint", "depends_on", "version_range",
+    kind*: string       # "constraint", "depends_on", "version_range", "force",
                         # "cross_propagates"
     source*: string     # human-readable origin description
     atomName*: string   # the ASP atom (without arguments quoted)
@@ -479,6 +479,16 @@ proc aspQuoteE(s: string): string =
     of '\\': result.add("\\\\")
     of '"': result.add("\\\"")
     else: result.add(c)
+
+proc gateSuffix(d: DependencyDecl): string =
+  ## `` (when gate==value)`` for a variant-gated ``uses:`` edge, empty for
+  ## an unconditional one, so a core entry says which arm of the recipe it
+  ## is: two arms on the same package differ only in their gates.
+  if d.conditional.isSome:
+    let g = d.conditional.get
+    " (when " & g.variantName & "==" & g.triggerValue & ")"
+  else:
+    ""
 
 proc effectiveValuesE(v: VariantDecl): seq[string] =
   case v.kind
@@ -670,7 +680,7 @@ proc encodeWithAssumptions*(variants: openArray[VariantDecl];
                    rangeAtom & ").")
       let id = registerAnnotation(
         "depends_on",
-        p.name & " -> " & d.name & " " & d.range)
+        p.name & " -> " & d.name & " " & d.range & gateSuffix(d))
       sections.add(externalLine(id))
       var body = newSeq[string]()
       body.add(guardAtom(id))
@@ -697,7 +707,8 @@ proc encodeWithAssumptions*(variants: openArray[VariantDecl];
         sections.add("depends_on(" & parent & ", " & child & ").")
         let id = registerAnnotation(
           "depends_on",
-          p.name & " " & vd.version & " -> " & d.name & " " & d.range)
+          p.name & " " & vd.version & " -> " & d.name & " " & d.range &
+            gateSuffix(d))
         sections.add(externalLine(id))
         var body = @[guardAtom(id), chosen]
         if d.conditional.isSome:
@@ -741,6 +752,25 @@ proc encodeWithAssumptions*(variants: openArray[VariantDecl];
                        "\"), not variant_assigned(\"" &
                        aspQuoteE(c.target) & "\", \"" &
                        aspQuoteE(c.targetValue) & "\").")
+
+  # Forced values (guarded). The solving program states each ``prForce``
+  # contribution as an integrity constraint (``encodeForcedValues``); here
+  # each one is guarded and annotated with the contribution's origin, so a
+  # core that a force takes part in names the force and where it was made,
+  # beside the constraint that excludes the forced value. Annotated LAST so
+  # the ids of every other constraint are unchanged from a program without
+  # forces.
+  for v in allVariants:
+    var emitted: HashSet[string]
+    for c in forcedContributions(v):
+      if c.value in emitted: continue
+      emitted.incl(c.value)
+      var source = v.name & " forced to " & c.value
+      if c.origin.len > 0:
+        source.add(" at " & c.origin)
+      let id = registerAnnotation("force", source)
+      sections.add(externalLine(id))
+      sections.add(forcedValueRule(v.name, c.value, guardAtom(id)))
 
   # Minimize directive — same as M2b.
   if allVariants.len > 0:
