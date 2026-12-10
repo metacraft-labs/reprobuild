@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3560,
+    "nimTestBinaries": 3561,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
-    "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3625
+    "staticallyDetectedRuntimeCompilerFlowTests": 173,
+    "testEntries": 3626
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2047,7 +2047,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2031,
+      "integration": 2032,
       "platform/destructive": 218,
       "pure unit": 912,
       "unclassified": 431
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3560,
+    "nimTestBinaryCount": 3561,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3625
+    "testEntryCount": 3626
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -7672,6 +7672,84 @@
         }
       ],
       "source": "tests/integration/t_l3_build_block_public_interface_tagged_in_provider_mode.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "cc",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "cc",
+            "exported",
+            "f",
+            "host",
+            "src"
+          ],
+          "line": 89,
+          "path": "tests/integration/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "let cc = uncontrolledFindExe(\"cc\")"
+        },
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "cc",
+            "exported",
+            "f",
+            "host",
+            "src"
+          ],
+          "line": 140,
+          "path": "tests/integration/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "requireSuccess(@[cc, \"-shared\", \"-fPIC\", \"-Wl,-soname,libw.so.1\","
+        },
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "cc",
+            "exported",
+            "f",
+            "host",
+            "src"
+          ],
+          "line": 153,
+          "path": "tests/integration/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "requireSuccess(@[cc, \"-o\", f.tool, src, f.prefixA / \"lib\" / \"libw.so.1\","
+        },
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "cc",
+            "exported",
+            "f",
+            "host",
+            "src"
+          ],
+          "line": 159,
+          "path": "tests/integration/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "requireSuccess(@[cc, \"-o\", f.probe, src, f.prefixB / \"lib\" / \"libw.so.1\"],"
+        }
+      ],
+      "source": "tests/integration/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant.nim"
     },
     {
       "class": "integration",
@@ -56890,6 +56968,27 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_home_apply",
+        "repro_local_store",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_launcher_dependency_dirs_do_not_rebind_a_runpath_bound_descendant.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {
