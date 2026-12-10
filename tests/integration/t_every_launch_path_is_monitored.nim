@@ -884,7 +884,36 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
                "endJobLeftovers",
                # Sizing data: copies a completion's memory profile and IO
                # bytes into the finish. Pure, starts nothing.
-               "finishSizing"]),
+               "finishSizing",
+               # Read one by one at runquota `f3ef47f9` (the pin of reprobuild
+               # `agents` `94881260fc`), the exports this audit named after
+               # that pin moved. None starts a process:
+               # * the Windows memory cap: two `SetInformationJobObject`
+               #   calls, two `QueryInformationJobObject` reads, and a
+               #   watcher that starts a THREAD (`CreateThread`) which may
+               #   `TerminateJobObject`, and joins it again;
+               "applyMemoryCapHard", "applyMemoryCapNotification",
+               "readPeakJobMemoryUsed", "readOwnJobMemoryCapLimit",
+               "startMemoryCapWatcher", "stopMemoryCapWatcher",
+               # * a read of the signal dispositions recorded at start-up,
+               #   and a `stat` of `/etc/ld.so.preload`;
+               "inheritedIgnored", "preloadFileSet",
+               # * `waitid(WSTOPPED|WNOHANG)` on a launched child, and the
+               #   pure next-wake computation of the wait loop;
+               "takeStopSignal", "nextWaitMillis",
+               # * the group guard's accessors and pipe reads, and its
+               #   retirement (`kill(SIGKILL)` + `waitpid` of the guard).
+               #   `startGroupGuard` itself FORKS the guard, so it is not
+               #   classified here: it needs a decision of its own;
+               "noGroupGuard", "witnessing", "drainWitness", "reportedSince",
+               "forgetReports", "standDown",
+               # * leftover handling: `prctl(PR_SET_CHILD_SUBREAPER)`, a
+               #   read of the root's macOS tree record, `kill` of the
+               #   living descendants found under `/proc` or `sysctl`, and
+               #   a `waitid`/`waitpid` reap of adopted orphans. They end
+               #   and reap processes and never start one.
+               "becomeSubreaper", "markLeftovers", "endDescendants",
+               "reapAdoptedOrphans"]),
     # THE MODULE THE WHOLE ENUMERATION GOES THROUGH, and the one that was
     # on the capability list with no surface at all. `startDirect` (L1),
     # `offerWithRunQuotaBatch` (L3) and `startGrantedWithRunQuota` (L3b)
@@ -1009,7 +1038,44 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
                "fillWidthPlaceholders", "filledWidth",
                "widthPlaceholderArgv", "withWidthFlag", "grantedSlots",
                "frontierWaitMillis", "initFrontierSizer",
-               "noteGrantedAtOnce", "noteOldestWait", "noteQueuedGrant"]),
+               "noteGrantedAtOnce", "noteOldestWait", "noteQueuedGrant",
+               # Read one by one at reprobuild `agents` `94881260fc`, the
+               # exports this audit named that none of the rows above
+               # covers. None starts a process:
+               # * the suspended-session registry around an inline node
+               #   (`e3d160a570`): a thread-local list of session ids, the
+               #   template that pushes and pops one around its body, and
+               #   the split of the daemon's `leases` inspection (a request
+               #   on the session's EXISTING connection) by those ids;
+               "runQuotaSessionId", "suspendRunQuotaSession",
+               "resumeRunQuotaSession", "suspendedRunQuotaSessionIds",
+               "withRunQuotaSessionSuspended", "splitRunQuotaLeaseHolders",
+               "runQuotaLeaseHolderSplit",
+               # * endpoint failure classification: a `connect` + `close`
+               #   of the default endpoint (`probeRunQuotaEndpoint`, the
+               #   same round trip as `isRunQuotaDaemonReachable`), an
+               #   `lstat` of the endpoint and its directory with
+               #   `getgroups` / `getgrgid` / `getpwuid` lookups
+               #   (`runQuotaMissingGroup`), an env-var read, and pure
+               #   message builders;
+               "classifyRunQuotaFailure", "probeRunQuotaEndpoint",
+               "runQuotaStrictRequested", "runQuotaMissingGroup",
+               "runQuotaMissingGroupHint", "runQuotaDaemonMissingGroupHint",
+               "runQuotaDaemonRefusedHint", "runQuotaFailureHint",
+               "runQuotaFailureReason", "runQuotaEndpointErrorText",
+               "runQuotaUnleasedFallback", "runQuotaSessionRefusedMessage",
+               "runQuotaSelfBlockedMessage",
+               # * `runQuotaSessionUnreachableMessage` builds text; its
+               #   default argument asks the installed locator for a path,
+               #   only to say whether a daemon binary exists. The locator
+               #   itself (`locatedRunQuotaDaemonBinary`) resolves the
+               #   binary a daemon is started as, so it is NOT classified
+               #   here;
+               "runQuotaSessionUnreachableMessage",
+               # * two predicates over a socket path and `RUNQUOTA_SOCKET`,
+               #   the path of the carried-settings file and its removal.
+               "isBesideUserSocket", "sessionUsesUserEndpoint",
+               "carriedSettingsPath", "clearCarriedSettings"]),
     # THE MODULE THE ENGINE NOW HOSTS FROM. Before HM-4 this surface was six
     # names and the engine called none of them; the decomposed host API
     # (IoMon-Decomposed-Host-API DH-2) added seven more, and THIS AUDIT IS
@@ -1882,7 +1948,26 @@ proc evidenceShape(res: ActionResult;
       var contributors: seq[string] = @[]
       for contributor in ev.evidenceProvenance:
         contributors.add $contributor
-      contributors))
+      contributors)),
+    # Two fields `PathSetEvidence` grew after the ones above, named by the
+    # `fieldPairs` coverage assertion in `evidence is identical across
+    # launch paths`. Both are VACUOUS here, stated per field as above:
+    #
+    #   * `renamedAway` — the paths a successful rename moved away. The
+    #     fixture renames nothing, so every path renders `[]`. Rendered so
+    #     the field cannot leave the comparison silently; producing the
+    #     class would mean a rename in `FixtureSource`, whose source path
+    #     Linux's shim ALSO reports as a read (`isRenameSource`) while
+    #     macOS's names it only in the write's detail, so it would move
+    #     `monitorReads` on one platform and not the other.
+    #   * `monitorDefects` — capture-saturation loss details. A healthy
+    #     fixture has none, and the diagnostic pin below requires the
+    #     capture to be healthy, so this renders `[]` on every path. Kept
+    #     verbatim and quoted, exactly as `diagnostics` is: a defect detail
+    #     is not a path, and folding it could conceal one.
+    render("renamedAway", ev.renamedAway),
+    "monitorDefects=[" &
+      ev.monitorDefects.sorted().mapIt(it.escape).join(" ") & "]"
   ].join("\n")
 
 proc shapeList(shape, field: string): seq[string] =

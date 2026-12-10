@@ -30347,15 +30347,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             continue
           let builtinStart = statStart()
           var finished: ActionResult
-          if inlineRunQuotaSessionOpen:
-            # The node runs on this thread, so until it returns this
-            # scheduler polls no grant and reaps no child: its session is
-            # SUSPENDED. A nested engine pass the node runs reads that, and
-            # fails at once rather than wait behind a lease of ours that
-            # cannot be released before it returns (``tickRunQuotaQueue``).
-            withRunQuotaSessionSuspended(inlineRunQuotaSession):
-              finished = executeBuiltinAction(plan.action)
-          else:
+          # The node runs on this thread, so until it returns this
+          # scheduler polls no grant and reaps no child: its session is
+          # SUSPENDED. A nested engine pass the node runs reads that, and
+          # fails at once rather than wait behind a lease of ours that
+          # cannot be released before it returns (``tickRunQuotaQueue``).
+          # With no inline session open there is nothing to suspend: a nil
+          # session makes the suspension a no-op (``suspendRunQuotaSession``
+          # records no id for it, ``resumeRunQuotaSession`` returns at once).
+          # Both cases share this ONE call site, which the launch-path
+          # coverage gate counts as the built-in row (L5,
+          # ``t_every_launch_path_is_monitored``).
+          let suspendedSession =
+            if inlineRunQuotaSessionOpen: inlineRunQuotaSession
+            else: ReproRunQuotaSession(nil)
+          withRunQuotaSessionSuspended(suspendedSession):
             finished = executeBuiltinAction(plan.action)
           finishStat("repro builtin execute", builtinStart)
           if plan.action.kind in NestedPassBuiltinKinds:
