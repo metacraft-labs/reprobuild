@@ -41638,7 +41638,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_g04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_pin_edit.nim",
@@ -41967,6 +41967,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "tests/unit/t_stats_store_status_names_why_capture_is_off.nim",
     binary: "build/test-bin/t_stats_store_status_names_why_capture_is_off",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_unit_g05",
+    singleReason: ""),
+  TestSpec(
+    source: "tests/unit/t_store_daemon_frames_paths_and_requests.nim",
+    binary: "build/test-bin/t_store_daemon_frames_paths_and_requests",
     defines: @[],
     requiresReproBinary: false,
     requiresMonitorShim: false,
