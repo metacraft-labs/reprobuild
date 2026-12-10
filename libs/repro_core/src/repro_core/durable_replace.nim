@@ -117,14 +117,25 @@ proc syncExistingFileDurably*(path: string): bool =
     result = syncFd(fd)
     discard posix.close(fd)
 
-proc writeSyncedFile(path: string; data: pointer; len: int) =
+proc writeSyncedFile(path: string; data: pointer; len: int;
+                     mode: set[FilePermission] = {}) =
   ## Create ``path`` (a fresh temporary file), write the ``len`` bytes at
   ## ``data``, flush and sync it. Raises on any failure.
+  ##
+  ## ``mode``, when not empty, is set while the file is still empty, before
+  ## the first byte is written (POSIX only). Created from the umask, the
+  ## file may be readable by other users, and the text of a private file
+  ## (a ``0600`` shell rc file) must not be, not even until the rename. The
+  ## descriptor already open for writing keeps writing whatever ``mode``
+  ## says.
   var f: File
   if not open(f, extendedPath(path), fmWrite):
     raise newException(IOError, "cannot open '" & path & "' for writing: " &
       osErrorMsg(osLastError()))
   try:
+    when not defined(windows):
+      if mode != {}:
+        setFilePermissions(extendedPath(path), mode)
     if len > 0 and f.writeBuffer(data, len) != len:
       raise newException(IOError, "short write to '" & path & "'")
     f.flushFile()
@@ -157,20 +168,28 @@ proc replaceFileDurablyImpl(dest: string; data: pointer; len: int;
                             mode: set[FilePermission]) =
   let tmp = if tmpPath.len > 0: tmpPath else: durableTempPath(dest)
   try:
-    writeSyncedFile(tmp, data, len)
-    if mode != {}:
-      # Set before the rename, so the file is never visible under ``dest``
-      # without the mode it is meant to have (an executable launcher that
-      # is briefly not executable). POSIX only: on Windows the permission
-      # set maps to the read-only attribute alone.
-      when not defined(windows):
-        setFilePermissions(extendedPath(tmp), mode)
-    elif keepMode and fileExists(extendedPath(dest)):
-      # The rename installs the temporary file's inode, whose mode came from
-      # the umask; a file the user made private (or executable) keeps its
-      # mode only if it is copied onto the new inode before it goes live.
-      setFilePermissions(extendedPath(tmp),
-        getFilePermissions(extendedPath(dest)))
+    # The mode the new file is to have, set on the temporary file before it
+    # holds any byte (`writeSyncedFile`) and so before the rename too:
+    # ``mode`` when given, so the file is never visible under ``dest``
+    # without it (an executable launcher that is briefly not executable);
+    # else, with ``keepMode``, the bits of the file it replaces, because the
+    # rename installs the temporary file's inode, whose mode came from the
+    # umask, and a file the user made private (or executable) keeps its
+    # mode only if it is on the new inode before it goes live. POSIX only:
+    # on Windows the permission set maps to the read-only attribute alone.
+    var finalMode: set[FilePermission] = {}
+    when not defined(windows):
+      if mode != {}:
+        finalMode = mode
+      elif keepMode and fileExists(extendedPath(dest)):
+        finalMode = getFilePermissions(extendedPath(dest))
+    writeSyncedFile(tmp, data, len, finalMode)
+    when defined(windows):
+      # The read-only attribute only, copied as before: the text is not
+      # protected by it, so there is nothing to gain by setting it first.
+      if mode == {} and keepMode and fileExists(extendedPath(dest)):
+        setFilePermissions(extendedPath(tmp),
+          getFilePermissions(extendedPath(dest)))
     renameOver(tmp, dest)
   except CatchableError:
     try: removeFile(extendedPath(tmp))

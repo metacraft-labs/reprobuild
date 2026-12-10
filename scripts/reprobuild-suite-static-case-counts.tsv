@@ -354,6 +354,7 @@ libs/repro_cli_support/tests/t_absence_is_accepted_by_the_judge.nim	nim	2
 libs/repro_cli_support/tests/t_absence_observations.nim	nim	6
 libs/repro_cli_support/tests/t_action_cache_root_resolution.nim	nim	3
 libs/repro_cli_support/tests/t_addon_platform_dispatch.nim	nim	7
+libs/repro_cli_support/tests/t_an_rc_symlink_chain_is_written_at_its_end.nim	nim	3
 libs/repro_cli_support/tests/t_anywhere_plan_digest_covers_what_it_applies.nim	nim	6
 libs/repro_cli_support/tests/t_audit_holds_at_the_gate_rate.nim	nim	3
 libs/repro_cli_support/tests/t_build_phases_reach_a_log.nim	nim	2
