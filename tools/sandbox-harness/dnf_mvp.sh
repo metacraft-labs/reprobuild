@@ -226,6 +226,54 @@ if [ "$no_exec" -eq 0 ] && ! command -v bwrap >/dev/null 2>&1; then
 fi
 
 # ----------------------------------------------------------------------
+# Publication: staging directories and the rename that publishes them.
+# ----------------------------------------------------------------------
+#
+# A prefix or composed tree is a cache hit only once it is complete
+# (tools/multi-distro-harness/README.md, "Publication rule"). Each one is
+# built in a `<final>.tmp-<pid>/` staging directory beside its final name
+# and renamed onto that name only once complete, so a realize that is
+# interrupted (SIGINT, SIGKILL, a host crash), or still running in another
+# process, never leaves a partial directory under the final name. The cache
+# checks look at final names only, so leftover staging directories are
+# ignored. The trap removes the staging directory this process is filling
+# when it exits on an error or a catchable signal; one left by SIGKILL is
+# litter that no realize reads.
+
+staging_dir=''
+remove_staging_dir() {
+  if [ -n "$staging_dir" ]; then
+    rm -rf "$staging_dir"
+  fi
+}
+trap remove_staging_dir EXIT
+trap 'exit 1' HUP INT TERM
+
+# begin_staging <final>: sets staging_dir to a fresh, empty staging
+# directory beside <final>.
+begin_staging() {
+  staging_dir="${1}.tmp-$$"
+  rm -rf "$staging_dir"
+  mkdir -p "$staging_dir"
+}
+
+# publish_staging <final>: renames the complete staging directory onto
+# <final>. `mv -T` is rename(2), atomic within the store's filesystem, and
+# refuses to move the directory INTO an existing <final>. If a concurrent
+# realize published <final> first, its copy wins and this one is discarded:
+# both hold the same content-addressed bytes.
+publish_staging() {
+  if ! mv -T "$staging_dir" "$1" 2>/dev/null; then
+    if [ ! -d "$1" ]; then
+      echo "dnf_mvp: FAIL - could not rename ${staging_dir} onto ${1}" >&2
+      exit 1
+    fi
+    rm -rf "$staging_dir"
+  fi
+  staging_dir=''
+}
+
+# ----------------------------------------------------------------------
 # Step 1: fetch repomd.xml.
 # ----------------------------------------------------------------------
 #
@@ -577,16 +625,22 @@ while IFS="$(printf '\t')" read -r pkg href sha; do
   prefix_data_dir="${prefix_dir}/data"
   rpm_url="${mirror_base}${href}"
   rpm_basename=$(basename "$href")
-  rpm_path="${work_root}/${rpm_basename}"
 
   echo "dnf_mvp:   ${pkg}: ${href} (sha256=${sha})"
   echo "${prefix_dir}" >> "$realized_prefixes_file"
 
-  # Cache: content-addressed prefix already populated.
+  # Cache: a published prefix is complete (see "Publication" above), so
+  # the presence of its `data/` is a cache hit.
   if [ -d "$prefix_data_dir" ]; then
     echo "dnf_mvp:     cache hit at ${prefix_dir}"
     continue
   fi
+
+  # Fetch, verify and unpack inside the staging directory; publish it as
+  # the prefix only once the unpack has succeeded.
+  begin_staging "$prefix_dir"
+  staging_data_dir="${staging_dir}/data"
+  rpm_path="${staging_dir}/${rpm_basename}"
 
   echo "dnf_mvp:     fetching ${rpm_url}"
   if ! curl -sSL -m 600 -o "$rpm_path" "$rpm_url"; then
@@ -603,7 +657,7 @@ while IFS="$(printf '\t')" read -r pkg href sha; do
   fi
   echo "dnf_mvp:     sha256 OK"
 
-  mkdir -p "$prefix_data_dir"
+  mkdir -p "$staging_data_dir"
   # rpm2cpio writes the cpio archive to stdout; pipe into cpio.
   # `-i` extract, `-d` make dirs, `-m` preserve mtime, `--quiet` silent,
   # `-D <dir>` chdir before extracting. `--no-absolute-filenames` is
@@ -613,15 +667,15 @@ while IFS="$(printf '\t')" read -r pkg href sha; do
   # `--no-absolute-filenames` strips leading slashes; on the off chance
   # we hit a busybox/bsd cpio without the flag, the M3 fixture
   # (`hello` + `glibc` on Fedora 39) is hand-vetted clean.
-  if ! ( cd "$prefix_data_dir" && \
+  if ! ( cd "$staging_data_dir" && \
          rpm2cpio "$rpm_path" 2>/dev/null | \
          cpio -idmu --no-absolute-filenames --quiet ); then
     echo "dnf_mvp: FAIL - rpm2cpio|cpio failed for ${pkg}" >&2
-    rm -rf "$prefix_data_dir"
     exit 1
   fi
 
   rm -f "$rpm_path"
+  publish_staging "$prefix_dir"
 done < "$closure_file"
 
 if [ ! -s "$realized_prefixes_file" ]; then
@@ -643,11 +697,13 @@ fi
 compose_digest=$(sort -u "$realized_prefixes_file" | sha256sum | awk '{print $1}')
 composed_root="${store_root}/composed-${compose_digest}"
 
+# Like a prefix, the composed tree is linked into a staging directory and
+# published by renaming it, so an existing `composed-<digest>/` is complete.
 if [ -d "$composed_root" ]; then
   echo "dnf_mvp: step 6 - composed FHS tree cache hit at ${composed_root}"
 else
   echo "dnf_mvp: step 6 - composing FHS tree into ${composed_root}"
-  mkdir -p "$composed_root"
+  begin_staging "$composed_root"
   sorted_prefixes="${work_root}/sorted_prefixes.txt"
   sort -u "$realized_prefixes_file" > "$sorted_prefixes"
   while IFS= read -r prefix; do
@@ -656,23 +712,24 @@ else
       echo "dnf_mvp: FAIL - realized prefix missing data dir: ${prefix}" >&2
       exit 1
     fi
-    ( cd "${prefix}/data" && cp -al . "${composed_root}/" ) || {
+    ( cd "${prefix}/data" && cp -al . "${staging_dir}/" ) || {
       echo "dnf_mvp: FAIL - cp -al compose failed for ${prefix}" >&2
-      rm -rf "$composed_root"
       exit 1
     }
   done < "$sorted_prefixes"
-fi
 
-# Ensure the six FHS roots exist (some .rpms don't populate every root —
-# e.g. a -devel rpm may have no /etc; bwrap --bind refuses missing
-# source paths). Fedora packages also commonly use /usr/lib64 + /usr/sbin
-# inside /usr; those are part of the /usr bind which captures them.
-for sub in usr lib lib64 bin sbin etc; do
-  if [ ! -d "${composed_root}/${sub}" ]; then
-    mkdir -p "${composed_root}/${sub}"
-  fi
-done
+  # Ensure the six FHS roots exist (some .rpms don't populate every root —
+  # e.g. a -devel rpm may have no /etc; bwrap --bind refuses missing
+  # source paths). Fedora packages also commonly use /usr/lib64 + /usr/sbin
+  # inside /usr; those are part of the /usr bind which captures them.
+  for sub in usr lib lib64 bin sbin etc; do
+    if [ ! -d "${staging_dir}/${sub}" ]; then
+      mkdir -p "${staging_dir}/${sub}"
+    fi
+  done
+
+  publish_staging "$composed_root"
+fi
 
 echo "dnf_mvp:   composed FHS tree at ${composed_root}"
 

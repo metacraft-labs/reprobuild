@@ -191,6 +191,54 @@ if [ "$no_exec" -eq 0 ] && ! command -v bwrap >/dev/null 2>&1; then
 fi
 
 # ----------------------------------------------------------------------
+# Publication: staging directories and the rename that publishes them.
+# ----------------------------------------------------------------------
+#
+# A prefix or composed tree is a cache hit only once it is complete
+# (tools/multi-distro-harness/README.md, "Publication rule"). Each one is
+# built in a `<final>.tmp-<pid>/` staging directory beside its final name
+# and renamed onto that name only once complete, so a realize that is
+# interrupted (SIGINT, SIGKILL, a host crash), or still running in another
+# process, never leaves a partial directory under the final name. The cache
+# checks look at final names only, so leftover staging directories are
+# ignored. The trap removes the staging directory this process is filling
+# when it exits on an error or a catchable signal; one left by SIGKILL is
+# litter that no realize reads.
+
+staging_dir=''
+remove_staging_dir() {
+  if [ -n "$staging_dir" ]; then
+    rm -rf "$staging_dir"
+  fi
+}
+trap remove_staging_dir EXIT
+trap 'exit 1' HUP INT TERM
+
+# begin_staging <final>: sets staging_dir to a fresh, empty staging
+# directory beside <final>.
+begin_staging() {
+  staging_dir="${1}.tmp-$$"
+  rm -rf "$staging_dir"
+  mkdir -p "$staging_dir"
+}
+
+# publish_staging <final>: renames the complete staging directory onto
+# <final>. `mv -T` is rename(2), atomic within the store's filesystem, and
+# refuses to move the directory INTO an existing <final>. If a concurrent
+# realize published <final> first, its copy wins and this one is discarded:
+# both hold the same content-addressed bytes.
+publish_staging() {
+  if ! mv -T "$staging_dir" "$1" 2>/dev/null; then
+    if [ ! -d "$1" ]; then
+      echo "apt_mvp: FAIL - could not rename ${staging_dir} onto ${1}" >&2
+      exit 1
+    fi
+    rm -rf "$staging_dir"
+  fi
+  staging_dir=''
+}
+
+# ----------------------------------------------------------------------
 # Step 1: fetch InRelease.
 # ----------------------------------------------------------------------
 #
@@ -380,18 +428,23 @@ while IFS= read -r pkg; do
   prefix_dir="${store_root}/sha256-${sha256}-${pkg}"
   prefix_data_dir="${prefix_dir}/data"
   deb_url="${snapshot_base}/${filename}"
-  deb_path="${work_root}/${pkg}.deb"
 
   echo "apt_mvp:   ${pkg}: ${filename} (size=${size}, sha256=${sha256})"
   echo "${prefix_dir}" >> "$realized_prefixes_file"
 
-  # Cache: if the data dir already exists from a prior run, skip fetch +
-  # unpack. (Content addressing means the same sha256 always yields the
-  # same bytes; presence of `data/` is a stable cache hit signal.)
+  # Cache: a published prefix is complete (see "Publication" above), so
+  # the presence of its `data/` is a cache hit. Content addressing means
+  # the same sha256 always yields the same bytes.
   if [ -d "$prefix_data_dir" ]; then
     echo "apt_mvp:     cache hit at ${prefix_dir}"
     continue
   fi
+
+  # Fetch, verify and unpack inside the staging directory; publish it as
+  # the prefix only once the unpack has succeeded.
+  begin_staging "$prefix_dir"
+  staging_data_dir="${staging_dir}/data"
+  deb_path="${staging_dir}/${pkg}.deb"
 
   echo "apt_mvp:     fetching ${deb_url}"
   if ! curl -sSL -m 300 -o "$deb_path" "$deb_url"; then
@@ -408,24 +461,21 @@ while IFS= read -r pkg; do
   fi
   echo "apt_mvp:     sha256 OK"
 
-  mkdir -p "$prefix_data_dir"
+  mkdir -p "$staging_data_dir"
   case "$unpack_tool" in
     dpkg-deb)
-      if ! dpkg-deb -x "$deb_path" "$prefix_data_dir"; then
+      if ! dpkg-deb -x "$deb_path" "$staging_data_dir"; then
         echo "apt_mvp: FAIL - dpkg-deb -x failed for ${pkg}" >&2
-        rm -rf "$prefix_data_dir"
         exit 1
       fi
       ;;
     ar+tar)
       # .deb is an ar archive of {debian-binary, control.tar.*, data.tar.*}.
       # We only need data.tar.*. Extract via ar then untar the data member.
-      unpack_work="${work_root}/.unpack-${pkg}"
-      rm -rf "$unpack_work"
+      unpack_work="${staging_dir}/unpack"
       mkdir -p "$unpack_work"
       ( cd "$unpack_work" && ar x "$deb_path" ) || {
         echo "apt_mvp: FAIL - ar x failed for ${pkg}" >&2
-        rm -rf "$prefix_data_dir" "$unpack_work"
         exit 1
       }
       data_tar=''
@@ -437,21 +487,19 @@ while IFS= read -r pkg; do
       done
       if [ -z "$data_tar" ]; then
         echo "apt_mvp: FAIL - no data.tar.* member in ${pkg}" >&2
-        rm -rf "$prefix_data_dir" "$unpack_work"
         exit 1
       fi
       # tar -xf auto-detects compression in GNU tar (which is what every
       # target distro ships); for portability with busybox tar we case-
       # decompress.
       case "$data_tar" in
-        *.zst) zstd -dcf "$data_tar" | tar -xf - -C "$prefix_data_dir" ;;
-        *.xz)  xz -dc  "$data_tar" | tar -xf - -C "$prefix_data_dir" ;;
-        *.gz)  gunzip -c "$data_tar" | tar -xf - -C "$prefix_data_dir" ;;
-        *.bz2) bzip2 -dc "$data_tar" | tar -xf - -C "$prefix_data_dir" ;;
-        *)     tar -xf "$data_tar" -C "$prefix_data_dir" ;;
+        *.zst) zstd -dcf "$data_tar" | tar -xf - -C "$staging_data_dir" ;;
+        *.xz)  xz -dc  "$data_tar" | tar -xf - -C "$staging_data_dir" ;;
+        *.gz)  gunzip -c "$data_tar" | tar -xf - -C "$staging_data_dir" ;;
+        *.bz2) bzip2 -dc "$data_tar" | tar -xf - -C "$staging_data_dir" ;;
+        *)     tar -xf "$data_tar" -C "$staging_data_dir" ;;
       esac || {
         echo "apt_mvp: FAIL - data.tar extract failed for ${pkg}" >&2
-        rm -rf "$prefix_data_dir" "$unpack_work"
         exit 1
       }
       rm -rf "$unpack_work"
@@ -459,6 +507,7 @@ while IFS= read -r pkg; do
   esac
 
   rm -f "$deb_path"
+  publish_staging "$prefix_dir"
 done < "$closure_file"
 
 # Sanity: the realized-prefix list should match the closure.
@@ -488,11 +537,13 @@ fi
 compose_digest=$(sort -u "$realized_prefixes_file" | sha256sum | awk '{print $1}')
 composed_root="${store_root}/composed-${compose_digest}"
 
+# Like a prefix, the composed tree is linked into a staging directory and
+# published by renaming it, so an existing `composed-<digest>/` is complete.
 if [ -d "$composed_root" ]; then
   echo "apt_mvp: step 5 - composed FHS tree cache hit at ${composed_root}"
 else
   echo "apt_mvp: step 5 - composing FHS tree into ${composed_root}"
-  mkdir -p "$composed_root"
+  begin_staging "$composed_root"
   # Read sorted prefix list from a tmp file (redirect, not pipe) so an
   # exit inside the loop terminates the script.
   sorted_prefixes="${work_root}/sorted_prefixes.txt"
@@ -505,22 +556,23 @@ else
     fi
     # `cp -al`: hardlink every regular file, descend dirs. `.` so dotfiles
     # at root are included.
-    ( cd "${prefix}/data" && cp -al . "${composed_root}/" ) || {
+    ( cd "${prefix}/data" && cp -al . "${staging_dir}/" ) || {
       echo "apt_mvp: FAIL - cp -al compose failed for ${prefix}" >&2
-      rm -rf "$composed_root"
       exit 1
     }
   done < "$sorted_prefixes"
-fi
 
-# Ensure the six FHS roots exist (some packages don't populate all of
-# them — e.g. a libfoo .deb may have no `/etc`. bwrap --bind refuses if
-# the source path is missing).
-for sub in usr lib lib64 bin sbin etc; do
-  if [ ! -d "${composed_root}/${sub}" ]; then
-    mkdir -p "${composed_root}/${sub}"
-  fi
-done
+  # Ensure the six FHS roots exist (some packages don't populate all of
+  # them — e.g. a libfoo .deb may have no `/etc`. bwrap --bind refuses if
+  # the source path is missing).
+  for sub in usr lib lib64 bin sbin etc; do
+    if [ ! -d "${staging_dir}/${sub}" ]; then
+      mkdir -p "${staging_dir}/${sub}"
+    fi
+  done
+
+  publish_staging "$composed_root"
+fi
 
 echo "apt_mvp:   composed FHS tree at ${composed_root}"
 

@@ -274,6 +274,54 @@ if [ "$no_exec" -eq 0 ] && ! command -v bwrap >/dev/null 2>&1; then
 fi
 
 # ----------------------------------------------------------------------
+# Publication: staging directories and the rename that publishes them.
+# ----------------------------------------------------------------------
+#
+# A prefix or composed tree is a cache hit only once it is complete
+# (tools/multi-distro-harness/README.md, "Publication rule"). Each one is
+# built in a `<final>.tmp-<pid>/` staging directory beside its final name
+# and renamed onto that name only once complete, so a realize that is
+# interrupted (SIGINT, SIGKILL, a host crash), or still running in another
+# process, never leaves a partial directory under the final name. The cache
+# checks look at final names only, so leftover staging directories are
+# ignored. The trap removes the staging directory this process is filling
+# when it exits on an error or a catchable signal; one left by SIGKILL is
+# litter that no realize reads.
+
+staging_dir=''
+remove_staging_dir() {
+  if [ -n "$staging_dir" ]; then
+    rm -rf "$staging_dir"
+  fi
+}
+trap remove_staging_dir EXIT
+trap 'exit 1' HUP INT TERM
+
+# begin_staging <final>: sets staging_dir to a fresh, empty staging
+# directory beside <final>.
+begin_staging() {
+  staging_dir="${1}.tmp-$$"
+  rm -rf "$staging_dir"
+  mkdir -p "$staging_dir"
+}
+
+# publish_staging <final>: renames the complete staging directory onto
+# <final>. `mv -T` is rename(2), atomic within the store's filesystem, and
+# refuses to move the directory INTO an existing <final>. If a concurrent
+# realize published <final> first, its copy wins and this one is discarded:
+# both hold the same content-addressed bytes.
+publish_staging() {
+  if ! mv -T "$staging_dir" "$1" 2>/dev/null; then
+    if [ ! -d "$1" ]; then
+      echo "pacman_mvp: FAIL - could not rename ${staging_dir} onto ${1}" >&2
+      exit 1
+    fi
+    rm -rf "$staging_dir"
+  fi
+  staging_dir=''
+}
+
+# ----------------------------------------------------------------------
 # Step 1: fetch <repo>.db.
 # ----------------------------------------------------------------------
 #
@@ -554,16 +602,22 @@ while IFS="$(printf '\t')" read -r pkg filename sha; do
   prefix_dir="${store_root}/sha256-${sha}-${pkg}"
   prefix_data_dir="${prefix_dir}/data"
   pkg_url="${mirror_base}${filename}"
-  pkg_path="${work_root}/${filename}"
 
   echo "pacman_mvp:   ${pkg}: ${filename} (sha256=${sha})"
   echo "${prefix_dir}" >> "$realized_prefixes_file"
 
-  # Cache: content-addressed prefix already populated.
+  # Cache: a published prefix is complete (see "Publication" above), so
+  # the presence of its `data/` is a cache hit.
   if [ -d "$prefix_data_dir" ]; then
     echo "pacman_mvp:     cache hit at ${prefix_dir}"
     continue
   fi
+
+  # Fetch, verify and unpack inside the staging directory; publish it as
+  # the prefix only once the unpack (and the metadata strip) has succeeded.
+  begin_staging "$prefix_dir"
+  staging_data_dir="${staging_dir}/data"
+  pkg_path="${staging_dir}/${filename}"
 
   echo "pacman_mvp:     fetching ${pkg_url}"
   if ! curl -sSL -m 600 -o "$pkg_path" "$pkg_url"; then
@@ -580,26 +634,23 @@ while IFS="$(printf '\t')" read -r pkg filename sha; do
   fi
   echo "pacman_mvp:     sha256 OK"
 
-  mkdir -p "$prefix_data_dir"
+  mkdir -p "$staging_data_dir"
   case "$extract_tool" in
     tar-zstd)
-      if ! tar --zstd -xf "$pkg_path" -C "$prefix_data_dir"; then
+      if ! tar --zstd -xf "$pkg_path" -C "$staging_data_dir"; then
         echo "pacman_mvp: FAIL - tar --zstd extract failed for ${pkg}" >&2
-        rm -rf "$prefix_data_dir"
         exit 1
       fi
       ;;
     zstd-pipe)
-      if ! zstd -dcf "$pkg_path" | tar -xf - -C "$prefix_data_dir"; then
+      if ! zstd -dcf "$pkg_path" | tar -xf - -C "$staging_data_dir"; then
         echo "pacman_mvp: FAIL - zstd|tar extract failed for ${pkg}" >&2
-        rm -rf "$prefix_data_dir"
         exit 1
       fi
       ;;
     unzstd-pipe)
-      if ! unzstd -c "$pkg_path" | tar -xf - -C "$prefix_data_dir"; then
+      if ! unzstd -c "$pkg_path" | tar -xf - -C "$staging_data_dir"; then
         echo "pacman_mvp: FAIL - unzstd|tar extract failed for ${pkg}" >&2
-        rm -rf "$prefix_data_dir"
         exit 1
       fi
       ;;
@@ -612,12 +663,13 @@ while IFS="$(printf '\t')" read -r pkg filename sha; do
   # before compose. (Pacman itself reads them during install but they
   # never live on the installed system.)
   for meta in .PKGINFO .BUILDINFO .MTREE .INSTALL .CHANGELOG; do
-    if [ -e "${prefix_data_dir}/${meta}" ]; then
-      rm -f "${prefix_data_dir}/${meta}"
+    if [ -e "${staging_data_dir}/${meta}" ]; then
+      rm -f "${staging_data_dir}/${meta}"
     fi
   done
 
   rm -f "$pkg_path"
+  publish_staging "$prefix_dir"
 done < "$closure_file"
 
 if [ ! -s "$realized_prefixes_file" ]; then
@@ -643,11 +695,13 @@ fi
 compose_digest=$(sort -u "$realized_prefixes_file" | sha256sum | awk '{print $1}')
 composed_root="${store_root}/composed-${compose_digest}"
 
+# Like a prefix, the composed tree is linked into a staging directory and
+# published by renaming it, so an existing `composed-<digest>/` is complete.
 if [ -d "$composed_root" ]; then
   echo "pacman_mvp: step 5 - composed FHS tree cache hit at ${composed_root}"
 else
   echo "pacman_mvp: step 5 - composing FHS tree into ${composed_root}"
-  mkdir -p "$composed_root"
+  begin_staging "$composed_root"
   sorted_prefixes="${work_root}/sorted_prefixes.txt"
   sort -u "$realized_prefixes_file" > "$sorted_prefixes"
   while IFS= read -r prefix; do
@@ -658,51 +712,52 @@ else
     fi
     # `cp -al`: hardlink every regular file, descend dirs, preserve
     # symlinks. `.` so dotfiles at root are included.
-    ( cd "${prefix}/data" && cp -al . "${composed_root}/" ) || {
+    ( cd "${prefix}/data" && cp -al . "${staging_dir}/" ) || {
       echo "pacman_mvp: FAIL - cp -al compose failed for ${prefix}" >&2
-      rm -rf "$composed_root"
       exit 1
     }
   done < "$sorted_prefixes"
-fi
 
-# Ensure the six FHS roots exist. On Arch (usr-merged) /bin /sbin /lib
-# /lib64 are typically symlinks to /usr/bin /usr/lib etc.; if the closure
-# doesn't include the `filesystem` package these won't exist. Create
-# them as symlinks if /usr/<sub> exists, else as empty dirs (bwrap --bind
-# refuses missing source paths).
-for sub in usr lib lib64 bin sbin etc; do
-  target_dir="${composed_root}/${sub}"
-  if [ -e "$target_dir" ] || [ -L "$target_dir" ]; then
-    continue
-  fi
-  case "$sub" in
-    bin|sbin)
-      if [ -d "${composed_root}/usr/bin" ]; then
-        ln -s usr/bin "$target_dir"
-      else
+  # Ensure the six FHS roots exist. On Arch (usr-merged) /bin /sbin /lib
+  # /lib64 are typically symlinks to /usr/bin /usr/lib etc.; if the closure
+  # doesn't include the `filesystem` package these won't exist. Create
+  # them as symlinks if /usr/<sub> exists, else as empty dirs (bwrap --bind
+  # refuses missing source paths).
+  for sub in usr lib lib64 bin sbin etc; do
+    target_dir="${staging_dir}/${sub}"
+    if [ -e "$target_dir" ] || [ -L "$target_dir" ]; then
+      continue
+    fi
+    case "$sub" in
+      bin|sbin)
+        if [ -d "${staging_dir}/usr/bin" ]; then
+          ln -s usr/bin "$target_dir"
+        else
+          mkdir -p "$target_dir"
+        fi
+        ;;
+      lib)
+        if [ -d "${staging_dir}/usr/lib" ]; then
+          ln -s usr/lib "$target_dir"
+        else
+          mkdir -p "$target_dir"
+        fi
+        ;;
+      lib64)
+        if [ -d "${staging_dir}/usr/lib" ]; then
+          ln -s usr/lib "$target_dir"
+        else
+          mkdir -p "$target_dir"
+        fi
+        ;;
+      *)
         mkdir -p "$target_dir"
-      fi
-      ;;
-    lib)
-      if [ -d "${composed_root}/usr/lib" ]; then
-        ln -s usr/lib "$target_dir"
-      else
-        mkdir -p "$target_dir"
-      fi
-      ;;
-    lib64)
-      if [ -d "${composed_root}/usr/lib" ]; then
-        ln -s usr/lib "$target_dir"
-      else
-        mkdir -p "$target_dir"
-      fi
-      ;;
-    *)
-      mkdir -p "$target_dir"
-      ;;
-  esac
-done
+        ;;
+    esac
+  done
+
+  publish_staging "$composed_root"
+fi
 
 echo "pacman_mvp:   composed FHS tree at ${composed_root}"
 
