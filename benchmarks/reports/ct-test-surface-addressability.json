@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23567,
-      "suite": 5539
+      "case": 23582,
+      "suite": 5542
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28071,
+      "nim-unittest": 28089,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29106,
+    "itemsTotal": 29124,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23567,
-    "casesAddressableThroughTheSurface": 22239,
+    "caseItemsInCatalog": 23582,
+    "casesAddressableThroughTheSurface": 22254,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23535,
+    "distinctCaseIdentities": 23550,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3548,
-      "compared": 3557,
+      "agree": 3551,
+      "compared": 3560,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3557,
+    "sourcesAddressableThroughTheSurface": 3560,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3565,
-    "trackedStaticCaseCount": 22655
+    "trackedNimSuiteSources": 3568,
+    "trackedStaticCaseCount": 22670
   },
   "schemaVersion": 2,
   "surface": {
@@ -1977,12 +1977,15 @@
     "libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim",
     "libs/repro_workspace_vcs/tests/t_atomic_fast_forward_refuses_unsafe_checkouts_and_restores_failures.nim",
     "libs/repro_workspace_vcs/tests/t_checkout_never_written_through_a_link.nim",
+    "libs/repro_workspace_vcs/tests/t_clone_integrity_classifies_and_describes_findings.nim",
     "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
     "libs/repro_workspace_vcs/tests/t_git_tool_scrubs_repository_env_and_quotes_input_files.nim",
     "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
     "libs/repro_workspace_vcs/tests/t_nested_checkouts_are_found_and_excluded_by_exact_pattern.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
+    "libs/repro_workspace_vcs/tests/t_remote_identity_folds_only_what_names_one_repository.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
+    "libs/repro_workspace_vcs/tests/t_sibling_ignore_block_renders_and_reads_back.nim",
     "libs/repro_workspace_vcs/tests/t_vcs_argv_values_refuse_what_committed_content_cannot_be.nim",
     "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",
     "recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim",

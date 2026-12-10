@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3565,
+    "nimTestBinaries": 3568,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3630
+    "testEntries": 3633
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2047,10 +2047,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2034,
+      "integration": 2036,
       "platform/destructive": 218,
       "pure unit": 912,
-      "unclassified": 433
+      "unclassified": 434
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3565,
+    "nimTestBinaryCount": 3568,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3630
+    "testEntryCount": 3633
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -36926,6 +36926,21 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_clone_integrity_classifies_and_describes_findings",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_clone_integrity_classifies_and_describes_findings.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -37001,6 +37016,21 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_remote_identity_folds_only_what_names_one_repository",
+      "class": "unclassified",
+      "classificationReason": "imports `shared_clones`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_remote_identity_folds_only_what_names_one_repository.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -37012,6 +37042,21 @@
       "source": "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_sibling_ignore_block_renders_and_reads_back",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_sibling_ignore_block_renders_and_reads_back.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
