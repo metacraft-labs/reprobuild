@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3584,
+    "nimTestBinaries": 3585,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 930,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3649
+    "testEntries": 3650
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2107,7 +2107,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2033,
+      "integration": 2034,
       "platform/destructive": 218,
       "pure unit": 930,
       "unclassified": 435
@@ -2342,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3584,
+    "nimTestBinaryCount": 3585,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3649
+    "testEntryCount": 3650
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -43448,6 +43448,23 @@
       "owner": "tests/e2e",
       "requiresReproBinary": true,
       "source": "tests/e2e/dev-env/t_e2e_shell_hook_nushell_activates.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_shell_hook_prompt_inside_active_project_picks_up_an_edit",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/dev-env/t_e2e_shell_hook_prompt_inside_active_project_picks_up_an_edit.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
