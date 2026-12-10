@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23545,
-      "suite": 5539
+      "case": 23569,
+      "suite": 5547
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28049,
+      "nim-unittest": 28081,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29084,
+    "itemsTotal": 29116,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23545,
-    "casesAddressableThroughTheSurface": 22217,
+    "caseItemsInCatalog": 23569,
+    "casesAddressableThroughTheSurface": 22241,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23513,
+    "distinctCaseIdentities": 23537,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3545,
-      "compared": 3554,
+      "agree": 3550,
+      "compared": 3559,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3554,
+    "sourcesAddressableThroughTheSurface": 3559,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3562,
-    "trackedStaticCaseCount": 22633
+    "trackedNimSuiteSources": 3567,
+    "trackedStaticCaseCount": 22657
   },
   "schemaVersion": 2,
   "surface": {
@@ -1393,8 +1393,10 @@
     "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
     "libs/repro_local_store/tests/t_a_corrupt_store_index_is_refused_on_open.nim",
     "libs/repro_local_store/tests/t_a_prefix_an_older_build_named_is_found_where_it_lies.nim",
+    "libs/repro_local_store/tests/t_a_record_from_a_newer_writer_is_recognised.nim",
     "libs/repro_local_store/tests/t_absent_store_inputs_skip_revalidation.nim",
     "libs/repro_local_store/tests/t_action_output_sidecar.nim",
+    "libs/repro_local_store/tests/t_an_observed_variable_set_or_unset_is_a_change.nim",
     "libs/repro_local_store/tests/t_c3_sandbox_manifest.nim",
     "libs/repro_local_store/tests/t_content_keyed_comparison_includes_file_kind.nim",
     "libs/repro_local_store/tests/t_content_table.nim",
@@ -1402,6 +1404,7 @@
     "libs/repro_local_store/tests/t_distinct_realizations_never_share_a_prefix_directory.nim",
     "libs/repro_local_store/tests/t_executed_tool_is_a_bound_input.nim",
     "libs/repro_local_store/tests/t_fingerprint_metadata_classifies_every_posix_entity.nim",
+    "libs/repro_local_store/tests/t_host_bound_entries_are_served_only_on_their_host.nim",
     "libs/repro_local_store/tests/t_host_system_identity.nim",
     "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
     "libs/repro_local_store/tests/t_input_access_sidecar.nim",
@@ -1424,6 +1427,7 @@
     "libs/repro_local_store/tests/t_prefix_owning_path.nim",
     "libs/repro_local_store/tests/t_published_trace_record.nim",
     "libs/repro_local_store/tests/t_published_trace_record_v3.nim",
+    "libs/repro_local_store/tests/t_recorded_outputs_against_the_consulting_action.nim",
     "libs/repro_local_store/tests/t_refresh_restored_outputs.nim",
     "libs/repro_local_store/tests/t_retention_gc.nim",
     "libs/repro_local_store/tests/t_sqlite_smoke.nim",
@@ -1440,6 +1444,7 @@
     "libs/repro_local_store/tests/t_store_root_precedence.nim",
     "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
     "libs/repro_local_store/tests/t_tar_member_listing.nim",
+    "libs/repro_local_store/tests/t_the_package_store_root_is_recognised_in_both_spellings.nim",
     "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
     "libs/repro_local_store/tests/t_win_store_hardlink_cap_falls_back_per_file.nim",
     "libs/repro_local_store/tests/t_windows_host_system_identity_reader.nim",

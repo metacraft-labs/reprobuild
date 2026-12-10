@@ -296,6 +296,27 @@ suite "a record cannot have a directory outside recipe-compiles deleted":
       RecipeCompileCacheHomeDirName / "repro-nimcache-provider"),
       recipeRoot) == ""
 
+  test "a symlink below recipe-compiles makes the directory no record's to delete":
+    when not defined(posix):
+      skip()
+    else:
+      var fx = newFixture("percomp-owned-symlink-")
+      defer: fx.close()
+      let x = fx.runComputation(weakOf("edge-owned-symlink"), "X", "binary-x")
+      let recipeRoot = fx.cache.recipeCompilesRootOf
+      let owned = ownedComputationDir(x, recipeRoot)
+      check owned.len > 0
+      # The identity directory is replaced by a link to a directory elsewhere
+      # that has the same layout: a recursive removal through the link would
+      # act on the target.
+      let target = fx.root / "elsewhere"
+      moveDir(fx.identityDir, target)
+      createSymlink(target, fx.identityDir)
+      check dirExists(owned)
+      check ownedComputationDir(x, recipeRoot) == ""
+      check removeRecordComputationDir(x, recipeRoot) == ""
+      check dirExists(target / extractFilename(owned))
+
   test "evicting a crafted record leaves the directory it names alone":
     var fx = newFixture("percomp-evict-outside-")
     defer: fx.close()

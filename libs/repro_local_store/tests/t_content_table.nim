@@ -111,6 +111,50 @@ suite "content table":
       writeFile(entry, lines.join("\n"))
     check observeFile(file, ffpHybrid).localHash == first.localHash
 
+  test "a modification time within the window before the hash started is not trusted":
+    # The quiescence rule holds for the modification time on its own, not
+    # only through the change time: a file stamped ahead of the clock (an
+    # archive from a host whose clock ran fast) keeps an old change time
+    # while its modification time sits inside the window of a later hash.
+    let file = root / "stamped-ahead.bin"
+    writeFile(file, "stamped by a fast clock")
+    setLastModificationTime(file, getTime() + initDuration(hours = 1))
+    let v = contentVersion(file)
+    if not v.known:
+      skip("this volume offers no file-system version (no change journal)")
+    else:
+      let key = "racy-mtime"
+      # A hash that started one second after the modification time: the
+      # file had not been still for the window when it was hashed.
+      recordContentHash(v, key, "memo", v.mtimeUnixNs + 1_000_000_000'i64)
+      check lookupContentHash(v, key) == ""
+      # Control: the same entry, recorded by a hash that started after the
+      # window had passed, is served, so the miss above is the window's.
+      recordContentHash(v, key, "memo",
+        v.mtimeUnixNs + RacyWindowNs + 1_000_000_000'i64)
+      check lookupContentHash(v, key) == "memo"
+
+  test "a change time within the window before the hash started is not trusted":
+    # On POSIX the version is the change time, which only the kernel moves:
+    # a file whose modification time was put back an hour, but which changed
+    # within the window before the hash started, was not quiescent.
+    when not defined(posix):
+      skip()
+    else:
+      let file = root / "recently-changed.bin"
+      writeFile(file, "changed just now")
+      quiesce(file)
+      let v = contentVersion(file)
+      check v.known
+      let key = "racy-version"
+      let changedNs = int64(v.version)
+      recordContentHash(v, key, "memo", changedNs + 1_000_000_000'i64)
+      check lookupContentHash(v, key) == ""
+      # Control: the same entry, from a hash that started after the window.
+      recordContentHash(v, key, "memo",
+        changedNs + RacyWindowNs + 1_000_000_000'i64)
+      check lookupContentHash(v, key) == "memo"
+
   test "with no root nothing is recorded":
     let file = root / "unrecorded.bin"
     writeFile(file, "x")
