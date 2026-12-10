@@ -519,7 +519,7 @@ libs/repro_core/tests/t_nix_realise_policy.nim	nim	9
 libs/repro_core/tests/t_nix_receipt.nim	nim	6
 libs/repro_core/tests/t_nix_store_calls_are_bounded_behind_the_gc_lock.nim	nim	8
 libs/repro_core/tests/t_nix_store_identity.nim	nim	30
-libs/repro_core/tests/t_nix_store_references_scan.nim	nim	15
+libs/repro_core/tests/t_nix_store_references_scan.nim	nim	16
 libs/repro_core/tests/t_nix_store_roots_large_closure.nim	nim	4
 libs/repro_core/tests/t_normalized_path_folds_absolute_dotdot.nim	nim	13
 libs/repro_core/tests/t_process_close_once.nim	nim	6

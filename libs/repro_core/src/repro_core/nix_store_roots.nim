@@ -232,6 +232,24 @@ proc isStoreNameChar(c: char): bool {.inline.} =
   ## Nix's store path name alphabet (`checkName`, `src/libstore/path.cc`).
   c in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '+', '-', '.', '_', '?', '='}
 
+proc isStoreNameFirstComponentOk(buf: string; nameStart, nameEnd: int):
+    bool {.inline.} =
+  ## Nix's `checkName` (`src/libstore/path.cc`) on the name
+  ## `buf[nameStart ..< nameEnd]`, whose characters are already known to be
+  ## in the name alphabet: a name MAY start with a dot (`.gitignore`,
+  ## `.yarnrc.yml` are real store path names), but it may not be `.` or `..`
+  ## itself, nor have `.` or `..` as its first dash-separated component
+  ## (`.-x`, `..-x`).
+  let nameLen = nameEnd - nameStart
+  if buf[nameStart] != '.':
+    return true
+  if nameLen == 1 or buf[nameStart + 1] == '-':
+    return false
+  if buf[nameStart + 1] == '.' and
+      (nameLen == 2 or buf[nameStart + 2] == '-'):
+    return false
+  true
+
 type StoreRefScanner = object
   prefix: string          ## `<storeDir>/`
   storeDir: string
@@ -282,7 +300,8 @@ proc scanBuffer(s: var StoreRefScanner; buf: string; final: bool): int =
       undecided = i
       break
     let nameLen = nameEnd - nameStart
-    if nameLen >= 1 and nameLen <= NixStoreNameMaxLen and buf[nameStart] != '.':
+    if nameLen >= 1 and nameLen <= NixStoreNameMaxLen and
+        isStoreNameFirstComponentOk(buf, nameStart, nameEnd):
       s.found.incl(s.storeDir & "/" & buf[hashStart ..< nameEnd])
     pos = nameEnd
   if final:

@@ -72,6 +72,37 @@ suite "scanStoreReferences":
     writeFile(dir / "longest.txt", longest & "\n")
     check scan(dir / "longest.txt") == @[longest]
 
+  test "a name may start with a dot, except '.', '..' and their first components":
+    # Nix's `checkName` (src/libstore/path.cc) accepts a name that starts
+    # with a dot: real store paths are named `.gitignore`, `.yarn` and
+    # `.yarnrc.yml`. It rejects only `.` and `..` themselves, and a first
+    # dash-separated component that is `.` or `..` (`.-x`, `..-x`). An
+    # output naming such a path must have it in its scan result, or the GC
+    # root ledger leaves the path unrooted.
+    let dir = createTempDir("repro-store-scan-", "")
+    defer: removeDir(dir)
+    let accepted = @[
+      "/nix/store/" & H1 & "-.gitignore",
+      "/nix/store/" & H2 & "-.yarn",
+      "/nix/store/" & H3 & "-.yarnrc.yml",
+      "/nix/store/" & H1[0 .. 30] & "a-..foo",
+      "/nix/store/" & H2[0 .. 30] & "a-...",
+      "/nix/store/" & H3[0 .. 30] & "a-.x-y"]
+    var text = ""
+    for p in accepted:
+      text.add(p & "\n")
+    writeFile(dir / "dot-names.txt", text)
+    check scan(dir / "dot-names.txt") == accepted.sorted()
+    # A dot-named path cut at the store entry and inside a longer path.
+    writeFile(dir / "dot-subpath.bin", "\0" & accepted[0] & "/sub/file\0")
+    check scan(dir / "dot-subpath.bin") == @[accepted[0]]
+    var rejected = ""
+    for name in [".", "..", ".-x", "..-x", ".-", "..-"]:
+      rejected.add("/nix/store/" & H1 & "-" & name & "\n")
+      rejected.add("/nix/store/" & H2 & "-" & name & "/lib/x\0")
+    writeFile(dir / "dot-rejected.txt", rejected)
+    check scan(dir / "dot-rejected.txt").len == 0
+
   test "a path cut by the chunk boundary is found whole at every offset":
     let dir = createTempDir("repro-store-scan-", "")
     defer: removeDir(dir)
