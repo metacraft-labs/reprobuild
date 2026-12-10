@@ -290,7 +290,10 @@ proc cargo_package*(srcDir = "src";
     for (k, _) in env:
       if k == "RUSTC": recipeRustc = true
     if not recipeRustc:
-      let component = rustStdComponent(target)   # refuses an uncatalogued target
+      # The component of the release the package's `rustc` / `cargo` ranges
+      # select (refused by name when none does); refuses an uncatalogued
+      # target.
+      let component = rustStdComponent(target, rustStdReleaseFor(pkgName))
       # The sysroot edge is specified for Linux targets only (Rust.md
       # "Cross-compiling"). The catalog also carries the Windows `gnullvm`
       # components, for the target-keyed tool-profile realization, but the

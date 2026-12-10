@@ -36,11 +36,11 @@
 ## table carries one row per target for each release ``rustc.nim`` offers
 ## (``rust_toolchain_pins.RustReleases``), and the sysroot edge refuses a
 ## host ``rustc --version`` that differs from the component it merges.
-## ``RustStdVersion`` is the default release, the one the sysroot edge
-## merges: ``cargo_package`` emits that edge before any ``uses:`` range is
-## resolved, so it cannot follow a recipe onto another release yet, and a
-## cross build whose ``rustc`` resolves to one is refused by the merge,
-## naming both versions.
+## ``RustStdVersion`` is the default release. The sysroot edge merges the
+## release the recipe's ``rustc`` and ``cargo`` ranges select, the first in
+## ``RustReleases`` order they admit, which is the default unless a floor
+## excludes it (``rust_target_sysroot.rustStdReleaseFor``); a range no
+## release satisfies is refused by name when the edge is emitted.
 
 import repro_project_dsl
 import repro_dsl_stdlib/packages_schema

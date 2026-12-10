@@ -37,12 +37,27 @@
 ##   host `rustc --version` that is not the component's version, because a
 ##   standard library built by one rustc is not loadable by another, and it
 ##   proves the result by asking the merged rustc for the target's libdir.
+##
+## ## Which release
+##
+## The catalog offers more than one Rust release (`RustReleases`), and the
+## host `rustc` and `cargo` a build realizes are the first release, in the
+## catalog's order (default first), that the recipe's `uses:` ranges admit.
+## Both edges merge the component of that same release
+## (`rustStdReleaseFor`): the owning package's `rustc` and `cargo` ranges,
+## from its `nativeBuildDeps:` and `buildDeps:` blocks, are read when the
+## edges are emitted. One release carries both tools, so it has to satisfy
+## both ranges; when none does, emission refuses by name, naming the ranges
+## and the releases offered, instead of merging a component the realized
+## rustc cannot load.
 
 import std/[os, strutils]
 
 import repro_project_dsl
+import repro_solver/version_constraints
 
 import ../packages/rust_std
+import ../rust_toolchain_pins
 export rust_std
 
 const
@@ -73,6 +88,58 @@ proc rustStdFetchActionId*(packageName, triple: string): string =
 
 proc rustSysrootActionId*(packageName, triple: string): string =
   "rust-sysroot-" & sanitizedIdPart(packageName & "-" & triple)
+
+proc rustToolchainRanges*(packageName: string): seq[string] =
+  ## The `rustc` and `cargo` constraints `packageName` declares in its
+  ## `nativeBuildDeps:` and `buildDeps:` blocks, as written (`"cargo >=1.95"`),
+  ## in declaration order. An entry gated on a variant arm is left out: which
+  ## arm is taken is not known when the edges are emitted.
+  for pkg in registeredPackages():
+    if pkg.packageName != packageName:
+      continue
+    for use in pkg.nativeBuildDeps & pkg.toolUses:
+      if use.gateVariant.len > 0:
+        continue
+      let raw = use.rawConstraint.strip()
+      if dependencyNameFromConstraint(raw) in ["rustc", "cargo"] and
+          raw notin result:
+        result.add(raw)
+
+proc rustStdReleaseFor*(packageName: string): string =
+  ## The release whose standard library a cross build of `packageName`
+  ## merges: the first of `RustReleases` (the default first, the order tool
+  ## selection takes them in) whose version satisfies every `rustc` and
+  ## `cargo` range the package declares. The default release when it
+  ## declares none. A `ValueError` naming the package, its ranges and the
+  ## releases offered when no release satisfies them all.
+  let constraints = rustToolchainRanges(packageName)
+  var ranges: seq[SemverRange] = @[]
+  for raw in constraints:
+    let range = raw[dependencyNameFromConstraint(raw).len .. ^1].strip()
+    if range.len == 0:
+      continue
+    try:
+      ranges.add(parseSemverRange(range))
+    except ESemverParse as e:
+      raise newException(ValueError, "rust-std: package '" & packageName &
+        "' declares '" & raw & "', whose range is not a version range: " &
+        e.msg)
+  var offered: seq[string] = @[]
+  for release in RustReleases:
+    offered.add(release.version)
+    var admitted = true
+    for range in ranges:
+      if not satisfies(parseSemver(release.version), range):
+        admitted = false
+        break
+    if admitted:
+      return release.version
+  raise newException(ValueError, "rust-std: no Rust release satisfies " &
+    "every toolchain range package '" & packageName & "' declares (" &
+    constraints.join(", ") & "); offered: " & offered.join(", ") &
+    ". A cross build merges the target standard library of the one " &
+    "release its rustc and cargo are realized from, so that release must " &
+    "satisfy both ranges.")
 
 proc q(value: string): string =
   "'" & value.replace("'", "'\\''") & "'"
@@ -132,8 +199,9 @@ proc emitRustStdFetchAction*(projectRoot, packageName, triple: string):
     BuildActionDef =
   ## The fetch edge (see the header). The archive lands in the project's
   ## fetch scratch, keyed by its digest, and is extracted into
-  ## `rustStdExtractDir`.
-  let c = rustStdComponent(triple)
+  ## `rustStdExtractDir`. The component is that of `packageName`'s
+  ## release (`rustStdReleaseFor`).
+  let c = rustStdComponent(triple, rustStdReleaseFor(packageName))
   let url = rustStdUrl(c)
   let scratch = projectRoot / ".repro/fetch"
   createDir(scratch)
@@ -171,8 +239,9 @@ proc emitRustTargetSysrootAction*(projectRoot, packageName, triple: string;
                                   fetch: BuildActionDef): BuildActionDef =
   ## The merge edge (see the header), ordered after `fetch` through its
   ## stamp. Its declared output is the sysroot directory, so a cargo edge
-  ## that reads it orders after it by depending on it.
-  let c = rustStdComponent(triple)
+  ## that reads it orders after it by depending on it. It merges the
+  ## component of `packageName`'s release and demands a host rustc of it.
+  let c = rustStdComponent(triple, rustStdReleaseFor(packageName))
   let sysroot = rustTargetSysrootDir(projectRoot, triple)
   let script = rustSysrootMergeScript(c.version, triple,
     rustStdExtractDir(projectRoot, triple), sysroot)

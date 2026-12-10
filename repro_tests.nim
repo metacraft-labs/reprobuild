@@ -8005,6 +8005,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_dsl_stdlib_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_rust_std_follows_selected_rustc.nim",
+    binary: "build/test-bin/t_rust_std_follows_selected_rustc",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let dir = getTempDir() / (\"t_rust_std_follows_\" & $getCurren..."),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_rust_windows_arm64_tarball_arms.nim",
     binary: "build/test-bin/t_rust_windows_arm64_tarball_arms",
     defines: @[],
