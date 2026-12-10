@@ -15762,7 +15762,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_bundle/tests/t_repro_bundle_halves.nim",
       "sourceSuiteCount": 20,
-      "staticCaseCount": 47,
+      "staticCaseCount": 48,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

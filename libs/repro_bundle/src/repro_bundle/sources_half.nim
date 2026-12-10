@@ -443,9 +443,9 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## its archive and the directories already on disk that the unpacked
   ## members lie beneath are checked (steps 4.1–4.3); the part hashes
   ## cannot stand in for that, because the manifest that names them is not
-  ## signed (§9). Tar is given the checkout names exactly as those checks
-  ## read them, and the restore's own writes follow no symlink below the
-  ## workspace (`writeBeneath`).
+  ## signed (§9). Tar is given the workspace's directory and the checkout
+  ## names exactly as those checks read them, and the restore's own writes
+  ## follow no symlink below the workspace (`writeBeneath`).
   let ws = normalizedPath(absolutePath(workspaceDir))
   let parent = ws.parentDir
   let name = checkSourcesDeclarations(h)
@@ -501,25 +501,26 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
       " --transform=" & quoteShell("flags=rh;s,^[^/]*," & target & ",")
     else: "")
   # After `--`, so that tar reads a member that starts with `-` as a name.
-  # GNU tar decodes a backslash sequence such as `\142` in a member
-  # argument by default (`--unquote`), which would turn the checkout
-  # `a\142` into `ab`: a directory `unpacked` above never held, so steps
-  # 4.2 and 4.3 never looked at what tar then wrote. `--no-unquote` passes
-  # each name as written, and the other three options state the rest of
-  # the match `within` makes (literal, from the start, case-sensitive)
-  # whatever TAR_OPTIONS carries, so tar unpacks exactly the members
-  # checked.
+  # The three options before it state the match `within` makes (literal,
+  # from the start, case-sensitive) whatever TAR_OPTIONS carries, so tar
+  # unpacks exactly the members checked.
   var memberArgs = ""
   if members.len > 0:
-    memberArgs = " --no-unquote --no-wildcards --anchored --no-ignore-case --"
+    memberArgs = " --no-wildcards --anchored --no-ignore-case --"
   for m in members: memberArgs.add(" " & quoteShell(m))
+  # GNU tar decodes a backslash sequence such as `\142` in each name it is
+  # given (`--unquote`, the default), the directory after `-C` included:
+  # the checkout `a\142` would select `ab`, a directory `unpacked` above
+  # never held, and the workspace `q\142/ws` would be unpacked into
+  # `qb/ws`, which nothing here looked at. `--no-unquote` keeps every name
+  # after it as written, so it comes first.
   # The member checks confine where tar writes, not the modes it applies:
   # no special bit, no group or world write, no owner (§7 step 4.4).
   let command = "set -o pipefail; " & ExtractModeShell & "(" &
     quoteShell(requireExe("zstd")) & " -q -dc --long=" & $ZstdWindowLog &
-    " - | " & quoteShell(requireExe("tar")) & " -C " & quoteShell(parent) &
-    ExtractModeOptions & " --skip-old-files" & transform & " -xf -" &
-    memberArgs & ") >" &
+    " - | " & quoteShell(requireExe("tar")) & " --no-unquote -C " &
+    quoteShell(parent) & ExtractModeOptions & " --skip-old-files" &
+    transform & " -xf -" & memberArgs & ") >" &
     quoteShell(errPath) & " 2>&1"
   if rootIsCheckout and members.len == 0:
     discard

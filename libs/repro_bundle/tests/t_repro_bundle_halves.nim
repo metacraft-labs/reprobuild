@@ -1705,6 +1705,45 @@ suite "a sources half restore stays inside its workspace":
       check readFile(ws2 / "a\\142" / "g") == "planted\n"
       check not fileExists(ws2 / "README")
       check treeOf(outside).len == 0
+      # TAR_OPTIONS comes before the options the restore passes, so asking
+      # there for wildcards, unanchored or case-blind matching selects
+      # nothing more: the checkout `LIB` is `ws/LIB` alone, not the link
+      # `ws/lib`.
+      let (cased, casedDir) = craftedHalf(top, "options", "ws", [".", "LIB"],
+        [], addAs("ws/README", "ws/LIB/f", "ws/lib/f"))
+      let ws3 = top / "restore-options" / "ws"
+      createDir(ws3 / ".git")
+      createSymlink(outside, ws3 / "lib")
+      let had = existsEnv("TAR_OPTIONS")
+      let saved = getEnv("TAR_OPTIONS")
+      var msg3 = ""
+      putEnv("TAR_OPTIONS", "--wildcards --no-anchored --ignore-case")
+      try:
+        msg3 = refusal(cased, casedDir, ws3)
+      finally:
+        if had: putEnv("TAR_OPTIONS", saved)
+        else: delEnv("TAR_OPTIONS")
+      check msg3 == ""
+      check fileExists(ws3 / "LIB" / "f")
+      check treeOf(outside).len == 0
+
+  test "the workspace directory reaches tar as written":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      # Decoded, the workspace `q\142/ws` is `qb/ws`: tar would unpack beside
+      # the directory every check looked at, whole or members-only.
+      let (h, dir) = craftedHalf(top, "workspace", "ws", [".", "lib"], [],
+        addAs("ws/README", "ws/lib/a"))
+      for (label, membersOnly) in [("q", false), ("r", true)]:
+        let ws = top / (label & "\\142") / "ws"
+        let decoded = top / (label & "b")
+        createDir(decoded)
+        if membersOnly: createDir(ws / ".git")
+        check refusal(h, dir, ws) == ""
+        check fileExists(ws / "lib" / "a")
+        check fileExists(ws / "README") != membersOnly
+        check fileExists(ws / SourcesMarker)
+        check treeOf(decoded).len == 0
 
   test "a declared path in a .git directory is refused in any letter case":
     if not haveTools: skip("tar and zstd are needed")
