@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23575,
-      "suite": 5540
+      "case": 23603,
+      "suite": 5548
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28080,
+      "nim-unittest": 28116,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29115,
+    "itemsTotal": 29151,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -528,22 +528,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23575,
-    "casesAddressableThroughTheSurface": 22247,
+    "caseCoveragePercent": 98.17,
+    "caseItemsInCatalog": 23603,
+    "casesAddressableThroughTheSurface": 22275,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23543,
+    "distinctCaseIdentities": 23571,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3545,
-      "compared": 3554,
+      "agree": 3547,
+      "compared": 3556,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3554,
+    "sourcesAddressableThroughTheSurface": 3556,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3562,
-    "trackedStaticCaseCount": 22663
+    "trackedNimSuiteSources": 3564,
+    "trackedStaticCaseCount": 22691
   },
   "schemaVersion": 2,
   "surface": {
@@ -1588,6 +1588,7 @@
     "libs/repro_peer_cache/tests/t_peer_cache_codec_and_registry_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_connection_pool_eviction_lru.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_cuckoo_and_cidr_edges.nim",
+    "libs/repro_peer_cache/tests/t_peer_cache_disk_and_snapshot_blob_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_ecdsa_signed_advertisement_tamper_rejection.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_fetch_corrupted_payload_rejected.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_fetch_loopback_round_trip.nim",
@@ -1597,6 +1598,7 @@
     "libs/repro_peer_cache/tests/t_peer_cache_loopback_three_peer_discovery.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_memo_codec_round_trip.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_memo_store_and_workspace_rebase.nim",
+    "libs/repro_peer_cache/tests/t_peer_cache_memo_store_edges.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_metrics_prometheus_format.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_mint_cert_ca_signed_chain.nim",
     "libs/repro_peer_cache/tests/t_peer_cache_mint_cert_self_signed_round_trip.nim",

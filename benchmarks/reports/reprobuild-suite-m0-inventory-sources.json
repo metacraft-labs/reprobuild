@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3562,
+    "nimTestBinaries": 3564,
     "pureUnitConsolidationGroups": 107,
-    "pureUnitTests": 913,
+    "pureUnitTests": 915,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3627
+    "testEntries": 3629
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -914,7 +914,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 4,
+      "count": 5,
       "defines": [],
       "dependencyShape": [
         "repro_peer_cache"
@@ -924,6 +924,7 @@
         "libs/repro_peer_cache/tests/t_evidence_store_receipts_and_key_separation.nim",
         "libs/repro_peer_cache/tests/t_peer_cache_cuckoo_and_cidr_edges.nim",
         "libs/repro_peer_cache/tests/t_peer_cache_memo_codec_round_trip.nim",
+        "libs/repro_peer_cache/tests/t_peer_cache_memo_store_edges.nim",
         "libs/repro_peer_cache/tests/t_peer_cache_private_scalar_range.nim"
       ],
       "targetOs": "soAny"
@@ -2050,7 +2051,7 @@
       "graph-fixture": 33,
       "integration": 2031,
       "platform/destructive": 218,
-      "pure unit": 913,
+      "pure unit": 915,
       "unclassified": 432
     },
     "graphOwnedTestArtifacts": [
@@ -2283,9 +2284,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3562,
+    "nimTestBinaryCount": 3564,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3627
+    "testEntryCount": 3629
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -29604,6 +29605,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_peer_cache_disk_and_snapshot_blob_edges",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_workspace_snapshot"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": false,
+      "source": "libs/repro_peer_cache/tests/t_peer_cache_disk_and_snapshot_blob_edges.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_peer_cache_ecdsa_signed_advertisement_tamper_rejection",
       "class": "unclassified",
       "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
@@ -29757,6 +29776,23 @@
       "source": "libs/repro_peer_cache/tests/t_peer_cache_memo_store_and_workspace_rebase.nim",
       "sourceSuiteCount": 5,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_peer_cache_memo_store_edges",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": false,
+      "source": "libs/repro_peer_cache/tests/t_peer_cache_memo_store_edges.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
