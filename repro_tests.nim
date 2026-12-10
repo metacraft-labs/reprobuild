@@ -11245,6 +11245,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_multihash_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_multihash/tests/t_multihash_typed_tree_frames.nim",
+    binary: "build/test-bin/t_multihash_typed_tree_frames",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_multihash_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_nimble_fetch/tests/t_gzip_member_is_checked_whole.nim",
     binary: "build/test-bin/t_gzip_member_is_checked_whole",
     defines: @["ssl"],
