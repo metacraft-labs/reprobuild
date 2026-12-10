@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3560,
+    "nimTestBinaries": 3563,
     "pureUnitConsolidationGroups": 107,
     "pureUnitTests": 912,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3625
+    "testEntries": 3628
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2047,10 +2047,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2031,
+      "integration": 2032,
       "platform/destructive": 218,
       "pure unit": 912,
-      "unclassified": 431
+      "unclassified": 433
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2282,9 +2282,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3560,
+    "nimTestBinaryCount": 3563,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3625
+    "testEntryCount": 3628
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -36896,6 +36896,21 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_checkout_never_written_through_a_link",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_checkout_never_written_through_a_link.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -36907,6 +36922,21 @@
       "source": "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_git_tool_scrubs_repository_env_and_quotes_input_files",
+      "class": "unclassified",
+      "classificationReason": "spawns a subprocess",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_git_tool_scrubs_repository_env_and_quotes_input_files.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36952,6 +36982,21 @@
       "source": "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_vcs_argv_values_refuse_what_committed_content_cannot_be",
+      "class": "unclassified",
+      "classificationReason": "imports `vcs_argv_values`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_vcs_argv_values_refuse_what_committed_content_cannot_be.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

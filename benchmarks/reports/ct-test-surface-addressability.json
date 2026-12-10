@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23534,
-      "suite": 5534
+      "case": 23551,
+      "suite": 5537
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28033,
+      "nim-unittest": 28053,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29068,
+    "itemsTotal": 29088,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23534,
-    "casesAddressableThroughTheSurface": 22206,
+    "caseItemsInCatalog": 23551,
+    "casesAddressableThroughTheSurface": 22223,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23502,
+    "distinctCaseIdentities": 23519,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3543,
-      "compared": 3552,
+      "agree": 3546,
+      "compared": 3555,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3552,
+    "sourcesAddressableThroughTheSurface": 3555,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3560,
-    "trackedStaticCaseCount": 22622
+    "trackedNimSuiteSources": 3563,
+    "trackedStaticCaseCount": 22639
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1975,10 +1975,13 @@
     "libs/repro_tool_profiles/tests/t_zip_extraction_cost_does_not_scale_with_progress_records.nim",
     "libs/repro_workspace_snapshot/tests/t_manifest_validation_and_tree_id.nim",
     "libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim",
+    "libs/repro_workspace_vcs/tests/t_checkout_never_written_through_a_link.nim",
     "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
+    "libs/repro_workspace_vcs/tests/t_git_tool_scrubs_repository_env_and_quotes_input_files.nim",
     "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
+    "libs/repro_workspace_vcs/tests/t_vcs_argv_values_refuse_what_committed_content_cannot_be.nim",
     "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",
     "recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim",
     "recipes/packages/source/alsa-lib/test_alsa_lib_source.nim",
