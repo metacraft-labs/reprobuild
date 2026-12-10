@@ -1288,6 +1288,7 @@ libs/repro_remix/tests/t_remix_manifest_canonical_roundtrip_and_identity.nim	nim
 libs/repro_remix/tests/t_remix_manifest_field_rules.nim	nim	20
 libs/repro_remix/tests/t_remix_negative_safety_blocks_all_install_paths.nim	nim	7
 libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim	nim	8
+libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim	nim	10
 libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim	nim	2
 libs/repro_remix_registry/tests/t_remix_fixture_ecosystem_states.nim	nim	1
 libs/repro_remix_registry/tests/t_remix_registry_boundary_and_authorship.nim	nim	5

@@ -1,0 +1,233 @@
+## Edge cases of the transparency log, signed statements and key logs.
+##
+## Complements the end-to-end signature/transparency/revocation test with
+## the boundaries it does not reach: inclusion proofs bound to their tree
+## size, consistency proofs bound to the earlier root, log leaves that
+## commit to the exact signed bytes, quorum restricted to policy
+## statements, checkpoint order, equivocation evidence that needs two
+## different roots, and key-log histories (activation position, roles,
+## no re-adding a key the principal already held).
+##
+## Real ECDSA keys, real key-log chains and the in-memory `MerkleLog`.
+
+import std/unittest
+
+import repro_remix
+import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
+
+proc d32(seed: byte): Digest32 =
+  for i in 0 ..< 32: result[i] = seed xor byte(i)
+
+proc kid(k: PeerKeypair): Digest32 = Digest32(keyIdOf(k))
+
+proc refusal(f: proc ()): string =
+  try:
+    f()
+    "accepted"
+  except RemixError as e:
+    $e.reason
+
+# --- the world -------------------------------------------------------------
+
+type World = object
+  log: MerkleLog
+  records: seq[seq[byte]] # envelope bytes by position
+
+let logKey = generateKeypair()
+let policyA = generateKeypair()
+let policyB = generateKeypair()
+let policyC = generateKeypair()
+let trust = TrustConfig(logKeys: @[kid(logKey)],
+  policyKeys: @[kid(policyA), kid(policyB), kid(policyC)], policyThreshold: 2)
+
+proc logRecord(w: var World; env: Envelope): uint64 =
+  let bytes = encodeEnvelope(env)
+  let pos = w.log.append(logLeaf(env.recordKind, envelopeIdentity(env), bytes))
+  w.records.add bytes
+  uint64(pos)
+
+proc checkpoint(w: World; size = -1; key = logKey): Envelope =
+  let n = (if size < 0: w.log.size else: size)
+  result = newStatementEnvelope(Statement(kind: skLogCheckpoint,
+    subjectKind: sbLog, subject: kid(key), treeSize: uint64(n),
+    rootHash: w.log.root(n)))
+  result.signEnvelope(key)
+
+proc release(name: string; signer: PeerKeypair): Envelope =
+  let m = Manifest(remixName: "u/" & name, version: "1.0.0",
+    intent: "Release " & name & ".", license: "MIT",
+    targets: @[Target(original: OriginalRef(package: "firefox",
+      interfaceFingerprint: d32(1), catalogWorkspace: "reprobuild-packages",
+      catalogRemote: "https://github.com/metacraft-labs/reprobuild-packages",
+      catalogRevision: "0123456789abcdef0123456789abcdef01234567",
+      catalogInterfaceArtifact: d32(2)), constraintKind: ckExactFingerprint)],
+    authors: @[kid(signer)])
+  result = newManifestEnvelope(m)
+  result.signEnvelope(signer)
+
+proc logged(w: World; pos: uint64; cp: Envelope): LoggedRecord =
+  let size = int(decodeStatement(cp.body).treeSize)
+  LoggedRecord(envelopeBytes: w.records[pos], index: pos,
+               proof: w.log.inclusionProof(int(pos), size))
+
+proc decide(w: World; pos: uint64; principals: seq[Principal]): Decision =
+  let cp = w.checkpoint()
+  acceptRelease(AcceptanceInput(release: w.logged(pos, cp), checkpoint: cp,
+    principals: principals), trust)
+
+proc keyEntries(w: var World; envs: seq[Envelope]): seq[(Envelope, uint64)] =
+  for e in envs:
+    result.add (e, w.logRecord(e))
+
+proc genesisOf(k: PeerKeypair; roles: set[Role] = {roleAuthor}): Envelope =
+  entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
+    publicKey: @(k.publicKey), roles: roles), @[k])
+
+proc policyStatement(kind: StatementKind; signers: seq[PeerKeypair]): Envelope =
+  result = newStatementEnvelope(Statement(kind: kind,
+    subjectKind: sbRelease, subject: d32(7), scope: @["block"]))
+  for s in signers: result.signEnvelope(s)
+
+suite "Remix transparency log — proof edges":
+
+  test "an inclusion proof for a smaller tree does not verify a larger claimed size":
+    var log: MerkleLog
+    for i in 0 ..< 5: discard log.append(@[byte(i)])
+    let proof4 = log.inclusionProof(0, 4)
+    check verifyInclusion(log.leaves[0], 0, 4, proof4, log.root(4))
+    check not verifyInclusion(log.leaves[0], 0, 5, proof4, log.root(4))
+    # A lone leaf is the root of a one-leaf tree, not of a two-leaf tree.
+    check verifyInclusion(log.leaves[0], 0, 1, @[], log.leaves[0])
+    check not verifyInclusion(log.leaves[0], 0, 2, @[], log.leaves[0])
+
+  test "a consistency proof is bound to the earlier root, not only the later one":
+    var log: MerkleLog
+    for i in 0 ..< 6: discard log.append(@[byte(i)])
+    var fork: MerkleLog
+    for i in [0, 9, 2]: discard fork.append(@[byte(i)])
+    let proof = log.consistencyProof(3, 6)
+    check verifyConsistency(3, 6, log.root(3), log.root(), proof)
+    check not verifyConsistency(3, 6, fork.root(), log.root(), proof)
+    check not verifyConsistency(3, 6, d32(5), log.root(), proof)
+
+  test "the log leaf commits to the exact signed bytes, not only the identity":
+    let k = generateKeypair()
+    let signed = release("leaf", k)
+    var unsigned = signed
+    unsigned.signatures = @[]
+    let id = envelopeIdentity(signed)
+    check envelopeIdentity(unsigned) == id
+    check logLeaf(rkManifest, id, encodeEnvelope(signed)) !=
+          logLeaf(rkManifest, id, encodeEnvelope(unsigned))
+    # A logged record presented with other bytes for the same identity is
+    # not included.
+    var w: World
+    let pos = w.logRecord(signed)
+    discard w.logRecord(release("other", k))
+    let cpEnv = w.checkpoint()
+    let cp = verifyCheckpoint(cpEnv, trust.logKeys)
+    let rec = w.logged(pos, cpEnv)
+    check rec.includedAt(rkManifest, id, cp)
+    var swapped = rec
+    swapped.envelopeBytes = encodeEnvelope(unsigned)
+    check not swapped.includedAt(rkManifest, id, cp)
+
+suite "Remix statements — quorum, checkpoint order and equivocation":
+
+  test "a quorum of policy keys on a non-policy statement is refused":
+    check verifyQuorum(policyStatement(skVerdict, @[policyA, policyB]),
+      trust.policyKeys, 2).kind == skVerdict
+    for kind in [skReview, skVouch, skYank, skPublication]:
+      let env = policyStatement(kind, @[policyA, policyB, policyC])
+      check refusal(proc () = discard verifyQuorum(env, trust.policyKeys, 2)) ==
+        $rrForbiddenContent
+
+  test "checkpoints are consistent in either order":
+    var w: World
+    for i in 0 ..< 6: discard w.logRecord(release("o" & $i, logKey))
+    let early = verifyCheckpoint(w.checkpoint(3), trust.logKeys)
+    let late = verifyCheckpoint(w.checkpoint(), trust.logKeys)
+    let proof = w.log.consistencyProof(3, 6)
+    let (forward, _) = checkConsistency(early, late, proof)
+    let (backward, _) = checkConsistency(late, early, proof)
+    check forward
+    check backward
+
+  test "a forked earlier checkpoint is not consistent with the honest later one":
+    var honest, fork: World
+    for i in 0 ..< 6: discard honest.logRecord(release("h" & $i, logKey))
+    for name in ["h0", "forked", "h2"]: discard fork.logRecord(release(name, logKey))
+    let forked = verifyCheckpoint(fork.checkpoint(), trust.logKeys)
+    let late = verifyCheckpoint(honest.checkpoint(), trust.logKeys)
+    let (ok, _) = checkConsistency(forked, late, honest.log.consistencyProof(3, 6))
+    check not ok
+
+  test "the same checkpoint twice is not equivocation evidence":
+    var w: World
+    for i in 0 ..< 4: discard w.logRecord(release("e" & $i, logKey))
+    let cp = verifyCheckpoint(w.checkpoint(), trust.logKeys)
+    check not verifyEquivocationEvidence(EquivocationEvidence(a: cp, b: cp),
+                                         trust.logKeys)
+    let again = verifyCheckpoint(w.checkpoint(), trust.logKeys)
+    check not verifyEquivocationEvidence(EquivocationEvidence(a: cp, b: again),
+                                         trust.logKeys)
+
+suite "Remix key logs — activation, roles and re-adding keys":
+
+  test "a key is not active before the position it was added at":
+    var w: World
+    let k1 = generateKeypair()
+    let k2 = generateKeypair()
+    let genesis = genesisOf(k1)
+    var chain = w.keyEntries(@[genesis])
+    let early = w.logRecord(release("early", k2))         # before k2 is added
+    let add2 = entrySigned(KeyLogEntry(principal: kid(k1), sequence: 1,
+      previous: envelopeIdentity(genesis), operation: klAddKey,
+      algorithm: saEcdsaP256, publicKey: @(k2.publicKey), roles: {roleAuthor}),
+          @[k1, k2])
+    chain.add w.keyEntries(@[add2])
+    let addedAt = chain[^1][1]
+    let onTime = w.logRecord(release("ontime", k2))
+    let p = replayKeyLog(chain)
+    check not p.keyActiveAt(kid(k2), early, {roleAuthor})
+    check not p.keyActiveAt(kid(k2), addedAt - 1, {roleAuthor})
+    check p.keyActiveAt(kid(k2), addedAt, {roleAuthor})
+    check kid(k2) notin p.activeKeys(early)
+    let d = w.decide(early, @[p])
+    check not d.accepted
+    check d.reason == rrInactiveKey
+    check w.decide(onTime, @[p]).accepted
+
+  test "a key is active only in the roles it was given":
+    var w: World
+    let reviewer = generateKeypair()
+    let chain = w.keyEntries(@[genesisOf(reviewer, {roleReviewer})])
+    let pos = w.logRecord(release("byreviewer", reviewer))
+    let p = replayKeyLog(chain)
+    check p.keyActiveAt(kid(reviewer), pos, {roleReviewer})
+    check not p.keyActiveAt(kid(reviewer), pos, {roleAuthor, roleMaintainer})
+    let d = w.decide(pos, @[p])
+    check not d.accepted
+    check d.reason == rrInactiveKey
+
+  test "a removed key cannot be added back to the same principal":
+    var w: World
+    let k1 = generateKeypair()
+    let k2 = generateKeypair()
+    let genesis = genesisOf(k1)
+    let add2 = entrySigned(KeyLogEntry(principal: kid(k1), sequence: 1,
+      previous: envelopeIdentity(genesis), operation: klAddKey,
+      algorithm: saEcdsaP256, publicKey: @(k2.publicKey), roles: {roleAuthor}),
+          @[k1, k2])
+    let rm2 = entrySigned(KeyLogEntry(principal: kid(k1), sequence: 2,
+      previous: envelopeIdentity(add2), operation: klRemoveKey, target: kid(
+          k2)), @[k1])
+    let readd = entrySigned(KeyLogEntry(principal: kid(k1), sequence: 3,
+      previous: envelopeIdentity(rm2), operation: klAddKey,
+      algorithm: saEcdsaP256, publicKey: @(k2.publicKey), roles: {roleAuthor}),
+          @[k1, k2])
+    let chain = w.keyEntries(@[genesis, add2, rm2])
+    let p = replayKeyLog(chain)
+    check not p.keyActiveAt(kid(k2), chain[^1][1], {roleAuthor})
+    check refusal(proc () = discard replayKeyLog(chain & @[(readd, 10'u64)])) ==
+      $rrDuplicate
