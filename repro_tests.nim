@@ -11233,6 +11233,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_multihash_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_multihash/tests/t_multihash_git_object_ids.nim",
+    binary: "build/test-bin/t_multihash_git_object_ids",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_multihash_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim",
     binary: "build/test-bin/t_multihash_grammar_and_validation",
     defines: @[],
