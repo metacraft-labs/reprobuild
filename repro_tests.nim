@@ -16309,6 +16309,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let baselineConfig = readFile(SampleConfigPath)"),
   TestSpec(
+    source: "libs/repro_system_apply/tests/t_b2_uid_assignment_is_stable.nim",
+    binary: "build/test-bin/t_b2_uid_assignment_is_stable",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_system_apply_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
     binary: "build/test-bin/t_b3_rollback_unit",
     defines: @[],

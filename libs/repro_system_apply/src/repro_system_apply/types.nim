@@ -122,8 +122,9 @@ type
     ## Cited consumers:
     ##   * `name` — `/etc/passwd` USER field; the user-skeleton
     ##     snapshot edge keys on this.
-    ##   * `uid` — `/etc/passwd` UID; optional (auto-allocated by the
-    ##     skeleton synthesizer when `none`).
+    ##   * `uid` — `/etc/passwd` UID; optional. When `none`, the apply
+    ##     pipeline gives the user the UID the host recorded for it, or
+    ##     assigns and records one (`uid_assignments.nim`).
     ##   * `shell` — `/etc/passwd` SHELL field; references a package
     ##     symbol (`bash`) that the lowering pass cross-checks against
     ##     the configured `packages` list.

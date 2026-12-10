@@ -91,10 +91,12 @@ import ./errors
 import ./locks
 import ./lower
 import ./types
+import ./uid_assignments
 
 export locks.SystemApplyLock, locks.acquireApplyLock,
        locks.releaseApplyLock, locks.applyLockPath,
        locks.DefaultLockTimeoutSeconds
+export uid_assignments
 
 # ---------------------------------------------------------------------------
 # Diagnostic helper for the diff pass.
@@ -236,6 +238,10 @@ type
     nextGenerationNumber*: int          ## the one this apply will write
     nextGenerationDir*: string          ## absolute path under
                                         ## ``<state>/generations/<N>``
+    uidAssignments*: UidAssignments     ## the host's UID record
+                                        ## (``<state>/uid-assignments``)
+                                        ## plus the UIDs every
+                                        ## recorded generation gives
 
   # -------------------------------------------------------------------
   # ApplyResult — what ``applyTransitions`` hands to
@@ -491,7 +497,10 @@ proc diffUsers(prev: seq[User]; cur: seq[User];
         before: previewUser(byNamePrev[n]), after: "")
     else:
       let up = byNamePrev[n]
-      let uc = byNameCur[n]
+      var uc = byNameCur[n]
+      # A user declared without a ``uid`` keeps the UID it holds
+      # (``uid_assignments``), so its absence is not a change.
+      if uc.uid.isNone: uc.uid = up.uid
       if previewUser(up) != previewUser(uc):
         out_transitions.add SystemTransition(kind: stChanged,
           category: "user", key: n,
@@ -879,6 +888,24 @@ proc loadPreviousManifest*(stateDir: string): SystemConfigManifest =
   let body = readFile(extendedPath(mp))
   parseManifest(body)
 
+proc loadUidRecord*(stateDir: string): UidAssignments =
+  ## The host's UID record, with the UIDs that every recorded generation
+  ## gives its users folded in (newest generation first), so a UID a
+  ## generation carries stays held even where the record lacks it.
+  result = loadUidAssignments(stateDir)
+  let root = generationsRoot(stateDir)
+  if not dirExists(extendedPath(root)): return
+  var numbers: seq[int]
+  for kind, path in walkDir(extendedPath(root)):
+    if kind != pcDir: continue
+    try: numbers.add parseInt(path.lastPathPart)
+    except ValueError: discard
+  numbers.sort(SortOrder.Descending)
+  for n in numbers:
+    let mp = generationDirFor(stateDir, n) / ManifestFileName
+    if not fileExists(extendedPath(mp)): continue
+    result.absorbUsers(parseManifest(readFile(extendedPath(mp))).users)
+
 # ---------------------------------------------------------------------------
 # Build the new manifest from a parsed SystemConfig + the apply context.
 # ---------------------------------------------------------------------------
@@ -899,7 +926,7 @@ proc buildDesiredManifest*(cfg: SystemConfig; ctx: ApplyContext): SystemConfigMa
     kernel: cfg.kernel,
     kernelCmdline: cfg.kernelCmdline,
     packages: cfg.packages,
-    users: cfg.users,
+    users: assignUids(cfg.users, ctx.uidAssignments).users,
     services: cfg.services,
     mounts: cfg.mounts,
     sourceConfigPath: cfg.sourceFile,
@@ -918,6 +945,7 @@ proc resolveApplyContext*(cfg: SystemConfig; opts: ApplyOptions): ApplyContext =
   if result.options.runtimeDir.len == 0:
     result.options.runtimeDir = defaultRuntimeDir()
   result.previousManifest = loadPreviousManifest(result.options.stateDir)
+  result.uidAssignments = loadUidRecord(result.options.stateDir)
   let prevN = if result.previousManifest.isEmptyManifest: 0
               else: result.previousManifest.generationNumber
   result.nextGenerationNumber = prevN + 1
@@ -944,6 +972,14 @@ proc manifestsAreEquivalent*(a, b: SystemConfigManifest): bool =
   if a.kernelCmdline.parts != b.kernelCmdline.parts: return false
   if a.packages.len != b.packages.len: return false
   if a.users.len != b.users.len: return false
+  # The graph lowers the configuration alone; the UIDs the host assigns
+  # are not in it.
+  var ua, ub: seq[string]
+  for u in a.users: ua.add u.name & ":" & (if u.uid.isSome: $u.uid.get else: "")
+  for u in b.users: ub.add u.name & ":" & (if u.uid.isSome: $u.uid.get else: "")
+  ua.sort()
+  ub.sort()
+  if ua != ub: return false
   if a.services.len != b.services.len: return false
   if a.mounts.len != b.mounts.len: return false
   true
@@ -1356,6 +1392,15 @@ proc readCurrentGeneration*(stateDir: string): int =
 # Top-level helper: ``planApplyRecord`` — runs the full pipeline.
 # ---------------------------------------------------------------------------
 
+proc withAssignedUids*(cfg: SystemConfig;
+                       desired: SystemConfigManifest): SystemConfig =
+  ## ``cfg`` with its users replaced by ``desired.users``, which carry
+  ## the UIDs the host gives them; plan the transitions against this so
+  ## a generation whose users lack the UIDs they now hold is replaced.
+  result = new SystemConfig
+  result[] = cfg[]
+  result.users = desired.users
+
 proc planApplyRecord*(cfg: SystemConfig;
                      opts: ApplyOptions): GenerationManifest =
   ## Full plan-apply-record cycle. Returns the
@@ -1389,6 +1434,13 @@ proc planApplyRecord*(cfg: SystemConfig;
     discard repairPartialApply(resolvedOpts.stateDir, dryRun = false)
     var ctx = resolveApplyContext(cfg, resolvedOpts)
     let desired = buildDesiredManifest(cfg, ctx)
+    # Record any UID assigned to a user for the first time before the
+    # generation that renders it is written, so no generation carries
+    # a UID the host has not recorded.
+    let assigned = assignUids(cfg.users, ctx.uidAssignments).assignments
+    if not assigned.isEmpty and serializeUidAssignments(assigned) !=
+        serializeUidAssignments(loadUidAssignments(ctx.options.stateDir)):
+      saveUidAssignments(ctx.options.stateDir, assigned)
     # Idempotency check against the previous manifest.
     if manifestsAreEquivalent(ctx.previousManifest, desired):
       var noop: ApplyResult
@@ -1400,7 +1452,8 @@ proc planApplyRecord*(cfg: SystemConfig;
       ctx.nextGenerationDir = generationDirFor(
         ctx.options.stateDir, ctx.nextGenerationNumber)
       return recordGeneration(noop, ctx)
-    let diff = planTransitions(ctx.previousManifest, cfg)
+    let diff = planTransitions(ctx.previousManifest,
+      withAssignedUids(cfg, desired))
     let applied = applyTransitions(diff, ctx, desired)
     return recordGeneration(applied, ctx)
   finally:

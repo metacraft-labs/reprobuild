@@ -269,7 +269,8 @@ proc cmdApply(args: ParsedArgs): int =
     echo "no-op: generation " & $ctx.previousManifest.generationNumber &
       " already matches the desired configuration"
     return 0
-  let diff = planTransitions(ctx.previousManifest, cfg)
+  let diff = planTransitions(ctx.previousManifest,
+    withAssignedUids(cfg, desired))
   echo "Planned transitions:"
   echo renderDiff(diff)
   if not args.autoYes:
@@ -336,7 +337,8 @@ proc cmdPlan(args: ParsedArgs): int =
   if manifestsAreEquivalent(ctx.previousManifest, desired):
     echo "no-op"
     return 0
-  let diff = planTransitions(ctx.previousManifest, cfg)
+  let diff = planTransitions(ctx.previousManifest,
+    withAssignedUids(cfg, desired))
   echo renderDiff(diff)
   0
 

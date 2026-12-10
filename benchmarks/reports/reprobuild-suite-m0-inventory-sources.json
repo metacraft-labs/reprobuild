@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
-    "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 883,
+    "nimTestBinaries": 3516,
+    "pureUnitConsolidationGroups": 104,
+    "pureUnitTests": 884,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1299,6 +1299,19 @@
       "count": 2,
       "defines": [],
       "dependencyShape": [
+        "repro_system_apply"
+      ],
+      "owner": "libs/repro_system_apply",
+      "sources": [
+        "libs/repro_system_apply/tests/t_b2_pipeline.nim",
+        "libs/repro_system_apply/tests/t_b2_uid_assignment_is_stable.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
         "repro_interface_artifacts",
         "repro_tool_profiles"
       ],
@@ -1976,7 +1989,7 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 883,
+      "pure unit": 884,
       "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2210,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -35516,6 +35529,23 @@
       "source": "libs/repro_system_apply/tests/t_b2_pipeline.nim",
       "sourceSuiteCount": 3,
       "staticCaseCount": 15,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_b2_uid_assignment_is_stable",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_system_apply"
+      ],
+      "owner": "libs/repro_system_apply",
+      "requiresReproBinary": false,
+      "source": "libs/repro_system_apply/tests/t_b2_uid_assignment_is_stable.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

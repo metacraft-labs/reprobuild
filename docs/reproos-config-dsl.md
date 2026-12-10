@@ -139,6 +139,14 @@ removed, because files that user owned may still carry it. Giving a
 user a different UID takes an explicit `uid` and a migration of that
 user's files.
 
+`root` declared without a `uid` gets 0; any other user gets the lowest
+UID from 1000 to 60000 that no user has held, new users of one apply
+taking them in name order. A user declared with an explicit `uid` is
+recorded as well, so its UID is never handed to another user and the
+user keeps it if a later configuration drops the field. The record is
+the plain-text file `uid-assignments` in the state directory
+(`/var/lib/reproos/uid-assignments` by default).
+
 ### `services:`
 
 Each line declares one systemd unit's desired state. The recognized
