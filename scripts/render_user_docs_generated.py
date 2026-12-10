@@ -638,34 +638,65 @@ def _strip_frontmatter(md_text: str) -> str:
     return md_text.strip()
 
 
+# `llms.txt` is the entry point an agent reads first and whole, so it has a
+# budget: under 2,500 tokens, counted as characters divided by four. It links
+# the entry page of each documentation section and `llms-full.txt`, which
+# carries the annotated link to every page, so it grows with the number of
+# sections, not of pages.
+LLMS_TXT_BUDGET_CHARS = 10_000
+
+# The documentation's top-level sections in reading order, as the site's
+# `sectionOrder` (docs/users/src/docs_config.nim) lists them; a section not
+# listed follows them alphabetically.
+SECTION_ORDER = ["tutorials", "guides", "concepts", "coming-from", "reference"]
+
+# The pages that tell a newcomer how to install and start, linked from
+# `llms.txt` beside the section entry pages when the corpus has them.
+GETTING_STARTED_PAGES = ["index.md", "install.md", "tutorials/first-build.md"]
+
+
+def section_entry_pages(pages: list[DocPageMeta]) -> list[DocPageMeta]:
+    """The entry page (`index.md`) of every section below the site root, in reading order.
+
+    A nested section follows the section that contains it.
+    """
+    entries = [p for p in pages if p.rel_path.endswith("/index.md")]
+
+    def key(p: DocPageMeta) -> tuple:
+        parts = p.rel_path.split("/")[:-1]
+        top = parts[0]
+        rank = SECTION_ORDER.index(top) if top in SECTION_ORDER else len(SECTION_ORDER)
+        return (rank, top, len(parts) > 1, p.order, p.rel_path)
+
+    return sorted(entries, key=key)
+
+
+def _page_item(p: DocPageMeta, *, local_repo: bool, indent: str = "") -> str:
+    loc_note = f" (local checkout: `docs/users/content/{p.rel_path}`)" if local_repo else ""
+    return f"{indent}- [{p.title}]({p.url}): {p.description}{loc_note}"
+
+
+def _agent_item(repo_rel: str, web_md: str, title: str, desc: str, *, local_repo: bool) -> str:
+    loc_note = f" (local checkout: `{repo_rel}`)" if local_repo else ""
+    return f"- [{title}]({DOCS_ORIGIN}{web_md}): {desc}{loc_note}"
+
+
 def render_llms_txt(pages: list[DocPageMeta], version: str, *, local_repo: bool) -> str:
-    """Render the topic-based `llmstxt.org` router from canonical docs/agents/ + docs/users/ sources."""
+    """Render the `llmstxt.org` entry point: one link per documentation section, plus `llms-full.txt`."""
     by_rel = {p.rel_path: p for p in pages}
     intro_text = AGENT_INTRO.read_text(encoding="utf-8")
     arch_body = _extract_h2_section(intro_text, "Architecture & Grepable Keywords")
     cli_rules_body = _extract_h2_section(intro_text, "Non-Interactive CLI Execution for Agents")
 
-    def item(p: DocPageMeta) -> str:
-        loc_note = f" (local checkout: `docs/users/content/{p.rel_path}`)" if local_repo else ""
-        return f"- [{p.title}]({p.url}): {p.description}{loc_note}"
-
-    def agent_item(repo_rel: str, web_md: str, title: str, desc: str) -> str:
-        loc_note = f" (local checkout: `{repo_rel}`)" if local_repo else ""
-        return f"- [{title}]({DOCS_ORIGIN}{web_md}): {desc}{loc_note}"
-
-    def group(prefix: str) -> list[DocPageMeta]:
-        matched = [
-            p for p in pages
-            if p.rel_path.startswith(prefix)
-            and p.rel_path != f"{prefix}index.md"
-            and not (p.rel_path.endswith("/index.md") and p.rel_path != "reference/commands/index.md")
-        ]
-        return sorted(matched, key=lambda x: (x.order, x.rel_path))
+    sections: list[str] = []
+    for p in section_entry_pages(pages):
+        indent = "  " * (p.rel_path.count("/") - 1)
+        sections.append(_page_item(p, local_repo=local_repo, indent=indent))
 
     lines: list[str] = [
         "# Reprobuild",
         "",
-        f"> Reprobuild (`repro`, v{version}, Apache-2.0) combines BuildXL's monitored automatic dependency tracking, Nix's pinned toolchains in a content-addressed store with atomic generations, and Terraform's plan-and-apply state reconciliation into one compile-time-checked Nim DSL (`repro.nim`, `home.nim`, `system.nim`) across Linux, macOS and Windows. Every link below resolves to a standalone Markdown (`.md`) topic file so an agent can load only the topic its current task requires.",
+        f"> Reprobuild (`repro`, v{version}, Apache-2.0) combines BuildXL's monitored automatic dependency tracking, Nix's pinned toolchains in a content-addressed store with atomic generations, and Terraform's plan-and-apply state reconciliation into one compile-time-checked Nim DSL (`repro.nim`, `home.nim`, `system.nim`) across Linux, macOS and Windows. Every link below resolves to a standalone Markdown (`.md`) file; this file links the entry page of each documentation section, and `llms-full.txt` links every page.",
         "",
         arch_body,
         "",
@@ -673,40 +704,34 @@ def render_llms_txt(pages: list[DocPageMeta], version: str, *, local_repo: bool)
         "",
         cli_rules_body,
         "",
-        "## Agent Topic Guides",
-        "",
-        *[agent_item(*entry) for entry in AGENT_TOPIC_GUIDES],
-        "",
         "## Getting Started",
         "",
-        item(by_rel["index.md"]),
-        item(by_rel["install.md"]),
-        item(by_rel["tutorials/first-build.md"]),
+        *[_page_item(by_rel[rel], local_repo=local_repo) for rel in GETTING_STARTED_PAGES if rel in by_rel],
         "",
-        "## Concepts and Architecture",
+        "## Documentation Sections",
         "",
-        *[item(p) for p in group("concepts/")],
+        *sections,
         "",
-        "## How-To Guides",
+        "## Agent Topic Guides",
         "",
-        *[item(p) for p in group("guides/")],
-        "",
-        "## Coming From Other Tools",
-        "",
-        *[item(p) for p in group("coming-from/")],
-        "",
-        "## Reference",
-        "",
-        *[item(p) for p in group("reference/")],
+        _agent_item(*AGENT_TOPIC_GUIDES[0], local_repo=local_repo),
+        f"- The other {len(AGENT_TOPIC_GUIDES) - 1} agent topic guides (idiomatic `repro.nim`, test history, profiling, and how Reprobuild replaces other tools) are listed, each with what it covers, in `llms-full.txt`.",
         "",
         "## Optional",
         "",
-        f"- [Complete Assembled Corpus (llms-full.txt)]({DOCS_ORIGIN}/llms-full.txt): Build-generated concatenation of all agent topic guides and user documentation pages for offline RAG indexers.",
+        f"- [Complete Documentation Index and Corpus (llms-full.txt)]({DOCS_ORIGIN}/llms-full.txt): An annotated link to every agent topic guide and documentation page, followed by the full text of each, in one file for offline RAG indexers.",
         "- [Product & Commercial Offerings (reprobuild.com/llms.txt)](https://reprobuild.com/llms.txt): Hosted Binary Cache, CI Runners, Build Cloud, and EU Cyber Resilience Act (CRA) compliance solutions.",
         "- [GitHub Repository](https://github.com/metacraft-labs/reprobuild): Source code, release archives, issue tracker and Apache-2.0 licence.",
         "",
     ]
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if len(text) >= LLMS_TXT_BUDGET_CHARS:
+        raise RuntimeError(
+            f"llms.txt is {len(text)} characters, over its {LLMS_TXT_BUDGET_CHARS}-character "
+            "(2,500-token) budget: shorten the agent intro sections it quotes or the section "
+            "descriptions; links to single pages belong in llms-full.txt"
+        )
+    return text
 
 
 def _rewrite_agent_guide_links_for_web(md_text: str, repo_rel: str, pages: list[DocPageMeta]) -> str:
@@ -744,6 +769,18 @@ def emit_web_llms_bundle(public_dir: pathlib.Path, staged_content_dir: pathlib.P
         "# Reprobuild — Complete Assembled Documentation Corpus",
         "",
         f"> Generated at build time from canonical Markdown sources (`v{version}`). Prefer `{DOCS_ORIGIN}/llms.txt` to fetch individual `.md` topic files on demand.",
+        "",
+        "## Index",
+        "",
+        "Every agent topic guide and documentation page, each with what it covers. The full text of each follows, in the same order.",
+        "",
+        "### Agent Topic Guides",
+        "",
+        *[_agent_item(*entry, local_repo=False) for entry in AGENT_TOPIC_GUIDES],
+        "",
+        "### Documentation Pages",
+        "",
+        *[_page_item(p, local_repo=False) for p in pages],
         "",
     ]
 

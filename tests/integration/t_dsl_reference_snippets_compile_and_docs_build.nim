@@ -34,8 +34,10 @@
 ## Then the site itself: ``scripts/build_user_docs.sh build`` must emit the
 ## page at both of its routes (``reference/dsl/index.html`` and
 ## ``reference/dsl.md``), ``scripts/render_user_docs_generated.py --check``
-## must find every generated artifact current, and ``llms.txt`` must index
-## the page.
+## must find every generated artifact current, the site's ``llms-full.txt``
+## must index the page, and the repository's ``llms.txt`` must reach it through
+## the entry page of its section (``llms.txt`` links one page per section, not
+## every page).
 ##
 ## THE NEGATIVE CONTROL. A misspelt section head -- ``nativeBuildDep:`` for
 ## ``nativeBuildDeps:`` -- written into a copy of a page example must make
@@ -356,9 +358,10 @@ suite "the documentation site builds with the page":
     check fileExists(BuiltMarkdown)
     if fileExists(BuiltMarkdown):
       check "# Project file and profile syntax" in readFile(BuiltMarkdown)
-    let publishedIndex = PublicDir / "llms.txt"
+    let publishedIndex = PublicDir / "llms-full.txt"
     let indexedOnSite = fileExists(publishedIndex) and
-      "/reference/dsl.md" in readFile(publishedIndex)
+      "](https://docs.reprobuild.com/reference/dsl.md): " in
+        readFile(publishedIndex)
     check indexedOnSite
 
   test "render_user_docs_generated.py --check finds everything current":
@@ -368,8 +371,11 @@ suite "the documentation site builds with the page":
       options = {poStdErrToStdOut}, workingDir = RepoRoot)
     checkpoint output
     check exitCode == 0
-    let indexedInRepository = "docs.reprobuild.com/reference/dsl.md" in
+    let sectionInRepository = "](https://docs.reprobuild.com/reference.md)" in
       readFile(RepoRoot / "llms.txt")
-    check indexedInRepository
+    check sectionInRepository
+    let pageInSection = "](dsl.md)" in readFile(RepoRoot / "docs" / "users" /
+      "content" / "reference" / "index.md")
+    check pageInSection
 
 removeDir(scratch)
