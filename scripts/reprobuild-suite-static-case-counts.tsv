@@ -3450,7 +3450,7 @@ tests/unit/t_hcr_agent_coordinator.nim	nim	1
 tests/unit/t_hcr_agent_endpoint.nim	nim	6
 tests/unit/t_hcr_agent_ipc.nim	nim	5
 tests/unit/t_hcr_agent_process_target.nim	nim	2
-tests/unit/t_hcr_agent_protocol.nim	nim	30
+tests/unit/t_hcr_agent_protocol.nim	nim	58
 tests/unit/t_hcr_agent_runtime.nim	nim	5
 tests/unit/t_hcr_dispatch_c_smoke.nim	nim	1
 tests/unit/t_hcr_gnu_dwarf_attributes.nim	nim	6

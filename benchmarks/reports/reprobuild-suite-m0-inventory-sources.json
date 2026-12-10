@@ -73465,8 +73465,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_hcr_agent_protocol.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 30,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 58,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

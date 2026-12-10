@@ -738,3 +738,443 @@ suite "GDH-M4 source reload protocol":
     expect ValueError:
       session.observeAgentProtocolMessage(hmdCoordinatorToAgent,
         gdhSourceChanged("gdh4-r-0002", 3'u32, GdhV3))
+
+# ---------------------------------------------------------------------------
+# Session negotiation and patch-lifecycle rules that the cases above leave
+# unasserted. Each case drives the production `HcrAgentSession`; nothing is
+# stubbed.
+# ---------------------------------------------------------------------------
+
+proc negotiatedSession(): HcrAgentSession =
+  result = initHcrAgentSession(SupportProfile)
+  result.observeAgentProtocolMessage(hmdAgentToCoordinator, agentHello())
+  result.observeAgentProtocolMessage(
+    hmdCoordinatorToAgent, coordinatorHelloAck())
+
+proc patchFailedMessage(patchId, stage, text: string): HcrAgentMessage =
+  HcrAgentMessage(
+    schemaId: HcrAgentProtocolSchemaId,
+    transportScope: HcrAgentTransportScope,
+    protocolVersion: HcrAgentProtocolVersion,
+    messageId: "msg-patch-failed",
+    kind: hmkPatchFailed,
+    patchFailed: HcrPatchFailed(patchId: patchId, stage: stage,
+      message: text))
+
+proc helloRefusal(session: var HcrAgentSession;
+                  hello: HcrAgentMessage): string =
+  ## The refusal's text, or "" when the hello was accepted.
+  try:
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator, hello)
+    ""
+  except ValueError as err:
+    err.msg
+
+suite "HCR agent session negotiation and patch rules":
+  test "a hello from an agent built for another support profile is refused":
+    var session = initHcrAgentSession(SupportProfile)
+    var hello = agentHello()
+    hello.hello.supportProfile = HcrLinuxX86_64DirectSupportProfile
+    let refusal = session.helloRefusal(hello)
+    check "support profile mismatch" in refusal
+    check HcrLinuxX86_64DirectSupportProfile in refusal
+    check session.state == hssNew
+
+  test "a hello that does not speak hcr-agent-protocol is refused":
+    var session = initHcrAgentSession(SupportProfile)
+    var hello = agentHello()
+    hello.hello.capabilities = @["direct-patch-injection"]
+    check "hcr-agent-protocol" in session.helloRefusal(hello)
+    check session.state == hssNew
+
+  test "a host that reports it cannot be patched is refused at negotiation, by its reason":
+    # The agent's own diagnostic names the blocking policy, so the refusal
+    # must carry it rather than a generic "unsupported".
+    var unsupported = agentHello()
+    unsupported.hello.patchingSupportedReported = true
+    unsupported.hello.patchingSupported = false
+    unsupported.hello.unsupportedReason =
+      "host-text-replacement-refused: PR_SET_MDWE"
+    var session = initHcrAgentSession(SupportProfile)
+    let refusal = session.helloRefusal(unsupported)
+    check "cannot be patched" in refusal
+    check "host-text-replacement-refused: PR_SET_MDWE" in refusal
+    check session.state == hssNew
+
+    # The same refusal is reached through the wire, not only from an object.
+    var overWire = initHcrAgentSession(SupportProfile)
+    check "host-text-replacement-refused" in overWire.helloRefusal(
+      parseFramedAgentMessage(frameAgentMessage(unsupported)))
+
+    # An explicit `false` with no reason is still refused, and says so.
+    var unnamed = unsupported
+    unnamed.hello.unsupportedReason = ""
+    var unnamedSession = initHcrAgentSession(SupportProfile)
+    check "named no reason" in unnamedSession.helloRefusal(unnamed)
+
+    # The control: an explicit `true` negotiates.
+    var supported = unsupported
+    supported.hello.patchingSupported = true
+    var supportedSession = initHcrAgentSession(SupportProfile)
+    check supportedSession.helloRefusal(supported) == ""
+    check supportedSession.state == hssAgentHelloReceived
+
+  test "a helloAck before the agent's hello is refused":
+    var session = initHcrAgentSession(SupportProfile)
+    expect ValueError:
+      session.observeAgentProtocolMessage(
+        hmdCoordinatorToAgent, coordinatorHelloAck())
+    check session.state == hssNew
+
+  test "a patch request between the hello and the helloAck is refused":
+    var session = initHcrAgentSession(SupportProfile)
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator, agentHello())
+    check session.state == hssAgentHelloReceived
+    expect ValueError:
+      session.observeAgentProtocolMessage(
+        hmdCoordinatorToAgent, patchRequestMessage())
+    check session.state == hssAgentHelloReceived
+    check session.patchesRequested == 0
+
+  test "a patch request for another support profile is refused":
+    var session = negotiatedSession()
+    var request = patchRequestMessage()
+    request.patchRequest.supportProfile = HcrLinuxX86_64DirectSupportProfile
+    expect ValueError:
+      session.observeAgentProtocolMessage(hmdCoordinatorToAgent, request)
+    check session.state == hssNegotiated
+    check session.patchesRequested == 0
+
+  test "a patch request that changes no function is refused":
+    var session = negotiatedSession()
+    var request = patchRequestMessage()
+    request.patchRequest.changedFunctions = @[]
+    expect ValueError:
+      session.observeAgentProtocolMessage(hmdCoordinatorToAgent, request)
+    check session.state == hssNegotiated
+
+  test "a patchApplied that did not retain the old code is refused":
+    # The direct profile's debugger/replay identity depends on the old code
+    # staying mapped; an agent that dropped it has not applied this profile.
+    var session = negotiatedSession()
+    session.observeAgentProtocolMessage(
+      hmdCoordinatorToAgent, patchRequestMessage())
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator,
+      lifecycleMessage("patch-0001", "hcr/patchApplied"))
+    var applied = patchAppliedMessage()
+    applied.patchApplied.oldCodeRetained = false
+    expect ValueError:
+      session.observeAgentProtocolMessage(hmdAgentToCoordinator, applied)
+    check session.state == hssPatchRequested
+
+  test "a patchApplied before its hcr/patchApplied lifecycle event is refused":
+    var session = negotiatedSession()
+    session.observeAgentProtocolMessage(
+      hmdCoordinatorToAgent, patchRequestMessage())
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator,
+      lifecycleMessage("patch-0001", "hcr/patchApplying"))
+    expect ValueError:
+      session.observeAgentProtocolMessage(
+        hmdAgentToCoordinator, patchAppliedMessage())
+    check session.state == hssPatchRequested
+    # The control: once the event arrives the same response is accepted.
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator,
+      lifecycleMessage("patch-0001", "hcr/patchApplied"))
+    session.observeAgentProtocolMessage(
+      hmdAgentToCoordinator, patchAppliedMessage())
+    check session.state == hssPatchFinished
+
+  test "a patchFailed must name both its stage and its message":
+    for (stage, text) in [("applyDirectPatchRequest", ""),
+                          ("", "direct patch refused")]:
+      var session = negotiatedSession()
+      session.observeAgentProtocolMessage(
+        hmdCoordinatorToAgent, patchRequestMessage())
+      expect ValueError:
+        session.observeAgentProtocolMessage(hmdAgentToCoordinator,
+          patchFailedMessage("patch-0001", stage, text))
+      check session.state == hssPatchRequested
+
+  test "sourceChanged is refused before negotiation and while a patch is in flight":
+    var fresh = initHcrAgentSession(SupportProfile)
+    expect ValueError:
+      fresh.observeAgentProtocolMessage(hmdCoordinatorToAgent,
+        gdhSourceChanged("gdh4-r-0002", 2'u32, GdhV2))
+    check fresh.state == hssNew
+
+    var busy = negotiatedSession()
+    busy.observeAgentProtocolMessage(
+      hmdCoordinatorToAgent, patchRequestMessage())
+    expect ValueError:
+      busy.observeAgentProtocolMessage(hmdCoordinatorToAgent,
+        gdhSourceChanged("gdh4-r-0002", 2'u32, GdhV2))
+    check busy.state == hssPatchRequested
+    check busy.activeReloadId == ""
+
+  test "a source reload returns the session to the state it interrupted":
+    var session = negotiatedSession()
+    session.observeAgentProtocolMessage(
+      hmdCoordinatorToAgent, patchRequestMessage())
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator,
+      lifecycleMessage("patch-0001", "hcr/patchApplied"))
+    session.observeAgentProtocolMessage(
+      hmdAgentToCoordinator, patchAppliedMessage())
+    check session.state == hssPatchFinished
+
+    session.observeAgentProtocolMessage(hmdCoordinatorToAgent,
+      gdhSourceChanged("gdh4-r-0002", 2'u32, GdhV2))
+    session.observeAgentProtocolMessage(hmdAgentToCoordinator,
+      gdhAppliedResult("gdh4-r-0002", 2'u32))
+    check session.state == hssPatchFinished
+    # …and the session still serves the next patch.
+    var next = patchRequestMessage()
+    next.patchRequest.patchId = "patch-0002"
+    session.observeAgentProtocolMessage(hmdCoordinatorToAgent, next)
+    check session.state == hssPatchRequested
+
+  test "replay names a host with no support profile as such, not as a mismatch":
+    try:
+      verifyBundleSupportProfile(HcrLinuxX86_64DirectSupportProfile, "")
+      check false
+    except ValueError as err:
+      check "advertises no direct-patch support profile" in err.msg
+      check HcrLinuxX86_64DirectSupportProfile in err.msg
+
+# ---------------------------------------------------------------------------
+# Wire-codec fields and refusals that the round trips above do not reach.
+# ---------------------------------------------------------------------------
+
+proc helloMessage(hello: HcrHello): HcrAgentMessage =
+  HcrAgentMessage(
+    schemaId: HcrAgentProtocolSchemaId,
+    transportScope: HcrAgentTransportScope,
+    protocolVersion: HcrAgentProtocolVersion,
+    messageId: "msg-hello",
+    kind: hmkHello,
+    hello: hello)
+
+proc roundTrip(message: HcrAgentMessage): HcrAgentMessage =
+  parseFramedAgentMessage(frameAgentMessage(message))
+
+proc refusedAsProtocolError(wire: JsonNode): bool =
+  ## Whether the codec refuses `wire` with a ValueError (and not by accepting
+  ## it, nor by tripping over it with some other exception).
+  try:
+    discard parseAgentMessage(wire)
+    false
+  except ValueError:
+    true
+
+proc sourceChangedWire(): JsonNode =
+  agentMessageJson(gdhSourceChanged("gdh4-r-0002", 2'u32, GdhV2))
+
+proc sourceReloadResultWire(): JsonNode =
+  agentMessageJson(gdhAppliedResult("gdh4-r-0002", 2'u32))
+
+suite "HCR agent wire codec":
+  test "patchingSupported and its reason survive the wire, and absence stays absence":
+    let refused = roundTrip(helloMessage(HcrHello(
+      supportProfile: SupportProfile, agentPid: 7,
+      capabilities: @["hcr-agent-protocol"],
+      patchingSupported: false, patchingSupportedReported: true,
+      unsupportedReason: "host-text-replacement-refused: selinux execmem")))
+    check refused.hello.patchingSupportedReported
+    check not refused.hello.patchingSupported
+    check refused.hello.unsupportedReason ==
+      "host-text-replacement-refused: selinux execmem"
+
+    let supported = roundTrip(helloMessage(HcrHello(
+      supportProfile: SupportProfile, agentPid: 7,
+      capabilities: @["hcr-agent-protocol"],
+      patchingSupported: true, patchingSupportedReported: true)))
+    check supported.hello.patchingSupportedReported
+    check supported.hello.patchingSupported
+
+    let silent = roundTrip(helloMessage(HcrHello(
+      supportProfile: SupportProfile, agentPid: 7,
+      capabilities: @["hcr-agent-protocol"])))
+    check not silent.hello.patchingSupportedReported
+
+  test "a patch request with no schemaId is framed and parsed by what it carries":
+    var withRefs = samplePatchRequest()
+    withRefs.schemaId = ""
+    withRefs.targetSymbols = @["helper"]
+    withRefs.targetSymbolRefs = @[HcrSymbolRef(symbolName: "helper",
+      binding: HcrSymbolBindingGlobal)]
+    check patchRequestJson(withRefs)["schemaId"].getStr() ==
+      HcrPatchRequestSchemaId
+    check parsePatchRequest(patchRequestJson(withRefs)).targetSymbolRefs ==
+      withRefs.targetSymbolRefs
+
+    var bare = samplePatchRequest()
+    bare.schemaId = ""
+    check patchRequestJson(bare)["schemaId"].getStr() ==
+      HcrPatchRequestSchemaIdV1
+    # A producer that predates the field sends none at all; it is a v1 request.
+    var legacy = patchRequestJson(samplePatchRequest())
+    legacy.delete("schemaId")
+    check parsePatchRequest(legacy).schemaId == HcrPatchRequestSchemaIdV1
+
+  test "changedFiles and changedTypes survive the wire":
+    var request = samplePatchRequest()
+    request.changedFiles = @["src/patchable.c", "src/layout.h"]
+    request.changedTypes = @[HcrTypeLayoutChange(typeName: "Particle",
+      oldSize: 24'u32, newSize: 32'u32)]
+    let decoded = parsePatchRequest(parseJson($patchRequestJson(request)))
+    check decoded.changedFiles == request.changedFiles
+    check decoded.changedTypes == request.changedTypes
+
+  test "every reported patchApplied field survives the wire":
+    var applied = patchAppliedMessage()
+    applied.patchApplied.textLeftWritable = true
+    applied.patchApplied.textLeftWritableReported = true
+    applied.patchApplied.registrationDegraded = true
+    applied.patchApplied.registrationDegradedReported = true
+    applied.patchApplied.registrationDiagnostic =
+      "__register_frame refused the eh_frame"
+    applied.patchApplied.windowsEvidence = HcrWindowsPatchEvidence(
+      present: true, publicationTier: 2'u32, suspendedThreads: 3,
+      capturedContexts: 3, quiescenceHeldAtStore: true,
+      cacheFlushSucceeded: true, firstInstructionLength: 5'u32)
+    let decoded = roundTrip(applied).patchApplied
+    check decoded.textLeftWritableReported
+    check decoded.textLeftWritable
+    check decoded.registrationDegradedReported
+    check decoded.registrationDegraded
+    check decoded.registrationDiagnostic ==
+      "__register_frame refused the eh_frame"
+    check decoded.windowsEvidence == applied.patchApplied.windowsEvidence
+
+    # Unreported stays unreported: "not measured" must not decode as "false".
+    let plain = roundTrip(patchAppliedMessage()).patchApplied
+    check not plain.textLeftWritableReported
+    check not plain.registrationDegradedReported
+    check not plain.windowsEvidence.present
+
+  test "a payload whose byteCount disagrees with its bytes is refused":
+    let request = patchRequestJson(samplePatchRequest())
+    request["directPatchPayload"]["byteCount"] = newJInt(5)
+    expect ValueError:
+      discard parsePatchRequest(request)
+
+  test "a payload spelled in uppercase hex decodes to the same bytes":
+    let request = patchRequestJson(samplePatchRequest())
+    request["directPatchPayload"]["bytesHex"] = newJString(
+      request["directPatchPayload"]["bytesHex"].getStr().toUpperAscii())
+    check parsePatchRequest(request).directPatchPayload.bytes ==
+      @[byte 0x20, 0x00, 0x80, 0xd2]
+    check bytesFromHex("0A0b") == @[byte 0x0a, 0x0b]
+
+  test "an odd-length hex payload is a protocol error":
+    expect ValueError:
+      discard bytesFromHex("abc")
+
+  test "a SymbolRef linkValue that is not 0x-prefixed hex is refused":
+    var request = samplePatchRequest()
+    request.schemaId = HcrPatchRequestSchemaId
+    request.targetSymbols = @["helper"]
+    request.targetSymbolRefs = @[HcrSymbolRef(symbolName: "helper",
+      binding: HcrSymbolBindingGlobal, linkValue: 0x401136'u64)]
+    let wire = patchRequestJson(request)
+    check parsePatchRequest(wire).targetSymbolRefs[0].linkValue ==
+      0x401136'u64
+    wire["targetSymbolRefs"][0]["linkValue"] = newJString("401136")
+    expect ValueError:
+      discard parsePatchRequest(wire)
+    wire["targetSymbolRefs"].elems[0] = newJString("helper")
+    expect ValueError:
+      discard parsePatchRequest(wire)
+
+  test "a sourceChanged file is refused when it cannot be applied as sent":
+    var noPath = sourceChangedWire()
+    noPath["sourceChanged"]["changedFiles"][0]["sourcePath"] = newJString("")
+    check refusedAsProtocolError(noPath)
+
+    var numericContent = sourceChangedWire()
+    numericContent["sourceChanged"]["changedFiles"][0]["content"] = newJInt(1)
+    check refusedAsProtocolError(numericContent)
+
+    var negativeGeneration = sourceChangedWire()
+    negativeGeneration["sourceChanged"]["changedFiles"][0]["generation"] =
+      newJInt(-1)
+    check refusedAsProtocolError(negativeGeneration)
+
+    var noReloadId = sourceChangedWire()
+    noReloadId["sourceChanged"]["reloadId"] = newJString("")
+    check refusedAsProtocolError(noReloadId)
+
+  test "a path-encoded sourceChanged file carries no content bytes":
+    var byPath = gdhSourceChanged("gdh4-r-0002", 2'u32, GdhV2)
+    byPath.sourceChanged.changedFiles[0].contentEncoding = hscePath
+    let decoded = roundTrip(byPath)
+    check decoded.sourceChanged.changedFiles[0].contentEncoding == hscePath
+    check decoded.sourceChanged.changedFiles[0].content.len == 0
+
+    var smuggled = agentMessageJson(byPath)
+    smuggled["sourceChanged"]["changedFiles"][0]["content"] =
+      newJString("ZXh0ZW5kcw==")
+    check refusedAsProtocolError(smuggled)
+
+  test "a sourceReloadResult that cannot be attributed or believed is refused":
+    var noReloadId = sourceReloadResultWire()
+    noReloadId["sourceReloadResult"]["reloadId"] = newJString("")
+    check refusedAsProtocolError(noReloadId)
+
+    var noLines = sourceReloadResultWire()
+    noLines["sourceReloadResult"]["appliedFiles"][0]["appliedLineCount"] =
+      newJInt(0)
+    check refusedAsProtocolError(noLines)
+
+    # Refusal is per file and atomic, so "applied" with a refused file in it
+    # is not a result anyone can act on.
+    var mixed = gdhAppliedResult("gdh4-r-0002", 2'u32)
+    mixed.sourceReloadResult.refusedFiles = @[HcrSourceReloadRefusedFile(
+      sourcePath: "res://gdh4/other.gd", generation: 2'u32,
+      reason: HcrReloadReasonParseError)]
+    check refusedAsProtocolError(agentMessageJson(mixed))
+
+  test "a message from another schema, transport or protocol version is refused":
+    for (field, value) in [
+        ("schemaId", newJString("reprobuild.hcr.agent-protocol.message.v0")),
+        ("transportScope", newJString("dap")),
+        ("protocolVersion", newJInt(3))]:
+      var wire = agentMessageJson(patchRequestMessage())
+      wire[field] = value
+      checkpoint(field)
+      check refusedAsProtocolError(wire)
+    # The control: the unmodified message parses.
+    check not refusedAsProtocolError(agentMessageJson(patchRequestMessage()))
+
+  test "a frame whose Content-Length disagrees with its body is refused":
+    let body = $agentMessageJson(patchRequestMessage())
+    expect ValueError:
+      discard parseFramedAgentMessage(
+        "Content-Length: " & $(body.len - 1) & "\r\n\r\n" & body)
+    check parseFramedAgentMessage(
+      "Content-Length: " & $body.len & "\r\n\r\n" & body).kind ==
+      hmkPatchRequest
+
+  test "a field of the wrong JSON type is refused, not defaulted":
+    var numericPatchId = agentMessageJson(patchRequestMessage())
+    numericPatchId["patch"]["patchId"] = newJInt(1)
+    check refusedAsProtocolError(numericPatchId)
+
+    var textualPid = agentMessageJson(agentHello())
+    textualPid["hello"]["agentPid"] = newJString("1234")
+    check refusedAsProtocolError(textualPid)
+
+    var numericCapability = agentMessageJson(agentHello())
+    numericCapability["hello"]["capabilities"].add newJInt(1)
+    check refusedAsProtocolError(numericCapability)
+
+    var textualRetained = agentMessageJson(patchAppliedMessage())
+    textualRetained["patchApplied"]["oldCodeRetained"] = newJString("true")
+    check refusedAsProtocolError(textualRetained)
+
+  test "the line-table digest is SHA-256 over the comma-joined line starts":
+    # The C agent recomputes this value independently, so its exact input
+    # is the contract: the decimal start offsets, comma-separated.
+    check sourceLineTableDigest(bytesOfString("a\nb\nc\n")) ==
+      "sha256:" & sha256Hex("0,2,4")
+    check sourceLineTableDigest(bytesOfString("x")) ==
+      "sha256:" & sha256Hex("0")
