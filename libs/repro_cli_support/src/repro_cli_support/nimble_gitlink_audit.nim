@@ -4,10 +4,12 @@
 ##
 ## Each gitlink of the revision (`--at`, default `HEAD`) is read with its
 ## `.gitmodules` entry of that revision: path, URL (a relative URL resolved
-## against the project's `origin` remote, as git resolves it) and declared
-## branch. The URL's origin identity is compared with every origin of the
-## Nimble index the project imports, at the revision its lock pins (or, with
-## no pin, at the revision the import's ref names). Then:
+## as `git submodule init` resolves it: against the URL of the remote the
+## checked-out branch tracks, or of `origin` when it tracks none or `HEAD` is
+## detached) and declared branch. The URL's origin identity is compared
+## with every origin of the Nimble index the project imports, at the
+## revision its lock pins (or, with no pin, at the revision the import's ref
+## names). Then:
 ##
 ## 1. **catalog**: the commit is a tag version's commit of that package; it
 ##    becomes `nimble:<name> == <version>`.
@@ -143,9 +145,22 @@ proc readGitlinks*(project, rev: string): seq[Gitlink] =
         l.branch = branchOf.getOrDefault(name)
 
 proc projectRemote*(project: string): string =
-  ## The URL a relative `.gitmodules` URL is resolved against: the
-  ## project's `origin` remote ("" when it has none).
-  let r = git(["-C", project, "config", "--get", "remote.origin.url"])
+  ## The URL a relative `.gitmodules` URL is resolved against, as `git
+  ## submodule init` resolves it: the URL of the remote the checked-out
+  ## branch's upstream names (`branch.<name>.remote`), or of `origin` when
+  ## the branch names none or `HEAD` is detached ("" when that remote has
+  ## no URL). A fork commonly has `origin` the fork and its branch tracking
+  ## `upstream`, the canonical project whose siblings the submodules are.
+  var remote = "origin"
+  let head = git(["-C", project, "symbolic-ref", "-q", "HEAD"])
+  const heads = "refs/heads/"
+  if head.code == 0 and head.output.strip().startsWith(heads):
+    let branch = head.output.strip()[heads.len .. ^1]
+    let tracked = git(["-C", project, "config", "--get",
+      "branch." & branch & ".remote"])
+    if tracked.code == 0 and tracked.output.strip().len > 0:
+      remote = tracked.output.strip()
+  let r = git(["-C", project, "config", "--get", "remote." & remote & ".url"])
   if r.code == 0: r.output.strip() else: ""
 
 proc originReachability*(scratch: string): ReachFn =
@@ -207,7 +222,8 @@ proc classifyGitlinks*(links: seq[Gitlink]; baseRemote: string;
     if v.resolvedUrl.len == 0:
       v.class = gcUndecided
       v.reason = "the relative URL " & l.url & " cannot be resolved: " &
-        (if baseRemote.len == 0: "the project has no origin remote"
+        (if baseRemote.len == 0: "the project has no remote URL to " &
+           "resolve it against (its branch's remote, else origin)"
          else: "too many `../` for " & baseRemote)
       result.add v
       continue

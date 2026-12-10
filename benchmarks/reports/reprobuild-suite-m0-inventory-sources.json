@@ -18998,7 +18998,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/test_npc_m9_audit_classifies_gitlinks.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

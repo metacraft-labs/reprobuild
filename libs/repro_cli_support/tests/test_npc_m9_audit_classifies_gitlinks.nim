@@ -30,6 +30,13 @@
 ## which has the same identity); and a gitlink with no `.gitmodules` URL is
 ## `undecided`. Falsifying mutation: asking the `.gitmodules` URL records
 ## `<alpha>/` as the URL asked.
+##
+## A second case resolves a relative URL as `git submodule init` does: in a
+## fork's layout (`origin` the fork, the checked-out branch tracking
+## `upstream`), `../beta.git` names `upstream`'s sibling, so the gitlink is
+## beta v1.0.0. With `HEAD` detached, or a branch that tracks no remote, it
+## names `origin`'s. Falsifying mutation: resolving against `origin` only
+## makes the tracked case an overlay of `<fork>/beta.git`.
 
 import std/[json, os, osproc, sequtils, strutils, tables, unittest]
 
@@ -201,3 +208,69 @@ suite "NPC-M9: repro nimble gitlink-audit":
     check direct[0].class == gcCatalogUntagged
     check direct[1].class == gcUndecided
     check "origin is not known" in direct[1].reason
+
+  test "a relative URL resolves against the checked-out branch's remote":
+    # A fork's layout: `origin` is the fork (a directory holding no
+    # `beta.git`), `upstream` the canonical project beside beta's origin,
+    # and the checked-out branch tracks `upstream`. `git submodule init`
+    # resolves `../beta.git` against `upstream`'s URL, so the audit does
+    # too: `libs/rel` is beta v1.0.0. Controls: with `HEAD` detached, and
+    # with a branch that tracks nothing, git resolves against `origin`
+    # (whose `beta.git` no package of the index has).
+    var w = newWorld("m9-audit-branch-remote")
+    let origins = w.root / "origins"
+    createDir(origins)
+    let beta = bareWith(origins, "beta", 1, tagFirst = "v1.0.0")
+    let forkDir = w.root / "fork-origins"
+    createDir(forkDir)
+    discard w.publish(@[block:
+        var p = package("beta", @[record("beta", "v1.0.0").atCommit(
+          beta.commits[0])])
+        p.origins = @[PackageOrigin(url: beta.bare, vcs: ovGit)]
+        p], daysAgo(1), "generation 1")
+
+    let dir = w.newProject(@[])
+    discard sh(["git", "init", "-q", "-b", "main", dir])
+    let originUrl = forkDir / "project.git"
+    let upstreamUrl = origins / "project.git"
+    discard sh(["git", "-C", dir, "remote", "add", "origin", originUrl])
+    discard sh(["git", "-C", dir, "remote", "add", "upstream", upstreamUrl])
+    discard sh(["git", "-C", dir, "config", "branch.main.remote", "upstream"])
+    discard sh(["git", "-C", dir, "config", "branch.main.merge",
+      "refs/heads/main"])
+    writeFile(dir / ".gitmodules", """
+[submodule "rel"]
+	path = libs/rel
+	url = ../beta.git
+""")
+    discard sh(["git", "-C", dir, "add", ".gitmodules"])
+    discard sh(["git", "-C", dir, "update-index", "--add", "--cacheinfo",
+      "160000," & beta.commits[0] & ",libs/rel"])
+    discard sh(["git", "-C", dir, "commit", "-q", "-m", "gitlinks"])
+
+    proc relOf(): JsonNode =
+      let ran = captured(proc (): int =
+        runGitlinkAuditCommand(dir, "", "", "amd64-linux", true))
+      checkpoint ran.output
+      for g in parseJson(ran.output)["gitlinks"]:
+        if g["path"].getStr() == "libs/rel": return g
+      raise newException(ValueError, "no libs/rel in the report")
+
+    check projectRemote(dir) == upstreamUrl
+    let tracked = relOf()
+    check tracked["class"].getStr() == "catalog"
+    check tracked["requirement"].getStr() == "nimble:beta == 1.0.0"
+    check tracked["resolved_url"].getStr() == beta.bare
+
+    # Control: a detached `HEAD` has no branch, so `origin` is used.
+    discard sh(["git", "-C", dir, "checkout", "-q", "--detach"])
+    check projectRemote(dir) == originUrl
+    let detached = relOf()
+    check detached["resolved_url"].getStr() == forkDir / "beta.git"
+    check detached["class"].getStr() != "catalog"
+
+    # Control: a branch that tracks no remote resolves against `origin`.
+    discard sh(["git", "-C", dir, "checkout", "-q", "main"])
+    discard sh(["git", "-C", dir, "config", "--unset", "branch.main.remote"])
+    check projectRemote(dir) == originUrl
+    check relOf()["resolved_url"].getStr() == forkDir / "beta.git"

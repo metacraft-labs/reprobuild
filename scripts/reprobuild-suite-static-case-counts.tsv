@@ -485,7 +485,7 @@ libs/repro_cli_support/tests/test_npc_m7_override_range_not_name.nim	nim	4
 libs/repro_cli_support/tests/test_npc_m7_path_order_identical_across_hosts.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m7_repro_paths_follow_a_relock.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m7_system_nimblepath_canary_never_resolves.nim	nim	1
-libs/repro_cli_support/tests/test_npc_m9_audit_classifies_gitlinks.nim	nim	1
+libs/repro_cli_support/tests/test_npc_m9_audit_classifies_gitlinks.nim	nim	2
 libs/repro_cli_support/tests/test_npc_m9_declared_repo_override_refusals.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m9_declared_repo_overrides_catalog_by_identity.nim	nim	1
 libs/repro_cli_support/tests/test_npc_m9_develop_overlay_lock.nim	nim	1
