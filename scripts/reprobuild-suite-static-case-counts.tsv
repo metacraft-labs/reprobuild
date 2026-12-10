@@ -141,6 +141,7 @@ libs/repro_addon/tests/t_rdmf_v3_closure_digests_are_enforced.nim	nim	4
 libs/repro_addon/tests/t_system_activity_selects_its_store_packages.nim	nim	5
 libs/repro_agent_backend/tests/t_agent_ownership_and_checkout.nim	nim	7
 libs/repro_agent_backend/tests/t_agent_preview_strategy.nim	nim	3
+libs/repro_agent_backend/tests/t_agent_record_and_workspace.nim	nim	16
 libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim	nim	21
 libs/repro_agent_protocol/tests/t_agent_protocol_cancellation.nim	nim	9
 libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim	nim	3
