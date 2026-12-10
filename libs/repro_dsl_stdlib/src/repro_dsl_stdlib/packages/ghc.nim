@@ -73,12 +73,25 @@ export packages_schema
 #   §"Conformance And Trust" asks of it — and it is the case recorded as
 #   ``issues/2026-09-28-tarball-realized-linux-executables-cannot-start-on-
 #   nixos.md``.
-# * macOS: the pinned nixpkgs' ``ghc``. There is no macOS tarball arm.
+# * macOS: the pinned nixpkgs' GHC 9.12 (below). There is no macOS tarball
+#   arm.
+#
+# **The Nix arm names the 9.12 series, not nixpkgs' default GHC.** The bare
+# ``nixpkgs#ghc`` attribute is whichever GHC nixpkgs makes its default: at the
+# canonical snapshot that is 9.10.3 (``haskell.compiler.ghc910``), below the
+# release this catalog advertises and below the ``ghc >=9.12`` floor Haskell
+# recipes declare, so provisioning refused the realization against that floor
+# by the version ``ghc --version`` reports. ``haskell.compiler.ghc912`` from
+# the SAME snapshot is 9.12.2 (measured 2026-12-10, both substituted from
+# cache.nixos.org). It is the same kind of derivation as the default -- the
+# bare compiler, which the default attribute aliases -- so only the release
+# changes. A pin bump re-measures it:
+# ``t_catalog_ghc_nix_arm_meets_the_recipe_compiler_floor``.
 # ---------------------------------------------------------------------------
 
 package ghc:
   provisioning:
-    nixPackage "nixpkgs#ghc", executablePath = "bin/ghc",
+    nixPackage "nixpkgs#haskell.compiler.ghc912", executablePath = "bin/ghc",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
     tarball url = "https://downloads.haskell.org/~ghc/9.12.1/ghc-9.12.1-x86_64-unknown-mingw32.tar.xz",

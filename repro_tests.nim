@@ -7009,6 +7009,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_dsl_stdlib_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_catalog_ghc_nix_arm_meets_the_recipe_compiler_floor.nim",
+    binary: "build/test-bin/t_catalog_ghc_nix_arm_meets_the_recipe_compiler_floor",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_dsl_stdlib_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim",
     binary: "build/test-bin/t_catalog_nim_fork_pin_matches_flake",
     defines: @[],
