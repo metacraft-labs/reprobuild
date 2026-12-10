@@ -3471,6 +3471,7 @@ tests/unit/t_repo_fragment_writer_emits_only_repo_v2.nim	nim	5
 tests/unit/t_repo_relocation_move_ordering.nim	nim	16
 tests/unit/t_repo_scalar_remote_stays_primary_beside_extra_remotes.nim	nim	2
 tests/unit/t_repo_v1_and_v2_resolve_identically.nim	nim	1
+tests/unit/t_repro_hash_public_contract.nim	nim	13
 tests/unit/t_role_falls_back_toward_mainline.nim	nim	3
 tests/unit/t_role_validation_refused_at_manifest_load.nim	nim	7
 tests/unit/t_root_repo_resolves_from_workspace_settings.nim	nim	1

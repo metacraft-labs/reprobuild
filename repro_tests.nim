@@ -41446,7 +41446,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_g04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_pin_edit.nim",
@@ -41523,6 +41523,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "tests/unit/t_repo_v1_and_v2_resolve_identically.nim",
     binary: "build/test-bin/t_repo_v1_and_v2_resolve_identically",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_unit_g05",
+    singleReason: ""),
+  TestSpec(
+    source: "tests/unit/t_repro_hash_public_contract.nim",
+    binary: "build/test-bin/t_repro_hash_public_contract",
     defines: @[],
     requiresReproBinary: false,
     requiresMonitorShim: false,
