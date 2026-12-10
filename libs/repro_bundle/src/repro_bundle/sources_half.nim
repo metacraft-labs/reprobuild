@@ -4,6 +4,9 @@
 ## checkout state.
 
 import std/[algorithm, json, os, sets, strutils, tempfiles]
+from std/posix import Mode, close, read, write, errno, EEXIST, ENOENT,
+  O_RDONLY, O_WRONLY, O_CREAT, O_TRUNC, O_CLOEXEC
+from std/unicode import runes
 import repro_local_store/store_bundle
 import repro_local_store/tar_members
 import ./exec
@@ -179,15 +182,53 @@ proc parentPaths(path: string): seq[string] =
     result.add(path[0 ..< i])
     i = path.find('/', i + 1)
 
+const HfsIgnorable = [0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B,
+  0x202C, 0x202D, 0x202E, 0x206A, 0x206B, 0x206C, 0x206D, 0x206E, 0x206F,
+  0xFEFF]
+  ## The code points HFS+ leaves out when it compares two names: there a
+  ## `.git` with U+200C between two of its letters is the same directory
+  ## as `.git` (git refuses the same list in a tree, `is_hfs_dotgit`).
+
+proc namesGitDir(component: string): bool =
+  ## Whether a filesystem that ignores letter case (APFS and HFS+ by
+  ## default, a case-folded ext4 directory) could open the path component
+  ## `component` as `.git`. Unicode normalisation (NFD, which those
+  ## filesystems compare by) and case folding map no character outside
+  ## ASCII onto `.`, `g`, `i` or `t`; only a comparison by upper case reads
+  ## the dotless i (U+0131) as `I`, so it counts as `i` here. HFS+ also
+  ## skips the code points in `HfsIgnorable`. Compatibility forms, such as
+  ## fullwidth letters, are other names on every filesystem.
+  var folded = ""
+  for r in component.runes:
+    let c = int(r)
+    if c in HfsIgnorable: continue
+    if c == 0x131: folded.add('i')
+    elif c < 0x80: folded.add(toLowerAscii(char(c)))
+    else: return false
+  folded == ".git"
+
+proc inGitDir(path: string): bool =
+  ## Whether any component of the relative `path` names a `.git` directory
+  ## (`namesGitDir`).
+  for component in path.split('/'):
+    if namesGitDir(component): return true
+
+proc shown(path: string): string =
+  ## `path` as a message shows it: quoted, on one line, whatever it holds.
+  result.addQuoted(path)
+
 proc checkSourcesDeclarations*(h: SourcesHalf): string =
   ## §7 step 4.1. The half's top directory name (returned), its declared
   ## checkout paths and its carried state files must be paths the member
   ## check can compare against: a single directory name, and canonical
   ## relative paths beneath it. A declared path holds no control character,
-  ## because a checkout path becomes a line of `.git/info/exclude`, and no
-  ## checkout lies in the root's `.git`, which a members-only restore
-  ## writes. The id, which names the marker the restore writes, is the 32
-  ## lowercase hex digits `sourcesHalfId` makes.
+  ## because a checkout path becomes a line of `.git/info/exclude`. No
+  ## component of a declared path names a `.git` directory, in any letter
+  ## case (`namesGitDir`): a members-only restore writes into the root's
+  ## clone, whose own `.git` a filesystem that ignores case also opens as
+  ## `.GIT`, and a checkout's `.git` is that checkout's. The id, which names
+  ## the marker the restore writes, is the 32 lowercase hex digits
+  ## `sourcesHalfId` makes.
   result = extractFilename(h.workspaceDir)
   if result.len == 0 or result == "." or result == ".." or '/' in result or
       '\0' in result:
@@ -202,13 +243,17 @@ proc checkSourcesDeclarations*(h: SourcesHalf): string =
     if not isCanonicalRelative(r.relPath) or hasControlChar(r.relPath):
       bundleFail("the sources half declares the checkout path " &
         r.relPath.escape & ", which is not a canonical relative path")
-    if r.relPath.within(".git"):
+    if r.relPath.inGitDir:
       bundleFail("the sources half declares the checkout path " &
-        r.relPath.escape & ", which lies in the workspace root's .git")
+        shown(r.relPath) & ", which lies in a .git directory once letter " &
+        "case is ignored")
   for (path, _) in h.stateFiles:
     if not isCanonicalRelative(path) or hasControlChar(path):
       bundleFail("the sources half declares the state file " & path.escape &
         ", which is not a canonical relative path")
+    if path.inGitDir:
+      bundleFail("the sources half declares the state file " & shown(path) &
+        ", which lies in a .git directory once letter case is ignored")
 
 proc checkSourcesPlacement*(h: SourcesHalf; name: string;
                             members: seq[TarMember]) =
@@ -308,6 +353,85 @@ proc listSourcesMembers*(h: SourcesHalf; partsDir: string): seq[TarMember] =
     bundleFail("refusing the sources half before unpacking it: " & problem &
       "; nothing was written")
 
+# The restore's own writes, its marker and the root clone's
+# `.git/info/exclude`, open every directory below the workspace with
+# `O_NOFOLLOW`, one component at a time, and the file itself the same way.
+# A symlink there, made by anyone at any time, is refused, not followed.
+var
+  AtFdCwd {.importc: "AT_FDCWD", header: "<fcntl.h>".}: cint
+  ONoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  ODirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+
+proc openAt(dir: cint; path: cstring; flags: cint): cint {.importc: "openat",
+  header: "<fcntl.h>", varargs, sideEffect.}
+proc mkdirAt(dir: cint; path: cstring; mode: Mode): cint {.
+  importc: "mkdirat", header: "<sys/stat.h>", sideEffect.}
+
+proc refuseOpen(path, reason: string) {.noreturn.} =
+  if symlinkExists(path):
+    bundleFail(path & " is a symlink; the sources half restore writes " &
+      "nothing through a symlink below the workspace")
+  bundleFail("cannot open " & path & ": " & reason)
+
+proc openDirBeneath(ws, rel: string): cint =
+  ## A descriptor for the directory `rel` below the workspace `ws`. `ws` is
+  ## the caller's and may be a link; each component of `rel` is opened with
+  ## `O_NOFOLLOW`, and made when it is missing.
+  result = openAt(AtFdCwd, ws.cstring, O_RDONLY or ODirectory or O_CLOEXEC)
+  if result < 0:
+    bundleFail("cannot open the workspace " & ws & ": " &
+      osErrorMsg(osLastError()))
+  var at = ws
+  for name in rel.split('/'):
+    at = at / name
+    let flags = O_RDONLY or O_CLOEXEC
+    var next = openAt(result, name.cstring, flags or ODirectory or ONoFollow)
+    if next < 0 and errno == ENOENT and
+        (mkdirAt(result, name.cstring, Mode(0o777)) == 0 or errno == EEXIST):
+      next = openAt(result, name.cstring, flags or ODirectory or ONoFollow)
+    let reason = osErrorMsg(osLastError())
+    discard close(result)
+    if next < 0: refuseOpen(at, reason)
+    result = next
+
+proc readBeneath(ws, rel: string): string =
+  ## The file `rel` below `ws`, or "" when there is none, opened without
+  ## following a symlink (`openDirBeneath`).
+  let dir = openDirBeneath(ws, rel.parentDir)
+  defer: discard close(dir)
+  let fd = openAt(dir, rel.extractFilename.cstring,
+    O_RDONLY or ONoFollow or O_CLOEXEC)
+  if fd < 0:
+    if errno == ENOENT: return ""
+    refuseOpen(ws / rel, osErrorMsg(osLastError()))
+  defer: discard close(fd)
+  var buf: array[16384, char]
+  while true:
+    let n = read(fd, buf[0].addr, buf.len)
+    if n < 0:
+      bundleFail("cannot read " & ws / rel & ": " & osErrorMsg(osLastError()))
+    if n == 0: break
+    let start = result.len
+    result.setLen(start + n)
+    copyMem(result[start].addr, buf[0].addr, n)
+
+proc writeBeneath(ws, rel, content: string) =
+  ## Replace the file `rel` below `ws` with `content`, following no symlink
+  ## below the workspace, `rel` itself included (`openDirBeneath`).
+  let dir = openDirBeneath(ws, rel.parentDir)
+  defer: discard close(dir)
+  let fd = openAt(dir, rel.extractFilename.cstring,
+    O_WRONLY or O_CREAT or O_TRUNC or ONoFollow or O_CLOEXEC, Mode(0o666))
+  if fd < 0: refuseOpen(ws / rel, osErrorMsg(osLastError()))
+  defer: discard close(fd)
+  var off = 0
+  while off < content.len:
+    let n = write(fd, content[off].unsafeAddr, content.len - off)
+    if n <= 0:
+      bundleFail("cannot write " & ws / rel & ": " &
+        osErrorMsg(osLastError()))
+    off += n
+
 proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## §7 step 4: into the workspace's parent with `--skip-old-files`, so a
   ## checkout that already exists is never overwritten. When the workspace
@@ -319,7 +443,9 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## its archive and the directories already on disk that the unpacked
   ## members lie beneath are checked (steps 4.1–4.3); the part hashes
   ## cannot stand in for that, because the manifest that names them is not
-  ## signed (§9).
+  ## signed (§9). Tar is given the checkout names exactly as those checks
+  ## read them, and the restore's own writes follow no symlink below the
+  ## workspace (`writeBeneath`).
   let ws = normalizedPath(absolutePath(workspaceDir))
   let parent = ws.parentDir
   let name = checkSourcesDeclarations(h)
@@ -375,8 +501,17 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
       " --transform=" & quoteShell("flags=rh;s,^[^/]*," & target & ",")
     else: "")
   # After `--`, so that tar reads a member that starts with `-` as a name.
+  # GNU tar decodes a backslash sequence such as `\142` in a member
+  # argument by default (`--unquote`), which would turn the checkout
+  # `a\142` into `ab`: a directory `unpacked` above never held, so steps
+  # 4.2 and 4.3 never looked at what tar then wrote. `--no-unquote` passes
+  # each name as written, and the other three options state the rest of
+  # the match `within` makes (literal, from the start, case-sensitive)
+  # whatever TAR_OPTIONS carries, so tar unpacks exactly the members
+  # checked.
   var memberArgs = ""
-  if members.len > 0: memberArgs = " --"
+  if members.len > 0:
+    memberArgs = " --no-unquote --no-wildcards --anchored --no-ignore-case --"
   for m in members: memberArgs.add(" " & quoteShell(m))
   # The member checks confine where tar writes, not the modes it applies:
   # no special bit, no group or world write, no owner (§7 step 4.4).
@@ -394,9 +529,8 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   if rootIsCheckout:
     # Local to the checkout and never pushed: hides the members from the
     # root repository's `git status`, as a repro workspace does.
-    let exclude = ws / ".git" / "info" / "exclude"
-    createDir(exclude.parentDir)
-    let have = (if fileExists(exclude): readFile(exclude) else: "")
+    const exclude = ".git/info/exclude"
+    let have = readBeneath(ws, exclude)
     var lines = have.splitLines()
     var add = ""
     for r in h.repos:
@@ -406,7 +540,6 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
         add.add(line & "\n")
         lines.add(line)
     if add.len > 0:
-      writeFile(exclude, have & (if have.len > 0 and not have.endsWith("\n"):
-        "\n" else: "") & add)
-  createDir((ws / SourcesMarker).parentDir)
-  writeFile(ws / SourcesMarker, h.id & "\n")
+      writeBeneath(ws, exclude, have &
+        (if have.len > 0 and not have.endsWith("\n"): "\n" else: "") & add)
+  writeBeneath(ws, SourcesMarker, h.id & "\n")
