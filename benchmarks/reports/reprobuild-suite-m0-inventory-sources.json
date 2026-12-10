@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3519,
+    "nimTestBinaries": 3520,
     "pureUnitConsolidationGroups": 104,
-    "pureUnitTests": 887,
+    "pureUnitTests": 888,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3583
+    "testEntries": 3584
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -760,7 +760,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 4,
+      "count": 5,
       "defines": [],
       "dependencyShape": [
         "repro_lock_files"
@@ -769,6 +769,7 @@
       "sources": [
         "libs/repro_lock_files/tests/t_compile_time_lock_file_registry.nim",
         "libs/repro_lock_files/tests/t_designation_propagation_rules.nim",
+        "libs/repro_lock_files/tests/t_link_closure_and_colinking_details.nim",
         "libs/repro_lock_files/tests/t_lock_file_registry_and_diagnostics.nim",
         "libs/repro_lock_files/tests/t_lock_flag_parsing_edges.nim"
       ],
@@ -1991,7 +1992,7 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 887,
+      "pure unit": 888,
       "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
@@ -2212,9 +2213,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3519,
+    "nimTestBinaryCount": 3520,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3583
+    "testEntryCount": 3584
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -26909,6 +26910,23 @@
       "source": "libs/repro_lock_files/tests/t_designation_propagation_rules.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_link_closure_and_colinking_details",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock_files"
+      ],
+      "owner": "libs/repro_lock_files",
+      "requiresReproBinary": false,
+      "source": "libs/repro_lock_files/tests/t_link_closure_and_colinking_details.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 22,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
