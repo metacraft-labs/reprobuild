@@ -31,6 +31,12 @@ proc buildAbortFixture(): string =
   requireBinary(ctShimFixturePath("fixture_protocol_abort_paths"),
     "reprobuild.test_fixtures.ct_shim_fixture_protocol_abort_paths")
 
+# A test outside any suite, a skip with a reason, a bare skip and an
+# exception out of a body. Shared with ``t_tests_entry_lists_and_selects_exactly``.
+proc buildEntryCasesFixture(): string =
+  requireBinary(ctShimFixturePath("fixture_protocol_entry_cases"),
+    "reprobuild.test_fixtures.ct_shim_fixture_protocol_entry_cases")
+
 # Per-case scratch for the result files this suite WRITES. Shared fixture,
 # private outputs. The four cases used to name fixed ``/tmp/...`` paths, which
 # is an absolute host path in a test body and does not honour ``$TMPDIR``;
@@ -49,6 +55,22 @@ proc runOne(binary, name, resultFile: string): tuple[exitCode: int,
   putEnv("NIMTEST_RESULT_FILE", resultFile)
   let (_, exitCode) = execCmdEx(binary.quoteShell() & " --run " &
     name.quoteShell())
+  delEnv("NIMTEST_RESULT_FILE")
+  var doc: JsonNode
+  if fileExists(resultFile):
+    doc = parseJson(readFile(resultFile))
+  (exitCode, doc)
+
+proc runWithArgs(binary: string; args: openArray[string];
+                 resultFile: string): tuple[exitCode: int, doc: JsonNode] =
+  ## ``runOne`` with the arguments spelled by the caller: ``--run=<name>``
+  ## is one argument, ``--run <name>`` two.
+  removeFile(resultFile)
+  putEnv("NIMTEST_RESULT_FILE", resultFile)
+  var command = binary.quoteShell()
+  for arg in args:
+    command.add(" " & arg.quoteShell())
+  let (_, exitCode) = execCmdEx(command)
   delEnv("NIMTEST_RESULT_FILE")
   var doc: JsonNode
   if fileExists(resultFile):
@@ -162,3 +184,61 @@ suite "t_test_binary_run_one_writes_result_file":
       checkpoint "exception: " & reason
       check "quit" in reason
       check "test not found" notin reason
+
+  # ``skip(reason)`` puts the reason in the document; it is what makes a skip
+  # census say why rather than merely that.
+  test "skip_with_reason_writes_the_reason":
+    let binary = buildEntryCasesFixture()
+    let (exitCode, doc) = runOne(binary, "entry::skips_with_reason",
+      resultFilePath("skip-reason"))
+    check exitCode == 2
+    check not doc.isNil
+    if doc != nil:
+      assertResultShape(doc)
+      check doc["status"].getStr() == "SKIP"
+      check doc{"skipReason"}.getStr() == "fixture reason: not on this platform"
+
+  # A bare ``skip()`` carries no reason, and the key is then absent rather
+  # than an invented placeholder.
+  test "bare_skip_writes_no_reason":
+    let binary = buildEntryCasesFixture()
+    let (exitCode, doc) = runOne(binary, "entry::bare_skip",
+      resultFilePath("skip-bare"))
+    check exitCode == 2
+    check not doc.isNil
+    if doc != nil:
+      assertResultShape(doc)
+      check doc["status"].getStr() == "SKIP"
+      check not doc.hasKey("skipReason")
+
+  # ``--run=<name>`` is the one-argument spelling of ``--run <name>``.
+  test "run_equals_form_selects_like_run":
+    let binary = buildFixture()
+    for (name, status, code) in [("arithmetic::addition", "PASS", 0),
+                                 ("arithmetic::subtraction_fails", "FAIL", 1)]:
+      let (exitCode, doc) = runWithArgs(binary, ["--run=" & name],
+        resultFilePath("run-equals"))
+      check exitCode == code
+      check not doc.isNil
+      if doc != nil:
+        assertResultShape(doc)
+        check doc["status"].getStr() == status
+
+  # An exception out of the body fails the case and is named in
+  # ``exception``, which is ``null`` only when there is none.
+  test "exception_out_of_the_body_writes_fail_with_the_exception":
+    let binary = buildEntryCasesFixture()
+    let (exitCode, doc) = runOne(binary, "failures::raises",
+      resultFilePath("raises"))
+    check exitCode == 1
+    check not doc.isNil
+    if doc != nil:
+      assertResultShape(doc)
+      check doc["status"].getStr() == "FAIL"
+      check doc["exception"].kind == JString
+      check doc["exception"].getStr().strip().len > 0
+      var cps: seq[string]
+      for cp in doc["checkpoints"]:
+        cps.add(cp.getStr())
+      checkpoint "checkpoints: " & $cps
+      check cps.anyIt("fixture-raised-value-error" in it)

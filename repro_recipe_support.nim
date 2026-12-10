@@ -573,7 +573,8 @@ const
     TestGraphArtifacts(
       source: "libs/ct_test_unittest_parallel/tests/" &
         "t_test_binary_run_one_writes_result_file.nim",
-      artifacts: @[ctShimProtocolThreeTests, ctShimProtocolAbortPaths]),
+      artifacts: @[ctShimProtocolThreeTests, ctShimProtocolAbortPaths,
+        ctShimProtocolEntryCases]),
     TestGraphArtifacts(
       source: "libs/ct_test_unittest_parallel/tests/" &
         "t_tests_entry_lists_and_selects_exactly.nim",
