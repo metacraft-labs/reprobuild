@@ -6829,6 +6829,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker isMainModule"),
   TestSpec(
+    source: "libs/repro_diagnostics/tests/t_diagnostic_carries_its_id_and_message.nim",
+    binary: "build/test-bin/t_diagnostic_carries_its_id_and_message",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "no other source shares its compile options"),
+  TestSpec(
     source: "libs/repro_distributed_worker/tests/t_declared_output_read_refuses_a_hard_linked_file.nim",
     binary: "build/test-bin/t_declared_output_read_refuses_a_hard_linked_file",
     defines: @[],
