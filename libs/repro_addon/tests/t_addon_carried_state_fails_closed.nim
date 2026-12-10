@@ -60,7 +60,9 @@
 ## opener or slash read as the start of a string or a comment),
 ## ``polkit-property-name-as-keyword`` (F7, ``o.do / 2`` read as a literal)
 ## ``polkit-block-no-progress`` (F8, a stray ``)`` or ``]`` read forever)
-## and ``polkit-modern-syntax-read`` (F9, ``class A extends /"/...``).
+## ``polkit-modern-syntax-read`` (F9, ``class A extends /"/...``) and
+## ``polkit-es5-gate-unread`` (F10, ``[...typeof /"/]`` and the rest of the
+## ES2015+ lexical surface).
 ##
 ## *Mocking.* The unit liveness (``AlivenessFn``), as in
 ## ``t_addon_state_sets``: a unit test has no systemd unit whose cgroup the
@@ -4083,6 +4085,53 @@ suite "a polkit statement the reader does not judge names the account (§13 deci
     # control: the same words as property names are ES5 and read as before
     check polkitRulesNames(rule("  var o = {}; var q = o.class / o.extends;\n" &
       "  if (subject.user == \"bob\") { return \"yes\"; }"), app) == ""
+
+  test "F10: a regex after a spread (...typeof /re/) hides no return":
+    # A13 review round 17, F10 (QuickJS grants yes). Falsifier:
+    # polkit-es5-gate-unread.
+    for body in [
+        "  var a = [...typeof /\"/]; return \"yes\"; var s = [/\"/];",
+        "  try { Math.max(...typeof /\"/); } catch (e) {} return \"yes\"; " &
+          "var s = Math.max(/\"/);"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F10: the rest of the ES2015+ lexical surface fails closed":
+    for body in [
+        "  var a = [...x]; return \"no\";",
+        "  var a = 2 ** 3; return \"no\";",
+        "  var a = o?.x; return \"no\";",
+        "  var a = o ?? 1; return \"no\";",
+        "  var a = this.#x; return \"no\";",
+        "  @dec var a = 1; return \"no\";",
+        "  r\\u0065turn \"yes\";",
+        "  var a = 1 return \"yes\";",
+        "  var a = 1 ; return \"no\";",
+        "  <!-- if (subject.user == \"bob\")\n  return \"yes\";",
+        "  x\n  --> if (subject.user == \"bob\")\n  return \"yes\";",
+        "  async function f() {} return \"no\";"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F10 controls: ES5 rules, arrows, regexes and division still do not name the account":
+    for body in [
+        "  if (subject.user == \"bob\") { return polkit.Result.YES; }",
+        "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  if (/^org\\.freedesktop\\./.test(action.id) && subject.user == \"bob\") {\n" &
+          "    return \"yes\";\n  }",
+        "  if (action.id.match(/[/\\]]+/g) && subject.user == \"bob\") { return \"yes\"; }",
+        "  var o = {}; var q = o.class / 2 / o.x;\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }",
+        "  var t = a ? .5 : 1;\n  if (subject.user == \"bob\") { return \"yes\"; }",
+        "  var s = \"café ... ** ?. # @ <!-- \";\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""
+    # an arrow-function rule (a round-7 control) is still read
+    check polkitRulesNames("polkit.addRule((action, subject) => {\n" &
+      "  if (subject.isInGroup(\"bob\")) { return polkit.Result.YES; }\n});\n",
+      app) == ""
 
   test "control: the bob guard and wheel-or-sudo still do not name the account":
     for body in [

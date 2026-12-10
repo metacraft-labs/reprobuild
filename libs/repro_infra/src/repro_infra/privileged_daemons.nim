@@ -37,7 +37,11 @@
 ##   ``break``/``continue`` or a contextual word such as ``of``); a word
 ##   after ``.`` is a property name, never a keyword (F7); and so does
 ##   ES2015+ syntax no polkit rule needs (``class``, ``extends``,
-##   ``super``, ``import``, ``export``, ``await``, ``yield``, F9). A literal is
+##   ``super``, ``import``, ``export``, ``await``, ``yield``, ``async``,
+##   F9; spread ``...``, ``**``, ``?.``, ``??``, ``#``, ``@``, an
+##   identifier escape, Annex B's ``<!--``/``-->`` and non-ASCII outside
+##   strings, F10; arrow functions are read, as their bodies are judged
+##   and their ``subject`` parameter checked). A literal is
 ##   read whole, classes and escapes included, so a quote or ``/*`` inside
 ##   one starts no string or comment (A13 review round 17, F6); and so
 ##   does a stray ``)`` or ``]`` in a block, or statements nested deeper
@@ -169,7 +173,7 @@ const
     ## Words after which a ``/`` begins a regular expression literal
     ## (ECMA-262 §12.9.5 and the "InputElementRegExp" goal symbol, §12).
   ModernSyntaxWords = ["class", "extends", "super", "import", "export",
-    "await", "yield"]
+    "await", "yield", "async"]
     ## ES2015+ declarations and operators no polkit rule needs (polkit(8)'s
     ## examples are ES5), whose operands this reader does not follow:
     ## ``class A extends /"/.constructor {}`` puts a literal where a ``/``
@@ -188,9 +192,13 @@ const
     ## not when it ends a ``do``, which this lexer does not tell apart.
 
 proc isPropertyName(t: seq[Tok]; j: int): bool =
-  ## ``t[j]`` follows a ``.`` (a member access, optional chaining's ``?.``
-  ## included): a property name, never a keyword.
-  j > 0 and t[j - 1].kind == tkPunct and t[j - 1].text == "."
+  ## ``t[j]`` follows a single ``.`` (a member access): a property name,
+  ## never a keyword. A ``.`` that follows another ``.`` is part of a
+  ## spread (``...typeof``), after which the word is an operator, not a
+  ## property (A13 review round 17, F10; ``lexJs`` also refuses ``...``).
+  j > 0 and t[j - 1].kind == tkPunct and t[j - 1].text == "." and
+    (DaemonMutation == "polkit-es5-gate-unread" or
+     not (j > 1 and t[j - 2].kind == tkPunct and t[j - 2].text == "."))
 
 type
   SlashRole = enum srDivide, srRegex, srUnknown
@@ -264,6 +272,23 @@ proc lexJs(src: string; ok: var bool): seq[Tok] =
       if e < 0: ok = false; return
       i = e + 2
       continue
+    when DaemonMutation != "polkit-es5-gate-unread":
+      # ES5 only (A13 review round 17, F10). Outside strings, comments and
+      # regular expression literals, ES2015+ punctuation this lexer does
+      # not read -- spread ``...``, ``**``, optional chaining ``?.`` and
+      # ``??``, a private ``#name``, a decorator ``@`` -- an identifier
+      # escape (``r\u0065turn``), Annex B's HTML-like comments ``<!--``
+      # and ``-->``, and any non-ASCII byte (U+2028 ends a line, U+00A0 is
+      # whitespace, to JavaScript and not to this lexer) make the file
+      # unreadable: it names the account.
+      if ord(c) >= 0x80 or c in {'#', '@', '\\'} or
+          src.continuesWith("...", i) or src.continuesWith("**", i) or
+          src.continuesWith("??", i) or src.continuesWith("<!--", i) or
+          src.continuesWith("-->", i) or
+          (src.continuesWith("?.", i) and
+           not (i + 2 < src.len and src[i + 2] in Digits)):
+        ok = false
+        return
     let wasClosed = closed
     closed = pkGroup
     when DaemonMutation != "polkit-regex-hides-return":
