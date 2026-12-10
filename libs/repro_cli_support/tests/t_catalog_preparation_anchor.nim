@@ -9,8 +9,35 @@
 ## any other commit does not replace the pin (reprobuild-pm issue
 ## 2026-11-12-any-ambient-reprobuild-packages-checkout-...). Relative module
 ## spellings must preserve that order.
+##
+## The last case covers the call the internal helper commands make from
+## inside a recipe compile edge (`insideMonitoredEdge = true`). There the
+## fetch and the verification must not copy the environment: a copy is an
+## enumeration, which on Windows io-mon records as a read of every variable
+## and so keys the edge on the caller's whole environment (reprobuild-pm
+## spec/Filesystem-Policy-And-Observed-Inputs.md, "Environment Reads Inside A
+## Monitored Edge"; issue
+## 2026-11-18-helper-edges-still-reach-an-environment-enumeration.md). The
+## case holds the replacement to what the copy guaranteed: `git` is isolated
+## from the invoking repository's bindings and from the caller's loader
+## controls (`LD_LIBRARY_PATH`), which are removed by name and put back
+## afterwards. It also holds every `git` the in-edge call starts to
+## INHERITING rather than receiving a scrubbed copy. The two differ in one
+## observable way: the copy drops the indexed `GIT_CONFIG_KEY_<n>` /
+## `GIT_CONFIG_VALUE_<n>` names, and the by-name removal leaves them (inert,
+## once `GIT_CONFIG_COUNT` is gone). On POSIX hosts a `git` placed first on
+## `PATH` records which of the two each invocation received, and whether a
+## loader control reached it, and then runs the real `git` with the same
+## arguments and environment. It is a recorder, not a mock: every answer
+## still comes from the real `git`. It is a shell script, so that half is
+## skipped on Windows.
+##
+## Not covered here: that the two helper commands (`compile-provider`,
+## `extract-interface`) pass `insideMonitoredEdge = true`, which needs the
+## built engine; and what io-mon records for the edge, which is only
+## observable under the Windows shim.
 
-import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
+import std/[os, osproc, sequtils, strtabs, strutils, tempfiles, unittest]
 import repro_cli_support
 import repro_core/dependency_links
 import repro_test_support
@@ -265,3 +292,124 @@ suite "catalog preparation anchors":
       check ensureLockPinnedCatalog("repro.nim", consumer) == ""
       check not dirExists(consumer / ".repro" / "cross-repo-producers")
       check not dirExists(store / "sources")
+
+  test "inside a monitored edge git inherits, with repository bindings removed by name":
+    withFixture:
+      require findExe("git").len > 0
+      let remote = root / "catalog-remote"
+      initCatalogRemote(remote, root / "empty-hooks")
+      let revision = git(remote, "rev-parse", "main")
+      # A second repository whose bindings stand in for the ones a Git hook
+      # exports: honoured, they would make every `git -C <catalog>` below
+      # answer for this repository instead.
+      let decoy = root / "decoy"
+      initCatalogRemote(decoy, root / "decoy-hooks")
+      discard git(decoy, "checkout", "--quiet", "agents")
+      let consumer = root / "consumer"
+      writeLock(consumer, fileUrl(remote), revision)
+      setCurrentDir(consumer)
+      let expected = store / "sources" / "reprobuild-packages" / revision
+      let bindings = [
+        ("GIT_DIR", decoy / ".git"),
+        ("GIT_WORK_TREE", decoy),
+        # Applied, this would refuse the file:// fetch outright.
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "protocol.file.allow"),
+        ("GIT_CONFIG_VALUE_0", "never"),
+        # A loader control the host git must not receive (a Nix dev shell's
+        # `LD_LIBRARY_PATH`); this one names nothing, so only the recorder
+        # can tell whether it arrived.
+        ("LD_LIBRARY_PATH", root / "no-such-library-dir")]
+      # The recorder: which environment did each `git` receive?
+      let realGit = findExe("git")
+      let spyLog = root / "git-spy.log"
+      let savedPath = getEnv("PATH")
+      when not defined(windows):
+        let spyDir = root / "spy-bin"
+        createDir(spyDir)
+        writeFile(spyDir / "git",
+          "#!/bin/sh\n" &
+          "if [ \"${GIT_CONFIG_KEY_0+set}\" = set ]; then m=inherited; " &
+          "else m=copied; fi\n" &
+          "if [ \"${LD_LIBRARY_PATH+set}\" = set ]; then m=\"$m+loader\"; fi\n" &
+          "echo \"$m\" >> " & quoteShell(spyLog) & "\n" &
+          "exec " & quoteShell(realGit) & " \"$@\"\n")
+        setFilePermissions(spyDir / "git",
+          {fpUserRead, fpUserWrite, fpUserExec})
+        putEnv("PATH", spyDir & PathSep & savedPath)
+      defer: putEnv("PATH", savedPath)
+      proc recorded(): seq[string] =
+        if fileExists(spyLog):
+          result = readFile(spyLog).splitLines()
+          result.keepItIf(it.len > 0)
+          removeFile(spyLog)
+      var savedBindings: seq[(string, bool, string)]
+      for (name, _) in bindings:
+        savedBindings.add((name, existsEnv(name), getEnv(name)))
+      defer:
+        for (name, existed, value) in savedBindings:
+          if existed: putEnv(name, value) else: delEnv(name)
+      for (name, value) in bindings: putEnv(name, value)
+      # First call fetches; the second verifies the checkout already on disk.
+      for attempt in 1 .. 2:
+        checkpoint("attempt " & $attempt)
+        var materialized = ""
+        var diagnostic = ""
+        try:
+          materialized = ensureLockPinnedCatalog("repro.nim", consumer,
+            insideMonitoredEdge = true)
+        except OSError as error: diagnostic = error.msg
+        check diagnostic == ""
+        check materialized == expected
+        # The caller's own environment is as it was.
+        for (name, value) in bindings:
+          check existsEnv(name)
+          check getEnv(name) == value
+        when not defined(windows):
+          # Every `git` of the fetch (attempt 1) and of the verification of
+          # the checkout on disk (attempt 2) inherited, without the loader
+          # control.
+          let received = recorded()
+          checkpoint("git received: " & received.join(" "))
+          check received.len >= 3
+          check received.allIt(it == "inherited")
+      when not defined(windows):
+        # Control: the recorder tells the two apart. The engine's own call
+        # verifies the same checkout with a scrubbed copy for every `git`.
+        # Only the copy is asserted here: the engine's `gitObjectFormatOf`
+        # copy does not drop the loader controls (`copied+loader`), which is
+        # outside what this case covers.
+        check ensureLockPinnedCatalog("repro.nim", consumer) == expected
+        let engineReceived = recorded()
+        checkpoint("engine git received: " & engineReceived.join(" "))
+        check engineReceived.len >= 3
+        check engineReceived.allIt(it.startsWith("copied"))
+      # A refusal leaves the caller's environment as it was, too.
+      writeLock(consumer, fileUrl(remote), revision,
+        "git-sha1:" & repeat('0', 40))
+      var refusal = ""
+      try:
+        discard ensureLockPinnedCatalog("repro.nim", consumer,
+          insideMonitoredEdge = true)
+      except OSError as error: refusal = error.msg
+      check "integrity check FAILED" in refusal
+      for (name, value) in bindings:
+        check existsEnv(name)
+        check getEnv(name) == value
+      when not defined(windows):
+        let refusedReceived = recorded()
+        checkpoint("refusal git received: " & refusedReceived.join(" "))
+        check refusedReceived.len >= 1
+        check refusedReceived.allIt(it == "inherited")
+        # The refusal did not leave the in-edge mode on: the engine's own call
+        # right after it copies again.
+        try: discard ensureLockPinnedCatalog("repro.nim", consumer)
+        except OSError: discard
+        let afterRefusal = recorded()
+        checkpoint("engine git after refusal: " & afterRefusal.join(" "))
+        check afterRefusal.len >= 1
+        check afterRefusal.allIt(it.startsWith("copied"))
+      for (name, _) in bindings: delEnv(name)
+      putEnv("PATH", savedPath)
+      check git(expected, "rev-parse", "HEAD") == revision
+      check readFile(expected / "repro.nim") == "discard\n"

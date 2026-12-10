@@ -184,6 +184,50 @@ proc scrubbedGitRepositoryEnv*(preserveObjectStore = false): StringTableRef =
     pairs.add((key, value))
   scrubbedGitRepositoryEnvFrom(pairs, preserveObjectStore)
 
+const GitRepositoryLocalEnvUnsetByName* = GitRepositoryLocalEnv
+  ## The names ``withGitRepositoryEnvUnset`` removes. It is the fixed list
+  ## alone, with no pass over ``GitRepositoryLocalEnvPrefixes``: finding
+  ## every ``GIT_CONFIG_KEY_<n>`` / ``GIT_CONFIG_VALUE_<n>`` would mean
+  ## enumerating the environment, and git reads those pairs only up to
+  ## ``GIT_CONFIG_COUNT``, which is on the list. With the count removed the
+  ## pairs are inert.
+  ## https://git-scm.com/docs/git-config#ENVIRONMENT (``GIT_CONFIG_COUNT``).
+
+template withGitRepositoryEnvUnset*(body: untyped) =
+  ## Run ``body`` with Git's repository-local bindings removed from THIS
+  ## process's environment, looked up and removed BY NAME, and put back as
+  ## they were when ``body`` ends (normally or by an exception). A ``git``
+  ## that ``body`` starts with no environment table (``env = nil``) inherits
+  ## the result: the same repository isolation ``scrubbedGitRepositoryEnv``
+  ## gives, without copying the environment.
+  ##
+  ## This is the form for code that runs INSIDE A MONITORED EDGE.
+  ## ``scrubbedGitRepositoryEnv`` copies the environment with ``envPairs()``,
+  ## and on Windows io-mon records that enumeration as a read of every
+  ## variable, which keys the edge on the caller's whole environment
+  ## (reprobuild-pm ``spec/Filesystem-Policy-And-Observed-Inputs.md``,
+  ## "Environment Reads Inside A Monitored Edge"). Here this process reads
+  ## only the names in ``GitRepositoryLocalEnvUnsetByName``, each of which
+  ## the monitor records as a read by name (present or absent), so the edge
+  ## is keyed on those and on whatever ``git`` itself reads. What ``git``
+  ## reads is ``git``'s own: this does not stop a ``git`` that enumerates
+  ## from being recorded as reading every variable.
+  ##
+  ## Not thread-safe with respect to other readers and writers of this
+  ## process's environment: use it only where one thread spawns, as the
+  ## internal helper commands do. The engine's own process keeps
+  ## ``scrubbedGitRepositoryEnv``.
+  var restoreGitEnv: seq[tuple[name: string; value: string]]
+  for name in GitRepositoryLocalEnvUnsetByName:
+    if existsEnv(name):
+      restoreGitEnv.add((name: name, value: getEnv(name)))
+      delEnv(name)
+  try:
+    body
+  finally:
+    for saved in restoreGitEnv:
+      putEnv(saved.name, saved.value)
+
 const GitReceivedObjectStoreEnv* = [
   "GIT_QUARANTINE_PATH",
   "GIT_OBJECT_DIRECTORY",

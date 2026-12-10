@@ -313,30 +313,27 @@ package reprobuild:
     # ``"nim-stackable-hooks"``, ``nim-agents/repro.nim``'s ``"nim-acp"`` / ``"nim-agent-harbor"``, and
     # ``isonim-tui/repro.nim``'s four.
     #
-    # PURE-SOURCE LIBRARIES ONLY, AND THAT IS NOT A STYLE CHOICE. The
-    # admission gate in ``repro_cli_support.nim``
+    # THE SOURCE CHANNEL ONLY. The admission gate in ``repro_cli_support.nim``
     # (``buildAndSpliceProducers``, the ``selectorInSelectedClosure`` test)
-    # admits an out-of-closure package-level ``uses:`` producer ONLY when it
-    # exports no compiled artifact at all. A ``nim.c(...)`` edge's
+    # builds and splices a producer's COMPILED artifacts only when the
+    # selected action closure names it. A ``nim.c(...)`` edge's
     # ``toolIdentityRefs`` are its OWN tools, so a sibling Nim library is
-    # never named by the selected closure and is always out of it. A producer
-    # that ALSO declares an ``executable`` therefore sets
-    # ``needsProducerBuild``, and the gate refuses it — MEASURED, by adding
-    # ``uses: "io-mon"`` + ``uses: "runquota"`` here, re-locking, and
-    # building:
+    # never named and is always out of the closure. Out of it, a producer
+    # that exports a Nim source root is admitted for that root alone
+    # (Cross-Repo-Source-Consumption §4.2c), whatever executables or native
+    # libraries it also declares. Until 2026-12-09 a declared ``executable``
+    # made the gate drop such a producer entirely; measured then, with
+    # ``uses: "io-mon"`` + ``uses: "runquota"`` added here:
     #   cross-repo producer: "io-mon" is declared at package level but not
     #   named by the selected action closure, and exports a compiled
     #   artifact rather than a Nim source root — not building or splicing
     #   it for this target.
-    # The build does NOT fail (the scoped artifact drops the selector before
-    # any path-mode resolution is attempted), but nothing is spliced either:
-    # no ``nimPathDirs``, so no ``--path:``. Declaring them would buy a lock
-    # entry and nothing else, which is a half-truth in a file whose subject
-    # is where the dependency actually comes from. This is why ``io-mon``
-    # and ``runquota`` are NOT in this list even though this repository
-    # consumes source from both — see the note over
-    # ``sourceOnlyPackagePath`` in the ``build:`` block for what each of
-    # them would need first.
+    # That no longer holds for ``io-mon``, which exports ``src/``.
+    # ``runquota`` still exports no Nim source root (``library runquota`` has
+    # no ``src/``), so out of the closure it is still not spliced. Neither is
+    # in this list yet: moving either onto the channel is its own change, and
+    # the note over ``sourceOnlyPackagePath`` in the ``build:`` block says
+    # what each needs first.
     #
     # BOOTSTRAP ORDER. ``declaresProducerEdge`` materializes a producer only
     # for a develop override or a committed ``LockedDep``. A bare ``uses:``
@@ -1150,17 +1147,15 @@ package reprobuild:
     #
     #   * ``RUNQUOTA_SRC`` — runquota IS a workspace repo with a ``repro.nim``
     #     and a ``library runquota``, and it still cannot use the SC-11
-    #     channel, for two independent reasons. (1) Its importable roots are
-    #     SIXTEEN directories (``libs/<name>/src``, see ``config.nims``);
-    #     ``library``'s ``exportedPath`` is a single string and its
-    #     convention default ``src`` does not exist at the runquota root, so
-    #     the interface exports no Nim source root at all. (2) It declares
-    #     ``executable runquota`` / ``executable runquotad``, which makes
-    #     ``needsProducerBuild`` true, and an out-of-closure package-level
-    #     ``uses:`` producer that exports a compiled artifact is refused by
-    #     the admission gate in ``buildAndSpliceProducers`` rather than
-    #     spliced. Closing this needs a change in runquota (an umbrella
-    #     ``src/`` or a multi-root export), not here.
+    #     channel: its importable roots are SIXTEEN directories
+    #     (``libs/<name>/src``, see ``config.nims``); ``library``'s
+    #     ``exportedPath`` is a single string and its convention default
+    #     ``src`` does not exist at the runquota root, so the interface
+    #     exports no Nim source root at all. Its executables no longer stand
+    #     in the way: since 2026-12-09 the admission gate admits an
+    #     out-of-closure producer's Nim source root whatever executables it
+    #     declares (§4.2c). Closing this needs a change in runquota (an
+    #     umbrella ``src/`` or a multi-root export), not here.
     #
     #   * ``REPRO_CT_TEST_RUNNER_SRC`` — reprobuild-ct-test-runner has NO
     #     ``repro.nim`` at all, so there is no producer to name. Writing one
@@ -1173,9 +1168,8 @@ package reprobuild:
     # monitor-shim edges below compile io-mon SOURCE FILES by path
     # (``ioMonSrc / "io_mon" / "shim" / ...`` as an edge's ``source =``),
     # which is a file location rather than a module search path, so
-    # ``nimPathDirs`` could not serve it even if io-mon declared no
-    # executable (it declares ``executable ioMon``, so the same admission
-    # gate that refuses runquota refuses it).
+    # ``nimPathDirs`` could not serve it. (Its ``executable ioMon`` made the
+    # admission gate refuse it too until 2026-12-09; it no longer does.)
     #
     # THE PROBE ITSELF LIVES IN ``repro_dsl_stdlib/source_only_packages``.
     #
