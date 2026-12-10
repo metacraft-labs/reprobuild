@@ -122,6 +122,16 @@ type
     ccsOpen
     ccsFinalized
 
+  ActivityInstance* = object
+    ## One enabled instance of an activity. `key` is the author's
+    ## instance key (empty for an activity enabled once without one);
+    ## `site` is the `enable` site, named in duplicate-instance
+    ## diagnostics.
+    activity*: string
+    key*: string
+    keyed*: bool
+    site*: SourceSite
+
   ConfigContext* = ref object
     nodes*: seq[ConfigurableNode]
       ## Indexed by `ConstructionId` (zero-based, dense).
@@ -142,6 +152,14 @@ type
       ## by scope-derived name even when the entry is stored under
       ## its explicit id.
     refinalizeStats*: RefinalizeStats
+    instanceFrames*: seq[ActivityInstance]
+      ## The activity instances whose bodies are running, innermost
+      ## last. A configurable declared under `activity.<name>` while an
+      ## instance of `<name>` is running belongs to that instance.
+    enabledInstances*: Table[string, seq[ActivityInstance]]
+      ## activity name -> every instance enabled so far in this
+      ## evaluation, in enable order. Checked when the next `enable`
+      ## of the same activity runs.
 
   RefinalizeStats* = object
     ## Diagnostics used by the `withOverrides` gate to verify the
@@ -174,6 +192,11 @@ type
   EDuplicateForce* = object of ConfigurableError
   EDuplicateId* = object of ConfigurableError
   EAmbiguousLookup* = object of ConfigurableError
+  EDuplicateActivityInstance* = object of ConfigurableError
+    ## Raised when an activity is enabled a second time in one
+    ## evaluation and the two instances cannot be told apart: the
+    ## second `enable` (or the first) carries no instance key, or both
+    ## carry the same key. The message names both `enable` sites.
   EUnknownDirective* = object of ConfigurableError
   EFutureDirective* = object of ConfigurableError
   EConfigurableMutation* = object of ConfigurableError

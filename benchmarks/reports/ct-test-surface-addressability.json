@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23003,
-      "suite": 5413
+      "case": 23010,
+      "suite": 5414
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27388,
+      "nim-unittest": 27396,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28416,
+    "itemsTotal": 28424,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23003,
-    "casesAddressableThroughTheSurface": 21681,
+    "caseItemsInCatalog": 23010,
+    "casesAddressableThroughTheSurface": 21688,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22971,
+    "distinctCaseIdentities": 22978,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3498,
-      "compared": 3507,
+      "agree": 3499,
+      "compared": 3508,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3507,
+    "sourcesAddressableThroughTheSurface": 3508,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3515,
-    "trackedStaticCaseCount": 22097
+    "trackedNimSuiteSources": 3516,
+    "trackedStaticCaseCount": 22104
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1119,6 +1119,7 @@
     "libs/repro_distributed_worker/tests/t_lease_floor_probe_matches_what_a_lease_maps.nim",
     "libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim",
     "libs/repro_distributed_worker/tests/t_signer_closes_after_its_early_returns.nim",
+    "libs/repro_dsl_stdlib/tests/t_activity_instances_keep_their_persisted_configurables.nim",
     "libs/repro_dsl_stdlib/tests/t_addon_apt_closure.nim",
     "libs/repro_dsl_stdlib/tests/t_addon_apt_closure_runs_its_alternatives.nim",
     "libs/repro_dsl_stdlib/tests/t_addon_apt_closure_trixie_armhf.nim",

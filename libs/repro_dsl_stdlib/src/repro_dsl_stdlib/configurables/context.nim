@@ -6,7 +6,7 @@
 ## `finalize` is invoked on the top context, which resolves every node
 ## by walking its dependencies and computing a value.
 
-import std/[tables, options, hashes, sets]
+import std/[tables, options, hashes, sets, strutils]
 
 import ./types
 
@@ -21,7 +21,9 @@ proc newConfigContext*(): ConfigContext =
     parent: nil,
     finalizers: @[],
     persistedEntries: initTable[string, ConfigurableNode](),
-    persistedByScope: initTable[string, string]())
+    persistedByScope: initTable[string, string](),
+    instanceFrames: @[],
+    enabledInstances: initTable[string, seq[ActivityInstance]]())
 
 proc pushContext*(ctx: ConfigContext) =
   contextStack.add(ctx)
@@ -112,6 +114,98 @@ proc registerExplicitId*(ctx: ConfigContext;
       " (first declared at " & other.scopeDerivedName & ")")
   node.explicitId = explicitId
   ctx.byExplicitId[explicitId] = node.id
+
+# ---------------------------------------------------------------------------
+# Activity instances
+# ---------------------------------------------------------------------------
+#
+# A configurable declared in an activity belongs to one enabled instance
+# of that activity. Its scope-derived name is computed at macro
+# expansion time from the declaration site (`activity.<name>.<leaf>`),
+# which is the same for every instance; how many times an `enable` runs
+# is known only during evaluation. So the instance segment is inserted
+# here, at declaration time: an instance enabled with key `k` gives its
+# configurables `activity.<name>[k].<leaf>` and its explicit ids
+# `<id>[k]`. An activity enabled once without a key keeps the plain
+# names. The key is the author's string, never an evaluation-order
+# counter, so reordering, adding or removing instances leaves every
+# other instance's persisted values with it.
+
+proc activityPrefix(activity: string): string =
+  "activity." & activity
+
+proc siteText(site: SourceSite): string =
+  site.file & ":" & $site.line & ":" & $site.column
+
+proc validateInstanceKey(activity, key: string) =
+  if key.len == 0:
+    raise newException(EInvalidId,
+      "activity `" & activity & "`: an instance key must not be empty")
+  for ch in key:
+    if ch in {'[', ']'} or ord(ch) < 0x20 or ord(ch) == 0x7f:
+      raise newException(EInvalidId,
+        "activity `" & activity & "`: instance key " & key.escape &
+        " contains a character that cannot appear in a persistence " &
+        "key ('[', ']' or a control character)")
+
+proc beginActivityInstance*(ctx: ConfigContext;
+                            activity, key: string;
+                            keyed: bool;
+                            site: SourceSite) =
+  ## Enter one enabled instance of `activity`. Two instances of one
+  ## activity in one evaluation must both carry distinct keys: a second
+  ## instance where either one has no key, or where both have the same
+  ## key, raises `EDuplicateActivityInstance` naming both `enable` sites.
+  ctx.requireOpen()
+  if activity.len == 0:
+    raise newException(EInvalidId, "an enabled activity must have a name")
+  if keyed:
+    validateInstanceKey(activity, key)
+  let incoming = ActivityInstance(activity: activity, key: key,
+    keyed: keyed, site: site)
+  let earlier = ctx.enabledInstances.getOrDefault(activity)
+  for prior in earlier:
+    if not keyed or not prior.keyed:
+      let unkeyed = if not keyed: incoming else: prior
+      raise newException(EDuplicateActivityInstance,
+        "activity `" & activity & "` is enabled more than once in this " &
+        "evaluation, and the instance enabled at " & siteText(unkeyed.site) &
+        " has no instance key, so its configurables cannot be told apart " &
+        "from the other's (first enabled at " & siteText(prior.site) &
+        ", again at " & siteText(site) & "). Name every instance with " &
+        "its own key: `enable " & activity & "(...) as <key>`.")
+    if prior.key == key:
+      raise newException(EDuplicateActivityInstance,
+        "activity `" & activity & "` is enabled twice with the instance " &
+        "key " & key.escape & " (first at " & siteText(prior.site) &
+        ", again at " & siteText(site) & "); each instance needs its " &
+        "own key.")
+  ctx.enabledInstances.mgetOrPut(activity, @[]).add incoming
+  ctx.instanceFrames.add incoming
+
+proc endActivityInstance*(ctx: ConfigContext) =
+  ## Leave the innermost running activity instance.
+  if ctx.instanceFrames.len > 0:
+    ctx.instanceFrames.setLen(ctx.instanceFrames.len - 1)
+
+proc instanceIdentity*(ctx: ConfigContext;
+                       scopeName, explicitId: string):
+                      tuple[scopeName, explicitId: string] =
+  ## The persistent identity of a configurable declared now: its
+  ## macro-time scope-derived name and explicit id, qualified by the
+  ## running instance of the activity it is declared in.
+  result = (scopeName, explicitId)
+  if scopeName.len == 0: return
+  for i in countdown(ctx.instanceFrames.high, 0):
+    let frame = ctx.instanceFrames[i]
+    let prefix = activityPrefix(frame.activity)
+    if scopeName == prefix or scopeName.startsWith(prefix & "."):
+      if frame.keyed:
+        let segment = "[" & frame.key & "]"
+        result.scopeName = prefix & segment & scopeName[prefix.len .. ^1]
+        if explicitId.len > 0:
+          result.explicitId = explicitId & segment
+      return
 
 # ---------------------------------------------------------------------------
 # Contributions
@@ -263,6 +357,7 @@ proc shallowClone*(ctx: ConfigContext): ConfigContext =
     result.nodes[i] = cloneNode(n)
   result.byScope = ctx.byScope
   result.byExplicitId = ctx.byExplicitId
+  result.enabledInstances = ctx.enabledInstances
 
 proc markDirtyRecursive(ctx: ConfigContext; id: ConstructionId;
                         dirty: var HashSet[ConstructionId];

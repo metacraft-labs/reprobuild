@@ -22,6 +22,13 @@
 ## The block form parses leading doc comments per declaration,
 ## extracts the `@id` directive, and emits a `declareConfigurable[T]`
 ## call with the parsed metadata.
+##
+## `enableActivity "<name>", <key>:` runs one keyed instance of an
+## activity (the spec's `enable <name>(...) as <key>`): configurables
+## the body declares under `activity.<name>` are named
+## `activity.<name>[<key>].<leaf>`, and their explicit ids `<id>[<key>]`,
+## so several instances of one activity keep separate persisted values.
+## `enableActivity "<name>":` runs the single, unkeyed instance.
 
 import std/[macros, strutils]
 from repro_core/relocation import recipeSourceName
@@ -253,3 +260,36 @@ template evalConfig*(body: untyped): ConfigContext {.dirty.} =
     finally:
       discard popContext()
     ctx
+
+# ---------------------------------------------------------------------------
+# enableActivity: one enabled activity instance
+# ---------------------------------------------------------------------------
+
+template enableActivityImpl(activityName, instanceKey: string;
+                            isKeyed: bool; body: untyped) =
+  const enableInfo {.gensym.} = instantiationInfo(-2, fullPaths = true)
+  const enableFile {.gensym.} = recipeSourceName(enableInfo.filename)
+  let enableCtx {.gensym.} = currentContext()
+  beginActivityInstance(enableCtx, activityName, instanceKey, isKeyed,
+    newSourceSite(enableFile, enableInfo.line, enableInfo.column,
+      ckDefault))
+  try:
+    body
+  finally:
+    endActivityInstance(enableCtx)
+
+template enableActivity*(activityName, instanceKey: string;
+                         body: untyped) =
+  ## Run `body` as the instance of activity `activityName` named by
+  ## `instanceKey` (`enable <activity>(...) as <key>`). An `enable` that
+  ## can run more than once in one evaluation -- in a loop, or in a proc
+  ## called twice -- names each instance this way. A second instance
+  ## with the same key raises `EDuplicateActivityInstance`.
+  enableActivityImpl(activityName, instanceKey, true, body)
+
+template enableActivity*(activityName: string; body: untyped) =
+  ## Run `body` as the only instance of activity `activityName`. Its
+  ## configurables keep their plain scope-derived names. Enabling the
+  ## same activity again in this evaluation, keyed or not, raises
+  ## `EDuplicateActivityInstance`: the instances could not be told apart.
+  enableActivityImpl(activityName, "", false, body)

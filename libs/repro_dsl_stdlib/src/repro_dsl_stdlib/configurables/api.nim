@@ -113,15 +113,20 @@ proc allocConfigurable*[T](ctx: ConfigContext;
                            descriptionLine = 0;
                            descriptionColumn = 0;
                            explicitId = ""): Configurable[T] =
-  let node = ctx.allocNode(scopeName, valueKindOf(T))
+  # Inside a keyed activity instance the persistent identity carries the
+  # instance key; the lookup below must use that identity, or every
+  # instance of the activity would reach for the same persisted entry.
+  let identity = ctx.instanceIdentity(scopeName, explicitId)
+  let node = ctx.allocNode(identity.scopeName, valueKindOf(T))
   node.description = description
   node.descriptionFile = descriptionFile
   node.descriptionLine = descriptionLine
   node.descriptionColumn = descriptionColumn
-  if explicitId.len > 0:
-    ctx.registerExplicitId(node, explicitId, site)
+  if identity.explicitId.len > 0:
+    ctx.registerExplicitId(node, identity.explicitId, site)
   ctx.addContribution(node, prDefault, wrapValue(defaultValue), site)
-  discard ctx.adoptFromPersisted(node, explicitId, scopeName)
+  discard ctx.adoptFromPersisted(node, identity.explicitId,
+    identity.scopeName)
   Configurable[T](id: node.id)
 
 # Idempotent constructor — passes a Configurable[T] through unchanged.
