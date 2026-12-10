@@ -16429,6 +16429,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "no other source shares its compile options"),
   TestSpec(
+    source: "libs/repro_standard_provider_protocol/tests/t_standard_provider_manifest_is_accepted_by_the_engine.nim",
+    binary: "build/test-bin/t_standard_provider_manifest_is_accepted_by_the_engine",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_system_apply/tests/t_b1_dsl_composition.nim",
     binary: "build/test-bin/t_b1_dsl_composition",
     defines: @[],
