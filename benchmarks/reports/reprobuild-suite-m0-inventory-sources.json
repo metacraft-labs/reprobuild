@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3516,
+    "nimTestBinaries": 3518,
     "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 883,
-    "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3581
+    "pureUnitTests": 884,
+    "staticallyDetectedRuntimeCompilerFlowTests": 173,
+    "testEntries": 3583
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1974,9 +1974,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2024,
+      "integration": 2025,
       "platform/destructive": 216,
-      "pure unit": 883,
+      "pure unit": 884,
       "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3516,
+    "nimTestBinaryCount": 3518,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3581
+    "testEntryCount": 3583
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -4489,6 +4489,38 @@
         }
       ],
       "source": "tests/e2e/hcr-watch/t_e2e_hcr_watch_inference.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "args",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "args",
+            "artifacts",
+            "command",
+            "coordinatorLog",
+            "driver",
+            "logPath",
+            "projectRoot",
+            "repoRoot",
+            "reproBin",
+            "shim",
+            "socketPath",
+            "stopFile",
+            "target"
+          ],
+          "line": 263,
+          "path": "tests/e2e/hcr-watch/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused.nim",
+          "patterns": [
+            "gcc"
+          ],
+          "snippet": "let args = @[\"gcc\", \"-O2\", \"-g\"] & @compileFlags &"
+        }
+      ],
+      "source": "tests/e2e/hcr-watch/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused.nim"
     },
     {
       "class": "integration",
@@ -43505,6 +43537,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_hcr_agent",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/hcr-watch/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_e2e_repro_watch_hcr_multi_target_independent_patches",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -71022,6 +71074,25 @@
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_hcr_gnu_dwarf_attributes.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_hcr_type_layout_measurement",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_hcr_agent",
+        "repro_hcr_linkgraph"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_hcr_type_layout_measurement.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,

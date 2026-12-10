@@ -261,6 +261,7 @@ import repro_resources          # Named-Runnable-Edges N2: ResourceInstance / St
 import repro_launch_plan
 import repro_hcr_agent
 import repro_hcr_linkgraph
+import repro_cli_support/hcr_type_layout
 import repro_elevation
 import repro_cli_support/watch
 import repro_cli_support/cross_target_flag
@@ -42001,10 +42002,12 @@ type
       ## HLX-M8 residue, 2026-09-18: the §4.3 `changedTypes` deltas the CALLER
       ## declares for this patch, read from the `--hcr-metadata` document.
       ##
-      ## Watch does no type-layout diffing, so this is the only place the field
-      ## can honestly come from. It is optional and defaults to empty, which is
-      ## what every metadata document written before this said by omission.
-      ## Inference mode leaves it empty: there is nothing to infer it from.
+      ## It is optional and defaults to empty, which is what every metadata
+      ## document written before it said by omission. It is not the only
+      ## source: every patch also carries the layout changes the watch
+      ## measures by comparing the baseline object with the rebuilt one
+      ## (`measureHcrTypeLayoutChanges`), and a declared entry is kept beside
+      ## them (`mergeHcrTypeLayoutChanges`). Inference mode declares nothing.
 
   HcrWatchObjectBaseline* = object
     objectPath*: string
@@ -42849,6 +42852,14 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
 
   let patchBytes = objectFunctionBytes(session.newObject,
     session.metadata.objectSymbol)
+  # The agent refuses a patch that changes the layout of a type the program
+  # does not manage, but only for the types the request names. So they are
+  # measured from the objects rather than taken on the caller's word: an
+  # inference-mode caller declares none, and a header edit that moves a field
+  # was otherwise patched straight into a program still holding instances
+  # laid out the old way. A comparison that cannot be made refuses here.
+  let layout = measureHcrTypeLayoutChanges(session.oldObject,
+    session.newObject)
   let sourceGeneration = HcrSourceGenerationEntry(
     sourcePath: session.metadata.sourcePath,
     generation: uint32(cycle - 1),
@@ -42877,14 +42888,11 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
     # the changed file in hand: it is the source the rebuild was triggered by
     # and the one already reported in `sourceGenerationMap`.
     #
-    # `changedTypes` stays caller-declared. Watch does no type-layout diffing,
-    # and HCR-Overview §7.4's acceptance rule runs on this set — inventing
-    # entries here would make the agent refuse patches nothing asked it to
-    # refuse. In metadata mode the caller declares them in the metadata
-    # document; in inference mode there is nothing to infer them from and the
-    # set is empty, which is the honest answer rather than a guess.
+    # `changedTypes` is the set the agent's acceptance rule runs on: the
+    # layout changes measured above, and any a metadata document declares.
     changedFiles = [session.metadata.sourcePath],
-    changedTypes = session.metadata.changedTypes,
+    changedTypes = mergeHcrTypeLayoutChanges(session.metadata.changedTypes,
+      layout.changedTypes),
     targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
       session.newObject, session.metadata.objectSymbol,
       session.metadata.targetSymbol))
@@ -42946,6 +42954,7 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
       "lineTableDigest": sourceGeneration.lineTableDigest
     },
     "patchPlan": patchPlanJson(plan),
+    "typeLayout": hcrTypeLayoutJson(layout),
     "watch": {
       "cycle": cycle,
       "sourceEditObservedByFilesystemWatcher": true
@@ -48135,6 +48144,10 @@ proc runHcrCoordinateCommand(conf: ReproCommandLineHcrCoordinate): int =
                                       parsed.patchFunction)
   let patchBytes = objectFunctionBytes(newObject, symbolName,
                                        CodetracerHcrSupportProfile)
+  # As in the watch session: the agent refuses a layout change of a type the
+  # program does not manage, for the types the request names, and those are
+  # measured here.
+  let layout = measureHcrTypeLayoutChanges(oldObject, newObject)
   let sourcePath = parsed.project / "src" / "patchable.c"
   let sourceGeneration = HcrSourceGenerationEntry(
     sourcePath: sourcePath,
@@ -48158,9 +48171,10 @@ proc runHcrCoordinateCommand(conf: ReproCommandLineHcrCoordinate): int =
     # HLX-M8 residue, 2026-09-18. Same reasoning as the watch session: this
     # command knows exactly which source it drove an edit into, and sending an
     # empty `changedFiles` told every application that nothing changed.
-    # `changedTypes` stays empty here because this command has no place for a
-    # caller to declare one.
+    # This command has no place for a caller to declare a layout change, so
+    # `changedTypes` is exactly what was measured.
     changedFiles = [sourcePath],
+    changedTypes = layout.changedTypes,
     targetSymbolRefs = hcrTargetSymbolRefsFor(CodetracerHcrSupportProfile,
       newObject, symbolName, parsed.patchFunction))
   client.sendCoordinatorMessage(connection,
@@ -48196,7 +48210,8 @@ proc runHcrCoordinateCommand(conf: ReproCommandLineHcrCoordinate): int =
       "snapshotDigest": sourceGeneration.snapshotDigest,
       "lineTableDigest": sourceGeneration.lineTableDigest
     },
-    "patchPlan": patchPlanJson(plan)
+    "patchPlan": patchPlanJson(plan),
+    "typeLayout": hcrTypeLayoutJson(layout)
   })
 
   if client.patchFailed.isSome:

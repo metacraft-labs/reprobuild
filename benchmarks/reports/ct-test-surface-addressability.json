@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23009,
-      "suite": 5415
+      "case": 23018,
+      "suite": 5418
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27391,
+      "nim-unittest": 27403,
       "python-pytest": 7,
       "python-unittest": 1023
     },
-    "itemsTotal": 28424,
+    "itemsTotal": 28436,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23009,
-    "casesAddressableThroughTheSurface": 21683,
+    "caseItemsInCatalog": 23018,
+    "casesAddressableThroughTheSurface": 21692,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22977,
+    "distinctCaseIdentities": 22986,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3499,
-      "compared": 3508,
+      "agree": 3501,
+      "compared": 3510,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3508,
+    "sourcesAddressableThroughTheSurface": 3510,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3516,
-    "trackedStaticCaseCount": 22099
+    "trackedNimSuiteSources": 3518,
+    "trackedStaticCaseCount": 22108
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c0c935549a194071e4ee1e680bda079861fd3b95318db5f360f63da073596e51"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2357,6 +2357,7 @@
     "tests/e2e/hcr-linux-wire-ref/t_e2e_hcr_linux_wire_request_names_static_target_by_translation_unit.nim",
     "tests/e2e/hcr-portable-rbhcr/t_hcr_rb_application_abi_contract.nim",
     "tests/e2e/hcr-watch/t_e2e_hcr_watch_inference.nim",
+    "tests/e2e/hcr-watch/t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused.nim",
     "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_multi_target_independent_patches.nim",
     "tests/e2e/hcr-watch/t_e2e_repro_watch_hcr_one_target_agent_inject_failure.nim",
     "tests/e2e/hcr-watch/t_repro_watch_refuses_an_over_long_hcr_agent_socket.nim",
@@ -3866,6 +3867,7 @@
     "tests/unit/t_hcr_agent_runtime.nim",
     "tests/unit/t_hcr_dispatch_c_smoke.nim",
     "tests/unit/t_hcr_gnu_dwarf_attributes.nim",
+    "tests/unit/t_hcr_type_layout_measurement.nim",
     "tests/unit/t_hcr_watch_inference.nim",
     "tests/unit/t_health_progress_renders_lines_and_a_live_status.nim",
     "tests/unit/t_host_system_tools.nim",

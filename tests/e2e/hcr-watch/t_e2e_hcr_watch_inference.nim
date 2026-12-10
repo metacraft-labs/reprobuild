@@ -308,12 +308,15 @@ suite "HCR watch inference E2E":
       # assertion an empty payload cannot satisfy, which is the failure this
       # gate exists to make impossible.
       check request.patchRequest.changedFiles == @[sourcePath]
-      # Inference mode has nothing to infer layout deltas from, and the empty
-      # answer is asserted rather than left unstated: a non-empty
-      # `changedTypes` here would be invented, and §7.4's acceptance rule runs
-      # on this set. The metadata-mode arm of
-      # `t_e2e_repro_watch_hcr_multi_target_independent_patches` is where a
-      # NON-EMPTY `changedTypes` crosses this wire.
+      # The edit changes a function body and no type, and the watch measures
+      # `changedTypes` by comparing the baseline object's type layouts with the
+      # rebuilt object's, so the set is empty. The empty answer is asserted
+      # rather than left unstated: a non-empty `changedTypes` here would make
+      # the agent refuse a patch nothing asked it to refuse. A MEASURED layout
+      # change crosses this wire in
+      # `t_e2e_hcr_watch_layout_change_of_an_unmanaged_type_is_refused`, and a
+      # DECLARED one in the metadata-mode arm of
+      # `t_e2e_repro_watch_hcr_multi_target_independent_patches`.
       check request.patchRequest.changedTypes.len == 0
 
       discard agent.writeAgentMessage(
