@@ -391,6 +391,11 @@ when defined(reproProviderMode):
   proc buildPackageFragment*(pkg: PackageDef; request: ProviderGraphRequest;
                              buildProc: proc (); includeDefault = true):
       GraphFragment {.dynOrStatic.} =
+    # The package's ``validate:`` predicates run first: before its body
+    # runs and before any of its edges is emitted, on every request, so a
+    # configurable that changed since the last request is checked again.
+    # A false predicate raises ``EConfigViolation`` and nothing is built.
+    evaluateValidates(pkg.packageName)
     resetBuildActionRegistry()
     resetBuildTargetRegistry()
     resetBuildPoolRegistry()
@@ -972,6 +977,9 @@ when defined(reproProviderMode):
 
   proc buildPackageDevEnv*(pkg: PackageDef; request: ProviderGraphRequest;
                            devEnvProc: proc ()): DevEnvResult {.dynOrStatic.} =
+    # As in ``buildPackageFragment``: a violated ``validate:`` predicate
+    # stops the evaluation before the package's body runs.
+    evaluateValidates(pkg.packageName)
     # Windows-dev-env M1: a ``uses:``-only recipe exposes dev-env
     # introspection but has NO explicit ``devEnv:`` body, so the DSL emits
     # no ``devEnv<Package>`` proc and ``runPackageProvider`` is called with

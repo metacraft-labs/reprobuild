@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
+    "nimTestBinaries": 3516,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1977,7 +1977,7 @@
       "integration": 2023,
       "platform/destructive": 216,
       "pure unit": 883,
-      "unclassified": 424
+      "unclassified": 425
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -31902,6 +31902,26 @@
       "source": "libs/repro_project_dsl/tests/dsl_port/t_dsl_validate.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_dsl_validate_runs_before_the_package_emits",
+      "class": "unclassified",
+      "classificationReason": "imports `validate_build_fixtures`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_project_dsl",
+      "requiresReproBinary": false,
+      "source": "libs/repro_project_dsl/tests/dsl_port/t_dsl_validate_runs_before_the_package_emits.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

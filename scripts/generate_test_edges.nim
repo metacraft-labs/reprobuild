@@ -588,6 +588,12 @@ proc isProviderModePath(path: string): bool =
     # -- all three exist only under this define.
     "libs/repro_project_dsl/tests/" &
       "t_service_lowers_typed_edges_into_the_graph_fragment.nim",
+    # Drives ``buildPackageFragment`` over packages whose ``validate:``
+    # predicate is violated, and asserts the build stops before the
+    # package's body runs -- ``buildPackageFragment`` exists only under
+    # this define.
+    "libs/repro_project_dsl/tests/dsl_port/" &
+      "t_dsl_validate_runs_before_the_package_emits.nim",
     # Shared-Development-Services L2: drives ``buildPackageDevEnv`` over a
     # fixture whose ``devEnv:`` body declares parameterised activities, and
     # asserts on ``servicePlaceholder`` -- the dev-env ``activity`` surface

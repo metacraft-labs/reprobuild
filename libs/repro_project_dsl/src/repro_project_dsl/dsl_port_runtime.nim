@@ -5467,11 +5467,13 @@ proc consumeDirectory*(packageName: string; path: string): DslManagedFiles =
 ##      explicit deferral — future milestones can widen to
 ##      ``build:`` / ``service:`` / ``files:`` arm bodies).
 ##
-##   2. ``validate:`` — solver-time boolean predicate the runtime
-##      evaluates at consumption time. Body is a ``proc(): bool = ...``
-##      closure literal (M9.E explicit deferral — a future ergonomic
-##      shortcut can land where bare expressions auto-wrap with the
-##      package's config-field bindings injected in scope).
+##   2. ``validate:`` — a boolean predicate over the package's
+##      configurables. ``buildPackageFragment`` / ``buildPackageDevEnv``
+##      evaluate it before the package's body runs, on every request; a
+##      false predicate raises ``EConfigViolation``. The body is either a
+##      plain expression naming the ``config:`` fields (the macro wraps
+##      it in a closure that binds each field to its cell) or a
+##      ``proc(): bool = ...`` closure literal spliced verbatim.
 ##
 ## The arms-by-arm-value contract: ``activeVariantArms(pkg,
 ## configField)`` walks the registered arms for the package, looks up
@@ -5484,16 +5486,13 @@ proc consumeDirectory*(packageName: string; path: string): DslManagedFiles =
 ## ## Why a separate evaluator closure rather than introspecting the
 ## body's AST?
 ##
-## The macro running at expansion time cannot enumerate every
-## configurable the user's expression references without parsing the
-## body — which would re-invent the type-checker. Instead M9.E asks the
-## user to author the validate body as a closure literal that the macro
-## splices verbatim into ``registerValidateExpr``. The closure captures
-## bindings the user wires explicitly (typically
-## ``readConfigurable[T]`` calls); the runtime executes it without
-## further introspection. The trade-off is the same the M5 ``service:``
-## emitter took for body-setter parsing — pragmatic, scope-limited,
-## with a documented next-milestone path.
+## The macro running at expansion time cannot tell which configurables
+## the user's expression references without semchecking the body. So it
+## does not try: every registration carries a compiled closure, and for
+## a plain expression the macro puts one template per ``config:`` field
+## in scope (``m9eValidateConfigBindings``) and lets the compiler resolve
+## the names. The runtime executes the closure without further
+## introspection.
 ##
 ## ## Threading model
 ##
@@ -5708,11 +5707,20 @@ proc evaluateValidates*(packageName: string) =
   ## Raises ``EConfigViolation`` (with the offending ``exprRepr``
   ## embedded in the message) on the first predicate that returns
   ## ``false``. No-op when no predicates are registered.
+  ##
+  ## ``buildPackageFragment`` and ``buildPackageDevEnv`` call this before
+  ## the package's body runs, so a violated constraint stops the build
+  ## before any of the package's edges is emitted.
+  ##
+  ## A registration without an evaluator is refused rather than skipped:
+  ## skipping it would accept a constraint nothing checks.
   if packageName notin dslPortValidates:
     return
   for entry in dslPortValidates[packageName]:
     if entry.evaluator.isNil:
-      continue
+      raise newException(EConfigViolation,
+        "validate: predicate '" & entry.exprRepr & "' of package '" &
+        packageName & "' has no evaluator, so it cannot be checked")
     if not entry.evaluator():
       raise newException(EConfigViolation,
         "validate: predicate '" & entry.exprRepr & "' failed for package '" &

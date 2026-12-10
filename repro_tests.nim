@@ -14065,6 +14065,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_project_dsl_tests_dsl_port_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_project_dsl/tests/dsl_port/t_dsl_validate_runs_before_the_package_emits.nim",
+    binary: "build/test-bin/t_dsl_validate_runs_before_the_package_emits",
+    defines: @["reproProviderMode"],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let fixtureRoot = createTempDir(\"repro-validate-build-\", \"-r..."),
+  TestSpec(
     source: "libs/repro_project_dsl/tests/dsl_port/t_dsl_variant_conditioned_deps_are_enumerable.nim",
     binary: "build/test-bin/t_dsl_variant_conditioned_deps_are_enumerable",
     defines: @[],

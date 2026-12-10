@@ -8568,29 +8568,38 @@ proc emitM6CliLowering*(packageName: string;
 #
 # ## validate: body parsing
 #
-# The expected body shape is a single ``proc(): bool = ...`` lambda
-# literal:
+# Two body shapes are accepted, and both are evaluated:
 #
-#   validate:
-#     proc(): bool =
-#       readConfigurable[DesktopKind]("pkg", "activeAtBoot", dkSway) in
-#         readConfigurable[seq[DesktopKind]]("pkg", "desktopKind", @[])
+# * the plain expression the Configurable System spec writes, naming the
+#   package's ``config:`` fields directly:
 #
-# The macro splices the lambda verbatim as the third argument of a
-# ``registerValidateExpr("<pkg>", "<exprRepr>", <lambda>)`` call. The
-# expression-repr is captured via ``$lambdaBody.repr`` so the
-# diagnostic message surfaces something close to the source-level
-# predicate.
+#     validate:
+#       activeAtBoot in desktopKind.value
 #
-# Future ergonomic shortcut (explicit deferral): we could detect a bare
-# expression (``nnkInfix(in, ...)`` etc.) and wrap it inside a
-# ``proc(): bool = <expr>`` automatically, with config-field bindings
-# auto-injected by enumerating the M2 ``config:`` block above the
-# ``validate:`` head. That requires the macro to scan the partitioned
-# section list for field idents + types, then emit per-field
-# ``let <field> = readConfigurable[T](...)`` bindings inside the
-# generated closure. Pragmatic deferral for M9.E — the closure form
-# above is what every fixture today uses.
+# * a ``proc(): bool = ...`` lambda literal that reads its inputs itself:
+#
+#     validate:
+#       proc(): bool =
+#         readConfigurable[int]("package.pkg.port") <= 65535
+#
+# Either way the macro emits one
+# ``registerValidateExpr("<pkg>", "<exprRepr>", <closure>)`` call. A
+# lambda is spliced verbatim as the closure. A plain expression is
+# wrapped in ``proc(): bool``, preceded by one zero-parameter template
+# per plain ``config:`` field (``m9eValidateConfigBindings``), so the
+# bare field name reads that field's configurable cell each time the
+# predicate runs. Variant fields need no binding: they are module-level
+# ``declareVariant`` lets, read as ``<name>.value``. An identifier that
+# is neither fails to compile, naming itself.
+#
+# ``exprRepr`` is the body's source text, so the ``EConfigViolation``
+# message names the predicate the author wrote.
+#
+# The predicate is evaluated by ``buildPackageFragment`` (and
+# ``buildPackageDevEnv``) before the package's ``build:`` body runs, on
+# every graph request, so a configurable that changes between requests
+# is checked again. Any other ``validate:`` shape is a compile error:
+# a constraint the build cannot evaluate is refused, not dropped.
 # ---------------------------------------------------------------------------
 
 proc m9eVariantHeadAst(stmt: NimNode):
@@ -8728,14 +8737,11 @@ proc emitM9EVariantArms*(packageName: string;
                            armValueRepr = `armReprExpr`))
 
 proc m9eValidateClosureFromBody(body: NimNode): NimNode =
-  ## Inspect a ``validate:`` body. The expected shape is a single
-  ## ``proc(): bool = ...`` lambda literal; we splice it verbatim as
-  ## the closure argument of ``registerValidateExpr``. The body may
-  ## also be a ``StmtList`` wrapping the lambda; we unwrap once.
-  ##
-  ## Returns ``nil`` when the body does not match — the emitter then
-  ## silently skips emission (no Nim code generated). The body's repr
-  ## is still captured for the diagnostic surface via a sibling helper.
+  ## Inspect a ``validate:`` body. When it is a single
+  ## ``proc(): bool = ...`` lambda literal (possibly wrapped in a
+  ## one-statement ``StmtList``) return a copy to splice verbatim as the
+  ## closure argument of ``registerValidateExpr``; otherwise ``nil``, and
+  ## the caller treats the body as a plain predicate expression.
   var node = body
   if node.kind == nnkStmtList and node.len == 1:
     node = node[0]
@@ -8743,33 +8749,78 @@ proc m9eValidateClosureFromBody(body: NimNode): NimNode =
     return node.copyNimTree()
   return nil
 
+proc m9eValidateConfigBindings(packageName: string;
+                               sectionStmts: NimNode): NimNode =
+  ## One ``template <field>: T {.used.} = readConfigurable[T](<key>)``
+  ## per plain ``config:`` field of the package -- exactly the fields
+  ## ``emitM2ConfigDefaults`` records a cell for, so every key read here
+  ## is registered. A template, not a ``let``, so the cell is read when
+  ## the predicate names the field (an unused REQUIRED field is never
+  ## read) and read afresh on every evaluation.
+  result = newStmtList()
+  if sectionStmts.kind != nnkStmtList:
+    return
+  for stmt in sectionStmts:
+    if calleeName(stmt).normalize != "config":
+      continue
+    if stmt.len < 2:
+      continue
+    for entry in collectM2ConfigEntries(stmt[stmt.len - 1]):
+      let typeRepr = entry.typeNode.repr.strip()
+      if not m2TypeReprIsSupportedScalar(typeRepr):
+        continue
+      let keyLit = escForCode(packageConfigKey(packageName, entry.name))
+      let elementRepr = m2SeqElementRepr(typeRepr)
+      # ``seq[Enum]`` has no strict reader; its reader takes a fallback,
+      # which it returns only for an absent key, and this key is the
+      # package's own registered one.
+      let reader =
+        if elementRepr.len > 0 and not m2TypeReprIsOrderedCollection(typeRepr):
+          "readConfigurable[" & elementRepr & "](" & keyLit & ", newSeq[" &
+            elementRepr & "]())"
+        else:
+          "readConfigurable[" & typeRepr & "](" & keyLit & ")"
+      result.add(parseStmt("template `" & entry.name & "`: " & typeRepr &
+        " {.used.} = " & reader & "\n"))
+
 proc emitM9EValidates*(packageName: string;
-                      classified: seq[ClassifiedSection]): NimNode =
+                      classified: seq[ClassifiedSection];
+                      sectionStmts: NimNode): NimNode =
   ## Walk the classified section list for ``soM9EValidate`` entries and
   ## emit one ``registerValidateExpr(<pkg>, <exprRepr>, <closure>)``
-  ## call per recognised block.
+  ## call per block.
   ##
-  ## The closure body is the user's ``proc(): bool = ...`` literal,
-  ## spliced verbatim. The ``exprRepr`` argument is the body's
-  ## ``$body.repr`` (captured at macro-expansion time) so the runtime
-  ## diagnostic message points back to source-level intent.
+  ## The closure is the user's ``proc(): bool = ...`` literal, spliced
+  ## verbatim, or -- for a plain expression -- that expression wrapped in
+  ## a ``proc(): bool`` that binds the package's ``config:`` fields by
+  ## name (``m9eValidateConfigBindings``). The ``exprRepr`` argument is
+  ## the body's source text (captured at macro-expansion time) so the
+  ## runtime diagnostic message points back to source-level intent.
+  ##
+  ## A block with no predicate body is a compile error naming it: a
+  ## ``validate:`` the build cannot evaluate is never accepted silently.
   result = newStmtList()
   for entry in classified:
     if entry.ownership != soM9EValidate:
       continue
     let stmt = entry.stmt
-    if stmt.kind notin {nnkCall, nnkCommand}:
-      continue
-    if stmt.len < 2:
-      continue
+    if stmt.kind notin {nnkCall, nnkCommand} or stmt.len < 2 or
+        stmt[^1].kind != nnkStmtList or stmt[^1].len == 0:
+      error("validate: expects an indented predicate body -- a boolean " &
+        "expression over the package's configurables, or a " &
+        "`proc(): bool = ...` literal", stmt)
     let body = stmt[^1]
-    if body.kind != nnkStmtList:
-      continue
-    let closureNode = m9eValidateClosureFromBody(body)
+    var closureNode = m9eValidateClosureFromBody(body)
     if closureNode == nil:
-      continue
+      let procBody = newStmtList()
+      for binding in m9eValidateConfigBindings(packageName, sectionStmts):
+        procBody.add(binding)
+      for predicateStmt in body:
+        procBody.add(predicateStmt.copyNimTree())
+      closureNode = newProc(params = [ident("bool")], body = procBody,
+        procType = nnkLambda)
     let pkgLit = newLit(packageName)
-    let exprReprLit = newLit(body.repr)
+    let exprReprLit = newLit(body.repr.strip())
     result.add(quote do:
       registerValidateExpr(`pkgLit`, `exprReprLit`, `closureNode`))
 
@@ -10848,7 +10899,8 @@ macro packageImpl*(name: untyped;
   # diagnostics that want to cross-reference a variant against the
   # config field's recorded default.
   let m9eVariantEmission = emitM9EVariantArms(packageName, classifiedSections)
-  let m9eValidateEmission = emitM9EValidates(packageName, classifiedSections)
+  let m9eValidateEmission = emitM9EValidates(packageName, classifiedSections,
+                                             sectionStmts)
   result.add(m9eVariantEmission)
   result.add(m9eValidateEmission)
   # ── DSL-port M9.G: ``bootloader:`` block lowering. Per-package single
