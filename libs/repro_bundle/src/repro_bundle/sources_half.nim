@@ -404,6 +404,11 @@ proc listSourcesMembers*(h: SourcesHalf; partsDir: string): seq[TarMember] =
 # `.git/info/exclude`, open every directory below the workspace with
 # `O_NOFOLLOW`, one component at a time, and the file itself the same way.
 # A symlink there, made by anyone at any time, is refused, not followed.
+# The same walk checks both paths before tar runs (`checkBeneath`), so a
+# link that is already there is refused while the workspace is unchanged.
+const RootExclude = ".git/info/exclude"
+  ## Where a members-only restore lists the member checkouts.
+
 var
   AtFdCwd {.importc: "AT_FDCWD", header: "<fcntl.h>".}: cint
   ONoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
@@ -420,12 +425,15 @@ proc refuseOpen(path, reason: string) {.noreturn.} =
       "nothing through a symlink below the workspace")
   bundleFail("cannot open " & path & ": " & reason)
 
-proc openDirBeneath(ws, rel: string): cint =
+proc openDirBeneath(ws, rel: string; make = true): cint =
   ## A descriptor for the directory `rel` below the workspace `ws`. `ws` is
   ## the caller's and may be a link; each component of `rel` is opened with
-  ## `O_NOFOLLOW`, and made when it is missing.
+  ## `O_NOFOLLOW`, and made when it is missing. With `make` false, a missing
+  ## directory, `ws` included, ends the walk instead: the result is -1 and
+  ## nothing is made.
   result = openAt(AtFdCwd, ws.cstring, O_RDONLY or ODirectory or O_CLOEXEC)
   if result < 0:
+    if not make and errno == ENOENT: return -1
     bundleFail("cannot open the workspace " & ws & ": " &
       osErrorMsg(osLastError()))
   var at = ws
@@ -433,6 +441,9 @@ proc openDirBeneath(ws, rel: string): cint =
     at = at / name
     let flags = O_RDONLY or O_CLOEXEC
     var next = openAt(result, name.cstring, flags or ODirectory or ONoFollow)
+    if next < 0 and errno == ENOENT and not make:
+      discard close(result)
+      return -1
     if next < 0 and errno == ENOENT and
         (mkdirAt(result, name.cstring, Mode(0o777)) == 0 or errno == EEXIST):
       next = openAt(result, name.cstring, flags or ODirectory or ONoFollow)
@@ -479,6 +490,15 @@ proc writeBeneath(ws, rel, content: string) =
         osErrorMsg(osLastError()))
     off += n
 
+proc checkBeneath(ws, rel: string) =
+  ## Refuse now what `writeBeneath(ws, rel)` would refuse after the unpack:
+  ## a symlink at a directory on the way to `rel`, or at `rel` itself.
+  ## Nothing is made, and a directory that is missing holds no link yet.
+  let dir = openDirBeneath(ws, rel.parentDir, make = false)
+  if dir < 0: return
+  discard close(dir)
+  if symlinkExists(ws / rel): refuseOpen(ws / rel, "")
+
 proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## §7 step 4: into the workspace's parent with `--skip-old-files`, so a
   ## checkout that already exists is never overwritten. When the workspace
@@ -492,7 +512,8 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## cannot stand in for that, because the manifest that names them is not
   ## signed (§9). Tar is given the workspace's directory and the checkout
   ## names exactly as those checks read them, and the restore's own writes
-  ## follow no symlink below the workspace (`writeBeneath`).
+  ## follow no symlink below the workspace (`checkBeneath` before the
+  ## unpack, `writeBeneath` after it).
   let ws = normalizedPath(absolutePath(workspaceDir))
   let parent = ws.parentDir
   let name = checkSourcesDeclarations(h)
@@ -531,6 +552,8 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
           " is a hard link to " & m.linkTarget.escape &
           ", which this restore does not unpack")
     checkNoSymlinkOnDisk(ws, name, unpacked)
+  checkBeneath(ws, SourcesMarker)
+  if rootIsCheckout: checkBeneath(ws, RootExclude)
   createDir(parent)
   # The archive's top directory is the creating workspace's name; a restore
   # under another name renames it on the way.
@@ -577,8 +600,7 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   if rootIsCheckout:
     # Local to the checkout and never pushed: hides the members from the
     # root repository's `git status`, as a repro workspace does.
-    const exclude = ".git/info/exclude"
-    let have = readBeneath(ws, exclude)
+    let have = readBeneath(ws, RootExclude)
     var lines = have.splitLines()
     var add = ""
     for r in h.repos:
@@ -588,6 +610,6 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
         add.add(line & "\n")
         lines.add(line)
     if add.len > 0:
-      writeBeneath(ws, exclude, have &
+      writeBeneath(ws, RootExclude, have &
         (if have.len > 0 and not have.endsWith("\n"): "\n" else: "") & add)
   writeBeneath(ws, SourcesMarker, h.id & "\n")

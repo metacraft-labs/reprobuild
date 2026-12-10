@@ -1779,15 +1779,19 @@ suite "a sources half restore stays inside its workspace":
     else:
       let outside = top / "outside"
       createDir(outside)
+      # Each link is refused before tar runs, so the workspace is left as
+      # it was.
       # The marker's directory is a link.
       let (h1, dir1) = craftedHalf(top, "marker-dir", "ws", ["."], [],
         addAs("ws/README"))
       let ws1 = top / "restore-marker-dir" / "ws"
       createDir(ws1)
       createSymlink(outside, ws1 / ".repro")
+      let before1 = treeOf(ws1)
       let msg1 = refusal(h1, dir1, ws1)
       check "symlink" in msg1
       check (ws1 / ".repro") in msg1
+      check treeOf(ws1) == before1
       check treeOf(outside).len == 0
       # The marker itself is a link.
       let (h2, dir2) = craftedHalf(top, "marker", "ws", ["."], [],
@@ -1795,7 +1799,9 @@ suite "a sources half restore stays inside its workspace":
       let ws2 = top / "restore-marker" / "ws"
       createDir(ws2 / ".repro")
       createSymlink(outside / "target", ws2 / SourcesMarker)
+      let before2 = treeOf(ws2)
       check "symlink" in refusal(h2, dir2, ws2)
+      check treeOf(ws2) == before2
       check treeOf(outside).len == 0
       # Members-only, the root clone's `.git/info` is a link.
       let (h3, dir3) = craftedHalf(top, "exclude", "ws", [".", "lib"], [],
@@ -1803,9 +1809,11 @@ suite "a sources half restore stays inside its workspace":
       let ws3 = top / "restore-exclude" / "ws"
       createDir(ws3 / ".git")
       createSymlink(outside, ws3 / ".git" / "info")
+      let before3 = treeOf(ws3)
       let msg3 = refusal(h3, dir3, ws3)
       check "symlink" in msg3
       check (ws3 / ".git" / "info") in msg3
+      check treeOf(ws3) == before3
       check treeOf(outside).len == 0
       # A link two levels down, on the way to a member.
       let (h4, dir4) = craftedHalf(top, "deep", "ws", ["lib"], [],
@@ -1893,14 +1901,18 @@ suite "a sources half restore stays inside its workspace":
       check getFileInfo(whole / "lib" / "hard").id ==
         getFileInfo(whole / "lib" / "a").id
       check readFile(whole / SourcesMarker) == h.id & "\n"
+      # Members-only, into a clone whose exclude file already has a line of
+      # its own, with no newline after it.
       let members = top / "restore-members" / "ws"
-      createDir(members / ".git")
+      createDir(members / ".git" / "info")
+      writeFile(members / ".git" / "info" / "exclude", "*.o")
       for _ in 1 .. 2:
         check refusal(h, dir, members) == ""
       check not fileExists(members / "README")
       for rel in ["lib/a", "tools/x/b", ".github/ci.yml"]:
         check readFile(members / rel) == "planted\n"
       let exclude = readFile(members / ".git" / "info" / "exclude")
+      check exclude.startsWith("*.o\n")
       for line in ["/lib/", "/tools/x/", "/.github/"]:
         check exclude.splitLines().count(line) == 1
       check readFile(members / SourcesMarker) == h.id & "\n"
