@@ -11,13 +11,15 @@
 ## exercised end to end by the VM gate ``e2e_addon_confirm_or_revert``.
 
 import std/[net, os, strutils, times, unittest]
+from repro_test_support/process_fixtures import freshScratchDirAtProcessExit
 
 import repro_infra
 import repro_addon/[addon_apply, generation0, health, host_exec, ledger, pending_plan,
                     seams, static_tree]
 
-let root = getTempDir() / ("repro-addon-recovery-" & $getCurrentProcessId())
-removeDir(root)
+# A fresh root this process created (never a pid-keyed name cleared first):
+# see freshScratchDirAtProcessExit.
+let root = freshScratchDirAtProcessExit("repro-addon-recovery-")
 createDir(root / "addon")
 
 suite "pending marker (§7.2)":

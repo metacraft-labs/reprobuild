@@ -13,6 +13,7 @@
 import std/[os, posix, sequtils, strutils, tables, unittest]
 
 import repro_elevation/nofollow_write
+from repro_test_support/process_fixtures import freshScratchDirAtProcessExit
 import repro_infra
 import repro_addon/[fingerprint, generation0, ledger, static_tree, transitions]
 
@@ -332,9 +333,7 @@ suite "static tree and pending marker":
     let back = parsePendingMarker(m.render())
     check back.fromGeneration == "g1" and back.step == ssFlip and
       back.stopped == @["a.service", "b.service"] and back.newStatic == "/n"
-    let dir = getTempDir() / ("repro-addon-marker-" & $getCurrentProcessId())
-    removeDir(dir)
-    createDir(dir)
+    let dir = freshScratchDirAtProcessExit("repro-addon-marker-")
     defer: removeDir(dir)
     check not hasPendingMarker(dir)
     writePendingMarker(dir, m)
@@ -343,8 +342,9 @@ suite "static tree and pending marker":
     check not hasPendingMarker(dir)
 
 suite "no-follow primitives":
-  let root = getTempDir() / ("repro-addon-nofollow-" & $getCurrentProcessId())
-  removeDir(root)
+  # A fresh root this process created (never a pid-keyed name cleared
+  # first): see freshScratchDirAtProcessExit.
+  let root = freshScratchDirAtProcessExit("repro-addon-nofollow-")
   createDir(root / "etc" / "app")
   createDir(root / "outside")
   writeFile(root / "outside" / "victim", "untouched\n")

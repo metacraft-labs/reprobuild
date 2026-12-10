@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3515,
-    "pureUnitConsolidationGroups": 103,
+    "nimTestBinaries": 3516,
+    "pureUnitConsolidationGroups": 102,
     "pureUnitTests": 883,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3579
+    "testEntries": 3580
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -56,22 +56,6 @@
         "libs/repro_addon/tests/t_addon_floor_round8.nim",
         "libs/repro_addon/tests/t_addon_retargeted_address_is_refused.nim",
         "libs/repro_addon/tests/t_addon_tmpfiles_scope.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "repro_addon",
-        "repro_deploy_agent",
-        "repro_infra",
-        "repro_peer_cache"
-      ],
-      "owner": "libs/repro_addon",
-      "sources": [
-        "libs/repro_addon/tests/t_addon_agent_split.nim",
-        "libs/repro_addon/tests/t_addon_generation_attestation.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1973,7 +1957,7 @@
   ],
   "static": {
     "classificationCounts": {
-      "graph-fixture": 33,
+      "graph-fixture": 34,
       "integration": 2023,
       "platform/destructive": 216,
       "pure unit": 883,
@@ -2197,9 +2181,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3515,
+    "nimTestBinaryCount": 3516,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3579
+    "testEntryCount": 3580
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10324,7 +10308,8 @@
         "repro_addon",
         "repro_deploy_agent",
         "repro_profile",
-        "repro_profile_compile"
+        "repro_profile_compile",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
@@ -10380,7 +10365,8 @@
         "repro_addon",
         "repro_deploy_agent",
         "repro_infra",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
@@ -10491,7 +10477,8 @@
       "localDependencyShape": [
         "repro_addon",
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
@@ -10543,7 +10530,8 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_addon",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
@@ -10759,7 +10747,8 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_addon"
+        "repro_addon",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
@@ -10984,6 +10973,23 @@
       "source": "libs/repro_addon/tests/t_addon_fingerprint.nim",
       "sourceSuiteCount": 3,
       "staticCaseCount": 24,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_fixtures_never_remove_a_scratch_root_they_did_not_create",
+      "class": "graph-fixture",
+      "classificationReason": "fixture path or fixture-oriented test",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_fixtures_never_remove_a_scratch_root_they_did_not_create.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -12070,7 +12076,8 @@
       "localDependencyShape": [
         "repro_addon",
         "repro_elevation",
-        "repro_infra"
+        "repro_infra",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,

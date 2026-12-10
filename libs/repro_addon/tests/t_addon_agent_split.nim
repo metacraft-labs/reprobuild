@@ -17,10 +17,11 @@ import repro_peer_cache/auth as peerAuth
 
 import repro_addon/agent_split
 import repro_addon/generation0
+from repro_test_support/process_fixtures import freshScratchDirAtProcessExit
 
-let root = getTempDir() / ("addon-agent-split-" & $getCurrentProcessId())
-removeDir(root)
-createDir(root)
+# A fresh root this process created (never a pid-keyed name cleared first):
+# see freshScratchDirAtProcessExit.
+let root = freshScratchDirAtProcessExit("addon-agent-split-")
 
 proc signed(kp: PeerKeypair; seq: uint64; text: string): seq[byte] =
   var m = DeployManifest(target: "h1", sequence: seq, deploymentId: "d" & $seq,

@@ -71,10 +71,10 @@
 ## checks the outcome from outside, the way the runner runs a test file.
 
 import std/os
+from std/sysrand import urandom
 
 when defined(posix):
   import std/posix
-  from std/sysrand import urandom
 
 from repro_core/paths import extendedPath
 
@@ -218,6 +218,50 @@ when defined(posix):
       return
     register(Release(kind: rkTerminate, pid: pid))
 
+proc freshScratchDirAtProcessExit*(tag: string;
+                                   parent = getTempDir()): string =
+  ## A fresh directory ``parent / (tag & <12 hex digits>)`` that this
+  ## process CREATED, removed when this process exits. The scratch root for
+  ## a test fixture.
+  ##
+  ## WHY NOT ``getTempDir() / (tag & $getCurrentProcessId())`` AND A
+  ## ``removeDir`` FIRST. That name is predictable and it repeats: pids are
+  ## recycled between runs, and two runs can share a TMPDIR. Clearing the
+  ## path before creating it then deletes a tree this process did not make —
+  ## another run's live scratch, or a crashed run's leftover someone is
+  ## reading — and its owner's cases fail with the symptoms of a tree that
+  ## vanished. A fixture may remove only what it created.
+  ##
+  ## It is ``mkdtemp``'s contract, written out: an unpredictable name
+  ## (12 hex digits from the OS CSPRNG), created by ``mkdir(2)`` with mode
+  ## 0700 — which the umask can only narrow — and a fresh name on
+  ## ``EEXIST``, so the directory is owner-only from the instant it exists
+  ## and is never one somebody else made. Its removal is registered only
+  ## AFTER that create succeeded, so what is removed at exit is always ours.
+  ## (Not ``mkdtemp`` itself: Nim's binding names ``<stdlib.h>``, where
+  ## Darwin does not declare it under the feature set these binaries compile
+  ## with.) Elsewhere ``existsOrCreateDir`` is the exclusive create.
+  const Hex = "0123456789abcdef"
+  for _ in 0 ..< 64:
+    var suffix = ""
+    for b in urandom(6):
+      suffix.add Hex[int(b) shr 4]
+      suffix.add Hex[int(b) and 0xf]
+    let candidate = parent / (tag & suffix)
+    when defined(posix):
+      if posix.mkdir(candidate.cstring, Mode(0o700)) == 0:
+        # Ours, by construction: we just created it.
+        releaseDirAtProcessExit(candidate)
+        return candidate
+      if errno != EEXIST:
+        raiseOSError(osLastError(), "mkdir " & candidate)
+    else:
+      if not existsOrCreateDir(candidate):
+        releaseDirAtProcessExit(candidate)
+        return candidate
+  raise newException(OSError, "could not create a fresh " &
+    (parent / tag) & "* directory in 64 attempts")
+
 when defined(posix):
   proc shortSocketDirAtProcessExit*(tag: string): string =
     ## A fresh owner-only (mode 0700) directory DIRECTLY under
@@ -236,27 +280,9 @@ when defined(posix):
     ## ``6210412a``). The result here is ``/tmp/<tag><12 hex>``: keep ``tag``
     ## short (a few bytes) so the caller's socket name has the rest.
     ##
-    ## It is ``mkdtemp``'s contract, written out: an unpredictable name
-    ## (12 hex digits from the OS CSPRNG), created by ``mkdir(2)`` with mode
-    ## 0700 — which the umask can only narrow — and a fresh name on
-    ## ``EEXIST``, so the directory is owner-only from the instant it exists
-    ## and is never one somebody else made. (Not ``mkdtemp`` itself: Nim's
-    ## binding names ``<stdlib.h>``, where Darwin does not declare it under
-    ## the feature set these binaries compile with.) RunQuota endpoints do NOT
+    ## The directory comes from ``freshScratchDirAtProcessExit`` with
+    ## ``/tmp`` as its parent, so it is owner-only from the instant it
+    ## exists and is never one somebody else made. RunQuota endpoints do NOT
     ## use this — they have their own trust-checked rendezvous,
     ## ``runquotaRendezvousDir``.
-    const Hex = "0123456789abcdef"
-    for _ in 0 ..< 64:
-      var suffix = ""
-      for b in urandom(6):
-        suffix.add Hex[int(b) shr 4]
-        suffix.add Hex[int(b) and 0xf]
-      let candidate = "/tmp" / (tag & suffix)
-      if posix.mkdir(candidate.cstring, Mode(0o700)) == 0:
-        # Ours, by construction: we just created it.
-        releaseDirAtProcessExit(candidate)
-        return candidate
-      if errno != EEXIST:
-        raiseOSError(osLastError(), "mkdir " & candidate)
-    raise newException(OSError,
-      "could not create a fresh /tmp/" & tag & "* directory in 64 attempts")
+    freshScratchDirAtProcessExit(tag, "/tmp")

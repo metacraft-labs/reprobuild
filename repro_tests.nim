@@ -323,7 +323,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"addon-install-staged-\" & $getCur..."),
+    singleReason: "module-level statement runs at every start-up: let root = freshScratchDirAtProcessExit(\"addon-install-stage..."),
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_agent_refuses_a_pin_not_for_addon.nim",
     binary: "build/test-bin/t_addon_agent_refuses_a_pin_not_for_addon",
@@ -359,7 +359,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"addon-agent-split-\" & $getCurren..."),
+    singleReason: "module-level statement runs at every start-up: let root = freshScratchDirAtProcessExit(\"addon-agent-split-\"..."),
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim",
     binary: "build/test-bin/t_addon_agent_staging_copy_streams",
@@ -431,7 +431,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"repro-addon-collision-\" & $getCu..."),
+    singleReason: "module-level statement runs at every start-up: let root = freshScratchDirAtProcessExit(\"repro-addon-collisi..."),
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_confinement_probe_never_ships.nim",
     binary: "build/test-bin/t_addon_confinement_probe_never_ships",
@@ -467,7 +467,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"repro-addon-recovery-\" & $getCur..."),
+    singleReason: "module-level statement runs at every start-up: let root = freshScratchDirAtProcessExit(\"repro-addon-recover..."),
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_cross_prefix_needs_the_sysroot_glibc.nim",
     binary: "build/test-bin/t_addon_cross_prefix_needs_the_sysroot_glibc",
@@ -611,7 +611,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "module-level statement runs at every start-up: let root = getTempDir() / (\"repro-addon-etcwrite-\" & $getCur..."),
+    singleReason: "module-level statement runs at every start-up: let root = freshScratchDirAtProcessExit(\"repro-addon-etcwrit..."),
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_evidence_credential_is_append_only.nim",
     binary: "build/test-bin/t_addon_evidence_credential_is_append_only",
@@ -747,6 +747,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_fingerprint.nim",
     binary: "build/test-bin/t_addon_fingerprint",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_addon_tests_g01",
+    singleReason: ""),
+  TestSpec(
+    source: "libs/repro_addon/tests/t_addon_fixtures_never_remove_a_scratch_root_they_did_not_create.nim",
+    binary: "build/test-bin/t_addon_fixtures_never_remove_a_scratch_root_they_did_not_create",
     defines: @[],
     requiresReproBinary: false,
     requiresMonitorShim: false,
@@ -1463,7 +1475,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     targetOs: soAny,
     selfInterposes: false,
     group: "",
-    singleReason: "suite-scope statement runs at every start-up: let root = getTempDir() / (\"repro-addon-nofollow-\" & $getCur..."),
+    singleReason: "suite-scope statement runs at every start-up: let root = freshScratchDirAtProcessExit(\"repro-addon-nofollo..."),
   TestSpec(
     source: "libs/repro_addon/tests/t_addon_system_file_with_mode_or_group_is_a_private_copy.nim",
     binary: "build/test-bin/t_addon_system_file_with_mode_or_group_is_a_private_copy",

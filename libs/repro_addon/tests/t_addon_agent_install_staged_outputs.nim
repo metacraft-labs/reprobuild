@@ -20,10 +20,11 @@ import repro_deploy_agent/manifest
 
 import repro_addon/agent_split
 import repro_addon/store_custody
+from repro_test_support/process_fixtures import freshScratchDirAtProcessExit
 
-let root = getTempDir() / ("addon-install-staged-" & $getCurrentProcessId())
-removeDir(root)
-createDir(root)
+# A fresh root this process created (never a pid-keyed name cleared first):
+# see freshScratchDirAtProcessExit.
+let root = freshScratchDirAtProcessExit("addon-install-staged-")
 let store = root / "store"
 let testCustody = custodySite(root / "state", root / "store")
   ## The realisation index and evidence of this test, not the host's.

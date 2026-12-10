@@ -17,9 +17,11 @@ import std/[os, posix, strutils, tables, unittest]
 import repro_elevation
 import repro_infra/addon_diagnostics
 import repro_addon/[collision, etc_write, fingerprint]
+from repro_test_support/process_fixtures import freshScratchDirAtProcessExit
 
-let root = getTempDir() / ("repro-addon-collision-" & $getCurrentProcessId())
-removeDir(root)
+# A fresh root this process created (never a pid-keyed name cleared first):
+# see freshScratchDirAtProcessExit.
+let root = freshScratchDirAtProcessExit("repro-addon-collision-")
 createDir(root / "var/lib/dpkg/info")
 createDir(root / "etc/ssh/sshd_config.d")
 createDir(root / "etc/app")
@@ -516,8 +518,7 @@ suite "the before-each-write re-check":
     writeFile(db, saved)
 
   test "a missing dpkg info directory fails closed":
-    let r2 = getTempDir() / ("repro-addon-noinfo-" & $getCurrentProcessId())
-    removeDir(r2)
+    let r2 = freshScratchDirAtProcessExit("repro-addon-noinfo-")
     createDir(r2 / "var/lib/dpkg")
     writeFile(r2 / "var/lib/dpkg/status", "Package: x\n")
     expect AddonCollisionError:

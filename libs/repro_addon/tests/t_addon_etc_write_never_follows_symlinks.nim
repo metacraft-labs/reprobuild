@@ -10,9 +10,11 @@
 import std/[os, posix, unittest]
 
 import repro_addon/etc_write
+from repro_test_support/process_fixtures import freshScratchDirAtProcessExit
 
-let root = getTempDir() / ("repro-addon-etcwrite-" & $getCurrentProcessId())
-removeDir(root)
+# A fresh root this process created (never a pid-keyed name cleared first):
+# see freshScratchDirAtProcessExit.
+let root = freshScratchDirAtProcessExit("repro-addon-etcwrite-")
 createDir(root / "etc/app")
 createDir(root / "outside")
 writeFile(root / "outside/target", "untouched\n")
