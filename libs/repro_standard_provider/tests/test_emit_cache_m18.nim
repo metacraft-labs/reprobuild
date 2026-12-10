@@ -120,6 +120,25 @@ suite "emit_cache helper (M18)":
     check not emitCacheIsUsable(scratch, "test", differentFp, [output])
     removeDir(scratch)
 
+  test "removeEmitCacheFingerprint leaves no sidecar and says so":
+    let scratch = getTempDir() / ("test_emit_cache_remove-" &
+      testCaseScratchSlug())
+    if dirExists(scratch):
+      removeDir(scratch)
+    createDir(scratch)
+    defer: removeDir(scratch)
+    let output = scratch / "result.txt"
+    writeFile(output, "output content")
+    let fp = computeEmitCacheFingerprint(@[textInput("k1")])
+    writeEmitCacheFingerprint(scratch, "test", fp)
+    check emitCacheIsUsable(scratch, "test", fp, [output])
+    check removeEmitCacheFingerprint(scratch, "test")
+    check not fileExists(emitCacheFingerprintPath(scratch, "test"))
+    check readEmitCacheFingerprint(scratch, "test") == ""
+    check not emitCacheIsUsable(scratch, "test", fp, [output])
+    # Nothing to remove is not a failure: no sidecar remains.
+    check removeEmitCacheFingerprint(scratch, "test")
+
 proc caseFixtureRoot(): string =
   ## Private copy of the shared example project for the process running
   ## one test case.
