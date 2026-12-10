@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -300,6 +301,131 @@ class CollectTests(Scratch):
         kept = self.builder_logs(logs)
         self.assertEqual(list(kept), [f"nix-builder-{Path(self.fixture.failing).stem}.log"])
         self.assertIn(MARKER, next(iter(kept.values())))
+
+
+LOOKUP_SECONDS = 60
+KEPT_BYTES = 64 * 1024 * 1024
+HUGE_LOG = (b"HUGE_LOG_FIRST_LINE\n" + b"a" * (KEPT_BYTES + 12345)
+            + b"\nHUGE_LOG_LAST_LINE\n")
+ORDINARY_LOG = b"ordinary builder output\nsecond line\n"
+# The one line naming the bytes dropped, ahead of the kept 64 MiB.
+HEADER_ALLOWANCE = 256
+
+
+class LookupBoundTests(unittest.TestCase):
+    """Each `nix log` is bounded in time, and in bytes while it is read.
+
+    A `nix` stub first on PATH stands in for the daemon's log store: what is
+    under test is what the collector does with a lookup that never ends or
+    a log larger than the bound, which a real build cannot produce on demand.
+    The bounds are the real ones (60 seconds, 64 MiB), so this test takes a
+    minute.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="ci-nix-builder-log-bounds-")
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.bash = shutil.which("bash")
+        self.assertIsNotNone(self.bash, "Bash is required to run the collector")
+        self.slow, self.huge, self.ordinary = (
+            "/nix/store/" + c * 32 + f"-{name}.drv"
+            for c, name in (("a", "never-answers"), ("b", "huge-log"), ("c", "ordinary")))
+        bin_dir = self.scratch / "bin"
+        bin_dir.mkdir()
+        (self.scratch / "huge.log").write_bytes(HUGE_LOG)
+        (self.scratch / "ordinary.log").write_bytes(ORDINARY_LOG)
+        # The never-answering lookup prints a little and then waits in a
+        # CHILD process, which must not keep the collector waiting either.
+        stub = bin_dir / "nix"
+        stub.write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            [ "$1" = log ] || {{ echo "unexpected nix invocation: $*" >&2; exit 99; }}
+            case "$2" in
+              {self.slow}) echo "partial output"; sleep {LOOKUP_SECONDS * 3}; exit 0 ;;
+              {self.huge}) cat '{self.scratch / "huge.log"}' ;;
+              {self.ordinary}) cat '{self.scratch / "ordinary.log"}' ;;
+              *) echo "error: no build log for $2" >&2; exit 1 ;;
+            esac
+            """))
+        stub.chmod(0o755)
+        self.runner_temp = self.scratch / "runner-temp"
+        self.runner_temp.mkdir()
+        self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                        RUNNER_TEMP=str(self.runner_temp), TMPDIR=str(self.runner_temp))
+
+    def largest_file(self, *directories: Path) -> tuple[int, str]:
+        largest = (0, "")
+        for directory in directories:
+            for dirpath, _, names in os.walk(directory):
+                for name in names:
+                    path = os.path.join(dirpath, name)
+                    try:
+                        size = os.lstat(path).st_size
+                    except FileNotFoundError:
+                        continue
+                    largest = max(largest, (size, path))
+        return largest
+
+    def test_slow_and_huge_lookups_are_bounded_and_the_rest_collected(self):
+        output = self.scratch / "output.log"
+        output.write_text("".join(f"error: Cannot build '{drv}'.\n"
+                                  "       Reason: builder failed with exit code 1.\n"
+                                  for drv in (self.slow, self.huge, self.ordinary)))
+        logs = self.scratch / "test-logs"
+        started = time.monotonic()
+        console = self.scratch / "console.log"
+        with console.open("wb") as sink:
+            collector = subprocess.Popen(
+                [self.bash, str(SCRIPT), "collect", str(output), str(logs)],
+                env=self.env, stdout=sink, stderr=subprocess.STDOUT)
+        # Sample every file the collector writes WHILE it runs: a log trimmed
+        # only once it has been read whole still fills the disk on the way.
+        largest = (0, "")
+        while collector.poll() is None:
+            largest = max(largest, self.largest_file(logs, self.runner_temp))
+            if time.monotonic() - started > LOOKUP_SECONDS * 5:
+                collector.kill()
+                break
+            time.sleep(0.005)
+        collector.wait()
+        elapsed = time.monotonic() - started
+        report = console.read_bytes()[-4000:].decode(errors="replace")
+        self.assertEqual(collector.returncode, 0, report)
+
+        def kept(drv: str) -> bytes:
+            return (logs / f"nix-builder-{Path(drv).stem}.log").read_bytes()
+
+        # Each bound is checked on its own, so one missing bound does not hide
+        # another.
+        with self.subTest("collection ends within the per-lookup limit"):
+            self.assertLess(elapsed, LOOKUP_SECONDS + 15,
+                            f"collection took {elapsed:.0f}s; a lookup is not time-bounded")
+
+        with self.subTest("a lookup that ran out of time is a log nix could not produce"):
+            slow = kept(self.slow).decode(errors="replace")
+            self.assertIn("not available", slow)
+            self.assertIn(f"{LOOKUP_SECONDS} seconds", slow)
+            self.assertNotIn("partial output", slow)
+
+        with self.subTest("a huge log keeps its last 64 MiB behind a bytes-dropped line"):
+            huge = kept(self.huge)
+            header, _, body = huge.partition(b"\n")
+            dropped = len(HUGE_LOG) - KEPT_BYTES
+            self.assertLess(len(huge), len(HUGE_LOG), "the huge log was kept whole")
+            self.assertLess(len(header), HEADER_ALLOWANCE)
+            self.assertIn(f"{dropped} bytes".encode(), header)
+            self.assertIn(b"dropped", header)
+            self.assertEqual(len(body), KEPT_BYTES)
+            self.assertTrue(body == HUGE_LOG[-KEPT_BYTES:],
+                            "the kept bytes are not the log's last 64 MiB")
+
+        with self.subTest("no file exceeds the bound while the log is read"):
+            self.assertLessEqual(largest[0], KEPT_BYTES + HEADER_ALLOWANCE,
+                                 f"{largest[1]} reached {largest[0]} bytes during the read")
+
+        with self.subTest("control: the ordinary log after both is collected whole"):
+            self.assertEqual(kept(self.ordinary), ORDINARY_LOG)
 
 
 # A command word: at the start of a line or after `$(`, a pipe, `;`, `&&`,

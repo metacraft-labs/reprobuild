@@ -74730,7 +74730,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_ci_nix_builder_logs.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

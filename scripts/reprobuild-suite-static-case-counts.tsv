@@ -3535,7 +3535,7 @@ tests/unit/test_check_markdown_links_stay_in_repo.py	python	18
 tests/unit/test_check_private_pm_references.py	python	17
 tests/unit/test_check_superseded_doc_pointers.py	python	3
 tests/unit/test_ci_bootstrap_logs.py	python	5
-tests/unit/test_ci_nix_builder_logs.py	python	9
+tests/unit/test_ci_nix_builder_logs.py	python	10
 tests/unit/test_ci_reconcile_lock_credentials.py	python	25
 tests/unit/test_ci_suite_coverage.py	python	19
 tests/unit/test_ci_test_budget.py	python	26
