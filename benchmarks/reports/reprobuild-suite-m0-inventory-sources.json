@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3516,
+    "nimTestBinaries": 3517,
     "pureUnitConsolidationGroups": 103,
     "pureUnitTests": 883,
-    "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3580
+    "staticallyDetectedRuntimeCompilerFlowTests": 174,
+    "testEntries": 3581
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1974,7 +1974,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2024,
+      "integration": 2025,
       "platform/destructive": 216,
       "pure unit": 883,
       "unclassified": 424
@@ -2197,9 +2197,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3516,
+    "nimTestBinaryCount": 3517,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3580
+    "testEntryCount": 3581
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -5838,6 +5838,24 @@
         }
       ],
       "source": "tests/e2e/macos-monitor/t_macos_monitor_shim_event_taxonomy.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [],
+          "line": 118,
+          "path": "tests/integration/t_a_finished_unmonitored_subtree_does_not_refuse_an_unrelated_validated_hit.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "@[getEnv(\"CC\", \"cc\")] & @args))"
+        }
+      ],
+      "source": "tests/integration/t_a_finished_unmonitored_subtree_does_not_refuse_an_unrelated_validated_hit.nim"
     },
     {
       "class": "integration",
@@ -47233,6 +47251,27 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_finished_unmonitored_subtree_does_not_refuse_an_unrelated_validated_hit",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_finished_unmonitored_subtree_does_not_refuse_an_unrelated_validated_hit.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {

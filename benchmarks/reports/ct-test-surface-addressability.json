@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23006,
-      "suite": 5415
+      "case": 23009,
+      "suite": 5417
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 27393,
+      "nim-unittest": 27398,
       "python-pytest": 7,
       "python-unittest": 1018
     },
-    "itemsTotal": 28421,
+    "itemsTotal": 28426,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.12,
-    "caseItemsInCatalog": 23006,
-    "casesAddressableThroughTheSurface": 21684,
+    "caseItemsInCatalog": 23009,
+    "casesAddressableThroughTheSurface": 21687,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 22974,
+    "distinctCaseIdentities": 22977,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3499,
-      "compared": 3508,
+      "agree": 3500,
+      "compared": 3509,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.77,
-    "sourcesAddressableThroughTheSurface": 3508,
+    "sourcesAddressableThroughTheSurface": 3509,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3516,
-    "trackedStaticCaseCount": 22100
+    "trackedNimSuiteSources": 3517,
+    "trackedStaticCaseCount": 22103
   },
   "schemaVersion": 2,
   "surface": {
@@ -2558,6 +2558,7 @@
     "tests/integration/t_a_directory_the_build_creates_in_a_package_root_does_not_recompile_the_provider.nim",
     "tests/integration/t_a_dirty_sibling_leaves_the_lock_alone.nim",
     "tests/integration/t_a_dirty_sibling_outside_the_closure_does_not_block.nim",
+    "tests/integration/t_a_finished_unmonitored_subtree_does_not_refuse_an_unrelated_validated_hit.nim",
     "tests/integration/t_a_flake_pinned_input_is_not_moved_behind_the_flakes_back.nim",
     "tests/integration/t_a_gate_older_than_the_interface_envelope_says_so.nim",
     "tests/integration/t_a_gate_refusal_over_an_unpublished_sibling_names_the_push_first.nim",
