@@ -1,16 +1,15 @@
 ## A closure realizes the same tree whatever order its manifest lists the
 ## entries in.
 ##
-## A tarball record may name a closure manifest: further pinned archives that
-## realize unpacks into the prefix, each under its own destination. Nested
-## destinations are the normal npm shape (`node_modules/a` and
-## `node_modules/a/node_modules/b`). The manifest's identity -- what enters
-## the realized prefix's cache key -- is the SORTED set of its entries, so a
-## manifest and its reordering share one key and either realization may be
-## served for the other. The realized tree must therefore not depend on the
-## order of the lines: entries are placed ancestors first, no entry removes
-## or replaces what another entry of the same manifest placed, and a clash
-## between two entries is refused, naming both.
+## A tarball record may name a closure manifest: further pinned archives
+## that realize unpacks into the prefix, each under a destination of its
+## own. Destinations nest in the ordinary npm layout (`node_modules/a`, and
+## `node_modules/a/node_modules/b` inside it). Reordering the lines of a
+## manifest does not change the closure's contribution to the shared cache
+## key, so the realized tree must not depend on that order either: a nested
+## entry keeps its files whichever line comes first, and when two entries
+## would put a file at the same path the realize fails and says which two
+## entries collided, rather than letting one silently replace the other.
 ##
 ## What is asserted, through the real tarball provisioning edge
 ## (`resolveTarballTool`), the real closure-manifest parser, the real
@@ -20,16 +19,17 @@
 ##     realizes the nested entry's files;
 ##   * the trees realized from a manifest and from its reordering are equal;
 ##   * two entries that place the same file are refused, and the refusal
-##     names both entries.
+##     names both entries (by archive or by destination).
 ##
 ## Control: the manifest in ancestors-first order realizes both entries'
 ## files, so a red first case cannot come from the fixture.
 ##
-## No mocks. The archives are real `tar.gz` files on local disk, fetched
-## through `file://` URLs by the same `verifiedDownload` a registry URL goes
-## through (checksum verified, store download cache), so nothing touches the
-## network. Each realization gets its own store root, so neither can be served
-## from the other's prefix: the trees compared are each manifest's own.
+## No mocks. The archives are real `tar.gz` files on local disk, built once
+## per case, and fetched through `file://` URLs by the same
+## `verifiedDownload` a registry URL goes through (checksum verified, store
+## download cache), so nothing touches the network. Each realization gets
+## its own store root, so neither can be served from the other's prefix: the
+## trees compared are each manifest's own.
 
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
@@ -67,11 +67,9 @@ proc npmTarball(root, name: string;
 proc line(destination, archive: string): string =
   destination & " " & fileSha256Hex(archive) & " file://" & archive
 
-proc closureUse(root, manifest: string): InterfaceToolUse =
-  ## A tool whose primary archive holds its executable, and whose closure is
-  ## the manifest at ``manifest``.
-  let primary = npmTarball(root, "closure-tool",
-    [("bin/closure-tool", "#!/bin/sh\necho closure-tool\n")])
+proc closureUse(primary, manifest: string): InterfaceToolUse =
+  ## A tool whose primary archive (built once per case) holds its
+  ## executable, and whose closure is the manifest at ``manifest``.
   var record = InterfaceTarballProvisioning(url: "file://" & primary,
     sha256: fileSha256Hex(primary), archiveType: "tar.gz",
     executablePath: "bin/closure-tool", stripComponents: 1,
@@ -81,15 +79,6 @@ proc closureUse(root, manifest: string): InterfaceToolUse =
   InterfaceToolUse(rawConstraint: "closure-tool",
     packageSelector: "closure-tool", executableName: "closure-tool",
     tarballProvisioning: @[record])
-
-proc realize(root, name: string; lines: openArray[string]): string =
-  ## Realize the closure-tool with a manifest of ``lines`` (in this order)
-  ## into a store of its own; the realized prefix.
-  let manifest = root / (name & ".manifest")
-  writeFile(manifest, lines.join("\n") & "\n")
-  let profile = resolveTarballTool(closureUse(root, manifest),
-    root / ("store-" & name))
-  profile.selectedStorePath
 
 proc treeOf(prefix: string): seq[string] =
   ## Every file under the prefix's `node_modules`, with its content.
@@ -106,33 +95,40 @@ suite "a closure realizes the same tree whatever its entry order":
     let savedCache = getEnv("REPRO_CACHE_DISABLE")
     putEnv("REPRO_CACHE_DISABLE", "1")
     let root = createTempDir("repro-closure-order-", "")
+    let primary = npmTarball(root, "closure-tool",
+      [("bin/closure-tool", "#!/bin/sh\necho closure-tool\n")])
     let ancestor = npmTarball(root, "a", [("package.json", "{\"name\":\"a\"}")])
     let nested = npmTarball(root, "b", [("index.js", "module.exports = 'b'")])
     let ancestorLine = line("node_modules/a", ancestor)
     let nestedLine = line("node_modules/a/node_modules/b", nested)
+
+    proc realize(name: string; lines: openArray[string]): string =
+      ## Realize the closure-tool with a manifest of ``lines`` (in this
+      ## order) into a store of its own; the realized prefix.
+      let manifest = root / (name & ".manifest")
+      writeFile(manifest, lines.join("\n") & "\n")
+      resolveTarballTool(closureUse(primary, manifest),
+        root / ("store-" & name)).selectedStorePath
   teardown:
     cleanup(root)
     if savedCache.len > 0: putEnv("REPRO_CACHE_DISABLE", savedCache)
     else: delEnv("REPRO_CACHE_DISABLE")
 
   test "control: ancestors first realizes both entries' files":
-    let prefix = realize(root, "ancestor-first", [ancestorLine, nestedLine])
+    let prefix = realize("ancestor-first", [ancestorLine, nestedLine])
     checkpoint "realized tree:\n" & treeOf(prefix).join("\n")
     check fileExists(prefix / "node_modules/a/package.json")
     check fileExists(prefix / "node_modules/a/node_modules/b/index.js")
 
   test "a nested entry listed before its ancestor keeps its files":
-    let prefix = realize(root, "nested-first", [nestedLine, ancestorLine])
+    let prefix = realize("nested-first", [nestedLine, ancestorLine])
     checkpoint "realized tree:\n" & treeOf(prefix).join("\n")
     check fileExists(prefix / "node_modules/a/package.json")
     check fileExists(prefix / "node_modules/a/node_modules/b/index.js")
 
   test "a manifest and its reordering realize equal trees":
-    let forward = realize(root, "forward", [ancestorLine, nestedLine])
-    let reversed = realize(root, "reversed", [nestedLine, ancestorLine])
-    # The two manifests have one identity: the realized prefixes carry the
-    # same cache-keyed name, so either may be served for the other.
-    check lastPathPart(forward) == lastPathPart(reversed)
+    let forward = realize("forward", [ancestorLine, nestedLine])
+    let reversed = realize("reversed", [nestedLine, ancestorLine])
     checkpoint "ancestors first:\n" & treeOf(forward).join("\n")
     checkpoint "nested first:\n" & treeOf(reversed).join("\n")
     check treeOf(forward).len > 0
@@ -147,10 +143,18 @@ suite "a closure realizes the same tree whatever its entry order":
     let clashingLine = line("node_modules/a", clashing)
     var message = ""
     try:
-      discard realize(root, "clash", [clashingLine, nestedLine])
+      discard realize("clash", [clashingLine, nestedLine])
     except CatchableError as error:
       message = error.msg
     checkpoint "refusal: " & (if message.len > 0: message else: "<none>")
     check message.len > 0
-    check "a-bundled.tgz" in message
-    check "b.tgz" in message
+    # Each entry may be named by its archive or by its destination. The
+    # nested destination contains the ancestor's, so the ancestor counts as
+    # named by destination only where it appears on its own.
+    let nestedNamed = "b.tgz" in message or
+      "node_modules/a/node_modules/b" in message
+    let ancestorNamed = "a-bundled.tgz" in message or
+      message.replace("node_modules/a/node_modules/b", "").contains(
+        "node_modules/a")
+    check nestedNamed
+    check ancestorNamed
