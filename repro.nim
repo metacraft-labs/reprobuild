@@ -2541,6 +2541,27 @@ package reprobuild:
       runInSourceDir = true,
       actionId = "reprobuild.apps.repro-cargo-shim"))
 
+    # The Windows launcher (``apps/repro-launcher``). ``repro home apply``
+    # copies it into every command of a home-profile generation and takes it
+    # only from beside the engine's own image (``launcherBinaryCandidates``
+    # in ``repro_home_apply/materialize_launchers``), so a release carries it
+    # in ``bin`` beside ``repro``. Windows only, like the runtime-DLL
+    # stagings below: the launcher is a Windows program and refuses to
+    # compile anywhere else, which is also why it is not a row of
+    # ``apps/entrypoints.txt`` (every row is compiled on every host).
+    # ``scripts/build_apps.sh`` builds the same image in a Windows-only step.
+    # The vendored hash backend keeps its imports to what Windows ships.
+    when defined(windows):
+      reprobuildAppsActions.add(nim.c(
+        source = "apps/repro-launcher/repro_launcher.nim",
+        binary = "build/bin/repro-launcher",
+        defines = @["release", "reproVendoredHash"],
+        paths = sourceOnlyNimPaths,
+        extraEnv = sourceOnlyEnv,
+        nimcache = "build/nimcache/repro-launcher",
+        runInSourceDir = true,
+        actionId = "reprobuild.apps.repro-launcher"))
+
     # Dependency-Attribution MAC-1 — the thin daemon client, and since the
     # thin-client-on-PATH rename the image that OWNS THE NAME ``repro``. This
     # edge is what puts it into ``build/bin``, and therefore into every

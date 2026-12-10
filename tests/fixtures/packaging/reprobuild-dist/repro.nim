@@ -115,6 +115,14 @@ proc reprobuildComponents(targetOs: TargetOs): seq[DistComponent] =
                  "repro-completion-files",
                  "repro-install-mirror-publish"]:
     result.add(component(crHelperExecutable, PrebuiltBin & "/" & helper & sfx))
+  # The Windows launcher. ``repro home apply`` copies it into every command
+  # of a home-profile generation and takes it only from beside the running
+  # image, so the Windows package ships it where ``crHelperExecutable``
+  # lands there: ``bin``, beside ``repro.exe``. Windows only: it is a
+  # Windows program, and a POSIX profile's launchers are scripts.
+  if targetOs == toWindows:
+    result.add(component(crHelperExecutable,
+      PrebuiltBin & "/repro-launcher.exe"))
   # ``reprobuild-nix-daemon`` is the ``tool-provisioning=nix`` bridge and
   # the flake installs it as a SHELL SCRIPT, not an ELF image, which is
   # what ``crHelperScript`` is for. Getting this wrong is not subtle:

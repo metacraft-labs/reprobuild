@@ -732,6 +732,7 @@ libs/repro_home_apply/tests/t_home_gc.nim	nim	10
 libs/repro_home_apply/tests/t_home_profile_lock.nim	nim	10
 libs/repro_home_apply/tests/t_homebrew_bridge_records.nim	nim	7
 libs/repro_home_apply/tests/t_junction_aware_remove.nim	nim	7
+libs/repro_home_apply/tests/t_launcher_binary_comes_only_from_the_distribution.nim	nim	8
 libs/repro_home_apply/tests/t_launcher_rematerialize_replaces_atomically.nim	nim	4
 libs/repro_home_apply/tests/t_macos_archives.nim	nim	11
 libs/repro_home_apply/tests/t_macos_installer_app_realize.nim	nim	15
@@ -3575,7 +3576,7 @@ tests/unit/test_release_native_packages.py	python	34
 tests/unit/test_release_pipeline_identity.py	python	11
 tests/unit/test_release_plan_matrix.py	python	30
 tests/unit/test_release_signed_installers.py	python	35
-tests/unit/test_release_smoke_dev_exec.py	python	21
+tests/unit/test_release_smoke_dev_exec.py	python	22
 tests/unit/test_release_staged_data_files.py	python	12
 tests/unit/test_release_tag_names_build.py	python	11
 tests/unit/test_reprobuild_suite_inventory.py	python	122

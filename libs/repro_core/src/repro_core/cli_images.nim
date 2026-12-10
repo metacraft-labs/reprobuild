@@ -264,9 +264,12 @@ const ShippedImageNames* = ["reprobuild", "reprobuild-helper",
   ## (`t_installed_images_are_named_by_their_content`) keeps the two equal.
 
 const StagedSupportImageNames* = ["reprobuild-nix-daemon",
-                                  "reprobuild-sandbox-launcher"]
+                                  "reprobuild-sandbox-launcher",
+                                  "repro-launcher"]
   ## The images `scripts/build_apps.sh` stages beside those, which are not
-  ## Nim entry points and so are not rows of `apps/entrypoints.txt`.
+  ## rows of `apps/entrypoints.txt`: the first two are not Nim entry points,
+  ## and `repro-launcher`, the Windows launcher `repro home apply` copies
+  ## from beside the engine's image, is built on Windows only.
 
 const StagedSupportFileNames* = ["cacert.pem"]
   ## Files `scripts/build_apps.sh` stages beside the images that are not

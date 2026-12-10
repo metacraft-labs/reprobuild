@@ -51,10 +51,12 @@ mkdir -p "$PRE/bin" "$PRE/lib" "$PRE/tree"
 # Action-Cache-Per-Edge-Store and the previous Windows staging picked a
 # stale one out of build/bin (M1 :residuals: N2). `reprobuild-nix-daemon`
 # is absent too, and by design -- tool-provisioning=nix is a Unix path.
+# `repro-launcher` is the Windows launcher `repro home apply` copies from
+# beside the running image; scripts/build_apps.sh builds it on Windows.
 for b in repro repro-binary-cache repro-standard-provider \
          repro-cmake-dyndep-fragment repro-cmake-trycompile-provider \
          repro-tests-fragment repro-completion-files \
-         repro-install-mirror-publish; do
+         repro-install-mirror-publish repro-launcher; do
   [ -f "$RB/build/bin/$b.exe" ] || { echo "missing build/bin/$b.exe" >&2; exit 1; }
   cp "$RB/build/bin/$b.exe" "$PRE/bin/$b.exe"
 done

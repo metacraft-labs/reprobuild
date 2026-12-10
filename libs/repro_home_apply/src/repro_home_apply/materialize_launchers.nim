@@ -8,8 +8,11 @@
 ##     environment shaping is required, or a generated POSIX launcher
 ##     script for strategy 3.
 ##   * Windows: always a copy of the Reprobuild native launcher
-##     binary (`build/repro-launcher.exe`) plus a sidecar named
-##     `<command>.repro-launch`.
+##     binary plus a sidecar named `<command>.repro-launch`. The launcher
+##     comes from the installed distribution, beside the running `repro`
+##     image (`launcherBinaryCandidates`), never from the directory the
+##     command was started in. Without one, the apply fails for a command
+##     whose target is an `.exe` instead of writing anything else for it.
 ##
 ## Pre-conditions: the `LaunchPlan` envelope has already been stored
 ## in the M56 CAS (the pipeline calls `storeLaunchPlan` before invoking
@@ -51,9 +54,10 @@ import ./realize
 const
   LauncherBinaryEnvVar* = "REPRO_LAUNCHER_BINARY"
     ## Operator/test override for the path to the Reprobuild Windows
-    ## launcher binary. Defaults to `build/repro-launcher.exe` next to
-    ## the repro binary; tests pre-position the same binary the M57
-    ## gates produce.
+    ## launcher binary. When it is unset, the launcher is the one the
+    ## distribution installs beside the running `repro` image
+    ## (`launcherBinaryCandidates`); tests pre-position the same binary the
+    ## M57 gates produce.
   LauncherBinaryName* = "repro-launcher.exe"
     ## The file name of the Reprobuild Windows launcher binary.
 
@@ -68,7 +72,8 @@ type
     ## The kind of entry step 9 writes into a generation's bin dir.
     lasPosixScript      ## Linux/macOS: a POSIX launcher script.
     lasWindowsLauncher  ## Windows: a copy of the native launcher binary
-                        ## plus its `.repro-launch` sidecar.
+                        ## plus its `.repro-launch` sidecar (a `.cmd`
+                        ## entry for a target that is not an `.exe`).
 
   LauncherBinarySearch* = object
     ## The inputs that decide which launcher binary step 9 copies.
@@ -86,23 +91,51 @@ proc hostLauncherBinarySearch*(): LauncherBinarySearch =
   LauncherBinarySearch(override: getEnv(LauncherBinaryEnvVar),
     appDir: getAppDir())
 
+proc launcherBinaryCandidates*(override, appDir: string): seq[string] =
+  ## Every place step 9 may take the launcher binary from, in order.
+  ##
+  ## ``override`` alone when it is set. Otherwise only places the installed
+  ## distribution owns, beside the running image (``appDir``): its own
+  ## directory, where `scripts/build_apps.sh` and the release stage the
+  ## launcher beside `repro`, then the directory above it, where the
+  ## `repro_launcher_binary` recipe writes `build/repro-launcher.exe` for a
+  ## development tree's `build/bin`. Never the working directory: what the
+  ## directory a command is started from holds is not part of the
+  ## installation, yet the launcher runs every command of the profile. So an
+  ## image directory that is unknown or relative names no candidate, rather
+  ## than names that would resolve against the working directory.
+  if override.len > 0:
+    @[override]
+  elif appDir.len == 0 or not appDir.isAbsolute:
+    @[]
+  else:
+    @[appDir / LauncherBinaryName, appDir.parentDir / LauncherBinaryName]
+
 proc selectLauncherBinary*(override, appDir: string;
                            exists: proc (path: string): bool): string =
-  ## The launcher binary step 9 copies: ``override`` when it is set, else
-  ## the first candidate ``exists`` accepts. "" when none does.
-  if override.len > 0:
-    return override
-  # Look for the launcher binary next to the `repro` executable we're
-  # running under; the project's `just repro_launcher_binary` recipe
-  # writes it to `build/repro-launcher.exe`.
-  let candidates = [
-    appDir / LauncherBinaryName,
-    appDir.parentDir / LauncherBinaryName,
-    getCurrentDir() / "build" / LauncherBinaryName]
-  for c in candidates:
+  ## The launcher binary step 9 copies: the first of
+  ## `launcherBinaryCandidates` that ``exists`` accepts. "" when none does.
+  for c in launcherBinaryCandidates(override, appDir):
     if exists(c):
       return c
   ""
+
+proc missingLauncherBinaryMessage*(search: LauncherBinarySearch): string =
+  ## Why step 9 has no launcher binary, naming where it was expected.
+  let expected = launcherBinaryCandidates(search.override, search.appDir)
+  if search.override.len > 0:
+    "the launcher binary $" & LauncherBinaryEnvVar & " names does not " &
+      "exist: " & search.override
+  elif expected.len == 0:
+    "the Reprobuild launcher binary is missing: the directory of the " &
+      "running repro image is not known ('" & search.appDir & "'), so " &
+      "there is no installed launcher to take; set $" &
+      LauncherBinaryEnvVar & " to the launcher binary"
+  else:
+    "the Reprobuild launcher binary is missing: expected " &
+      expected.join(" or ") & ", beside the running repro image; " &
+      "install a Reprobuild distribution that ships " & LauncherBinaryName &
+      ", or set $" & LauncherBinaryEnvVar & " to the launcher binary"
 
 proc launcherFileExists(path: string): bool =
   fileExists(extendedPath(path))
@@ -224,8 +257,11 @@ proc isNativeExe(path: string): bool =
   lower.endsWith(".exe")
 
 proc materializeWindowsLauncher(binDir, commandName, launcherBytes,
-                                storeRoot, idHex, exePath: string;
+                                launcherMissing, storeRoot, idHex,
+                                exePath: string;
                                 prefix: string): MaterializedLauncherRecord =
+  ## ``launcherMissing`` says why ``launcherBytes`` is empty, for the
+  ## failure of a command that needs the launcher.
   let cmdExe = binDir / (commandName & ".exe")
   let sidecar = cmdExe & LaunchPlanSidecarSuffix
   createDir(extendedPath(binDir))
@@ -237,7 +273,14 @@ proc materializeWindowsLauncher(binDir, commandName, launcherBytes,
   # `.cmd` shim that delegates through `cmd.exe /c`. The activation
   # manifest records `launcher-script` in that case so the on-disk
   # artifact and the manifest record stay consistent.
-  if launcherBytes.len > 0 and isNativeExe(exePath):
+  if isNativeExe(exePath):
+    # Only the launcher applies the launch plan (runtime library
+    # directories, environment, arguments, working directory). A `.cmd`
+    # entry in its place would run the target without any of it and the
+    # apply would still report success, so a missing launcher fails the
+    # apply, before anything is written for this command.
+    if launcherBytes.len == 0:
+      raiseLauncherFailed(commandName, launcherMissing)
     # The launcher binary first, then its sidecar: each is replaced
     # atomically, so a kill between them pairs the new binary with the
     # sidecar it replaced, never a torn file. Within one generation id the
@@ -261,8 +304,8 @@ proc materializeWindowsLauncher(binDir, commandName, launcherBytes,
     result.binDirArtifactKind = "windows-launcher"
   else:
     # Fallback: a thin `.cmd` shim that calls through to the resolved
-    # executable via cmd.exe. Used for `.cmd`/`.bat` fixtures and
-    # when the launcher binary is missing.
+    # executable via cmd.exe. Used only for a target that is not an
+    # `.exe` (`.cmd`/`.bat` fixtures), whatever the launcher binary.
     let cmdShim = binDir / (commandName & ".cmd")
     let body = "@echo off\r\n\"" & exePath & "\" %*\r\n"
     replaceLauncherEntry(cmdShim, body)
@@ -295,16 +338,18 @@ proc materializeLaunchersFor*(style: LauncherArtifactStyle;
       "no realized record for package while materializing launchers " &
       "(planner/realize-step bug)")
   # The launcher binary is copied once per command; read it once.
-  let launcherBytes =
-    if style == lasWindowsLauncher:
-      let launcherBinary = selectLauncherBinary(search.override,
-        search.appDir, launcherFileExists)
-      if launcherBinary.len > 0 and launcherFileExists(launcherBinary):
-        readFile(extendedPath(launcherBinary))
-      else:
-        ""
+  var launcherBytes = ""
+  var launcherMissing = ""
+  if style == lasWindowsLauncher:
+    let launcherBinary = selectLauncherBinary(search.override,
+      search.appDir, launcherFileExists)
+    if launcherBinary.len == 0:
+      launcherMissing = missingLauncherBinaryMessage(search)
     else:
-      ""
+      launcherBytes = readFile(extendedPath(launcherBinary))
+      if launcherBytes.len == 0:
+        launcherMissing = "the launcher binary " & launcherBinary &
+          " is empty"
   for l in launchers:
     let rec = lookup(l.fromPackageId)
     # M74: a Scoop package whose manifest declares no `bin` field (a
@@ -351,7 +396,7 @@ proc materializeLaunchersFor*(style: LauncherArtifactStyle;
     case style
     of lasWindowsLauncher:
       let winRec = materializeWindowsLauncher(binDir, l.commandName,
-        launcherBytes, store.root, idHex, exePath,
+        launcherBytes, launcherMissing, store.root, idHex, exePath,
         rec.prefixAbsolutePath)
       matRec.binDirArtifactKind = winRec.binDirArtifactKind
       matRec.binDirRelativePath =

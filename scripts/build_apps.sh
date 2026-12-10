@@ -903,6 +903,51 @@ if [ "${REPRO_HOST_PLATFORM}" = linux ]; then
     abort_if_failed
 fi
 
+# The Windows launcher (apps/repro-launcher/repro_launcher.nim). `repro home
+# apply` copies it into every command of a home-profile generation and takes
+# it only from beside the engine's own image (`launcherBinaryCandidates` in
+# libs/repro_home_apply/src/repro_home_apply/materialize_launchers.nim), so it
+# is built into build/bin beside `repro`, which the release archive and the
+# MSI copy. Not a row of apps/entrypoints.txt: every row is compiled on every
+# host, and the launcher is a Windows program that refuses to compile anywhere
+# else. Mirrors the `reprobuild.apps.repro-launcher` edge in repro.nim,
+# including the vendored hash backend that keeps its imports to what Windows
+# ships.
+if [ "${REPRO_HOST_PLATFORM}" = windows ]; then
+  # Both spellings, because Nim appends ``.exe`` on Windows (see
+  # resolve_built_binary). Spelled from the image's own name on a line of
+  # its own, which is how the test of the images root
+  # (t_installed_images_are_named_by_their_content) finds the images this
+  # script stages.
+  launcher_artifacts=(
+    "build/bin/repro-launcher"{,.exe}
+  )
+  launcher_status=0
+  (
+    unset_clingo_searchpath
+    nim c \
+      ${nim_mode_flags[@]+"${nim_mode_flags[@]}"} \
+      --define:reproVendoredHash \
+      --nimcache:build/nimcache/repro-launcher \
+      --out:build/bin/repro-launcher \
+      apps/repro-launcher/repro_launcher.nim
+  ) || launcher_status=$?
+  if [ "${launcher_status}" -ne 0 ]; then
+    record_failure "repro-launcher: 'nim c apps/repro-launcher/repro_launcher.nim' exited ${launcher_status} (compile or link failure); $(set_aside_previous_build "${launcher_artifacts[@]}")"
+  elif launcher_binary="$(resolve_built_binary repro-launcher)"; then
+    if verify_fresh_artifact "${launcher_binary}" "repro-launcher"; then
+      clear_set_aside_build "${launcher_artifacts[@]}"
+    else
+      # verify_fresh_artifact has recorded the failure; this says where the
+      # artifact it refused went, as the entrypoint loop does.
+      echo "build_apps: repro-launcher: $(set_aside_previous_build "${launcher_artifacts[@]}")" >&2
+    fi
+  else
+    record_failure "repro-launcher: 'nim c apps/repro-launcher/repro_launcher.nim' exited 0 but produced no build/bin/repro-launcher"
+  fi
+  abort_if_failed
+fi
+
 # Build the shared DSL runtime DLL — the Tier 1 artifact described in
 # reprobuild-specs/Provider-Compile-Tiering.md. Per-project provider
 # compiles eventually link against this library instead of statically
@@ -1401,6 +1446,14 @@ if [ "${REPRO_HOST_PLATFORM}" = linux ]; then
   verify_fresh_artifact \
     "build/bin/reprobuild-sandbox-launcher" \
     "reprobuild-sandbox-launcher (final sweep)" || true
+fi
+if [ "${REPRO_HOST_PLATFORM}" = windows ]; then
+  if swept_binary="$(resolve_built_binary repro-launcher)"; then
+    verify_fresh_artifact "${swept_binary}" "repro-launcher (final sweep)" ||
+      true
+  else
+    record_failure "repro-launcher (final sweep): build/bin/repro-launcher is missing at the end of a build that was about to report success"
+  fi
 fi
 verify_fresh_artifact \
   "build/lib/librepro_project_dsl_runtime.${dll_ext}" \

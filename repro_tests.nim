@@ -8701,6 +8701,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_home_apply_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_home_apply/tests/t_launcher_binary_comes_only_from_the_distribution.nim",
+    binary: "build/test-bin/t_launcher_binary_comes_only_from_the_distribution",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_home_apply_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_home_apply/tests/t_launcher_rematerialize_replaces_atomically.nim",
     binary: "build/test-bin/t_launcher_rematerialize_replaces_atomically",
     defines: @[],

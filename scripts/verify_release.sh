@@ -169,6 +169,12 @@ required_bins=(
   attestation-agent
   runquotad runquota
 )
+# The Windows launcher: `repro home apply` copies it into every command of a
+# home-profile generation and takes it only from beside the engine's image, so
+# a Windows archive without it cannot apply a profile. It is a Windows program,
+# built only there (the `reprobuild.apps.repro-launcher` edge in repro.nim and
+# scripts/build_apps.sh), so only a .zip carries it.
+[[ "$archive_name" == *.zip ]] && required_bins+=(repro-launcher)
 echo "=== Checking the release application and RunQuota inventory in $pkg_dir/bin ==="
 missing_bins=()
 for b in "${required_bins[@]}"; do

@@ -567,6 +567,9 @@ class ReleaseInventoryTests(unittest.TestCase):
         "repro-binary-cache-crosshost", "repro-harvest-apt", "attestation-agent",
     }
     REQUIRED = APPS | {"runquotad", "runquota"}
+    # Release apps only a Windows archive carries: the launcher `repro home
+    # apply` copies from beside the engine's image is built on Windows only.
+    WINDOWS_ONLY = {"repro-launcher"}
 
     @staticmethod
     def inventory_block():
@@ -588,7 +591,7 @@ class ReleaseInventoryTests(unittest.TestCase):
 
     def make_inventory(self, root, suffix):
         (root / "bin").mkdir()
-        for name in self.REQUIRED:
+        for name in self.REQUIRED | (self.WINDOWS_ONLY if suffix == ".exe" else set()):
             (root / "bin" / (name + suffix)).write_bytes(b"")
 
     def test_complete_release_inventory(self):
@@ -612,6 +615,28 @@ class ReleaseInventoryTests(unittest.TestCase):
                         self.assertNotEqual(0, ran.returncode, ran.stdout)
                         self.assertIn("MISSING bin/" + name + suffix, ran.stdout)
                         path.write_bytes(b"")
+
+    def test_windows_archive_requires_the_launcher(self):
+        # `repro home apply` takes the launcher only from beside the engine's
+        # image, so a Windows archive without it cannot apply a profile; a
+        # POSIX archive has no use for it. Asserted on the verifier's own line
+        # for this member, whatever it reports about the others.
+        for suffix, archive in (("", "release.tar.gz"), (".exe", "release.zip")):
+            with self.subTest(archive=archive), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                self.make_inventory(root, suffix)
+                launcher = root / "bin" / ("repro-launcher" + suffix)
+                if suffix:
+                    self.assertIn("ok      bin/repro-launcher.exe",
+                                  self.check_inventory(root, archive).stdout)
+                    launcher.unlink()
+                    ran = self.check_inventory(root, archive)
+                    self.assertNotEqual(0, ran.returncode, ran.stdout)
+                    self.assertIn("MISSING bin/repro-launcher.exe", ran.stdout)
+                else:
+                    self.assertFalse(launcher.exists())
+                    ran = self.check_inventory(root, archive)
+                    self.assertNotIn("repro-launcher", ran.stdout)
 
     def test_predecessor_accepts_missing_standard_provider(self):
         import re
@@ -643,7 +668,8 @@ class ReleaseInventoryTests(unittest.TestCase):
         apps = [re.search(r'binary\s*=\s*"build/bin/([^"/]+)"', edge).group(1)
                 for edge in native_edges]
         self.assertEqual(len(apps), len(set(apps)), "duplicate release app output")
-        self.assertEqual(self.APPS, set(apps))
+        # The scan is not `when`-aware, so it also finds the Windows-only edges.
+        self.assertEqual(self.APPS | self.WINDOWS_ONLY, set(apps))
         block = self.inventory_block()
         inventory = re.search(r"required_bins=\(([^)]*)\)", block).group(1).split()
         self.assertEqual(len(inventory), len(set(inventory)))
